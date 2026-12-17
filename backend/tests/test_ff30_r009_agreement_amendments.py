@@ -2238,6 +2238,26 @@ def test_every_refusal_looks_for_an_earlier_unconfirmed_envelope_first(amend, ds
     amend(scenario)
 
 
+def test_a_refused_send_never_settles_an_attempt_tried_from_another_account(amend, ds):  # noqa: F811
+    # The lead on #2079 (7794555008): a refusal made before send() looks the attempt up, but in the account in use, which
+    # has no such envelope; it would settle the attempt as absent, so the draft could be voided while its envelope may
+    # still be signable in the old account. Refused before any lookup instead: the attempt stays, and the void waits.
+    async def scenario(db, as_):
+        new_id, _attempt = await _uncertain_draft(as_, db, ds)
+        await db[REQUESTS].update_one({"id": new_id},
+                                      {"$set": {"docusign_send.uncertain.0.contents.account_id": "acct-before"}})
+        earlier = (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["docusign_send"]["uncertain"]
+        asked = (len(ds.lookups), len(ds.created))
+        r = await _refusal_before_send(as_, db, "signer_left")
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "earlier_attempt_other_account", r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["docusign_send"]["uncertain"] == earlier and draft["provider_envelope_id"] is None
+        assert (len(ds.lookups), len(ds.created)) == asked                   # DocuSign was never asked
+        voided = await (await as_("mgr")).post(VOID_PATH)
+        assert voided.status_code == 409 and "ends through its envelope" in voided.text, voided.text
+    amend(scenario)
+
+
 def test_a_lookup_that_fails_keeps_the_earlier_attempt(amend, ds):  # noqa: F811
     # A failed lookup is never "none there": the attempt stays uncertain, so the draft is not voided over it.
     async def scenario(db, as_):
@@ -2493,6 +2513,8 @@ def test_an_envelope_sent_from_another_docusign_account_is_never_lapsed_as_missi
         before = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
         r = await (await as_("mgr")).post(VOID)
         assert r.status_code == 409 and "another DocuSign account" in r.text, r.text
+        # The lead on #2077 (7792701322): it ends as the account screens do, so staff know where to turn.
+        assert r.json()["detail"].endswith(" Please contact support."), r.text
         assert asked == [] and await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}) == before
         assert await _voided_audit(db) == []
         # The account in use is the one it was sent from: voided as before.
@@ -2736,6 +2758,40 @@ def test_a_refused_sign_in_never_erases_an_earlier_voids_intent(amend, monkeypat
         assert again.status_code == 200, again.text
         assert asked == ["env-x", "env-x", "env-x"]
         assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+    amend(scenario)
+
+
+def test_a_void_that_began_and_ended_after_this_void_read_the_draft_keeps_its_intent(amend, monkeypatch):
+    # The lead on #2077 (7792701322): the earlier void's intent is read from the row the claim takes, not from the read
+    # before it. Another void starts and ends, its outcome unknown, after this void read the draft and before it claims
+    # it; this attempt's sign-in is then refused, and that other void's intent stays, so the next void asks DocuSign.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        real = AsyncIOMotorCollection.find_one
+        meanwhile = []
+
+        async def find_one(self, filter=None, *args, **kwargs):
+            row = await real(self, filter, *args, **kwargs)
+            projection = (args[0] if args else kwargs.get("projection")) or {}
+            if not meanwhile and "docusign_send.sent.account_id" in projection:   # the void's read of the draft
+                meanwhile.append(True)
+                await db[REQUESTS].update_one({"id": new_id}, {"$set": {INTENT: {
+                    "envelope": "env-x", "at": "2026-12-17T02:00:00+00:00", "by_user_id": "another-manager"}}})
+            return row
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+
+        def void(env, envelope_id, *, reason, timeout=15):
+            raise envelopes.DocuSignSignInFailed("invalid_grant")
+        monkeypatch.setattr(envelopes, "void_envelope", void)
+        refused = await (await as_("mgr")).post(VOID)
+        assert refused.status_code == 502, refused.text
+        assert meanwhile == [True]
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert (draft.get(INTENT) or {}).get("envelope") == "env-x", "the other void's intent was erased"
+        assert CLAIM not in draft
     amend(scenario)
 
 
