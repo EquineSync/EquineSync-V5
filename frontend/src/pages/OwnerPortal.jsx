@@ -71,6 +71,7 @@ function OwnerPortalWorkspace() {
 
   const [horses, setHorses] = useState([]);
   const [requests, setRequests] = useState([]);
+  const [requestsLoaded, setRequestsLoaded] = useState(false);
   const [arenaBoard, setArenaBoard] = useState(null);
   const [form, setForm] = useState({
     horse_id: "",
@@ -85,7 +86,7 @@ function OwnerPortalWorkspace() {
   const [declineFor, setDeclineFor] = useState(null);
   const [declineReason, setDeclineReason] = useState("");
   const [declineVisible,setDeclineVisible]=useState(true);
-  const scope=useOperationalContext(()=>{setHorses([]);setRequests([]);setArenaBoard(null);setDeclineFor(null);setDeclineReason("");});
+  const scope=useOperationalContext(()=>{setHorses([]);setRequests([]);setRequestsLoaded(false);setArenaBoard(null);setDeclineFor(null);setDeclineReason("");});
   const {capture,requestConfig}=scope;
   const loadGeneration=useRef(0);
 
@@ -106,9 +107,9 @@ function OwnerPortalWorkspace() {
         : Promise.resolve([]);
       // the owner's own structured requests (arena use), listed by the same route the barn approves from
       const arena = api.get("/service-requests",requestConfig).then((r) => normalizeItems(r.data)).catch(() => []);
-      Promise.all([ledger, arena]).then(([ledgerRows, arenaRows]) => {if(current())setRequests(mergeRequests(ledgerRows, arenaRows));});
+      Promise.all([ledger, arena]).then(([ledgerRows, arenaRows]) => {if(current()){setRequests(mergeRequests(ledgerRows, arenaRows));setRequestsLoaded(true);}});
     } else {
-      api.get("/service-requests",requestConfig).then((r) => {if(current())setRequests(r.data);});
+      api.get("/service-requests",requestConfig).then((r) => {if(current()){setRequests(r.data);setRequestsLoaded(true);}});
     }
     api.get("/arena-schedule-share",requestConfig)
       .then((r) => {if(current())setArenaBoard(r.data);})
@@ -122,7 +123,10 @@ function OwnerPortalWorkspace() {
   const submit=async e=>{e.preventDefault();const action=usesOwnerCareRequests&&form.type!=="arena_use"?"create_owner_request":"create";if(await editor.execute(action,form))toast.success("Service request saved for review.");};
   const approve=async id=>{const result=await decisionEditor.execute("approve",{target_id:id,reason:""});if(result)toast.success(result.data.status==="reservation_review_required"?"Arena availability changed. Review the pending request again.":"Request approved.");};
   const openDecline=sr=>{if(decisionEditor.disabled)return;setDeclineFor(sr);setDeclineReason("");setDeclineVisible(true);};
-  const submitDecline=async()=>{if(declineFor&&await decisionEditor.execute("decline",{target_id:declineFor.id,reason:declineReason.trim()}))toast.success("Request declined with a note.");};
+  // A restored Decline box names only its request: its horse and kind come from the request as loaded, never the horse
+  // picked on the page. One no longer on the list keeps its words and can't be declined (lead, #1700, 17 Dec).
+  const declineRequest=declineFor?requests.find((r)=>r.id===declineFor.id)||null:null;
+  const submitDecline=async()=>{if(declineRequest&&await decisionEditor.execute("decline",{target_id:declineFor.id,reason:declineReason.trim()}))toast.success("Request declined with a note.");};
   const submittingDecline=decisionEditor.busy;
 
   const activeHorse = useMemo(
@@ -437,7 +441,9 @@ function OwnerPortalWorkspace() {
           <div className="bg-equine-card border border-equine-hairline rounded-2xl shadow-xl max-w-md w-full p-6">
             <div className="uppercase tracking-[0.06em] text-sm text-equine-inkMuted mb-1">Decline request</div>
             <h3 className="font-display text-xl text-equine-ink mb-1">
-              {declineFor.horse_name || activeHorse?.name || "Horse"} · <span className="capitalize">{(declineFor.type || declineFor.request_type || "request").replace(/_/g, " ")}</span>
+              {declineRequest ? (
+                <>{declineRequest.horse_name || "Horse"} · <span className="capitalize">{(declineRequest.type || declineRequest.request_type || "request").replace(/_/g, " ")}</span></>
+              ) : requestsLoaded ? "This request is no longer on your list" : "Loading the request…"}
             </h3>
             <p className="text-sm text-equine-inkMuted mb-4">
               Add a brief, owner-facing note (optional). Keep it warm and professional — the owner will see this in their portal.
@@ -462,7 +468,7 @@ function OwnerPortalWorkspace() {
               <button
                 data-testid="decline-confirm-btn"
                 onClick={submitDecline}
-                disabled={decisionEditor.disabled}
+                disabled={decisionEditor.disabled || !declineRequest}
                 className="btn-primary !py-2 !px-4 text-sm disabled:opacity-60"
               >
                 {submittingDecline ? "Declining…" : "Decline request"}
