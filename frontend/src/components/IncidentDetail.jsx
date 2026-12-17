@@ -21,6 +21,16 @@ const humanize = (v) => String(v || "").replace(/_/g, " ");
 // backend/core/barn_scope.BARN_STAFF_ROLES
 const BARN_STAFF_ROLES = new Set(["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"]);
 
+// The owner's emergency vet instructions, read where the vet decision is made.
+const vetLine = (authorization) => (
+  <div className={`text-sm mb-2 rounded-lg px-2.5 py-2 ${authorization.authorized ? "bg-equine-sage/10 text-equine-ivory" : "bg-equine-clay/10 text-equine-ivory"}`} data-testid="incident-vet-authorization">
+    <span className="text-equine-inkMuted">Vet authorization: </span>{authorizationSummary(authorization)}{authorization.preferred_vet ? ` · ${authorization.preferred_vet}${authorization.preferred_vet_phone ? ` ${authorization.preferred_vet_phone}` : ""}` : ""}
+  </div>
+);
+// #1588: instructions on file and in force. The authorization is read through effectiveAuthorization, which reads a
+// lapsed one as not set.
+export const instructionsInForce = (authorization) => Boolean(authorization?.set);
+
 export default function IncidentDetail({ incidentId, onChanged }) {
   const { user } = useAuth();
   // Only actions the server allows are offered (a barn owner reads incidents but neither escalates nor adds evidence).
@@ -87,15 +97,15 @@ export default function IncidentDetail({ incidentId, onChanged }) {
       <div className="lg:col-span-3"><CareEditorStatus editor={editor} /></div>
       <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4" data-testid="incident-emergency-contacts">
         <div className="label-eyebrow mb-2 flex items-center gap-2"><Phone className="w-3.5 h-3.5" /> Who to call</div>
-        {/* #1588: the owner's instructions show once the person has agreed to the Authorization Record's disclaimer */}
-        {data.horse_id && authorization && (
-          <VetDisclaimerGate testid="incident-vet-disclaimer"
+        {/* #1588: instructions in force show once the person has agreed to the Authorization Record's disclaimer. Here,
+            where people look for a number to ring, the pop-up opens only from its button. With none in force (none on
+            file, or lapsed) the line is a safety direction, reach the owner, and shows without asking. */}
+        {data.horse_id && authorization && (instructionsInForce(authorization) ? (
+          <VetDisclaimerGate testid="incident-vet-disclaimer" auto={false}
             frame={(inner) => <div className="text-sm mb-2 rounded-lg px-2.5 py-2 bg-equine-soft/60" data-testid="incident-vet-authorization-gated">{inner}</div>}>
-          <div className={`text-sm mb-2 rounded-lg px-2.5 py-2 ${authorization.authorized ? "bg-equine-sage/10 text-equine-ivory" : "bg-equine-clay/10 text-equine-ivory"}`} data-testid="incident-vet-authorization">
-            <span className="text-equine-inkMuted">Vet authorization: </span>{authorizationSummary(authorization)}{authorization.preferred_vet ? ` · ${authorization.preferred_vet}${authorization.preferred_vet_phone ? ` ${authorization.preferred_vet_phone}` : ""}` : ""}
-          </div>
+            {vetLine(authorization)}
           </VetDisclaimerGate>
-        )}
+        ) : vetLine(authorization))}
         {data.emergency_contacts.length === 0 ? (
           <div className="text-sm text-equine-inkMuted">No emergency contacts recorded for this barn. Add them under Communication → Emergency Contacts.</div>
         ) : data.emergency_contacts.map((c) => (

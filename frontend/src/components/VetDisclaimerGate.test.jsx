@@ -1,9 +1,10 @@
 // #1588: the Authorization Record shows only after its disclaimer is agreed. The server says which text is due; the
 // pop-up shows all of it, needs the box before Agree, and can't be dismissed (the other way out is leaving the page).
 import React from "react";
+const mockExecute = jest.fn();
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: () => ({
   read: require("../lib/api").api.get, disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {}, capture: () => () => true,
-  guardLeave: (action) => action(), execute: jest.fn(),
+  guardLeave: (action) => action(), execute: mockExecute,
 }) }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn() }, fmtDate: (s) => s, fmtTime: () => "" }));
@@ -11,8 +12,8 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { role: "gr
 
 import { render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { api } from "../lib/api";
-import VetDisclaimerGate, { DISCLAIMER_BOX, DISCLAIMER_CHANGED, DISCLAIMER_HIDDEN, DISCLAIMER_NOT_SAVED, DISCLAIMER_TITLE,
-  DISCLAIMER_UNLOADED, leavePage } from "./VetDisclaimerGate";
+import VetDisclaimerGate, { DISCLAIMER_BOX, DISCLAIMER_CHANGED, DISCLAIMER_HIDDEN, DISCLAIMER_NOT_SAVED, DISCLAIMER_OPEN,
+  DISCLAIMER_TITLE, DISCLAIMER_UNLOADED, leavePage } from "./VetDisclaimerGate";
 import EmergencyVetAuthorizationCard from "./EmergencyVetAuthorizationCard";
 import IncidentDetail from "./IncidentDetail";
 
@@ -28,7 +29,7 @@ const serve = (status, other = {}) => api.get.mockImplementation(async (url) => 
   return { data: typeof other === "function" ? other(url) : other };
 });
 
-beforeEach(() => { api.get.mockReset(); api.post.mockReset(); });
+beforeEach(() => { api.get.mockReset(); api.post.mockReset(); mockExecute.mockReset(); mockExecute.mockResolvedValue(null); });
 
 const gate = (props = {}) => render(
   <VetDisclaimerGate {...props}><div data-testid="the-record">The owner's instructions</div></VetDisclaimerGate>);
@@ -208,18 +209,64 @@ test("a card the person can't read opens no disclaimer", async () => {
   expect(api.get).not.toHaveBeenCalledWith(STATUS);
 });
 
-test("on an incident the owner's vet instructions show only once the disclaimer is agreed", async () => {
-  const incident = { id: "i1", title: "Colic", status: "open", horse_id: "h1", horse_name: "Comet", escalations: [], evidence: [],
-    escalation_levels: ["manager"], emergency_contacts: [] };
-  serve(SHORT, (url) => (url.endsWith("/emergency-authorization") ? RECORD : url === "/tasks" ? [] : incident));
+test("opened from its button, the pop-up has Close instead of Leave, and closing keeps the record hidden", async () => {
+  serve(FULL);
+  const onLeave = jest.fn();
+  gate({ auto: false, onLeave });
+  expect(await screen.findByTestId("vet-disclaimer-hidden")).toHaveTextContent(DISCLAIMER_HIDDEN);
+  expect(screen.queryByTestId("vet-disclaimer")).toBeNull();
+  fireEvent.click(screen.getByText(DISCLAIMER_OPEN));
+  expect(await screen.findByTestId("vet-disclaimer")).toHaveAttribute("data-due", "full");
+  expect(screen.queryByTestId("vet-disclaimer-leave")).toBeNull();
+  fireEvent.click(screen.getByTestId("vet-disclaimer-box"));
+  fireEvent.click(screen.getByTestId("vet-disclaimer-close"));
+  await waitFor(() => expect(screen.queryByTestId("vet-disclaimer")).toBeNull());
+  expect(screen.queryByTestId("the-record")).toBeNull();
+  expect(onLeave).not.toHaveBeenCalled();
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("vet-disclaimer-open"));
+  expect(await screen.findByTestId("vet-disclaimer-box")).not.toBeChecked();      // a new opening is a new agreement
+});
+
+const INCIDENT = { id: "i1", title: "Colic", status: "open", horse_id: "h1", horse_name: "Comet", escalations: [], evidence: [],
+  escalation_levels: ["manager"], emergency_contacts: [{ id: "c1", scope: "barn", person_name: "Dr Vet", relationship: "vet", phone: "555-0200", priority: 1 }] };
+const incidentServing = (status, record) => serve(status, (url) => (url.endsWith("/emergency-authorization") ? record : url === "/tasks" ? [] : INCIDENT));
+
+test("on an incident nothing opens by itself: who to call and escalating stay usable, the instructions open from their button", async () => {
+  incidentServing(SHORT, RECORD);
   api.post.mockResolvedValue({ data: NONE });
   render(<IncidentDetail incidentId="i1" />);
-  expect(await screen.findByTestId("incident-vet-disclaimer")).toHaveAttribute("data-due", "short");
-  expect(screen.getByTestId("incident-vet-disclaimer-hidden")).toBeInTheDocument();
+  expect(await screen.findByTestId("incident-vet-disclaimer-hidden")).toBeInTheDocument();
+  expect(screen.queryByTestId("incident-vet-disclaimer")).toBeNull();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
   expect(screen.queryByTestId("incident-vet-authorization")).toBeNull();
-  fireEvent.click(screen.getByTestId("incident-vet-disclaimer-box"));
+  expect(screen.getByTestId("incident-call-c1")).toHaveAttribute("href", "tel:555-0200");
+  fireEvent.click(screen.getByTestId("incident-escalate-submit"));
+  await waitFor(() => expect(mockExecute).toHaveBeenCalledWith("escalate", { level: "manager", note: "" }));
+  fireEvent.click(screen.getByTestId("incident-vet-disclaimer-open"));
+  expect(await screen.findByTestId("incident-vet-disclaimer")).toHaveAttribute("data-due", "short");
+  fireEvent.click(screen.getByTestId("incident-vet-disclaimer-close"));
+  await waitFor(() => expect(screen.queryByTestId("incident-vet-disclaimer")).toBeNull());
+  expect(screen.queryByTestId("incident-vet-authorization")).toBeNull();
+  fireEvent.click(screen.getByTestId("incident-vet-disclaimer-open"));
+  fireEvent.click(await screen.findByTestId("incident-vet-disclaimer-box"));
   fireEvent.click(screen.getByTestId("incident-vet-disclaimer-agree"));
   expect(await screen.findByTestId("incident-vet-authorization")).toHaveTextContent("Authorized up to USD 800");
+  expect(api.post).toHaveBeenCalledWith(`${STATUS}/agree`, expect.objectContaining({ kind: "short" }));
+});
+
+test.each([
+  ["none on file", { horse_id: "h1", can_edit: false, set: false }, "No emergency authorization on file: reach the owner before the vet treats."],
+  ["a lapsed one", { horse_id: "h1", can_edit: false, state: "lapsed", owner_change_confirmed: true, owner_changed_at: "2026-12-01" },
+    "The new owner must set their own authorization. Reach the current owner before treatment."],
+])("on an incident with no instructions in force (%s) the line is a safety direction and shows without asking", async (_name, record, line) => {
+  incidentServing(FULL, record);
+  render(<IncidentDetail incidentId="i1" />);
+  expect(await screen.findByTestId("incident-vet-authorization")).toHaveTextContent(line);
+  expect(screen.queryByTestId("incident-vet-disclaimer")).toBeNull();
+  expect(screen.queryByTestId("incident-vet-disclaimer-open")).toBeNull();
+  expect(screen.queryByTestId("incident-vet-disclaimer-hidden")).toBeNull();
+  expect(api.get).not.toHaveBeenCalledWith(STATUS);
 });
 
 test("on an incident a failed status read hides the vet instructions and leaves who to call in place", async () => {

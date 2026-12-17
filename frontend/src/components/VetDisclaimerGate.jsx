@@ -3,6 +3,9 @@
 // backend/core/vet_authorization_disclaimer.py). While a text is due it opens over the page with every word of it; the
 // box must be ticked before Agree, which records the agreement and closes it. It can't be dismissed: the other way out
 // is to leave the page, and the record stays hidden until the person agrees.
+// With `auto` off (an incident, where people look for a number to ring) nothing opens by itself: the record's place
+// shows that it is hidden, with a button that opens the same pop-up, and that pop-up has Close instead of Leave, which
+// keeps the record hidden and the rest of the page in use.
 // The status is read each time a page with the record opens. A read that fails, or a reply that can't be read, keeps
 // the record hidden and says so, with a way to try again.
 import React, { useCallback, useEffect, useState } from "react";
@@ -25,8 +28,11 @@ export const leavePage = () => {
   else window.location.assign("/");
 };
 
-export default function VetDisclaimerGate({ children, frame = (inner) => inner, onLeave = leavePage, testid = "vet-disclaimer" }) {
+export const DISCLAIMER_OPEN = "Read and agree";
+
+export default function VetDisclaimerGate({ children, frame = (inner) => inner, onLeave = leavePage, auto = true, testid = "vet-disclaimer" }) {
   const [shown, setShown] = useState(null);       // the server's answer: { due, version, paragraphs, text_sha256 }
+  const [opened, setOpened] = useState(false);    // with `auto` off: the person opened the pop-up
   const [failed, setFailed] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [ticked, setTicked] = useState(false);
@@ -68,7 +74,16 @@ export default function VetDisclaimerGate({ children, frame = (inner) => inner, 
 
   return (
     <>
-      {frame(<p className="text-[15px] text-equine-inkMuted" data-testid={`${testid}-hidden`}>{DISCLAIMER_HIDDEN}</p>)}
+      {frame(
+        <div>
+          <p className="text-[15px] text-equine-inkMuted" data-testid={`${testid}-hidden`}>{DISCLAIMER_HIDDEN}</p>
+          {!auto && (
+            <button type="button" onClick={() => { setError(""); setOpened(true); }}
+              className="btn-secondary text-sm !py-2 !px-3 mt-2 min-h-[44px]" data-testid={`${testid}-open`}>{DISCLAIMER_OPEN}</button>
+          )}
+        </div>,
+      )}
+      {(auto || opened) && (
       <AlertDialog open onOpenChange={() => {}}>
         <AlertDialogContent onEscapeKeyDown={(e) => e.preventDefault()} data-testid={testid} data-due={shown.due}
           className="bg-equine-black border border-equine-hairline text-equine-ivory max-w-2xl max-h-[90vh] flex flex-col rounded-xl">
@@ -85,12 +100,16 @@ export default function VetDisclaimerGate({ children, frame = (inner) => inner, 
           </label>
           {error && <p role="alert" className="text-[14px] text-equine-clay" data-testid={`${testid}-error`}>{error}</p>}
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
-            <button type="button" onClick={onLeave} className="btn-secondary" data-testid={`${testid}-leave`}>Leave this page</button>
+            {auto
+              ? <button type="button" onClick={onLeave} className="btn-secondary" data-testid={`${testid}-leave`}>Leave this page</button>
+              : <button type="button" onClick={() => { setOpened(false); setTicked(false); }} className="btn-secondary"
+                  data-testid={`${testid}-close`}>Close</button>}
             <button type="button" onClick={agree} disabled={!ticked || sending} className="btn-primary disabled:opacity-50"
               data-testid={`${testid}-agree`}>{sending ? "Saving…" : "Agree"}</button>
           </div>
         </AlertDialogContent>
       </AlertDialog>
+      )}
     </>
   );
 }
