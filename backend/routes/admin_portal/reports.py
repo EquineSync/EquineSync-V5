@@ -52,6 +52,8 @@ REPORTS_CSV_ROLES = {
 
 REPORTS_WINDOWS = {"7d": 7, "30d": 30, "90d": 90}
 REPORTS_CSV_TYPES = {"users", "facilities", "subscriptions", "usage"}
+# What the CSV says for a number it could not read. Never 0, and never a missing line.
+CSV_NOT_AVAILABLE = "not available"
 
 
 def _require_reports_read(u: Dict[str, Any]) -> None:
@@ -82,14 +84,6 @@ def register(router, ctx) -> None:
     db = ctx.db
     get_current_user = ctx.get_current_user
     logger = ctx.logger
-
-    async def _safe(coro):
-        # Still used by the CSV export, which is unchanged by P01-G.
-        try:
-            return await coro
-        except Exception:  # pragma: no cover - defensive
-            logger.exception("admin.portal.report metric failed")
-            return None
 
     # ADM-009 / P01-G: a read that fails is reported as None ("unavailable"), named in
     # ``_unavailable`` and counted in ``_coverage``; it is never substituted with 0 or {}.
@@ -287,87 +281,59 @@ def register(router, ctx) -> None:
         import csv
         import io as _io
 
-        buf = _io.StringIO()
-        writer = csv.writer(buf)
+        ms = _metrics("export")
+        lines: List[List[Any]] = []
 
+        async def count(name: str, read) -> None:
+            value = await ms.get(name, read)
+            lines.append([name, CSV_NOT_AVAILABLE if value is None else int(value)])
+
+        async def breakdown(prefix: str, collection, field: str, blank: str) -> None:
+            # Read to the end before any line is added: a part of it would read as the whole.
+            async def read():
+                found = []
+                async for row in collection.aggregate([{"$group": {"_id": f"${field}", "n": {"$sum": 1}}}]):
+                    # Stripe-shaped value scrub on any stringified field.
+                    label = _scrub_text(str(row.get("_id") or blank)) or blank
+                    found.append([f"{prefix}_{label}", int(row.get("n") or 0)])
+                return found
+
+            name = f"{prefix}_breakdown"
+            found = await ms.get(name, read())
+            lines.extend([[name, CSV_NOT_AVAILABLE]] if found is None else found)
+
+        new = {"created_at": {"$gte": since_iso}}
         if t == "users":
-            writer.writerow(["metric", "value"])
-            total = await _safe(db.users.count_documents({})) or 0
-            new_in_window = await _safe(
-                db.users.count_documents({"created_at": {"$gte": since_iso}})
-            ) or 0
-            pending = await _safe(
-                db.users.count_documents({"role_status": "pending_review"})
-            ) or 0
-            writer.writerow(["total_users", int(total)])
-            writer.writerow([f"new_users_{window}", int(new_in_window)])
-            writer.writerow(["pending_review_users", int(pending)])
-            # By role
-            pipeline = [{"$group": {"_id": "$role", "n": {"$sum": 1}}}]
-            async for row in db.users.aggregate(pipeline):
-                role_label = _scrub_text(str(row.get("_id") or "unknown")) or "unknown"
-                writer.writerow([f"role_{role_label}", int(row.get("n") or 0)])
+            await count("total_users", db.users.count_documents({}))
+            await count(f"new_users_{window}", db.users.count_documents(new))
+            await count("pending_review_users", db.users.count_documents({"role_status": "pending_review"}))
+            await breakdown("role", db.users, "role", "unknown")
 
         elif t == "facilities":
-            writer.writerow(["metric", "value"])
-            total = await _safe(db.barns.count_documents({})) or 0
-            new_in_window = await _safe(
-                db.barns.count_documents({"created_at": {"$gte": since_iso}})
-            ) or 0
-            writer.writerow(["total_facilities", int(total)])
-            writer.writerow([f"new_facilities_{window}", int(new_in_window)])
-            pipeline = [{"$group": {"_id": "$status", "n": {"$sum": 1}}}]
-            async for row in db.barns.aggregate(pipeline):
-                status_label = _scrub_text(str(row.get("_id") or "active")) or "active"
-                writer.writerow([f"status_{status_label}", int(row.get("n") or 0)])
+            await count("total_facilities", db.barns.count_documents({}))
+            await count(f"new_facilities_{window}", db.barns.count_documents(new))
+            await breakdown("status", db.barns, "status", "active")
 
         elif t == "subscriptions":
-            writer.writerow(["metric", "value"])
-            total = await _safe(db.subscriptions.count_documents({})) or 0
-            new_in_window = await _safe(
-                db.subscriptions.count_documents({"created_at": {"$gte": since_iso}})
-            ) or 0
-            writer.writerow(["total_subscriptions", int(total)])
-            writer.writerow([f"new_subscriptions_{window}", int(new_in_window)])
-            pipeline = [{"$group": {"_id": "$status", "n": {"$sum": 1}}}]
-            async for row in db.subscriptions.aggregate(pipeline):
-                # Stripe-shaped value scrub on any stringified field.
-                status_label = _scrub_text(str(row.get("_id") or "unknown")) or "unknown"
-                writer.writerow([f"status_{status_label}", int(row.get("n") or 0)])
-            pipeline = [{"$group": {"_id": "$tier", "n": {"$sum": 1}}}]
-            async for row in db.subscriptions.aggregate(pipeline):
-                tier_label = _scrub_text(str(row.get("_id") or "unknown")) or "unknown"
-                writer.writerow([f"tier_{tier_label}", int(row.get("n") or 0)])
+            await count("total_subscriptions", db.subscriptions.count_documents({}))
+            await count(f"new_subscriptions_{window}", db.subscriptions.count_documents(new))
+            await breakdown("status", db.subscriptions, "status", "unknown")
+            # The plan field every subscription writer uses, as in the report on the screen.
+            await breakdown("tier", db.subscriptions, "plan_tier_code", "unknown")
 
         else:  # usage
-            writer.writerow(["metric", "value"])
-            new_users = await _safe(
-                db.users.count_documents({"created_at": {"$gte": since_iso}})
-            ) or 0
-            new_facilities = await _safe(
-                db.barns.count_documents({"created_at": {"$gte": since_iso}})
-            ) or 0
-            new_horses = await _safe(
-                db.horses.count_documents({"created_at": {"$gte": since_iso}})
-            ) or 0
-            audit_events = await _safe(
-                db.audit_log.count_documents({"ts": {"$gte": since_iso}})
-            ) or 0
-            denied_events = await _safe(
-                db.audit_log.count_documents({"ts": {"$gte": since_iso}, "outcome": "denied"})
-            ) or 0
-            new_tickets = await _safe(
-                db.support_tickets.count_documents({"created_at": {"$gte": since_iso}})
-            ) or 0
-            for k, v in (
-                (f"new_users_{window}", new_users),
-                (f"new_facilities_{window}", new_facilities),
-                (f"new_horses_{window}", new_horses),
-                (f"audit_events_{window}", audit_events),
-                (f"denied_events_{window}", denied_events),
-                (f"new_support_tickets_{window}", new_tickets),
-            ):
-                writer.writerow([k, int(v)])
+            await count(f"new_users_{window}", db.users.count_documents(new))
+            await count(f"new_facilities_{window}", db.barns.count_documents(new))
+            await count(f"new_horses_{window}", db.horses.count_documents(new))
+            await count(f"audit_events_{window}", db.audit_log.count_documents({"ts": {"$gte": since_iso}}))
+            await count(f"denied_events_{window}",
+                        db.audit_log.count_documents({"ts": {"$gte": since_iso}, "outcome": "denied"}))
+            await count(f"new_support_tickets_{window}", db.support_tickets.count_documents(new))
+
+        buf = _io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(["metric", "value"])
+        writer.writerows(lines)
 
         csv_text = buf.getvalue()
         # Defense-in-depth: scrub Stripe-shaped values from the final
@@ -380,7 +346,7 @@ def register(router, ctx) -> None:
             resource_type="admin_portal",
             resource_id=f"reports.export.{t}",
             outcome="success", status_code=200,
-            metadata={"type": t, "window": window, "bytes": len(csv_text)},
+            metadata={"type": t, "window": window, "bytes": len(csv_text), "partial": ms.partial},
         )
         return Response(
             content=csv_text,
