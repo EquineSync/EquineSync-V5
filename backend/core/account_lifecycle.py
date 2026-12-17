@@ -405,6 +405,8 @@ _ACCOUNT_CONSENT_EXPORT_FIELDS = (
 )
 # #1587 PR 5a: an agreement given at sign-in also says where the person stood before it.
 _ACCOUNT_TERMS_ACCEPTANCE_EXPORT_FIELDS = _ACCOUNT_CONSENT_EXPORT_FIELDS + ("prior_state",)
+# #1588: an agreement to the emergency vet Authorization Record disclaimer (core/vet_authorization_disclaimer).
+_ACCOUNT_VET_DISCLAIMER_EXPORT_FIELDS = ("version", "agreed_at", "text_sha256", "ip")
 
 
 def _export_account_fields(
@@ -435,6 +437,8 @@ def _account_export_row(user: Dict[str, Any]) -> Dict[str, Any]:
         ("profile", _ACCOUNT_PROFILE_EXPORT_FIELDS, _ACCOUNT_PROFILE_EXPORT_LIST_FIELDS),
         ("signup_consent", _ACCOUNT_CONSENT_EXPORT_FIELDS, ()),
         ("terms_acceptance", _ACCOUNT_TERMS_ACCEPTANCE_EXPORT_FIELDS, ()),
+        ("emergency_vet_disclaimer_full", _ACCOUNT_VET_DISCLAIMER_EXPORT_FIELDS, ()),
+        ("emergency_vet_disclaimer_short", _ACCOUNT_VET_DISCLAIMER_EXPORT_FIELDS, ()),
     ):
         if key not in user:
             continue

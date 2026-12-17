@@ -73,6 +73,9 @@ USER_SECRET_FIELDS = frozenset({
     "signup_consent",
     # #1587 PR 5a: an agreement given at sign-in holds the IP too, and is returned the same way.
     "terms_acceptance",
+    # #1588: agreements to the emergency vet Authorization Record disclaimer hold the IP too, returned the same way.
+    "emergency_vet_disclaimer_full",
+    "emergency_vet_disclaimer_short",
 })
 
 
