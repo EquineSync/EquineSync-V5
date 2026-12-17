@@ -475,6 +475,10 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     in_barn = {"barn_id": barn_id}
     # The client record the barn keeps about the person: the one linked to their account (the same fields as their own
     # owner read, routes/care.py). An email alone never links a record (core/owner_record_links.py).
+    # #1597: the person's approvals of a barn's or trainer's emergency care clause (which version, its words' hash, when,
+    # and the internet address they approved from), wherever the barn is.
+    await section("emergency_care_clause_approvals", "emergency_care_clause_approvals", {"user_id": uid},
+                  shape=lambda r: _only(r, ("party", "party_id", "version", "sha256", "approved_at", "ip")))
     await section("owners", "owners", {**in_barn, "$or": [{"user_id": uid}, {"owner_user_id": uid}, {"account_user_id": uid},
                                                          {"linked_user_id": uid}, {"user_ids": uid}]},
                   shape=lambda r: _only(r, _OWNER_FIELDS))
