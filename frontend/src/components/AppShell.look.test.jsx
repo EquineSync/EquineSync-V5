@@ -8,7 +8,7 @@ import { api } from "../lib/api";
 import AppShell from "./AppShell";
 
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
-jest.mock("./Sidebar", () => () => <nav />);
+jest.mock("./Sidebar", () => function MockSidebar() { return <nav data-testid="menu-look">{jest.requireActual("../lib/looks").useLook({})}</nav>; });
 jest.mock("./ProfileMenu", () => () => <button>Profile menu</button>);
 jest.mock("./NotificationsBell", () => () => <button>Notifications</button>);
 jest.mock("../lib/api", () => ({
@@ -18,7 +18,8 @@ jest.mock("../lib/api", () => ({
   tokens: { getAccess: () => "synthetic-access" },
   subscribeAuthorityChanges: () => () => {},
 }));
-jest.mock("../lib/edgeSwipe", () => ({ attachEdgeSwipe: () => () => {} }));
+let mockSwipe;
+jest.mock("../lib/edgeSwipe", () => ({ attachEdgeSwipe: (_, handlers) => { mockSwipe = handlers; return () => {}; } }));
 jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
 
 beforeEach(() => { sessionStorage.clear(); api.get.mockRejectedValue(new Error("offline")); });
@@ -48,6 +49,7 @@ test("a person who has not chosen is asked, and a look they try shows until they
   await act(async () => {});
   fireEvent.click(screen.getByRole("radio", { name: /^Lagoon/ }));
   expect(look()).toBe("lagoon");
+  expect(screen.getByTestId("menu-look")).toHaveTextContent("lagoon");
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
   expect(look()).toBe("lilac");
 });
@@ -60,7 +62,7 @@ test.each([["has chosen", "lagoon", {}], ["must pay first", undefined, { choose_
     expect(screen.queryByTestId("look-first-choice")).toBeNull();
   });
 
-test.each(["/incidents", "/incidents?incidentId=i1", "/emergency-contacts", "/emergency-workflows"])(
+test.each(["/incidents", "/incidents?incidentId=i1", "/emergency-contacts", "/emergency-workflows", "/care/help", "/billing/success"])(
   "nothing opens over %s; the next ordinary page asks", async (at) => {
     signIn(undefined, { choose_look: true });
     render(shell(at));
@@ -83,4 +85,30 @@ test("a saved look stays when the account could not be read again, until the acc
   signIn("blue-grey");
   await act(async () => { rerender(shell()); });
   expect(look()).toBe("blue-grey");
+});
+
+test("going to an emergency page while trying a look puts the account's look back", async () => {
+  signIn(undefined, { choose_look: true });
+  render(shell());
+  await act(async () => {});
+  fireEvent.click(screen.getByRole("radio", { name: /^Lagoon/ }));
+  await act(async () => { go("/incidents"); });
+  expect(screen.queryByTestId("look-first-choice")).toBeNull();
+  expect(look()).toBe("lilac");
+});
+
+test("on a phone, a swipe does not open the menu over the choice", async () => {
+  const media = window.matchMedia;
+  window.matchMedia = () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} });
+  try {
+    signIn(undefined, { choose_look: true });
+    render(shell());
+    await act(async () => {});
+    await act(async () => { mockSwipe.onOpen(); });
+    expect(screen.getAllByRole("dialog")).toEqual([screen.getByTestId("look-first-choice")]);
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await act(async () => { mockSwipe.onOpen(); });
+    expect(screen.getByRole("dialog")).not.toBe(null);
+    expect(screen.queryByTestId("look-first-choice")).toBeNull();
+  } finally { window.matchMedia = media; }
 });

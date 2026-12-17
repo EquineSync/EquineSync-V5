@@ -11,7 +11,7 @@ import { activeBarn, api, sessionIdentity, subscribeAuthorityChanges, tokens } f
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { activeNavigationItem, mobileNavigationShortcuts } from "../lib/navigationItems";
 import { isNativeShell } from "../lib/nativeShell";
-import { applyLook, clearLook, lookFor } from "../lib/looks";
+import { applyLook, clearLook, lookFor, LookContext } from "../lib/looks";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
 import { keepSearchForReturn, noteSearchLocation, recheckSearchForReturn, takeSearchForReturn } from "../lib/searchReturn";
 import { ROLE_GROUPS, STAFF_ROLES, canAccessRole } from "../lib/permissions";
@@ -22,7 +22,7 @@ import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
 import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
 import MissingAgesPrompt from "./MissingAgesPrompt";
-import LookFirstChoice, { isEmergencyPage } from "./LookFirstChoice";
+import LookFirstChoice, { holdsLookChoice } from "./LookFirstChoice";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./ui/sheet";
 
 const MIN_SEARCH_LENGTH = 2;
@@ -284,7 +284,10 @@ export default function AppShell() {
     if (desktop) return undefined;
     return attachEdgeSwipe(document, {
       isOpen: () => openRef.current,
-      onOpen: () => { setDrawerFromMore(false); setOpen(true); },
+      onOpen: () => {
+        if (document.querySelector('[role="dialog"][data-state="open"]')) return;   // the menu would cover an open dialog
+        setDrawerFromMore(false); setOpen(true);
+      },
       onClose: () => setOpen(false),
     });
   }, [desktop]);
@@ -521,6 +524,7 @@ export default function AppShell() {
 
 
   return (
+    <LookContext.Provider value={look}>
     <Sheet open={open && !desktop} onOpenChange={setOpen}>
     <div className="flex h-screen bg-equine-black text-equine-ivory">
       {desktop ? <Sidebar /> : (
@@ -652,7 +656,7 @@ export default function AppShell() {
         {!user?.birthdate_required && <RiderBirthdatePrompt />}
         {!user?.payment_required && <MissingAgesPrompt />}
         {/* After the required steps: terms and date of birth come before the shell, payment is here. */}
-        {user?.choose_look && !user.payment_required && !isEmergencyPage(location.pathname) && <LookFirstChoice key={user.id} onTry={setTrying} />}
+        {user?.choose_look && !user.payment_required && !holdsLookChoice(location.pathname) && <LookFirstChoice key={user.id} onTry={setTrying} />}
         <ConnectionBanner />
 
         <main className="flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
@@ -682,6 +686,7 @@ export default function AppShell() {
       </div>
     </div>
     </Sheet>
+    </LookContext.Provider>
   );
 }
 

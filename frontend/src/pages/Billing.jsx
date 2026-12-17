@@ -23,7 +23,7 @@ import AiInvoiceDraftPanel from "../components/AiInvoiceDraftPanel";
 import { invoiceDraftSubtotal, validateInvoiceDraftLine } from "../lib/invoiceDraftLines";
 import { invoiceFinancialProjection, invoiceMoney, recordedPaymentSummary } from "../lib/invoiceFinancialProjection";
 import { useAuth } from "../context/AuthContext";
-import { lookFor } from "../lib/looks";
+import { useLook } from "../lib/looks";
 import { isMinorAccount } from "../lib/billingAccess";
 import InvoiceDraftAttachments from "../components/InvoiceDraftAttachments";
 import InvoiceAttachments, { InvoiceAttachmentReview, invoiceAttachmentList } from "../components/InvoiceAttachments";
@@ -801,6 +801,7 @@ export default function Billing() {
 }
 
 function BillingWorkspace({ user }) {
+  const look = useLook(user);
   const [invoices, setInvoices] = useState([]);
   const [invoiceLoadStatus, setInvoiceLoadStatus] = useState("loading");
   const [draftFocus, setDraftFocus] = useState(null);
@@ -926,7 +927,7 @@ function BillingWorkspace({ user }) {
 
   return (
     <div data-testid="billing-page">
-      <div className="mb-4"><Logo size={68} circuits={lookFor(user)} /></div>
+      <div className="mb-4"><Logo size={68} circuits={look} /></div>
       <PageHeader eyebrow="Finance" title="Billing & Revenue" subtitle="Invoice status, overdue alerts and revenue per owner and horse." />
       <Link className="btn-secondary inline-block my-3" to="/billing/trainer-agreements">Trainer agreements</Link>
 

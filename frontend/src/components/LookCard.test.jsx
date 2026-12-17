@@ -34,7 +34,7 @@ test("a second choice waits for the first", async () => {
   mockRefreshMe.mockResolvedValue(null);
   render(<LookCard />);
   fireEvent.click(pick("Lagoon"));
-  fireEvent.click(pick("Blue-grey"));
+  fireEvent.click(pick("Blue-gray"));
   expect(api.put).toHaveBeenCalledTimes(1);
   await act(async () => { finish({ data: {} }); });
 });
@@ -42,7 +42,7 @@ test("a second choice waits for the first", async () => {
 test("a save that fails leaves the current choice and says why", async () => {
   api.put.mockRejectedValue({ response: { status: 503 } });
   render(<LookCard />);
-  fireEvent.click(pick("Blue-grey"));
+  fireEvent.click(pick("Blue-gray"));
   expect(await screen.findByRole("alert")).toHaveTextContent("Your colors were not saved. Try again.");
   expect(pick("Lilac")).toBeChecked();
   expect(mockRefreshMe).not.toHaveBeenCalled();
@@ -52,6 +52,6 @@ test("saved, but the account could not be read again: it says when the colors wi
   api.put.mockResolvedValue({ data: { app_look: "blue-grey" } });
   mockRefreshMe.mockResolvedValue(null);
   render(<LookCard />);
-  fireEvent.click(pick("Blue-grey"));
+  fireEvent.click(pick("Blue-gray"));
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved. Your new colors show the next time you open EquineSync."));
 });

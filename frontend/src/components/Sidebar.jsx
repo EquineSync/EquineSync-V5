@@ -11,7 +11,7 @@ import { Logo } from "./Logo";
 import HorseshoeIcon from "./icons/HorseshoeIcon";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
-import { lookFor } from "../lib/looks";
+import { useLook } from "../lib/looks";
 import { activeNavigationItem } from "../lib/navigationItems";
 import { useSidebarNavigation } from "./useSidebarNavigation";
 import ProfileMenu from "./ProfileMenu";
@@ -102,6 +102,7 @@ function SidebarWithNavigation({ onNavigate }) {
 
 function SidebarView({ navigation, onNavigate }) {
   const { user } = useAuth();
+  const look = useLook(user);
   const canReview = REVIEW_ROLES.includes(user?.role);
   const [pendingCount, setPendingCount] = useState(0);
   const { pathname, key: locationKey } = useLocation();
@@ -199,7 +200,7 @@ function SidebarView({ navigation, onNavigate }) {
     <aside className="h-full w-[290px] bg-equine-menu border-r border-equine-menuEdge flex flex-col text-equine-ink" data-testid="sidebar">
       {/* Header */}
       <div className="px-6 pt-7 pb-5 border-b border-equine-menuEdge" style={{ paddingTop: "max(1.75rem, env(safe-area-inset-top))" }}>
-        <Logo circuits={lookFor(user)} />
+        <Logo circuits={look} />
       </div>
 
       {/* Nav sections */}

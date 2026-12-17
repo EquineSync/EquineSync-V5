@@ -21,7 +21,7 @@ import OwnerUpcomingCard from "../components/OwnerUpcomingCard";
 import { MyLeaseeAccessCard } from "../components/LeaseeGrantsPanel";
 import { MyLedgerAccessCard } from "../components/HorseLedgerAccessPanel";
 import { useAuth } from "../context/AuthContext";
-import { lookFor } from "../lib/looks";
+import { useLook } from "../lib/looks";
 import { CalendarDays, Heart, X, Check } from "lucide-react";
 import { toast } from "sonner";
 import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
@@ -53,6 +53,7 @@ const normalizeItems = (data) => (Array.isArray(data) ? data : data?.items || []
 export default function OwnerPortal() {const {user}=useAuth();return <OwnerPortalWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id,user?.role])}/>;}
 function OwnerPortalWorkspace() {
   const { user } = useAuth();
+  const look = useLook(user);
   const { hash, search } = useLocation();
   const linkedHorse = new URLSearchParams(search).get("horse");
   useEffect(() => {
@@ -131,7 +132,7 @@ function OwnerPortalWorkspace() {
 
   return (
     <div data-testid="owner-portal-page">
-      <div className="mb-5"><Logo size={68} circuits={lookFor(user)} /></div>
+      <div className="mb-5"><Logo size={68} circuits={look} /></div>
       <PageHeader
         eyebrow="Concierge"
         title="Owner Portal"

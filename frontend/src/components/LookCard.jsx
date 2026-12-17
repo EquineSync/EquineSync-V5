@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Palette } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
-import { lookFor } from "../lib/looks";
+import { useLook } from "../lib/looks";
 import LookOptions from "./LookOptions";
 import { Card } from "./Primitives";
 
@@ -14,7 +14,7 @@ export default function LookCard({ className = "" }) {
   const [notice, setNotice] = useState(null);
   const live = useRef(true);
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
-  const current = lookFor(user);
+  const current = useLook(user);
 
   const choose = async (look) => {
     if (saving || look.id === current) return;

@@ -108,7 +108,7 @@ and are the extended palette's tokens in `docs/brand/brand-colors.json`.
 ### Colours in the app
 
 Each person picks their own colours for the signed-in app (approved 17 Dec 2026). The app offers the
-choice when they first sign in, after any step they must finish first, and Settings changes it any
+choice when they first sign in, after any step they must finish first and never over an emergency page, and Settings changes it any
 time. It is kept on their account, so every device they sign in on shows it.
 
 | Look | Main button | Chosen items and links | Menu | Logo in the menu |

@@ -33,12 +33,12 @@ test("the button saves the picked look once, reads the account again and closes"
   fireEvent.click(pick("Lagoon"));
   fireEvent.click(screen.getByRole("button", { name: "Use Lagoon" }));
   fireEvent.click(screen.getByRole("button", { name: "Saving…" }));
-  fireEvent.click(pick("Blue-grey"));
+  fireEvent.click(pick("Blue-gray"));
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
   expect(screen.getByRole("dialog")).toBeInTheDocument();
   expect(pick("Lagoon")).toBeChecked();
   await act(async () => { finish({ data: { app_look: "lagoon" } }); });
-  expect(api.put.mock.calls).toEqual([["/account/look", { look: "lagoon" }]]);
+  expect(api.put.mock.calls).toEqual([["/account/look", { look: "lagoon" }, { timeout: 15000 }]]);
   expect(mockRefreshMe).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(onTry).toHaveBeenLastCalledWith("lagoon");
@@ -55,9 +55,9 @@ test("a save that fails says so, stays open, and can be tried again or left", as
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-test("saved, but the account could not be read again: it closes and the saved look stays on screen", async () => {
+test("saved, but the account is slow to read again: it closes and the saved look stays on screen", async () => {
   api.put.mockResolvedValue({ data: {} });
-  mockRefreshMe.mockResolvedValue(null);
+  mockRefreshMe.mockReturnValue(new Promise(() => {}));
   const { unmount } = open();
   fireEvent.click(pick("Lagoon"));
   fireEvent.click(screen.getByRole("button", { name: "Use Lagoon" }));

@@ -14,8 +14,10 @@ const askedKey = (id) => `look-asked:${id}`;
 const askedThisVisit = (id) => { try { return sessionStorage.getItem(askedKey(id)) === "1"; } catch { return false; } };
 const rememberAsked = (id) => { try { sessionStorage.setItem(askedKey(id), "1"); } catch { /* it is asked again */ } };
 
-// Somebody's first time in the app can be a tap on an emergency notification: nothing is put over these pages.
-export const isEmergencyPage = (pathname) => /^\/(incidents|emergency-contacts|emergency-workflows)(\/|$)/.test(pathname);
+// Nothing is put over these pages; the next one offers the choice. Somebody's first time in the app can be a tap on an
+// emergency notification, and a new owner comes back from paying to the page that says it worked.
+export const holdsLookChoice = (pathname) =>
+  /^\/(incidents|emergency-contacts|emergency-workflows|care\/help|billing\/success)(\/|$)/.test(pathname);
 
 export default function LookFirstChoice({ onTry }) {
   const { user, refreshMe } = useAuth();
@@ -40,7 +42,7 @@ export default function LookFirstChoice({ onTry }) {
     if (saving) return;
     setSaving(true); setFailed(null);
     try {
-      await api.put("/account/look", { look: picked });
+      await api.put("/account/look", { look: picked }, { timeout: 15000 });   // a stalled save says so, with a way out
     } catch (err) {
       const detail = err?.response?.data?.detail;
       setFailed(typeof detail === "string" ? detail : "Your colors were not saved. Try again.");
@@ -49,8 +51,8 @@ export default function LookFirstChoice({ onTry }) {
     }
     saved.current = true;
     onTry(picked);
-    await refreshMe();
-    close();
+    close();       // saved: a slow read of the account does not hold the person here
+    refreshMe();
   };
 
   if (closed) return null;
