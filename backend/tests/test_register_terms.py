@@ -74,7 +74,8 @@ STALE = {"terms_version": "2026-01-01", "privacy_version": "2026-02-02"}
 def _register(client, **over):
     body = {"email": f"reg_{uuid.uuid4().hex[:10]}@example.com", "password": "securepass1", "full_name": "Reg Person",
             **over}
-    return client.post("/api/auth/register", json=body)
+    # A browser string unlike the test client's address ("testclient"), so the receipt's address can't be the browser.
+    return client.post("/api/auth/register", json=body, headers={"User-Agent": "fixture-browser/1.0"})
 
 
 # ------------------------------------------------------------------ switch off: today's behaviour
