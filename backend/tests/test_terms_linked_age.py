@@ -163,3 +163,15 @@ def test_the_payment_gate_reads_the_linked_age_too(client, isolated_app_database
     _hold_on(monkeypatch)
     r = _call(client, "/api/horses", headers)
     assert r.status_code == 402, r.text
+
+
+def test_with_the_prompt_alone_the_reminder_and_the_agreement_read_the_linked_age(
+        client, isolated_app_database, monkeypatch, reads):
+    """Without the hold, sign-in reads nothing more, so /auth/me and the agreement read the profile themselves."""
+    monkeypatch.setenv("IDENTITY_FEATURES", "barn_staff_end, terms_prompt")
+    headers = _login(isolated_app_database, "prompt_only_teen", profile={"birthdate": TEEN})
+    assert client.get(CONTEXT, headers=headers).status_code == 200
+    assert reads.seen == []                                                   # no read on an ordinary request
+    assert _me(client, headers)["terms_status"] == {"state": "not_asked", **CURRENT}
+    refused = client.post("/api/auth/terms/accept", headers=headers, json=ACCEPT)
+    assert refused.status_code == 403 and refused.json()["detail"]["code"] == "terms_not_asked", refused.text
