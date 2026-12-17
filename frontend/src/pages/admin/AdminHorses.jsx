@@ -9,6 +9,7 @@ import React, { useEffect, useState } from "react";
 import { Activity, AlertTriangle, Search, Shield, X } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
+import AdminTableScroll from "./AdminTableScroll";
 import UserStatusBadge from "./UserStatusBadge";
 
 const STATUS_OPTIONS = ["", "active", "inactive", "archived"];
@@ -278,40 +279,44 @@ export default function AdminHorses() {
           </div>
         )}
         {items && items.length > 0 && (
-          <table className="hidden md:table w-full text-[13px]" data-testid="admin-horses-table">
-            <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
-              <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
-                <th className="px-4 py-3 font-medium">Horse</th>
-                <th className="px-4 py-3 font-medium hidden md:table-cell">Facility</th>
-                <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium hidden md:table-cell">Breed</th>
-                <th className="px-4 py-3 font-medium hidden lg:table-cell">Created</th>
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((h) => (
-                <tr
-                  key={h.id}
-                  data-testid={`admin-horses-row-${h.id}`}
-                  onClick={() => setOpenHorseId(h.id)}
-                  className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer"
-                >
-                  <td className="px-4 py-3">
-                    <div className="text-equinesync-graphite font-medium">{h.name || "-"}</div>
-                    <div className="text-equinesync-graphite/55 text-[11.5px]">{h.id}</div>
-                  </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">
-                    {h.barn_name || h.barn_id || "-"}
-                  </td>
-                  <td className="px-4 py-3">
-                    <UserStatusBadge value={h.status || "active"} />
-                  </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">{h.breed || "-"}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden lg:table-cell">{formatTs(h.created_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="hidden md:block">
+            <AdminTableScroll label="Horses table">
+              <table className="hidden md:table w-full text-[13px]" data-testid="admin-horses-table">
+                <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
+                  <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
+                    <th className="px-4 py-3 font-medium">Horse</th>
+                    <th className="px-4 py-3 font-medium hidden md:table-cell">Facility</th>
+                    <th className="px-4 py-3 font-medium">Status</th>
+                    <th className="px-4 py-3 font-medium hidden md:table-cell">Breed</th>
+                    <th className="px-4 py-3 font-medium">Created</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {items.map((h) => (
+                    <tr
+                      key={h.id}
+                      data-testid={`admin-horses-row-${h.id}`}
+                      onClick={() => setOpenHorseId(h.id)}
+                      className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer"
+                    >
+                      <td className="px-4 py-3">
+                        <div className="text-equinesync-graphite font-medium">{h.name || "-"}</div>
+                        <div className="text-equinesync-graphite/55 text-[11.5px]">{h.id}</div>
+                      </td>
+                      <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">
+                        {h.barn_name || h.barn_id || "-"}
+                      </td>
+                      <td className="px-4 py-3">
+                        <UserStatusBadge value={h.status || "active"} />
+                      </td>
+                      <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">{h.breed || "-"}</td>
+                      <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(h.created_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </AdminTableScroll>
+          </div>
         )}
         {items && items.length > 0 && (
           <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex flex-col sm:flex-row justify-between items-stretch sm:items-center gap-3 text-[11.5px] text-equinesync-graphite/55"

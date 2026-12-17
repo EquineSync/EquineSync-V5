@@ -6,6 +6,7 @@ import { MemoryRouter } from "react-router-dom";
 import AdminApprovals from "./AdminApprovals";
 import AdminBilling from "./AdminBilling";
 import AdminFacilities from "./AdminFacilities";
+import AdminHorses from "./AdminHorses";
 import AdminSubscriptionHealth from "./AdminSubscriptionHealth";
 import AdminSubscriptions from "./AdminSubscriptions";
 import AdminSupport from "./AdminSupport";
@@ -45,6 +46,7 @@ it.each([
   ["subscriptions", "Subscriptions table", <AdminSubscriptions />, "admin-subscriptions-table", null],
   ["support", "Support tickets table", <AdminSupport />, "admin-support-table", null],
   ["facilities", "Facilities table", <AdminFacilities />, "admin-facilities-table", null],
+  ["horses", "Horses table", <AdminHorses />, "admin-horses-table", null],
   ["payments", "Payments table", <AdminBilling />, "admin-billing-payments-table", "payments"],
   ["webhook events", "Webhook events table", <AdminBilling />, "admin-billing-events-table", "events"],
   ["dunning", "Dunning table", <AdminBilling />, "admin-billing-dunning-table", "dunning"],
@@ -81,6 +83,23 @@ it.each([["payments", 3], ["events", 1], ["dunning", 2]])("each date in the Bill
   const dates = screen.getAllByText(/^Dec \d+, 2026/);
   expect(dates).toHaveLength(count);
   dates.forEach((el) => expect(el).toHaveClass("whitespace-nowrap"));
+});
+
+// Cards stand in for this table below 768 px. Above that it must show Created, which the horse's drawer leaves out.
+it("the Horses table shows when a horse was added wherever the table itself shows", async () => {
+  await open(<AdminHorses />);
+  const table = within(await screen.findByTestId("admin-horses-table"));
+  const at = table.getAllByRole("columnheader").findIndex((th) => th.textContent === "Created");
+  expect(table.getAllByRole("cell")[at]).toHaveClass("whitespace-nowrap");
+  [table.getAllByRole("columnheader")[at], table.getAllByRole("cell")[at]].forEach((el) =>
+    expect(el.className).not.toMatch(/(^|[\s:])!?(hidden|invisible|collapse|(not-)?sr-only|opacity-\S+|table-cell)(?=\s|$)/));
+});
+
+it("the Horses scroll area is not a keyboard stop below 768 px, where cards replace the table", async () => {
+  await open(<AdminHorses />);
+  const scroll = screen.getByRole("region", { name: "Horses table" });
+  expect(scroll.parentElement).toHaveClass("hidden", "md:block");
+  expect(scroll.parentElement).not.toContainElement(screen.getByTestId("admin-horses-mobile-cards"));
 });
 
 it("one account's payouts scroll inside their card too", async () => {
