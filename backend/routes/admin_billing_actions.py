@@ -3550,7 +3550,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return ended
 
             try:
-                ended = await comped_plans.run_recorded(db, end_and_record, ledger_id=entry["id"], act=act)
+                ended = await comped_plans.run_recorded(db, end_and_record, ledger_id=entry["id"], act=act,
+                                                        wrote_nothing=lambda result: result is None)
             except comped_plans.WriteUnconfirmed:
                 raise comped_plans.unconfirmed_answer()
             if ended is None:
@@ -3855,7 +3856,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return True
 
             try:
-                moved = await comped_plans.run_recorded(db, move_and_record, ledger_id=entry["id"], act=act)
+                moved = await comped_plans.run_recorded(db, move_and_record, ledger_id=entry["id"], act=act,
+                                                        wrote_nothing=lambda result: result is False)
             except comped_plans.WriteUnconfirmed:
                 raise comped_plans.unconfirmed_answer()
             except comped_plans.PointerMoved:
@@ -3907,7 +3909,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return ended
 
             try:
-                ended = await comped_plans.run_recorded(db, end_and_record, ledger_id=entry["id"], act=act)
+                ended = await comped_plans.run_recorded(db, end_and_record, ledger_id=entry["id"], act=act,
+                                                        wrote_nothing=lambda result: result is None)
             except comped_plans.WriteUnconfirmed:
                 raise comped_plans.unconfirmed_answer()
             if ended is None:

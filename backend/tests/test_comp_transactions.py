@@ -598,6 +598,68 @@ def test_the_same_end_sent_twice_at_once_ends_it_once(on_mongo, given, path, cha
     on_mongo(scenario)
 
 
+def _never_confirmed(calls):
+    """A commit whose every answer is lost before it reaches MongoDB: nothing is committed, and each try is counted."""
+    def commit(real):
+        async def lost(*args, **kwargs):
+            calls.append(True)
+            raise _unknown("the commit's answer was lost (injected)")
+        return lost
+    return commit
+
+
+@pytest.mark.parametrize("given,path,changed", [
+    (_with_a_comp, COMPS + "/comp_facility/end", "comp_changed"),
+    (_with_a_free_period, FREE_PERIODS + "/comp_facility/end", "free_period_changed"),
+], ids=["comp_end", "free_period_end"])
+def test_an_end_that_wrote_nothing_is_refused_even_when_its_commit_is_not_confirmed(on_mongo, given, path, changed):
+    """The third independent review: an end that found its plan changed writes nothing and has no ledger row, so an
+    unconfirmed commit sent it to the ledger read, which answered 503 "could not confirm" and audited it uncertain.
+    What the work wrote is known (nothing): it is refused, 409, recorded refused."""
+    async def scenario(db, api):
+        await given(db, api)
+        body = {"reason": "The pilot finished, back to free"}
+
+        async def the_same_end_lands_first():
+            async with api() as office:
+                assert (await office.post(path, json=body)).status_code == 200
+
+        calls = []
+        through = _Through(db, {("subscriptions", "update_one"): the_same_end_lands_first})
+        async with api(_Committing(through, _never_confirmed(calls))) as office:
+            second = await office.post(path, json=body)
+        assert second.status_code == 409 and second.json()["detail"]["code"] == changed, second.text
+        outcome = await db.audit_log.find_one({"action": {"$regex": r"\.end$"}, "metadata.phase": "outcome",
+                                               "outcome": {"$ne": "success"}})
+        assert outcome["outcome"] == "refused", outcome
+    on_mongo(scenario)
+
+
+def test_a_commit_that_ran_out_of_time_waiting_for_a_majority_is_not_sent_again(on_mongo):
+    """The third independent review: sending the commit again after MaxTimeMSExpired (each try waits up to 10s) could
+    hold a request for minutes. As the driver's own with_transaction, it is not sent again: the ledger row decides,
+    and an action not seen there answers 503 at once, to be sent again."""
+    from pymongo.errors import OperationFailure
+    calls = []
+
+    def commit(real):
+        async def timed_out(*args, **kwargs):
+            calls.append(True)
+            error = OperationFailure("operation exceeded time limit (injected)", code=50)
+            error._add_error_label("UnknownTransactionCommitResult")
+            raise error
+        return timed_out
+
+    async def scenario(db, api):
+        async with api(_Committing(db, commit)) as office:
+            unconfirmed = await office.post(COMPS, json={"plan_tier_code": "starter_barn", "barn_id": "facility",
+                                                         "reason": WHY})
+        assert unconfirmed.status_code == 503, unconfirmed.text
+        assert unconfirmed.json()["detail"]["code"] == "comp_write_unconfirmed"
+        assert len(calls) == 1
+    on_mongo(scenario)
+
+
 # --- at startup: the collections are made only when the database was reached -------------------------------------
 
 @pytest.mark.parametrize("billing_block,ensured", [(True, True), (False, False)])

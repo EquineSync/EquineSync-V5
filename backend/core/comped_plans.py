@@ -27,6 +27,7 @@ with it, and one of the two wins whole.
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, Optional, TypeVar
 
@@ -43,8 +44,11 @@ PROVIDER = "comped"
 COLLECTIONS = ("subscriptions", "barns", "account_subscriptions", "account_usage_limits", "billing_actions")
 # A transient conflict (another writer touched the same plan or pointer) is tried again: nothing was committed.
 TRANSIENT_WAITS = (0.1, 0.2, 0.4, 0.8, 1.5, 2.0)
-# A commit MongoDB cannot confirm is sent this many times in all, each waiting at most max_commit_time_ms (10s).
+# A commit MongoDB cannot confirm is sent this many times in all, each waiting at most max_commit_time_ms (10s), and
+# not sent again once this long has passed since the first (a request is not held for minutes).
 COMMIT_TRIES = 3
+COMMIT_RESEND_SECONDS = 15.0
+_MAX_TIME_EXPIRED = 50
 _NAMESPACE_EXISTS = 48
 _ensured: set = set()
 
@@ -92,15 +96,21 @@ async def _commit(session) -> None:
     independent review of PR D). A transient error is raised as it is: nothing was committed, and the transaction is
     tried again from the start. Any other error from the commit leaves it unknown whether the primary applied it, so
     it is raised as an unconfirmed commit (``commit_unknown``), never as one known to have written nothing."""
+    started = time.monotonic()
     for tries_left in range(COMMIT_TRIES - 1, -1, -1):
         try:
             await session.commit_transaction()
             return
         except PyMongoError as error:
+            if commit_unknown(error):
+                # Not sent again once it ran out of time waiting for a majority, as the driver's with_transaction (the
+                # third independent review): the next would wait as long. The ledger row decides then.
+                ran_out = isinstance(error, OperationFailure) and error.code == _MAX_TIME_EXPIRED
+                if tries_left and not ran_out and time.monotonic() - started < COMMIT_RESEND_SECONDS:
+                    continue
+                raise
             if error.has_error_label("TransientTransactionError"):
                 raise
-            if tries_left and commit_unknown(error):
-                continue
             raise PyMongoError(f"the commit was not confirmed: {error}",
                                error_labels=["UnknownTransactionCommitResult"]) from error
 
@@ -135,7 +145,8 @@ async def in_transaction(db, work: Callable[[Any], Awaitable[T]]) -> T:
             attempt += 1
 
 
-async def run_recorded(db, work: Callable[[Any], Awaitable[T]], *, ledger_id: str, act=None) -> T:
+async def run_recorded(db, work: Callable[[Any], Awaitable[T]], *, ledger_id: str, act=None,
+                       wrote_nothing: Optional[Callable[[Any], bool]] = None) -> T:
     """``in_transaction`` for an action whose ``billing_actions`` row (``ledger_id``, made before the transaction)
     is written in the same transaction, so that row says whether the action was committed. Answers the work's result.
 
@@ -144,7 +155,11 @@ async def run_recorded(db, work: Callable[[Any], Awaitable[T]], *, ledger_id: st
     committed, and the result of the work that was committed is answered; not there, ``WriteUnconfirmed`` (the commit
     may still land, so the caller says it could not be confirmed, never that nothing was written). Any other failure
     aborted the transaction, so nothing was written: ``act.no_effect()`` lets the audit record it as failed rather
-    than uncertain, and the error is raised."""
+    than uncertain, and the error is raised.
+
+    ``wrote_nothing(result)`` says when the work answered that it wrote nothing (an end or a move that found its plan
+    changed): that transaction had nothing to commit, so its result is answered as it is, with no ledger read (the
+    third independent review: it answered 503 and was audited uncertain)."""
     last = {}
 
     async def recorded(session):
@@ -158,6 +173,8 @@ async def run_recorded(db, work: Callable[[Any], Awaitable[T]], *, ledger_id: st
             if act is not None:
                 act.no_effect()
             raise
+        if wrote_nothing is not None and "result" in last and wrote_nothing(last["result"]):
+            return last["result"]
         ledger = db.billing_actions.with_options(read_concern=ReadConcern("majority"))
         if await ledger.find_one({"id": ledger_id}, {"_id": 0, "id": 1}):
             if act is not None:
