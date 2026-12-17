@@ -37,6 +37,10 @@ def test_an_account_whose_band_is_not_text_can_load_its_account(client, isolated
     db.users.insert_one({"id": "band_rider", "email": "band_rider@example.test", "full_name": "Band Rider",
                          "role": "rider", "barn_id": "band_barn", "email_verified": True, "account_status": "active",
                          "role_status": "active", "minor_status": 15})
-    me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {create_token('band_rider', 'rider', 'band_barn')}"})
-    assert me.status_code == 200, me.text
+    try:
+        me = client.get("/api/auth/me",
+                        headers={"Authorization": f"Bearer {create_token('band_rider', 'rider', 'band_barn')}"})
+    except AttributeError as raised:      # the test client re-raises what the app raised; a real client gets a 500
+        me = raised
+    assert getattr(me, "status_code", None) == 200, me
     assert me.json()["id"] == "band_rider"
