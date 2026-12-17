@@ -22,11 +22,14 @@ import AdminAuditLogDrawer from "./AdminAuditLogDrawer";
 // The outcomes admin actions are stored with, each shown in the words its rows show.
 const OUTCOMES = ["", "success", "denied", "refused", "failed", "uncertain", "pending", "intent", "failure", "not_found"];
 
-const formatTs = (iso) => {
+const formatTs = (iso, timeStyle = "short") => {
   if (!iso) return "—";
-  try { return parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" }); }
+  try { return parseDate(iso).toLocaleString("en-US", { dateStyle: "medium", timeStyle }); }
   catch { return iso; }
 };
+
+// Reads are audited too, so one person can leave several rows of one action within a minute: the name has the seconds.
+const rowName = (row) => [row.action, row.actor_email, row.resource?.kind, formatTs(row.ts, "medium")].filter(Boolean).join(", ");
 
 export default function AdminAuditLogs() {
   const [items, setItems] = useState(null);
@@ -158,7 +161,7 @@ export default function AdminAuditLogs() {
                   <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(row.ts)}</td>
                   <td className="px-4 py-3 text-equinesync-graphite font-medium">
                     <AdminRowOpen record={row.admin_ref} onOpen={() => setOpenRef(row.admin_ref)}
-                                  label={[row.action, row.actor_email, formatTs(row.ts)].filter(Boolean).join(", ")}>
+                                  label={rowName(row)}>
                       {row.action}
                     </AdminRowOpen>
                     {/* Below xl the outcome column does not fit beside the menu, so the outcome is here instead. */}

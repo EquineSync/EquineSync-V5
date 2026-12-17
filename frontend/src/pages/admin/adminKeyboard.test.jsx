@@ -47,8 +47,8 @@ const LISTS = [
   ["support", <AdminSupport />, refs({ subject: "Feed chart" }), "Feed chart ref-b", "/admin/portal/support/ref-b"],
   ["facilities", <AdminFacilities />, ids({ name: "Example Barn" }), "Example Barn id-b", "/admin/portal/facilities/id-b"],
   ["horses", <AdminHorses />, ids({ name: "Biscuit" }), "Biscuit id-b", "/admin/portal/horses/id-b/ledger-summary"],
-  ["audit-logs", <AdminAuditLogs />, refs({ action: "admin.user.suspend", ts: AT }).map((r, i) => ({ ...r, actor_email: people[i].email })),
-    /^admin\.user\.suspend, b@example\.com, Aug \d+, 2026/, "/admin/portal/audit-logs/ref-b"],
+  ["audit-logs", <AdminAuditLogs />, refs({ action: "admin.user.read", actor_email: "a@example.com", resource: { kind: "user" } })
+    .map((r, i) => ({ ...r, ts: `2026-08-15T12:00:0${i}Z` })), /^admin\.user\.read, a@example\.com, user, Aug \d+, 2026, .*:01/, "/admin/portal/audit-logs/ref-b"],
 ];
 
 // The list answers. A record's own read stays open, unless `record` is what it answers.
@@ -133,6 +133,35 @@ describe("focus and a record's panel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Confirm action" }));
     expect(screen.queryByTestId("admin-approvals-row-id-b")).toBeNull();
     expect(screen.getByRole("region", { name: "Approvals table" })).toHaveFocus();
+  });
+
+  it("never scrolls the page as it moves, so a mouse user's place does not jump", async () => {
+    await show(<AdminApprovals />, people, { user: casey });
+    const button = within(rowB("approvals", people)).getByRole("button"), table = screen.getByRole("region");
+    const moves = [], real = HTMLElement.prototype.focus;
+    const spy = jest.spyOn(HTMLElement.prototype, "focus").mockImplementation(function focus(options) { moves.push([this, options]); real.call(this, options); });
+    try {
+      fireEvent.click(button);
+      await act(async () => {});
+      const title = document.activeElement;
+      fireEvent.click(screen.getByRole("button", { name: "Approve" }));
+      api.get.mockResolvedValue({ data: { items: [people[0]] } });
+      await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm action" })); });
+      expect(moves.map(([el]) => el)).toEqual([title, button, table]);
+      expect(moves.map(([, options]) => options)).toEqual(Array(3).fill({ preventScroll: true }));
+    } finally { spy.mockRestore(); }
+  });
+
+  it("goes to the title again when the users page reopens the panel after an action, and then back to the row", async () => {
+    await show(<AdminUsers />, people, { user: { ...casey, role_status: "active" } });
+    await openB("users", people);
+    const title = document.activeElement;
+    await userEvent.click(screen.getByRole("button", { name: "Suspend" }));
+    await userEvent.click(screen.getByRole("button", { name: "Confirm action" }));
+    expect(title).not.toBeInTheDocument();
+    expect(await within(screen.getByTestId("admin-user-drawer")).findByText("Casey Lane")).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(within(rowB("users", people)).getByRole("button")).toHaveFocus();
   });
 
   it("goes to the table when the row went while the panel was open", async () => {

@@ -9,7 +9,7 @@ export default function useAdminPanelFocus(record) {
   useEffect(() => {
     if (!record) return undefined;
     title.current?.focus({ preventScroll: true });
-    // This runs once the panel has gone from the page, so focus that was in it is now nowhere.
+    // On closing, this runs once the panel has gone from the page, so focus that was in it is now nowhere.
     return () => {
       if (!focusIsNowhere()) return;
       const openers = [...document.querySelectorAll("[data-admin-record]")].filter((el) => el.dataset.adminRecord === String(record));
