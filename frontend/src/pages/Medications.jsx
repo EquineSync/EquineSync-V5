@@ -58,7 +58,7 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
       <fieldset className="flex flex-wrap gap-1.5">
         <legend className="sr-only">What happened</legend>
         {rules.outcomes.map((r) => (
-          <label key={r.outcome} className={`px-2.5 py-1 rounded-lg border text-[12px] cursor-pointer min-h-11 inline-flex items-center focus-within:ring-2 focus-within:ring-equine-lilac ${
+          <label key={r.outcome} className={`px-2.5 py-1 rounded-lg border text-sm cursor-pointer min-h-11 inline-flex items-center focus-within:ring-2 focus-within:ring-equine-lilac ${
             outcome === r.outcome ? "border-equine-navy bg-equine-navy text-white" : "border-equine-hairline text-equine-ink"}`}>
             <input type="radio" name={`outcome-${task.id}`} value={r.outcome} className="sr-only"
               checked={outcome === r.outcome} onChange={() => setOutcome(r.outcome)} />
@@ -67,33 +67,33 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
         ))}
       </fieldset>
       {rule.amount && (
-        <label className="block text-[12px] text-equine-ink">Amount actually given
+        <label className="block text-sm text-equine-ink">Amount actually given
           <input value={amount} maxLength={40} disabled={busy} onChange={(e) => setAmount(e.target.value)}
             className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
         </label>
       )}
-      <label className="block text-[12px] text-equine-ink">Time given
+      <label className="block text-sm text-equine-ink">Time given
         <input type="datetime-local" value={given} disabled={busy} onChange={(e) => setGiven(e.target.value)}
           className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
       </label>
       {rule.reason && (
-        <label className="block text-[12px] text-equine-ink">Why
+        <label className="block text-sm text-equine-ink">Why
           <input value={reason} maxLength={500} disabled={busy} onChange={(e) => setReason(e.target.value)}
             className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
         </label>
       )}
       {outcome === "issue" && (
-        <p className="text-[12px] text-equine-inkMuted">Barn management, the owner and a vet with access to this horse are told in the app.</p>
+        <p className="text-sm text-equine-inkMuted">Barn management, the owner and a vet with access to this horse are told in the app.</p>
       )}
-      {problem && <p role="status" className="text-[12px] text-equine-clay">{problem}</p>}
+      {problem && <p role="status" className="text-sm text-equine-clay">{problem}</p>}
       {unsaved && !problem && (
-        <p role="alert" className="text-[12px] text-equine-clay">
+        <p role="alert" className="text-sm text-equine-clay">
           This dose was not saved. Check any message shown and the status beside the dose before trying again.
         </p>
       )}
       <div className="flex gap-2">
-        <button className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11 disabled:opacity-50" disabled={busy || Boolean(problem)}>Save dose</button>
-        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy} onClick={() => onClose()}>Cancel</button>
+        <button className="btn-primary text-sm !py-1.5 !px-3 min-h-11 disabled:opacity-50" disabled={busy || Boolean(problem)}>Save dose</button>
+        <button type="button" className="btn-secondary text-sm !py-1.5 !px-3 min-h-11" disabled={busy} onClick={() => onClose()}>Cancel</button>
       </div>
     </form>
   );
@@ -118,16 +118,16 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
           <Clock className="w-3 h-3 text-equine-inkMuted" /> {fmtTime(task.scheduled_at)}
         </span>
         {earlierDay(task.scheduled_at) && (
-          <span className="block text-[11px] text-equine-clay" data-testid={`med-earlier-${task.id}`}>
+          <span className="block text-sm text-equine-clay" data-testid={`med-earlier-${task.id}`}>
             {new Date(task.scheduled_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
           </span>
         )}
       </div>
       <div className="flex-1 min-w-0">
-        <div className="text-[14px] text-equine-ink truncate">{horseLabel(task, horses)} — {payload.med_name || task.title}</div>
-        <div className="text-[12px] text-equine-inkMuted truncate">{detail}</div>
+        <div className="text-[15px] text-equine-ink break-words">{horseLabel(task, horses)} — {payload.med_name || task.title}</div>
+        <div className="text-sm text-equine-inkMuted break-words">{detail}</div>
         {!done && ((recorded?.outcome === "partial" && !NOT_APPLIED.includes(syncState)) || task.status === "in_progress") && (
-          <div className="text-[11px] text-equine-clay mt-0.5" data-testid={`med-partly-${task.id}`}>
+          <div className="text-sm text-equine-clay mt-0.5" data-testid={`med-partly-${task.id}`}>
             Part of this dose has been recorded. Check what was given before recording the rest.
           </div>
         )}
@@ -137,13 +137,13 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
             onClose={(saved) => { setRecording(false); if (saved) setRecorded(saved); }} />
         )}
         {task.priority === "critical" && (
-          <div className="text-[11px] text-equine-clay inline-flex items-center gap-1 mt-0.5">
+          <div className="text-sm text-equine-clay inline-flex items-center gap-1 mt-0.5">
             <AlertTriangle className="w-3 h-3" /> Critical
           </div>
         )}
       </div>
       {syncState && (
-        <span className="inline-flex items-center gap-1 text-[11px] text-equine-inkMuted" data-testid={`med-sync-${task.id}`}>
+        <span className="inline-flex items-center gap-1 text-sm text-equine-inkMuted" data-testid={`med-sync-${task.id}`}>
           <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${
             NOT_APPLIED.includes(syncState) ? "bg-equine-clay" : "bg-equine-lavender animate-pulse"
           }`} />
@@ -161,7 +161,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
           <button
             data-testid={`med-record-${task.id}`}
             onClick={() => setRecording(true)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 min-h-11 rounded-lg bg-equine-navy text-white text-[12px] hover:bg-equine-navyLift active:scale-95 transition-all"
+            className="inline-flex items-center gap-1 px-3 py-1.5 min-h-11 rounded-lg bg-equine-navy text-white text-sm hover:bg-equine-navyLift active:scale-95 transition-all"
           >
             Record
           </button>
@@ -171,7 +171,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
           <button
             onClick={whenOff(() => onSkip(task, { refused: true, reason: "Horse refused" }))}
             data-testid={`med-refuse-${task.id}`}
-            className="hidden sm:inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-equine-clay text-[11px] hover:bg-equine-clay/10 transition-colors"
+            className="hidden sm:inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-equine-clay text-sm hover:bg-equine-clay/10 transition-colors"
             title="Horse refused"
           >
             Refused
@@ -179,7 +179,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
           <button
             data-testid={`med-give-${task.id}`}
             onClick={whenOff(() => onComplete(task))}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-[12px] hover:bg-equine-navyLift active:scale-95 transition-all"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-sm hover:bg-equine-navyLift active:scale-95 transition-all"
           >
             <Check className="w-3.5 h-3.5" strokeWidth={2.5} /> Given
           </button>
@@ -230,18 +230,18 @@ export default function Medications() {
         <Card data-testid="med-today-card">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Today's doses</h2>
           {earlierError && (
-            <div role="status" className="text-[12px] text-equine-clay mb-2" data-testid="med-earlier-error">
+            <div role="status" className="text-sm text-equine-clay mb-2" data-testid="med-earlier-error">
               Doses still open from earlier days could not be loaded. Check Today before assuming none are due.
             </div>
           )}
           {loading && tasks.length === 0 ? (
-            <div className="text-equine-inkMuted text-[13px] py-6 text-center">Loading…</div>
+            <div className="text-equine-inkMuted text-sm py-6 text-center">Loading…</div>
           ) : readError && tasks.length === 0 ? (
-            <div role="alert" className="text-equine-clay text-[13px] py-6 text-center" data-testid="med-read-error">
+            <div role="alert" className="text-equine-clay text-sm py-6 text-center" data-testid="med-read-error">
               Today's doses could not be loaded. Check your connection before assuming none are due.
             </div>
           ) : tasks.length === 0 ? (
-            <div className="text-equine-inkMuted text-[13px] py-6 text-center">No doses scheduled today.</div>
+            <div className="text-equine-inkMuted text-sm py-6 text-center">No doses scheduled today.</div>
           ) : (
             tasks.map((t) => (
               <DoseRow
@@ -262,20 +262,20 @@ export default function Medications() {
         <Card data-testid="med-prescriptions-card">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Active prescriptions</h2>
           {templatesFailed === "refused" ? (
-            <div role="status" className="text-equine-inkMuted text-[13px] py-4" data-testid="med-prescriptions-refused">
+            <div role="status" className="text-equine-inkMuted text-sm py-4" data-testid="med-prescriptions-refused">
               Active prescriptions aren't available to you.
             </div>
           ) : templatesFailed === "signedOut" ? (
             <SignInAgain testid="med-prescriptions" />
           ) : templatesFailed ? (
-            <div role="alert" className="text-equine-clay text-[13px] py-4 flex items-center gap-3 flex-wrap" data-testid="med-prescriptions-failed">
+            <div role="alert" className="text-equine-clay text-sm py-4 flex items-center gap-3 flex-wrap" data-testid="med-prescriptions-failed">
               Active prescriptions could not be loaded. Check your connection before assuming there are none.
               <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setTemplatesAttempt((n) => n + 1)}>Try again</button>
             </div>
           ) : activeTemplates === undefined ? (
-            <div role="status" className="text-equine-inkMuted text-[13px] py-6 text-center">Loading…</div>
+            <div role="status" className="text-equine-inkMuted text-sm py-6 text-center">Loading…</div>
           ) : activeTemplates.length === 0 ? (
-            <div className="text-equine-inkMuted text-[13px] py-6 text-center">No active medication templates.</div>
+            <div className="text-equine-inkMuted text-sm py-6 text-center">No active medication templates.</div>
           ) : (
             activeTemplates.map((m) => {
               const p = m.payload_defaults || {};
@@ -286,19 +286,19 @@ export default function Medications() {
                 <div key={m.id} className="py-3 hairline">
                   <div className="flex justify-between gap-3">
                     <div className="min-w-0">
-                      <div className="text-equine-ink truncate">
+                      <div className="text-equine-ink break-words">
                         {horseNames.join(", ") || "All horses"} · {p.med_name || m.title}
                       </div>
-                      <div className="text-[12.5px] text-equine-inkMuted truncate">
+                      <div className="text-sm text-equine-inkMuted break-words">
                         {[p.dose && `${p.dose} ${p.unit || ""}`, p.route].filter(Boolean).join(" · ")}
                       </div>
                     </div>
-                    <div className="text-[12px] text-equine-inkMuted whitespace-nowrap">
+                    <div className="text-sm text-equine-inkMuted whitespace-nowrap">
                       {m.rrule ? m.rrule.replace(/^.*?FREQ=([A-Z]+).*$/, "$1").toLowerCase() : "one-off"}
                     </div>
                   </div>
                   {m.description && (
-                    <div className="text-[12px] text-equine-clay mt-1 flex items-center gap-1.5">
+                    <div className="text-sm text-equine-clay mt-1 flex items-center gap-1.5">
                       <AlertTriangle className="w-3 h-3" /> {m.description}
                     </div>
                   )}

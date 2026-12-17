@@ -20,6 +20,8 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+import email_look
+
 logger = logging.getLogger("equinesync.mailer")
 
 TEMPLATES_DIR = Path(__file__).parent / "email_templates"
@@ -96,7 +98,6 @@ def _email_defaults() -> Dict[str, str]:
         os.environ.get("APP_BASE_URL", "") or os.environ.get("PUBLIC_APP_URL", ""),
         "https://www.equine-sync.com",
     )
-    logo_url = _clean_url(os.environ.get("EMAIL_LOGO_URL", ""), f"{app_url}/icon-192.png")
     download_url = _clean_url(
         os.environ.get("MOBILE_APP_DOWNLOAD_URL", "") or os.environ.get("APP_DOWNLOAD_URL", ""),
         app_url,
@@ -104,7 +105,7 @@ def _email_defaults() -> Dict[str, str]:
     return {
         "website_url": html_lib.escape(website_url, quote=True),
         "app_url": html_lib.escape(app_url, quote=True),
-        "logo_url": html_lib.escape(logo_url, quote=True),
+        "logo_url": email_look.logo_address(),
         "download_url": html_lib.escape(download_url, quote=True),
     }
 

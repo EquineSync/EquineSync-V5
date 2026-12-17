@@ -38,7 +38,7 @@ const SETUP_WORDS = {
 };
 
 const AsOf = ({ testid, label, at }) => (
-  <p className="mt-2 text-[11.5px] text-equine-inkMuted" data-testid={testid}>
+  <p className="mt-2 text-sm text-equine-inkMuted" data-testid={testid}>
     {label} <time dateTime={at}>{at ? new Date(at).toLocaleString() : ""}</time>
   </p>
 );
@@ -86,7 +86,7 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
         <div>
           <div className="label-eyebrow mb-2">Setup progress</div>
           <h2 className="font-display text-3xl text-equine-ink leading-tight">Facility Readiness</h2>
-          <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted max-w-2xl">
+          <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted max-w-2xl">
             What each area's own source says now, with when it was checked.
           </p>
         </div>
@@ -96,13 +96,13 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
         </StatusPill>
       </div>
       {read.status === "failed" && (
-        <div role="alert" className="text-equine-clay text-[13px] mb-3 flex items-center gap-3 flex-wrap" data-testid={`${testid}-failed`}>
+        <div role="alert" className="text-equine-clay text-sm mb-3 flex items-center gap-3 flex-wrap" data-testid={`${testid}-failed`}>
           <span>Readiness could not be checked. Nothing below is known to be ready.</span>
           <button type="button" className="btn-secondary min-h-[44px]" onClick={load}>Try again</button>
         </div>
       )}
       {read.status === "refused" && (
-        <p role="status" className="text-equine-inkMuted text-[13px] mb-3" data-testid={`${testid}-refused`}>
+        <p role="status" className="text-equine-inkMuted text-sm mb-3" data-testid={`${testid}-refused`}>
           Readiness isn't available to you.
         </p>
       )}
@@ -120,28 +120,28 @@ export default function FacilityReadinessPanel({ progress, steps = [], testid = 
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="flex items-center gap-2 min-w-0">
                   <Icon className="w-3.5 h-3.5 text-equine-icy flex-shrink-0" strokeWidth={1.7} />
-                  <div className="text-equine-ink text-[14px] truncate">{area.label}</div>
+                  <div className="text-equine-ink text-[15px] truncate">{area.label}</div>
                 </div>
                 {found && <StatusPill tone={STATE[found.state].tone}>{STATE[found.state].label}</StatusPill>}
                 {counted && !countKnown && <StatusPill tone={STATE.unknown.tone}>{STATE.unknown.label}</StatusPill>}
               </div>
-              {read.status === "loading" && <p className="text-[12.5px] text-equine-inkMuted" role="status">Checking…</p>}
+              {read.status === "loading" && <p className="text-sm text-equine-inkMuted" role="status">Checking…</p>}
               {found && (
                 <>
-                  <p className="text-[12.5px] leading-relaxed text-equine-ink">{found.words}</p>
-                  {area.id === "permissions" && <p className="mt-1 text-[12.5px] leading-relaxed text-equine-inkMuted">{area.proof}</p>}
+                  <p className="text-sm leading-relaxed text-equine-ink">{found.words}</p>
+                  {area.id === "permissions" && <p className="mt-1 text-sm leading-relaxed text-equine-inkMuted">{area.proof}</p>}
                   <AsOf testid={`readiness-${area.id}-as-of`}
                     label={found.failed ? "Checked" : `From ${SOURCE_LABEL[found.source] || "its source"} as of`} at={found.as_of} />
                 </>
               )}
               {counted && (
                 <>
-                  <p className="text-[12.5px] leading-relaxed text-equine-ink" data-testid={`readiness-${area.id}-count`}>
+                  <p className="text-sm leading-relaxed text-equine-ink" data-testid={`readiness-${area.id}-count`}>
                     {countKnown ? `${counted.count} ${NOUN[area.id][counted.count === 1 ? 0 : 1]} on record` : "The count could not be read"}
                   </p>
-                  <p className="mt-1 text-[12.5px] leading-relaxed text-equine-inkMuted">{area.proof}</p>
+                  <p className="mt-1 text-sm leading-relaxed text-equine-inkMuted">{area.proof}</p>
                   {SETUP_WORDS[setup] && (
-                    <p className="mt-1 text-[11.5px] text-equine-inkMuted" data-testid={`readiness-${area.id}-setup`}>{SETUP_WORDS[setup]}</p>
+                    <p className="mt-1 text-sm text-equine-inkMuted" data-testid={`readiness-${area.id}-setup`}>{SETUP_WORDS[setup]}</p>
                   )}
                   <AsOf testid={`readiness-${area.id}-as-of`} label={countKnown ? "As of" : "Checked"} at={counted.as_of} />
                 </>

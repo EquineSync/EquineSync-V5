@@ -116,7 +116,7 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
     {pending && <div className="mt-3"><p>The original action is preserved. Check its outcome before making another record.</p><button type="button" className="btn-secondary" disabled={busy || scope.locked} onClick={check}>Check saved action</button>{retryAllowed && <button type="button" className="btn-secondary ml-2" disabled={busy || scope.locked} onClick={async () => { if (gate.current) return; gate.current = true; setBusy(true); try { await enqueueOriginal(pending); } finally { gate.current = false; setBusy(false); } }}>Retry same saved record</button>}</div>}
     {error && <p role="alert" className="mt-2">{error}</p>}
     <RecoveryStatus recovery={recovery} />
-    <p className="text-xs mt-2">Saving on this device is separate from server confirmation.</p>
+    <p className="text-sm mt-2">Saving on this device is separate from server confirmation.</p>
   </form>;
 }
 

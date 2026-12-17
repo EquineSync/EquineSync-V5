@@ -479,7 +479,8 @@ def test_ref6_the_support_drawers_editor_routes_refuse_another_spelling_and_keep
     receipts = actor.db[COLLECTION].count_documents({})
     refused = actor.client.post("/api/editor-commands/admin_support_editor/notes", headers=actor.headers,
                                 json=command(other, "g1a2-other-spelling"))
-    assert (refused.status_code, refused.json().get("detail")) == (404, "Not found."), refused.text[:200]
+    assert (refused.status_code, refused.json().get("detail")) == (
+        404, {"code": "editor_command_rejected", "message": "Not found."}), refused.text[:200]
     assert actor.db.support_tickets.find_one({"_id": oid}) == before
     assert actor.db[COLLECTION].count_documents({}) == receipts
     done = actor.client.post("/api/editor-commands/admin_support_editor/notes", headers=actor.headers,

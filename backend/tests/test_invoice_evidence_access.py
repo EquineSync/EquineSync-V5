@@ -215,6 +215,19 @@ def test_pending_evidence_read_preserves_all_persisted_state(monkeypatch):
     asyncio.run(scenario(run))
 
 
+def test_an_action_withdrawn_before_it_arrived_is_not_invoice_evidence():
+    """Nothing reached the invoice, and the closed receipt's invoice id is only what the page sent."""
+    async def run(client, db, actors, holder):
+        await db.registered_editor_command_receipts.insert_many([
+            {'request_id': name, 'adapter': 'financial_reconciliation', 'barn_id': 'barn', 'state': state,
+             'context': {'record_id': 'invoice'}}
+            for name, state in (('kept', 'completed'), ('never-sent', 'withdrawn'))])
+        response = await client.get('/api/invoices/invoice/financial-evidence')
+        assert response.status_code == 200, response.text
+        assert [row['request_id'] for row in response.json()['registered_commands']] == ['kept']
+    asyncio.run(scenario(run))
+
+
 @pytest.mark.parametrize('change,expected', [('revocation', 404), ('program_version', 409)])
 def test_delegated_read_rechecks_grant_after_projection(monkeypatch, change, expected):
     actual_project = financial_evidence.project

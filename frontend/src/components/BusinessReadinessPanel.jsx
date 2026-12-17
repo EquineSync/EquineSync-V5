@@ -18,7 +18,7 @@ export default function BusinessReadinessPanel({ title = "Business Readiness", t
         <div>
           <div className="label-eyebrow mb-2">Your plan</div>
           <h2 className="font-display text-3xl text-equine-ink leading-tight">{title}</h2>
-          <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted max-w-2xl">
+          <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted max-w-2xl">
             Your plan, what it includes, and anything that still needs setting up before it works.
           </p>
         </div>
@@ -32,12 +32,12 @@ export default function BusinessReadinessPanel({ title = "Business Readiness", t
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="flex items-center gap-2 min-w-0">
                   <Icon className="w-3.5 h-3.5 text-equine-icy flex-shrink-0" strokeWidth={1.7} />
-                  <div className="text-equine-ink text-[14px] truncate">{item.label}</div>
+                  <div className="text-equine-ink text-[15px] break-words">{item.label}</div>
                 </div>
                 <StatusPill tone={TONE[item.status] || "neutral"}>{BUSINESS_STATUS[item.status]}</StatusPill>
               </div>
-              <p className="text-[12.5px] leading-relaxed text-equine-inkMuted">{item.proof}</p>
-              <p className="mt-3 text-[12px] leading-relaxed text-equine-inkMuted">{item.nextStep}</p>
+              <p className="text-sm leading-relaxed text-equine-inkMuted">{item.proof}</p>
+              <p className="mt-3 text-sm leading-relaxed text-equine-inkMuted">{item.nextStep}</p>
             </div>
           );
         })}

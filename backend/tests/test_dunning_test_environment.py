@@ -279,7 +279,8 @@ class _Probe:
             "task_engine": SimpleNamespace(TaskEngine=Engine,
                                              seed_starter_templates=ensure("templates", {"skipped": True})),
             "notifications": SimpleNamespace(start_dispatcher=forbidden,
-                                              ensure_indexes=ensure("notifications")),
+                                              ensure_indexes=ensure("notifications"),
+                                              ensure_notification_id_index=ensure("notification_ids")),
             "core.account_memberships": SimpleNamespace(
                 ensure_account_membership_indexes=ensure("memberships.indexes"),
                 backfill_account_memberships_from_users=ensure("memberships.backfill", {})),

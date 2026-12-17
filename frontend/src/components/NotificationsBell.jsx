@@ -245,7 +245,7 @@ function NotificationsWorkspace() {
         {totalUnread > 0 && (
           <span
             data-testid="notifications-unread-dot"
-            className="absolute top-1 right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-equine-clay text-white text-[9.5px] font-semibold flex items-center justify-center"
+            className="absolute top-0 right-0 min-w-[20px] h-[20px] px-1 rounded-full bg-equine-clay text-white text-[12px] font-semibold flex items-center justify-center"
           >
             {totalUnread > 9 ? "9+" : totalUnread}
           </span>
@@ -260,7 +260,7 @@ function NotificationsWorkspace() {
           <div className="flex items-center justify-between px-4 py-3 border-b border-equine-hairline">
             <div className="flex items-center gap-2">
               <Inbox className="w-3.5 h-3.5 text-equine-inkMuted" />
-              <span className="text-[12px] uppercase tracking-[0.22em] text-equine-inkMuted font-semibold">
+              <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted font-semibold">
                 Inbox
               </span>
             </div>
@@ -271,7 +271,7 @@ function NotificationsWorkspace() {
                   ref={markShownRef}
                   onClick={markShown}
                   disabled={markingShown}
-                  className="text-[11.5px] text-equine-navy hover:underline inline-flex items-center gap-1"
+                  className="text-sm text-equine-navy hover:underline inline-flex items-center gap-1"
                 >
                   <CheckCheck className="w-3 h-3" /> Mark these read
                 </button>
@@ -284,7 +284,7 @@ function NotificationsWorkspace() {
             {VIEWS.map((v) => (
               <button key={v.id} type="button" aria-pressed={view === v.id} data-testid={`notifications-view-${v.id}`}
                 onClick={() => setView(v.id)}
-                className={`min-h-[32px] px-2.5 rounded-full text-[12px] ${view === v.id ? "bg-equine-soft text-equine-ink font-semibold" : "text-equine-inkMuted hover:text-equine-ink"}`}>
+                className={`min-h-[32px] px-2.5 rounded-full text-sm ${view === v.id ? "bg-equine-soft text-equine-ink font-semibold" : "text-equine-inkMuted hover:text-equine-ink"}`}>
                 {v.label}
               </button>
             ))}
@@ -299,10 +299,10 @@ function NotificationsWorkspace() {
               >
                 <div className="px-4 pt-3 pb-2 flex items-center gap-2">
                   <MessageSquare className="w-3.5 h-3.5 text-equine-lavender" />
-                  <span className="text-[10.5px] uppercase tracking-[0.22em] text-equine-ink font-semibold">
+                  <span className="text-sm uppercase tracking-[0.06em] text-equine-ink font-semibold">
                     Pending requests
                   </span>
-                  <span className="text-[11px] text-equine-inkMuted">{pending.length}</span>
+                  <span className="text-sm text-equine-inkMuted">{pending.length}</span>
                 </div>
                 {pending.map((sr) => {
                   const isExpanded = declineVisible && declineFor === sr.id;
@@ -315,33 +315,33 @@ function NotificationsWorkspace() {
                       data-testid={`pending-request-${sr.id}`}
                       className="px-4 py-3 hairline"
                     >
-                      <div className="text-[13px] text-equine-ink leading-snug">
+                      <div className="text-sm text-equine-ink leading-snug">
                         <span className="font-semibold">
                           {REQUEST_TYPE_LABEL[sr.type] || sr.type.replace("_", " ")}
                         </span>
                         {sr.horse_name && ` · ${sr.horse_name}`}
                       </div>
                       {sr.details && (
-                        <div className="text-[12px] text-equine-inkMuted mt-1 leading-relaxed">
+                        <div className="text-sm text-equine-inkMuted mt-1 leading-relaxed">
                           {sr.details}
                         </div>
                       )}
                       {sr.type === "arena_use" && (
-                        <div className="text-[12px] text-equine-inkMuted mt-1 leading-relaxed">
+                        <div className="text-sm text-equine-inkMuted mt-1 leading-relaxed">
                           {sr.arena_name || "Arena"} · {sr.requested_date || "Date TBD"} {sr.requested_time || ""} · {(sr.rental_duration || "duration").replace(/_/g, " ")}
                         </div>
                       )}
-                      <div className="text-[10.5px] text-equine-inkMuted mt-1">
+                      <div className="text-sm text-equine-inkMuted mt-1">
                         {sr.requester_name} · {fmtDate(sr.created_at)}
                       </div>
                       <div
                         className="mt-2 rounded-md border border-equine-hairline bg-equine-soft/60 px-2.5 py-2"
                         data-testid={`pending-decision-state-${sr.id}`}
                       >
-                        <div className="text-[10px] uppercase tracking-[0.18em] text-equine-inkMuted font-semibold">
+                        <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted font-semibold">
                           Decision State · {decision.label}
                         </div>
-                        <div className="text-[11.5px] text-equine-inkMuted mt-1 leading-relaxed">
+                        <div className="text-sm text-equine-inkMuted mt-1 leading-relaxed">
                           {decision.meaning}
                         </div>
                       </div>
@@ -352,7 +352,7 @@ function NotificationsWorkspace() {
                             data-testid={`pending-approve-${sr.id}`}
                             onClick={() => approve(sr.id)}
                             disabled={isBusy}
-                            className="inline-flex items-center gap-1 text-[11.5px] px-3 py-1.5 rounded-full bg-equine-navy text-white hover:bg-equine-navy/90 tap-44 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 text-sm px-3 py-1.5 rounded-full bg-equine-navy text-white hover:bg-equine-navy/90 tap-44 disabled:opacity-50"
                           >
                             <Check className="w-3 h-3" strokeWidth={2.2} /> Approve
                           </button>
@@ -360,7 +360,7 @@ function NotificationsWorkspace() {
                             data-testid={`pending-decline-open-${sr.id}`}
                             onClick={() => openDecline(sr.id)}
                             disabled={isBusy}
-                            className="inline-flex items-center gap-1 text-[11.5px] px-3 py-1.5 rounded-full border border-equine-hairline text-equine-inkMuted hover:text-equine-ink hover:border-equine-graphite tap-44 disabled:opacity-50"
+                            className="inline-flex items-center gap-1 text-sm px-3 py-1.5 rounded-full border border-equine-hairline text-equine-inkMuted hover:text-equine-ink hover:border-equine-graphite tap-44 disabled:opacity-50"
                           >
                             <X className="w-3 h-3" strokeWidth={2.2} /> Decline
                           </button>
@@ -374,14 +374,14 @@ function NotificationsWorkspace() {
                             placeholder="Optional note for the owner (e.g. 'farrier already booked Thursday')"
                             data-testid={`pending-decline-reason-${sr.id}`}
                             rows={2}
-                            className="w-full bg-equine-soft border border-equine-graphite/50 rounded-md px-2.5 py-2 text-[12.5px] text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none resize-y"
+                            className="w-full bg-equine-soft border border-equine-graphite/50 rounded-md px-2.5 py-2 text-sm text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none resize-y"
                           />
                           <div className="flex items-center justify-end gap-2">
                             <button
                               data-testid={`pending-decline-cancel-${sr.id}`}
                               onClick={cancelDecline}
                               disabled={isBusy}
-                              className="text-[11.5px] px-3 py-1.5 text-equine-inkMuted hover:text-equine-ink tap-44 disabled:opacity-50"
+                              className="text-sm px-3 py-1.5 text-equine-inkMuted hover:text-equine-ink tap-44 disabled:opacity-50"
                             >
                               Cancel
                             </button>
@@ -389,7 +389,7 @@ function NotificationsWorkspace() {
                               data-testid={`pending-decline-submit-${sr.id}`}
                               onClick={submitDecline}
                               disabled={isBusy}
-                              className="text-[11.5px] px-3 py-1.5 rounded-full bg-equine-navy text-white hover:bg-equine-navy/90 tap-44 disabled:opacity-50"
+                              className="text-sm px-3 py-1.5 rounded-full bg-equine-navy text-white hover:bg-equine-navy/90 tap-44 disabled:opacity-50"
                             >
                               {isBusy ? "Sending…" : "Send"}
                             </button>
@@ -404,9 +404,9 @@ function NotificationsWorkspace() {
 
             {/* Inbox — task-event notifications */}
             {listLoading ? (
-              <div className="py-10 text-center text-[12.5px] text-equine-inkMuted" data-testid="notifications-loading">Loading…</div>
+              <div className="py-10 text-center text-sm text-equine-inkMuted" data-testid="notifications-loading">Loading…</div>
             ) : listed.length === 0 && (!canDecide || view === "unread" || pending.length === 0) ? (
-              <div className="py-10 text-center text-[12.5px] text-equine-inkMuted" data-testid="notifications-empty">
+              <div className="py-10 text-center text-sm text-equine-inkMuted" data-testid="notifications-empty">
                 {VIEWS.find((v) => v.id === view).empty}
               </div>
             ) : (
@@ -426,15 +426,15 @@ function NotificationsWorkspace() {
                     {!n.read_at && <span className="sr-only">Unread: </span>}
                     <div className="flex-1 min-w-0">
                       {noticeTitle(n) && (
-                        <div className="text-[13px] text-equine-ink font-semibold leading-snug break-words line-clamp-2"
+                        <div className="text-sm text-equine-ink font-semibold leading-snug break-words line-clamp-2"
                           data-testid={`notification-title-${n.id}`}>{noticeTitle(n)}</div>
                       )}
-                      <div className="text-[13px] text-equine-ink leading-snug">{n.summary}</div>
+                      <div className="text-sm text-equine-ink leading-snug">{n.summary}</div>
                       {n.action_needed && (
-                        <span className="inline-block mt-1 text-[10.5px] uppercase tracking-[0.14em] text-equine-ink font-semibold"
+                        <span className="inline-block mt-1 text-sm uppercase tracking-[0.06em] text-equine-ink font-semibold"
                           data-testid={`notification-action-${n.id}`}>Needs action</span>
                       )}
-                      <div className="text-[11px] text-equine-inkMuted mt-1">
+                      <div className="text-sm text-equine-inkMuted mt-1">
                         {fmtDate(n.occurred_at)} · {fmtTime(n.occurred_at)}
                       </div>
                       {n.link && (
@@ -450,7 +450,7 @@ function NotificationsWorkspace() {
                             }
                             markOne(n.id); setOpen(false);
                           }}
-                          className="inline-block mt-1.5 text-[12px] text-equine-ink underline"
+                          className="inline-block mt-1.5 text-sm text-equine-ink underline"
                           data-testid={`notification-link-${n.id}`}
                         >
                           {n.link_label || "Open"}
@@ -467,7 +467,7 @@ function NotificationsWorkspace() {
             <Link
               to="/settings"
               onClick={() => setOpen(false)}
-              className="text-[11.5px] text-equine-inkMuted hover:text-equine-navy"
+              className="text-sm text-equine-inkMuted hover:text-equine-navy"
             >
               Notification preferences →
             </Link>

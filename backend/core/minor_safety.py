@@ -261,7 +261,10 @@ def minor_status_from_birthdate(birthdate: Any, *, as_of: Optional[date] = None)
 
 
 def normalize_minor_status(value: Any) -> str:
-    status = (value or "").strip().lower()
+    # A band that isn't text (the lead, #1587, 17 Dec: nothing writes one) is unknown, as any other unrecognised value.
+    if not isinstance(value, str):
+        return MINOR_STATUS_UNKNOWN
+    status = value.strip().lower()
     return status if status in MINOR_STATUSES else MINOR_STATUS_UNKNOWN
 
 

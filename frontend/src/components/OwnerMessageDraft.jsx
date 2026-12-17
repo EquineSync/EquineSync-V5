@@ -87,12 +87,12 @@ export default function OwnerMessageDraft({ horseId, fill }) {
     }
   };
   return <div className="space-y-2" aria-label="Draft from your words">
-    <label className="block text-[13px]">Say what you want to ask or tell, in your own words
+    <label className="block text-sm">Say what you want to ask or tell, in your own words
       <textarea className="w-full" rows={2} maxLength={6000} value={words} onChange={e => setWords(e.target.value)}
         placeholder="Ask if June's Saturday lesson can move to Sunday…" />
     </label>
     <button type="button" disabled={busy || words.trim().length < 3} onClick={draft}>{busy ? "Drafting…" : "Draft my message"}</button>
-    <p className="text-[12px]">A young rider's name is left out of what is sent. Nothing is sent until you press Send.</p>
+    <p className="text-sm">A young rider's name is left out of what is sent. Nothing is sent until you press Send.</p>
     {message && <p role="status">{message}</p>}
   </div>;
 }

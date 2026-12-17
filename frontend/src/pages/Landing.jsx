@@ -210,7 +210,7 @@ const SITE_NAV = [
 ];
 
 const navLinkClass = ({ isActive }) =>
-  `text-[15px] md:text-base text-equine-charcoal hover:underline underline-offset-[6px] decoration-2 ${isActive ? "underline" : ""}`;
+  `text-base text-equine-charcoal hover:underline underline-offset-[6px] decoration-2 ${isActive ? "underline" : ""}`;
 
 export function SiteHeader() {
   return (
@@ -238,7 +238,7 @@ export function SiteHeader() {
           <Link to="/login" className="hidden md:inline text-base text-equine-charcoal hover:underline underline-offset-[6px] decoration-2 whitespace-nowrap" data-testid="nav-signin">
             Sign in
           </Link>
-          <Link to="/join" className={`${BUTTON_PRIMARY} px-4 md:px-5 py-2 md:py-2.5 text-[14px] md:text-[15px] whitespace-nowrap`} data-testid="nav-join-cta">
+          <Link to="/join" className={`${BUTTON_PRIMARY} px-3.5 md:px-5 py-2 md:py-2.5 text-sm md:text-base whitespace-nowrap`} data-testid="nav-join-cta">
             Join EquineSync
           </Link>
         </nav>
@@ -251,7 +251,7 @@ export function SiteHeader() {
             {item.label}
           </NavLink>
         ))}
-        <Link to="/login" className="text-[15px] text-equine-charcoal hover:underline underline-offset-[6px] decoration-2" data-testid="nav-signin-mobile">
+        <Link to="/login" className="text-base text-equine-charcoal hover:underline underline-offset-[6px] decoration-2" data-testid="nav-signin-mobile">
           Sign in
         </Link>
       </nav>
@@ -264,7 +264,7 @@ export function SiteFooter() {
     <footer className="bg-equine-lavender text-equine-charcoal py-12 px-6 md:px-12" data-testid="site-footer">
       <div className="max-w-7xl mx-auto grid grid-cols-1 md:grid-cols-2 gap-8 items-end">
         <Logo variant="stacked" size={110} wordmarkSize={28} taglineSize={16} linkTo={null} />
-        <nav className="flex flex-wrap gap-x-6 gap-y-3 md:justify-end text-[15px]" aria-label="Footer">
+        <nav className="flex flex-wrap gap-x-6 gap-y-3 md:justify-end text-base" aria-label="Footer">
           {SITE_NAV.map((item) => (
             <Link key={item.to} to={item.to} className="hover:underline underline-offset-4">{item.label}</Link>
           ))}
@@ -328,7 +328,7 @@ export function StoryTeaser() {
             <p key={line} className="border-t-2 border-equine-lilac pt-5 text-lg leading-relaxed">{line}</p>
           ))}
         </div>
-        <Link to="/our-story" className={`${BUTTON_OUTLINE} mt-10 px-6 py-3 text-[15px]`} data-testid="story-teaser-link">
+        <Link to="/our-story" className={`${BUTTON_OUTLINE} mt-10 px-6 py-3 text-base`} data-testid="story-teaser-link">
           Read the full story <ArrowRight className="w-4 h-4" aria-hidden="true" />
         </Link>
       </div>
@@ -347,7 +347,7 @@ export function CapabilityMatrix() {
           <h2 className="es-hero text-4xl md:text-5xl text-equine-ink">
             What's there the moment you sign in, and what needs your setup first.
           </h2>
-          <p className="mt-5 text-[15px] md:text-base leading-relaxed text-equine-inkMuted max-w-2xl">
+          <p className="mt-5 text-base leading-relaxed text-equine-inkMuted max-w-2xl">
             Some of it simply needs your horses, your people or your payment provider before it can do its job.
           </p>
         </div>
@@ -357,7 +357,7 @@ export function CapabilityMatrix() {
             <div key={name} className="grid grid-cols-1 md:grid-cols-12 gap-3 border-b border-equine-hairline last:border-b-0 p-5">
               <div className="md:col-span-3 font-display text-xl text-equine-ink">{name}</div>
               <div className="md:col-span-2">
-                <span className={`inline-flex rounded-full px-3 py-1 text-[13px] font-semibold ${status === "Ready to use" ? "bg-equine-iceMist text-equine-deepIce" : "bg-equine-lilacMist text-equine-charcoal"}`}>
+                <span className={`inline-flex rounded-full px-3 py-1 text-sm font-semibold ${status === "Ready to use" ? "bg-equine-iceMist text-equine-deepIce" : "bg-equine-lilacMist text-equine-charcoal"}`}>
                   {status}
                 </span>
               </div>
@@ -409,8 +409,8 @@ export function JoinSection({ showHeading = true }) {
               </picture>
               <div className="p-6 flex flex-col gap-3 flex-1">
                 <div className="font-display text-2xl leading-snug">{card.label}</div>
-                <div className="text-[15px] leading-relaxed">{card.blurb}</div>
-                <div className="mt-auto pt-2 inline-flex items-center gap-1.5 text-[15px] font-semibold">
+                <div className="text-base leading-relaxed">{card.blurb}</div>
+                <div className="mt-auto pt-2 inline-flex items-center gap-1.5 text-base font-semibold">
                   Join as {card.label} <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" aria-hidden="true" />
                 </div>
               </div>
@@ -516,7 +516,7 @@ export function PricingSection({ showHeading = true }) {
               <h2 className="es-hero text-4xl md:text-5xl text-equine-ink">
                 Pricing that respects your time.
               </h2>
-              <p className="mt-4 text-equine-inkMuted text-[15px] leading-relaxed">{MEMBERSHIP_NOTE}</p>
+              <p className="mt-4 text-equine-inkMuted text-base leading-relaxed">{MEMBERSHIP_NOTE}</p>
             </div>
           ) : <div />}
           {/* Monthly / Annual toggle */}
@@ -569,13 +569,13 @@ export function PricingSection({ showHeading = true }) {
             <h3 className="font-display text-3xl text-equine-ink font-medium">
               Pricing is temporarily unavailable.
             </h3>
-            <p className="mt-3 text-equine-inkMuted text-[15px] max-w-md mx-auto">
+            <p className="mt-3 text-equine-inkMuted text-base max-w-md mx-auto">
               We&apos;re refreshing the public catalog. Reach out and our team will walk
               you through the right plan in minutes.
             </p>
             <a
               href={CONTACT_SALES_MAILTO}
-              className={`${BUTTON_PRIMARY} mt-6 px-6 py-3 text-[15px]`}
+              className={`${BUTTON_PRIMARY} mt-6 px-6 py-3 text-base`}
               data-testid="pricing-contact-sales-cta"
             >
               Contact sales <ArrowRight className="w-3.5 h-3.5" />
@@ -604,7 +604,7 @@ export function PricingSection({ showHeading = true }) {
                 data-testid={`pricing-card-${tier.tier_code}`}
               >
                 {popular && (
-                  <span className="absolute top-5 right-5 text-[13px] font-semibold text-equine-charcoal bg-equine-lilacMist px-2.5 py-1 rounded-full">
+                  <span className="absolute top-5 right-5 text-sm font-semibold text-equine-charcoal bg-equine-lilacMist px-2.5 py-1 rounded-full">
                     Most popular
                   </span>
                 )}
@@ -619,13 +619,13 @@ export function PricingSection({ showHeading = true }) {
                 ) : (
                   <div className="font-display text-5xl text-equine-ink font-medium">
                     {formatCents(priceCents)}
-                    <span className="text-[14px] text-equine-inkMuted font-sans tracking-wide ml-2">{cycleLabel}</span>
+                    <span className="text-base text-equine-inkMuted font-sans tracking-wide ml-2">{cycleLabel}</span>
                   </div>
                 )}
 
                 {cardCycle !== "monthly" && savings != null && (
                   <div
-                    className="mt-2 text-[13px] font-semibold text-equine-deepIce"
+                    className="mt-2 text-sm font-semibold text-equine-deepIce"
                     data-testid={`pricing-savings-${tier.tier_code}`}
                   >
                     Save {savings}% vs. monthly
@@ -634,7 +634,7 @@ export function PricingSection({ showHeading = true }) {
 
                 <p className="mt-4 text-base text-equine-inkMuted leading-relaxed">{tier.description}</p>
 
-                <ul className="mt-6 space-y-2.5 text-[15px] text-equine-ink flex-1">
+                <ul className="mt-6 space-y-2.5 text-base text-equine-ink flex-1">
                   {(tier.bullets || []).map((b) => (
                     <li key={b} className="flex items-start gap-2">
                       <Check className="w-3.5 h-3.5 mt-1 text-equine-deepIce flex-shrink-0" />
@@ -646,7 +646,7 @@ export function PricingSection({ showHeading = true }) {
                 {contactSales ? (
                   <a
                     href={CONTACT_SALES_MAILTO}
-                    className={`${BUTTON_OUTLINE} mt-8 w-full py-3 text-[15px]`}
+                    className={`${BUTTON_OUTLINE} mt-8 w-full py-3 text-base`}
                     data-testid={`pricing-cta-${tier.tier_code}`}
                   >
                     Contact sales <ArrowRight className="w-3.5 h-3.5" />
@@ -654,7 +654,7 @@ export function PricingSection({ showHeading = true }) {
                 ) : (
                   <button
                     onClick={() => navigate(signupPathForTier(tier.tier_code))}
-                    className={`mt-8 w-full ${popular ? BUTTON_PRIMARY : BUTTON_OUTLINE} py-3 text-[15px]`}
+                    className={`mt-8 w-full ${popular ? BUTTON_PRIMARY : BUTTON_OUTLINE} py-3 text-base`}
                     data-testid={`pricing-cta-${tier.tier_code}`}
                   >
                     {tier.tier_code === "service_provider_free"
@@ -682,7 +682,7 @@ function PricingTeaser() {
           <div className={EYEBROW}>Pricing</div>
           <h2 className="es-hero text-3xl md:text-4xl text-equine-ink">Plans for owners, barns, trainers, providers and programs.</h2>
         </div>
-        <Link to="/pricing" className={`${BUTTON_OUTLINE} px-6 py-3 text-[15px]`} data-testid="pricing-teaser-link">
+        <Link to="/pricing" className={`${BUTTON_OUTLINE} px-6 py-3 text-base`} data-testid="pricing-teaser-link">
           See pricing <ArrowRight className="w-4 h-4" aria-hidden="true" />
         </Link>
       </div>
@@ -736,7 +736,7 @@ export default function Landing() {
               </Link>
               <Link
                 to="/login"
-                className="text-[15px] text-equine-charcoal hover:underline underline-offset-4 px-2 py-4"
+                className="text-base text-equine-charcoal hover:underline underline-offset-4 px-2 py-4"
                 data-testid="hero-signin-link"
               >
                 Already a member? Sign in →

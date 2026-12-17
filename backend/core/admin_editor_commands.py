@@ -239,5 +239,8 @@ def install(router,db,get_current_user):
                 # A proof saved before these routes had an action id names none, and neither does its receipt.
                 named={'audit_action_id':proof['audit_action_id'],'audit_outcome_recorded':None} if 'audit_action_id' in proof else {}
                 return {'state':'completed','result':{'id':proof['id'],'ok':True,**named}}
-            register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=dict,authorize=recovery.authorize,execute=execute,preflight=preflight,reconcile=observe if mapped else reconcile,data_fields=fields,dependencies=route.dependencies,not_applied=confirmed_not_applied if mapped else None)
+            register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=dict,authorize=recovery.authorize,execute=execute,preflight=preflight,reconcile=observe if mapped else reconcile,data_fields=fields,dependencies=route.dependencies,not_applied=confirmed_not_applied if mapped else None,
+                                    # A platform admin's write routes are the founder-approved APG-01 list
+                                    # (core/platform_authority.py, core/audit_policy.py); this adds none.
+                                    withdrawable=False)
         bind(adapter,action,route,target_param,fields)

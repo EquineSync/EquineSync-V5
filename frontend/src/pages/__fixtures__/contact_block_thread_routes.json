@@ -1,0 +1,97 @@
+{
+ "blocked": {
+  "block": {
+   "blocked_at": "2026-12-16T23:02:11.346121+00:00",
+   "id": "cb_c16d4b2eb18b40908229ee06a9bd2c40",
+   "in_effect": true,
+   "name": "Trainer"
+  }
+ },
+ "conversation_blocked": {
+  "capabilities": {
+   "acknowledge": false,
+   "block": true,
+   "download_attachments": false,
+   "reply": true
+  },
+  "context": {
+   "barn_id": "participant_inbox_audit",
+   "label": "Synthetic barn"
+  },
+  "context_version": "7775df37bb313f90193f15bcb8876f7e9ebc33a54e2a046e68fd70e0d06901d6",
+  "conversation_id": "incoming-owner",
+  "lineage_kind": "legacy_message_root",
+  "messages": [
+   {
+    "attachments": [],
+    "author": {
+     "blocked": true,
+     "is_self": false,
+     "name": "Trainer"
+    },
+    "body": "Addressed content incoming-owner",
+    "created_at": "2026-10-19T01:00:00Z",
+    "id": "incoming-owner",
+    "state": "stored",
+    "subject": "Lesson plans"
+   }
+  ],
+  "participants": [
+   {
+    "is_self": true,
+    "name": "Owner"
+   },
+   {
+    "is_self": false,
+    "name": "Trainer"
+   }
+  ],
+  "root_message_id": "incoming-owner"
+ },
+ "conversation_offered": {
+  "capabilities": {
+   "acknowledge": false,
+   "block": true,
+   "download_attachments": false,
+   "reply": true
+  },
+  "context": {
+   "barn_id": "participant_inbox_audit",
+   "label": "Synthetic barn"
+  },
+  "context_version": "7775df37bb313f90193f15bcb8876f7e9ebc33a54e2a046e68fd70e0d06901d6",
+  "conversation_id": "incoming-owner",
+  "lineage_kind": "legacy_message_root",
+  "messages": [
+   {
+    "attachments": [],
+    "author": {
+     "is_self": false,
+     "name": "Trainer"
+    },
+    "body": "Addressed content incoming-owner",
+    "created_at": "2026-10-19T01:00:00Z",
+    "id": "incoming-owner",
+    "state": "stored",
+    "subject": "Lesson plans"
+   }
+  ],
+  "participants": [
+   {
+    "is_self": true,
+    "name": "Owner"
+   },
+   {
+    "is_self": false,
+    "name": "Trainer"
+   }
+  ],
+  "root_message_id": "incoming-owner"
+ },
+ "refused_staff": {
+  "detail": {
+   "code": "CONTACT_BLOCK_NOT_ALLOWED",
+   "message": "Barn owners and managers, and trainers who have an agreement with you or are assigned to your horse, can't be blocked."
+  }
+ }
+}

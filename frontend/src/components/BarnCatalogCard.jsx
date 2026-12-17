@@ -64,17 +64,17 @@ export default function BarnCatalogCard({ onChange }) {
     } catch (err) { fail(err, "Could not update the item."); }
   };
 
-  const input = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink placeholder:text-equine-inkMuted outline-none text-[13.5px] min-h-[40px]";
+  const input = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink placeholder:text-equine-inkMuted outline-none text-[15px] min-h-[40px]";
   if (editor.locked) return <p>Protected price inputs are locked. Reopen after signing in.</p>;
   return (
     <Card className="mb-8" data-testid="barn-catalog">
       <h2 className="font-display text-2xl mb-1">Services &amp; prices</h2>
       <FinanceRecovery editor={editor} />
       <fieldset disabled={editor.disabled}>
-      <div className="text-[12.5px] text-equine-inkMuted mb-4">What this barn bills for. Owners see these names on their invoices.</div>
+      <div className="text-sm text-equine-inkMuted mb-4">What this barn bills for. Owners see these names on their invoices.</div>
 
-      {items === null && <div className="text-[13px] text-equine-inkMuted py-4">Loading…</div>}
-      {items !== null && items.length === 0 && <div className="text-[13px] text-equine-inkMuted py-4" data-testid="barn-catalog-empty">Nothing in the catalogue yet. Add board, blanketing, turnout and the things you bill per occurrence.</div>}
+      {items === null && <div className="text-sm text-equine-inkMuted py-4">Loading…</div>}
+      {items !== null && items.length === 0 && <div className="text-sm text-equine-inkMuted py-4" data-testid="barn-catalog-empty">Nothing in the catalogue yet. Add board, blanketing, turnout and the things you bill per occurrence.</div>}
       {(items || []).map((item) => (
         <div key={item.id} className="hairline py-3 flex items-center gap-3 flex-wrap" data-testid={`catalog-row-${item.id}`}>
           <div className={`flex-1 min-w-[160px] ${item.active ? "text-equine-ink" : "text-equine-inkMuted line-through"}`}>{item.description}</div>
@@ -83,16 +83,16 @@ export default function BarnCatalogCard({ onChange }) {
           {editing[item.id] !== undefined ? (
             <>
               <input type="text" inputMode="decimal" value={editing[item.id]} onChange={(e) => setEditing({ ...editing, [item.id]: e.target.value })} className={`${input} w-28`} aria-label={`New price for ${item.description}`} data-testid={`catalog-price-input-${item.id}`} />
-              <button type="button" className="btn-primary !py-1.5 !px-3 text-[12.5px]" onClick={() => savePrice(item)} data-testid={`catalog-price-save-${item.id}`}>Save</button>
-              <button type="button" className="text-[12.5px] text-equine-inkMuted underline" onClick={() => setEditing((e) => { const n = { ...e }; delete n[item.id]; return n; })}>Cancel</button>
+              <button type="button" className="btn-primary !py-1.5 !px-3 text-sm" onClick={() => savePrice(item)} data-testid={`catalog-price-save-${item.id}`}>Save</button>
+              <button type="button" className="text-sm text-equine-inkMuted underline" onClick={() => setEditing((e) => { const n = { ...e }; delete n[item.id]; return n; })}>Cancel</button>
             </>
           ) : (
             <>
               <div className="font-display text-xl w-24 text-right">{money(item.unit_amount)}</div>
-              {item.active && <button type="button" className="btn-secondary !py-1.5 !px-3 text-[12.5px]" onClick={() => setEditing({ ...editing, [item.id]: String(item.unit_amount) })} data-testid={`catalog-price-edit-${item.id}`}>Change price</button>}
+              {item.active && <button type="button" className="btn-secondary !py-1.5 !px-3 text-sm" onClick={() => setEditing({ ...editing, [item.id]: String(item.unit_amount) })} data-testid={`catalog-price-edit-${item.id}`}>Change price</button>}
             </>
           )}
-          <button type="button" className="text-[12.5px] text-equine-inkMuted underline" onClick={() => setActive(item, !item.active)} data-testid={`catalog-toggle-${item.id}`}>{item.active ? "Retire" : "Restore"}</button>
+          <button type="button" className="text-sm text-equine-inkMuted underline" onClick={() => setActive(item, !item.active)} data-testid={`catalog-toggle-${item.id}`}>{item.active ? "Retire" : "Restore"}</button>
         </div>
       ))}
 
@@ -104,12 +104,12 @@ export default function BarnCatalogCard({ onChange }) {
           <option value="per_occurrence">Per occurrence</option>
         </select>
         {draft.billing_kind === "recurring" && (
-          <label className="flex items-center gap-2 text-[12.5px] text-equine-inkMuted cursor-pointer">
+          <label className="flex items-center gap-2 text-sm text-equine-inkMuted cursor-pointer">
             <input type="checkbox" checked={draft.board} onChange={(e) => setDraft({ ...draft, board: e.target.checked })} data-testid="catalog-add-board" />
             Board level (stall, pasture, dry lot)
           </label>
         )}
-        <button type="submit" disabled={busy} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="catalog-add-submit">Add to catalogue</button>
+        <button type="submit" disabled={busy} className="btn-primary text-sm disabled:opacity-50" data-testid="catalog-add-submit">Add to catalogue</button>
       </form>
       </fieldset>
     </Card>

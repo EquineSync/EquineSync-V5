@@ -7,5 +7,5 @@ export function PracticeReportItemNote({ report }) {
   if (report.item_changed_since) lines.push("The item has changed since this report.");
   if (words) lines.push(`When this was reported, the item read: “${words}”`);
   if (lines.length === 0) return null;
-  return <p className="text-[12px] text-equine-inkMuted" data-testid={`practice-report-item-note-${report.id}`}>{lines.join(" ")}</p>;
+  return <p className="text-sm text-equine-inkMuted" data-testid={`practice-report-item-note-${report.id}`}>{lines.join(" ")}</p>;
 }

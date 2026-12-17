@@ -149,7 +149,7 @@ function TrainingWorkspace() {
         <Empty>
           <Dumbbell strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No training log entries</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Record exercises, ratings, and homework in the training log.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Record exercises, ratings, and homework in the training log.</div>
           {!horsesEmpty && (
             <button onClick={() => setAddOpen(true)} data-testid="training-empty-add" className="btn-primary inline-flex items-center gap-2">
               <Plus className="w-4 h-4" /> Add first log entry
@@ -171,20 +171,20 @@ function TrainingWorkspace() {
                   {t.owner_visible && <StatusPill tone="success">shared with owner</StatusPill>}
                 </div>
               </div>
-              <div className="text-[12.5px] text-equine-inkMuted mb-2">
+              <div className="text-sm text-equine-inkMuted mb-2">
                 {fmtDate(t.date)}{t.trainer_name ? ` · ${t.trainer_name}` : ""}
                 {t.rating ? ` · ${t.rating}/10` : ""}
               </div>
-              {t.exercises && <div className="text-equine-ink text-[14px]">{t.exercises}</div>}
-              {t.notes && <div className="text-[13px] text-equine-inkMuted mt-1.5">Notes: {t.notes}</div>}
-              {t.homework && <div className="text-[12.5px] text-equine-navy mt-1.5">Homework: {t.homework}</div>}
+              {t.exercises && <div className="text-equine-ink text-[15px]">{t.exercises}</div>}
+              {t.notes && <div className="text-sm text-equine-inkMuted mt-1.5">Notes: {t.notes}</div>}
+              {t.homework && <div className="text-sm text-equine-navy mt-1.5">Homework: {t.homework}</div>}
               {!inactive && (
                 <div className="mt-3 flex items-center gap-2">
                   <button
                     type="button"
                     disabled={acting || scope.locked}
                     onClick={() => toggleOwnerShare(t)}
-                    className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
+                    className="btn-secondary text-sm !py-2 !px-3 inline-flex items-center gap-1.5"
                     data-testid={`training-share-${t.id}`}
                     aria-pressed={!!t.owner_visible}
                   >
@@ -194,7 +194,7 @@ function TrainingWorkspace() {
                   <button
                     type="button"
                     onClick={() => setAction({ type: "substitute", session: t })}
-                    className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5"
+                    className="btn-secondary text-sm !py-2 !px-3 inline-flex items-center gap-1.5"
                     data-testid={`training-substitute-${t.id}`}
                   >
                     <RotateCcw className="w-3.5 h-3.5" /> Substitute
@@ -202,7 +202,7 @@ function TrainingWorkspace() {
                   <button
                     type="button"
                     onClick={() => setAction({ type: "cancel", session: t })}
-                    className="btn-secondary text-[12px] !py-2 !px-3 inline-flex items-center gap-1.5 text-equine-clay"
+                    className="btn-secondary text-sm !py-2 !px-3 inline-flex items-center gap-1.5 text-equine-clay"
                     data-testid={`training-cancel-${t.id}`}
                   >
                     <XCircle className="w-3.5 h-3.5" /> Cancel
@@ -231,7 +231,7 @@ function TrainingWorkspace() {
               ids={loggable && loggable.date === form.date ? loggable.ids : null /* only that day's list clears a horse */}
               requestConfig={requestConfig} onLoad={setLoggable} />
             {loggable && (
-              <p className="text-[13px] text-equine-inkMuted mb-3" data-testid="training-add-loggable-note">
+              <p className="text-sm text-equine-inkMuted mb-3" data-testid="training-add-loggable-note">
                 {loggable.ids.length === 0
                   ? `You have no horses you can log on ${fmtDate(loggable.date)}. Ask a horse's lead trainer or barn management to add you.`
                   : `Only the horses you train here on ${fmtDate(loggable.date)} are listed. If one is missing, ask its lead trainer or barn management to add you.`}
@@ -317,14 +317,14 @@ const TrainingActionSheet = ({ action, horses, staff, onClose, onSubmit }) => {
           <div className="grid grid-cols-1 gap-4">
             <label className="block">
               <div className="label-eyebrow mb-1.5">Substitute trainer</div>
-              <select value={substituteTrainerId} onChange={(e) => setSubstituteTrainerId(e.target.value)} data-testid="training-substitute-trainer-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]">
+              <select value={substituteTrainerId} onChange={(e) => setSubstituteTrainerId(e.target.value)} data-testid="training-substitute-trainer-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]">
                 <option value="">No trainer change</option>
                 {trainerOptions.map((trainer) => <option key={trainer.v} value={trainer.v}>{trainer.l}</option>)}
               </select>
             </label>
             <label className="block">
               <div className="label-eyebrow mb-1.5">Substitute horse</div>
-              <select value={substituteHorseId || ""} onChange={(e) => setSubstituteHorseId(e.target.value)} data-testid="training-substitute-horse-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]">
+              <select value={substituteHorseId || ""} onChange={(e) => setSubstituteHorseId(e.target.value)} data-testid="training-substitute-horse-id" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]">
                 <option value="">No horse change</option>
                 {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
               </select>
@@ -334,7 +334,7 @@ const TrainingActionSheet = ({ action, horses, staff, onClose, onSubmit }) => {
 
         <label className="block">
           <div className="label-eyebrow mb-1.5">Reason</div>
-          <textarea rows={4} value={reason} onChange={(e) => setReason(e.target.value)} data-testid={`training-${action.type}-reason`} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] transition-colors resize-y" />
+          <textarea rows={4} value={reason} onChange={(e) => setReason(e.target.value)} data-testid={`training-${action.type}-reason`} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] transition-colors resize-y" />
         </label>
         <div className="sticky bottom-0 -mx-6 px-6 pt-3 pb-1 mt-4 bg-equine-card/95 backdrop-blur-md border-t border-equine-hairline flex items-center justify-end gap-2">
           <button type="button" onClick={() => editor.guardLeave(onClose)} className="btn-secondary tap-44" data-testid={`training-${action.type}-close`}>Close</button>
