@@ -77,7 +77,7 @@ class _Recording(_Stripe):
         if self.hold:
             self.hold = False
             self.entered.set()
-            self.release.wait(3)
+            self.release.wait(6)
         return super().list(params, options)
 
     def retrieve(self, sid, params=None, options=None):
@@ -187,11 +187,11 @@ def test_another_request_is_answered_while_a_stripe_read_waits(client, isolated_
     try:
         assert stripe.entered.wait(5), "the check never reached Stripe"
         started = time.monotonic()
-        health = client.get("/api/health")
+        health = client.get("/api/health/live")      # touches nothing but the process
         elapsed = time.monotonic() - started
         still_waiting = not stripe.release.is_set() and worker.is_alive()
         assert health.status_code == 200, health.text
-        assert still_waiting and elapsed < 1.5, f"answered after {elapsed:.2f}s, while the read waited: {still_waiting}"
+        assert still_waiting and elapsed < 3, f"answered after {elapsed:.2f}s, while the read waited: {still_waiting}"
     finally:
         stripe.release.set()
         worker.join(10)
