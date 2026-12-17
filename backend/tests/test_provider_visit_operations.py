@@ -4,7 +4,8 @@ A replayed operation id (plan, or a result) returns what it wrote only after the
 decided again, as the first write decided it: a provider who has since lost the horse gets the same refusal a new write
 gets. A change sent with a stale ``expected_revision`` is refused with the fields that changed since that revision, read
 from a short record each write keeps on the visit; where a revision was written without one (before the switch, or with
-it off), the answer says it can't list them. With the switch off, both behave as before. Real app and MongoDB."""
+it off), the answer says it can't list them. A visit planned directly can't take an operation id the server plans
+under (the lead on #2073). With the switch off, all three behave as before. Real app and MongoDB."""
 from __future__ import annotations
 
 import asyncio
@@ -493,3 +494,88 @@ def test_a_replay_whose_access_could_not_be_checked_repairs_nothing_yet(client, 
     assert again.status_code == 503, again.text
     assert calls == []   # nothing is written for a replay whose answer isn't decided yet
 
+
+# --- the server's own operation ids (the lead on #2073) --------------------------------------------------------------
+# A visit request's accept plans its visit under ``visit-request-<request id>`` and a booking request under
+# ``booking-<request id>``. With the switch on, a visit planned directly can't take either; both server paths still do.
+RESERVED = "Choose another operation id."   # the words themselves, so a change to them is seen
+
+
+@pytest.mark.parametrize("prefix", ["visit-request-", "booking-"])
+def test_a_visit_planned_directly_cannot_take_an_operation_id_the_server_plans_under(client, isolated_app_database,
+                                                                                     ops, prefix):
+    db = seed(isolated_app_database)
+    r = plan(client, operation_id=f"{prefix}pvr_0001")
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"] == RESERVED
+    assert db.provider_visits.count_documents({}) == 0
+    assert db.audit_log.count_documents({"action": "provider.visit.planned"}) == 0
+
+
+@pytest.mark.parametrize("operation_id", ["my-booking-0001", "op-visit-request-0001", "Booking-0001",
+                                          "visit-requests-0001"])
+def test_only_an_id_that_starts_with_one_of_those_prefixes_is_refused(client, isolated_app_database, ops, operation_id):
+    db = seed(isolated_app_database)
+    r = plan(client, operation_id=operation_id)
+    assert r.status_code == 201, r.text
+    assert db.provider_visits.find_one({}, {"_id": 0})["operation_id"] == operation_id
+
+
+@pytest.mark.parametrize("prefix", ["visit-request-", "booking-"])
+def test_with_the_switch_off_a_visit_planned_directly_takes_those_ids_as_before(client, isolated_app_database, visits,
+                                                                                monkeypatch, prefix):
+    monkeypatch.delenv(OPERATIONS_ENV, raising=False)
+    db = seed(isolated_app_database)
+    r = plan(client, operation_id=f"{prefix}pvr_0001")
+    assert r.status_code == 201, r.text
+    assert db.provider_visits.find_one({}, {"_id": 0})["operation_id"] == f"{prefix}pvr_0001"
+
+
+def test_with_the_switch_on_accepting_a_visit_request_still_plans_under_its_own_id(client, isolated_app_database,
+                                                                                    monkeypatch):
+    import test_provider_visit_requests as requests
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
+    monkeypatch.setenv(OPERATIONS_ENV, "1")
+    db = requests.seed(isolated_app_database)
+    rid = requests.ask(client).json()["id"]
+    took = requests.accept(client, rid)
+    assert took.status_code == 200, took.text
+    visit = db.provider_visits.find_one({"id": took.json()["visit_id"]}, {"_id": 0})
+    assert visit["operation_id"] == f"visit-request-{rid}" and visit["status"] == "planned"
+
+
+def test_with_the_switch_on_an_accepted_requests_own_id_sent_directly_is_refused_and_tells_nothing(
+        client, isolated_app_database, monkeypatch):
+    """The case the lead's answer on #2073 is for: an id the server has already planned a visit under, sent by the
+    provider to the direct route. Refused before any lookup, so the answer is the same whether that visit exists."""
+    import test_provider_visit_requests as requests
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
+    monkeypatch.setenv(OPERATIONS_ENV, "1")
+    db = requests.seed(isolated_app_database)
+    rid = requests.ask(client).json()["id"]
+    vid = requests.accept(client, rid).json()["visit_id"]
+    body = {"horse_ids": ["vq-h1"], "category": "vet", "service": "Spring vaccinations",
+            "timing": {"mode": "exact", "at": requests.later(days=4)}}
+    for operation_id in (f"visit-request-{rid}", "visit-request-pvr_never_asked"):   # used, and never used
+        sent = client.post("/api/service-provider/visits", headers=requests.h(requests.VET),
+                           json={**body, "operation_id": operation_id})
+        assert (sent.status_code, sent.json()) == (422, {"detail": RESERVED}), operation_id
+        assert vid not in sent.text
+    assert [v["id"] for v in db.provider_visits.find({}, {"_id": 0})] == [vid]
+
+
+def test_with_the_switch_on_a_booking_request_still_plans_under_its_own_id(client, isolated_app_database, monkeypatch):
+    import test_provider_booking_accept as bookings
+    from core import privileged_session
+    for name, stub in (("enforce", lambda user: {"ok": True}), ("touch_activity", lambda user, db=None: None),
+                       ("enforce_step_up", lambda user, now=None: {"ok": True})):
+        monkeypatch.setattr(privileged_session, name, stub)   # as the booking tests' own autouse step_ups
+    monkeypatch.setenv("PROVIDER_FEATURES", bookings.ON)
+    monkeypatch.setenv(OPERATIONS_ENV, "1")
+    db = bookings.seed(isolated_app_database)
+    bookings.premium(db)
+    rid = bookings.send(client, bookings.ready(client), share_records=True).json()["id"]
+    took = bookings.accept(client, rid)
+    assert took.status_code == 200, took.text
+    visit = db.provider_visits.find_one({"id": took.json()["visit_id"]}, {"_id": 0})
+    assert visit["operation_id"] == f"booking-{rid}" and visit["status"] == "planned"

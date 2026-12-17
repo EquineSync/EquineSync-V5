@@ -90,6 +90,10 @@ def on_mongo(mongo_url, _require_mongo, monkeypatch):
     from motor.motor_asyncio import AsyncIOMotorClient
     monkeypatch.setattr(audit, "_state", deepcopy(audit._state))
     monkeypatch.setenv("FINANCE_FEATURES", "free_period")
+    # The authority and paywall settings start known, not inherited (CodeRabbit on #1981): the role matrix off, so an
+    # auditor is refused the reads, and the paywall gate on. A test that needs either other way sets it.
+    for name in ("IDENTITY_FEATURES", "PAYWALL_GATE_DISABLED"):
+        monkeypatch.delenv(name, raising=False)
 
     def run(scenario, user=SUPER, at=NOW):
         clock = Clock(at)
@@ -167,6 +171,32 @@ def test_an_end_that_cannot_be_read_is_read_as_over():
     assert fp().in_force({"free_period_ends_at": 20270301}, NOW) is False
 
 
+def test_an_end_that_cannot_be_put_in_utc_is_not_an_instant():
+    """CodeRabbit on #1981: the first instant Python's datetime holds, written an hour east of UTC, passes the shape
+    and the zone and then cannot be moved to UTC. It is not an instant the routes take; an hour later it is."""
+    assert fp().parse_end("0001-01-01T00:00+01:00") is None
+    assert fp().parse_end("0001-01-01T01:00+01:00") == datetime(1, 1, 1, tzinfo=timezone.utc)
+
+
+def test_every_end_the_routes_store_has_the_shape_the_list_takes():
+    """The list's filter and cursor take only ends of STORED_SHAPE, so every end stored() writes must have it."""
+    import re
+    for instant in (END, NOW, datetime(1, 1, 1, tzinfo=timezone.utc),
+                    datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=timezone.utc),
+                    datetime(2027, 3, 1, 12, 0, tzinfo=timezone(timedelta(hours=-5)))):
+        assert re.match(fp().STORED_SHAPE, fp().stored(instant)), fp().stored(instant)
+    assert not re.match(fp().STORED_SHAPE, "next spring") and not re.match(fp().STORED_SHAPE, END_TEXT)
+
+
+def test_an_end_that_cannot_be_put_in_utc_is_refused_not_an_error(on_mongo):
+    async def scenario(db, api):
+        r = await grant(api, plan_tier_code="starter_barn", barn_id="facility", ends_at="0001-01-01T00:00+01:00")
+        assert r.status_code == 422 and code(r) == "free_period_ends_at", r.text
+        r = await api.get(GRANT, params={"cursor": "0001-01-01T00:00+01:00|comp_facility"})
+        assert r.status_code == 422 and code(r) == "free_period_cursor", r.text
+    on_mongo(scenario)
+
+
 @pytest.mark.parametrize("row,counts", [
     ({"barn_id": "a", "open_ended_comp_given_at": {"account_id": "a", "comped_at": "2026-11-01"}}, True),
     ({"barn_id": "b", "open_ended_comp_given_at": {"account_id": "a", "comped_at": "2026-11-01"}}, False),
@@ -232,6 +262,26 @@ def test_with_the_switch_off_no_free_period_route_exists(on_mongo, monkeypatch):
         assert [r.status_code for r in answers] == [404] * 5, [r.text for r in answers]
         assert await db.subscriptions.count_documents({}) == 0 and await db.billing_actions.count_documents({}) == 0
         assert await db.audit_log.count_documents({"action": {"$regex": "free_period"}}) == 0
+    on_mongo(scenario)
+
+
+NO_BILLING_ROLE = {"id": "plain-1", "role": "trainer", "barn_id": "ws_plain-1"}
+
+
+@pytest.mark.parametrize("caller", [NO_BILLING_ROLE, AUDITOR, STALE_STEP_UP],
+                         ids=["no_billing_role", "an_auditor_while_the_role_matrix_is_off", "a_stale_step_up"])
+def test_with_the_switch_off_every_caller_gets_the_same_404(on_mongo, monkeypatch, caller):
+    """The lead, accepting #1981: the reads checked the billing-read role and the writes their authority and step-up
+    before the switch, so while it was off a caller without them got 403 rather than 404. The switch comes first in
+    all five, for one answer while it is off."""
+    async def scenario(db, api):
+        monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+        api.who["user"] = caller
+        answers = [await grant(api, plan_tier_code="starter_barn", barn_id="facility"),
+                   await end_date(api, "comp_facility", END_TEXT), await end(api, "comp_facility"),
+                   await api.get(f"{GRANT}/comp_facility"), await api.get(GRANT)]
+        assert [r.status_code for r in answers] == [404] * 5, [(r.status_code, r.text[:80]) for r in answers]
+        assert await db.subscriptions.count_documents({}) == 0 and await db.billing_actions.count_documents({}) == 0
     on_mongo(scenario)
 
 
@@ -359,6 +409,25 @@ def test_a_trainer_plan_goes_to_a_trainer_the_gate_covers(on_mongo, monkeypatch)
         r = await grant(api, plan_tier_code="trainer_lesson_50", user_id=trainer["id"])
         assert r.status_code == 200, r.text
         assert r.json()["free_period"]["barn_id"] == personal_workspace_id(trainer)
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("who", [OWNER, BARN_OWNER, _person(id="mgr-2", role="barn_manager"),
+                                 _person(id="groom-2", role="groom")],
+                         ids=["a_horse_owner_the_gate_does_not_cover", "a_barn_owner_with_no_barn_yet",
+                              "a_barn_manager", "a_groom"])
+def test_a_trainer_plan_goes_only_to_an_account_with_a_trainer_role(on_mongo, who):
+    """The lead, accepting #1981 (7694507600): a free period is for a facility or a trainer of any type, so a trainer
+    plan goes only to an account whose role is a trainer's, as well as one whose own Checkout would sell it that plan.
+    Anything else is refused with a 422 that says why. An account the paywall gate does not cover was given one."""
+    async def scenario(db, api):
+        if not await db.users.find_one({"id": who["id"]}):
+            await db.users.insert_one(dict(who))
+        r = await grant(api, plan_tier_code="trainer_lesson_15", user_id=who["id"])
+        assert r.status_code == 422 and code(r) == "free_period_target", r.text
+        message = r.json()["detail"]["message"]
+        assert "trainer plan" in message and who["role"] in message, message
+        assert await db.subscriptions.count_documents({}) == 0 and await db.billing_actions.count_documents({}) == 0
     on_mongo(scenario)
 
 
@@ -815,6 +884,27 @@ def test_a_free_periods_history_is_its_own_not_an_earlier_comps_on_the_same_reco
     on_mongo(scenario)
 
 
+def test_a_free_periods_history_says_whether_it_is_complete(on_mongo):
+    """CodeRabbit on #1981: the read shows the first 500 of a free period's actions, and said nothing when there were
+    more; its end, the last of them, could be the one left out. It now says whether the history is all there."""
+    async def scenario(db, api):
+        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
+        comped_at = (await db.subscriptions.find_one({"id": "comp_facility"}))["comped_at"]
+
+        async def moves(count, first=0):
+            await db.billing_actions.insert_many([
+                {"id": f"billing_action_move_{n}", "action": "free_period.extend", "subscription_id": "comp_facility",
+                 "created_at": comped_at} for n in range(first, first + count)])
+
+        await moves(499)                                       # with the grant's own: 500
+        read = (await api.get(f"{GRANT}/comp_facility")).json()
+        assert (len(read["history"]), read["history_complete"]) == (500, True)
+        await moves(1, first=499)                              # 501
+        read = (await api.get(f"{GRANT}/comp_facility")).json()
+        assert (len(read["history"]), read["history_complete"]) == (500, False)
+    on_mongo(scenario)
+
+
 @pytest.mark.parametrize("offset,state", [(-SECOND, "in_force"), (timedelta(0), "ended"), (SECOND, "ended")],
                          ids=["a_second_before", "at_the_end", "a_second_after"])
 def test_the_state_read_is_the_requests_own_clock(on_mongo, offset, state):
@@ -904,6 +994,34 @@ def test_a_list_asked_for_what_it_does_not_have_is_refused(on_mongo, params):
     async def scenario(db, api):
         r = await api.get(GRANT, params=params)
         assert r.status_code == 422, r.text
+    on_mongo(scenario)
+
+
+def test_an_end_the_routes_did_not_write_is_left_out_of_the_list_and_read_by_its_id(on_mongo):
+    """CodeRabbit on #1981: only the routes write an end, as stored() writes it, so one of another shape is damage.
+    Compared as text, "next spring" sorted above every stored end: the in-force filter took it though it reads as
+    ended, and as the last of a page its cursor was refused. The list's filters and cursor now take only ends of the
+    stored shape; the damaged row is still read by its id, as ended."""
+    async def scenario(db, api):
+        await _free_periods(db, {"b-a": END, "b-b": END - timedelta(days=60)})
+        await db.subscriptions.insert_one({
+            "id": "comp_b-damaged", "barn_id": "b-damaged", "owner_user_id": "owner-b-damaged",
+            "plan_tier_code": "starter_barn", "status": "active", "billing_provider": "comped",
+            "comped_at": stored(NOW), "free_period_ends_at": "next spring"})
+        for params in ({}, {"state": "in_force"}, {"state": "ended"}):
+            listed = (await api.get(GRANT, params=params)).json()["items"]
+            assert "comp_b-damaged" not in [item["id"] for item in listed], (params, listed)
+        seen, cursor = [], None
+        for _ in range(3):      # a page each, and one more: a cursor refused or repeated fails here
+            page = await api.get(GRANT, params={"limit": 1, **({"cursor": cursor} if cursor else {})})
+            assert page.status_code == 200, page.text
+            seen += [item["id"] for item in page.json()["items"]]
+            cursor = page.json()["next_cursor"]
+            if cursor is None:
+                break
+        assert seen == ["comp_b-a", "comp_b-b"], seen
+        one = await api.get(f"{GRANT}/comp_b-damaged")
+        assert one.status_code == 200 and one.json()["free_period"]["state"] == "ended", one.text
     on_mongo(scenario)
 
 

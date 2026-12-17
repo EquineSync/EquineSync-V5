@@ -1090,9 +1090,9 @@ async def clear_requests_of_deleted_accounts(db, deleted: List[str], *, apply: b
                 due.update(set(await db[name].distinct(field, rows)) & set(chunk))
         if not due:
             continue
-        # A visit request's withdrawal can cancel the visit planned for it, so a hold on that visit counts here too.
-        held = await held_account_ids(
-            db, due, collections=[name, _VISITS] if hasattr(module, "unfinished_visits") else [name])
+        # Clearing one can change a row elsewhere (the visit planned for it, its calendar entry), so a hold on that
+        # row counts here too.
+        held = await held_account_ids(db, due, collections=[name, *_copied_to(module)])
         all_held |= held
         if not apply:
             continue
@@ -1250,10 +1250,22 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "Your name, your email address and the needs written on the entry, where a barn has you down as interested in "
         "one of its openings and the entry is linked to your account or gives your email address. Its dates and the "
         "barn's own notes stay with the barn.",
-        "Your name, and any title, note or details you wrote, on the service and visit requests you sent to providers. "
-        "One still waiting is withdrawn. On a visit request you sent for a barn you manage, only your name goes: the "
-        "note and the request stay with the barn.",
+        "Your name, and any title, note or details you wrote, on the service, visit and booking requests you sent to "
+        "providers. One still waiting is withdrawn. What a visit is for stays as you typed it: the service on a visit "
+        "request, and the title of a visit the provider planned. On a visit or booking request you sent for a barn you "
+        "manage, only your name goes: what you wrote stays with the barn, and a visit request stays open.",
         "Your name, email address and message on any request you made to join a barn. One still waiting is withdrawn.",
+        "Your name and the details you wrote on requests you sent to a barn, such as one for the arena, and the "
+        "copies of them on the barn's calendar and in the barn's change log, unless staff have rewritten them. One "
+        "still waiting is declined. A booking the barn made from one stays, with its horse, dates and times. On one you "
+        "sent as barn staff about a horse that isn't yours, only your name goes, and one still waiting stays open.",
+        "What you wrote in the care requests and care messages you sent about a horse, and your name on them. The "
+        "request itself stays with the horse: its type, its dates, and what the barn answered or noted. One still "
+        "open is closed, except a change for set dates that have started and whose end the barn hasn't reviewed.",
+        "Your name on changes you asked for to a horse's turnout, identity or health records, and on documents you "
+        "asked a horse's owner for. A change still waiting is withdrawn, and a document request stays open. Why you "
+        "asked for a health record to be corrected goes too, unless the correction was made: then the request stays "
+        "whole, as part of that record.",
         "Your full name, preferred name and email address on the profile you filled in for your role, and any "
         "emergency contact on it. If you are a parent, also your child's name, birthdate, age range and medical or "
         "allergy notes. A line under Kept says when a rider's or a child's name stays.",
@@ -1275,6 +1287,12 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "owned.",
         "Your account record without the details removed above: your date of birth, location and sign-up profile "
         "stay on it.",
+        # A consent record, which the Privacy Policy keeps for seven years. It is on the account row: signup_consent,
+        # given when the account was made (at sign-up or by accepting an invitation), and terms_acceptance, given later
+        # (core/terms_prompt.py RECORD_FIELDS). The 90-day clean-up of deleted accounts (core/retention.py) must leave
+        # both there.
+        "If you agreed to the Terms of Service and the Privacy Policy, the record of it: which versions, the dates, "
+        "and the internet address you agreed from. It is the evidence that you agreed: kept for at least seven years.",
         "The rest of the profile you filled in for your role, such as goals and notes.",
         "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
         "that name, written the same way, in its own records. This covers your own rider profile and a child's name "
@@ -1283,15 +1301,20 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "doesn't say which child it means.",
         "A barn's client and rider records about you, which belong to the barn.",
         "Bills, payments and your plan's history: they are financial records.",
-        "Messages you sent and reports you filed, and notices already delivered to other people: they stay with the "
-        "people they were sent to, and where they name you, your name stays as it was written.",
+        "Messages you sent and reports you filed, other than the care messages above, and notices already delivered to "
+        "other people: they stay with the people they were sent to. A notice that quotes what you wrote still does, "
+        "and where they name you, your name stays as it was written.",
         "If you are a provider, the record of each licence check: your licence number, who issued it, and each "
         "decision with its date and reason. A check still waiting is withdrawn, and only EquineSync's reviewers can "
         "see the record: kept for at least seven years.",
         "If you take payments, each review EquineSync records of your payout account (its outcome, its date and the "
         "reviewer's note): kept for at least seven years.",
-        "The record of who did what and when (the audit trail), which shows your email address as it was, billing "
-        "set-up records and your rider health consent choices: kept for at least seven years.",
+        "The record of who did what and when (the audit trail), which shows your email address as it was and the "
+        "internet address and browser you used; billing set-up records; and your rider health consent choices: kept "
+        "for at least seven years.",
+        "Your name on a barn's own records, such as shifts, tasks, time clock entries, training plans and forms you "
+        "signed, and in that barn's change log: beside the changes you made there, and in its copies of those "
+        "records. These belong to the barn.",
     ]},
     {"kind": "held", "title": "Held", "items": [
         "A legal hold, which EquineSync places when records must be kept for a legal reason, stops an account "
@@ -1336,7 +1359,7 @@ def deletion_rows() -> Dict[str, tuple]:
     from core import (barn_grants, care_health_review_grant, care_review_delegation, delegation, inbox_gmail,
                       leasee_grants, rider_health, rider_ride_entries, service_openings, trainer_authority,
                       trainer_billing_authority, trainer_clients)
-    return {
+    rows = {
         "users": ("id",),
         "guardian_links": ("guardian_user_id",),
         "horses": ("guardian_user_ids", "guardian_user_id"),
@@ -1369,24 +1392,46 @@ def deletion_rows() -> Dict[str, tuple]:
         inbox_gmail.CONNECTIONS: ("user_id",),
         inbox_gmail.CANDIDATES: ("user_id",),
         service_openings.INTERESTS: ("user_id",),   # and by address: deletion_targets
-        # The requests they made to a provider or a barn lose their name and words, and a waiting one is withdrawn.
-        **{name: module.PERSON_FIELDS for name, module in _request_modules()},
         # The profile for their role loses their details, and a child's on a guardian's.
         **{name: (person,) for name, (person, _fields, _names) in _PROFILE_FIELDS.items()},
     }
+    # The requests they made to a provider or a barn, or about a horse, lose their name and words, and a waiting one is
+    # closed. Provider booking requests are above too: the fields are joined.
+    for name, module in _request_modules():
+        rows[name] = (*rows.get(name, ()), *module.PERSON_FIELDS)
+    return rows
 
 
 def _request_modules() -> tuple:
-    """(collection, module) for each kind of request a person makes of a provider or a barn. Each module has
-    ``PERSON_FIELDS`` (how its rows name the person), ``forget_person`` and ``unforgotten`` (the rows it has left)."""
-    from core import barn_joining, provider_service_menu, provider_visit_requests
+    """(collection, module) for each kind of request a person makes of a provider or a barn, or about a horse. Each
+    module has ``PERSON_FIELDS`` (how its rows name the person), ``forget_person`` and ``unforgotten`` (the rows it has
+    left). One that changes rows in another collection too has ``COPIED_TO`` (which) and ``copies`` (the rows)."""
+    from core import (barn_joining, care_owner_requests, clinical_correction_requests, horse_documents,
+                      horse_identity_requests, provider_booking_requests, provider_service_menu,
+                      provider_visit_requests, service_request_deletion, turnout_approvals)
     return ((provider_service_menu.REQUESTS, provider_service_menu),
             (provider_visit_requests.COLLECTION, provider_visit_requests),
-            (barn_joining.COLLECTION, barn_joining))
+            (provider_booking_requests.COLLECTION, provider_booking_requests),
+            (barn_joining.COLLECTION, barn_joining),
+            (service_request_deletion.COLLECTION, service_request_deletion),
+            (care_owner_requests.COLLECTION, care_owner_requests),
+            (clinical_correction_requests.COLLECTION, clinical_correction_requests),
+            (horse_identity_requests.COLLECTION, horse_identity_requests),
+            (horse_documents.REQUESTS_COLLECTION, horse_documents),
+            (turnout_approvals.REQUESTS, turnout_approvals))
+
+
+def _copied_to(module) -> tuple:
+    return getattr(module, "COPIED_TO", ())
+
+
+def _other_collections() -> set:
+    """Every collection ``deletion_targets`` can name that ``deletion_rows`` does not."""
+    copied_to = {name for _, module in _request_modules() for name in _copied_to(module)}
+    return {_NOTICES, *_derived_collections(), *copied_to}
 
 
 _NOTICES = "notifications"   # core.in_app_notices.COLLECTION
-_VISITS = "provider_visits"   # core.provider_visits.COLLECTION
 
 
 def _derived_collections() -> tuple:
@@ -1417,8 +1462,9 @@ async def deletion_targets(db, user: Dict[str, Any]) -> Dict[str, Dict[str, Any]
     open grants the deletion revokes (each module's revoke, review of #1492), the horse rows it rewrites (the lessee
     or ledger-viewer list, whichever side the person is on), the planned rides it ends and the show approvals it closes
     (both by lease id). And any barn's record, or interest in a barn's opening, that gives the person's address as its
-    contact email, and a visit an unfinished accept planned for a request the deletion withdraws."""
-    from core import leasee_grants, provider_visit_requests, service_openings
+    contact email, and what clearing a request changes elsewhere: a visit an unfinished accept planned for it, and the
+    copies of the person's name and words."""
+    from core import leasee_grants, service_openings
     uid = user["id"]
     targets = {name: {"$or": [{field: uid} for field in fields]} for name, fields in deletion_rows().items()}
     email = (user.get("email") or "").strip().lower()
@@ -1441,9 +1487,9 @@ async def deletion_targets(db, user: Dict[str, Any]) -> Dict[str, Dict[str, Any]
     notices = await provider_booking_requests.notices_a_deletion_rewrites(db, uid)
     if notices:
         targets[_NOTICES] = notices
-    planned = await provider_visit_requests.unfinished_visits(db, uid)
-    if planned:
-        targets[_VISITS] = planned
+    for _name, module in _request_modules():
+        for name, filters in (await module.copies(db, uid) if _copied_to(module) else {}).items():
+            targets.setdefault(name, {"$or": []})["$or"].extend(filters)
     named = _barns_naming_as_contact(user)
     if named:
         targets.update({name: named for name in _BARN_RECORDS})
@@ -1476,7 +1522,7 @@ async def deletion_holds(db, user: Dict[str, Any], *, collections: Optional[Iter
     try:
         targets = await deletion_targets(db, user)
         if collections is not None:
-            known, narrowed = set(deletion_rows()) | set(_derived_collections()) | {_NOTICES, _VISITS}, {}
+            known, narrowed = set(deletion_rows()) | _other_collections(), {}
             for name in collections:
                 if name not in known:
                     raise KeyError(name)   # fails closed (HoldsUnreadable below)

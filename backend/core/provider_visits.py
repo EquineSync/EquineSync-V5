@@ -33,13 +33,15 @@ hide what remains to be done: the outcome and the follow-up date. Barn staff
 do not see what the provider typed (notes, service performed, remaining work).
 
 A client ``operation_id`` makes a create or a result write safe to retry: the
-same id returns the record already written.
+same id returns the record already written. With CARE_ORDER_OPERATIONS_ENABLED
+on, a create under an id the server plans under is refused instead (below).
 
 **FF-10-R010 PR 2** (``CARE_ORDER_OPERATIONS_ENABLED``, the switch of core/medication_orders): a replayed operation
 returns what it wrote only after the provider's grant for its horses is decided again, as a new write decides it. Each
 change keeps, on the visit, which fields it changed (``change_log``, read by no reader), so a change sent with a stale
-``expected_revision`` is refused naming the fields changed since (code ``provider_visit_changed``). Off, both are as
-before.
+``expected_revision`` is refused naming the fields changed since (code ``provider_visit_changed``). A visit planned
+directly can't take an operation id the server plans under (``visit-request-`` and ``booking-``): 422. Off, all three
+are as before.
 """
 from __future__ import annotations
 
@@ -70,6 +72,11 @@ MAX_HORSES = 30
 # A visit planned by accepting a visit request carries the operation id ``visit-request-<request id>``
 # (core/provider_visit_requests._operation); its request lives in this collection.
 REQUEST_OPERATION_PREFIX, REQUESTS = "visit-request-", "provider_visit_requests"
+# The operation ids the server plans visits under: a visit request's accept (above) and a booking request's plan
+# (``booking-<request id>``, core/provider_booking_requests._plan). With CARE_ORDER_OPERATIONS_ENABLED on, a visit
+# planned directly can't take one (the lead on #2073); both server paths still plan under them, through ``plan``.
+SERVER_OPERATION_PREFIXES = (REQUEST_OPERATION_PREFIX, "booking-")
+SERVER_OPERATION_REFUSED = "Choose another operation id."
 # Timing outside these years is refused: far-future values cannot be compared.
 EARLIEST, LATEST = datetime(2000, 1, 1, tzinfo=timezone.utc), datetime(2100, 1, 1, tzinfo=timezone.utc)
 _OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
@@ -87,6 +94,13 @@ def operations_enabled() -> bool:
 
 def enabled(env=None) -> bool:
     return provider_features.enabled(FEATURE, env)
+
+
+def refuse_server_operation(operation_id: Optional[str]) -> None:
+    """For a visit planned directly (POST /service-provider/visits): with the switch on, an id the server plans under is
+    refused. Off, as before."""
+    if operations_enabled() and isinstance(operation_id, str) and operation_id.startswith(SERVER_OPERATION_PREFIXES):
+        raise HTTPException(422, SERVER_OPERATION_REFUSED)
 
 
 # Founder 14a (9 Nov 2026): every visit row an authorized reader sees names the provider and their practice, as they
@@ -507,8 +521,9 @@ async def _name_requests(db, rows: List[Dict[str, Any]], out: List[Dict[str, Any
     visits) finds its visit. Only where the request names this visit back and asked about this horse: the
     provider chooses the operation id of a visit they plan directly, so the id alone proves nothing (as
     provider_visit_requests.visit_changed), and a visit planned first under a request's id is then the one its
-    accept returns. With CARE_ORDER_OPERATIONS_ENABLED on, only when that visit is the same plan (horses, category,
-    service): another plan under the request's id refuses the accept with 409 (plan, _same_plan)."""
+    accept returns. With CARE_ORDER_OPERATIONS_ENABLED on, a visit planned directly can't take a request's id
+    (refuse_server_operation); one planned under it before the switch went on is returned only when it is the same plan
+    (horses, category, service), and another plan refuses the accept with 409 (plan, _same_plan)."""
     asked = {r["id"]: r["operation_id"][len(REQUEST_OPERATION_PREFIX):] for r in rows
              if isinstance(r.get("operation_id"), str) and r["operation_id"].startswith(REQUEST_OPERATION_PREFIX)}
     if not asked:
