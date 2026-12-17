@@ -51,9 +51,9 @@ export default function CompactBillingCard() {
           <div key={`${group.issuer_kind}:${group.issuer_id || "facility"}`} className="mt-4 border-t border-equine-hairline pt-3">
             <h3 className="text-sm font-medium">{group.issuer_name}</h3>
             <p className="mt-1 text-sm">Amount due <strong className="text-xl">{money(group.amount_due_cents)}</strong></p>
-            <p className="text-xs mt-1 text-equine-inkMuted">Service charges {money(group.service_amount_cents)} plus {money(group.platform_fee_cents)} in platform service fees across {group.invoice_count} {group.invoice_count === 1 ? "bill" : "bills"}. Review available payment options in Billing.</p>
+            <p className="text-sm mt-1 text-equine-inkMuted">Service charges {money(group.service_amount_cents)} plus {money(group.platform_fee_cents)} in platform service fees across {group.invoice_count} {group.invoice_count === 1 ? "bill" : "bills"}. Review available payment options in Billing.</p>
             {group.aging_status === "ready" ? group.overdue_cents > 0 && <p className="text-sm mt-2">Overdue: {money(group.overdue_cents)}</p> : <p className="text-sm mt-2">Overdue status unavailable{group.aging_review_count > 0 ? ` for ${group.aging_review_count} bill(s)` : ""}.</p>}
-            <p className="text-xs mt-2">{agingBasisText(group.aging_bases)}</p>
+            <p className="text-sm mt-2">{agingBasisText(group.aging_bases)}</p>
             <p className="text-sm mt-2">Next due: {fmtDate(group.next_due_date)}</p>
           </div>
         ))}

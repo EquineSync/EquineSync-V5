@@ -71,27 +71,27 @@ export default function Care() {
                     className={current === v ? "btn-primary min-h-[44px]" : "btn-secondary min-h-[44px]"} data-testid={`care-view-${v}`}>{label}</button>
           ))}
         </div>
-        <label className="text-[13px] ml-auto">Day <input type="date" value={date || data?.date || ""} onChange={(e) => setDay(e.target.value)}
+        <label className="text-sm ml-auto">Day <input type="date" value={date || data?.date || ""} onChange={(e) => setDay(e.target.value)}
                                                           className="ml-2 bg-transparent border rounded px-2 py-1" data-testid="care-day" /></label>
       </div>
-      {state.failed === "error" && <Card hover={false}><p role="status" className="text-[13px]">Care work could not be loaded.</p>
+      {state.failed === "error" && <Card hover={false}><p role="status" className="text-sm">Care work could not be loaded.</p>
         <button type="button" className="btn-secondary mt-2" onClick={load}>Try again</button></Card>}
       {(!data || stale) && !state.failed && <div className="text-equine-inkMuted" role="status" data-testid="care-loading">Loading…</div>}
-      {data && data.location_basis && current === "location" && <p className="text-[12px] text-equine-inkMuted mb-2">Grouped by the {data.location_basis}.</p>}
-      {data && data.groups.length === 0 && <Card hover={false}><p className="text-[13px]" role="status">No care work is scheduled for this day.</p></Card>}
+      {data && data.location_basis && current === "location" && <p className="text-sm text-equine-inkMuted mb-2">Grouped by the {data.location_basis}.</p>}
+      {data && data.groups.length === 0 && <Card hover={false}><p className="text-sm" role="status">No care work is scheduled for this day.</p></Card>}
       <div className="space-y-4">
         {(data?.groups || []).map((g) => (
           <Card key={g.key} hover={false} data-testid={`care-group-${g.key}`}>
             <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">
               <h2 className="font-display text-xl text-equine-ivory">{g.label}</h2>
               {g.horse_id && (
-                <span className="flex gap-3 text-[13px]">
+                <span className="flex gap-3 text-sm">
                   <Link to={`/horses/${encodeURIComponent(g.horse_id)}?tab=care#care-plan`} data-testid={`care-plan-link-${g.horse_id}`}>Care plan</Link>
                   <Link to={`/horses/${encodeURIComponent(g.horse_id)}?tab=care#care-history`} data-testid={`care-history-link-${g.horse_id}`}>Care history</Link>
                 </span>
               )}
             </div>
-            <ul className="divide-y divide-equine-hairline text-[13px]">
+            <ul className="divide-y divide-equine-hairline text-sm">
               {g.occurrence_ids.map((id) => data.occurrences[id]).filter(Boolean).map((o) => (
                 <li key={o.id} className="py-1.5 flex flex-wrap gap-x-3" data-testid={`care-occurrence-${o.id}`}>
                   <span className="text-equine-inkMuted w-16">{o.scheduled_at ? fmtTime(o.scheduled_at) : ""}</span>

@@ -538,6 +538,19 @@ async def outcome_status(action_id: str, _db: Any = None) -> Dict[str, Any]:
     return {"audit_action_id": action_id, "audit_outcome_recorded": False}
 
 
+async def intent_unanswered(action_id: str, _db: Any = None) -> Optional[bool]:
+    """Whether an action has an intent row and no outcome or resolution row; None when the store
+    could not be read."""
+    try:
+        rows = await (_db if _db is not None else db).audit_log.find(
+            {"metadata.action_id": action_id}, {"_id": 0, "metadata.phase": 1}).to_list(None)
+    except Exception:
+        logger.exception("audit.intent_unanswered read failed action_id=%s", action_id)
+        return None
+    phases = {(row.get("metadata") or {}).get("phase") for row in rows}
+    return "intent" in phases and not phases & {"outcome", "resolution"}
+
+
 async def record_resolution(*, action: str, action_id: str, user: Optional[Dict[str, Any]] = None,
                             request: Optional[Request] = None, resource_type: Optional[str] = None,
                             resource_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None,
@@ -546,7 +559,8 @@ async def record_resolution(*, action: str, action_id: str, user: Optional[Dict[
 
     Written only once durable evidence on the record shows that the effect landed
     (its own proof, read back) or, with ``applied=False``, that it never can (no
-    proof and a later action's order, in one read). It links to the same
+    proof and a later action's order, in one read; or its claim is sealed as not
+    applied). It links to the same
     ``action_id`` and never replaces the earlier rows. One row per action
     (deterministic ``_id``): an action has one of the two ends, never both.
     Returns whether the store acknowledged it; it never raises, because the
@@ -623,3 +637,9 @@ async def ensure_audit_indexes(database: Any = None) -> None:
         await d.audit_log.create_index([("actor_user_id", 1), ("ts", -1)])
     except Exception:
         logger.exception("ensure_audit_indexes failed (non-fatal)")
+    try:
+        # One action's rows (intent, outcome, resolution) are found by their shared id, so it is not
+        # unique; most rows have none, so it is sparse. Apart from the others: neither stops the other.
+        await d.audit_log.create_index("metadata.action_id", name="metadata_action_id_1", sparse=True)
+    except Exception:
+        logger.exception("ensure_audit_indexes: the action id index failed (non-fatal)")

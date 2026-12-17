@@ -374,6 +374,46 @@ def test_a_notice_that_could_not_be_delivered_is_not_counted_and_stays_the_seeds
         database.notifications.delete_many({"event_id": {"$in": ids}})
 
 
+def test_a_message_does_not_wait_for_the_notice_the_seed_holds(app_client, mongo_client, monkeypatch,
+                                                               isolated_app_database):
+    """The app delivers a message's notice in the request that sends it, and waits for another pass that holds it.
+    The seed holds each of its own and delivers it later, so the app asks for it once, leaves it, and the seed's
+    own delivery still finds it."""
+    import notifications
+    from core.db import db as app_db
+    from scripts.sample_barn import run as running
+    from scripts.sample_barn import tags
+    from scripts.sample_barn.driver import Driver
+
+    database = mongo_client[app_db.name]
+    event = {"id": "notice-told", "barn_id": "barn-nobody", "event_type": "task.created", "category": "feed",
+             "occurred_at": "2026-01-01T00:00:00+00:00"}
+    real, asked = notifications._claim, []
+
+    async def counted(db, event_id):
+        asked.append(event_id)
+        return await real(db, event_id)
+
+    async def send():                                  # as ``core/message_notices.emit`` does
+        await app_db[sends.NOTICE_COLLECTION].update_one({"id": event["id"]}, {"$setOnInsert": dict(event)}, upsert=True)
+        return await notifications.dispatch_now(app_db, event["id"])
+
+    async def no_pass(*args, **kwargs):                # the session app's own dispatcher stands still: it would ask
+        return 0                                       # for the notice too
+    monkeypatch.setattr(notifications, "drain_once", no_pass)
+    monkeypatch.setattr(notifications, "_claim", counted)
+    wait = notifications.DISPATCH_WAIT_SECONDS
+    assert wait > 0, "the app itself waits"
+    with sends.nothing_leaves(), sends.own_claims_not_waited_for(), tags.tagging(
+            database.name, on_insert=sends.claim_new_notice, on_update=sends.keep_notice_claim):
+        assert app_client.portal.call(send) is False, "left to the pass that holds it, as when the wait runs out"
+        assert asked.count(event["id"]) == 1, "asked once, not until the wait ran out"
+        assert running.notices_waiting(database) == 1
+        assert running.settle_notices(Driver(app_client, ()), database) == 1
+    assert running.notices_waiting(database) == 0
+    assert notifications.DISPATCH_WAIT_SECONDS == wait, "put back"
+
+
 def test_a_notice_the_app_gave_up_on_is_not_counted_as_delivered(app_client, mongo_client, monkeypatch,
                                                                  isolated_app_database):
     """After its last try the app's dispatcher marks a notice done with an error in place of a channel: nobody was

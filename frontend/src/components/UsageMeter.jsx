@@ -60,7 +60,7 @@ export function UsageMeter({ usage, kind, variant = "inline", className = "" }) 
   if (variant === "inline") {
     return (
       <div
-        className={`inline-flex items-center gap-2 text-[11.5px] tracking-wide px-3 py-1.5 rounded-full border ${m.ringClass} ${className}`}
+        className={`inline-flex items-center gap-2 text-sm tracking-wide px-3 py-1.5 rounded-full border ${m.ringClass} ${className}`}
         data-testid={`usage-meter-${kind}-inline`}
         title={showWarn ? _thresholdCopy(kind, m.used, m.limit) : `${m.used} of ${m.limit} ${KIND_LABEL[kind]?.toLowerCase()}`}
       >
@@ -90,7 +90,7 @@ export function UsageMeter({ usage, kind, variant = "inline", className = "" }) 
     >
       <div className="flex items-center justify-between mb-2">
         <div className="label-eyebrow">{KIND_LABEL[kind] || kind}</div>
-        <div className="text-[12px] text-equine-inkMuted">
+        <div className="text-sm text-equine-inkMuted">
           <span className="text-equine-ink font-medium" data-testid={`usage-meter-${kind}-count`}>{m.used}</span>
           <span> / {m.limit}</span>
         </div>
@@ -104,7 +104,7 @@ export function UsageMeter({ usage, kind, variant = "inline", className = "" }) 
       </div>
       {showWarn && (
         <div
-          className="mt-2 text-[11.5px] leading-snug text-equine-ink"
+          className="mt-2 text-sm leading-snug text-equine-ink"
           data-testid={`usage-meter-${kind}-warn`}
         >
           {_thresholdCopy(kind, m.used, m.limit)}

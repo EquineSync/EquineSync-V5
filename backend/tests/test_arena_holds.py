@@ -216,7 +216,8 @@ def test_with_notices_off_a_decision_is_saved_and_answered_as_before_notices(cli
     direct = client.post("/api/service-requests", headers=owner, json=REQUEST).json()["id"]
     answer = client.post(f"/api/service-requests/{direct}/{action}", headers=admin)
     assert answer.status_code == 200, answer.text
-    assert answer.json() == seeded.service_requests.find_one({"id": direct}, {"_id": 0})  # the saved row, nothing added
+    # The saved row, nothing added, and without who it was raised as: that is for deleting an account, not for a screen.
+    assert answer.json() == seeded.service_requests.find_one({"id": direct}, {"_id": 0, "requested_as": 0})
     assert answer.json()["status"] == decision
     assert not {"notice_status", "arena_notice_receipt", "recovery_decision"} & set(answer.json())
 

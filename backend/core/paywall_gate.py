@@ -80,6 +80,7 @@ never updated after checkout, so the redirect sent paying owners to billing at e
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 from contextvars import ContextVar
@@ -578,28 +579,37 @@ def _covered(barn: Optional[Mapping[str, Any]], people: Mapping[str, Any], works
     return bool(holder) and personal_workspace_id(holder) == workspace_id and applies_to(holder)
 
 
-async def workspaces_covered(db, items: Iterable[Tuple[str, Optional[str]]]) -> Dict[str, bool]:
-    """For each (workspace, holder): whether this gate refuses the workspace once it has no paid plan, so that its free
-    period's end changes something. Covered by its rules (``_covered``) and never paid: a workspace money was once
-    collected for (and kept) is let in by ``workspace_has_paid`` (``_ever_paid``), so nothing changes for it (third
-    independent review). One read of the barns, one of the people, then the payment reads for covered ones only."""
-    items = [(w, o) for w, o in items if isinstance(w, str) and w]
-    ids = sorted({w for w, _ in items})
+def coverage_item(workspace_id: Any, owner_user_id: Any) -> Tuple[Optional[str], Optional[str]]:
+    """The (workspace, holder) pair ``workspaces_covered`` answers for, as a free period's row gives them. A part that
+    is not a non-empty string (a row changed outside the routes) reads as None, so every row has a pair to look up."""
+    return (workspace_id if isinstance(workspace_id, str) and workspace_id else None,
+            owner_user_id if isinstance(owner_user_id, str) and owner_user_id else None)
+
+
+async def workspaces_covered(db, items: Iterable[Tuple[Optional[str], Optional[str]]]
+                             ) -> Dict[Tuple[Optional[str], Optional[str]], bool]:
+    """For each (workspace, holder) pair (``coverage_item``), keyed by that pair: whether this gate refuses the
+    workspace once it has no paid plan, so that its free period's end changes something. Covered by its rules
+    (``_covered``, judged by that row's own holder) and never paid: a workspace money was once collected for (and kept)
+    is let in by ``workspace_has_paid`` (``_ever_paid``), so nothing changes for it (third independent review). A row
+    that names no workspace is no workspace's plan: not covered. One read of the barns, one of the people, then the
+    payment reads for each covered workspace once, together."""
+    items = list(dict.fromkeys(coverage_item(w, o) for w, o in items))
+    named = [(w, o) for w, o in items if w]
+    ids = sorted({w for w, _ in named})
     barns = {b["id"]: b for b in await db.barns.find({"id": {"$in": ids}}, {
         "_id": 0, "id": 1, "source": 1, "created_by": 1}).to_list(length=None)} if ids else {}
-    wanted = {o for _, o in items if isinstance(o, str) and o}
+    wanted = {o for _, o in named if o}
     wanted |= {b["created_by"] for b in barns.values() if isinstance(b.get("created_by"), str)}
     people = {p["id"]: p for p in await db.users.find({"id": {"$in": sorted(wanted)}}, {
         "_id": 0, "password_hash": 0}).to_list(length=None)} if wanted else {}
-    covered: Dict[str, bool] = {}
-    for workspace, owner in items:
-        if not covered.get(workspace):
-            covered[workspace] = _covered(barns.get(workspace), people, workspace, owner)
-    for workspace in [w for w, c in covered.items() if c]:
-        covered[workspace] = not await _ever_paid(db, workspace)
-    return covered
+    by_rules = {(w, o): _covered(barns.get(w), people, w, o) for w, o in named}
+    to_read = sorted({w for (w, _), c in by_rules.items() if c})
+    paid = dict(zip(to_read, await asyncio.gather(*(_ever_paid(db, w) for w in to_read))))
+    return {item: bool(by_rules.get(item)) and not paid[item[0]] for item in items}
 
 
-async def workspace_covered(db, workspace_id: str, owner_user_id: Optional[str] = None) -> bool:
-    """``workspaces_covered`` for one workspace."""
-    return (await workspaces_covered(db, [(workspace_id, owner_user_id)])).get(workspace_id, False)
+async def workspace_covered(db, workspace_id: Any, owner_user_id: Any = None) -> bool:
+    """``workspaces_covered`` for one workspace and holder."""
+    item = coverage_item(workspace_id, owner_user_id)
+    return (await workspaces_covered(db, [item]))[item]

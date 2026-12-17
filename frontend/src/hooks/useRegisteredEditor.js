@@ -6,6 +6,8 @@ import { operationError, useOperationalContext } from "./useOperationalRecovery"
 import { RECEIPT_NOT_RETURNED, isAuditUnavailable } from "../lib/adminErrorText";
 
 export const REVIEW_REQUIRED = "review-required-after-rejected-payment";
+// Beside "Withdraw this action" the server's own words ("... Keep this input held.") would say the opposite of the button.
+const NO_RECEIPT = "The original action has no available receipt.";
 
 const originalScopeValid = value => value !== null && typeof value === "object" && !Array.isArray(value)
   && Object.keys(value).sort().join(",") === "actor_id,barn_id" && ["actor_id", "barn_id"].every(key =>
@@ -18,11 +20,13 @@ const originalAttemptValid = attempt => attempt !== null && typeof attempt === "
 const immutableAttempt = attempt => attempt && typeof attempt === "object" && !Array.isArray(attempt)
   ? Object.freeze({ ...attempt, ...(attempt.original_scope && typeof attempt.original_scope === "object"
     ? { original_scope: Object.freeze({ ...attempt.original_scope }) } : {}) }) : attempt;
-const notAppliedMessage = "Nothing was saved by this action. Submit it again.";
+// The server's two exact messages (core/editor_commands.py). Any other text keeps the action held.
+const reviewMessage = "Nothing was saved by this action. Review the current records before another.";
+const notAppliedMessages = ["Nothing was saved by this action. Submit it again.", reviewMessage];
 const notAppliedEnvelope = receipt => receipt !== null && typeof receipt === "object" && !Array.isArray(receipt)
   && Object.keys(receipt).sort().join(",") === "action,adapter,message,rejection_code,request_id,retry_with_new_request,state"
   && receipt.state === "rejected" && receipt.rejection_code === "command_not_applied"
-  && receipt.retry_with_new_request === true && receipt.message === notAppliedMessage;
+  && receipt.retry_with_new_request === true && notAppliedMessages.includes(receipt.message);
 const usableBaseline = value => typeof value === "string" && value.length > 0 && value.length <= 256;
 const scopeHeld = "This action's original context is unavailable. Keep the saved input and check its original receipt; do not submit it again.";
 
@@ -44,6 +48,8 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
   const [pendingCreate, setPending] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // The held action the server said it has no receipt for and lets this person withdraw (check below).
+  const [unknownAttempt, setUnknownAttempt] = useState(null);
   const [epoch, setEpoch] = useState(0);
   const [restored, setRestored] = useState(false);
   // P01-E (D-08, R-420-03): a completed command whose outcome-audit row was not
@@ -123,8 +129,8 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     onSubmit: async () => { setError("Review this form and use its action button before leaving."); return false; },
   });
   const prefix = action => `${routePrefix}/editor-commands/${encodeURIComponent(adapter)}/${encodeURIComponent(action)}`;
-  const commandBody = (attempt, version, data) => ({ request_id: attempt.request_id, base_version: version,
-    context: { subject_id: subjectId || scope.barnId, record_id: recordId, source_version: sourceVersion }, data,
+  const context = { subject_id: subjectId || scope.barnId, record_id: recordId, source_version: sourceVersion };
+  const commandBody = (attempt, version, data) => ({ request_id: attempt.request_id, base_version: version, context, data,
     ...(domainProtocol ? { original_scope: attempt.original_scope } : {}) });
   // The receipt read found this attempt's own claim, settled or not.
   const foundClaim = (receipt, attempt) => receipt !== null && typeof receipt === "object" && !Array.isArray(receipt)
@@ -183,7 +189,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       const clearedCurrent = () => current() && pendingRef.current === null
         && attemptGeneration.current === hold.clearedGeneration;
       await rejected();  // a callback cannot undo the confirmed no-effect receipt
-      if (clearedCurrent()) setError(notAppliedMessage);
+      if (clearedCurrent()) setError(receipt.message);
       return null;
     }
     if (receipt.state === "rejected" && adapter === "financial_reconciliation" && attempt.action === "adjust"
@@ -222,7 +228,16 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       if (!exactAttempt()) return null;
       assignPending(null);
       await rejected();
-      if (current()) setError(receipt.message || "Nothing was saved by this action. Review the current records before another.");
+      if (current()) setError(receipt.message || reviewMessage);
+      return null;
+    }
+    // The action's own claim is closed, so it can never be applied (withdraw below, or an earlier one whose answer was
+    // lost). The copy saying so is saved first; only then do the buttons come back, with the input.
+    if (receipt.state === "withdrawn" && receipt.rejection_code === "withdrawn_before_claim") {
+      await recovery.preserve(value(null));
+      if (!current() || pendingRef.current !== attempt) return null;
+      assignPending(null);
+      setError(receipt.message);
       return null;
     }
     if (receipt?.state !== "completed" || !receipt?.result || typeof receipt.result !== "object" || Array.isArray(receipt.result) || !Object.keys(receipt.result).length) {
@@ -281,21 +296,22 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       setError(scopeHeld); return null;
     }
     if (gate.current || locked || !attempt?.request_id || !attempt?.action) return null;
-    gate.current = true; setBusy(true); setError(""); const current = capture();
+    gate.current = true; setBusy(true); setError(""); setUnknownAttempt(null); const current = capture();
     const generation = attemptGeneration.current;
+    const held = () => current() && pendingRef.current === attempt;  // a kept copy chosen meanwhile brings its own action
     try {
       const config = domainProtocol ? { ...scope.requestConfig, params: {
         ...scope.requestConfig?.params, original_actor_id: attempt.original_scope.actor_id,
         original_barn_id: attempt.original_scope.barn_id,
       } } : scope.requestConfig;
       const response = await api.get(`${prefix(attempt.action)}/${encodeURIComponent(attempt.request_id)}`, config);
-      if (!current()) return null;
+      if (!held()) return null;
       if (resend && attempt.data !== undefined && foundClaim(response.data, attempt)) {
         // The identical command, once: its answer, not the read, settles the attempt.
         let again;
         try { again = await api.post(prefix(attempt.action), commandBody(attempt, pendingVersion(attempt), attempt.data), scope.requestConfig); }
         catch (failure) {
-          if (!current()) return null;
+          if (!held()) return null;
           const recorded = response.data.state === "completed";
           // Input that is not this claim's can never be sent identically: the recorded receipt settles it, as without
           // the opt-in. Anything else keeps the attempt held, saying whether the action itself was recorded.
@@ -305,7 +321,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
           if (recorded) throw new Error(`This action was recorded, but finishing it did not succeed: ${operationError(failure).replace(/[.\s]+$/, "")}. Check it again later; do not submit it again.`);
           throw failure;
         }
-        if (!current()) return null;
+        if (!held()) return null;
         return await finish(again.data, attempt, current, generation);
       }
       return await finish(response.data, attempt, current, generation);
@@ -313,11 +329,33 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       // A receipt check refused because its own record could not be saved (audit_unavailable) says
       // nothing about the change. The server's sentence for that code is about actions ("so it was
       // not performed"), which would read as the change having failed; the attempt stays held.
-      if (current() && (!domainProtocol || pendingRef.current === attempt)) {
-        setError(isAuditUnavailable(failure) ? RECEIPT_NOT_RETURNED : operationError(failure));
+      if (held()) {
+        const detail = failure?.response?.data?.detail;
+        const offered = detail?.code === "editor_receipt_unknown" && detail.can_withdraw === true;
+        if (offered) setUnknownAttempt(attempt);
+        setError(offered ? NO_RECEIPT : isAuditUnavailable(failure) ? RECEIPT_NOT_RETURNED : operationError(failure));
       }
       return null;
     }
+    finally { if (current()) { gate.current = false; setBusy(false); } }
+  };
+  // Offered once Check has answered that the server has no receipt for this exact action. The server closes the action's
+  // own claim, so a copy still on its way can never be applied; if that copy got there first, its receipt comes back
+  // instead, and the action stays held unless that receipt settles it.
+  const canWithdraw = Boolean(unknownAttempt) && unknownAttempt === pendingCreate;
+  const withdraw = async () => {
+    const attempt = pendingRef.current;
+    if (gate.current || !attempt || unknownAttempt !== attempt) return null;
+    gate.current = true; setBusy(true); setError(""); const current = capture();
+    const generation = attemptGeneration.current;
+    const held = () => current() && pendingRef.current === attempt;
+    try {
+      const response = await api.post(`${prefix(attempt.action)}/withdraw`,
+        { request_id: attempt.request_id, barn_id: scope.barnId, context }, scope.requestConfig);
+      if (!held()) return null;
+      setUnknownAttempt(null);  // there is a receipt now, whichever of the two it is
+      return await finish(response.data, attempt, current, generation);
+    } catch (failure) { if (held()) setError(operationError(failure)); return null; }
     finally { if (current()) { gate.current = false; setBusy(false); } }
   };
   const execute = async (action, data, version = baseVersion) => {
@@ -346,7 +384,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       ...(resend ? { data: kept } : {}) };
     if (domainProtocol) attempt = immutableAttempt(attempt);
     try {
-      await recovery.preserve(value(attempt, version));
+      await recovery.preserve(value(attempt, version), { holdsAction: true });
       if (!current() || (domainProtocol && attemptGeneration.current !== generation)) return null;
       attempt = assignPending(attempt, version);
       const assignedGeneration = attemptGeneration.current;
@@ -357,8 +395,8 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       if(result && current())accepted.current.set(acceptedKey,result.data);
       return result;
     } catch (failure) {
-      const sameAttempt = () => !domainProtocol || (assigned
-        ? pendingRef.current === attempt : attemptGeneration.current === generation);
+      // A kept copy chosen while this was out brings its own words and action: a refusal of this one never clears those.
+      const sameAttempt = () => (assigned ? pendingRef.current === attempt : attemptGeneration.current === generation);
       let releasedGeneration = null;
       // Only a server rejection explicitly guaranteed to precede the durable
       // claim releases the attempt. Timeouts and post-claim errors remain held.
@@ -369,16 +407,16 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
         }
         catch { /* Keep the unresolved marker if safe clearing fails. */ }
       }
-      if (current() && (sameAttempt() || (releasedGeneration !== null && pendingRef.current === null
+      if (current() && (!domainProtocol || sameAttempt() || (releasedGeneration !== null && pendingRef.current === null
           && attemptGeneration.current === releasedGeneration))) setError(operationError(failure));
       return null;
     } finally { if (current()) { gate.current = false; setBusy(false); } }
   };
   // #1888, the lead's ruling on 4015cd75 (item 2): the protected draft's own context, for an exit asked by it (the care
   // plan's held-save exit), and a way to open the draft again once that exit has cleared it.
-  const recoveryContext = { adapter, subject_id: subjectId || scope.barnId, record_id: recordId, source_version: sourceVersion };
+  const recoveryContext = { adapter, ...context };
   const reopen = () => setEpoch(n => n + 1);
   return { ...scope, capture, locked, recovery, recoveryContext, reopen, requestConfig: scope.requestConfig,
-    pending: hasPending(pendingCreate), pendingAttempt: pendingCreate, busy, error, execute, check, setError, auditNotice,
+    pending: hasPending(pendingCreate), pendingAttempt: pendingCreate, busy, error, execute, check, canWithdraw, withdraw, setError, auditNotice,
     guardLeave: recovery.guardLeave, disabled: locked || busy || hasPending(pendingCreate) || !recovery.ready || baseVersion === REVIEW_REQUIRED };
 }

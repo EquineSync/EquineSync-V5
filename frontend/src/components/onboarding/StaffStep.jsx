@@ -105,7 +105,7 @@ const StaffStep = ({ onAnyChange }) => {
 
   return (
     <div data-testid="step-staff">
-      <p className="text-equine-inkMuted text-[14px] mb-5">
+      <p className="text-equine-inkMuted text-[15px] mb-5">
         Invite barn managers, trainers, grooms, vets, parents and owners. Each invitee receives a private accept link to set their password — no separate signup required.
         Roles with setup permissions (Owner / Barn Manager) will be guided through this setup automatically on first login.
       </p>
@@ -149,16 +149,16 @@ const StaffStep = ({ onAnyChange }) => {
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-4 h-4 text-equine-clay mt-0.5 flex-shrink-0" />
             <div className="flex-1 min-w-0">
-              <div className="text-[12.5px] text-equine-clay font-medium mb-1">Invite link available</div>
-              <div className="text-[12px] text-equine-inkMuted mb-2">
+              <div className="text-sm text-equine-clay font-medium mb-1">Invite link available</div>
+              <div className="text-sm text-equine-inkMuted mb-2">
                 Email delivery is not available for this invite. Copy this secure accept link and share it directly with{" "}
                 <strong className="text-equine-ivory">{lastDevLink.email}</strong>:
               </div>
               <div className="flex items-center gap-2">
-                <code className="flex-1 truncate bg-equine-card px-3 py-2 rounded-lg text-[11.5px] text-equine-ink font-mono">
+                <code className="flex-1 truncate bg-equine-card px-3 py-2 rounded-lg text-sm text-equine-ink font-mono">
                   {lastDevLink.url}
                 </code>
-                <button onClick={() => copy(lastDevLink.url)} className="btn-secondary !py-1.5 !px-3 text-[12px] inline-flex items-center gap-1">
+                <button onClick={() => copy(lastDevLink.url)} className="btn-secondary !py-1.5 !px-3 text-sm inline-flex items-center gap-1">
                   <Copy className="w-3.5 h-3.5" /> Copy
                 </button>
               </div>
@@ -181,12 +181,12 @@ const StaffStep = ({ onAnyChange }) => {
           return (
             <div key={iv.id} className="flex items-center gap-3 py-3 px-4 rounded-lg bg-equine-soft border border-equine-graphite/40">
               <div className="flex-1 min-w-0">
-                <div className="text-equine-silver text-[13.5px] truncate">{iv.full_name || iv.email}</div>
-                <div className="text-[11.5px] text-equine-inkMuted capitalize truncate">
+                <div className="text-equine-silver text-[15px] truncate">{iv.full_name || iv.email}</div>
+                <div className="text-sm text-equine-inkMuted capitalize truncate">
                   {iv.role.replace("_", " ")} · {iv.email}
                 </div>
-                <div className="text-xs text-equine-inkMuted mt-1">{deliveryDescription(iv.sends?.[iv.sends.length - 1]?.status)}</div>
-                {later && <div className="text-xs text-equine-inkMuted mt-1" data-testid={`invite-send-again-after-${iv.id}`}>{later}</div>}
+                <div className="text-sm text-equine-inkMuted mt-1">{deliveryDescription(iv.sends?.[iv.sends.length - 1]?.status)}</div>
+                {later && <div className="text-sm text-equine-inkMuted mt-1" data-testid={`invite-send-again-after-${iv.id}`}>{later}</div>}
               </div>
               <StatusPill tone={tone}>{iv.status}</StatusPill>
               {iv.status === "pending" && (

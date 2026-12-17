@@ -48,7 +48,7 @@ export default function BirthdateRequiredStep() {
       <h1 id="birthdate-required-title" ref={heading} tabIndex={-1} className="font-display text-3xl text-equine-ink">
         Add your date of birth
       </h1>
-      <p className="text-equine-inkMuted text-[14px] mt-3">
+      <p className="text-equine-inkMuted text-[15px] mt-3">
         EquineSync asks every account for a date of birth. It decides how your barn can reach you: anyone under 18 is
         reached through a parent or guardian. It is saved once and can't be changed here, so check it before you save;
         if it is ever wrong, EquineSync support (support@equine-sync.com) can correct it.
@@ -68,7 +68,7 @@ export default function BirthdateRequiredStep() {
               className="input-field w-full"
             />
           </div>
-          {error && <p id="birthdate-required-error" role="alert" className="text-[13px] text-equine-clay" data-testid="birthdate-required-error">{error}</p>}
+          {error && <p id="birthdate-required-error" role="alert" className="text-sm text-equine-clay" data-testid="birthdate-required-error">{error}</p>}
           <div className="flex flex-wrap items-center gap-3">
             <button type="submit" disabled={!birthdate} className="btn-primary disabled:opacity-60" data-testid="birthdate-required-save">
               Continue

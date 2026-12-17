@@ -236,11 +236,11 @@ test("work and visit rows show their kind and horse, never a time from this brow
   open("horse_owner");
   await search("Valencia");
   const visit = screen.getByTestId("global-search-result-visit");
-  expect(visit.querySelector(".text-\\[12px\\]")).toHaveTextContent(/^Bay$/);
+  expect(visit.querySelector(".text-sm.truncate")).toHaveTextContent(/^Bay$/);
   cleanup();
   open("groom");
   await search("Valencia");
-  expect(screen.getByTestId("global-search-result-work").querySelector(".text-\\[12px\\]")).toHaveTextContent(/^farrier$/);
+  expect(screen.getByTestId("global-search-result-work").querySelector(".text-sm.truncate")).toHaveTextContent(/^farrier$/);
 });
 
 test("8 can be reached in the middle of a round: three full categories give 3, 3 and 2", async () => {

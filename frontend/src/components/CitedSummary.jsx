@@ -103,46 +103,46 @@ export default function CitedSummary({ kind, subject, prepareLabel = "Prepare", 
     }
   };
 
-  if (!context) return message ? <div className="text-[12.5px] text-equine-inkMuted" role="status">{message}</div> : null;
+  if (!context) return message ? <div className="text-sm text-equine-inkMuted" role="status">{message}</div> : null;
   const count = (context.sources || []).length;
   return (
     <div className="rounded-lg border border-equine-hairline px-3 py-2" data-testid={`summary-${kind}`}>
-      {describe && <div className="text-[12.5px] text-equine-inkMuted mb-2">{describe(context)}</div>}
-      {context.notice && <div className="text-[12px] text-equine-inkMuted mb-2" data-testid={`summary-${kind}-notice`}>{context.notice}</div>}
+      {describe && <div className="text-sm text-equine-inkMuted mb-2">{describe(context)}</div>}
+      {context.notice && <div className="text-sm text-equine-inkMuted mb-2" data-testid={`summary-${kind}-notice`}>{context.notice}</div>}
       <div className="flex gap-2 flex-wrap items-center">
-        <button type="button" className="btn-secondary text-[12px] !py-2 !px-3" disabled={busy || !count || context.configured === false}
+        <button type="button" className="btn-secondary text-sm !py-2 !px-3" disabled={busy || !count || context.configured === false}
           onClick={prepare} data-testid={`summary-${kind}-prepare`}>{busy ? "Preparing..." : prepareLabel}</button>
-        <span className="text-[12px] text-equine-inkMuted">
+        <span className="text-sm text-equine-inkMuted">
           {count} record{count === 1 ? "" : "s"}{context.omitted > 0 ? ` (${context.omitted} more not included)` : ""}
         </span>
       </div>
-      {context.configured === false && <div className="text-[12.5px] text-equine-inkMuted mt-2">AI drafting is not configured here.</div>}
-      {message && <div className="text-[12.5px] text-equine-clay mt-2" role="status">{message}</div>}
+      {context.configured === false && <div className="text-sm text-equine-inkMuted mt-2">AI drafting is not configured here.</div>}
+      {message && <div className="text-sm text-equine-clay mt-2" role="status">{message}</div>}
       {view && (
         <div className="mt-3 space-y-2" data-testid={`summary-${kind}-points`}>
-          {!view.source_current && <div className="text-[12.5px] text-equine-clay">The records changed after this was prepared.</div>}
+          {!view.source_current && <div className="text-sm text-equine-clay">The records changed after this was prepared.</div>}
           {view.summary.points.map((p, i) => (
-            <div key={i} className="text-[13px]">
+            <div key={i} className="text-sm">
               <div className="text-equine-ink">{p.text}</div>
-              <div className="text-[12px] text-equine-inkMuted">From: {p.sources.map((s) => s.label).join("; ")}</div>
+              <div className="text-sm text-equine-inkMuted">From: {p.sources.map((s) => s.label).join("; ")}</div>
               {p.health_record && (
-                <div className="text-[12px] text-equine-clay" data-testid={`summary-${kind}-health-${i}`}>
+                <div className="text-sm text-equine-clay" data-testid={`summary-${kind}-health-${i}`}>
                   From a health record. This only restates it; it is not medical advice. Ask your vet.
                 </div>
               )}
             </div>
           ))}
-          {view.summary.points.length === 0 && <div className="text-[12.5px] text-equine-inkMuted">No point could be tied to a record.</div>}
+          {view.summary.points.length === 0 && <div className="text-sm text-equine-inkMuted">No point could be tied to a record.</div>}
           {/* Optional: hand the cited points to a composer the person saves themselves (T3). */}
           {onUse && view.source_current && view.summary.points.length > 0 && (
-            <button type="button" className="btn-secondary text-[12px] !py-2 !px-3" data-testid={`summary-${kind}-use`}
+            <button type="button" className="btn-secondary text-sm !py-2 !px-3" data-testid={`summary-${kind}-use`}
               disabled={busy} onClick={use}>{useLabel}</button>
           )}
           {view.summary.dropped_uncited_points > 0 && (
-            <div className="text-[12px] text-equine-inkMuted">{view.summary.dropped_uncited_points} point(s) left out because they named no record.</div>
+            <div className="text-sm text-equine-inkMuted">{view.summary.dropped_uncited_points} point(s) left out because they named no record.</div>
           )}
           {view.summary.left_out_points > 0 && (
-            <div className="text-[12px] text-equine-inkMuted" data-testid={`summary-${kind}-left-out`}>{view.summary.left_out_points} point(s) left out: over the limit, or judging safety, suitability, readiness or workload.</div>
+            <div className="text-sm text-equine-inkMuted" data-testid={`summary-${kind}-left-out`}>{view.summary.left_out_points} point(s) left out: over the limit, or judging safety, suitability, readiness or workload.</div>
           )}
         </div>
       )}

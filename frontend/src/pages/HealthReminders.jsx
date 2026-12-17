@@ -101,20 +101,20 @@ export default function HealthReminders() {
       />
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading reminders…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading reminders…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Health reminders unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <CalendarClock strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No reminders yet</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add a vaccine or Coggins due date to start tracking.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add a vaccine or Coggins due date to start tracking.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="health-reminders-empty-add">
             <Plus className="w-4 h-4" /> Add first reminder
           </button>
@@ -135,26 +135,26 @@ export default function HealthReminders() {
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="font-display text-xl leading-none text-equine-ink truncate">{data.horse_name}</div>
-                          <div className="text-[12.5px] text-equine-inkMuted mt-1 capitalize">{(data.reminder_type || "health").replace(/_/g, " ")}</div>
+                          <div className="text-sm text-equine-inkMuted mt-1 capitalize">{(data.reminder_type || "health").replace(/_/g, " ")}</div>
                         </div>
                         <StatusPill tone={STATUS_TONE[status]}>{status}</StatusPill>
                       </div>
-                      <div className="mt-3 text-[12.5px] text-equine-inkMuted">
+                      <div className="mt-3 text-sm text-equine-inkMuted">
                         Due {fmtDate(data.due_date)}
                         {data.provider ? ` · ${data.provider}` : ""}
                       </div>
-                      {data.notes && <div className="mt-2 text-[12.5px] text-equine-ink leading-relaxed">{data.notes}</div>}
+                      {data.notes && <div className="mt-2 text-sm text-equine-ink leading-relaxed">{data.notes}</div>}
                       <div className="hairline mt-3 pt-3 flex items-center justify-between gap-2">
                         {status !== "complete" ? (
-                          <button type="button" onClick={() => setStatus(record, "complete")} className="text-[12px] text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1" data-testid={`health-reminder-complete-${record.id}`}>
+                          <button type="button" onClick={() => setStatus(record, "complete")} className="text-sm text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1" data-testid={`health-reminder-complete-${record.id}`}>
                             <CheckCircle2 className="w-3.5 h-3.5" /> Mark complete
                           </button>
                         ) : (
-                          <button type="button" onClick={() => setStatus(record, "scheduled")} className="text-[12px] text-equine-navy hover:text-equine-deepIce">
+                          <button type="button" onClick={() => setStatus(record, "scheduled")} className="text-sm text-equine-navy hover:text-equine-deepIce">
                             Reopen
                           </button>
                         )}
-                        <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink">
+                        <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink">
                           Archive
                         </button>
                       </div>

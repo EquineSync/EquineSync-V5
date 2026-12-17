@@ -224,8 +224,7 @@ def test_no_account_deletion_changes_a_package_collection():
     reaches past its hold's collection (a request hold covers audit rows), so that shortcut holds only while no
     deletion changes a package collection. If one ever does, deletion_holds must look at the package first."""
     from core import account_lifecycle
-    changed = (set(account_lifecycle.deletion_rows()) | set(account_lifecycle._derived_collections())
-               | {account_lifecycle._NOTICES, account_lifecycle._VISITS})
+    changed = set(account_lifecycle.deletion_rows()) | account_lifecycle._other_collections()
     assert not changed & set(retention._PACKAGE_COLLECTIONS)
 
 

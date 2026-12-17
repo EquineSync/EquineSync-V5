@@ -125,7 +125,7 @@ export default function Integrations() {
       <Card hover={false} className="mb-6 border-equine-lilac/30 bg-equine-lilac/5">
         <div className="flex items-start gap-3">
           <Plug className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
-          <div className="text-[13px] text-equine-inkMuted leading-relaxed">
+          <div className="text-sm text-equine-inkMuted leading-relaxed">
             Credentials and native app tokens are intentionally not stored here. These records define the abstraction layer and readiness state for future provider wiring.
           </div>
         </div>
@@ -137,11 +137,11 @@ export default function Integrations() {
             <div>
               <div className="label-eyebrow-muted mb-1">Latest calendar export</div>
               <div className="font-display text-2xl text-equine-ink">{calendarManifest.filename}</div>
-              <div className="text-[12.5px] text-equine-inkMuted">
+              <div className="text-sm text-equine-inkMuted">
                 {calendarManifest.event_count} event(s) · {calendarManifest.sources.map(labelFor).join(", ")}
               </div>
               {calendarManifest.message && (
-                <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="google-calendar-export-direction">{calendarManifest.message}</div>
+                <div className="text-sm text-equine-inkMuted mt-1" data-testid="google-calendar-export-direction">{calendarManifest.message}</div>
               )}
             </div>
             <StatusPill tone="success">{labelFor(calendarManifest.status)}</StatusPill>
@@ -150,13 +150,13 @@ export default function Integrations() {
       )}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading integrations...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading integrations...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Integrations unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : (
@@ -170,14 +170,14 @@ export default function Integrations() {
                   <div className="flex items-start justify-between gap-3 mb-3">
                     <div>
                       <div className="font-display text-2xl text-equine-ink capitalize">{labelFor(item.provider)}</div>
-                      <div className="text-[12.5px] text-equine-inkMuted">{item.ready_for.join(" - ")}</div>
+                      <div className="text-sm text-equine-inkMuted">{item.ready_for.join(" - ")}</div>
                     </div>
                     <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
                   </div>
-                  <div className="text-[12px] text-equine-inkMuted mb-4 capitalize">Provider state: {labelFor(item.status)}</div>
+                  <div className="text-sm text-equine-inkMuted mb-4 capitalize">Provider state: {labelFor(item.status)}</div>
                   {item.provider === "google_calendar" && (
                     // FF-40-R003: export is the only direction built; nothing is read back.
-                    <div className="text-[12px] text-equine-inkMuted -mt-2 mb-4" data-testid="integrations-google-calendar-direction">
+                    <div className="text-sm text-equine-inkMuted -mt-2 mb-4" data-testid="integrations-google-calendar-direction">
                       One-way: download a calendar file (.ics) of shows, staff shifts and health reminders to import into your calendar. Changes made there don't come back to EquineSync; export again after changes here.
                     </div>
                   )}
@@ -186,7 +186,7 @@ export default function Integrations() {
                       type="button"
                       onClick={() => prepareIntegration(item.provider)}
                       disabled={savingProvider === item.provider}
-                      className="btn-secondary text-[12px] py-2 px-4 inline-flex items-center gap-1"
+                      className="btn-secondary text-sm py-2 px-4 inline-flex items-center gap-1"
                       data-testid={`integrations-prepare-${item.provider}`}
                     >
                       <Wrench className="w-3.5 h-3.5" /> Prepare
@@ -196,7 +196,7 @@ export default function Integrations() {
                         type="button"
                         onClick={exportCalendar}
                         disabled={calendarExporting}
-                        className="btn-secondary text-[12px] py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
+                        className="btn-secondary text-sm py-2 px-4 inline-flex items-center gap-1 disabled:opacity-60"
                         data-testid="integrations-google-calendar-export"
                       >
                         {calendarExporting ? <CalendarDays className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
@@ -204,10 +204,10 @@ export default function Integrations() {
                       </button>
                     )}
                     {record && status !== "ready" && (
-                      <button type="button" onClick={() => setStatus(record, "ready")} className="btn-secondary text-[12px] py-2 px-4">Ready</button>
+                      <button type="button" onClick={() => setStatus(record, "ready")} className="btn-secondary text-sm py-2 px-4">Ready</button>
                     )}
             {record && status !== "connected" && (
-                      <button type="button" onClick={() => setStatus(record, "connected")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1">
+                      <button type="button" onClick={() => setStatus(record, "connected")} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1">
                         <CheckCircle2 className="w-3.5 h-3.5" /> Record connected
                       </button>
                     )}
@@ -221,7 +221,7 @@ export default function Integrations() {
             <Empty>
               <Plug strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
               <div className="font-display text-2xl text-equine-ivory mb-1">No connection records</div>
-              <div className="text-[13px] text-equine-inkMuted mb-4">Add a provider record when a barn is ready to configure credentials with its provider.</div>
+              <div className="text-sm text-equine-inkMuted mb-4">Add a provider record when a barn is ready to configure credentials with its provider.</div>
               <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="integrations-empty-add">
                 <Plus className="w-4 h-4" /> Add first connection
               </button>
@@ -237,12 +237,12 @@ export default function Integrations() {
                       <div className="flex flex-col lg:flex-row lg:items-center gap-4">
                         <div className="flex-1 min-w-0">
                           <div className="font-display text-2xl text-equine-ink capitalize">{labelFor(data.provider)}</div>
-                          <div className="text-[12.5px] text-equine-inkMuted">{data.external_ref || "No external reference"}</div>
-                          {data.notes && <div className="mt-2 text-[13px] text-equine-inkMuted">{data.notes}</div>}
+                          <div className="text-sm text-equine-inkMuted">{data.external_ref || "No external reference"}</div>
+                          {data.notes && <div className="mt-2 text-sm text-equine-inkMuted">{data.notes}</div>}
                         </div>
                         <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
-                        {status !== "paused" && <button type="button" onClick={() => setStatus(record, "paused")} className="btn-secondary text-[12px] py-2 px-4">Pause</button>}
-                        <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink px-2">Archive</button>
+                        {status !== "paused" && <button type="button" onClick={() => setStatus(record, "paused")} className="btn-secondary text-sm py-2 px-4">Pause</button>}
+                        <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink px-2">Archive</button>
                       </div>
                     </div>
                   );

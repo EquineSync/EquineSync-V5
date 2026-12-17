@@ -12,10 +12,10 @@ export default function MessagesUnread() {
   const { user } = useAuth();
   const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
   const { phase, views, retry } = useMessageViews(user, barn);
-  if (phase === "asking") return <p role="status" className="text-[13px] text-equine-inkMuted">Checking…</p>;
+  if (phase === "asking") return <p role="status" className="text-sm text-equine-inkMuted">Checking…</p>;
   if (phase === "failed") {
     return (
-      <div role="alert" className="text-[13px] text-equine-ink">
+      <div role="alert" className="text-sm text-equine-ink">
         Messages couldn't be checked.
         <button type="button" className="ml-2 underline min-h-[44px] min-w-[44px] px-2" onClick={retry}>Retry</button>
       </div>

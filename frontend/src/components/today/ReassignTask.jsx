@@ -184,7 +184,7 @@ export default function ReassignTask({ task, reassign }) {
   const holder = moved && from === form.expected ? "" : reassign.nameOf(from);
   const staff = reassign.staff;
   return (
-    <div className="ml-[54px] mt-1 text-[12.5px] text-equine-ink" data-testid={testid}>
+    <div className="ml-[54px] mt-1 text-sm text-equine-ink" data-testid={testid}>
       {done && <p role="status" data-testid={`${testid}-done`}>{done}</p>}
       {!showForm && problem && <p role="alert" data-testid={`${testid}-problem`}>{problem}</p>}
       {!showForm && !closed && (
@@ -228,7 +228,7 @@ export default function ReassignTask({ task, reassign }) {
               maxLength={REASON_LIMIT} rows={2}
               className="mt-1 w-full rounded-lg border border-equine-hairline bg-equine-card text-equine-ink px-2 py-1.5"
               data-testid={`${testid}-reason`} />
-            <span className="block text-[11.5px] text-equine-inkMuted">{reason.length} of {REASON_LIMIT} characters</span>
+            <span className="block text-sm text-equine-inkMuted">{reason.length} of {REASON_LIMIT} characters</span>
           </label>
           {problem && <p role="alert" data-testid={`${testid}-problem`}>{problem}</p>}
           <div className="flex flex-wrap gap-2">

@@ -169,6 +169,11 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
         raise HTTPException(status_code=403, detail="Email not verified")
     if pending_account_blocked(user, request.url.path if request is not None else None):
         raise HTTPException(status_code=403, detail=PENDING_REFUSAL)
+    # #1587 PR 5b (IDENTITY_FEATURES=terms_hold): no Terms agreement on record holds the person, read from the user row
+    # on every request, so agreeing ends it on this same session.
+    from core import terms_prompt
+    if terms_prompt.hold_blocks(user, request.url.path if request is not None else None):
+        raise HTTPException(status_code=403, detail=terms_prompt.HOLD_REFUSAL)
     # Phase 4A: attach the authoritative barn scope from the user doc
     # (source of truth — never the JWT claim; missing => primary, legacy-safe).
     user["barn_id"] = resolve_barn_id(user)

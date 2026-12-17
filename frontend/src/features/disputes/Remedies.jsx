@@ -28,7 +28,7 @@ export function RemedyList({ row }) {
   if (!remedies.length) return null;
   return (
     <Block title="Remedies" testid={`dispute-remedies-${row.id}`}>
-      <ul className="space-y-2 text-[12.5px] text-equine-ink">
+      <ul className="space-y-2 text-sm text-equine-ink">
         {remedies.map((remedy) => {
           const record = remedyRecord(remedy);
           return (
@@ -55,14 +55,14 @@ function RemedyGroup({ row, remedy, children }) {
   const place = all.length > 1 ? `, remedy ${all.findIndex((item) => item.id === remedy.id) + 1} of ${all.length}` : "";
   return (
     <div role="group" aria-label={`${remedyName(remedy)}${place}`} className="grid gap-2 border-l border-equine-hairline pl-3" data-testid={`dispute-remedy-steps-${remedy.id}`}>
-      <p className="text-[12.5px] text-equine-ink break-words">{remedyName(remedy)}: {remedy.detail}</p>
+      <p className="text-sm text-equine-ink break-words">{remedyName(remedy)}: {remedy.detail}</p>
       {children}
     </div>
   );
 }
 
 // lands: words shown in place of a button or a field, so focus can land on them (useFocusMoves).
-const Muted = ({ children, testid, lands }) => <p className="text-[12.5px] text-equine-inkMuted" tabIndex={lands ? -1 : undefined} data-testid={testid}>{children}</p>;
+const Muted = ({ children, testid, lands }) => <p className="text-sm text-equine-inkMuted" tabIndex={lands ? -1 : undefined} data-testid={testid}>{children}</p>;
 
 function ClientRemedy({ row, remedy, invoiceStatus, busy, held, form, setForm, run, typed }) {
   const path = `remedies/${remedy.id}`;
@@ -217,25 +217,25 @@ function OfferForm({ kinds, client, notes, busy, held, onSubmit, onCancel, onTyp
   };
   return (
     <form className="grid gap-2 mt-2" onSubmit={send} data-testid={testid}>
-      <label className="text-[12.5px] text-equine-inkMuted">Remedy
+      <label className="text-sm text-equine-inkMuted">Remedy
         <select className={FIELD} value={kind} disabled={busy} onChange={(event) => setWanted(event.target.value)} data-testid={`${testid}-kind`}>
           {[...kinds, ...(gone ? [kind] : [])].map((name) => <option key={name} value={name}>{OFFER[name].label}</option>)}
         </select>
       </label>
       {credit && (
-        <label className="text-[12.5px] text-equine-inkMuted">Amount in dollars and cents, above 0, such as 75.50
+        <label className="text-sm text-equine-inkMuted">Amount in dollars and cents, above 0, such as 75.50
           <input className={FIELD} inputMode="decimal" value={amount} disabled={busy} onChange={(event) => setAmount(event.target.value)} placeholder="0.00" data-testid={`${testid}-amount`} />
         </label>
       )}
-      <label className="text-[12.5px] text-equine-inkMuted">{OFFER[kind].detail}
+      <label className="text-sm text-equine-inkMuted">{OFFER[kind].detail}
         <textarea className={FIELD} rows={3} maxLength={2000} value={detail} disabled={busy} onChange={(event) => setDetail(event.target.value)} data-testid={`${testid}-detail`} />
       </label>
-      {gone ? <p className="text-[12.5px] text-equine-clay" data-testid={`${testid}-gone`}>{OFFER[kind].label} can&apos;t be offered now. Choose another remedy.</p>
+      {gone ? <p className="text-sm text-equine-clay" data-testid={`${testid}-gone`}>{OFFER[kind].label} can&apos;t be offered now. Choose another remedy.</p>
         : <Muted>{capital(client)} accepts or declines this remedy. {OFFER[kind].next}</Muted>}
       {notes}
       <div className="flex gap-3 items-center">
-        <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Offer this remedy"}</button>
-        <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
+        <button type="submit" className="btn-primary text-sm" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Offer this remedy"}</button>
+        <button type="button" className="text-sm underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </form>
   );
@@ -271,7 +271,7 @@ function ReworkForm({ fit, visits, shared, client, busy, held, onSubmit, onCance
     <form className="grid gap-2 mt-2" data-testid={testid}
       onSubmit={(event) => { event.preventDefault(); if (ready) onSubmit({ note: note?.trim() || null, links: [{ type: "provider_visit", id: visit }] }); }}>
       {fit.length > 0 && (
-        <label className="text-[12.5px] text-equine-inkMuted">The visit for this rework
+        <label className="text-sm text-equine-inkMuted">The visit for this rework
           <select className={FIELD} value={visit} disabled={busy} onChange={(event) => setChosen(event.target.value)} data-testid={`${testid}-visit`}>
             <option value="">Choose a visit</option>
             {fit.map((item) => <option key={item.id} value={item.id}>{visitLabel(item)}</option>)}
@@ -285,14 +285,14 @@ function ReworkForm({ fit, visits, shared, client, busy, held, onSubmit, onCance
         <ReadVisits visits={visits} label="Read your visits again" testid={`${testid}-read`} />
       </Muted>
       {(fit.length > 0 || note !== null) && (
-        <label className="text-[12.5px] text-equine-inkMuted">What was done (you can leave this blank)
+        <label className="text-sm text-equine-inkMuted">What was done (you can leave this blank)
           <textarea className={FIELD} rows={3} maxLength={2000} value={note || ""} disabled={busy} onChange={(event) => setNote(event.target.value)} data-testid={`${testid}-note`} />
         </label>
       )}
       <Muted>{capital(client)} confirms the rework was done, or says it was not and it comes back to you.</Muted>
       <div className="flex gap-3 items-center">
-        <button type="submit" className="btn-primary text-[12px]" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Record the rework"}</button>
-        <button type="button" className="text-[12.5px] underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
+        <button type="submit" className="btn-primary text-sm" disabled={!ready} data-testid={`${testid}-send`}>{busy ? "Sending..." : "Record the rework"}</button>
+        <button type="button" className="text-sm underline text-equine-inkMuted" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </form>
   );

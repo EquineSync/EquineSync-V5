@@ -70,7 +70,7 @@ function Messages({ thread }) {
       {thread.messages.map(m => (
         <li key={m.id} className="border rounded-lg p-4 break-words">
           <div className="font-semibold">{m.author_name || "Name not recorded"}</div>
-          <div className="text-xs">{fmtDate(m.created_at)}</div>
+          <div className="text-sm">{fmtDate(m.created_at)}</div>
           <p className="whitespace-pre-wrap mt-2">{m.body}</p>
         </li>
       ))}
@@ -123,7 +123,7 @@ export function BroadcastsReceived() {
             <li key={row.id}>
               <Card>
                 <Link className="font-semibold underline min-h-11 inline-flex items-center" to={`/broadcasts/received/${row.id}`}>{row.subject}</Link>
-                <div className="text-xs mt-1">{row.sender_name} · {fmtDate(row.sent_at)}{row.read_at ? "" : " · New"}</div>
+                <div className="text-sm mt-1">{row.sender_name} · {fmtDate(row.sent_at)}{row.read_at ? "" : " · New"}</div>
               </Card>
             </li>
           ))}

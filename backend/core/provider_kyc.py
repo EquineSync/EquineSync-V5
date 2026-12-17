@@ -40,6 +40,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import HTTPException
 
+import email_look
 from core import audit
 from core.provider_payments import (
     CONNECT_STATUS_ACTIVE,
@@ -450,7 +451,7 @@ async def _email(db, user_row: Dict[str, Any], *, event_type: str, subject: str,
             # preserve_ambiguity: a timeout after the provider may have accepted
             # is reported as unknown, not as a refusal that invites a resend.
             return await send_email(to=address, subject=subject, text=body,
-                                    html=f"<p>{body}</p><p>— EquineSync</p>", preserve_ambiguity=True)
+                                    html=email_look.message(f"<p>{body}</p><p>— EquineSync</p>"), preserve_ambiguity=True)
         outcome = await send_notice(routed, to_address, accepted=lambda r: (r or {}).get("status") == "sent")
         result = outcome["result"]
         log["status"] = "failed" if (result or {}).get("raised") else _MAILER_STATES.get((result or {}).get("status"), "outcome_unknown")

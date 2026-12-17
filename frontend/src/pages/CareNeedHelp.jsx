@@ -24,8 +24,8 @@ const ATTEMPT = { written: "written to their inbox", already_written: "already i
   failed: "could not be written", not_confirmed: "not confirmed" };
 const CLOSURE = { resolved: "Resolved", no_longer_needed: "No longer needed" };
 
-const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
-const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-[13px] text-equine-inkMuted";
+const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
+const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-sm text-equine-inkMuted";
 const card = "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
 
 const errorText = (e, fallback) => {
@@ -87,7 +87,7 @@ function CloseForm({ requestId, onDone, testid }) {
       </select>
       <textarea className={input} value={outcome} onChange={(e) => setOutcome(e.target.value)} required maxLength={1000}
         aria-label="What happened" placeholder="What happened" />
-      {error ? <p role="alert" className="text-equine-inkMuted text-[13px]">{error}</p> : null}
+      {error ? <p role="alert" className="text-equine-inkMuted text-sm">{error}</p> : null}
       <div><button type="submit" className={button} disabled={busy || !outcome.trim()}>Close the request</button></div>
     </form>
   );
@@ -97,7 +97,7 @@ function CloseForm({ requestId, onDone, testid }) {
 function Answer({ answer, onClosed }) {
   const record = answer.record;
   return (
-    <div className={`${card} grid gap-2 text-[13px] text-equine-inkMuted`} data-testid="care-help-answer">
+    <div className={`${card} grid gap-2 text-sm text-equine-inkMuted`} data-testid="care-help-answer">
       <div data-testid="care-help-answer-state">{stateWords(record)}</div>
       {answer.direct_contact ? (
         <p data-testid="care-help-direct-contact">
@@ -178,7 +178,7 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
     return (
       <section className="space-y-3" data-testid="care-help-ask">
         <h2 className="text-xl font-serif text-equine-silver">Ask for help</h2>
-        <p className="text-[13px] text-equine-inkMuted">Checking whether Need help is on for this barn…</p>
+        <p className="text-sm text-equine-inkMuted">Checking whether Need help is on for this barn…</p>
       </section>
     );
   }
@@ -186,7 +186,7 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
     return (
       <section className="space-y-3" data-testid="care-help-ask">
         <h2 className="text-xl font-serif text-equine-silver">Ask for help</h2>
-        <p className={`${card} text-[13px] text-equine-inkMuted`} data-testid="care-help-off">{off}</p>
+        <p className={`${card} text-sm text-equine-inkMuted`} data-testid="care-help-off">{off}</p>
         {answer ? <Answer answer={answer} onClosed={(data) => setAnswer({ ...data })} /> : null}
       </section>
     );
@@ -195,26 +195,26 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
     <section className="space-y-3" data-testid="care-help-ask">
       <h2 className="text-xl font-serif text-equine-silver">Ask for help</h2>
       {!reads ? (
-        <p className="text-[13px] text-equine-inkMuted" data-testid="care-help-ask-note">
+        <p className="text-sm text-equine-inkMuted" data-testid="care-help-ask-note">
           Barn management decides whether Need help is on for this barn. If it is off, your request is refused: contact your manager directly, then record that contact below.
         </p>
       ) : null}
       <form onSubmit={submit} className={`${card} grid gap-3`}>
-        <label className="grid gap-1 text-[13px] text-equine-inkMuted" htmlFor="care-help-horse">Horse
+        <label className="grid gap-1 text-sm text-equine-inkMuted" htmlFor="care-help-horse">Horse
           <HorseSelect id="care-help-horse" value={form.horse_id} onChange={set("horse_id")} horses={horses} />
         </label>
-        <label className="grid gap-1 text-[13px] text-equine-inkMuted">How soon
+        <label className="grid gap-1 text-sm text-equine-inkMuted">How soon
           <select className={input} value={form.urgency} onChange={set("urgency")} data-testid="care-help-urgency">
             <option value="routine">Routine</option>
             <option value="urgent">Urgent</option>
           </select>
         </label>
-        <label className="grid gap-1 text-[13px] text-equine-inkMuted">What you need
+        <label className="grid gap-1 text-sm text-equine-inkMuted">What you need
           <textarea className={input} value={form.message} onChange={set("message")} required maxLength={1000}
             data-testid="care-help-message" />
         </label>
         {error || offRefusal ? (
-          <p role="alert" className="text-equine-inkMuted text-[13px]" data-testid="care-help-ask-error">
+          <p role="alert" className="text-equine-inkMuted text-sm" data-testid="care-help-ask-error">
             {error || (offStill ? offRefusal.text : "Your last request was not sent. Need help is on now: send it again.")}
           </p>
         ) : null}
@@ -248,31 +248,31 @@ function DirectContact({ horses }) {
   return (
     <section className="space-y-3" data-testid="care-help-contact">
       <h2 className="text-xl font-serif text-equine-silver">Record a call or conversation</h2>
-      <p className="text-[13px] text-equine-inkMuted">If you phoned or found someone yourself, record who, when and what happened.</p>
+      <p className="text-sm text-equine-inkMuted">If you phoned or found someone yourself, record who, when and what happened.</p>
       <form onSubmit={submit} className={`${card} grid gap-3`}>
-        <label className="grid gap-1 text-[13px] text-equine-inkMuted" htmlFor="care-contact-horse">Horse
+        <label className="grid gap-1 text-sm text-equine-inkMuted" htmlFor="care-contact-horse">Horse
           <HorseSelect id="care-contact-horse" value={form.horse_id} onChange={set("horse_id")} horses={horses} />
         </label>
-        <label className="grid gap-1 text-[13px] text-equine-inkMuted">How
+        <label className="grid gap-1 text-sm text-equine-inkMuted">How
           <select className={input} value={form.method} onChange={set("method")} data-testid="care-contact-method">
             <option value="phone">By phone</option>
             <option value="in_person">In person</option>
           </select>
         </label>
-        <label className="grid gap-1 text-[13px] text-equine-inkMuted">Who
+        <label className="grid gap-1 text-sm text-equine-inkMuted">Who
           <input className={input} value={form.contacted_name} onChange={set("contacted_name")} required maxLength={120}
             data-testid="care-contact-who" />
         </label>
-        <label className="grid gap-1 text-[13px] text-equine-inkMuted">When
+        <label className="grid gap-1 text-sm text-equine-inkMuted">When
           <input type="datetime-local" className={input} value={form.contacted_at} onChange={set("contacted_at")} required
             data-testid="care-contact-when" />
         </label>
-        <label className="grid gap-1 text-[13px] text-equine-inkMuted">What happened
+        <label className="grid gap-1 text-sm text-equine-inkMuted">What happened
           <textarea className={input} value={form.outcome} onChange={set("outcome")} required maxLength={1000}
             data-testid="care-contact-outcome" />
         </label>
-        {error ? <p role="alert" className="text-equine-inkMuted text-[13px]">{error}</p> : null}
-        {saved ? <p role="status" className="text-equine-inkMuted text-[13px]" data-testid="care-contact-saved">Recorded.</p> : null}
+        {error ? <p role="alert" className="text-equine-inkMuted text-sm">{error}</p> : null}
+        {saved ? <p role="status" className="text-equine-inkMuted text-sm" data-testid="care-contact-saved">Recorded.</p> : null}
         <div><button type="submit" className={button}
           disabled={busy || !form.horse_id || !form.contacted_name.trim() || !form.outcome.trim() || !form.contacted_at}
           data-testid="care-contact-save">Record it</button></div>
@@ -301,7 +301,7 @@ function RequestCard({ row, horseName, me, management, onChanged }) {
     }
   };
   return (
-    <li className={`${card} grid gap-2 text-[13px] text-equine-inkMuted`} data-testid={`care-help-request-${row.id}`}>
+    <li className={`${card} grid gap-2 text-sm text-equine-inkMuted`} data-testid={`care-help-request-${row.id}`}>
       <div className="text-equine-silver">{URGENCY[row.urgency] || row.urgency} · {horseName}</div>
       <p>{row.message}</p>
       <div>Asked by {row.requested_by?.name || "a team member"}, {fmtDateTime(row.requested_at)}</div>
@@ -467,7 +467,7 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
   return (
     <section className="space-y-3" data-testid="care-help-settings">
       <h2 className="text-xl font-serif text-equine-silver">Need help settings</h2>
-      <div className={`${card} grid gap-2 text-[13px] text-equine-inkMuted`}>
+      <div className={`${card} grid gap-2 text-sm text-equine-inkMuted`}>
         {state.stale ? (
           <p role="alert" data-testid="care-help-settings-stale">These settings could not be read again, so they may be out of date. Reload the page.</p>
         ) : null}
@@ -479,7 +479,7 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
         ))}
       </div>
       {management && form ? (
-        <form onSubmit={save} className={`${card} grid gap-3 text-[13px] text-equine-inkMuted`} data-testid="care-help-settings-form">
+        <form onSubmit={save} className={`${card} grid gap-3 text-sm text-equine-inkMuted`} data-testid="care-help-settings-form">
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={form.on} onChange={(e) => setForm({ ...form, on: e.target.checked })}
               data-testid="care-help-settings-on" />

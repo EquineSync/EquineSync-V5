@@ -21,14 +21,14 @@ function DormantRow({ item, busy, saving, notice, onEnd, onClear }) {
   const horses = listed(item.horses.map((horse) => horse.horse_name || "a horse"));
   return (
     <li className="border-t border-equine-silver/10 first:border-t-0 pt-3 first:pt-0" data-testid={`owner-dormant-${item.provider_user_id}`}>
-      <p className="text-[13px] text-equine-ivory break-words">{name} hasn't used EquineSync for a year and still has access to {horses}.</p>
-      {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-dormant-notice">{notice}</p>}
+      <p className="text-sm text-equine-ivory break-words">{name} hasn't used EquineSync for a year and still has access to {horses}.</p>
+      {notice && <p className="mt-2 text-sm text-equine-clay break-words" role="status" data-testid="owner-dormant-notice">{notice}</p>}
       {!asking && (
         <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setAsking(true)} data-testid={`owner-dormant-end-${item.provider_user_id}`}>End their own access</button>
       )}
       {asking && (
         <div className="mt-2 space-y-2" data-testid={`owner-dormant-confirm-${item.provider_user_id}`}>
-          <p className="text-[13px] text-equine-ivory">This ends {name}'s own access to {horses}. Access they have through a practice isn't changed. You can give them ledger access under Ledger access.</p>
+          <p className="text-sm text-equine-ivory">This ends {name}'s own access to {horses}. Access they have through a practice isn't changed. You can give them ledger access under Ledger access.</p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onEnd(item)) setAsking(false); }} data-testid={`owner-dormant-yes-${item.provider_user_id}`}>
               {saving ? "Saving..." : "Yes, end it"}
@@ -108,7 +108,7 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
   if (failedLanding) {
     return (
       <section ref={panel} id="provider-dormant" data-testid="owner-dormant-failed" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
-        <p className="text-[13px] text-equine-ivory">This couldn't be loaded.</p>
+        <p className="text-sm text-equine-ivory">This couldn't be loaded.</p>
         <button type="button" className="btn-secondary mt-2" onClick={() => load(landing)}>Try again</button>
       </section>
     );
@@ -118,7 +118,7 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
     <section ref={panel} id="provider-dormant" data-testid="owner-dormant" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
       <div className="label-eyebrow mb-2">Inactive provider</div>
       {failed && (
-        <p className="mb-2 text-[13px] text-equine-clay" data-testid="owner-dormant-stale">
+        <p className="mb-2 text-sm text-equine-clay" data-testid="owner-dormant-stale">
           This may be out of date. <button type="button" className="underline" onClick={() => load(landing)}>Try again</button>
         </p>
       )}

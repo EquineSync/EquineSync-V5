@@ -6,6 +6,7 @@ import { activeBarn, api } from "../lib/api";
 import { operationError, useOperationalContext } from "../hooks/useOperationalRecovery";
 import useRegisteredEditor from "../hooks/useRegisteredEditor";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
+import WithdrawAction from "./WithdrawAction";
 
 const SCHEMA = "ai-care-handoff:v1";
 const kindLabel = item => item.kind === "feed_completed" ? "Feeding reported complete" : item.kind === "observation" ? "Observation only" : "Separate care workflow required";
@@ -105,7 +106,7 @@ function ItemEditor({ jobId, item, horseId, onChangeHorse }) {
   return <div className="mt-2">
     <RecoveryStatus recovery={editor.recovery} />
     {editor.error && <p role="alert">{editor.error}</p>}
-    {editor.pending ? <button type="button" className="btn-secondary" disabled={editor.busy} onClick={editor.check}>Check saved care action</button> : <>
+    {editor.pending ? <div className="flex flex-wrap gap-2"><button type="button" className="btn-secondary" disabled={editor.busy} onClick={editor.check}>Check saved care action</button><WithdrawAction editor={editor} /></div> : <>
       {!receipt && <button type="button" className="btn-secondary" disabled={reading || editor.disabled} onClick={review}>Review current care information</button>}
       {onChangeHorse && !receipt && <button type="button" className="btn-secondary ml-2" disabled={editor.busy || reading} onClick={() => editor.guardLeave(onChangeHorse)}>Change horse</button>}
     </>}

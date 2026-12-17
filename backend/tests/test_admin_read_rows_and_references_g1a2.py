@@ -423,15 +423,16 @@ def test_ref3_the_support_writes_refuse_another_spelling_and_write_nothing(actor
     writes = (("status", {"status": "in_progress"}, "admin.portal.support.status_change"),
               ("assign", {"assignee_user_id": actor.uid}, "admin.portal.support.assign"),
               ("notes", {"body": "A note for G1a-2."}, "admin.portal.support.add_note"))
+    keyed = {**actor.headers, "Idempotency-Key": "g1a2-" + uuid.uuid4().hex[:12]}
     before = actor.db.support_tickets.find_one({"_id": oid})
     for name, body, action in writes:
-        r = actor.client.post(f"/api/admin/portal/support/{other}/{name}", headers=actor.headers, json=body)
+        r = actor.client.post(f"/api/admin/portal/support/{other}/{name}", headers=keyed, json=body)
         assert r.status_code == 404, (name, r.status_code, r.text[:160])
         assert actor.db.support_tickets.find_one({"_id": oid}) == before, name
         assert actor.db.audit_log.count_documents({"action": action}) == 0, name
     # each request was otherwise in order: with the exact reference it is done and recorded
     for name, body, action in writes:
-        r = actor.client.post(f"/api/admin/portal/support/{exact}/{name}", headers=actor.headers, json=body)
+        r = actor.client.post(f"/api/admin/portal/support/{exact}/{name}", headers=keyed, json=body)
         assert r.status_code == 200, (name, r.status_code, r.text[:160])
         assert actor.db.audit_log.count_documents({"action": action}) == 1, name
     after = actor.db.support_tickets.find_one({"_id": oid})
@@ -510,7 +511,8 @@ def test_ref6_the_support_drawers_editor_routes_refuse_another_spelling_and_keep
     receipts = actor.db[COLLECTION].count_documents({})
     refused = actor.client.post("/api/editor-commands/admin_support_editor/notes", headers=actor.headers,
                                 json=command(other, "g1a2-other-spelling"))
-    assert (refused.status_code, refused.json().get("detail")) == (404, "Not found."), refused.text[:200]
+    assert (refused.status_code, refused.json().get("detail")) == (
+        404, {"code": "editor_command_rejected", "message": "Not found."}), refused.text[:200]
     assert actor.db.support_tickets.find_one({"_id": oid}) == before
     assert actor.db[COLLECTION].count_documents({}) == receipts
     done = actor.client.post("/api/editor-commands/admin_support_editor/notes", headers=actor.headers,

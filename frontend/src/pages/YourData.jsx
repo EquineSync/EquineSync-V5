@@ -15,7 +15,7 @@ import SessionsCard from "../components/SessionsCard";
 // paid plan reach (lib/paymentGatePaths.js), and every call it makes is on routes/account.py or routes/auth.py, which
 // no payment gate covers. The server decides who may delete and what a deletion cancels (GET /account/deletion-check).
 export const CONFIRM_WORD = "DELETE";
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 
 const detailOf = (err) => err?.response?.data?.detail;
 const messageOf = (err, fallback) => {

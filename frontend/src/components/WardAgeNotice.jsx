@@ -13,7 +13,7 @@ export default function WardAgeNotice({ onSaved }) {
   if (!wards.length) return null;
   const saved = () => { load(); onSaved?.(); };
   return (
-    <div className="equine-card p-6 mb-8 text-[13px]" data-testid="ward-age-notice">
+    <div className="equine-card p-6 mb-8 text-sm" data-testid="ward-age-notice">
       <div className="font-medium text-equine-ink mb-1">A date of birth is needed</div>
       {wards.map((ward) => (
         <div key={ward.target_id} className="mt-2" data-testid={`ward-age-${ward.target_id}`}>
