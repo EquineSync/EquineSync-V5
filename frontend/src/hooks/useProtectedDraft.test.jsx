@@ -268,3 +268,45 @@ test.each([
   expect(controls.status).toBe("unavailable");
   expect(controls.code).toBe(code);
 });
+
+// The lead on #2074 (7789010108): a retained copy chosen, then Save pressed while that choice resolves, could send the
+// old save and then swap the form to the chosen copy mid-save. While a choice resolves, the draft is not ready and keeps
+// no save; it is ready again once the choice is made, or has failed.
+test("while a retained copy is being chosen, the draft is not ready and keeps no save", async () => {
+  render(<Form />); await screen.findByText("ready");
+  expect(controls.ready).toBe(true);
+  let resolve; mockSessions[0].resolveConflict = () => new Promise(done => { resolve = done; });
+  let pending; await act(async () => { pending = controls.chooseConflict("copy"); });
+  expect(controls.ready).toBe(false);
+  mockSessions[0].write.mockClear();
+  fireEvent.click(screen.getByText("Submit"));
+  expect(await screen.findByText("blocked")).toBeInTheDocument();
+  expect(mockSessions[0].write).not.toHaveBeenCalled();
+  await act(async () => { resolve({ text: "chosen copy" }); await pending; });
+  expect(screen.getByLabelText("Private input")).toHaveValue("chosen copy");
+  expect(controls.ready).toBe(true);
+  fireEvent.click(screen.getByText("Submit"));
+  expect(await screen.findByText("durable")).toBeInTheDocument();
+});
+
+test("a status change while a copy is being chosen keeps the draft not ready", async () => {
+  render(<Form />); await screen.findByText("ready");
+  let resolve; mockSessions[0].resolveConflict = () => new Promise(done => { resolve = done; });
+  let pending; await act(async () => { pending = controls.chooseConflict("copy"); });
+  await act(async () => { mockSessions[0].options.onState({ status: "account" }); });
+  expect(controls.ready).toBe(false);
+  await act(async () => { resolve({ text: "chosen copy" }); await pending; });
+  expect(controls.ready).toBe(true);
+});
+
+test("a choice that fails gives the draft back its readiness and says why", async () => {
+  render(<Form />); await screen.findByText("ready");
+  let reject; mockSessions[0].resolveConflict = () => new Promise((_done, fail) => { reject = fail; });
+  let pending; await act(async () => { pending = controls.chooseConflict("copy"); });
+  expect(controls.ready).toBe(false);
+  await act(async () => { reject(new Error("The retained copy could not be selected.")); await pending; });
+  expect(controls.ready).toBe(true);
+  expect(controls.error).toBe("The retained copy could not be selected.");
+  fireEvent.click(screen.getByText("Submit"));
+  expect(await screen.findByText("durable")).toBeInTheDocument();
+});
