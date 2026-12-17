@@ -154,6 +154,7 @@ class _FakeDB:
         self.provider_visit_requests = _Collection([])
         self.barn_join_requests = _Collection([])
         self.legal_holds = _Collection([])   # 21f: every deletion reads the active holds first
+        self.guardian_terms_agreements = _Collection([])   # #1587 PR 4: an export reads the agreements given for a child
 
     def __getitem__(self, name):
         return getattr(self, name)

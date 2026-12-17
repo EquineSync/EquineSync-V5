@@ -329,16 +329,41 @@ def test_a_double_press_writes_one_row(client, isolated_app_database, monkeypatc
     assert isolated_app_database.audit_log.count_documents({"action": "guardian.terms_accepted_for_child"}) == 1
 
 
-def test_the_unique_index_is_created_at_startup(client, isolated_app_database):
-    """The shared app started this session (conftest), and a test clears rows, never indexes."""
+def test_the_unique_index_holds_one_row_per_guardian_child_and_versions(mongo_url, _require_mongo):
+    """Built on a database of its own, so no index left from another run stands in for it."""
+    import asyncio
+    import uuid
+    from motor.motor_asyncio import AsyncIOMotorClient
     from pymongo.errors import DuplicateKeyError
-    indexes = isolated_app_database[guardian_terms.COLLECTION].index_information()
-    assert [spec["key"] for spec in indexes.values() if spec.get("unique")] == [
-        [("guardian_user_id", 1), ("student_profile_id", 1), ("terms_version", 1), ("privacy_version", 1)]]
-    row = {"guardian_user_id": "g", "student_profile_id": "s", **CURRENT}
-    isolated_app_database[guardian_terms.COLLECTION].insert_one({**row, "id": "one"})
-    with pytest.raises(DuplicateKeyError):
-        isolated_app_database[guardian_terms.COLLECTION].insert_one({**row, "id": "two"})
+    from core.mongo import mongo_client_kwargs
+
+    async def go():
+        client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
+        db = client["es_guardian_terms_test_" + uuid.uuid4().hex]
+        try:
+            await guardian_terms.ensure_indexes(db)
+            indexes = await db[guardian_terms.COLLECTION].index_information()
+            assert [spec["key"] for spec in indexes.values() if spec.get("unique")] == [
+                [("guardian_user_id", 1), ("student_profile_id", 1), ("terms_version", 1), ("privacy_version", 1)]]
+            row = {"guardian_user_id": "g", "student_profile_id": "s", **CURRENT}
+            await db[guardian_terms.COLLECTION].insert_one({**row, "id": "one"})
+            with pytest.raises(DuplicateKeyError):
+                await db[guardian_terms.COLLECTION].insert_one({**row, "id": "two"})
+            await db[guardian_terms.COLLECTION].insert_one({**row, "id": "three", "terms_version": "2026-01-01"})
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+    asyncio.run(go())
+
+
+def test_startup_builds_the_index():
+    import ast
+    from pathlib import Path
+    from core import lifespan
+    tree = ast.parse(Path(lifespan.__file__).read_text())
+    calls = [node for node in ast.walk(tree) if isinstance(node, ast.Await) and isinstance(node.value, ast.Call)
+             and ast.unparse(node.value.func) == "guardian_terms.ensure_indexes"]
+    assert len(calls) == 1
 
 
 def test_the_versions_shown_and_each_yes_are_checked_before_anything_is_written(client, isolated_app_database,
