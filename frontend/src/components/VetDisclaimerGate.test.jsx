@@ -73,6 +73,18 @@ test("the short notice is shown and agreed the same way", async () => {
   expect(api.post).toHaveBeenCalledWith(`${STATUS}/agree`, expect.objectContaining({ kind: "short", text_sha256: SHORT.text_sha256 }));
 });
 
+test("an answer that still has a text due keeps the pop-up open with that text and a cleared box", async () => {
+  serve(FULL);
+  api.post.mockResolvedValue({ data: SHORT });
+  gate();
+  fireEvent.click(await screen.findByTestId("vet-disclaimer-box"));
+  fireEvent.click(screen.getByTestId("vet-disclaimer-agree"));
+  await waitFor(() => expect(screen.getByTestId("vet-disclaimer")).toHaveAttribute("data-due", "short"));
+  expect(screen.getByTestId("vet-disclaimer-text")).toHaveTextContent("The short notice.");
+  expect(screen.getByTestId("vet-disclaimer-box")).not.toBeChecked();
+  expect(screen.queryByTestId("the-record")).toBeNull();
+});
+
 test("with nothing due the record shows at once and nothing opens", async () => {
   serve(NONE);
   gate();
