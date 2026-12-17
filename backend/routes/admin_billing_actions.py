@@ -3581,7 +3581,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """The list's page: the coverage of all its rows read together (paywall_gate.workspaces_covered), each row's by
         its own workspace and holder, so the list answers as one free period's read does."""
         from core import paywall_gate
-        items = [(r.get("barn_id"), r.get("owner_user_id")) for r in rows]
+        items = [paywall_gate.coverage_item(r.get("barn_id"), r.get("owner_user_id")) for r in rows]
         try:
             covered = await paywall_gate.workspaces_covered(db, items)
         except Exception:
@@ -3628,7 +3628,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         "so it is not given one.")
             if target.get("person") and checkout_refuses_tier(target["person"], tier):
                 # As Checkout refuses it: an account the paywall gate covers is sold only its own family's plans, and
-                # any paid plan in force counts as paid there.
+                # any paid plan in force counts as paid there. The lead's second condition, kept as a backstop: today
+                # a trainer's own Checkout always sells a trainer plan, so the role check above decides first.
                 _refuse(422, "free_period_target",
                         "A trainer plan goes to an account whose own Checkout would sell it. The paywall gate covers "
                         "this account on its own family's plans, so a trainer plan would count as paid for it.")

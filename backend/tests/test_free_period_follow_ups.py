@@ -131,6 +131,18 @@ def test_the_list_and_one_free_period_agree_on_a_row_without_a_workspace(client,
     assert _listed_and_read(client)["fp_no_workspace"] == ((False, NOT_COVERED), (False, NOT_COVERED))
 
 
+def test_a_row_whose_holder_is_damaged_does_not_break_the_list(client, isolated_app_database, monkeypatch):
+    """The independent review of this change: coverage is keyed by (workspace, holder), and a holder that is not a
+    string (a row changed outside the routes) cannot be a key, so the whole list answered 500. A part that is not a
+    string reads as no holder, in the list and in the one free period's read alike."""
+    _pin(monkeypatch)
+    isolated_app_database.subscriptions.insert_one({
+        "id": "fp_damaged_holder", "billing_provider": comped_plans.PROVIDER, "barn_id": "b-damaged-holder",
+        "owner_user_id": {"not": "a holder"}, "plan_tier_code": "starter_barn", "status": "active",
+        "free_period_ends_at": stored(END)})
+    assert _listed_and_read(client)["fp_damaged_holder"] == ((False, NOT_COVERED), (False, NOT_COVERED))
+
+
 # --- an answer kept for an earlier request is never read with the switch off ----------------------------------------
 
 def test_with_the_switch_off_an_answer_kept_from_an_earlier_request_is_never_read(monkeypatch):
