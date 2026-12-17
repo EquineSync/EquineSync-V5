@@ -644,6 +644,29 @@ def held_tell(payload):
     return held if data.get("notify_owner") or any(str(key).startswith("owner_") for key in data) else None
 
 
+DECISION_ADAPTERS = ("service_decision_notice", "service_decision_portal")
+
+
+async def refuse_a_new_name(db, user, row, previous, payload):
+    """FD-27 for a save (the lead on #1700, 17 Dec, 7809720224): a new snapshot may not newly name a record the person
+    may no longer act on. Asked only when the name changes from the snapshot it replaces, so a draft from before a
+    removal still opens, keeps its own words and can be changed, settled and cleared; opening, export and restore are
+    unchanged. A decision draft's request is looked up as a decision would look it up
+    (``service_request_fence.decision_clause``), and one it can't reach is answered as an id that does not exist."""
+    def named(snapshot):
+        form = (snapshot or {}).get("form")
+        return form.get("target_id") if isinstance(form, dict) else None
+    if row["adapter"] in DECISION_ADAPTERS:
+        target = named(payload)
+        if not target or target == named(previous):
+            return
+        from core import service_request_fence
+        from core.tenancy import barn_filter
+        fence = await service_request_fence.decision_clause(db, user)
+        if not await db.service_requests.find_one(barn_filter(user, {"id": target, **fence}), {"id": 1}):
+            fail(404, "recovery_denied", "This service request is unavailable.")
+
+
 async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False):
     """Editable references cannot become a shortcut around subject access."""
     barn = row["barn_id"]
@@ -1090,6 +1113,7 @@ class RecoveryStore:
         payload = self._decrypt_snapshot({**row, "snapshot": snapshot}, _unwrap(row, keys))
         validate_payload(row["adapter"], payload, context=row)
         await validate_subject_fields(self.db, user, row, payload, proposed_edit=payload.get("submission") is None)
+        await refuse_a_new_name(self.db, user, row, previous, payload)
         # Barn walk notes and voice transcripts: young riders' names are withheld from the stored copy too
         # (core/recovery_intake_redaction). Re-encrypted under the same per-draft key with a fresh random nonce,
         # never the client's; a refusal stores nothing.
