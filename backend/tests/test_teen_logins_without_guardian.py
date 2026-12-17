@@ -97,12 +97,14 @@ def _seed(db):
         {"id": "u_child", "account_status": "active", "birthdate": CHILD},
         {"id": "u_deleted", "account_status": "deleted", "birthdate": TEEN},
         {"id": "u_two_guardians", "account_status": "active", "birthdate": TEEN},
+        {"id": "u_child_counted", "account_status": "active", "birthdate": CHILD},
     ])
     db.student_profiles.insert_many([
         {"id": "sp_counted", "barn_id": BARN, "birthdate": TEEN},                          # by the login's own link
         {"id": "sp_suspended", "barn_id": BARN, "linked_user_id": "u_suspended", "birthdate": TEEN},
         {"id": "sp_profile_age", "barn_id": BARN, "email": "kid@example.test", "birthdate": TEEN},
         {"id": "sp_two", "barn_id": BARN, "linked_user_id": "u_two_guardians", "birthdate": TEEN},
+        {"id": "sp_child_counted", "barn_id": BARN, "linked_user_id": "u_child_counted", "birthdate": CHILD},
     ])
     db.riders.insert_one({"id": "r_1", "barn_id": BARN, "user_id": "u_rider_record", "minor_status": "minor_13_to_17"})
     db.guardian_links.insert_many([
@@ -111,15 +113,19 @@ def _seed(db):
         {**COUNTS, "id": "l3", "student_profile_id": "sp_two", "status": "revoked"},
         {**COUNTS, "id": "l4", "student_profile_id": "sp_two"},
         {**COUNTS, "id": "l5", "student_profile_id": "sp_profile_age", "barn_id": "elsewhere"},
+        {**COUNTS, "id": "l6", "student_profile_id": "sp_child_counted"},
     ])
 
 
-def test_it_counts_13_to_17_logins_and_those_with_no_guardian_who_counts(isolated_app_database):
+def test_it_counts_13_to_17_and_under_13_logins_and_those_with_no_guardian_who_counts(isolated_app_database):
+    """The lead (#2102 review): under-13 logins too, counted by the same rule and kept apart from the 13-to-17 pair."""
     _seed(isolated_app_database)
-    # Counted, two guardians (one revoked): have one. Suspended link, no profile, profile matched by email with only a
-    # cross-barn link, rider record with no links: have none. Adult, under 13 and deleted: not 13-to-17 logins.
+    # 13 to 17: counted, two guardians (one revoked): have one. Suspended link, no profile, profile matched by email with
+    # only a cross-barn link, rider record with no links: have none. Under 13: one with a counting link, one with no
+    # profile. Adult and deleted: neither.
     assert counter.count(isolated_app_database, today=TODAY, now=NOW) == {
-        "logins_13_to_17": 6, "without_a_guardian_who_counts": 4}
+        "logins_13_to_17": 6, "without_a_guardian_who_counts": 4,
+        "logins_under_13": 2, "under_13_without_a_guardian_who_counts": 1}
 
 
 def test_the_script_writes_nothing_imports_no_app_code_and_prints_only_totals(isolated_app_database):
@@ -133,7 +139,8 @@ def test_the_script_writes_nothing_imports_no_app_code_and_prints_only_totals(is
     env = {**os.environ, "MONGO_URL": url, "DB_NAME": isolated_app_database.name}
     done = subprocess.run([sys.executable, "-I", str(SCRIPT)], env=env, capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
-    assert set(json.loads(done.stdout)) == {"logins_13_to_17", "without_a_guardian_who_counts"}
+    assert set(json.loads(done.stdout)) == {"logins_13_to_17", "without_a_guardian_who_counts", "logins_under_13",
+                                            "under_13_without_a_guardian_who_counts"}
     for private in ("u_", "sp_", "example", BARN):
         assert private not in done.stdout
 
