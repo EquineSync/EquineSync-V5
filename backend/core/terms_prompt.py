@@ -126,11 +126,12 @@ def recorded_age(user: Dict[str, Any]) -> str:
     return linked or own
 
 
-async def load_linked_age(db, user: Dict[str, Any]) -> None:
-    """With the prompt on, and only for an account whose own row records no age, read the age of the profile behind the
-    login (account_lifecycle.find_linked_minor_profile) onto this request's user. No other account is read for, and
-    an account is read once per request. A read that fails is marked, so the status reads as unknown (nobody held)."""
-    if not enabled() or LINKED_AGE in user or _age_of(user) != MINOR_STATUS_UNKNOWN:
+async def load_linked_age(db, user: Dict[str, Any], *, always: bool = False) -> None:
+    """With the prompt on (or ``always``, for an invitation's form under account_terms), and only for an account whose
+    own row records no age, read the age of the profile behind the login (account_lifecycle.find_linked_minor_profile)
+    onto this request's user. No other account is read for, and an account is read once per request. A read that
+    fails is marked, so the status reads as unknown (nobody held)."""
+    if (not always and not enabled()) or LINKED_AGE in user or _age_of(user) != MINOR_STATUS_UNKNOWN:
         return
     from core import account_lifecycle
     try:
@@ -144,6 +145,15 @@ async def load_linked_age(db, user: Dict[str, Any]) -> None:
 def asked(user: Dict[str, Any]) -> bool:
     """A child's own login isn't asked; adults and accounts whose age isn't known are."""
     return recorded_age(user) not in NOT_ASKED
+
+
+def asked_or_not_when_unreadable(user: Dict[str, Any]) -> bool:
+    """``asked``, except that an account whose linked profile couldn't be read is not asked: an invitation's form asks
+    nobody it can't tell is an adult, and records nothing for them. An adult among them is asked at sign-in."""
+    try:
+        return asked(user)
+    except LinkedAgeUnreadable:
+        return False
 
 
 def status_for(user: Dict[str, Any]) -> Dict[str, Any]:
