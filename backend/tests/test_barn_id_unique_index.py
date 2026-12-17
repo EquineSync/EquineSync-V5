@@ -64,6 +64,31 @@ def test_barn_ids_are_unique_under_one_named_index(mongo_url, _require_mongo):
     _on_db(mongo_url, scenario)
 
 
+def test_it_is_the_one_index_the_saves_that_already_make_one_ask_for(mongo_url, _require_mongo, blocks):
+    """The independent review of this PR: three saves already make a unique index on barns.id under MongoDB's default
+    name, ``id_1`` (the barn clock's, core/notification_editor_commands.py; ``cas_fields``, core/onboarding_commands.py;
+    a care editor's, core/care_editor_commands.py). MongoDB refuses the same index under another name, so startup
+    would have failed its block (503, though no rows share an id) where one exists, and each such save would have
+    answered 500 where startup made it first. It is the same index, by the same name, in either order."""
+    from core import lifespan, onboarding_commands, tenancy
+
+    async def a_barn_clock_save_makes_it(db):
+        # As core/notification_editor_commands.py does on each barn clock save.
+        await db["barns"].create_index([("id", 1)], unique=True)
+
+    async def scenario(db):
+        assert tenancy.BARN_ID_INDEX == "id_1"
+        await a_barn_clock_save_makes_it(db)                        # a save first, as in production
+        await lifespan.ensure_barn_ids(db)
+        assert blocks._index_blocks["barn_ids"] is True
+        await a_barn_clock_save_makes_it(db)                        # and after startup
+        await onboarding_commands.cas_fields(db.barns, {"id": "barn-cas"}, None, {"name": "Cas Barn"})
+        unique_on_id = [name for name, index in (await db.barns.index_information()).items()
+                        if index["key"] == [("id", 1)]]
+        assert unique_on_id == ["id_1"], unique_on_id
+    _on_db(mongo_url, scenario)
+
+
 def test_rows_already_sharing_an_id_fail_their_own_block_and_nothing_else(mongo_url, _require_mongo, blocks):
     from core import lifespan, tenancy
 
@@ -163,6 +188,7 @@ def test_the_read_only_inventory_lists_ids_rows_share_and_writes_nothing(mongo_u
         before = {name: await db[name].count_documents({}) for name in await db.list_collection_names()}
         report = await inventory.inventory(db)
         assert report["duplicate_ids"] == 1 and report["rows_sharing_an_id"] == 2, report
+        assert report["id_indexes"] == [], report   # none yet: startup would build it once the rows are repaired
         [shared] = report["barns"]
         assert shared["id"] == "barn-shared" and len(shared["rows"]) == 2
         assert [r["subscription_id"] for r in shared["rows"]] == ["sub_a", None]
@@ -173,4 +199,13 @@ def test_the_read_only_inventory_lists_ids_rows_share_and_writes_nothing(mongo_u
 
         await db.barns.delete_many({"id": "barn-shared", "subscription_id": None})
         assert (await inventory.inventory(db))["duplicate_ids"] == 0
+        await db.barns.create_index([("id", 1)], unique=True)   # as a barn clock save makes it
+        assert (await inventory.inventory(db))["id_indexes"] == [{"name": "id_1", "unique": True}]
+        await db.barns.drop_index("id_1")
+
+        # Rows with no id share one too: the index reads a missing id as null, so two of them fail its build.
+        await db.barns.insert_many([{"created_by": "u2"}, {"id": None, "created_by": "u3"}])
+        report = await inventory.inventory(db)
+        assert report["duplicate_ids"] == 1 and report["barns"][0]["id"] is None, report
+        assert [r["created_by"] for r in report["barns"][0]["rows"]] == ["u2", "u3"]
     _on_db(mongo_url, scenario)

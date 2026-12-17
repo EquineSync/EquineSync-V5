@@ -642,7 +642,11 @@ async def find_barn_doc(db, barn_id, projection=None):
 # barns.id is unique (approved on #1670, 7807512970; the lead's points on #2101, 7807824714): a person's workspace
 # created by a checkout and a comp grant in the same instant is one row, and the second insert fails (its callers read
 # the row that won, or try again). Startup builds it as a block of its own (core/lifespan.py, "barn_ids").
-BARN_ID_INDEX = "barns_id_unique"
+# MongoDB's default name, on purpose: three saves already make this same index without a name (the barn clock's,
+# core/notification_editor_commands.py; core/onboarding_commands.cas_fields; core/care_editor_commands.py), and MongoDB
+# refuses one index under two names, so any other name would fail startup's block where a save made it first, and each
+# such save where startup did (the independent review of this change).
+BARN_ID_INDEX = "id_1"
 
 
 async def ensure_barn_id_index(db) -> None:
