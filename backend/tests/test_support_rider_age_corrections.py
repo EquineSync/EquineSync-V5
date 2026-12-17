@@ -1031,6 +1031,10 @@ def test_with_adulthood_off_the_step_itself_lifts_the_profiles_own_account(audit
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
         assert (await db.users.find_one({"id": "kid-1"}))["minor_status"] == "adult"
         assert resp.json()["linked_records_disagree"] == [], resp.text
+        [row] = resp.json()["adulthood"]
+        assert row["accounts_updated"] == [{"id": "kid-1", "old_minor_status": "minor_13_to_17"}]
+        [lifted] = [m for action, m in audit_rows if action == "identity.adulthood.account_updated"]
+        assert lifted["before"] == {"minor_status": "minor_13_to_17"} and lifted["student_profile_id"] == "stu-1"
     run_db(check)
 
 

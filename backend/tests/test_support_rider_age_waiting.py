@@ -186,6 +186,10 @@ def test_a_mark_that_no_longer_stands_is_dropped_and_the_profile_left_alone(on, 
         prof = await _profile(db)
         assert MARK not in prof and prof["birthdate"] == before["birthdate"], prof
         assert prof.get("minor_status") != "adult" and await _link_status(db) == "active"
+        [why] = [m["because"] for action, m in audit_rows if action == "identity.adulthood.wait_ended"]
+        assert why == {"the row has ended": "rider_record_ended", "the mark is damaged": "mark_unreadable",
+                       "the row's date changed": "newer_age_on_the_rider_record",
+                       "the profile's age was recorded": "newer_age_on_the_profile"}.get(later, "profile_link_changed")
     run_db(check)
 
 
@@ -506,6 +510,73 @@ def test_a_continuing_guardian_can_be_invited_again_and_gets_a_full_link(on, aud
     run_db(check)
 
 
+def test_replacing_a_continuing_link_keeps_the_horse_and_is_audited_once(on, audit_rows):
+    """Only this guardian's link to this profile; the person keeps the horse they cared for."""
+    async def check(db):
+        await _continuing(db)
+        await db.horses.insert_one({"id": "h-1", "barn_id": "barn-1", "owner_id": "kid-1",
+                                    "guardian_user_ids": ["par-1"], "guardian_user_id": "par-1"})
+        kept = {"barn_id": "barn-1", "status": adulthood.LINK_CONTINUING}
+        await db.guardian_links.insert_many([
+            {**kept, "id": "gl-other-guardian", "student_profile_id": "stu-1", "guardian_user_id": "par-2"},
+            {**kept, "id": "gl-other-child", "student_profile_id": "stu-2", "guardian_user_id": "par-1"}])
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(15), "reason": REASON})).status_code == 200
+        new = (await _link_again(db)).json()
+        horse = await db.horses.find_one({"id": "h-1"})
+        assert horse["guardian_user_ids"] == ["par-1"] and horse["guardian_user_id"] == "par-1"
+        rows = await db.guardian_links.find({"id": {"$regex": "^gl-other"}}).to_list(5)
+        assert {r["status"] for r in rows} == {adulthood.LINK_CONTINUING}
+        [made] = [m for action, m in audit_rows if action == "student_guardian.link_created"]
+        assert made["replaced_guardian_link_ids"] == ["gl-1"] and new["id"] != "gl-1"
+    run_db(check)
+
+
+def test_two_link_requests_at_once_leave_one_active_link(on, audit_rows):
+    import asyncio
+
+    async def check(db):
+        await _continuing(db)
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(15), "reason": REASON})).status_code == 200
+        first, second = await asyncio.gather(_link_again(db), _link_again(db))
+        assert 200 in (first.status_code, second.status_code), (first.text, second.text)
+        links = await db.guardian_links.find({"student_profile_id": "stu-1", "guardian_user_id": "par-1"}).to_list(5)
+        [active] = [r for r in links if r["status"] == "active"]
+        assert len(links) == 2 and {r["id"] for r in links} == {"gl-1", active["id"]}
+        for resp in (first, second):
+            assert resp.status_code != 200 or resp.json()["id"] == active["id"], resp.text
+    run_db(check)
+
+
+def test_a_link_in_any_other_state_still_stands(on, audit_rows):
+    async def check(db):
+        await _continuing(db)
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(15), "reason": REASON})).status_code == 200
+        await db.guardian_links.update_one({"id": "gl-1"}, {"$set": {"status": "suspended"}})
+        assert (await _link_again(db)).json()["id"] == "gl-1"
+        assert await _link_status(db) == "suspended"
+    run_db(check)
+
+
+def test_a_profile_waiting_on_a_move_to_adult_is_a_minor_for_a_new_link(on, audit_rows):
+    async def check(db):
+        await _continuing(db)
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(15), "reason": REASON})).status_code == 200
+        up = await _call(db, PA, "rider-1", {"birthdate": _born(30), **ADULT})
+        assert up.json()["adulthood_step"] == "waiting", up.text
+        new = (await _link_again(db)).json()
+        assert new["id"] != "gl-1" and new["status"] == "active" and new["authority_scopes"], new
+    run_db(check)
+
+
+def test_the_audit_row_says_a_later_correction_ended_the_wait(audit_rows):
+    async def check(db):
+        await _waiting(db)
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})).status_code == 200
+        intents = [m for action, m in audit_rows if action == rider_ages.SUPPORT_AUDIT_ACTION + ".intent"]
+        assert [bool(m.get("ends_an_earlier_waiting_move_to_adult")) for m in intents] == [False, True]
+    run_db(check)
+
+
 def test_a_continuing_link_of_an_adult_is_not_replaced(on, audit_rows):
     """Only a minor's: an adult rider's continuing guardian keeps exactly what was chosen."""
     async def check(db):
@@ -601,9 +672,11 @@ def test_a_due_case_stops_on_a_readable_date_that_says_minor(on):
 
 
 def test_a_due_case_still_completes_for_a_profile_with_no_date(on):
+    """No record of theirs holds an age (a rider row that says minor holds it: round seven)."""
     async def check(db):
         await _seed(db)
         await db.student_profiles.update_one({"id": "stu-1"}, {"$unset": {"birthdate": ""}})
+        await db.riders.update_one({"id": "rider-1"}, {"$unset": {"birthdate": "", "minor_status": ""}})
         await db[adulthood.COLLECTION].insert_one(_case(adulthood.SCHEDULED, _today().isoformat()))
         assert await adulthood.complete(db, "adt_1") is not None
         assert (await _profile(db))["minor_status"] == "adult" and await _link_status(db) == "revoked"

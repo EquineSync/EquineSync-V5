@@ -406,7 +406,7 @@ def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reaso
                           "old_birthdate": profile.get("birthdate"), "old_minor_status": record_band(profile, today=today)}
     return {"update": update, "minor_status": status, "reason": cleaned, "evidence_note": evidence or None,
             "loosens": loosens, "old_band": before.band, "profile": profile_change,
-            "first_recording": before.first_recording, "to_adult": to_adult}
+            "first_recording": before.first_recording, "to_adult": to_adult, "ends_wait": pending and not to_adult}
 
 
 class _Changed(Exception):
@@ -459,22 +459,33 @@ def _own_age(profile: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def mark_stands(db, profile: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """The rider row a profile's mark speaks for, while it does: the row is live, still tied to this profile by the
+    """The rider row a profile's mark speaks for, while it does (why_ended); None otherwise."""
+    return (await _read_mark(db, profile))[0]
+
+
+async def why_ended(db, profile: Dict[str, Any]) -> Optional[str]:
+    """Why a profile's mark no longer stands, for the audit row; None while it does."""
+    return (await _read_mark(db, profile))[1]
+
+
+async def _read_mark(db, profile: Optional[Dict[str, Any]]) -> tuple:
+    """(the rider row, None) while the mark stands, else (None, why): the row is live, still tied to this profile by the
     same rule as the correction (tied_profile), and still holds the date the mark waits to record; and the profile's
-    own age is still the one it corrects (an age recorded on it since, by anyone, is newer). None otherwise, and for a
-    mark that can't be read."""
+    own age is still the one it corrects (an age recorded on it since, by anyone, is newer)."""
     from core.rider_access import is_live_record
     mark = (profile or {}).get(WAITS_FIELD)
     if not isinstance(mark, dict) or not mark.get("rider_id") or not mark.get("since") or \
-            mark.get("over") != _own_age(profile) or \
             minor_status_from_birthdate(mark.get("for_birthdate")) != MINOR_STATUS_ADULT:
-        return None
+        return None, "mark_unreadable"
+    if mark.get("over") != _own_age(profile):
+        return None, "newer_age_on_the_profile"
     rider = await db.riders.find_one({"id": str(mark["rider_id"])}, {"_id": 0})
-    if not rider or not is_live_record(rider) or band_now(rider) != MINOR_STATUS_ADULT or \
-            str(rider.get("birthdate") or "")[:10] != str(mark["for_birthdate"])[:10]:
-        return None
+    if not rider or not is_live_record(rider):
+        return None, "rider_record_ended"
+    if band_now(rider) != MINOR_STATUS_ADULT or str(rider.get("birthdate") or "")[:10] != str(mark["for_birthdate"])[:10]:
+        return None, "newer_age_on_the_rider_record"
     tied, _broken = await tied_profile(db, rider)
-    return rider if tied and tied["id"] == profile["id"] else None
+    return (rider, None) if tied and tied["id"] == profile["id"] else (None, "profile_link_changed")
 
 
 async def waiting_state(db, profile: Dict[str, Any]) -> tuple:
@@ -517,16 +528,23 @@ async def clear_mark(db, profile_id: str, mark: Dict[str, Any]) -> None:
         {"$unset": {WAITS_FIELD: ""}})
 
 
-async def lift_agreeing_accounts(db, profile: Dict[str, Any], mark: Dict[str, Any]) -> List[str]:
+async def lift_agreeing_accounts(db, profile: Dict[str, Any], mark: Dict[str, Any]) -> List[Dict[str, Any]]:
     """With no adulthood case to do it (the switch off, or a case already completed): the profile's own accounts that
-    agree only by their date (account_agrees) get the adult band too, so what the check counted on is true."""
-    from core import adulthood
-    lifted: List[str] = []
+    agree only by their date (account_agrees) get the adult band too, so what the check counted on is true. Each is
+    audited, and returned, with the band it had."""
+    from core import adulthood, audit
+    lifted: List[Dict[str, Any]] = []
     for uid in await adulthood.rider_user_ids(db, profile):
         if await account_agrees(db, uid, (profile["id"], mark["for_birthdate"])):
             done = await db.users.update_one({"id": uid, "minor_status": MINOR_STATUS_MINOR_13_TO_17},
                                              {"$set": {"minor_status": MINOR_STATUS_ADULT}})
-            lifted += [uid] if done.matched_count else []
+            if done.matched_count:
+                lifted.append({"id": uid, "old_minor_status": MINOR_STATUS_MINOR_13_TO_17})
+                await audit.record(action="identity.adulthood.account_updated", actor_email="(system)", actor_role="(system)",
+                                   barn_id=profile.get("barn_id"), resource_type="user", resource_id=uid, metadata={
+                                       "student_profile_id": profile["id"], "source": "birthdate_correction",
+                                       "before": {"minor_status": MINOR_STATUS_MINOR_13_TO_17},
+                                       "after": {"minor_status": MINOR_STATUS_ADULT}})
     return lifted
 
 
@@ -549,6 +567,23 @@ async def account_agrees(db, account_id: str, step: Optional[tuple]) -> bool:
             and str(born or "")[:10] == str(step[1] or "")[:10])
 
 
+async def a_row_says_minor(db, profile: Dict[str, Any]) -> bool:
+    """Whether a current rider row for this profile, in its own barn, says minor today."""
+    from core.rider_access import is_live_record
+    rows = await db.riders.find({"student_profile_id": profile["id"], "barn_id": profile.get("barn_id")},
+                                {"_id": 0}).to_list(50)
+    return any(is_live_record(row) and is_minor(band_now(row)) for row in rows)
+
+
+async def _profile_band(db, record: Dict[str, Any]) -> str:
+    """A linked profile's band. before_for's own rule (the lead's review, 4; the reviewer on #1512, B1): one of unknown
+    age with a standing guardian is a minor (13 to 17), so the step waits rather than tell its guardian access ended."""
+    band = record_band(record)
+    if band not in _RANK and await a_guardian_stands_for(db, [str(record.get("id"))]):
+        return MINOR_STATUS_MINOR_13_TO_17
+    return band
+
+
 async def records_that_disagree(db, rider_after: Dict[str, Any], new_status: str, *,
                                 skip_profile_ids: tuple = (), step: Optional[tuple] = None) -> List[Dict[str, Any]]:
     """The linked records (profiles and accounts) that, read now, hold a STRICTER band than the new one: the age readers
@@ -560,11 +595,7 @@ async def records_that_disagree(db, rider_after: Dict[str, Any], new_status: str
     for kind, record in await linked_records(db, rider_after):
         if kind == "student_profile" and record.get("id") in skip_profile_ids:
             continue
-        band = record_band(record)
-        if kind == "student_profile" and band not in _RANK and await a_guardian_stands_for(db, [str(record.get("id"))]):
-            # before_for's own rule (the lead's review, 4; the reviewer on #1512, B1): a profile of unknown age with a
-            # standing guardian is a minor (13 to 17), so the step waits rather than tell its guardian access ended.
-            band = MINOR_STATUS_MINOR_13_TO_17
+        band = await _profile_band(db, record) if kind == "student_profile" else record_band(record)
         if band in _RANK and new in _RANK and _RANK[band] < _RANK[new]:
             if kind == "account" and new == MINOR_STATUS_ADULT and await account_agrees(db, str(record.get("id")), step):
                 continue
@@ -577,12 +608,24 @@ async def records_that_disagree(db, rider_after: Dict[str, Any], new_status: str
         step_profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(step[0])}, {"_id": 0})
         seen = {str(r["id"]) for r in out if r["kind"] == "account"} | {
             str(record.get("id")) for kind, record in await linked_records(db, rider_after) if kind == "account"}
-        extra = [uid for uid in (await adulthood.rider_user_ids(db, step_profile) if step_profile else []) if uid not in seen]
+        logins = await adulthood.rider_user_ids(db, step_profile) if step_profile else []
+        extra = [uid for uid in logins if uid not in seen]
         for account in await db.users.find({"id": {"$in": extra}}, {"_id": 0, "id": 1, "birthdate": 1, "minor_status": 1,
                                                                   AGE_BASIS_FIELD: 1}).to_list(20) if extra else []:
             band = record_band(account)
             if band in _RANK and _RANK[band] < _RANK[new] and not await account_agrees(db, str(account["id"]), step):
                 out.append({"kind": "account", "id": account.get("id"), "minor_status": band})
+        # Another current profile of the same login is the same person (the review at 60d9f8e0): the step makes that
+        # login an adult's, so what the other profile says counts too.
+        from core.minor_communication import _STUDENT_USER_FIELDS
+        from core.rider_access import is_live_record
+        read = [str(step[0]), *skip_profile_ids, *(str(r["id"]) for r in out if r["kind"] == "student_profile")]
+        for other in await db[STUDENT_PROFILE_COLLECTION].find(
+                {"$or": [{f: {"$in": logins}} for f in _STUDENT_USER_FIELDS], "id": {"$nin": read}},
+                {"_id": 0}).to_list(50) if logins else []:
+            band = await _profile_band(db, other) if is_live_record(other) else MINOR_STATUS_UNKNOWN
+            if band in _RANK and _RANK[band] < _RANK[new]:
+                out.append({"kind": "student_profile", "id": other.get("id"), "minor_status": band})
     for other in await other_rows_for(db, rider_after):
         band = band_now(other)
         if band in _RANK and new in _RANK and _RANK[band] < _RANK[new]:

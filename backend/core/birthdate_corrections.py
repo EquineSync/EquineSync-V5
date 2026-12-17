@@ -231,6 +231,7 @@ async def come_of_age_profiles(db, profile_ids: List[str], *, today=None,
 
 
 WAITS_SKIP = "waits_for_records"
+WAIT_ENDED, DATE_SAYS_MINOR, ROW_SAYS_MINOR = "wait_ended", "profile_date_says_minor", "rider_record_says_minor"
 
 
 async def come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -247,20 +248,26 @@ async def come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Optio
     def skipped(why: str, **more: Any) -> Dict[str, Any]:
         return {"student_profile_id": profile_id, "skipped": why, **more}
 
-    mark = None
+    mark, lifted = None, []
     if profile.get(rider_ages.WAITS_FIELD) is not None:
         state, records = await rider_ages.waiting_state(db, profile)
         if state == rider_ages.WAITS:
             return skipped(WAITS_SKIP, waits_for=records)
         if state == rider_ages.READY:
             mark = profile[rider_ages.WAITS_FIELD]
-        elif not await adulthood.drop_waiting_mark(db, profile):
+        elif not await adulthood.drop_waiting_mark(db, profile) or expect_birthdate is not None:
             return skipped("birthdate_changed_meanwhile")
+        else:
+            return skipped(WAIT_ENDED)   # the correction no longer speaks for this profile: it is left as it is
     if expect_birthdate is not None and (mark or {}).get("for_birthdate") != expect_birthdate:
         return skipped("birthdate_changed_meanwhile")
     own = minor_status_from_birthdate(profile.get("birthdate"), as_of=today)
     if mark is None and own not in (MINOR_STATUS_ADULT, MINOR_STATUS_UNKNOWN):
-        return skipped("profile_date_says_minor")
+        return skipped(DATE_SAYS_MINOR)
+    if mark is None and own == MINOR_STATUS_UNKNOWN and \
+            normalize_minor_status(profile.get("minor_status")) != MINOR_STATUS_ADULT and \
+            await rider_ages.a_row_says_minor(db, profile):
+        return skipped(ROW_SAYS_MINOR)   # no date of its own to say otherwise
     # The guardians whose link this step itself ends are told so (the lead's reviewer on #1512): read before and after.
     standing = await _active_guardian_ids(db, profile_id)
     case = await adulthood.case_for(db, profile_id) if adulthood.enabled() else None
@@ -274,17 +281,19 @@ async def come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Optio
             row = {"id": f"adt_{uuid.uuid4().hex[:16]}", "student_profile_id": profile_id, "barn_id": profile.get("barn_id"),
                    "majority_age": age, "threshold_version": version, "adult_on": today.isoformat(),
                    "status": adulthood.SCHEDULED, "notices": {}, "continuations": {}, "created_at": stamp,
-                   "history": [{"action": "opened", "at": stamp, "reason": "birthdate_correction"}]}
+                   "history": [{"action": "opened", "at": stamp, "reason": "birthdate_correction"}],
+                   **({adulthood.FOR_MARK_FIELD: mark["since"]} if mark else {})}
             await db[adulthood.COLLECTION].update_one({"student_profile_id": profile_id}, {"$setOnInsert": row}, upsert=True)
             case = await adulthood.case_for(db, profile_id)
         elif case.get("status") == adulthood.SCHEDULED:
             await db[adulthood.COLLECTION].update_one(
                 {"id": case["id"], "status": adulthood.SCHEDULED},
-                {"$set": {"adult_on": today.isoformat()},
+                {"$set": {"adult_on": today.isoformat(), **({adulthood.FOR_MARK_FIELD: mark["since"]} if mark else {})},
+                 **({} if mark else {"$unset": {adulthood.FOR_MARK_FIELD: ""}}),
                  "$push": {"history": {"action": "brought_forward", "reason": "birthdate_correction", "at": stamp}}})
         elif case.get("status") == adulthood.COMPLETED and mark is not None:
             # Completed once, and the profile reads a minor since: only a case scheduled again can be completed.
-            await adulthood.move_case(db, case, today, reason="birthdate_correction")
+            await adulthood.move_case(db, case, today, reason="birthdate_correction", for_mark=mark["since"])
             case = await adulthood.case_for(db, profile_id)
         outcome = await adulthood.complete(db, case["id"], today=today) if case else None
         # None: another run holds the case ("completing") and the sweep finishes it, or a record changed meanwhile.
@@ -298,12 +307,13 @@ async def come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Optio
     else:
         if not await rider_ages.record_waiting_date(db, profile_id, mark, adult):
             return skipped("birthdate_changed_meanwhile")
-        await rider_ages.lift_agreeing_accounts(db, profile, mark)
+        lifted = await rider_ages.lift_agreeing_accounts(db, profile, mark)
         profile = {**profile, "birthdate": mark["for_birthdate"]}
     revoked = await minor_safety.release_adult_guardian_links(db, {**profile, "minor_status": MINOR_STATUS_ADULT})
     if mark is not None:
         await rider_ages.clear_mark(db, profile_id, mark)   # last: until then the mark brings the step back
     return {"student_profile_id": profile_id, "guardian_links_ended": revoked,
+            **({"accounts_updated": lifted} if lifted else {}),
             RELEASED_KEY: sorted(standing - await _active_guardian_ids(db, profile_id))}
 
 
@@ -315,8 +325,9 @@ def step_done(row: Optional[Dict[str, Any]]) -> bool:
 def step_answer(rows: List[Dict[str, Any]]) -> Optional[str]:
     """The account route's one word for the profiles its correction reached: "waiting" while any isn't recorded as 18 or
     over (its records don't agree, or the step failed and will be tried again), "done" when all are. None when there
-    were none, or the only ones left say minor by their own date, which this route doesn't change."""
-    rows = [row for row in rows if row.get("skipped") != "profile_date_says_minor"]
+    were none, or the only ones left are a minor's by their own date or their barn's record, or their correction no
+    longer stands: this route doesn't change those."""
+    rows = [row for row in rows if row.get("skipped") not in (WAIT_ENDED, DATE_SAYS_MINOR, ROW_SAYS_MINOR)]
     return None if not rows else "done" if all(step_done(row) for row in rows) else "waiting"
 
 

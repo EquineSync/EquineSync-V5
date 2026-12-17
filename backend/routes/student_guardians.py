@@ -648,7 +648,10 @@ def build_router(
         # Directive 19 finding F-19-1: Motor adds ``_id`` to the dict it inserts;
         # insert a copy so the row we return (and audit) stays JSON-serialisable.
         from core.student_contact_authority import mutate, fence, unique
+        replaced: list[str] = []
+
         async def apply(store, current_student):
+            replaced.clear()   # a retried transaction starts again
             current_guardian_id = guardian_user_id
             if invite_id:
                 invite = await unique(store, 'invites', {'id': invite_id, 'barn_id': barn_id})
@@ -675,11 +678,13 @@ def build_router(
             if duplicate:
                 return duplicate
             if requires_guardian(current_student.get('minor_status')):
+                # Its horse access stays as it was: the person is the child's guardian again, not gone.
                 now = _iso(_now_utc())
-                await store.guardian_links.update_many(
-                    {**standing(current_student), 'status': LINK_CONTINUING},
-                    {'$set': {'status': 'revoked', 'revoked_at': now, 'updated_at': now,
-                              'revoked_reason': 'replaced_by_new_guardian_link'}, '$inc': {'version': 1}})
+                left = {**standing(current_student), 'status': LINK_CONTINUING}
+                replaced.extend(row['id'] for row in await store.guardian_links.find(left, {'_id': 0, 'id': 1}).to_list(50))
+                await store.guardian_links.update_many(left, {
+                    '$set': {'status': 'revoked', 'revoked_at': now, 'updated_at': now,
+                             'revoked_reason': 'replaced_by_new_guardian_link'}, '$inc': {'version': 1}})
             scopes = body.authority_scopes
             if requires_guardian(current_student.get('minor_status')) and scopes is not None:
                 if sorted({value.strip().upper() for value in scopes}) != _default_authority_scopes():
@@ -702,6 +707,7 @@ def build_router(
             guardian_links=[link],
             resource_type="guardian_link",
             resource_id=link["id"],
+            extra={"replaced_guardian_link_ids": replaced} if replaced else None,
         )
         await _release_held_assessment_notices(db, user, barn_id, student_id, request)
         from core import hlc_notices  # read when used: harnesses stub core modules

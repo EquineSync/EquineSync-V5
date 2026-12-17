@@ -130,6 +130,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           "reason": change["reason"], "evidence_note": change["evidence_note"],
                           "loosens": change["loosens"],
                           "account_unlinked": "account_user_id" in change["update"],
+                          **({"ends_an_earlier_waiting_move_to_adult": True} if change["ends_wait"] else {}),
                           **({"profile_link": "not a current profile at this barn: left alone"} if tie_broken else {})}) as act:
             act.effect_started()   # R-420-02: the write can commit even if its acknowledgement is lost
             try:
