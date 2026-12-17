@@ -210,11 +210,9 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       const restored = await current.resolveConflict(id);
       if (!available()) return;
       opened.current = current;
-      choosing.current = null;
       callbacks.current.onRestore?.(restored); lastWritten.current = JSON.stringify(restored); dirty.current = true;
       setConflicts(null); setState((old) => ({ ...old, restored: true, ready: true, retainedCopies: true }));
     } catch (error) {
-      choosing.current = null;
       if (available()) setState((old) => ({ ...old, error: error.message || "The retained copy could not be selected.",
         ready: opened.current === current && !current.conflicted }));
     } finally {
