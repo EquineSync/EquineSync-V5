@@ -104,7 +104,9 @@ export function CorrectForm({ row: current, kind, fields, onDone, onCancel, requ
   const [values, setValues] = useState(() => Object.fromEntries(fields.map(([k]) => [k, asked(request, k, row[k] ?? "")])));
   const [reason, setReason] = useState("");
   const [onFile, setOnFile] = useState(false);
-  const [evidence, setEvidence] = useState(() => (request?.attachments?.[0] ? requestFilePath(request, request.attachments[0]) : ""));
+  // FF-31-R002 PR C: a withheld file is never cited as evidence.
+  const cited = (request?.attachments || []).find((file) => !file.withheld);
+  const [evidence, setEvidence] = useState(() => (cited ? requestFilePath(request, cited) : ""));
   const [busy, setBusy] = useState(false);
   const vet = kind === "vet-records";
   const submit = async (e) => {

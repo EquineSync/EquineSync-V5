@@ -20,7 +20,7 @@ export function currentConversation(value, barn, expectedRoot = null) {
   for (const [index, m] of value.messages.entries()) {
     if (!identity(m?.id) || seen.has(m.id) || (index === 0 ? m.id !== value.conversation_id : !seen.has(m.parent_message_id))
       || typeof m?.author?.name !== "string" || typeof m?.author?.is_self !== "boolean" || typeof m.subject !== "string" || typeof m.body !== "string" || typeof m.created_at !== "string"
-      || !Array.isArray(m.attachments) || !m.attachments.every(a => identity(a?.id) && typeof a.filename === "string")) unavailable();
+      || !Array.isArray(m.attachments) || !m.attachments.every(a => identity(a?.id) && (typeof a.filename === "string" || a.withheld === true))) unavailable();
     seen.add(m.id);
   }
   if (typeof value.capabilities?.reply !== "boolean") unavailable();

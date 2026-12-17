@@ -254,8 +254,11 @@ async def _claim(db, user: Dict[str, Any], request_id: str, ids: Any, session=No
     claimed = await db.message_attachments.update_many({**claimable, "correction_request_id": None},
                                                        {"$set": {"correction_request_id": request_id}}, session=session)
     if claimed.modified_count != len(wanted):
-        unchecked = {**{k: v for k, v in claimable.items() if k != "scan_state"},
-                     "correction_request_id": None, "$nor": [{"scan_state": dict(attachment_scan.CLEAN_MATCH)}]}
+        # What counts as clean (with the recheck too, only a clean state bound to the bytes scanned: B34), and the
+        # owner's own unused files that aren't.
+        counted = {k: claimable[k] for k in ("scan_state", "scan_result.evidence.bound") if k in claimable}
+        unchecked = {**{k: v for k, v in claimable.items() if k not in counted},
+                     "correction_request_id": None, "$nor": [counted]}
         # "Not clean" only when every file named is the owner's to use but for its scan: a missing or used file is
         # the problem to tell them about first, as the composer and a reply do.
         if attachment_scan.enabled() and (claimed.modified_count + await db.message_attachments.count_documents(
@@ -266,6 +269,20 @@ async def _claim(db, user: Dict[str, Any], request_id: str, ids: Any, session=No
                                              {"_id": 0, "id": 1, "filename": 1, "mime_type": 1},
                                              session=session).to_list(len(wanted))
     return sorted(rows, key=lambda r: wanted.index(r["id"]))
+
+
+async def _recheck_objects(db, user: Dict[str, Any], ids: Any) -> None:
+    """FF-31-R002 PR C (B34, review 5): with both switches on, each of the owner's clean files named is checked against
+    the object retained now (one stat each) before the claim, so an object replaced since its verdict goes stale
+    (pending) and the claim then refuses it as not clean. Malformed ids are left to the claim to refuse."""
+    from core import attachment_scan_evidence
+    if (not attachment_scan_evidence.rechecking() or not isinstance(ids, list) or not ids
+            or len(ids) > ATTACHMENT_LIMIT or not all(isinstance(i, str) and i for i in ids)):
+        return
+    rows = await db.message_attachments.find(
+        {"id": {"$in": sorted(set(ids))}, "uploader_user_id": user["id"], "status": "uploaded", "message_id": None,
+         "correction_request_id": None}, {"_id": 0}).to_list(None)
+    await attachment_scan_evidence.still_hold(db, rows)
 
 
 async def _store(db, row: Dict[str, Any], session=None) -> None:
@@ -395,6 +412,7 @@ async def _save(db, user: Dict[str, Any], row: Dict[str, Any], attachment_ids: A
         raise HTTPException(409, ALREADY_ASKED)
 
     from core import horse_identity_requests as identity
+    await _recheck_objects(db, user, attachment_ids)
 
     async def apply(session) -> None:
         files = await _claim(db, user, row["id"], attachment_ids, session=session)
@@ -1073,17 +1091,20 @@ async def evidence(db, user: Dict[str, Any], request_id: str, attachment_id: str
     if attachment_id not in (row.get("attachment_ids") or []):
         raise HTTPException(404, "File not found")
     from core import attachment_scan
-    held = await db.message_attachments.find_one({"id": attachment_id, "correction_request_id": request_id,
-                                                  "status": "uploaded", **attachment_scan.clean_clause()}, {"_id": 0})
-    if not held:
+    held = await attachment_scan.readable_file(db, {"id": attachment_id, "correction_request_id": request_id,
+                                                    "status": "uploaded"})
+    from core import attachment_scan_evidence
+    if not held or not await attachment_scan_evidence.still_bound(db, held):   # B34: the object scanned, still
         raise HTTPException(404, "File not found")
-    try:
-        content = await get_provider().fetch(held["storage_key"])
+    try:   # B34: the version scanned, where the store keeps versions
+        content = await get_provider().fetch(held["storage_key"], **attachment_scan_evidence.pinned(held))
     except Exception:  # noqa: BLE001 - a store that can't read it now (an object never stored, a blip): not a 500
         log.exception("clinical correction request: evidence fetch failed")
         content = None
     if content is None:
         raise HTTPException(503, FILE_UNREADABLE)
+    if not await attachment_scan_evidence.served_bytes_hold(db, held, content):   # B34: only the bytes scanned
+        raise HTTPException(404, "File not found")
     await audit.record_required(action="clinical_correction_request.evidence.read", user=user, request=request,
                                 barn_id=row.get("barn_id"), resource_type="clinical_correction_request",
                                 resource_id=request_id, metadata={"attachment_id": attachment_id,
