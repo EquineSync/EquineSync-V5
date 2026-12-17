@@ -1,6 +1,7 @@
 // The admin lists by keyboard: Tab reaches a button in each row, its name says which record, and Enter opens it.
+// Focus then goes to the title of the panel that opened, and back to the row when the panel closes.
 import React from "react";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import AdminApprovals from "./AdminApprovals";
@@ -19,8 +20,11 @@ const mockUser = { id: "admin-1", role: "admin", platform_role: "super_admin" };
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../../hooks/useOperationalRecovery", () => {
   const mockContext = { capture: () => () => true, requestConfig: {}, locked: false };
-  return { useOperationalContext: () => mockContext };
+  return { useOperationalContext: () => Object.assign(mockContext, { user: mockUser }) };
 });
+// Stands in for the dialog on top of a user's panel: its own form is not what is tested here.
+jest.mock("./ConfirmActionModal", () => ({ open, onCancel, onConfirm }) => (open
+  ? <div><button onClick={onCancel}>Cancel action</button><button onClick={onConfirm}>Confirm action</button></div> : null));
 jest.mock("../../components/OperationalProofPanel", () => () => null);
 jest.mock("../../components/QualityGatePanel", () => () => null);
 jest.mock("../../lib/api", () => ({
@@ -47,10 +51,12 @@ const LISTS = [
     /^admin\.user\.suspend, b@example\.com, Aug \d+, 2026/, "/admin/portal/audit-logs/ref-b"],
 ];
 
-// The list answers; a record's own read stays open, which is enough to see that it was asked for.
-const show = async (page, items) => {
+// The list answers. A record's own read stays open, unless `record` is what it answers.
+const show = async (page, items, record = null) => {
   api.get.mockReset();
-  api.get.mockImplementation((url) => (/\/(id|ref)-[ab]/.test(url) ? new Promise(() => {}) : Promise.resolve({ data: { items, total: items.length, next_cursor: null } })));
+  const list = { items, total: items.length, next_cursor: null };
+  api.get.mockImplementation((url) => (/\/(id|ref)-[ab]/.test(url)
+    ? (record ? Promise.resolve({ data: record }) : new Promise(() => {})) : Promise.resolve({ data: { ...list } })));
   await act(async () => { render(<MemoryRouter>{page}</MemoryRouter>); });
 };
 const opened = () => api.get.mock.calls.map(([url]) => url).filter((url) => /\/(id|ref)-[ab]/.test(url));
@@ -70,6 +76,22 @@ describe.each(LISTS)("the %s list", (list, page, items, name, address) => {
     expect(opened()).toEqual([address]);
   });
 
+  it("goes to the title of the panel that opens, and back to the row when the panel closes", async () => {
+    await show(page, items);
+    // The phone cards are not drawn beside the table, and jsdom cannot tell: turned off, they take no focus here either.
+    document.querySelectorAll("[data-admin-record]").forEach((el) => { if (!el.closest("table")) el.disabled = true; });
+    const button = within(rowB(list, items)).getByRole("button", { name });
+    button.focus();
+    await userEvent.keyboard("{Enter}");
+    expect(document.activeElement).toHaveTextContent(/^(id|ref)-b$/);
+    expect(document.activeElement).toHaveAttribute("tabindex", "-1");
+    await userEvent.tab();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    expect(button).toHaveFocus();
+  });
+
   it("has one button for each row, and no two have the same name", async () => {
     await show(page, items);
     const buttons = screen.getAllByRole("row").flatMap((row) => within(row).queryAllByRole("button"));
@@ -81,6 +103,73 @@ describe.each(LISTS)("the %s list", (list, page, items, name, address) => {
     await show(page, items);
     await userEvent.click(within(rowB(list, items)).getAllByRole("cell").at(-1));
     expect(opened()).toEqual([address]);
+  });
+});
+
+describe("focus and a record's panel", () => {
+  const casey = { ...people[1], role_status: "pending_review", account_status: "active" };
+  const openB = async (list, items) => {
+    within(rowB(list, items)).getByRole("button").focus();
+    await userEvent.keyboard("{Enter}");
+  };
+
+  it("stays on the title while the record's name takes the place of its id", async () => {
+    await show(<AdminUsers />, people);
+    let answer;
+    api.get.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    await openB("users", people);
+    const title = document.activeElement;
+    expect(title).toHaveTextContent(/^id-b$/);
+    await act(async () => { answer({ data: { user: casey } }); });
+    expect(title).toHaveTextContent(/^Casey Lane$/);
+    expect(title).toHaveFocus();
+  });
+
+  it("goes to the table when the action took the row away", async () => {
+    await show(<AdminApprovals />, people, { user: casey });
+    await openB("approvals", people);
+    await userEvent.click(screen.getByRole("button", { name: "Approve" }));
+    api.get.mockResolvedValue({ data: { items: [people[0]] } });
+    await userEvent.click(screen.getByRole("button", { name: "Confirm action" }));
+    expect(screen.queryByTestId("admin-approvals-row-id-b")).toBeNull();
+    expect(screen.getByRole("region", { name: "Approvals table" })).toHaveFocus();
+  });
+
+  it("goes to the table when the row went while the panel was open", async () => {
+    await show(<AdminUsers />, people);
+    await openB("users", people);
+    within(rowB("users", people)).getByRole("button").removeAttribute("data-admin-record");
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("region", { name: "Users table" })).toHaveFocus();
+  });
+
+  it("is left alone when it has already moved to another control", async () => {
+    await show(<AdminUsers />, people);
+    await openB("users", people);
+    const search = screen.getAllByRole("textbox")[0];
+    search.focus();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));   // a click that does not move focus itself
+    expect(screen.queryByTestId("admin-user-drawer")).toBeNull();
+    expect(search).toHaveFocus();
+  });
+
+  it("does not go to the list when a dialog on top of the panel closes", async () => {
+    await show(<AdminUsers />, people, { user: { ...casey, role_status: "active" } });
+    await openB("users", people);
+    await userEvent.click(screen.getByRole("button", { name: "Suspend" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel action" }));
+    expect(screen.getByTestId("admin-user-drawer")).toBeInTheDocument();
+    expect(screen.queryByText("Cancel action")).toBeNull();
+    expect(screen.getByRole("region", { name: "Users table" })).not.toContainElement(document.activeElement);
+  });
+
+  it("goes back to the card a horse was opened from, where cards replace the table", async () => {
+    await show(<AdminHorses />, LISTS[5][2]);
+    const card = screen.getByTestId("admin-horses-card-id-b");
+    card.focus();
+    await userEvent.keyboard("{Enter}");
+    await userEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(card).toHaveFocus();
   });
 });
 

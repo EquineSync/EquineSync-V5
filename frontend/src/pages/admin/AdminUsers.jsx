@@ -236,7 +236,7 @@ function AdminUsersBody() {
                   className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer"
                 >
                   <td className="px-4 py-3">
-                    <AdminRowOpen onOpen={() => setOpenUserId(u.id)}>
+                    <AdminRowOpen record={u.id} onOpen={() => setOpenUserId(u.id)}>
                       <span className="block text-equinesync-graphite font-medium">{u.full_name || "—"}</span>{" "}
                       <span className="block text-equinesync-graphite/55 text-[11.5px]">{u.email}</span>
                     </AdminRowOpen>

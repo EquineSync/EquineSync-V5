@@ -189,7 +189,7 @@ export default function AdminSubscriptions() {
                   className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer"
                 >
                   <td className="px-4 py-3">
-                    <AdminRowOpen onOpen={() => setOpenRef(s.admin_ref)}>
+                    <AdminRowOpen record={s.admin_ref} onOpen={() => setOpenRef(s.admin_ref)}>
                       <span className="block text-equinesync-graphite font-medium">{s.facility_name || s.barn_id || "—"}</span>{" "}
                       <span className="block text-equinesync-graphite/55 text-[11.5px] font-mono">{s.admin_ref}</span>
                     </AdminRowOpen>

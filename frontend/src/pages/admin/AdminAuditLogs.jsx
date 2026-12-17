@@ -157,7 +157,7 @@ export default function AdminAuditLogs() {
                 >
                   <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(row.ts)}</td>
                   <td className="px-4 py-3 text-equinesync-graphite font-medium">
-                    <AdminRowOpen onOpen={() => setOpenRef(row.admin_ref)}
+                    <AdminRowOpen record={row.admin_ref} onOpen={() => setOpenRef(row.admin_ref)}
                                   label={[row.action, row.actor_email, formatTs(row.ts)].filter(Boolean).join(", ")}>
                       {row.action}
                     </AdminRowOpen>

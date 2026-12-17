@@ -16,6 +16,7 @@ import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
 import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
+import useAdminPanelFocus from "./useAdminPanelFocus";
 import { isStoreManaged, sourceLabel, storeManagedAdminNote } from "../../lib/subscriptionSource";
 
 const formatTs = (iso) => {
@@ -45,6 +46,7 @@ const Tile = ({ label, value, testid }) => (
 );
 
 export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
+  const panelTitle = useAdminPanelFocus(adminRef);
   // Parent passes `key={adminRef}` so this drawer remounts per
   // subscription. Initial state already represents "loading, no data,
   // no err" — the effect just kicks off the fetch and writes state
@@ -78,7 +80,7 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               Subscription detail · read-only
             </div>
-            <div className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
+            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
               {facility?.name || sub?.barn_id || adminRef}
             </div>
           </div>

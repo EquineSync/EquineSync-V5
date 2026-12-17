@@ -12,6 +12,7 @@ import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
+import useAdminPanelFocus from "./useAdminPanelFocus";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -33,6 +34,7 @@ function UserDetailBody({
   busyAction,       // string | null  — currently-running action
   initialAction,
 }) {
+  const panelTitle = useAdminPanelFocus(userId);
   const {user:actor,capture,requestConfig,locked}=useOperationalContext();
   const openedInitialAction=useRef(false);
   const [detail, setDetail] = useState(null);
@@ -115,8 +117,8 @@ function UserDetailBody({
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               User detail
             </div>
-            <div className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
-              {u?.full_name || u?.email || "—"}
+            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
+              {u?.full_name || u?.email || userId}
             </div>
           </div>
           <button

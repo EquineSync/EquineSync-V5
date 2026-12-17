@@ -12,6 +12,7 @@ import { adminReadError } from "../../lib/adminErrorText";
 import AdminRowOpen from "./AdminRowOpen";
 import AdminTableScroll from "./AdminTableScroll";
 import UserStatusBadge from "./UserStatusBadge";
+import useAdminPanelFocus from "./useAdminPanelFocus";
 
 const STATUS_OPTIONS = ["", "active", "inactive", "archived"];
 
@@ -34,6 +35,7 @@ const SummaryTile = ({ label, value, testid }) => (
 );
 
 function AdminHorseDrawer({ horseId, open, onClose }) {
+  const panelTitle = useAdminPanelFocus(horseId);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
@@ -69,7 +71,7 @@ function AdminHorseDrawer({ horseId, open, onClose }) {
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               Horse ledger summary - read-only
             </div>
-            <div className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
+            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
               {horse?.name || horseId}
             </div>
           </div>
@@ -257,6 +259,7 @@ export default function AdminHorses() {
                 type="button"
                 onClick={() => setOpenHorseId(h.id)}
                 data-testid={`admin-horses-card-${h.id}`}
+                data-admin-record={h.id}
                 className="w-full text-left p-4 min-h-[96px] bg-white hover:bg-equinesync-frost transition-colors"
               >
                 <div className="flex items-start justify-between gap-3">
@@ -302,7 +305,7 @@ export default function AdminHorses() {
                       className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer"
                     >
                       <td className="px-4 py-3">
-                        <AdminRowOpen onOpen={() => setOpenHorseId(h.id)}>
+                        <AdminRowOpen record={h.id} onOpen={() => setOpenHorseId(h.id)}>
                           <span className="block text-equinesync-graphite font-medium">{h.name || "-"}</span>{" "}
                           <span className="block text-equinesync-graphite/55 text-[11.5px]">{h.id}</span>
                         </AdminRowOpen>

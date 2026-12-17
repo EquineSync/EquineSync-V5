@@ -166,7 +166,7 @@ function AdminFacilitiesBody() {
                   className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer"
                 >
                   <td className="px-4 py-3">
-                    <AdminRowOpen onOpen={() => setOpenBarnId(b.id)}>
+                    <AdminRowOpen record={b.id} onOpen={() => setOpenBarnId(b.id)}>
                       <span className="block text-equinesync-graphite font-medium">{b.name || "—"}</span>{" "}
                       <span className="block text-equinesync-graphite/55 text-[11.5px]">{b.id}</span>
                     </AdminRowOpen>

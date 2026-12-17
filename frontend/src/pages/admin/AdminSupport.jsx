@@ -158,7 +158,7 @@ function AdminSupportBody() {
                     onClick={() => setOpenRef(t.admin_ref)}
                     className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer">
                   <td className="px-4 py-3">
-                    <AdminRowOpen onOpen={() => setOpenRef(t.admin_ref)}>
+                    <AdminRowOpen record={t.admin_ref} onOpen={() => setOpenRef(t.admin_ref)}>
                       <span className="block text-equinesync-graphite font-medium">{t.subject || "—"}</span>{" "}
                       <span className="block text-equinesync-graphite/55 text-[11.5px] font-mono">{t.admin_ref}</span>
                     </AdminRowOpen>
