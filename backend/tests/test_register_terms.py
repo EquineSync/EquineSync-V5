@@ -97,6 +97,26 @@ def test_switch_off_a_stale_pair_is_recorded_as_shown_never_refused(switch, earl
     assert receipt["versions_presented"] is True and receipt["source"] == "registration"
 
 
+def test_switch_off_both_yeses_without_versions_record_the_current_pair_as_unconfirmed(switch):
+    switch(False)
+    client, db = _client()
+    r = _register(client, **YES)
+    assert r.status_code == 200, r.text
+    receipt = db.users.rows[0]["signup_consent"]
+    assert {k: receipt[k] for k in ("terms_version", "privacy_version", "versions_presented", "source")} == {
+        **CURRENT, "versions_presented": False, "source": "registration"}
+
+
+@pytest.mark.parametrize("one", [{"accept_terms": True}, {"accept_privacy": True}])
+def test_switch_off_one_yes_records_nothing_and_refuses_nothing(switch, _audit, one):
+    switch(False)
+    client, db = _client()
+    r = _register(client, **one, **CURRENT)
+    assert r.status_code == 200, r.text
+    assert "signup_consent" not in db.users.rows[0]
+    assert [a for a in _audit if a.get("action") == "auth.signup_rejected"] == []
+
+
 # ------------------------------------------------------------------ the receipt (both switch states)
 
 @pytest.mark.parametrize("on", [False, True])
@@ -109,6 +129,7 @@ def test_the_versions_shown_are_recorded_as_registration(switch, on):
     assert {k: receipt[k] for k in ("terms_version", "privacy_version", "versions_presented", "source")} == {
         **CURRENT, "versions_presented": True, "source": "registration"}
     assert receipt["terms_accepted_at"] and receipt["terms_accepted_at"] == receipt["privacy_accepted_at"]
+    assert receipt["ip"] == "testclient"                              # the request's address, as sign-up records it
     assert "signup_consent" not in r.json()["user"]                  # in no response but the export
     assert "signup_consent" in USER_SECRET_FIELDS
 
@@ -166,6 +187,15 @@ def test_switch_on_the_versions_are_checked_before_the_age_gate(switch):
     assert r.status_code == 409, r.text
     r = _register(client, **YES, **CURRENT, birthdate=child)
     assert r.status_code == 403, r.text
+    assert db.users.rows == []
+
+
+def test_switch_on_the_yeses_are_checked_before_the_age_gate(switch):
+    switch(True, "birthdate_required")
+    client, db = _client()
+    r = _register(client, accept_terms=True, **CURRENT, birthdate=_age_birthdate(10))
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["missing"] == ["accept_privacy"]
     assert db.users.rows == []
 
 

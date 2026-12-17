@@ -30,7 +30,8 @@ def test_text_reads_as_before(value, band):
 @pytest.mark.parametrize("switches", ["", "birthdate_required", "under_13_guardian_profiles", "terms_prompt",
                                       "birthdate_required,under_13_guardian_profiles,terms_prompt,terms_hold"])
 def test_an_account_whose_band_is_not_text_can_load_its_account(client, isolated_app_database, monkeypatch, switches):
-    """With birthdate_required on, /auth/me answered 500 for this account before the fix."""
+    """With birthdate_required on, /auth/me answered 500 for this account before the fix (the other cases already
+    answered: rider_age_missing only tests truthiness, and terms_prompt's readable_status catches the error)."""
     monkeypatch.setenv("IDENTITY_FEATURES", switches)
     db = isolated_app_database
     db.barns.insert_one({"id": "band_barn", "name": "Band Barn", "status": "active", "owner_user_id": "band_owner"})
@@ -44,3 +45,29 @@ def test_an_account_whose_band_is_not_text_can_load_its_account(client, isolated
         me = raised
     assert getattr(me, "status_code", None) == 200, me
     assert me.json()["id"] == "band_rider"
+
+
+@pytest.mark.parametrize(("band", "minor"), [(15, True), (["under_13"], True), (0, False), (False, False)])
+def test_assist_reads_a_band_that_is_not_text_as_unknown_which_is_minor_data(band, minor):
+    from core import platform_assist as assist
+    try:
+        answer = assist._is_minor_data({"id": "x", "minor_status": band})
+    except AttributeError as raised:
+        answer = raised
+    assert answer is minor, answer                                      # unknown is minor data; empty is not
+
+
+def test_a_sender_whose_band_is_not_text_is_not_exempt_as_a_minor_sender(monkeypatch):
+    import asyncio
+    from core import minor_contact_restrictions as mcr
+    from test_minor_contact_restrictions import TRAINER, _capture, _db, _seed
+    _capture(monkeypatch)
+    db = _seed(_db())
+    db.minor_contact_restrictions.rows.append({"id": "named-1", "student_profile_id": "sp-teen", "scope": "adult",
+                                               "adult_user_id": "trainer-1", "barn_id": "barn-1", "status": "active"})
+    try:
+        hits = asyncio.run(mcr.find_violations(db, actor_user={**TRAINER, "minor_status": 15},
+                                               resolved=[{"student_profile_id": "sp-teen", "user_id": "teen-1"}]))
+    except AttributeError as raised:
+        hits = raised
+    assert isinstance(hits, list) and [h["id"] for h in hits] == ["named-1"], hits
