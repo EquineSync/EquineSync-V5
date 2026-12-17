@@ -2,7 +2,8 @@
 // /auth/me says the hold applies (terms_status.held); every signed-in route guard renders its page through this gate,
 // inside BirthdateGate (a date of birth can decide that the account is a child's, which is never held). The agreement
 // takes the page's place, as the birthdate step does, with the person's data (download it, sign out everywhere,
-// delete the account) and sign-out beside it; /agree and /settings/your-data still open.
+// delete the account), sign-out and, for a paid plan, a control to manage or cancel it beside it; /agree and
+// /settings/your-data still open.
 // - Agreeing here lifts the gate at once, whether or not reading the account again succeeds: the server has recorded it.
 // - Agreeing anywhere else (another tab, another device, the web) lifts it once this tab reads the account again, which
 //   it does when the person comes back to the tab.
