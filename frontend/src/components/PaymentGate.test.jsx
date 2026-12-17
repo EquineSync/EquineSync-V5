@@ -57,6 +57,28 @@ test("a billing screen that reads a plan in force re-reads the account so the ga
   expect(refreshMe).toHaveBeenCalledTimes(1);
 });
 
+// Free period slice 1b's carried fault (#2036, CodeRabbit; the lead: a fault the customer sees at the moment they
+// pay): a workspace read-only after its free period has payment_required false, so it was never re-read after paying,
+// and its banner and the barn-plan note stayed until a reload. The free period's own row still reads "active" after
+// its end (its end is not yet asked on the plan's read), so the paid plan that replaces it arrives as "active" too:
+// the row changing is what says it was paid (the independent review of this fix).
+const ENDED_FREE_PERIOD = { plan_tier_code: "starter_barn", status: "active", created_at: "2026-12-14T12:00:00Z",
+  updated_at: "2026-12-14T12:00:00Z" };
+const PAID_PLAN = { plan_tier_code: "starter_barn", status: "active", created_at: "2027-03-02T09:00:00Z",
+  updated_at: "2027-03-02T09:00:00Z" };
+
+test("a workspace read-only after its free period is re-read once a paid plan replaces the free period's row", () => {
+  const refreshMe = jest.fn();
+  useAuth.mockReturnValue({ user: { id: "o", payment_required: false, free_period_read_only: true }, refreshMe });
+  const { rerender } = renderHook(({ row }) => useRefreshWhenPaid(row?.status, row),
+    { initialProps: { row: ENDED_FREE_PERIOD } });
+  const before = refreshMe.mock.calls.length;
+  rerender({ row: { ...ENDED_FREE_PERIOD } });   // the same row read again, as a poll reads it: nothing new
+  expect(refreshMe).toHaveBeenCalledTimes(before);
+  rerender({ row: PAID_PLAN });
+  expect(refreshMe).toHaveBeenCalledTimes(before + 1);
+});
+
 test("an account that need not pay is not re-read", () => {
   const refreshMe = jest.fn();
   useAuth.mockReturnValue({ user: { id: "o", payment_required: false }, refreshMe });
