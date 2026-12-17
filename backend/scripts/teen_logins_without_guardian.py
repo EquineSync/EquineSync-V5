@@ -2,13 +2,15 @@
 """Read-only totals before IDENTITY_FEATURES=guardian_terms goes on (#1587 PR 4; the lead, comment 7797977793).
 
 A 13-to-17 login with no guardian who counts is left as it is: not asked, not held, and no guardian is asked for it.
-This prints two totals, so the lead can tell whether a list of such logins is needed:
+This prints four totals, so the lead can tell whether a list of such logins is needed:
 - ``logins_13_to_17``: accounts not deleted whose recorded age is 13 to 17, read as core.terms_prompt.recorded_age
   reads it: the account's own date of birth (when it reads as a date), else its own band; and when neither is known,
   the profile behind the login (core.account_lifecycle.find_linked_minor_profile), read the same way.
 - ``without_a_guardian_who_counts``: those of them with no guardian who counts under point 2 for any profile behind
   the login (a profile whose linked_user_id is the login, or the login's student_profile_id). A guardian counts by
   core.minor_safety.guardian_counts_for_login, the link checks that let staff issue the login.
+- ``logins_under_13`` and ``under_13_without_a_guardian_who_counts``: the same two for logins whose recorded age is
+  under 13, which the reminder lists too (the lead, #2102 review). Kept apart from the 13-to-17 pair.
 It prints no ids, names, emails or dates, writes nothing and has no apply step.
 
 FOUNDER-RUN ONLY, with the read-only connection kept outside the repository: never put it on a command line. It imports
@@ -173,15 +175,18 @@ def _has_guardian_who_counts(db, user, now):
 def count(db, today=None, now=None):
     now = now or datetime.now(timezone.utc)
     today = today or now.date()
-    teens = without = 0
+    logins = {TEEN: 0, UNDER_13: 0}
+    without = {TEEN: 0, UNDER_13: 0}
     for user in db.users.find({"account_status": {"$ne": "deleted"}}, AGE_FIELDS):
         profile = _linked_profile(db, user) if _age_of(user, today) == UNKNOWN else None
-        if age(user, profile, today) != TEEN:
+        band = age(user, profile, today)
+        if band not in logins:
             continue
-        teens += 1
+        logins[band] += 1
         if not _has_guardian_who_counts(db, user, now):
-            without += 1
-    return {"logins_13_to_17": teens, "without_a_guardian_who_counts": without}
+            without[band] += 1
+    return {"logins_13_to_17": logins[TEEN], "without_a_guardian_who_counts": without[TEEN],
+            "logins_under_13": logins[UNDER_13], "under_13_without_a_guardian_who_counts": without[UNDER_13]}
 
 
 def main() -> int:
