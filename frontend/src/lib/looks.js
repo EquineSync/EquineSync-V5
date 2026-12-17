@@ -1,0 +1,15 @@
+// The signed-in app's colours, chosen by each person (founder, 17 Dec 2026). The server keeps the choice on the account
+// (routes/account.py APP_LOOKS) and /auth/me returns it as app_look; index.css holds each look's colours.
+export const LOOKS = [
+  { id: "blue-grey", name: "Blue-grey", about: "Calm and neutral" },
+  { id: "lagoon", name: "Lagoon", about: "Clear teal" },
+  { id: "lilac", name: "Lilac", about: "Soft purple, like our website" },
+];
+export const DEFAULT_LOOK = "blue-grey";
+
+// A value this version does not know (from a newer one, or damaged) reads as the starting look.
+export const lookFor = (user) => (LOOKS.some((look) => look.id === user?.app_look) ? user.app_look : DEFAULT_LOOK);
+
+// On <html>, not the shell's own element: dialogs and menus are drawn outside the shell.
+export const applyLook = (id) => { document.documentElement.dataset.look = id; };
+export const clearLook = () => { delete document.documentElement.dataset.look; };

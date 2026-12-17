@@ -25,7 +25,7 @@ const Toggle = ({ checked, onChange, testid }) => (
     type="button"
     aria-pressed={checked}
     className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-      checked ? "bg-equine-navy" : "bg-equine-graphite/40"
+      checked ? "bg-equine-chosen" : "bg-equine-graphite/40"
     }`}
   >
     <span

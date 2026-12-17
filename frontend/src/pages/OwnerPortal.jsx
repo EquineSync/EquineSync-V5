@@ -248,7 +248,7 @@ function OwnerPortalWorkspace() {
                   onClick={() => setActiveHorseId(h.id)}
                   className={`shrink-0 px-3 py-1.5 rounded-full text-sm tracking-wide border transition-colors ${
                     activeHorseId === h.id
-                      ? "bg-equine-navy text-white border-equine-navy"
+                      ? "bg-equine-chosen text-white border-equine-chosen"
                       : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
                   }`}
                 >

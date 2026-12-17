@@ -502,7 +502,7 @@ export default function Today() {
             data-testid="filter-chip-all"
             onClick={() => setFilter(null)}
             className={`shrink-0 px-4 py-2.5 min-h-[40px] rounded-full text-sm tracking-wide transition-colors border ${
-              !filter ? "bg-equine-navy text-white border-equine-navy" : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
+              !filter ? "bg-equine-chosen text-white border-equine-chosen" : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
             }`}
           >
             {/* FF-01-R006 (R006-1b): no count before the first answer, so never "All 0" for a day that was not read. */}
@@ -517,7 +517,7 @@ export default function Today() {
                 data-testid={`filter-chip-${cat}`}
                 onClick={() => setFilter(filter === cat ? null : cat)}
                 className={`shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[40px] rounded-full text-sm tracking-wide transition-colors border ${
-                  filter === cat ? "bg-equine-navy text-white border-equine-navy" : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
+                  filter === cat ? "bg-equine-chosen text-white border-equine-chosen" : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -631,7 +631,7 @@ export default function Today() {
       {bulkMode && selected.size > 0 && (
         <div
           data-testid="bulk-action-bar"
-          className="fixed left-1/2 -translate-x-1/2 bottom-5 z-30 bg-equine-navy text-white shadow-2xl rounded-full pl-5 pr-2 py-2 flex items-center gap-3 animate-fade-in"
+          className="fixed left-1/2 -translate-x-1/2 bottom-5 z-30 bg-equine-chosen text-white shadow-2xl rounded-full pl-5 pr-2 py-2 flex items-center gap-3 animate-fade-in"
         >
           <span className="text-sm">{selected.size} selected</span>
           {selectedFeedHeld && <span className="text-sm">Review selected feed instructions first.</span>}

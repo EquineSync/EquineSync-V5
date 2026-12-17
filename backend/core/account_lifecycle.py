@@ -374,7 +374,7 @@ _ACCOUNT_EXPORT_FIELDS = (
     "profile_type", "enrollment_path", "limited_trial_expires_at", "membership_tier",
     "subscription_plan_code", "subscription_customer_type", "subscription_status",
     "subscription_updated_at", "subscription_cancelled_at",
-    "trial_expires_at", "trial_used", "signup_source",
+    "trial_expires_at", "trial_used", "signup_source", "app_look",
 )
 
 # Fixed signup fields and explicit legacy aliases: core/signup_requirements.py,
@@ -1550,7 +1550,7 @@ async def anonymize_and_deactivate_user(
                 "deleted_at": now,
             },
             # Founder 21m (core/provider_brought_in): how owners and barns brought a provider in goes with them.
-            "$unset": {"provider_brought_in": "", "_google_account_key": "", "_google_link_generation": ""},
+            "$unset": {"app_look": "", "provider_brought_in": "", "_google_account_key": "", "_google_link_generation": ""},
         },
     )
     await db.guardian_links.update_many(

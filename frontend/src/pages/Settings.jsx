@@ -19,6 +19,7 @@ import NotificationPrefsCard from "../components/NotificationPrefsCard";
 import MyQuietHoursCard from "../components/MyQuietHoursCard";
 import BlockedPeopleCard from "../components/BlockedPeopleCard";
 import OwnerUpdateEmailCard from "../components/OwnerUpdateEmailCard";
+import LookCard from "../components/LookCard";
 import SmsProofCard from "../components/SmsProofCard";
 import PushProofCard from "../components/PushProofCard";
 import RiderHealthCard from "../components/RiderHealthCard";
@@ -128,6 +129,8 @@ export default function Settings() {
           <Link to="/account" className="underline">Account and security</Link>
         </div>
       </Card>
+
+      <LookCard className="mt-6" />
 
       <Card className="mt-6" data-testid="settings-your-data">
         <h3 className="font-display text-2xl text-equine-ivory">Your data</h3>

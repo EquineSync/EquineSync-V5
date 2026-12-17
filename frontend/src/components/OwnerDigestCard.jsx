@@ -108,7 +108,7 @@ export default function OwnerDigestCard() {
             disabled={savingPref}
             aria-pressed={enabled}
             className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-              enabled ? "bg-equine-navy" : "bg-equine-graphite/40"
+              enabled ? "bg-equine-chosen" : "bg-equine-graphite/40"
             }`}
           >
             <span
@@ -136,7 +136,7 @@ export default function OwnerDigestCard() {
               aria-selected={isActive}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm tracking-wide border transition-colors ${
                 isActive
-                  ? "bg-equine-navy text-white border-equine-navy"
+                  ? "bg-equine-chosen text-white border-equine-chosen"
                   : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
               }`}
             >

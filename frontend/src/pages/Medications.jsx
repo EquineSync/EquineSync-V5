@@ -59,7 +59,7 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
         <legend className="sr-only">What happened</legend>
         {rules.outcomes.map((r) => (
           <label key={r.outcome} className={`px-2.5 py-1 rounded-lg border text-sm cursor-pointer min-h-11 inline-flex items-center focus-within:ring-2 focus-within:ring-equine-lilac ${
-            outcome === r.outcome ? "border-equine-navy bg-equine-navy text-white" : "border-equine-hairline text-equine-ink"}`}>
+            outcome === r.outcome ? "border-equine-chosen bg-equine-chosen text-white" : "border-equine-hairline text-equine-ink"}`}>
             <input type="radio" name={`outcome-${task.id}`} value={r.outcome} className="sr-only"
               checked={outcome === r.outcome} onChange={() => setOutcome(r.outcome)} />
             {capitalised(r.word)}
@@ -161,7 +161,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
           <button
             data-testid={`med-record-${task.id}`}
             onClick={() => setRecording(true)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 min-h-11 rounded-lg bg-equine-navy text-white text-sm hover:bg-equine-navyLift active:scale-95 transition-all"
+            className="inline-flex items-center gap-1 px-3 py-1.5 min-h-11 rounded-lg bg-equine-action text-equine-onAction text-sm hover:bg-equine-actionHover active:scale-95 transition-all"
           >
             Record
           </button>
@@ -179,7 +179,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
           <button
             data-testid={`med-give-${task.id}`}
             onClick={whenOff(() => onComplete(task))}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-sm hover:bg-equine-navyLift active:scale-95 transition-all"
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-action text-equine-onAction text-sm hover:bg-equine-actionHover active:scale-95 transition-all"
           >
             <Check className="w-3.5 h-3.5" strokeWidth={2.5} /> Given
           </button>
