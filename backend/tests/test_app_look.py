@@ -36,7 +36,7 @@ def test_anything_else_is_refused_and_nothing_is_stored(app_client, isolated_app
     assert "app_look" not in isolated_app_database.users.find_one({"id": "look_refused"})
 
 
-def test_signed_out_is_refused(app_client):
+def test_signed_out_is_refused(app_client, isolated_app_database):
     assert app_client.put("/api/account/look", json={"look": "lilac"}).status_code in (401, 403)
 
 
