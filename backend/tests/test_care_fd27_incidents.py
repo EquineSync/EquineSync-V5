@@ -160,7 +160,8 @@ def test_the_incident_editor_saves_nothing_on_that_horses_incident(client, db):
     for action, data, rid in (("care_exception", {"task_id": "t_open", "reason": "Stopped by it"}, "fd27i-care-1"),
                               ("escalate", {"level": "manager", "note": "Look"}, "fd27i-esc-1")):
         r = command(action, data, rid)
-        assert r.status_code == 404 and r.json()["detail"]["code"] == "care_editor_context_unavailable", r.text
+        assert r.status_code == 404 and r.json()["detail"] == {
+            "code": "editor_command_rejected", "message": "This care editor is no longer available in this context."}, r.text
         assert "horse" not in r.text
     assert db.incidents.find_one({"id": "i_fenced"})["escalations"] == []
     assert db.incident_care_exceptions.count_documents({}) == 0 and db.notifications.count_documents({}) == 0

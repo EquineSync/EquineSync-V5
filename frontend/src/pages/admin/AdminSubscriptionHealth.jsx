@@ -30,7 +30,7 @@ const StatusPill = ({ label, value, tone }) => {
   // is communicated through opacity weight + the brand's darkest tone:
   //   danger → solid Slate Navy w/ Frost White text (highest emphasis)
   //   warn   → Smoky Lilac at 40% w/ Slate Navy border + Graphite text
-  //   muted  → Graphite-on-Frost at low opacity (zero counts)
+  //   muted  → Graphite at 70% on a faint Graphite tint (zero counts)
   //   default (informational) → Smoky Lilac highlight
   const toneCls =
     tone === "danger"
@@ -38,7 +38,7 @@ const StatusPill = ({ label, value, tone }) => {
       : tone === "warn"
       ? "bg-equinesync-lilac/40 text-equinesync-graphite border-equinesync-slate/30"
       : tone === "muted"
-      ? "bg-equinesync-graphite/5 text-equinesync-graphite/55 border-equinesync-graphite/10"
+      ? "bg-equinesync-graphite/5 text-equinesync-graphite/70 border-equinesync-graphite/10"
       : "bg-equinesync-lilac/15 text-equinesync-graphite/80 border-equinesync-lilac/30";
   return (
     <div
@@ -46,7 +46,7 @@ const StatusPill = ({ label, value, tone }) => {
       data-tone={tone || "default"}
       className={`rounded-lg border px-3 py-2 ${toneCls}`}
     >
-      <div className="text-[9.5px] tracking-[0.22em] uppercase opacity-80">
+      <div className="text-[9.5px] tracking-[0.22em] uppercase">
         {label}
       </div>
       <div className="mt-1 font-display text-xl font-medium leading-tight">

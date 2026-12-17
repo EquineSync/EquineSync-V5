@@ -22,6 +22,7 @@ import { Receipt, Activity, AlertTriangle, Landmark } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
+import AdminTableScroll from "./AdminTableScroll";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
 import KycPayoutHold from "./KycPayoutHold";
 import KycReviews from "./KycReviews";
@@ -65,7 +66,7 @@ const DUNNING_STAGE_LABEL = {
 
 function TabHeader({ active, onChange }) {
   return (
-    <div className="flex items-center gap-1 mb-4" data-testid="admin-billing-tabs" role="tablist">
+    <div className="flex flex-wrap items-center gap-1 mb-4" data-testid="admin-billing-tabs" role="tablist">
       {TABS.map(({ key, label, Icon }) => (
         <button
           key={key}
@@ -157,15 +158,16 @@ function PaymentsTab() {
           </div>
         )}
         {items && items.length > 0 && (
+          <AdminTableScroll label="Payments table">
           <table className="w-full text-[13px]" data-testid="admin-billing-payments-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
                 <th className="px-4 py-3 font-medium">Facility</th>
                 <th className="px-4 py-3 font-medium">Amount</th>
                 <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium hidden md:table-cell">Period</th>
-                <th className="px-4 py-3 font-medium hidden md:table-cell">Due</th>
-                <th className="px-4 py-3 font-medium hidden lg:table-cell">Failures</th>
+                <th className="px-4 py-3 font-medium">Period</th>
+                <th className="px-4 py-3 font-medium">Due</th>
+                <th className="px-4 py-3 font-medium">Failures</th>
               </tr>
             </thead>
             <tbody>
@@ -183,15 +185,17 @@ function PaymentsTab() {
                   <td className="px-4 py-3">
                     {p.status ? <UserStatusBadge value={p.status} /> : <span className="text-equinesync-graphite/35">—</span>}
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden md:table-cell">
-                    {p.period_start ? formatTs(p.period_start) : "—"} → {p.period_end ? formatTs(p.period_end) : "—"}
+                  <td className="px-4 py-3 text-equinesync-graphite/65">
+                    <span className="whitespace-nowrap">{p.period_start ? formatTs(p.period_start) : "—"} →</span>{" "}
+                    <span className="whitespace-nowrap">{p.period_end ? formatTs(p.period_end) : "—"}</span>
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden md:table-cell">{formatTs(p.due_date)}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/75 hidden lg:table-cell">{p.payment_failure_count ?? 0}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(p.due_date)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/75">{p.payment_failure_count ?? 0}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         )}
         {items && items.length > 0 && (
           <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
@@ -287,14 +291,15 @@ function EventsTab() {
           </div>
         )}
         {items && items.length > 0 && (
+          <AdminTableScroll label="Webhook events table">
           <table className="w-full text-[13px]" data-testid="admin-billing-events-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
                 <th className="px-4 py-3 font-medium">Event type</th>
                 <th className="px-4 py-3 font-medium">Facility</th>
                 <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium hidden md:table-cell">Retries</th>
-                <th className="px-4 py-3 font-medium hidden lg:table-cell">Created</th>
+                <th className="px-4 py-3 font-medium">Retries</th>
+                <th className="px-4 py-3 font-medium">Created</th>
               </tr>
             </thead>
             <tbody>
@@ -317,12 +322,13 @@ function EventsTab() {
                       </div>
                     ) : null}
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">{ev.retry_count ?? 0}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden lg:table-cell">{formatTs(ev.event_created_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/75">{ev.retry_count ?? 0}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(ev.event_created_at)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         )}
         {items && items.length > 0 && (
           <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
@@ -361,13 +367,13 @@ function StagePill({ label, value, tone }) {
       ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite"
       : tone === "warn"
       ? "bg-equinesync-lilac/40 text-equinesync-graphite border-equinesync-graphite/30"
-      : "bg-equinesync-graphite/5 text-equinesync-graphite/55 border-equinesync-graphite/10";
+      : "bg-equinesync-graphite/5 text-equinesync-graphite/70 border-equinesync-graphite/10";
   return (
     <div
       data-testid={`admin-dunning-stage-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
       className={`rounded-lg border px-3 py-2 ${toneCls}`}
     >
-      <div className="text-[9.5px] tracking-[0.22em] uppercase opacity-80">{label}</div>
+      <div className="text-[9.5px] tracking-[0.22em] uppercase">{label}</div>
       <div className="mt-1 font-display text-xl font-medium leading-tight">{value ?? "—"}</div>
     </div>
   );
@@ -453,14 +459,15 @@ function DunningTab() {
           </div>
         )}
         {items && items.length > 0 && (
+          <AdminTableScroll label="Dunning table">
           <table className="w-full text-[13px]" data-testid="admin-billing-dunning-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
                 <th className="px-4 py-3 font-medium">Facility</th>
                 <th className="px-4 py-3 font-medium">Stage</th>
-                <th className="px-4 py-3 font-medium hidden md:table-cell">Started</th>
-                <th className="px-4 py-3 font-medium hidden md:table-cell">Last transition</th>
-                <th className="px-4 py-3 font-medium hidden lg:table-cell">Reinstatement fee</th>
+                <th className="px-4 py-3 font-medium">Started</th>
+                <th className="px-4 py-3 font-medium">Last transition</th>
+                <th className="px-4 py-3 font-medium">Reinstatement fee</th>
               </tr>
             </thead>
             <tbody>
@@ -477,13 +484,14 @@ function DunningTab() {
                   <td className="px-4 py-3">
                     <UserStatusBadge value={d.dunning_stage} />
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden md:table-cell">{formatTs(d.dunning_started_at)}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden md:table-cell">{formatTs(d.dunning_last_transition_at)}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/75 hidden lg:table-cell">{formatMoney(d.dunning_fee_cents)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(d.dunning_started_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(d.dunning_last_transition_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/75">{formatMoney(d.dunning_fee_cents)}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         )}
         {items && items.length > 0 && (
           <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
@@ -719,6 +727,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
             <button type="button" className="text-[12px] underline" onClick={() => open(null)}>Close</button>
           </div>
           {detail.resync_enabled && <KycResync account={selected} kept={resync} onKept={onResync} onDone={resynced} />}
+          <AdminTableScroll label="Account payouts table">
           <table className="w-full">
             <thead><tr><th className={th}>Payout</th><th className={th}>Status</th><th className={th}>Amount</th><th className={th}>Arrives</th><th className={th}>Destination</th><th className={th}>Failure</th></tr></thead>
             <tbody>
@@ -735,6 +744,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         </div>
       )}
     </div>
