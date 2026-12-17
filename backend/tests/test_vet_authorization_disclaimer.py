@@ -73,14 +73,20 @@ def test_the_texts_are_the_approved_wording():
     assert short[0].startswith("Please confirm agreement and understanding to the following: EquineSync stores")
     assert short[0].endswith("involving users of EquineSync, the platform, or services.")
     assert disclaimer.text_sha256(disclaimer.FULL) != disclaimer.text_sha256(disclaimer.SHORT)
+    # The approved wording's typing errors, corrected
+    words = " ".join(full + short)
+    for corrected in ("from any and all liability, and understands EquineSync is not a party", "and its services",
+                      "a horse's care", "the owner's responsibility", "understood by the horse's care providers",
+                      "the horse's owner's directives, and is not a party to any contract or agreement"):
+        assert corrected in words, corrected
 
 
 def test_the_version_names_these_exact_words():
     """Changed the words? Change VERSION with them (everyone is then asked for the full text again), then these hashes.
     An agreement counts only to the words it was given to, version or not (the next test)."""
     assert (disclaimer.VERSION, disclaimer.text_sha256(disclaimer.FULL), disclaimer.text_sha256(disclaimer.SHORT)) == (
-        "2026-12-17", "9fb1ff959cc433257d3dc58f828c769d8a3cc9022f7031bdc259bc2183ec0445",
-        "3548b905cc32ba4a8b453548de2b78c5c2660180b809f518edb9debc750988ff")
+        "2026-12-17", "5b48f99b3588db467cf071f4f53aa1c61a7041d144aeb1a5378afe78422bd6c0",
+        "1d8cdcb5ad47ce5a3ea2fb0956abc0d34910be53401e2b9ec1c5109824cd7d96")
 
 
 # ------------------------------------------------------------------ the schedule, without the app

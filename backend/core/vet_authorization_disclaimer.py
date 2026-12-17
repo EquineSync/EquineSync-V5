@@ -28,7 +28,7 @@ FIELDS = {FULL: "emergency_vet_disclaimer_full", SHORT: "emergency_vet_disclaime
 SHORT_INTERVAL = timedelta(days=30)
 FULL_INTERVAL = timedelta(days=180)
 
-# The approved wording, as given. Paragraphs are shown in order.
+# The approved wording, with its typing errors corrected. Paragraphs are shown in order.
 TEXTS = {
     FULL: (
         "This Authorization Record holds the horse owner's own instructions for emergency veterinary care. The options "
@@ -46,11 +46,11 @@ TEXTS = {
         "the new owner must set their own instructions. EquineSync advises that Barn Owners and Staff should still try "
         "to reach the owner whenever they can, and whenever a medical event occurs with a horse in their care. "
         "EquineSync is not liable for the actions taken by any user of the platform or services provided by "
-        "EquineSync. By selecting agree the user releases EquineSync from any and liability, and understand EquineSync "
-        "is not a party in any agreement between the users of the platform and it's services including but not limited "
+        "EquineSync. By selecting agree the user releases EquineSync from any and all liability, and understands "
+        "EquineSync is not a party in any agreement between the users of the platform and its services including but not limited "
         "to the horse owner and any contracted party or provider of care, training, services, or veterinarian care.",
-        "All decisions related to a horses care belong to the horse's owner, and it is the owners responsibility to "
-        "ensure their directives are received and understood by horse's care providers. Decisions include but are not "
+        "All decisions related to a horse's care belong to the horse's owner, and it is the owner's responsibility to "
+        "ensure their directives are received and understood by the horse's care providers. Decisions include but are not "
         "limited to choices about the horse's care, the costs of that care, and what services are allowed. Those "
         "choices remain with the owner and the professionals the owner has delegated care decisions or contracted. To "
         "the extent the law allows, EquineSync's liability is limited as set out in the Terms of Service. Please "
@@ -61,8 +61,8 @@ TEXTS = {
         "does not provide veterinary care, contact a vet, or authorize treatment, and cannot guarantee this record is "
         "seen or current. Barn Owners, Managers, Staff, Trainers, and Other Care Providers are advised to reach the "
         "horse's owner to confirm directives, and this is especially important in the event of an emergency. "
-        "EquineSync is not responsible or liable for any misunderstanding of the horse's owners directives, and are "
-        "not party to any contact or agreement involving users of EquineSync, the platform, or services.",
+        "EquineSync is not responsible or liable for any misunderstanding of the horse's owner's directives, and is "
+        "not a party to any contract or agreement involving users of EquineSync, the platform, or services.",
     ),
 }
 
