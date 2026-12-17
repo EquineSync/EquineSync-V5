@@ -124,12 +124,14 @@ def test_the_sweep_finds_the_waiting_profile_and_records_date_and_band(on, monke
 
 
 def test_the_completion_takes_a_typed_age_from_the_waiting_date(on, audit_rows):
+    """On the birthday the profile's own old date gives, when a row that still says minor is written as on any other
+    (a step for the correction alone leaves such a row: round seven)."""
     async def check(db):
         await _waiting(db)
-        prof = await _profile(db)
         await db.riders.insert_one({"id": "rider-2", "barn_id": "barn-1", "full_name": "Sam Rider", "age": 15,
                                     "student_profile_id": "stu-1"})
-        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {f"{MARK}.started": prof[MARK]["since"]}})
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {
+            "birthdate": _born(19), f"{MARK}.over.birthdate": _born(19)}})
         assert (await adulthood.sweep(db))["completed"] == 1
         row = await db.riders.find_one({"id": "rider-2"})
         assert (row["age"], row["minor_status"]) == (30, "adult")

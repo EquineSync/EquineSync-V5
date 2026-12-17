@@ -77,13 +77,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
             came_of_age = await corrections.come_of_age(db, target) if change["to_adult"] else []
             released = corrections.released_by(came_of_age)
             came_of_age = corrections.without_released(came_of_age)
+            step = corrections.step_answer(came_of_age)
+            if step == "replaced":
+                act.note(replaced=True)
             unfinished = [row["student_profile_id"] for row in came_of_age if row.get("error")]
             act.note(adulthood=[{k: v for k, v in row.items() if k != "outcome"} for row in came_of_age])
             if unfinished:
                 act.outcome_override = "uncertain"   # the date is written; a profile's adulthood did not complete
-        told = await corrections.tell(db, target, change, guardians_before=guardians_before, released=released)
+        told = await corrections.tell(db, target, change, guardians_before=guardians_before, released=released,
+                                      replaced=step == "replaced")
         return {"ok": True, "user_id": user_id, "birthdate": change["birthdate"], "minor_status": change["minor_status"],
-                "notified": told, "adulthood": came_of_age, "adulthood_step": corrections.step_answer(came_of_age)}
+                "notified": told, "adulthood": came_of_age, "adulthood_step": step,
+                "adulthood_waits_on": corrections.waiting_words(corrections.what_waits(came_of_age))}
 
     @router.post(BASE + "/riders/{rider_id}")
     async def correct_rider_birthdate(rider_id: str, body: CorrectionIn, request: Request,
@@ -95,7 +100,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         differ, the age readers keep the stricter (support corrects an account on the route above).
 
         A move to 18 or over changes the row now and the profile only once every other record agrees: "adulthood_step"
-        says "done" or "waiting", and the same request again, while it waits, is the retry."""
+        says "done", "waiting" or "replaced" (by a newer correction), and the same request again, while it waits, is the retry."""
         require_platform_role(user, *corrections.CORRECTION_ROLES)
         privileged_session.enforce_step_up(user)
         from core import barn_age_corrections as rider_ages
@@ -147,18 +152,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 guardians_mid = await rider_ages.guardians_for_rider(db, after_row)
             except Exception:
                 guardians_mid = None   # told nobody from this read; the counts row says failed
-            came_of_age = []
+            came_of_age, step = [], None
             if change["to_adult"] and step_profile_id:
                 # What an 18th birthday does (the lead's review of #1512), only for this correction's own date, and only
                 # once every other record agrees: the step reads them itself. Until then the profile waits, unchanged.
                 came_of_age = await corrections.come_of_age_profiles(db, [step_profile_id],
                                                                      expect_birthdate=change["update"]["birthdate"])
+                step = corrections.step_answer(came_of_age) or "replaced"   # None: the profile has gone since
                 waits_for = next((row["waits_for"] for row in came_of_age
                                   if row.get("skipped") == corrections.WAITS_SKIP), None)
                 if waits_for is not None:
                     act.note(adulthood_waits_for=waits_for)
                     came_of_age = []
-            step_done = bool(came_of_age) and all(corrections.step_done(row) for row in came_of_age)
+            step_done = step == "done"
+            if step == "replaced":
+                act.note(replaced=True)
             undone = {k: v for k, v in (change.get("undone") or {}).items() if v}
             if undone:
                 act.note(adulthood_undone=undone)
@@ -183,10 +191,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # failed) has not ended anyone's access, so its words are the cautious ones too.
         step_incomplete = bool(change["to_adult"]) and not step_done
         # Unread (None): the cautious words, never "now recorded as" (the lead's review of #1512).
-        notice = await rider_ages.tell_after_support(db, seen, change, before=before,
-                                                     guardians_before=guardians_mid, corrected_by=user,
-                                                     released=released,
-                                                     disagree=disagree is None or bool(disagree) or step_incomplete)
+        # Replaced: the newer correction tells the guardians, and this older notice could arrive last.
+        notice = {"told": 0} if step == "replaced" else await rider_ages.tell_after_support(
+            db, seen, change, before=before, guardians_before=guardians_mid, corrected_by=user, released=released,
+            disagree=disagree is None or bool(disagree) or step_incomplete,
+            unfinished=step == "waiting" and not isinstance(waits_for, list))   # a list: the records that hold it
         from core import hlc_notices
         from core.minor_communication import _RIDER_USER_FIELDS
         await hlc_notices.an_age_was_recorded(db, user_ids=[rider.get(field) for field in _RIDER_USER_FIELDS])
@@ -194,7 +203,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "minor_status": change["minor_status"], "notified": notice["told"],
                 "profile_corrected": bool((change["profile"] or {}).get("corrected")) or step_done,
                 "linked_records_disagree": disagree, "adulthood": came_of_age,
-                "adulthood_step": ("done" if step_done else "waiting") if change["to_adult"] and step_profile_id else None,
+                "adulthood_step": step, "adulthood_waits_on": corrections.waiting_words(waits_for),
                 "adulthood_undone": undone,
                 "guardian_access": corrections.INVITE_AGAIN if invite_again else None,
                 "contact_limits": corrections.LIMITS_BACK if undone.get("contact_limits_put_back") else None}

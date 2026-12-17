@@ -446,12 +446,13 @@ async def apply_support(db, rider: Dict[str, Any], change: Dict[str, Any]) -> bo
 
 
 # On a profile, while support's correction of its rider to 18 or over has not taken effect on it: {"rider_id", "since",
-# "for_birthdate", "over"}, and "started" once the step has written the date. It is the only copy of the new date on the
+# "for_birthdate", "over"}, and "started" once the step has written the date (with "birthday" when the profile's own old
+# date made them 18 first). It is the only copy of the new date on the
 # profile, whose own date and band stay the minor's ("over": those, as corrected). It names no other record (those stay
 # in the audit row). It ends when the step is done, when the row's or the profile's own age is changed later, or when
 # the row no longer points at the profile.
 WAITS_FIELD = "adulthood_waits_for"
-WAITS, READY, ENDED = "waits", "ready", "ended"
+WAITS, READY, BIRTHDAY, ENDED = "waits", "ready", "birthday", "ended"
 
 
 def _own_age(profile: Dict[str, Any]) -> Dict[str, Any]:
@@ -488,10 +489,11 @@ async def _read_mark(db, profile: Optional[Dict[str, Any]]) -> tuple:
     return (rider, None) if tied and tied["id"] == profile["id"] else (None, "profile_link_changed")
 
 
-async def waiting_state(db, profile: Dict[str, Any]) -> tuple:
+async def waiting_state(db, profile: Dict[str, Any], *, today: Optional[date] = None) -> tuple:
     """(state, the records it waits for) of a profile carrying a mark, read now: READY once every other record agrees
     (or the step has started: it is finished, never left half done), WAITS while one is stricter or can't be read
-    ("unread": fail closed), ENDED when the mark no longer stands."""
+    ("unread": fail closed), ENDED when the mark no longer stands. BIRTHDAY when the profile's own date, the one being
+    corrected, says 18 by now: they would have come of age today without any correction, whatever the others say."""
     mark = profile.get(WAITS_FIELD)
     if isinstance(mark, dict) and mark.get("started"):
         return READY, []
@@ -499,6 +501,10 @@ async def waiting_state(db, profile: Dict[str, Any]) -> tuple:
         rider = await mark_stands(db, profile)
         if rider is None:
             return ENDED, []
+        from core import adulthood
+        own = adulthood.own_day(profile)
+        if own and own <= (today or adulthood.today_utc()):
+            return BIRTHDAY, []
         stricter = await records_that_disagree(db, rider, MINOR_STATUS_ADULT, skip_profile_ids=(profile["id"],),
                                                step=(profile["id"], mark["for_birthdate"]))
     except Exception:
@@ -507,7 +513,8 @@ async def waiting_state(db, profile: Dict[str, Any]) -> tuple:
     return (WAITS, stricter) if stricter else (READY, [])
 
 
-async def record_waiting_date(db, profile_id: str, mark: Dict[str, Any], adult: Dict[str, Any]) -> bool:
+async def record_waiting_date(db, profile_id: str, mark: Dict[str, Any], adult: Dict[str, Any], *,
+                              birthday: bool = False) -> bool:
     """The step's own write: the mark's date and the adult band together, only while the profile carries this mark as
     read. The mark stays, marked as started, until clear_mark."""
     from core.birthdate_corrections import SUPPORT_SET_FIELD
@@ -515,7 +522,8 @@ async def record_waiting_date(db, profile_id: str, mark: Dict[str, Any], adult: 
     date_ = str(mark["for_birthdate"])[:10]
     done = await db[STUDENT_PROFILE_COLLECTION].update_one(
         {"id": profile_id, WAITS_FIELD: mark},
-        {"$set": {**adult, "birthdate": date_, SUPPORT_SET_FIELD: date_, f"{WAITS_FIELD}.started": adult["updated_at"]},
+        {"$set": {**adult, "birthdate": date_, SUPPORT_SET_FIELD: date_, f"{WAITS_FIELD}.started": adult["updated_at"],
+                  **({f"{WAITS_FIELD}.birthday": True} if birthday else {})},
          "$unset": {AGE_BASIS_FIELD: ""}})
     return done.matched_count == 1
 
@@ -546,6 +554,14 @@ async def lift_agreeing_accounts(db, profile: Dict[str, Any], mark: Dict[str, An
                                        "before": {"minor_status": MINOR_STATUS_MINOR_13_TO_17},
                                        "after": {"minor_status": MINOR_STATUS_ADULT}})
     return lifted
+
+
+async def logins_that_say_minor(db, account_ids: List[str], step: tuple) -> List[str]:
+    """Which of these logins read as a minor now, apart from one that agrees by its date (account_agrees)."""
+    from core.minor_safety import AGE_BASIS_FIELD
+    rows = await db.users.find({"id": {"$in": account_ids}}, {"_id": 0, "id": 1, "birthdate": 1, "minor_status": 1,
+                                                              AGE_BASIS_FIELD: 1}).to_list(50)
+    return sorted([row["id"] for row in rows if is_minor(record_band(row)) and not await account_agrees(db, row["id"], step)])
 
 
 async def account_agrees(db, account_id: str, step: Optional[tuple]) -> bool:
@@ -655,7 +671,8 @@ async def other_rows_for(db, rider: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 async def tell_after_support(db, rider: Dict[str, Any], change: Dict[str, Any], *, before: Before,
                              guardians_before: Optional[List[str]], corrected_by: Dict[str, Any],
-                             disagree: bool = False, released: Optional[set] = None) -> Dict[str, Any]:
+                             disagree: bool = False, released: Optional[set] = None,
+                             unfinished: bool = False) -> Dict[str, Any]:
     """When the rider is a minor before or after: every guardian who may be told, before or after the change, gets one
     notice (no link, the new band, never the old date). A counts-only audit row records it; a failed guardian read is
     recorded as failed. Awaited, as support's account route does."""
@@ -687,7 +704,7 @@ async def tell_after_support(db, rider: Dict[str, Any], change: Dict[str, Any], 
     try:
         told = await tell_guardians(db, after_row, guardians, new_status=change["minor_status"],
                                     corrected_by=corrected_by, by_support=True, disagree=disagree,
-                                    to_adult=bool(change.get("to_adult")), released=released)
+                                    to_adult=bool(change.get("to_adult")), released=released, unfinished=unfinished)
     except Exception:
         failed = True
         logger.exception("support's rider age correction: guardians of %s not told", rider.get("id"))
@@ -734,7 +751,7 @@ async def guardians_for_rider(db, rider: Dict[str, Any]) -> List[str]:
 
 async def tell_guardians(db, rider: Dict[str, Any], guardian_ids: List[str], *, new_status: str,
                          corrected_by: Dict[str, Any], by_support: bool = False, disagree: bool = False,
-                         to_adult: bool = False, released: Optional[set] = None) -> int:
+                         to_adult: bool = False, released: Optional[set] = None, unfinished: bool = False) -> int:
     """One in-app notice per guardian (an adult told about their ward), with no link, naming the barn and the new band.
     Best effort: a failed write is logged, never raised (the correction already stands)."""
     from core import in_app_notices
@@ -752,6 +769,12 @@ async def tell_guardians(db, rider: Dict[str, Any], guardian_ids: List[str], *, 
     # Lead's review: true when another record the age readers consult still holds a different age.
     cautious = (f"EquineSync support corrected the date of birth on {name}'s rider record at {barn_name}. Another "
                 f"record still holds a different age, so guardian access hasn't changed yet.")
+    if unfinished:
+        # No other record is known to hold it: the step itself stopped. The sweep that finishes it tells them then, and
+        # only runs with adulthood on.
+        from core import adulthood
+        cautious = (f"EquineSync support corrected the date of birth on {name}'s rider record at {barn_name}. The change "
+                    "isn't finished yet." + (" We'll tell you if your guardian access ends." if adulthood.enabled() else ""))
     ends = None
     if band and to_adult:
         from core import adulthood

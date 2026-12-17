@@ -630,7 +630,7 @@ def test_an_unreadable_check_before_the_coming_of_age_step_waits_and_keeps_the_w
                    if action == rider_ages.SUPPORT_AUDIT_ACTION and meta.get("phase") == "outcome"]
         assert outcome[0]["adulthood_waits_for"] == "unread"
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
-        assert "guardian access hasn't changed yet" in n["summary"] and "ends as it does at 18" not in n["summary"]
+        assert "The change isn't finished yet." in n["summary"] and "ends as it does at 18" not in n["summary"]
     run_db(check)
 
 
@@ -716,7 +716,7 @@ def test_a_failed_step_for_an_ageless_profile_keeps_the_words_cautious(monkeypat
             {"kind": "student_profile", "id": "stu-1", "minor_status": "minor_13_to_17"}], resp.text
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
-        assert "ends as it does at 18" not in n["summary"] and "hasn't changed yet" in n["summary"], n["summary"]
+        assert "ends as it does at 18" not in n["summary"] and "The change isn't finished yet." in n["summary"], n["summary"]
     run_db(check)
 
 
@@ -736,7 +736,8 @@ def test_supports_first_recording_near_the_line_needs_the_note_when_a_linked_rec
 
 def test_a_newer_correction_before_the_coming_of_age_step_stands(monkeypatch):
     """CodeRabbit on #1512: correction A (to adult) writes; correction B (back to 15) lands before A's coming-of-age
-    step. The step is guarded on A's date, so B's band and the guardian links stand, and A's words stay cautious."""
+    step. The step is guarded on A's date, so B's band and the guardian links stand. A says it was replaced and tells no
+    guardian: B tells them."""
     real = rider_ages.guardians_for_rider
 
     async def newer_correction_lands(db_, after_row):
@@ -753,8 +754,8 @@ def test_a_newer_correction_before_the_coming_of_age_step_stands(monkeypatch):
         prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
         assert (prof["birthdate"], prof["minor_status"]) == (_born(15), "minor_13_to_17")
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
-        [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
-        assert "ends as it does at 18" not in n["summary"]
+        assert resp.json()["adulthood_step"] == "replaced", resp.text
+        assert await db.notifications.count_documents({"user_id": "par-1"}) == 0
     run_db(check)
 
 
