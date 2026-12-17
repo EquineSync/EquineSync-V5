@@ -1,0 +1,176 @@
+"""barns.id is unique (approved on #1670, 7807512970; the lead's four points on #2101, 7807824714).
+
+Without the index, a checkout and a comp grant could each find no workspace and create the same person's one in the
+same instant, leaving two rows with one id; readers and webhook updates then picked either. With it, the second
+insert fails: checkout reads the row that won and carries on (here); a comp grant's transaction conflicts and is
+tried again, or is refused (tests/test_comp_transactions.py). Rows that already share an id fail the index build at
+startup, reported as the "barn_ids" block, which /api/health/ready lists (so it answers 503), and stop nothing else.
+The read-only inventory lists them, to be run before that release.
+
+Tests that build their own database make the index themselves, as startup does on the app's.
+"""
+import asyncio
+import importlib.util
+import uuid
+from pathlib import Path
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo.errors import DuplicateKeyError
+
+from core.mongo import mongo_client_kwargs
+
+BACKEND = Path(__file__).resolve().parents[1]
+
+
+def _on_db(mongo_url, scenario):
+    async def run():
+        client = AsyncIOMotorClient(mongo_url, **mongo_client_kwargs(mongo_url))
+        db = client[f"bidx_{uuid.uuid4().hex[:12]}"]
+        try:
+            await scenario(db)
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+    asyncio.run(run())
+
+
+@pytest.fixture
+def blocks():
+    """The startup blocks as this test leaves them, put back afterwards."""
+    from core import runtime_state
+    saved = dict(runtime_state._index_blocks)
+    yield runtime_state
+    runtime_state._index_blocks.clear()
+    runtime_state._index_blocks.update(saved)
+
+
+def test_barn_ids_are_unique_under_one_named_index(mongo_url, _require_mongo):
+    from core import tenancy
+
+    async def scenario(db):
+        await tenancy.ensure_barn_id_index(db)
+        indexes = await db.barns.index_information()
+        assert tenancy.BARN_ID_INDEX in indexes, sorted(indexes)
+        index = indexes[tenancy.BARN_ID_INDEX]
+        assert index["key"] == [("id", 1)] and index.get("unique") is True, index
+        await db.barns.insert_one({"id": "barn-once"})
+        with pytest.raises(DuplicateKeyError):
+            await db.barns.insert_one({"id": "barn-once"})
+        # An upsert on {"id": ...} (core/tenancy.write_barn_profile, core/barn_unification) is still one row when
+        # many write at once: MongoDB tries the losing upsert again as an update.
+        await asyncio.gather(*(tenancy.write_barn_profile(db, "barn-many", {"name": f"Barn {n}"}) for n in range(20)))
+        assert await db.barns.count_documents({"id": "barn-many"}) == 1
+    _on_db(mongo_url, scenario)
+
+
+def test_rows_already_sharing_an_id_fail_their_own_block_and_nothing_else(mongo_url, _require_mongo, blocks):
+    from core import lifespan, tenancy
+
+    async def scenario(db):
+        await db.barns.insert_many([{"id": "barn-twice", "name": "First"}, {"id": "barn-twice", "name": "Second"}])
+        try:
+            await lifespan.ensure_barn_ids(db)
+        except DuplicateKeyError:
+            pytest.fail("startup stopped on rows that share an id")
+        assert "barn_ids" in blocks.failed_index_blocks()
+        # /api/health/ready lists the failed block (runtime_state.snapshot), and so answers 503.
+        assert "barn_ids" in blocks.snapshot()["index_blocks_failed"]
+        assert tenancy.BARN_ID_INDEX not in await db.barns.index_information()
+        await db.barns.delete_one({"name": "Second"})
+        await lifespan.ensure_barn_ids(db)
+        assert blocks._index_blocks["barn_ids"] is True
+        assert tenancy.BARN_ID_INDEX in await db.barns.index_information()
+    _on_db(mongo_url, scenario)
+
+
+def test_startup_builds_it_as_a_block_of_its_own():
+    # Outside the other blocks, whose failure would skip it (as notifications.id's:
+    # tests/test_notification_id_unique_index.py).
+    source = (BACKEND / "core" / "lifespan.py").read_text()
+    assert "await ensure_barn_ids(db)" in source, "startup never builds the barns.id index"
+    after_task_engine = source.index('runtime_state.mark_index_block("task_engine", False)')
+    call = source.index("await ensure_barn_ids(db)")
+    assert call > after_task_engine
+    assert source[after_task_engine:call].count("\n        try:") == 0
+
+
+class _AnotherCheckoutFirst:
+    """The database a checkout writes through, where another checkout creates the same workspace just before this
+    one's insert (after its read found none)."""
+
+    def __init__(self, db, row):
+        self._db, self._row = db, row
+
+    def __getattr__(self, name):
+        real = getattr(self._db, name)
+        if name != "barns":
+            return real
+        row = self._row
+
+        class _Barns:
+            def __getattr__(self, attribute):
+                return getattr(real, attribute)
+
+            async def insert_one(self, document, *args, **kwargs):
+                await real.insert_one(dict(row))
+                return await real.insert_one(document, *args, **kwargs)
+        return _Barns()
+
+
+def test_a_checkout_that_loses_the_race_for_a_new_workspace_carries_on_with_the_one_that_won(mongo_url,
+                                                                                             _require_mongo):
+    """The lead's first point: the second insert raises a duplicate-key error, and checkout reads the row and carries
+    on, rather than a 500 (and, before the index, rather than a second row with the same id)."""
+    from core.billing_workspace import personal_workspace_id
+    from core import tenancy
+    from routes import subscriptions
+    person = {"id": "owner-race", "email": "owner-race@example.test", "full_name": "Rae Racer", "role": "horse_owner",
+              "barn_id": "facility", "email_verified": True}
+
+    async def scenario(db):
+        await tenancy.ensure_barn_id_index(db)
+        workspace = personal_workspace_id(person)
+        winner = {"id": workspace, "name": "Rae Racer Membership", "created_by": "the other checkout"}
+        barn = await subscriptions._resolve_or_create_barn(_AnotherCheckoutFirst(db, winner), person,
+                                                           tier="individual_owner")
+        assert barn["id"] == workspace and barn["created_by"] == "the other checkout", barn
+        assert await db.barns.count_documents({"id": workspace}) == 1
+    _on_db(mongo_url, scenario)
+
+
+def _inventory():
+    spec = importlib.util.spec_from_file_location("barn_id_duplicate_inventory",
+                                                  BACKEND / "scripts" / "barn_id_duplicate_inventory.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_the_read_only_inventory_lists_ids_rows_share_and_writes_nothing(mongo_url, _require_mongo):
+    """The lead's third point: the report to run before the release, against the database it would deploy on."""
+    inventory = _inventory()
+
+    async def scenario(db):
+        await db.barns.insert_many([
+            {"id": "barn-shared", "subscription_id": "sub_a", "subscription_tier_code": "starter_barn",
+             "created_at": "2026-01-01T00:00:00+00:00", "created_by": "u1", "name": "Shared Barn"},
+            {"id": "barn-shared", "subscription_id": None, "created_at": "2026-02-01T00:00:00+00:00",
+             "created_by": "u1", "name": "Shared Barn"},
+            {"id": "barn-alone", "created_at": "2026-01-01T00:00:00+00:00"},
+        ])
+        await db.subscriptions.insert_many([{"id": "sub_a", "barn_id": "barn-shared", "status": "active"}])
+        before = {name: await db[name].count_documents({}) for name in await db.list_collection_names()}
+        report = await inventory.inventory(db)
+        assert report["duplicate_ids"] == 1 and report["rows_sharing_an_id"] == 2, report
+        [shared] = report["barns"]
+        assert shared["id"] == "barn-shared" and len(shared["rows"]) == 2
+        assert [r["subscription_id"] for r in shared["rows"]] == ["sub_a", None]
+        assert shared["subscriptions_naming_it"] == 1
+        assert "name" not in shared["rows"][0], "the inventory lists ids and fields, not names"
+        after = {name: await db[name].count_documents({}) for name in await db.list_collection_names()}
+        assert after == before, "the inventory wrote something"
+
+        await db.barns.delete_many({"id": "barn-shared", "subscription_id": None})
+        assert (await inventory.inventory(db))["duplicate_ids"] == 0
+    _on_db(mongo_url, scenario)

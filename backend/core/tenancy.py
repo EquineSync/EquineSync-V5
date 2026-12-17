@@ -639,6 +639,19 @@ async def find_barn_doc(db, barn_id, projection=None):
     return _project(doc, projection)
 
 
+# barns.id is unique (approved on #1670, 7807512970; the lead's points on #2101, 7807824714): a person's workspace
+# created by a checkout and a comp grant in the same instant is one row, and the second insert fails (its callers read
+# the row that won, or try again). Startup builds it as a block of its own (core/lifespan.py, "barn_ids").
+BARN_ID_INDEX = "barns_id_unique"
+
+
+async def ensure_barn_id_index(db) -> None:
+    """The unique index on barns.id. Raises if rows already share an id; startup runs it as a block of its own, so that
+    failure is reported on /api/health/ready (which then answers 503) and stops nothing else. The rows are listed by
+    scripts/barn_id_duplicate_inventory.py, read-only."""
+    await db.barns.create_index([("id", 1)], unique=True, name=BARN_ID_INDEX)
+
+
 async def write_barn_profile(db, barn_id, fields, *, session=None) -> None:
     """Write facility profile fields to the barn's one record and mark it
     authoritative. Callers pass the whole profile (the settings form does).

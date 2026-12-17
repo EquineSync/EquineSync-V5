@@ -708,6 +708,79 @@ def test_a_ledger_read_that_fails_after_an_unconfirmed_commit_answers_send_it_ag
     on_mongo(scenario)
 
 
+# --- barns.id is unique (the lead's first point, 7807824714): the grant that loses the race never answers 500 ---
+
+def test_a_grant_racing_a_checkout_for_a_new_workspace_shares_the_one_workspace(on_mongo):
+    """A checkout creates the person's workspace after the grant's transaction read none. Under the unique index the
+    grant's insert conflicts with it, and the transaction is tried again from the start, where it finds that
+    workspace (not yet pointed at a plan) and grants on it: one workspace row, never two with one id."""
+    from core import tenancy
+    from core.billing_workspace import personal_workspace_id
+
+    async def scenario(db, api):
+        await tenancy.ensure_barn_id_index(db)   # this test's own database: made here, as startup does
+        await _with_an_owner_and_no_workspace_yet(db, api)
+        workspace = personal_workspace_id(NEW_OWNER)
+
+        async def a_checkout_creates_it():
+            await db.barns.insert_one({"id": workspace, "name": "Nell Newcomer Membership", "created_by": "checkout"})
+
+        async with api(_Through(db, {("barns", "insert_one"): a_checkout_creates_it})) as office:
+            granted = await office.post(COMPS, json={"plan_tier_code": "individual_owner", "user_id": NEW_OWNER["id"],
+                                                     "reason": WHY})
+        assert granted.status_code == 200, granted.text
+        assert await db.barns.count_documents({"id": workspace}) == 1
+        barn = await db.barns.find_one({"id": workspace})
+        assert (barn["created_by"], barn["subscription_id"]) == ("checkout", cp.comp_id(workspace))
+    on_mongo(scenario)
+
+
+class _BarnReadMisses:
+    """The database a grant writes through, whose read of the workspace in the transaction finds nothing although
+    the row is there, so the grant inserts it again (a read that missed the row, however that came about)."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def __getitem__(self, name):
+        return getattr(self, name) if name == "barns" else self._db[name]
+
+    def __getattr__(self, name):
+        real = getattr(self._db, name)
+        if name != "barns":
+            return real
+
+        class _Barns:
+            def __getattr__(self, attribute):
+                return getattr(real, attribute)
+
+            async def find_one(self, query, *args, **kwargs):
+                if kwargs.get("session") is not None:
+                    return None
+                return await real.find_one(query, *args, **kwargs)
+        return _Barns()
+
+
+def test_a_grant_whose_workspace_insert_hits_the_unique_index_is_refused_not_a_500(on_mongo):
+    """Should the grant's insert meet a duplicate-key error rather than a conflict, the transaction is aborted and the
+    grant refused (409 ``comp_pointer_moved``, check it and try again), never a 500, and nothing is written."""
+    from core import tenancy
+    from core.billing_workspace import personal_workspace_id
+
+    async def scenario(db, api):
+        await tenancy.ensure_barn_id_index(db)
+        await _with_an_owner_and_no_workspace_yet(db, api)
+        workspace = personal_workspace_id(NEW_OWNER)
+        await db.barns.insert_one({"id": workspace, "name": "Nell Newcomer Membership", "created_by": "checkout"})
+        target = {"barn_id": workspace, "barn": None, "person": dict(NEW_OWNER), "owner_user_id": NEW_OWNER["id"]}
+        row = cp.comp_row(barn_id=workspace, owner_user_id=NEW_OWNER["id"], tier="individual_owner", snapshot={},
+                          admin=SUPER, reason=WHY, now="2026-12-17T12:00:00+00:00")
+        assert await cp.apply_grant(_BarnReadMisses(db), target=target, row=row) is False
+        assert await db.barns.count_documents({"id": workspace}) == 1
+        assert await db.subscriptions.count_documents({}) == 0
+    on_mongo(scenario)
+
+
 # --- at startup: the collections are made only when the database was reached -------------------------------------
 
 @pytest.mark.parametrize("billing_block,ensured", [(True, True), (False, False)])

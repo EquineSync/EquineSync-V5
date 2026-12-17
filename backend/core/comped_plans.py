@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, Optional, TypeVar
 
 from fastapi import HTTPException
-from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
+from pymongo.errors import CollectionInvalid, DuplicateKeyError, OperationFailure, PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
@@ -355,7 +355,14 @@ async def _grant_in(db, target: Dict[str, Any], row: Dict[str, Any], session, ex
     barn = target["barn"]
     if barn is None:
         from routes.subscriptions import _resolve_or_create_barn
-        barn = await _resolve_or_create_barn(db, target["person"], tier=row["plan_tier_code"], session=session)
+        try:
+            barn = await _resolve_or_create_barn(db, target["person"], tier=row["plan_tier_code"], session=session)
+        except DuplicateKeyError:
+            # barns.id is unique (core/tenancy.BARN_ID_INDEX). A workspace created in the same instant usually makes
+            # this insert conflict, and the transaction is tried again, where the read finds it. Should the insert meet
+            # the row as a duplicate instead, the transaction is aborted: refused (409), never a 500 (the lead's first
+            # point on #2101, 7807824714).
+            raise PointerMoved(row["id"])
     created_at = row["comped_at"]
     # A comp written over a free period that ended is open-ended, and a free period has its own end: the field goes
     # unless the row being written carries it (core/free_periods.py).
