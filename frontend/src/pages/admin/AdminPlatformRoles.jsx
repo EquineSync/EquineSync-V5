@@ -4,6 +4,7 @@
 // here sets a role: the only assignment path is scripts/bootstrap_platform_admin.py.
 import React, { useEffect, useState } from "react";
 import { api } from "../../lib/api";
+import AdminTableScroll from "./AdminTableScroll";
 
 export default function AdminPlatformRoles() {
   const [data, setData] = useState(null);
@@ -32,26 +33,28 @@ export default function AdminPlatformRoles() {
           <div className="text-[12.5px] text-equinesync-graphite/60 mb-3" data-testid="admin-platform-roles-count">
             {data.count} holder{data.count === 1 ? "" : "s"} · assignment path {data.assignment_path}
           </div>
-          <div className="overflow-x-auto rounded-xl border border-equinesync-graphite/15">
-            <table className="w-full text-[13px]">
-              <thead className="text-left text-[11px] uppercase tracking-[0.16em] text-equinesync-graphite/55">
-                <tr><th className="px-3 py-2">Email</th><th className="px-3 py-2">Name</th><th className="px-3 py-2">Platform role</th><th className="px-3 py-2">Set at</th><th className="px-3 py-2">Set by</th></tr>
-              </thead>
-              <tbody>
-                {data.items.map((row) => (
-                  <tr key={row.user_id} data-testid={`platform-role-${row.user_id}`} className="border-t border-equinesync-graphite/10">
-                    <td className="px-3 py-2">{row.email}</td>
-                    <td className="px-3 py-2">{row.full_name || "—"}</td>
-                    <td className="px-3 py-2 font-medium">{row.platform_role}</td>
-                    <td className="px-3 py-2">{row.set_at || "—"}</td>
-                    <td className="px-3 py-2">{row.set_by}</td>
-                  </tr>
-                ))}
-                {data.items.length === 0 && (
-                  <tr><td colSpan={5} className="px-3 py-6 text-center text-equinesync-graphite/55">No platform roles are set.</td></tr>
-                )}
-              </tbody>
-            </table>
+          <div className="overflow-hidden rounded-xl border border-equinesync-graphite/15">
+            <AdminTableScroll label="Platform roles table">
+              <table className="w-full text-[13px]">
+                <thead className="text-left text-[11px] uppercase tracking-[0.16em] text-equinesync-graphite/55">
+                  <tr><th className="px-3 py-2">Email</th><th className="px-3 py-2">Name</th><th className="px-3 py-2">Platform role</th><th className="px-3 py-2">Set at</th><th className="px-3 py-2">Set by</th></tr>
+                </thead>
+                <tbody>
+                  {data.items.map((row) => (
+                    <tr key={row.user_id} data-testid={`platform-role-${row.user_id}`} className="border-t border-equinesync-graphite/10">
+                      <td className="px-3 py-2">{row.email}</td>
+                      <td className="px-3 py-2">{row.full_name || "—"}</td>
+                      <td className="px-3 py-2 font-medium">{row.platform_role}</td>
+                      <td className="px-3 py-2">{row.set_at || "—"}</td>
+                      <td className="px-3 py-2">{row.set_by}</td>
+                    </tr>
+                  ))}
+                  {data.items.length === 0 && (
+                    <tr><td colSpan={5} className="px-3 py-6 text-center text-equinesync-graphite/55">No platform roles are set.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </AdminTableScroll>
           </div>
         </>
       )}
