@@ -200,18 +200,20 @@ export default function AcceptInvite() {
                         {" "}(version {PRIVACY_VERSION}).
                       </span>
                     </label>
-                    {termsError && (
-                      <div className="text-[14px]" role="alert" data-testid="accept-terms-error">
-                        <div className="text-equine-clay font-medium">{termsError.words}</div>
-                        {termsError.next && (
-                          // A plain link, so the browser fetches the page again.
-                          <a href={termsError.next} className="mt-2 inline-block text-equine-ink underline" data-testid="accept-terms-reload">Reload this page</a>
-                        )}
-                      </div>
+                  </div>
+                )}
+                {/* Shown whether or not the page asked: a page loaded before the switch went on, or answered by an
+                    older server mid-deploy, sent no versions and is refused for them; a reload brings the boxes. */}
+                {termsError && (
+                  <div className="text-[14px]" role="alert" data-testid="accept-terms-error">
+                    <div className="text-equine-clay font-medium">{termsError.words}</div>
+                    {termsError.next && (
+                      // A plain link, so the browser fetches the page again.
+                      <a href={termsError.next} className="mt-2 inline-block text-equine-ink underline" data-testid="accept-terms-reload">Reload this page</a>
                     )}
                   </div>
                 )}
-                <button disabled={submitting || (asksTerms && (termsShut || !(acceptTerms && acceptPrivacy)))} data-testid="accept-submit" className={`${BUTTON_PRIMARY} w-full min-h-[48px] text-[15px] disabled:opacity-60`}>
+                <button disabled={submitting || termsShut || (asksTerms && !(acceptTerms && acceptPrivacy))} data-testid="accept-submit" className={`${BUTTON_PRIMARY} w-full min-h-[48px] text-[15px] disabled:opacity-60`}>
                   <ShieldCheck className="w-4 h-4" /> {submitting ? "Setting up…" : "Accept & enter the barn"}
                 </button>
                 <div className="text-[15px] text-equine-inkMuted text-center">This invitation expires on {fmtDate(invite.expires_at)}.</div>

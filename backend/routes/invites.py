@@ -484,14 +484,14 @@ def build_router(
             # #1587 PR 3: the agreement on the invitation form, checked as sign-up checks it (IDENTITY_FEATURES=
             # account_terms): the versions shown first (a stale page reloads before anything else), then each
             # document's own yes. A new account is checked before the age gate, an existing one after its password, so
-            # the link alone learns nothing; a child's own login isn't asked (its guardian agrees for it). Nothing is
-            # written before either refusal, so the invitation can still be accepted.
+            # the link alone learns nothing; a child's own login isn't asked here. Nothing is written before either
+            # refusal, so the invitation can still be accepted.
             from core import signup_requirements as signup_rules
             from core import terms_prompt
             agreement = body.model_dump()
             terms_required = signup_rules.account_terms_enabled()
 
-            async def agreement_gate():
+            async def agreement_gate(account=None):
                 if not terms_required:
                     return
                 refusal = signup_rules.versions_refusal(agreement, required=True)
@@ -499,9 +499,13 @@ def build_router(
                 if not refusal and not missing:
                     return
                 code = "legal_versions_changed" if refusal else "agreements_required"
+                # Under the platform's own audit barn, never the inviting barn or the person's home barn. An existing
+                # account's refusal (after its password) is the person's own row, so their export reads it, as
+                # _record_accept_blocked's is.
                 await audit.record(
-                    action="invite.accept_blocked", actor_email=inv["email"], request=request,
-                    resource_type="invite", resource_id=inv["id"], outcome="denied",
+                    action="invite.accept_blocked", request=request, barn_id=audit.PLATFORM_AUDIT_BARN_ID,
+                    **({"user": account} if account else {"actor_email": inv["email"]}),
+                    resource_type="invite", resource_id=inv["id"], outcome="denied", status_code=409 if refusal else 422,
                     metadata={"reason_code": code, "role": inv.get("role")},
                 )
                 if refusal:
@@ -551,7 +555,7 @@ def build_router(
                         await _record_accept_blocked(existing_user, request, inv["id"])
                         raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
                 if terms_prompt.asked(existing_user):
-                    await agreement_gate()
+                    await agreement_gate(existing_user)
                 accepted_user = existing_user
                 accepted_existing_user = True
             else:
