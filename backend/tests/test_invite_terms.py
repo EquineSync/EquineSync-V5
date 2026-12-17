@@ -23,7 +23,7 @@ from uuid import uuid4
 
 import pytest
 
-from core import signup_birthdate
+from core import audit, signup_birthdate
 from core import signup_requirements as rules
 from core.auth import hash_pwd
 from core.helpers import USER_SECRET_FIELDS
@@ -214,6 +214,9 @@ def test_switch_on_an_existing_account_gives_its_password_first_then_agrees(clie
     assert "terms_acceptance" in USER_SECRET_FIELDS and "terms_acceptance" not in r.json()["user"]
     audited = db.audit_log.find_one({"action": "auth.terms_accepted"})
     assert audited["resource_id"] == "old_owner" and audited["metadata"]["source"] == "invitation"
+    # Never under the person's home barn, whose managers would learn they accepted an invitation elsewhere (the lead's
+    # ruling A, 13 Nov 2026); the person's own export still reads it.
+    assert audited["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID
 
 
 def test_an_existing_account_with_an_older_agreement_records_the_new_one(client, isolated_app_database, monkeypatch,
