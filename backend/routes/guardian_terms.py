@@ -53,8 +53,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except guardian_terms.NotListed:
             raise HTTPException(404, NOT_LISTED)
         if row is not None:
+            # Filed in the child's barn, not the one the guardian is signed in to: this route serves every barn, and
+            # the signed-in barn's audit readers have no business with another barn's child. A row is only written
+            # for a link proven to the child's barn, so its barn_id is always set.
             await audit.record(
-                action="guardian.terms_accepted_for_child", user=user, request=request,
+                action="guardian.terms_accepted_for_child", user=user, request=request, barn_id=row["barn_id"],
                 resource_type="student_profile", resource_id=row["student_profile_id"],
                 metadata={"terms_version": row["terms_version"], "privacy_version": row["privacy_version"],
                           "prior_state": row["prior_state"]},
