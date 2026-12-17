@@ -235,8 +235,16 @@ def test_a_request_naming_no_horse_is_never_refused_by_reach(client, db, reach):
 # ---------------- the switch off ----------------
 
 def test_with_the_switch_off_a_delegate_of_a_removed_manager_decides_as_before(client, db, monkeypatch):
+    from core import delegation
     monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+    asked, real = [], delegation.require_for_horse
+
+    async def counted(*args, **kwargs):
+        asked.append(args[2])
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(delegation, "require_for_horse", counted)
     delegate(db, "mgr_removed", "groom_d")
     assert ok(rest(client, "groom_d", "sr_fenced", "approve"))["status"] == "approved"
     assert editor(client, "groom_d", "sr_fenced2", "decline").status_code == 200
     assert answer(rest(client, "mgr_removed", "sr_open", "approve"))[0] == 200   # their own fence: only h_fenced
+    assert asked == []   # the reach check is never asked, so nothing is read for it
