@@ -352,6 +352,18 @@ def test_a_seal_against_a_changed_association_does_not_apply(env):
     assert env.store.only()["state"] == claims.RUNNING
 
 
+def test_a_command_that_finds_its_action_closed_unrecorded_is_told_it_was_not_applied(env):
+    """That claim does not know the input, so a comparison would call this another request's key."""
+    row = receipt_row()
+    go(claims.seal_unrecorded(env.store, frozen_binding(row), actor_id=USER["id"], action=ACTION,
+                              resource_type=RTYPE, resource_id=RID))
+    sealed = dict(env.store.only())
+    with pytest.raises(HTTPException) as late:
+        go(alias_run(env, row))
+    assert late.value.status_code == 409 and late.value.detail["code"] == "admin_action_not_applied"
+    assert env.store.only() == sealed and not env.effects and env.audit.rows == []
+
+
 def test_a_sealed_claim_refuses_every_later_transition(env):
     row = receipt_row()
     env.audit.refuse = True

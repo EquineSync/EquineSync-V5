@@ -1,6 +1,7 @@
 """Explicit administration commands; exact target CAS and original policy gates."""
 from contextvars import ContextVar
-import inspect,json
+from datetime import datetime,timedelta,timezone
+import inspect,json,logging
 from copy import deepcopy
 from typing import get_type_hints
 from fastapi import Depends,HTTPException,Request,Response
@@ -13,6 +14,7 @@ from core.editor_commands import AUDIT_RECEIPT_FIELDS,register_editor_command,ve
 from core.editor_commands import COLLECTION as EDITOR_RECEIPTS
 from core.editor_commands import CommandEvidenceUnavailable,CommandNotApplied,_not_applied_editor_binding
 _guard=ContextVar('admin_editor_source',default=None)
+logger=logging.getLogger(__name__)
 
 class GuardedCollection:
     def __init__(self,raw,name):self.raw,self.name=raw,name
@@ -23,7 +25,13 @@ class GuardedCollection:
         row=expected['row']
         # Match the complete BSON record so a concurrent addition or removal,
         # including a privilege change, cannot evade a partial-field predicate.
-        if not await self.raw.find_one({'$and':[query,{'_id':row['_id']}]}):raise HTTPException(409,'The administration target changed.')
+        # Only this read's failure is a refusal: nothing has been sent yet. A failure of the write below, or of the
+        # read after it, says nothing about the record and stays what it is.
+        try:found=await self.raw.find_one({'$and':[query,{'_id':row['_id']}]})
+        except Exception as error:
+            logger.exception('the record could not be read before its write collection=%s',self.name)
+            raise HTTPException(503,'The current record could not be read, so nothing was changed.') from error
+        if not found:raise HTTPException(409,'The administration target changed.')
         update=deepcopy(update)
         # P01-E (R-420-03): the proof is written in the same atomic update as the
         # effect; stamp it with the audit action running on this task so a later
@@ -52,9 +60,25 @@ def _specs():
 SPECS=_specs()
 
 # R-487-D07: the aliases whose canonical handler runs under core.admin_action_claims, and the
-# action and resource type it names there. The facility and user aliases join as their routes do.
+# action and resource type it names there; its resource is the target record's own id. The facility and
+# user aliases join as their routes do. A command whose handler can raise claims.NoEffect, or answer
+# _noop, cannot join before that has its own claim state: its claim would read as refused.
 ALIAS_MAP={('admin_support_editor',alias):('admin.portal.support.'+name,'support_ticket')
            for alias,name in (('status','status_change'),('assign','assign'),('notes','add_note'))}
+
+
+# Stored on each new receipt of a mapped command. Without it, "no claim" proves nothing: the receipt may be
+# from before its command ran under the runner, and its write may have run without one.
+RUNS_UNDER={'runner':claims.COLLECTION}
+
+
+class BindingUnconfirmed(HTTPException):
+    """The stored receipt could not be read as this command's own. Nothing ran, but nothing is closed on it either."""
+
+
+def _unmatched(kind):
+    return kind(409,{'code':'editor_receipt_pending','reason':'receipt_binding_unconfirmed',
+        'message':'This action could not be matched to its saved request. Nothing was changed; check the record before trying again.'})
 
 
 async def admit(db,user,adapter,action,context,base,request_id):
@@ -68,13 +92,13 @@ async def admit(db,user,adapter,action,context,base,request_id):
         editor=_not_applied_editor_binding(stored)
         if any(stored.get(k)!=key[k] for k in ('actor_id','barn_id','adapter','action','request_id')):raise CommandEvidenceUnavailable('identity')
         if stored.get('context')!=context or stored.get('base_version')!=base:raise CommandEvidenceUnavailable('input')
+    except Exception as error:raise _unmatched(BindingUnconfirmed) from error
+    try:
         # R-487-D07-04: the receipt id is this alias's action key from here on; a direct request
         # that sends it is refused. (A direct owner before this does not block the alias, whose
         # claims live in their own namespace.)
         await claims.reserve_key(db,user['id'],key['_id'],claims.ALIAS_PROTOCOL)
-    except Exception as error:
-        raise HTTPException(409,{'code':'editor_receipt_pending','reason':'receipt_binding_unconfirmed',
-            'message':'This action could not be matched to its saved request. Nothing was changed; check the record before trying again.'}) from error
+    except Exception as error:raise _unmatched(HTTPException) from error
     return key['_id'],MappingProxyType({**{k:editor[k] for k in claims._EDITOR_FIELDS if k!='context'},
                                         'context':MappingProxyType(dict(editor['context']))})
 
@@ -94,27 +118,98 @@ def _claim_ok(c,mapped,receipt_row):
             and c['_id']==claims.claim_identity(actor.get('id'),c['action'],c['resource_type'],c['resource_id'],c['proof_key'],alias=True))
 
 
+async def _receipt_claim(db_,receipt_row):
+    """The one claim stored under this receipt's id, checked to be its own; None when there is none.
+    Ambiguous or malformed raises, and so does a failed read."""
+    editor=_not_applied_editor_binding(receipt_row)
+    mapped=ALIAS_MAP[(receipt_row['adapter'],receipt_row['action'])]
+    rows=await claims._store(db_).find({'proof_key':receipt_row['_id']}).to_list(2)
+    if not rows:return None
+    if len(rows)!=1 or not _claim_ok(rows[0],mapped,receipt_row):raise CommandEvidenceUnavailable('claim identity')
+    # Every field of the association is one of the receipt's or the claim's, both checked above.
+    # Compared as text, so a reordered field or another type is not the same association.
+    if 'association' in rows[0] and json.dumps(rows[0]['association'])!=json.dumps(claims.association(editor,rows[0])):
+        raise CommandEvidenceUnavailable('association')
+    return rows[0]
+
+
 async def confirmed_not_applied(db_,user,receipt_row):
     """D07, read-only: the sealed claim's witness; None only when the claims were read and none
     under this receipt's id is sealed. Anything unread, ambiguous or malformed raises (held)."""
     try:
-        editor=_not_applied_editor_binding(receipt_row)
-        mapped=ALIAS_MAP[(receipt_row['adapter'],receipt_row['action'])]
-        rows=await claims._store(db_).find({'proof_key':receipt_row['_id']}).to_list(2)
-        if not rows:return None
-        if len(rows)!=1 or not _claim_ok(rows[0],mapped,receipt_row):raise CommandEvidenceUnavailable('claim identity')
-        c=rows[0]
-        # Every field of the association is one of the receipt's or the claim's, both checked above.
-        # Compared as text, so a reordered field or another type is not the same association.
-        if 'association' in c and json.dumps(c['association'])!=json.dumps(claims.association(editor,c)):
-            raise CommandEvidenceUnavailable('association')
-        if c['state']!=claims.SEALED:return None
-        if ('association' not in c or c.get('reason')!=claims.NOT_APPLIED_REASON or not _text(c.get('sealed_at'),64)
-                or any(f not in c or c[f] is not None for f in ('effect_started_at','lease','lease_until'))):
+        c=await _receipt_claim(db_,receipt_row)
+        if c is None or c['state']!=claims.SEALED:return None
+        # A superseded action's write had started, so its marker stays; every other seal has none.
+        clear=('lease','lease_until')+(() if c.get('reason')==claims.SUPERSEDED_REASON else ('effect_started_at',))
+        if ('association' not in c or c.get('reason') not in claims.NOT_APPLIED_REASONS or not _text(c.get('sealed_at'),64)
+                or any(f not in c or c[f] is not None for f in clear)):
             raise CommandEvidenceUnavailable('seal')
         return claims.witness_of(c)
     except CommandEvidenceUnavailable:raise
     except Exception as error:raise CommandEvidenceUnavailable('claim unreadable') from error
+
+def _past_the_lease(receipt_row):
+    try:return datetime.now(timezone.utc)-datetime.fromisoformat(receipt_row['started_at'])>timedelta(seconds=claims.LEASE_SECONDS)
+    except (KeyError,TypeError,ValueError):return False
+
+
+async def close_not_applied(db_,user,receipt_row,*,own=False):
+    """Seal the claim of a pending receipt whose action applied nothing and never can (issue 1953; the
+    cases are in core.admin_action_claims, "Closing an alias's receipt"). Its answer is not evidence:
+    confirmed_not_applied reads the claim again. ``own``: asked by the command itself after its handler
+    stopped, so a missing claim needs no wait."""
+    store=claims._store(db_)
+    claim=await _receipt_claim(db_,receipt_row)
+    if claim is None:
+        if receipt_row.get('operation')!=RUNS_UNDER or not (own or _past_the_lease(receipt_row)):return
+        _,_,target=await recovery.target(db_,receipt_row['context'])
+        action,resource_type=ALIAS_MAP[(receipt_row['adapter'],receipt_row['action'])]
+        await claims.seal_unrecorded(store,_not_applied_editor_binding(receipt_row),actor_id=receipt_row['actor_id'],
+                                     action=action,resource_type=resource_type,resource_id=target['id'])
+        claim=await _receipt_claim(db_,receipt_row)  # the original's, if it was stored after all
+        if claim is None:return
+    await claims.seal_unapplied(store,claim)
+    claim=await _receipt_claim(db_,receipt_row)
+    # The seal comes first, and is read back: a lost resolution row must not keep the receipt pending.
+    if claim and claim['state']==claims.SEALED:await _answer_intent(user,claim)
+
+
+async def _answer_intent(user,claim):
+    """The resolution row of a sealed claim whose intent row has no answer. Where that cannot be read the row is
+    written all the same: its id is the action's own, so there is never a second one. An action that stored no
+    claim has no intent row."""
+    if claim['reason']==claims.UNRECORDED_REASON:return
+    if await audit.intent_unanswered(claim['action_id']) is False:return
+    await audit.record_resolution(action=claim['action'],action_id=claim['action_id'],user=user,
+        resource_type=claim['resource_type'],resource_id=claim['resource_id'],applied=False,
+        metadata={'claim_id':claim['_id'],'not_applied':True,'initiated_by':claim['actor'].get('id'),'resolved_by':user.get('id')})
+
+
+async def _answer_refused_intent(db_,user,witness):
+    """The runner sealed a refused intent itself. The refusal may be a lost answer, with the row stored."""
+    try:
+        claim=await claims._store(db_).find_one({'_id':witness['claim_id']})
+        if claim and claim['state']==claims.SEALED:await _answer_intent(user,claim)
+    except Exception:logger.exception('answering a refused intent failed claim=%s',witness['claim_id'])
+
+
+async def check_not_applied(db_,user,receipt_row):
+    """close_not_applied as a check of the receipt asks it: a failure is logged, and the receipt stays pending."""
+    try:await close_not_applied(db_,user,receipt_row)
+    except Exception:logger.exception('closing a receipt failed adapter=%s action=%s',receipt_row.get('adapter'),receipt_row.get('action'))
+
+
+async def _closed_after(db_,user,adapter,action,context,base,request_id):
+    """After the command's own handler stopped: the witness when nothing was applied, else None."""
+    try:
+        stored=await db_[EDITOR_RECEIPTS].find_one({'_id':identity(user,adapter,action,request_id)['_id']})
+        if not stored or stored.get('context')!=context or stored.get('base_version')!=base:return None
+        await close_not_applied(db_,user,stored,own=True)
+        return await confirmed_not_applied(db_,user,stored)
+    except Exception:
+        logger.exception('closing a refused command failed adapter=%s action=%s',adapter,action)
+        return None
+
 
 def command_roles(adapter,action):
     """The roles a command's own gate checks (FF-42-R001 H2, rule 8): for a command row the switch decides, its row's,
@@ -180,6 +275,20 @@ def install(router,db,get_current_user):
                     elif row.get('status','').strip().lower()!='disabled':raise HTTPException(409,'Facility is not disabled.')
             mapped=(adapter,action) in ALIAS_MAP
             async def execute(data,request,user,context,base,request_id):
+                try:return await perform(data,request,user,context,base,request_id)
+                except CommandNotApplied as sealed:
+                    await _answer_refused_intent(db,user,sealed.witness)
+                    raise
+                except Exception as error:
+                    # A lost authority keeps its own answer, and an unmatched receipt is held: a later,
+                    # authorized check of the receipt may close either.
+                    if not mapped or isinstance(error,BindingUnconfirmed) or (isinstance(error,HTTPException) and error.status_code in (401,403)):raise
+                    witness=await _closed_after(db,user,adapter,action,context,base,request_id)
+                    if witness is None:raise
+                    if not isinstance(error,HTTPException):
+                        logger.error('a command stopped before its write adapter=%s action=%s',adapter,action,exc_info=error)
+                    raise CommandNotApplied(witness) from error
+            async def perform(data,request,user,context,base,request_id):
                 # The stored receipt is admitted before anything canonical runs.
                 admitted=await admit(db,user,adapter,action,context,base,request_id) if mapped else (None,None)
                 await preflight(data,user,context,base)
@@ -240,6 +349,7 @@ def install(router,db,get_current_user):
                 named={'audit_action_id':proof['audit_action_id'],'audit_outcome_recorded':None} if 'audit_action_id' in proof else {}
                 return {'state':'completed','result':{'id':proof['id'],'ok':True,**named}}
             register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=dict,authorize=recovery.authorize,execute=execute,preflight=preflight,reconcile=observe if mapped else reconcile,data_fields=fields,dependencies=route.dependencies,not_applied=confirmed_not_applied if mapped else None,
+                claim_record=(lambda data,user,context:RUNS_UNDER) if mapped else None,close_not_applied=check_not_applied if mapped else None,
                                     # A platform admin's write routes are the founder-approved APG-01 list
                                     # (core/platform_authority.py, core/audit_policy.py); this adds none.
                                     withdrawable=False)
