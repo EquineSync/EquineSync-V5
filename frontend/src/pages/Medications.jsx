@@ -145,7 +145,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
       {syncState && (
         <span className="inline-flex items-center gap-1 text-sm text-equine-inkMuted" data-testid={`med-sync-${task.id}`}>
           <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${
-            NOT_APPLIED.includes(syncState) ? "bg-equine-clay" : "bg-equine-graphite animate-pulse"
+            NOT_APPLIED.includes(syncState) ? "bg-equine-clay" : "bg-equine-inkMuted animate-pulse"
           }`} />
           {SYNC_WORDS[syncState] || "Not yet saved"}
         </span>

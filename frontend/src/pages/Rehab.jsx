@@ -50,7 +50,7 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
         </div>
         {syncState && (
           <span className={`w-1.5 h-1.5 rounded-full ${
-            syncState === "failed" ? "bg-equine-clay" : "bg-equine-graphite animate-pulse"
+            syncState === "failed" ? "bg-equine-clay" : "bg-equine-inkMuted animate-pulse"
           }`} />
         )}
         {done ? (

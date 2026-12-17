@@ -42,7 +42,7 @@ stepped lines as live text. Its horizontal version keeps an upright Source Sans 
 | Version | Suffix | Intended background | Horse outline / "Equine" | Circuit lines / "Sync" | Tagline |
 |---|---|---|---|---|---|
 | On light | `-on-light` | White, Frost White `#F7F8FA`, the app canvas `#F7F5FA`, the Frost gradient (`#F7F8FA` to `#ECEFF4`), Pearl `#F6F3F1` | Midnight Graphite `#232734` / ink `#2A2A32` | Deep lilac `#6E5A99`, solid | Muted Slate `#667085` |
-| On dark | `-on-dark` | Midnight Graphite `#232734`, Slate Navy `#2E3550` and the brand guide's Sidebar gradient between them (launch screen B), and the app sidebar's navy `#2E3448` | Frost White `#F7F8FA` | Smoky Lilac `#B8AECF` (circuits at 65% opacity, "Sync" solid) | Glacier Silver Blue `#BCC9D6` |
+| On dark | `-on-dark` | Midnight Graphite `#232734`, Slate Navy `#2E3550` and the brand guide's Sidebar gradient between them (launch screen B), and the app's navy `#2E3448` | Frost White `#F7F8FA` | Smoky Lilac `#B8AECF` (circuits at 65% opacity, "Sync" solid) | Glacier Silver Blue `#BCC9D6` |
 | Mono dark | `-mono-dark` | White, Frost White `#F7F8FA`, Pearl `#F6F3F1`, the Frost and Lilac Atmosphere gradients (`#D8D2E3` to `#E8E3EF`), any light background; one-colour print | `#232734` | `#232734`, solid | `#232734` |
 | Mono white | `-mono-white` | Graphite, Navy, any dark background, dark areas of photos; reversed one-colour print | `#FFFFFF` | `#FFFFFF`, solid | `#FFFFFF` |
 | On lilac (mark only) | `mark-on-lilac` | Carries its own Smoky Lilac `#B8AECF` square | `#232734` | `#232734`, solid | — |
@@ -121,7 +121,8 @@ choice is kept on their account, so every device they sign in on shows it.
 - The app's menu is light in every look. This replaces the dark menu in `NAV-FD-006`.
 - In the menu the tagline is `#566074`, a step darker than Muted Slate, to read at 4.5:1 on the tint.
 - The website, sign-in pages and admin portal keep their own colours.
-- A dark or night look is not part of this and must not be offered yet: `NAV-REQ-014` still applies.
+- A dark or night look is not part of this and must not be offered yet: the dark-theme
+  rule in `NAV-REQ-014` still applies (only its dark menu is replaced, as above).
 - The colours are in `frontend/src/index.css` (`html[data-look="..."]`); `frontend/src/lib/looks.test.js`
   checks that each look sets every colour and measures its contrast. The marks in
   `frontend/src/assets/brand/` are the two kit marks on the same canvas as the lilac one.
