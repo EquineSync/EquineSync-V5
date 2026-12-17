@@ -196,3 +196,38 @@ def test_another_request_is_answered_while_a_stripe_read_waits(client, isolated_
         stripe.release.set()
         worker.join(10)
     assert answered["check"].status_code == 200
+
+
+def test_a_lost_cancel_reply_is_read_back_off_the_event_loop(client, isolated_app_database, stripe):
+    """Stripe cancelled the plan but its reply was lost: the read-back that finds our own cancellation is a Stripe call
+    too."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    sid = _plan(db, stripe, user)
+    stripe.outcomes = ["lost"]
+    r = _delete(client, headers)
+    assert r.status_code == 200, r.text
+    order = [c[0] for c in stripe.calls]
+    assert order[order.index("subscriptions.cancel") + 1] == "subscriptions.retrieve"
+    assert [c for c in stripe.calls if c[1]] == []
+    assert _deleted(db, user) and [c["id"] for c in stripe.cancels] == [sid]
+
+
+def test_the_pending_item_read_before_any_write_is_off_the_event_loop(client, isolated_app_database, stripe,
+                                                                      monkeypatch):
+    """Under a live key with the self-service switch off, a customer with nothing but a pending item is read once
+    before any write, and the deletion is refused."""
+    from core.billing_workspace import personal_workspace_id
+    db = isolated_app_database
+    user, headers = _owner(client)
+    db.barns.update_one({"id": personal_workspace_id(user)}, {"$set": {"stripe_customer_id": "cus_personal"}},
+                        upsert=True)
+    stripe.pending_items = ["ii_fee"]
+    monkeypatch.setenv("STRIPE_API_KEY", "sk_live_off_loop")
+    monkeypatch.delenv("STRIPE_LIVE_PORTAL_ENABLED", raising=False)
+    r = _delete(client, headers)
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"]["code"] == account_routes.REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE
+    assert ("invoice_items.list", False) in stripe.calls
+    assert [c for c in stripe.calls if c[1]] == []
+    assert not _deleted(db, user) and stripe.pending_items == ["ii_fee"]
