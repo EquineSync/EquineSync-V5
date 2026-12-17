@@ -33,8 +33,10 @@ def audit(monkeypatch):
 
     async def record(**kwargs):
         captured.append(kwargs)
+        return kwargs
 
     monkeypatch.setattr("core.audit.record", record)
+    monkeypatch.setattr("core.audit.record_required", record)
     return captured
 
 
@@ -190,6 +192,21 @@ def test_agreeing_records_the_text_the_time_and_the_ip_and_nothing_is_due(client
     assert len(agreed) == 1
     assert agreed[0]["metadata"] == {"kind": "full", "version": disclaimer.VERSION, "was_due": "full"}
     assert agreed[0]["resource_id"] == "vetdisc_agree"
+
+
+def test_an_agreement_whose_audit_row_cant_be_stored_is_not_recorded(client, isolated_app_database, clock, monkeypatch):
+    from core.audit import AuditUnavailable
+
+    async def unavailable(**kwargs):
+        raise AuditUnavailable(kwargs["action"])
+
+    monkeypatch.setattr("core.audit.record_required", unavailable)
+    db = isolated_app_database
+    headers = _person(db, "vetdisc_no_audit")
+    r = _agree(client, headers, "full")
+    assert r.status_code == 503 and r.json()["detail"]["code"] == "audit_unavailable"
+    assert "emergency_vet_disclaimer_full" not in db.users.find_one({"id": "vetdisc_no_audit"})
+    assert _shown(client, headers)["due"] == "full"
 
 
 def test_a_year_of_notices_through_the_routes(client, isolated_app_database, clock):

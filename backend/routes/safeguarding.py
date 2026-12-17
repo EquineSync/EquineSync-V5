@@ -86,11 +86,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                       "message": "Reload the page to read the full disclaimer."})
         record = disclaimer.agreement_record(body.kind, agreed_at=now.isoformat(), ip=client_ip(request))
         field = disclaimer.FIELDS[body.kind]
-        await db.users.update_one({"id": user["id"]}, {"$set": {field: record}})
+        # The audit row first, and required: the user row keeps only the latest agreement of each kind, so the audit log
+        # is the history of earlier ones. If it can't be stored the answer is 503 and the agreement is not recorded.
         # The details don't repeat the IP: core/audit.py records the request's IP in a field of its own.
-        await audit.record(action="safeguarding.vet_disclaimer_agreed", user=user, request=request, resource_type="user",
-                           resource_id=user["id"], outcome="success", status_code=200,
-                           metadata={"kind": body.kind, "version": record["version"], "was_due": was_due}, _db=db)
+        await audit.record_required(action="safeguarding.vet_disclaimer_agreed", user=user, request=request,
+                                    resource_type="user", resource_id=user["id"], outcome="success", status_code=200,
+                                    metadata={"kind": body.kind, "version": record["version"], "was_due": was_due},
+                                    _db=db)
+        await db.users.update_one({"id": user["id"]}, {"$set": {field: record}})
         return disclaimer.status({**user, field: record}, now)
 
     @router.get("/horses/{horse_id}/emergency-authorization")

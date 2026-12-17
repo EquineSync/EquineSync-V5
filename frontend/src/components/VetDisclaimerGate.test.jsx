@@ -114,29 +114,33 @@ test("while the status is still being read, neither the record nor the pop-up sh
   expect(screen.queryByTestId("vet-disclaimer")).toBeNull();
 });
 
-test("leaving a page opened on its own goes to the start page", () => {
-  const length = jest.spyOn(window.history, "length", "get").mockReturnValue(1);
+const leaving = (state) => {
+  const saved = window.history.state;
+  window.history.replaceState(state, "");
   const back = jest.spyOn(window.history, "back").mockImplementation(() => {});
   const { location } = window;
   delete window.location;
   window.location = { assign: jest.fn() };
   try {
     leavePage();
-    expect(window.location.assign).toHaveBeenCalledWith("/");
-    expect(back).not.toHaveBeenCalled();
+    return { back: back.mock.calls.length, assigned: window.location.assign.mock.calls };
   } finally {
     window.location = location;
-    length.mockRestore();
     back.mockRestore();
+    window.history.replaceState(saved, "");
   }
+};
+
+test("leaving goes back to the page before in this tab", () => {
+  expect(leaving({ idx: 2 })).toEqual({ back: 1, assigned: [] });
 });
 
-test("leaving goes back to the page before", () => {
-  const back = jest.spyOn(window.history, "back").mockImplementation(() => {});
-  window.history.pushState({}, "", "/my-horses/health/h1");
-  leavePage();
-  expect(back).toHaveBeenCalledTimes(1);
-  back.mockRestore();
+test.each([
+  ["a page opened on its own", { idx: 0 }],
+  ["a page the router doesn't know", null],
+])("leaving %s goes to the start page, however long the tab's history is", (_name, state) => {
+  window.history.pushState({}, "", "/somewhere-after");   // history.length > 1, with nothing before this page
+  expect(leaving(state)).toEqual({ back: 0, assigned: [["/"]] });
 });
 
 test.each([

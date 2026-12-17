@@ -16,9 +16,12 @@ export const DISCLAIMER_UNLOADED = "The disclaimer for this Authorization Record
 export const DISCLAIMER_CHANGED = "The disclaimer has changed. Please read it again and agree.";
 export const DISCLAIMER_NOT_SAVED = "Your agreement could not be recorded. Check your connection and try again.";
 
-// Back to where the person came from; a page opened on its own goes to the start page instead.
+// Back to where the person came from; a page with nothing before it in this tab goes to the start page instead.
+// React Router keeps the tab's place in its history in history.state.idx; history.length can't say, as it counts the
+// pages after this one too (a page opened on its own, left, then come back to with the browser's Back).
 export const leavePage = () => {
-  if (window.history.length > 1) window.history.back();
+  const idx = window.history.state?.idx;
+  if (typeof idx === "number" && idx > 0) window.history.back();
   else window.location.assign("/");
 };
 
