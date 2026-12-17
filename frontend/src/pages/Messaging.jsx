@@ -74,13 +74,13 @@ function OpenConversation({ requestContext, refresh, sealed, renderMessage, onSh
     <Card className="mb-6" data-testid="message-conversation">
       <div className="flex items-center justify-between gap-3 mb-2">
         <h2 ref={heading} tabIndex={-1} className="font-display text-2xl focus:outline-none">Conversation</h2>
-        <Link to={view === "unread" ? "/messaging/unread" : "/messaging"} className="inline-flex items-center min-h-[44px] text-[12px] underline" data-testid="message-conversation-close">
+        <Link to={view === "unread" ? "/messaging/unread" : "/messaging"} className="inline-flex items-center min-h-[44px] text-sm underline" data-testid="message-conversation-close">
           {view === "unread" ? "Back to unread messages" : "Show all messages"}
         </Link>
       </div>
-      {state.status === "loading" && <p className="text-[13px] text-equine-inkMuted" data-testid="message-conversation-loading">Opening the conversation…</p>}
-      {state.status === "unavailable" && <p role="status" className="text-[13px]" data-testid="message-conversation-unavailable">This conversation is not available here. It may be in another barn, or no longer shared with you.</p>}
-      {state.status === "ready" && state.messages.some(m => Array.isArray(m.opened_by)) && <p className="text-[12px] text-equine-inkMuted" data-testid="message-conversation-opens-note">{OPENS_NOTE}</p>}
+      {state.status === "loading" && <p className="text-sm text-equine-inkMuted" data-testid="message-conversation-loading">Opening the conversation…</p>}
+      {state.status === "unavailable" && <p role="status" className="text-sm" data-testid="message-conversation-unavailable">This conversation is not available here. It may be in another barn, or no longer shared with you.</p>}
+      {state.status === "ready" && state.messages.some(m => Array.isArray(m.opened_by)) && <p className="text-sm text-equine-inkMuted" data-testid="message-conversation-opens-note">{OPENS_NOTE}</p>}
       {state.status === "ready" && state.messages.map(m => renderMessage(m, "conversation-"))}
     </Card>
   );
@@ -149,9 +149,9 @@ function MessagingWorkspace({ user, view }) {
   const recoveryStatus = draft.recovery?.status;
   const recoveryReady = Boolean(draft.recovery?.ready);
   listReadsNow.current = attachments.reads || 0;
-  // Review retained copies -> Continue with this copy: the hook reports ready while it writes the chosen copy, a moment
-  // before that copy's form reaches the page. Until it does, nothing is judged and nothing can be sent, so the form it
-  // replaces can't go.
+  // Review retained copies -> Continue with this copy: the hook reports not ready until the chosen copy is restored
+  // (useProtectedDraft), and the page holds too until that copy's form reaches it. Until then, nothing is judged and
+  // nothing can be sent, so the form it replaces can't go.
   // A second click while one copy is written is ignored, so it can't end the hold early or write another copy.
   const [choosingCopy, setChoosingCopy] = useState(false);
   const choosing = useRef(false);
@@ -340,36 +340,36 @@ function MessagingWorkspace({ user, view }) {
         <div className="text-equine-ivory min-w-0">{m.subject}</div>
         <span className="shrink-0"><StatusPill tone="neutral">{m.visibility.replace('_', ' ')}</StatusPill></span>
       </div>
-      <div className="text-[12.5px] text-equine-inkMuted">From {typeof m.from_name === "string" && m.from_name.trim() ? m.from_name.trim() : "Member"} · {fmtDate(m.created_at)}</div>
+      <div className="text-sm text-equine-inkMuted">From {typeof m.from_name === "string" && m.from_name.trim() ? m.from_name.trim() : "Member"} · {fmtDate(m.created_at)}</div>
       {/* FF-28-R001 Unread: an open is recorded only in the conversation, so each unread message links there. */}
       {view === "unread" && scope === "" && (
         <Link to={`/messaging/unread?${new URLSearchParams({ conversation: m.id })}`} aria-label={`Open conversation: ${(typeof m.subject === "string" && m.subject.trim()) || "no subject"}`}
-          className="inline-flex items-center min-h-[44px] text-[12px] underline">Open conversation</Link>
+          className="inline-flex items-center min-h-[44px] text-sm underline">Open conversation</Link>
       )}
-      <div className="text-equine-ink text-[14px] mt-2">{m.body}</div>
+      <div className="text-equine-ink text-[15px] mt-2">{m.body}</div>
       <CorrectionLineage versions={m.correction_versions} correctedAt={m.corrected_at} formatTime={fmtDate} testId={`${scope}message-lineage-${m.id}`} />
       {correcting === `${scope}${m.id}` && <MessageCorrectionEditor message={m} post={(path, body) => api.post(path, body, draft.requestContext)}
         onSaved={() => { setCorrecting(null); reload(); }} onStale={reload} onCancel={() => setCorrecting(null)} />}
       {(m.attachments || []).length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2" data-testid={`${scope}message-attachments-${m.id}`}>
-          {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-[12px] px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
+          {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-sm px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
         </div>
       )}
       {m.acknowledgment_required === true && (
-        <div className="mt-2 text-[12px] text-equine-ink" data-testid={`${scope}message-ack-requested-${m.id}`}>Acknowledgment requested</div>
+        <div className="mt-2 text-sm text-equine-ink" data-testid={`${scope}message-ack-requested-${m.id}`}>Acknowledgment requested</div>
       )}
       {Array.isArray(m.opened_by) && (
-        <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`${scope}message-opened-by-${m.id}`}>
+        <div className="mt-2 text-sm text-equine-inkMuted" data-testid={`${scope}message-opened-by-${m.id}`}>
           {m.opened_by.length > 0 ? `Opened by ${m.opened_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet opened" : ""}
         </div>
       )}
       <div className="mt-2 flex items-center justify-between gap-3 flex-wrap">
-        <div className="min-w-0 max-w-full break-words text-[12px] text-equine-inkMuted" data-testid={`${scope}message-read-by-${m.id}`}>
+        <div className="min-w-0 max-w-full break-words text-sm text-equine-inkMuted" data-testid={`${scope}message-read-by-${m.id}`}>
           {(m.read_by || []).length > 0 ? `Acknowledged by ${m.read_by.map((r) => readLabel(m, r)).join(", ")}` : mine(m) ? "Not yet acknowledged" : ""}
         </div>
-        {!mine(m) && !ackedByMe(m) && <button type="button" onClick={() => acknowledge(m)} data-testid={`${scope}message-ack-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Acknowledge</button>}
-        {!mine(m) && ackedByMe(m) && <span className="text-[12px] text-equine-ink" data-testid={`${scope}message-acked-${m.id}`}>Acknowledged</span>}
-        {m.can_correct === true && correcting !== `${scope}${m.id}` && <button type="button" onClick={() => setCorrecting(`${scope}${m.id}`)} data-testid={`${scope}message-correct-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3">Correct</button>}
+        {!mine(m) && !ackedByMe(m) && <button type="button" onClick={() => acknowledge(m)} data-testid={`${scope}message-ack-${m.id}`} className="btn-secondary text-sm !py-1.5 !px-3">Acknowledge</button>}
+        {!mine(m) && ackedByMe(m) && <span className="text-sm text-equine-ink" data-testid={`${scope}message-acked-${m.id}`}>Acknowledged</span>}
+        {m.can_correct === true && correcting !== `${scope}${m.id}` && <button type="button" onClick={() => setCorrecting(`${scope}${m.id}`)} data-testid={`${scope}message-correct-${m.id}`} className="btn-secondary text-sm !py-1.5 !px-3">Correct</button>}
       </div>
       {(mine(m) || OUTCOME_READERS.includes(user?.role)) && <MessageOutcomes messageId={m.id} requestContext={draft.requestContext} testId={`${scope}message-outcomes-${m.id}`} />}
     </div>
@@ -390,22 +390,22 @@ function MessagingWorkspace({ user, view }) {
             <fieldset disabled={sending || draft.pending} className="space-y-3">
             <MessageCareRecipients form={form} onChange={change => setForm(current => ({ ...current, ...change }))} requestContext={draft.requestContext} disabled={sending || draft.pending} enabled={draft.recovery.ready} refreshKey={recipientRefresh} onReady={setRecipientsReady} />
             <OwnerMessageDraft horseId={form.horse_id} fill={fillFromDraft} />
-            <label htmlFor={`${fieldId}-subject`} className="block text-[12px] text-equine-inkMuted">Subject</label>
+            <label htmlFor={`${fieldId}-subject`} className="block text-sm text-equine-inkMuted">Subject</label>
             <input id={`${fieldId}-subject`} ref={subjectField} required value={form.subject} onChange={(e) => { const subject = e.target.value; setForm((current) => ({ ...current, subject })); }} placeholder="Subject" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none" />
-            <label htmlFor={`${fieldId}-body`} className="block text-[12px] text-equine-inkMuted">Message</label>
+            <label htmlFor={`${fieldId}-body`} className="block text-sm text-equine-inkMuted">Message</label>
             <textarea id={`${fieldId}-body`} required value={form.body} onChange={(e) => { const body = e.target.value; setForm((current) => ({ ...current, body })); }} placeholder="Message…" rows={5} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none" />
-            <label htmlFor={`${fieldId}-visibility`} className="block text-[12px] text-equine-inkMuted">Visibility</label>
+            <label htmlFor={`${fieldId}-visibility`} className="block text-sm text-equine-inkMuted">Visibility</label>
             <select id={`${fieldId}-visibility`} value={form.visibility} onChange={(e) => { const visibility = e.target.value; setForm((current) => ({ ...current, visibility })); }} className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none">
               <option value="staff_only">Staff Only</option>
               <option value="owner_visible">Owner Visible</option>
               <option value="parent_visible">Parent Visible</option>
               <option value="admin_only">Admin Only</option>
             </select>
-            <label className="block text-[11px] text-equine-inkMuted">Attachments (PDF, JPEG, PNG)
-              <input type="file" multiple accept="application/pdf,image/jpeg,image/png" disabled={!filesSettled || attachments.busy} onChange={async (e) => { const selected = Array.from(e.target.files || []); e.target.value = ""; for (const file of selected) { try { await addFile(file); } catch (error) { toast.error(error.message); break; } } }} className="block text-[12px] mt-1" data-testid="message-attachments" />
+            <label className="block text-sm text-equine-inkMuted">Attachments (PDF, JPEG, PNG)
+              <input type="file" multiple accept="application/pdf,image/jpeg,image/png" disabled={!filesSettled || attachments.busy} onChange={async (e) => { const selected = Array.from(e.target.files || []); e.target.value = ""; for (const file of selected) { try { await addFile(file); } catch (error) { toast.error(error.message); break; } } }} className="block text-sm mt-1" data-testid="message-attachments" />
             </label>
             <div ref={filesPanel} tabIndex={-1} role="group" aria-label="Files for this message" className="space-y-2 focus:outline-none" data-testid="message-files">
-            {files.length > 0 && <div className="text-[12px] text-equine-inkMuted" data-testid="message-attachment-names">{files.map((f) => filesSettled && !chosenSet.has(f.attachment_id)
+            {files.length > 0 && <div className="text-sm text-equine-inkMuted" data-testid="message-attachment-names">{files.map((f) => filesSettled && !chosenSet.has(f.attachment_id)
               ? <div key={f.attachment_id} className="break-words">{f.name} · Not part of this message
                   <button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => {
                     if (chosenNow.current.length >= MAX_DRAFT_FILES) { toast.error("A message can carry at most 20 files."); return; }
@@ -413,13 +413,13 @@ function MessagingWorkspace({ user, view }) {
                   <button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => { keepFocus(); removeFile(f.attachment_id); }}>Remove {f.name}</button></div>
               : <div key={f.attachment_id}>{f.name} · {f.state === "ready" ? "Privately preserved" : "Preserved on this device; account sync pending"}{filesSettled && <button type="button" className="ml-2 underline" disabled={sending || attachments.busy} onClick={() => { keepFocus(); removeFile(f.attachment_id); }}>Remove file</button>}</div>)}</div>}
             {!filesHeld && listUnreadable && !filesSettled && (
-              <div className="text-[12px] text-equine-ink space-y-1" data-testid="message-files-unreadable">
+              <div className="text-sm text-equine-ink space-y-1" data-testid="message-files-unreadable">
                 <p role="status">The file list can't be read right now, so files can't be added yet.</p>
                 <button type="button" className="underline" disabled={attachments.busy} onClick={() => { keepFocus(); attachments.retry(); }}>Try again</button>
               </div>
             )}
             {filesHeld && (
-              <div className="text-[12px] text-equine-ink space-y-1" data-testid="message-attachments-unavailable">
+              <div className="text-sm text-equine-ink space-y-1" data-testid="message-attachments-unavailable">
                 {!filesSettled && !filesUncheckable
                   ? <p id={`${fieldId}-files-held`} role="status">Checking the files chosen for this message…</p>
                   : <p id={`${fieldId}-files-held`} role="alert">{!filesSettled
@@ -444,12 +444,12 @@ function MessagingWorkspace({ user, view }) {
             )}
             </div>
             </fieldset>
-            <p className="text-[12px]">Message text and selected file bytes are privately recoverable. Restoring them does not send the message.</p>
-            {choosingCopy && !filesHeld && <p id={`${fieldId}-copy`} role="status" className="text-[12px]">Opening the chosen copy…</p>}
+            <p className="text-sm">Message text and selected file bytes are privately recoverable. Restoring them does not send the message.</p>
+            {choosingCopy && !filesHeld && <p id={`${fieldId}-copy`} role="status" className="text-sm">Opening the chosen copy…</p>}
             <button className="btn-primary w-full disabled:opacity-50" disabled={sending || attachments.busy || filesHeld || choosingCopy} aria-describedby={filesHeld ? `${fieldId}-files-held` : choosingCopy ? `${fieldId}-copy` : undefined} data-testid="message-send">{sending ? "Sending…" : draft.pending ? "Check message" : "Send"}</button>
           </form>
           {blocked && (
-            <div role="alert" data-testid="message-blocked-notice" className="mt-4 rounded-lg border border-equine-clay/40 bg-equine-clay/10 p-3 text-[13px] space-y-1.5">
+            <div role="alert" data-testid="message-blocked-notice" className="mt-4 rounded-lg border border-equine-clay/40 bg-equine-clay/10 p-3 text-sm space-y-1.5">
               <div className="font-medium text-equine-ivory">{blocked.title}</div>
               <div className="text-equine-inkMuted">{blocked.why}</div>
               <div className="text-equine-ivory">{blocked.how_to_resolve}</div>
@@ -458,8 +458,8 @@ function MessagingWorkspace({ user, view }) {
                   {blocked.students.map((st) => <li key={st.id}>{st.display_name}</li>)}
                 </ul>
               )}
-              <div className="text-[12px] text-equine-inkMuted">This notice is also in your inbox.</div>
-              <button type="button" className="text-[12px] underline" onClick={() => setBlocked(null)} data-testid="message-blocked-dismiss">Dismiss</button>
+              <div className="text-sm text-equine-inkMuted">This notice is also in your inbox.</div>
+              <button type="button" className="text-sm underline" onClick={() => setBlocked(null)} data-testid="message-blocked-dismiss">Dismiss</button>
             </div>
           )}
         </Card>
@@ -467,20 +467,20 @@ function MessagingWorkspace({ user, view }) {
         <Card className="lg:col-span-2 min-w-0" data-testid="messaging-inbox">
           <h2 ref={inboxHeading} tabIndex={-1} className="font-display text-2xl mb-4 focus:outline-none">Inbox</h2>
           {/* Always on the page, so what is written into it is announced. */}
-          <p role="status" className="text-[13px] text-equine-inkMuted mb-3 empty:mb-0">{listStatus}</p>
+          <p role="status" className="text-sm text-equine-inkMuted mb-3 empty:mb-0">{listStatus}</p>
           {/* FF-28-R001 Unread, section 2 of #1701 comment 7667143793: on the page in Unread, so what it says stays. */}
           {view === "unread" && <MarkAllRead request={requestContext} show={["ready", "stale", "refreshing"].includes(listState) && messages.length > 0}
             asOf={unreadAsOf} onMarked={load} focusAfter={inboxHeading} />}
           {(listState === "error" || listState === "stale") && (
-            <div role="alert" className="text-[13px] text-equine-ink mb-3 flex flex-wrap items-center gap-3">
+            <div role="alert" className="text-sm text-equine-ink mb-3 flex flex-wrap items-center gap-3">
               <span>{listState === "error" ? LIST_FAILED : LIST_STALE}</span>
-              <button type="button" onClick={retry} onFocus={() => { retryFocused.current = true; }} onBlur={() => { retryFocused.current = false; }} className="btn-secondary text-[12px] !py-1.5 !px-3">Retry</button>
+              <button type="button" onClick={retry} onFocus={() => { retryFocused.current = true; }} onBlur={() => { retryFocused.current = false; }} className="btn-secondary text-sm !py-1.5 !px-3">Retry</button>
             </div>
           )}
           {["ready", "stale", "refreshing"].includes(listState) && messages.length === 0 && (
-            <div className="text-[13px] text-equine-ink flex flex-wrap items-center gap-3">
+            <div className="text-sm text-equine-ink flex flex-wrap items-center gap-3">
               <span>{view === "unread" ? "No unread messages." : "No messages yet."}</span>
-              <button type="button" onClick={() => subjectField.current?.focus()} disabled={sending || draft.pending} className="btn-secondary text-[12px] !py-1.5 !px-3 disabled:opacity-50 disabled:cursor-not-allowed">Write a message</button>
+              <button type="button" onClick={() => subjectField.current?.focus()} disabled={sending || draft.pending} className="btn-secondary text-sm !py-1.5 !px-3 disabled:opacity-50 disabled:cursor-not-allowed">Write a message</button>
             </div>
           )}
           {messages.map((m) => renderMessage(m))}

@@ -46,7 +46,7 @@ export default function DocusignCallback() {
                 {error ? "Attention" : "Ready"}
               </StatusPill>
             </div>
-            <p className="text-[13.5px] text-equine-inkMuted leading-relaxed">
+            <p className="text-[15px] text-equine-inkMuted leading-relaxed">
               {error
                 ? "DocuSign returned an error instead of a consent code. Check the integration key, redirect URI, and selected DocuSign environment before retrying."
                 : hasConsentSignal
@@ -54,7 +54,7 @@ export default function DocusignCallback() {
                   : "This page is available for DocuSign redirects. When the consent flow is retried, DocuSign should land here instead of an unreachable or generic page."}
             </p>
 
-            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px] text-equine-ink">
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm text-equine-ink">
               <div data-testid="docusign-callback-code-ref">
                 <span className="text-equine-inkMuted">Code ref:</span> {codeRef || "none"}
               </div>
@@ -66,7 +66,7 @@ export default function DocusignCallback() {
             {error && (
               <div
                 data-testid="docusign-callback-error"
-                className="mt-4 rounded-lg border border-equine-clay/30 bg-equine-clay/10 p-3 text-[12.5px] text-equine-inkMuted"
+                className="mt-4 rounded-lg border border-equine-clay/30 bg-equine-clay/10 p-3 text-sm text-equine-inkMuted"
               >
                 <div className="font-medium text-equine-ink mb-1">{error}</div>
                 <div>{errorDescription || "No additional DocuSign error description was provided."}</div>
@@ -79,14 +79,14 @@ export default function DocusignCallback() {
           <Link
             to="/integrations"
             data-testid="docusign-callback-go-integrations"
-            className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide font-medium px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift transition-colors"
+            className="inline-flex items-center gap-1.5 text-sm tracking-wide font-medium px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift transition-colors"
           >
             Review integrations <ArrowRight className="w-3.5 h-3.5" />
           </Link>
           <Link
             to="/forms-signatures"
             data-testid="docusign-callback-go-forms"
-            className="inline-flex items-center gap-1.5 text-[12.5px] tracking-wide px-4 py-2 rounded-full border border-equine-graphite/40 text-equine-ink hover:border-equine-lavenderDeep/40 hover:underline transition-colors"
+            className="inline-flex items-center gap-1.5 text-sm tracking-wide px-4 py-2 rounded-full border border-equine-graphite/40 text-equine-ink hover:border-equine-lavenderDeep/40 hover:underline transition-colors"
           >
             Forms and signatures
           </Link>

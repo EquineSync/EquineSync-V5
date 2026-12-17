@@ -55,7 +55,7 @@ export default function OwnerWellbeingPanel({ profile = "owner", testid = "owner
         <div>
           <div className="label-eyebrow mb-2">Quick Links</div>
           <h2 className="font-display text-3xl text-equine-ink leading-tight">{guidance.title}</h2>
-          <p className="mt-2 text-[13px] leading-relaxed text-[color:var(--es-text)] max-w-2xl">
+          <p className="mt-2 text-sm leading-relaxed text-[color:var(--es-text)] max-w-2xl">
             Open the records available to your account. Each page shows its current information and any next steps.
           </p>
         </div>
@@ -66,9 +66,9 @@ export default function OwnerWellbeingPanel({ profile = "owner", testid = "owner
             <Link key={to} to={to} className="block min-h-11 rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-lavenderDeep">
               <div className="flex items-center gap-2 mb-3">
                 <Icon className="w-4 h-4 text-equine-ink flex-shrink-0" strokeWidth={1.7} aria-hidden="true" />
-                <span className="text-equine-ink text-[14px] font-medium">{label}</span>
+                <span className="text-equine-ink text-[15px] font-medium">{label}</span>
               </div>
-              <p className="text-[13px] leading-relaxed text-[color:var(--es-text)]">{body}</p>
+              <p className="text-sm leading-relaxed text-[color:var(--es-text)]">{body}</p>
             </Link>
           );
         })}

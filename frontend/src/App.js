@@ -10,6 +10,7 @@ import "./index.css";
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { Toaster } from "sonner";
+import { TOAST_TEXT } from "./lib/toastText";
 import { ROLE_GROUPS, canAccessRole, OWNER_HORSE_LIST_ROLES, OWNER_HORSE_ROLES, CARE_WORKFLOW_ROLES } from "./lib/permissions";
 
 import AppShell from "./components/AppShell";
@@ -21,6 +22,7 @@ import OurStory from "./pages/OurStory";
 import { HowItWorksPage, JoinPage, PricingPage } from "./pages/SitePages";
 import Signup from "./pages/Signup";
 import LegalPage from "./pages/LegalPage";
+import AgreeTerms from "./pages/AgreeTerms";
 import Enrollment from "./pages/Enrollment";
 import Forbidden from "./pages/Forbidden";
 import Horses from "./pages/Horses";
@@ -52,6 +54,7 @@ import Incidents from "./pages/Incidents";
 import Inventory from "./pages/Inventory";
 import Settings from "./pages/Settings";
 import YourData from "./pages/YourData";
+import BlockedPeople from "./pages/BlockedPeople";
 import RiderHealth from "./pages/RiderHealth";
 import MyProfile from "./pages/MyProfile";
 import Account from "./pages/Account";
@@ -185,12 +188,13 @@ import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pa
 import AddPeople from "./pages/AddPeople";
 import PurchaseOrders from "./pages/PurchaseOrders";
 import PaymentGate from "./components/PaymentGate";
+import TermsGate from "./components/TermsGate";
 
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
   if (loading) return <div className="min-h-screen flex items-center justify-center text-equine-inkMuted">Loading…</div>;
   if (!user) return <LoginRedirect />;
-  return <BirthdateGate>{children}</BirthdateGate>;
+  return <BirthdateGate><TermsGate>{children}</TermsGate></BirthdateGate>;
 };
 
 const RoleProtected = ({ roles, children }) => {
@@ -337,7 +341,7 @@ function App() {
       <BrowserRouter>
         <AuthProvider>
           <InputRecoveryProvider>
-          <Toaster position="top-right" theme="dark" />
+          <Toaster position="top-right" theme="dark" toastOptions={TOAST_TEXT} />
           <AnalyticsRouteTracker />
           <OriginTracker />
           <NativeGmailReturn />
@@ -356,6 +360,9 @@ function App() {
             <Route path="/login" element={<Login />} />
             <Route path="/terms" element={<LegalPage doc="terms" />} />
             <Route path="/privacy" element={<LegalPage doc="privacy" />} />
+            {/* #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where a signed-in person agrees to the current versions. Like
+                every signed-in page it sits behind the payment gate; the reminder that links here is in the shell. */}
+            <Route path="/agree" element={<Protected><PaymentGate><AgreeTerms /></PaymentGate></Protected>} />
             <Route path="/accept-invite" element={<AcceptInvite />} />
             <Route path="/recover-private-export" element={<PrivateClosureExportDownload />} />
             <Route path="/reset-password" element={<ResetPassword />} />
@@ -593,6 +600,7 @@ function App() {
               <Route path="/account/private-drafts" element={permit(<PrivateDrafts />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/your-data" element={permit(<YourData />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              <Route path="/settings/blocked-people" element={permit(<BlockedPeople />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/rider-health" element={permit(<RiderHealth />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/settings/inbox/gmail" element={permit(<InboxGmail />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />

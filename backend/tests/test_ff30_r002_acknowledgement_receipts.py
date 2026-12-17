@@ -430,12 +430,17 @@ def test_a_named_student_profile_is_read_too_and_the_stricter_age_counts(run, mo
     run(scenario)
 
 
-def test_an_account_that_cant_sign_in_is_never_offered_one(run, monkeypatch):
+@pytest.mark.parametrize("cant_sign_in", [{"account_status": "suspended"}, {"email_verified": False}],
+                         ids=["suspended", "email-unverified"])
+def test_an_account_that_cant_sign_in_is_never_offered_one(run, monkeypatch, cant_sign_in):
+    # Sign-in also needs a verified email where that is enforced (core/config.user_verification_ok; the lead's review
+    # of #2002, point 6, which the agreement amendments' signer check shares).
     monkeypatch.setenv("COMMS_FEATURES", ON)
+    monkeypatch.setenv("ENFORCE_EMAIL_VERIFICATION", "true")
 
     async def scenario(db, api):
         rid = await new_request(api)
-        await db.users.update_one({"id": "owner"}, {"$set": {"account_status": "suspended"}})
+        await db.users.update_one({"id": "owner"}, {"$set": cant_sign_in})
         r = await offer(api, rid)
         assert r.status_code == 422 and r.json()["detail"]["code"] == "acknowledgement_reader_not_available", r.text
         assert "acknowledgement" not in await db.document_requests.find_one({"id": rid}, {"_id": 0})

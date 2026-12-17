@@ -14,7 +14,7 @@ import { useAuth } from "../context/AuthContext";
 import { Card, StatusPill } from "./Primitives";
 import OwnerReadsHint from "./OwnerReadsHint";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-sm";
 const humanize = (v) => String(v || "").replace(/_/g, " ");
 export const restrictionText = (r) => {
   if (!r) return "";
@@ -93,7 +93,7 @@ export default function CareWatch({ recoveryMissId, onAcknowledged }) {
       {(misses.length > 0 || failed.missed) && (
         <Card hover={false} data-testid="care-missed-card">
           <div className="label-eyebrow mb-1 flex items-center gap-2"><AlertOctagon className="w-3.5 h-3.5 text-equine-clay" /> Missed care</div>
-          <div className="text-[12.5px] text-equine-inkMuted mb-2">Tasks whose window closed without being done. Barn management or a trainer records why and what was done about it.</div>
+          <div className="text-sm text-equine-inkMuted mb-2">Tasks whose window closed without being done. Barn management or a trainer records why and what was done about it.</div>
           {failed.missed && <ReadFailure testid={misses.length ? "care-missed-stale" : "care-missed-failed"} onRetry={load} retrying={pending.missed}>
             {misses.length ? "Missed care could not be refreshed, so this list may be out of date."
               : "Missed care could not be loaded. Check your connection before assuming nothing was missed."}</ReadFailure>}
@@ -101,10 +101,10 @@ export default function CareWatch({ recoveryMissId, onAcknowledged }) {
             <div key={m.id} className="py-2 hairline" data-testid={`care-miss-${m.id}`}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-equine-ivory text-[13.5px] truncate">{m.task_title || humanize(m.category)}{m.horse_names?.length ? ` · ${m.horse_names.join(", ")}` : ""}</div>
-                  <div className="text-[12px] text-equine-inkMuted">Due {fmtDate(m.scheduled_at)} {fmtTime(m.scheduled_at)} · missed {fmtDate(m.missed_at)} {fmtTime(m.missed_at)}</div>
+                  <div className="text-equine-ivory text-[15px] break-words">{m.task_title || humanize(m.category)}{m.horse_names?.length ? ` · ${m.horse_names.join(", ")}` : ""}</div>
+                  <div className="text-sm text-equine-inkMuted">Due {fmtDate(m.scheduled_at)} {fmtTime(m.scheduled_at)} · missed {fmtDate(m.missed_at)} {fmtTime(m.missed_at)}</div>
                 </div>
-                {canAck && ackFor !== m.id && <button type="button" onClick={() => requestRecoveryLeave(() => setAckFor(m.id))} data-testid={`care-miss-ack-${m.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 whitespace-nowrap">Acknowledge</button>}
+                {canAck && ackFor !== m.id && <button type="button" onClick={() => requestRecoveryLeave(() => setAckFor(m.id))} data-testid={`care-miss-ack-${m.id}`} className="btn-secondary text-sm !py-1.5 !px-3 whitespace-nowrap">Acknowledge</button>}
               </div>
               {canAck && ackFor === m.id && (
                 <MissAcknowledgement key={m.id} miss={m} onDone={() => acknowledged(m.id)} onClose={() => setAckFor(null)} />
@@ -116,16 +116,16 @@ export default function CareWatch({ recoveryMissId, onAcknowledged }) {
       {(orders.length > 0 || failed.rest || checking) && (
         <Card hover={false} data-testid="care-stall-rest-card">
           <div className="label-eyebrow mb-1 flex items-center gap-2"><BedDouble className="w-3.5 h-3.5 text-equine-lilac" /> On stall rest</div>
-          {checking && <div role="status" className="text-[13px] text-equine-inkMuted py-2" data-testid="care-stall-rest-checking">Checking which horses are on stall rest…</div>}
+          {checking && <div role="status" className="text-sm text-equine-inkMuted py-2" data-testid="care-stall-rest-checking">Checking which horses are on stall rest…</div>}
           {failed.rest && <ReadFailure testid={orders.length ? "care-stall-rest-stale" : "care-stall-rest-failed"} onRetry={load} retrying={pending.rest}>
             {orders.length ? "Stall rest could not be refreshed, so this list may be out of date. Check each horse's page before turnout."
               : "Stall rest could not be loaded. Check each horse's page before turnout; don't assume none is on rest."}</ReadFailure>}
           {orders.map((o) => (
             <div key={o.id} className="py-2 hairline flex items-start justify-between gap-3" data-testid={`care-stall-rest-${o.horse_id}`}>
               <div className="min-w-0">
-                <div className="text-equine-ivory text-[13.5px]">{o.horse_name || o.horse_id}</div>
-                <div className="text-[12px] text-equine-inkMuted">{restrictionText(o.restrictions)}{o.review_date ? ` · review ${fmtDate(o.review_date)}` : ""}</div>
-                <div className="text-[12px] text-equine-inkMuted">{o.reason}</div>
+                <div className="text-equine-ivory text-[15px]">{o.horse_name || o.horse_id}</div>
+                <div className="text-sm text-equine-inkMuted">{restrictionText(o.restrictions)}{o.review_date ? ` · review ${fmtDate(o.review_date)}` : ""}</div>
+                <div className="text-sm text-equine-inkMuted">{o.reason}</div>
               </div>
               <StatusPill tone="critical">stall rest</StatusPill>
             </div>
@@ -140,7 +140,7 @@ export default function CareWatch({ recoveryMissId, onAcknowledged }) {
 // While a retry is out the words stay (nothing new is known yet) and the button says so and waits.
 function ReadFailure({ testid, onRetry, retrying = false, children }) {
   return (
-    <div role="alert" className="text-equine-clay text-[13px] py-2 flex items-center gap-3 flex-wrap" data-testid={testid}>
+    <div role="alert" className="text-equine-clay text-sm py-2 flex items-center gap-3 flex-wrap" data-testid={testid}>
       <span>{children}</span>
       <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry} disabled={retrying} aria-busy={retrying || undefined}>
         {retrying ? "Trying again…" : "Try again"}

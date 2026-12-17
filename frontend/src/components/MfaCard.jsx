@@ -29,7 +29,7 @@ export function failureText(err, wrongCodeFallback) {
   return wrongCodeFallback;
 }
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 
 // `platformRole`: the account holds a platform role (the caller knows it from the
 // signed-in user); the copy and the step-up prompt are worded for that policy.
@@ -129,7 +129,7 @@ export default function MfaCard({ className = "", platformRole = false }) {
         <div>
           <div className="label-eyebrow">Sign-in</div>
           <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2"><KeyRound className="w-5 h-5 text-equine-lilac" /> Second factor</h3>
-          <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl" data-testid="mfa-policy-copy">
+          <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl" data-testid="mfa-policy-copy">
             A code from an authenticator app (any that speaks TOTP) when you sign in, with eight one-time recovery codes for a lost phone.{" "}
             {platform
               ? "This account holds a platform role: the code is asked on every sign-in, a remembered device never substitutes for it, and replacing or turning off the factor needs a code confirmed within the last ten minutes."
@@ -139,21 +139,21 @@ export default function MfaCard({ className = "", platformRole = false }) {
         <StatusPill tone={status.enabled ? "success" : "neutral"} data-testid="mfa-status">{status.enabled ? `on · ${status.recovery_codes_left} recovery codes left` : "off"}</StatusPill>
       </div>
       {ended && (
-        <div role="alert" data-testid="mfa-session-ended" data-code={ended} className="mt-4 rounded-lg border border-equine-amber/40 bg-equine-amber/5 p-3 text-[13px] text-equine-ivory">
+        <div role="alert" data-testid="mfa-session-ended" data-code={ended} className="mt-4 rounded-lg border border-equine-amber/40 bg-equine-amber/5 p-3 text-sm text-equine-ivory">
           {signInAgainText(ended, "This sign-in cannot change the second factor.")} Sign in again with your password and a code, then come back here.
         </div>
       )}
       {recovery && (
         <div className="mt-4 rounded-lg border border-equine-amber/40 bg-equine-amber/5 p-3" data-testid="mfa-recovery-codes">
-          <div className="text-[13px] text-equine-ivory mb-1">Keep these recovery codes somewhere safe. Each works once and they are not shown again.</div>
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-1 font-mono text-[13px] text-equine-ivory">{recovery.map((c) => <div key={c}>{c}</div>)}</div>
-          {signInAgain && <div className="mt-2 text-[13px] text-equine-ivory" data-testid="mfa-sign-in-again">To use the admin portal, sign in again with a code from the new app.</div>}
-          <button type="button" onClick={() => setRecovery(null)} className="text-[12px] underline mt-2">I have saved them</button>
+          <div className="text-sm text-equine-ivory mb-1">Keep these recovery codes somewhere safe. Each works once and they are not shown again.</div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-1 font-mono text-sm text-equine-ivory">{recovery.map((c) => <div key={c}>{c}</div>)}</div>
+          {signInAgain && <div className="mt-2 text-sm text-equine-ivory" data-testid="mfa-sign-in-again">To use the admin portal, sign in again with a code from the new app.</div>}
+          <button type="button" onClick={() => setRecovery(null)} className="text-sm underline mt-2">I have saved them</button>
         </div>
       )}
       {stepUp && (
         <form onSubmit={confirmStepUp} className="mt-4 space-y-3" data-testid="mfa-step-up-form">
-          <div className="text-[13px] text-equine-ivory">
+          <div className="text-sm text-equine-ivory">
             {stepUp.action === "disable" ? "Turning the second factor off" : "Replacing the authenticator"} needs a code confirmed within the last ten minutes on this sign-in. Enter the current code from your {stepUp.action === "confirm" ? "OLD" : ""} app, or a recovery code{stepUp.action === "confirm" ? "; the new app you just scanned is kept" : ""}.
           </div>
           <input value={stepUp.code} onChange={(e) => setStepUp({ ...stepUp, code: e.target.value })} inputMode="numeric" autoComplete="one-time-code"
@@ -167,7 +167,7 @@ export default function MfaCard({ className = "", platformRole = false }) {
       {!status.enabled && !enrol && <button type="button" onClick={() => start("enrol")} disabled={busy} data-testid="mfa-enrol" className="btn-primary mt-4 disabled:opacity-50">Turn on</button>}
       {enrol && !stepUp && (
         <form onSubmit={confirm} className="mt-4 space-y-3" data-testid="mfa-enrol-form" data-replacing={enrol.replacing ? "true" : "false"}>
-          <div className="text-[13px] text-equine-ivory">
+          <div className="text-sm text-equine-ivory">
             {enrol.replacing ? "Scan this with the NEW authenticator app, then enter the code it shows. The old app and the old recovery codes keep working until you confirm." : "Scan this with your authenticator app, then enter the code it shows."}
           </div>
           {enrol.qr_svg ? (
@@ -176,9 +176,9 @@ export default function MfaCard({ className = "", platformRole = false }) {
                 src={`data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(enrol.qr_svg)))}`} />
             </div>
           ) : null}
-          <div className="text-[12px] text-equine-inkMuted">Can't scan? Type this key into the app instead.</div>
-          <div className="font-mono text-[14px] tracking-wider text-equine-ivory break-all" data-testid="mfa-secret">{enrol.secret}</div>
-          <a href={enrol.otpauth_uri} className="text-[12px] text-equine-ink underline break-all">Open in an authenticator app on this device</a>
+          <div className="text-sm text-equine-inkMuted">Can't scan? Type this key into the app instead.</div>
+          <div className="font-mono text-[15px] tracking-wider text-equine-ivory break-all" data-testid="mfa-secret">{enrol.secret}</div>
+          <a href={enrol.otpauth_uri} className="text-sm text-equine-ink underline break-all">Open in an authenticator app on this device</a>
           <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" placeholder="6-digit code" data-testid="mfa-confirm-code" className={input} />
           <div className="flex flex-wrap gap-2"><button type="submit" disabled={code.trim().length < 6 || busy} data-testid="mfa-confirm" className="btn-primary disabled:opacity-40">{enrol.replacing ? "Confirm and replace" : "Confirm and turn on"}</button><button type="button" onClick={() => { cancelContinuation(); setEnrol(null); setCode(""); }} data-testid="mfa-enrol-cancel" className="btn-secondary">Cancel</button></div>
         </form>

@@ -148,7 +148,10 @@ def register_barn(router,db,get_current_user,namespace):
                 if name=='barn_create':return {'id':result['barn']['id'],'role':result['role'],'status':'created'}
                 return {'id':result['id'],'status':result['status']}
             finally:CURRENT.reset(token);COMMAND_CONTEXT.reset(context_token)
-        ce.register(router,db,actor_user if name=='barn_create' else get_current_user,name,action,execute,validator=validate,project_result=lambda row:row,reconcile=lambda user,context,claim: reconcile(db,user,context,claim))
+        ce.register(router,db,actor_user if name=='barn_create' else get_current_user,name,action,execute,validator=validate,project_result=lambda row:row,reconcile=lambda user,context,claim: reconcile(db,user,context,claim),
+                    # Barn creation is claimed under the person's private workspace, not the barn the page names, and the
+                    # list below would show a withdrawn one as a creation still awaiting confirmation.
+                    withdrawable=name!='barn_create')
     # The original actor can find the exact creation receipt after changing
     # facility. This exposes acknowledgements only, never the old private draft.
     @router.get('/barn-access/creation-receipts')

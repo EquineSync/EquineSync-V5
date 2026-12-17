@@ -584,7 +584,7 @@ def _operation(row: Dict[str, Any]) -> str:
 
 async def _cancel_unfinished(db, row: Dict[str, Any]) -> bool:
     """Cancel a visit an accept planned for this request but never recorded (it crashed, or lost a race).
-    A visit the provider has since changed or recorded results on is theirs and is left alone."""
+    One with results recorded on it is the provider's and is left alone, and so is one they change while this runs."""
     visit = await db[pv.COLLECTION].find_one({"provider_user_id": row["provider_user_id"],
                                               "operation_id": _operation(row)}, {"_id": 0})
     if not visit or visit.get("status") != "planned" or visit.get("results"):
@@ -698,6 +698,15 @@ async def unfinished_visits(db, uid: str) -> Optional[Dict[str, Any]]:
                                      {"_id": 0, "id": 1}).to_list(None)
     return {"operation_id": {"$in": [_operation(row) for row in rows]}, "status": "planned",
             "results.0": {"$exists": False}} if rows else None
+
+
+COPIED_TO = (pv.COLLECTION,)   # the other collections ``copies`` names rows in
+
+
+async def copies(db, uid: str) -> Dict[str, List[Dict[str, Any]]]:
+    """Collection -> filters for the other rows ``forget_person`` may change."""
+    visits = await unfinished_visits(db, uid)
+    return {pv.COLLECTION: [visits]} if visits else {}
 
 
 async def _finish_cancel(db, row: Dict[str, Any]) -> None:

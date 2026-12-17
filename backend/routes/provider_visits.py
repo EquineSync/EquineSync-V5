@@ -123,18 +123,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/service-provider/visits/{visit_id}/results", dependencies=gated)
     async def result(visit_id: str, body: ResultIn, request: Request, user=Depends(get_current_user)):
         await _provider(user, request, visit_id)
+        from core import provider_service_closure
+
+        async def repair(visit):   # a replay refused once the grant ended still repairs the care ledger (#2054)
+            await provider_service_closure.sync_ledger(db, visit, body.horse_id, user=user, request=request)
         row, created = await pv.record_result(
             db, user, visit_id, horse_id=body.horse_id, outcome=body.outcome,
             service_performed=body.service_performed, notes=body.notes, remaining_work=body.remaining_work,
             follow_up_due=body.follow_up_due, performed_on=body.performed_on,
             corrects_version=body.corrects_version, operation_id=body.operation_id,
-            expected_revision=body.expected_revision)
+            expected_revision=body.expected_revision, repair=repair)
         if created:
             await _audit("result_recorded", user, request, row, horse_id=body.horse_id, outcome=body.outcome,
                          correction=body.corrects_version is not None)
         # FF-46-R008 (PROVIDER_FEATURES=service_closure): a completion goes into the care ledger; a replay
         # repeats it safely, so a retried write heals a ledger write that did not happen.
-        from core import provider_service_closure
         await provider_service_closure.sync_ledger(db, row, body.horse_id, user=user, request=request)
         return await pv.view(db, row)
 

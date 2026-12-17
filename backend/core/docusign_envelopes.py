@@ -78,6 +78,10 @@ ATTEMPT_ID_FIELD = "equinesync_attempt_id"
 MAX_TEXT_BYTES = 400_000
 
 
+EARLIER_ATTEMPT_OTHER_ACCOUNT = ("An earlier send of this agreement was tried from another DocuSign account, so it "
+                                 "can't be checked here. Nothing was sent. Please contact support.")
+
+
 class SendRefused(Exception):
     """A send that must not go ahead, with the HTTP status and a stable code
     (and DocuSign's own error code, when DocuSign gave one)."""
@@ -784,9 +788,11 @@ def void_envelope(env: Mapping[str, str], envelope_id: str, *, reason: str, time
     if response.status_code in (200, 201):
         return "voided"
     try:
-        code = str((response.json() or {}).get("errorCode") or "")
+        body = response.json()
     except ValueError:
-        code = ""
+        body = None
+    # Read only from an object: any other answer carries no error code (CodeRabbit on #1999).
+    code = str(body.get("errorCode") or "") if isinstance(body, dict) else ""
     # Final only when DocuSign says the envelope's state cannot be voided
     # (completed, declined, already voided). A token problem, a rate limit or
     # a timeout is retried.
@@ -798,9 +804,13 @@ def void_envelope(env: Mapping[str, str], envelope_id: str, *, reason: str, time
     raise RuntimeError("docusign_void_failed")
 
 
+ENVELOPE_MISSING = "missing"   # envelope_status: DocuSign has no such envelope
+
+
 def envelope_status(env: Mapping[str, str], envelope_id: str, *, timeout: int = 15) -> str:
-    """The envelope's status at DocuSign, in lower case (for example "voided" or "completed"). Raises RuntimeError
-    when DocuSign cannot be asked or does not answer with one."""
+    """The envelope's status at DocuSign, in lower case (for example "voided" or "completed"), or ENVELOPE_MISSING when
+    DocuSign answers 404: it has no such envelope (the lead's #1999 item 3). Raises RuntimeError when DocuSign cannot
+    be asked or does not answer with one."""
     import requests
     s = _session(env)
     try:
@@ -808,12 +818,15 @@ def envelope_status(env: Mapping[str, str], envelope_id: str, *, timeout: int = 
                                 timeout=timeout)
     except requests.RequestException:
         raise RuntimeError("docusign_envelope_lookup_failed") from None
+    if response.status_code == 404:
+        return ENVELOPE_MISSING
     if response.status_code != 200:
         raise RuntimeError("docusign_envelope_lookup_failed")
     try:
-        status = (response.json() or {}).get("status")
+        body = response.json()
     except ValueError:
         raise RuntimeError("docusign_envelope_lookup_failed") from None
+    status = body.get("status") if isinstance(body, dict) else None   # only from an object (CodeRabbit on #1999)
     if not isinstance(status, str) or not status.strip():
         raise RuntimeError("docusign_envelope_lookup_failed")
     return status.strip().lower()
@@ -995,6 +1008,16 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
             await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"}})
             raise SendRefused(409, "boarding_attempt_account_changed",
                               "The earlier boarding envelope must be checked in its original account.")
+        in_use = (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip()
+        if any(str((u.get("contents") or {}).get("account_id") or "").strip() not in ("", in_use) for u in uncertain):
+            # An attempt tried from another account can be checked only there (the lead on #2079, 7794555008): the
+            # account in use has no such envelope, so its lookup would come back empty, and this send would make a
+            # second envelope or settle that attempt as absent. Nothing is posted, the earlier attempts stay recorded,
+            # and this attempt's own write-ahead entry is taken back. An attempt with no account on record is looked
+            # up as before.
+            await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"},
+                                                   "$pull": {f"{SEND_FIELD}.uncertain": {"attempt_id": attempt_id}}})
+            raise SendRefused(409, "earlier_attempt_other_account", EARLIER_ATTEMPT_OTHER_ACCOUNT)
         since = min(datetime.fromisoformat(u["claimed_at"]) for u in uncertain) - timedelta(days=1)
         account = (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip()
         undated_attempt_ids = {u["attempt_id"] for u in uncertain if u.get("attempt_id") and account

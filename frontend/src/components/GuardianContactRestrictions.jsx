@@ -66,17 +66,17 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
     catch { toast.error("Could not withdraw"); }
   };
 
-  const input = "w-full bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-[13px] text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none";
+  const input = "w-full bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-sm text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none";
 
   return (
     <Card hover={false} className={`mb-10 ${className}`} data-testid="guardian-contact-restrictions">
       <CareEditorStatus editor={editor} /><div className="label-eyebrow mb-1">Stop electronic contact</div>
-      <div className="text-[13px] text-equine-inkMuted mb-4">
+      <div className="text-sm text-equine-inkMuted mb-4">
         As a guardian you can ask that a named adult, or the whole barn, not contact your minor electronically. EquineSync refuses their messages until you withdraw the request. System notices and your own messages are unaffected. In an emergency, an adult reaches you or the Barn Admin off-platform.
       </div>
       {/* Founder answer 13 (9 Nov 2026): a child under 13 with a guardian linked cannot sign in themselves. */}
       {students.filter((s) => s.login_state === "guardian_managed").map((s) => (
-        <div key={s.id} className="text-[13px] text-equine-ink mb-3" data-testid={`guardian-login-state-${s.id}`}>
+        <div key={s.id} className="text-sm text-equine-ink mb-3" data-testid={`guardian-login-state-${s.id}`}>
           {s.full_name}: login managed by you (signing in is turned off)
         </div>
       ))}
@@ -102,28 +102,28 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
                   value={form.reason} data-testid="restriction-reason"
                   onChange={(e) => setForm({ ...form, reason: e.target.value })} />
         <div className="md:col-span-2">
-          <button disabled={busy || editor.disabled} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="restriction-submit">
+          <button disabled={busy || editor.disabled} className="btn-primary text-sm disabled:opacity-50" data-testid="restriction-submit">
             {busy ? "Recording…" : "Record request"}
           </button>
         </div>
       </form>
       <div className="label-eyebrow mb-2">Active · {active.length}</div>
-      {active.length === 0 && <div className="text-[12.5px] text-equine-inkMuted mb-3">No active requests.</div>}
+      {active.length === 0 && <div className="text-sm text-equine-inkMuted mb-3">No active requests.</div>}
       {active.map((r) => (
-        <div key={r.id} className="flex items-center justify-between py-2 border-t border-equine-graphite/30 text-[13px]" data-testid={`restriction-${r.id}`}>
+        <div key={r.id} className="flex items-center justify-between py-2 border-t border-equine-graphite/30 text-sm" data-testid={`restriction-${r.id}`}>
           <div>
             <span className="text-equine-ivory">{nameOf(r.student_profile_id)}</span>
             {" · "}{r.scope === "adult" ? `no contact from ${adultName(r.adult_user_id)}` : "no contact from the barn"}
-            {r.reason && <div className="text-[11.5px] text-equine-inkMuted">{r.reason}</div>}
+            {r.reason && <div className="text-sm text-equine-inkMuted">{r.reason}</div>}
           </div>
           <div className="flex items-center gap-2">
             <StatusPill tone="warning">active</StatusPill>
-            <button type="button" className="text-[12px] underline" disabled={editor.disabled || r.student_profile_id !== studentId} onClick={() => withdraw(r.id)} data-testid={`restriction-withdraw-${r.id}`}>Withdraw</button>
+            <button type="button" className="text-sm underline" disabled={editor.disabled || r.student_profile_id !== studentId} onClick={() => withdraw(r.id)} data-testid={`restriction-withdraw-${r.id}`}>Withdraw</button>
           </div>
         </div>
       ))}
       {withdrawn.length > 0 && (
-        <div className="mt-3 text-[11.5px] text-equine-inkMuted" data-testid="restrictions-withdrawn">
+        <div className="mt-3 text-sm text-equine-inkMuted" data-testid="restrictions-withdrawn">
           {withdrawn.length} withdrawn request{withdrawn.length > 1 ? "s" : ""} kept on record.
         </div>
       )}

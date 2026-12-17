@@ -564,7 +564,7 @@ export default function AppShell() {
               role="combobox"
               aria-expanded={showSearchPanel}
               aria-controls="global-search-results"
-              className="bg-transparent border-none outline-none text-[14px] text-equine-ivory placeholder:text-equine-inkMuted flex-1 min-w-0 px-0 py-1"
+              className="bg-transparent border-none outline-none text-[15px] text-equine-ivory placeholder:text-equine-inkMuted flex-1 min-w-0 px-0 py-1"
             />
             {showSearchPanel && (
               <div
@@ -573,12 +573,12 @@ export default function AppShell() {
                 className="absolute left-0 right-0 top-full mt-3 rounded-lg border border-equine-graphite/70 bg-equine-black/95 shadow-2xl overflow-hidden z-50"
               >
                 {contextName && (
-                  <div data-testid="global-search-context" className="px-4 pt-3 text-[12px] text-equine-inkMuted">
+                  <div data-testid="global-search-context" className="px-4 pt-3 text-sm text-equine-inkMuted">
                     Searching in {contextName}
                   </div>
                 )}
                 {currentSearchState.error && (
-                  <div data-testid="global-search-unavailable" role="status" className="flex items-start gap-2 px-4 py-3 text-[13px] text-equine-clay">
+                  <div data-testid="global-search-unavailable" role="status" className="flex items-start gap-2 px-4 py-3 text-sm text-equine-clay">
                     <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
                     <span>{currentSearchState.failedAll
                       ? `Could not search ${categoryNouns(roleSources)}. Try again.`
@@ -586,12 +586,12 @@ export default function AppShell() {
                   </div>
                 )}
                 {currentSearchState.loading && combinedResults.length === 0 ? (
-                  <div data-testid="global-search-loading" className="flex items-center gap-2 px-4 py-3 text-[13px] text-equine-inkMuted">
+                  <div data-testid="global-search-loading" className="flex items-center gap-2 px-4 py-3 text-sm text-equine-inkMuted">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     Searching…
                   </div>
                 ) : combinedResults.length === 0 ? (!currentSearchState.error && (
-                  <div data-testid="global-search-empty" className="px-4 py-3 text-[13px] text-equine-inkMuted">
+                  <div data-testid="global-search-empty" className="px-4 py-3 text-sm text-equine-inkMuted">
                     No matches for “{searchQuery}”.
                   </div>
                 )) : (
@@ -607,8 +607,8 @@ export default function AppShell() {
                       >
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
-                            <div className="text-[14px] text-equine-ivory truncate">{result.title}</div>
-                            <div className="text-[12px] text-equine-inkMuted truncate">{result.subtitle}</div>
+                            <div className="text-[15px] text-equine-ivory truncate">{result.title}</div>
+                            <div className="text-sm text-equine-inkMuted truncate">{result.subtitle}</div>
                           </div>
                           <span className="pill bg-equine-soft text-equine-inkMuted border-equine-graphite/50 shrink-0">
                             {result.label}
@@ -620,13 +620,13 @@ export default function AppShell() {
                 )}
                 {canOpenMessages(user) && (
                   <div className="border-t border-equine-graphite/50 px-4 py-2 flex items-center justify-between gap-3">
-                    <span className="text-[12px] text-equine-inkMuted">Messages are not searched here.</span>
+                    <span className="text-sm text-equine-inkMuted">Messages are not searched here.</span>
                     <button
                       type="button"
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={openMessages}
                       data-testid="global-search-open-messages"
-                      className="text-[13px] text-equine-ivory underline min-h-[44px] px-2 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy"
+                      className="text-sm text-equine-ivory underline min-h-[44px] px-2 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy"
                     >
                       Open Messages
                     </button>
@@ -675,8 +675,28 @@ export default function AppShell() {
   );
 }
 
+// #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): /auth/me says where the person stands on the Terms of Service and Privacy
+// Policy. No agreement on record, or one to an earlier version, gets a reminder to the page where they agree. It holds
+// nobody.
+export const TERMS_BANNER_NONE = "Please read and agree to our Terms of Service and Privacy Policy.";
+export const TERMS_BANNER_OLDER = "We've updated our Terms of Service or Privacy Policy.";
+
 function MembershipBanners({ user }) {
   const banners = [];
+  const termsState = user?.terms_status?.state;
+  if (termsState === "none" || termsState === "older") {
+    banners.push({
+      key: "terms",
+      testId: "terms-banner",
+      title: termsState === "none" ? TERMS_BANNER_NONE : TERMS_BANNER_OLDER,
+      body: (
+        <>
+          {termsState === "older" ? "Please read and agree to the current versions. " : ""}
+          <a href="/agree" className="underline text-white" data-testid="terms-banner-agree">Read and agree</a>
+        </>
+      ),
+    });
+  }
   if (user?.role_status === "pending_review") {
     const isTrainer = user?.role === "trainer";
     banners.push({
@@ -835,7 +855,7 @@ function MembershipBanners({ user }) {
           <span className="inline-block mt-0.5 w-2 h-2 rounded-full bg-brand-lilac" />
           <div>
             <div className="font-medium text-white mb-0.5">{b.title}</div>
-            <div className="text-equine-lavender text-[13px]">{b.body}</div>
+            <div className="text-equine-lavender text-sm">{b.body}</div>
           </div>
         </div>
       ))}

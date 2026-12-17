@@ -7,7 +7,8 @@ contract; a retry must not repeat an effect (FOUNDER_DECISIONS_APPROVED.md,
 18 Oct 2026). This module gives a canonical route that contract without
 changing its request body. A route is under it once core.audit_policy lists it
 in ``_D08A_ACTION_SUBTYPE``. An editor alias is to reach it through the
-canonical handler and pass its own receipt id as the identity; no alias does yet.
+canonical handler and pass its own receipt id as the identity; the support ticket
+aliases do (core/admin_editor_commands.ALIAS_MAP), the other admin aliases not yet.
 
 Identity (R-487-D08)
     ``Idempotency-Key`` (6 to 128 of A-Z a-z 0-9 ``_`` ``-``) names the action and
@@ -51,7 +52,9 @@ Order between different keys (G2)
     and its key gets 409 ``admin_action_not_applied``. Only a landed write orders: an action that is
     merely admitted, or that fails, cancels nothing.
     The group is the action's own name unless the route names one; routes that
-    write the same fields of one record must name one shared group.
+    write the same fields of one record must name one shared group. An action that only
+    appends, and so can undo nothing (a ticket note), passes ``ordered=False``: it is
+    fenced on its own proof alone, and neither saves an order nor is refused by one.
     Limits: it orders writes made through this runner only, and by the clock of the
     server that stored each claim. Two servers whose clocks disagree by N seconds
     can order two actions less than N seconds apart either way (one still wins
@@ -483,7 +486,7 @@ class Attempt:
         # canonical proof uses that key: one record, one proof (R-420-03).
         self.proof_key: str = claim.get("proof_key") or f"admin_action:{claim['_id']}"
         self.order: str = f"{claim['created_at']}|{claim['_id']}"
-        self.order_key: str = f"order_{claim['order_group']}"
+        self.order_key: Optional[str] = f"order_{claim['order_group']}" if claim["order_group"] else None  # None: unordered
         self.handle: Any = None
 
     @property
@@ -498,14 +501,18 @@ class Attempt:
         """The update with this action's proof and its order added to its ``$set``."""
         out = dict(update)
         out["$set"] = {**(update.get("$set") or {}),
-                       self.proof_path: {"action_id": self.action_id, "at": _iso(_now())},
-                       self.order_path: self.order}
+                       self.proof_path: {"action_id": self.action_id, "at": _iso(_now())}}
+        if self.order_key:
+            out["$set"][self.order_path] = self.order
         return out
 
     def absent(self) -> Dict[str, Any]:
         """Filter clauses for EVERY single-record write: not applied yet (R-487-D03),
         and nothing later landed on the record in this group."""
-        return {self.proof_path: {"$exists": False}, self.order_path: {"$not": {"$gte": self.order}}}
+        clauses: Dict[str, Any] = {self.proof_path: {"$exists": False}}
+        if self.order_key:
+            clauses[self.order_path] = {"$not": {"$gte": self.order}}
+        return clauses
 
     async def begin(self) -> None:
         """A re-derivation awaits this just before the first step that can change anything:
@@ -568,7 +575,7 @@ async def landed_on(collection: Any, query: Dict[str, Any], attempt: Attempt) ->
     if not isinstance(container, dict):
         return None  # a present container that is not a mapping (null included) is malformed
     if attempt.proof_key not in container:
-        if attempt.order_key not in container:
+        if attempt.order_key is None or attempt.order_key not in container:
             return False
         saved = container[attempt.order_key]
         if not isinstance(saved, str):
@@ -789,7 +796,7 @@ Landed = Optional[Callable[[Attempt], Awaitable[Optional[bool]]]]
 async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, Any]], action: str,
               resource_type: str, resource_id: Optional[str], payload: Any,
               prepare: Prepare, effect: Effect, complete: Complete, receipt: Complete, landed: Landed,
-              authorize: Authorize = None, order_group: Optional[str] = None,
+              authorize: Authorize = None, order_group: Optional[str] = None, ordered: bool = True,
               settles: Tuple[str, ...] = ()) -> Dict[str, Any]:
     """Run one canonical fail-closed action under a durable identity.
 
@@ -806,11 +813,12 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
     None marks a re-derivation, whose effect returns its result and whose answers
     read ``attempt.result``. ``order_group`` names the fields this action
     writes when another action writes them too (see "Order between different
-    keys"); every such route must pass the same name. ``settles`` names the other
+    keys"); every such route must pass the same name. ``ordered=False`` is for an
+    action that only appends. ``settles`` names the other
     actions whose unsettled claims on this record this one may settle (see
     "Siblings"): only actions with this same ``complete`` and ``landed``.
     """
-    group = _group(action, order_group)
+    group = _group(action, order_group) if ordered else None
     key, supplied = request_key(request)
     if authorize is not None:
         await authorize()

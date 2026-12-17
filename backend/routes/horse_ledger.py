@@ -3575,7 +3575,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             q["owner_user_id"] = {"$in": await _request_owner_ids(user, horse)}
             owner_response = True
         elif role in {"admin", "barn_manager"}:
-            pass  # full barn-scoped view
+            # FD-27 (#1772's review): the barn's view of the owners' requests on a horse is a read of that horse, which
+            # a manager its owner removed no longer has, as the summary, the pulse and GET /service-requests leave
+            # them out. The owner side above keeps its own requests, fenced as it already is.
+            if is_removed_custodian(user, horse):
+                raise HTTPException(404, "Not found.")
         else:
             raise HTTPException(404, "Not found.")
         rows = await db.service_requests.find(q, {"_id": 0}) \

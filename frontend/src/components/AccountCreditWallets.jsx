@@ -43,13 +43,13 @@ export function CreditWalletList({ title, wallets, nameKey, fallbackName, spendS
       <div className="label-eyebrow mb-2">{title}</div>
       <div className="space-y-1">
         {held.map((w) => (
-          <div key={w.wallet_id} className="py-2 hairline flex items-center justify-between gap-3 text-[13px]" data-testid={`${testId}-${w.wallet_id}`}>
+          <div key={w.wallet_id} className="py-2 hairline flex items-center justify-between gap-3 text-sm" data-testid={`${testId}-${w.wallet_id}`}>
             <span className="text-equine-ink">{w[nameKey] || fallbackName}</span>
             <span className="text-equine-ivory font-display">{centsToMoney(w.balance_cents)}</span>
           </div>
         ))}
       </div>
-      <p className="text-[12px] text-equine-inkMuted mt-1">
+      <p className="text-sm text-equine-inkMuted mt-1">
         {showScope && SCOPE_TEXT[spendScope] ? `${SCOPE_TEXT[spendScope]} ` : ""}
         Spending account credit is not available yet; balances are kept until it is.
       </p>

@@ -26,7 +26,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from fastapi import HTTPException
 
 from core import audit
-from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
+from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION, normalize_minor_status
 
 COLLECTION = "minor_contact_restrictions"
 SCOPE_ADULT = "adult"
@@ -213,7 +213,8 @@ async def find_violations(db, *, actor_user: Dict[str, Any], resolved: Iterable[
     minors = [r for r in resolved if r.get("student_profile_id") and str(r.get("user_id")) != sender_id]
     if not minors:
         return []
-    if (actor_user.get("minor_status") or "").strip().lower() in ADULT_MINOR_STATUSES_EXEMPT:
+    # A band that isn't text reads as unknown (#1587 PR 2), so that sender isn't exempt as a minor.
+    if normalize_minor_status(actor_user.get("minor_status")) in ADULT_MINOR_STATUSES_EXEMPT:
         return []
     restrictions = await active_for_students(db, [m["student_profile_id"] for m in minors])
     if not restrictions:

@@ -16,6 +16,7 @@ Two endpoints:
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from datetime import datetime, timezone
@@ -46,6 +47,7 @@ from core.account_lifecycle import (
     deletion_gate,
     export_user_data,
     find_linked_minor_profile,
+    portal_opens_here,
 )
 from core.permissions import require
 from core.stripe_client import stripe_client, stripe_key_mode, stripe_live_session_enabled, stripe_value
@@ -139,6 +141,29 @@ HOLDS_UNREAD_AFTER_CHECKOUT_MESSAGE = ("We could not check your account just now
                                        "Please try again in a few minutes.")
 HOLDS_UNREAD_OTHER_MESSAGE = "We could not check this account just now, so it was not deleted. Please try again in a few minutes."
 HOLDS_UNREAD_CHECK_MESSAGE = "We could not check your account just now. Please try again in a few minutes."
+
+
+# #1587 (the lead on #2081, 17 Dec 2026): every Stripe call here runs in a worker thread (_stripe), so a slow one never
+# holds the event loop. Reads, and the expiry of an open checkout (which carries its idempotency key), use a client that
+# ends a call at the socket after this long (core.stripe_client: no retries with a timeout); a call that times out
+# raises and is read as any unreadable Stripe is: StripeReadFailed, the same words.
+STRIPE_CALL_TIMEOUT_SECONDS = 10
+
+
+def _stripe_client_bounded():
+    return stripe_client(os.environ.get("STRIPE_API_KEY"), timeout=STRIPE_CALL_TIMEOUT_SECONDS)
+
+
+def _stripe_client_for_writes():
+    """The client the two irreversible writes (a cancel, a pending item's delete) had before: its own wait and retries.
+    A reply cut off after Stripe made the change would be read as a failure, and a deleted fee would go unrecorded as
+    waived. Off the event loop all the same."""
+    return stripe_client(os.environ.get("STRIPE_API_KEY"))
+
+
+async def _stripe(call, *args, **kwargs):
+    """One Stripe call, off the event loop."""
+    return await asyncio.to_thread(call, *args, **kwargs)
 
 
 class StripeReadFailed(Exception):
@@ -298,7 +323,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         seen: Dict[str, Dict[str, Any]] = {}
         on_personal_customer = set()
         try:
-            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            client = _stripe_client_bounded()
         except Exception as exc:
             logger.exception("account deletion: no Stripe client for %s", user.get("id"))
             raise StripeUnresolved(str(exc)) from exc
@@ -310,7 +335,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 for _page in range(20):
                     params = {"customer": customer, "status": "all", "limit": 100,
                               **({"starting_after": after} if after else {})}
-                    page = client.v1.subscriptions.list(params=params)
+                    page = await _stripe(client.v1.subscriptions.list, params=params)
                     data = stripe_value(page, "data", []) or []
                     for obj in data:
                         judged = _judged(obj)
@@ -336,7 +361,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise StripeReadFailed(str(exc)) from exc
         for sid in sorted(set(rows) - set(seen)):
             try:
-                seen[sid] = _judged(client.v1.subscriptions.retrieve(sid))
+                seen[sid] = _judged(await _stripe(client.v1.subscriptions.retrieve, sid))
             except Exception as exc:
                 if not _stripe_says_missing(exc):
                     logger.exception("account deletion: Stripe could not be read for %s", user.get("id"))
@@ -358,7 +383,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         summary = {**local["summary"],
                    "plans_to_cancel": [{"plan_tier_code": p["plan_tier_code"], "status": p["status"],
                                         "current_period_end": p["current_period_end"]} for p in personal_rows],
-                   "facility_plans": [{"plan_tier_code": p["plan_tier_code"], "status": p["status"]}
+                   "facility_plans": [{"plan_tier_code": p["plan_tier_code"], "status": p["status"],
+                                       "portal_opens_here": portal_opens_here(user, p["barn_id"])}
                                       for p in facility_rows]}
         return {**local, "stripe": personal_rows, "facility": facility_rows, "summary": summary, "stripe_read": True,
                 "open_checkouts": open_checkouts, "customers": sorted(customers), "key_live": key_live}
@@ -374,12 +400,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 for _page in range(20):
                     params = {"customer": customer, "status": "open", "limit": 100,
                               **({"starting_after": after} if after else {})}
-                    page = client.v1.checkout.sessions.list(params=params)
+                    page = await _stripe(client.v1.checkout.sessions.list, params=params)
                     data = stripe_value(page, "data", []) or []
                     for session in data:
                         sid = stripe_value(session, "id")
                         if expire:
-                            done = client.v1.checkout.sessions.expire(
+                            done = await _stripe(
+                                client.v1.checkout.sessions.expire,
                                 sid, options={"idempotency_key": f"account-delete-expire:{user['id']}:{sid}"})
                             if (stripe_value(done, "status") or "") != "expired":
                                 raise StripeReadFailed(f"checkout session {sid} did not expire")
@@ -415,18 +442,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not customers:
             return removed
         try:
-            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            client = _stripe_client_bounded()
+            writer = _stripe_client_for_writes()
         except Exception as exc:
             raise StripeUnresolved(str(exc)) from exc
         for customer in customers:
             try:
                 for _page in range(20):
-                    page = client.v1.invoice_items.list(params={"customer": customer, "pending": True, "limit": 100})
+                    page = await _stripe(client.v1.invoice_items.list,
+                                         params={"customer": customer, "pending": True, "limit": 100})
                     data = stripe_value(page, "data", []) or []
                     for item in data:
                         iid = stripe_value(item, "id")
                         try:
-                            done = client.v1.invoice_items.delete(iid)
+                            done = await _stripe(writer.v1.invoice_items.delete, iid)
                         except Exception as exc:
                             if _stripe_says_missing(exc):
                                 continue   # this item is already gone; the list is read again until it is empty
@@ -458,12 +487,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not customers:
             return False
         try:
-            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            client = _stripe_client_bounded()
         except Exception as exc:
             raise StripeUnresolved(str(exc)) from exc
         for customer in customers:
             try:
-                page = client.v1.invoice_items.list(params={"customer": customer, "pending": True, "limit": 1})
+                page = await _stripe(client.v1.invoice_items.list,
+                                     params={"customer": customer, "pending": True, "limit": 1})
             except Exception as exc:
                 if _stripe_says_missing(exc):
                     continue
@@ -489,12 +519,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                       "message": CANCEL_UNAVAILABLE_MESSAGE, "plans_cancelled": already_cancelled})
         client = None
         try:
-            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            client = _stripe_client_for_writes()
             # invoice_now and prorate false: nothing is billed or credited for the time left (founder, 12 Nov 2026).
             # Stripe also stops collecting the plan's open invoices once it is cancelled.
             # No idempotency key: a cancel is a DELETE, where Stripe ignores one. A repeat on a cancelled plan errors,
             # and the read-back below decides.
-            result = client.v1.subscriptions.cancel(
+            result = await _stripe(
+                client.v1.subscriptions.cancel,
                 sid, params={"invoice_now": False, "prorate": False,
                              "cancellation_details": {"comment": DELETION_CANCEL_COMMENT}})
             if (stripe_value(result, "status") or "").strip().lower() == "canceled":
@@ -506,7 +537,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             read_back = None
             if client is not None:
                 try:
-                    raw = client.v1.subscriptions.retrieve(sid)
+                    raw = await _stripe(client.v1.subscriptions.retrieve, sid)
                     read_back = _judged(raw)
                     if (read_back.get("status") or "").strip().lower() == "canceled" and \
                             _cancelled_by_us(raw, DELETION_CANCEL_COMMENT):
@@ -563,7 +594,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/account/deletion-check")
     async def deletion_check(user=Depends(get_current_user)):
         """What deleting this account would do, read before the person confirms: whether it may be deleted at all,
-        the card plans it would cancel, and the store subscriptions that keep charging."""
+        the card plans it would cancel, and the store subscriptions that keep charging. ``portal_available``: whether
+        the Stripe portal can be opened at all (a live key needs its self-service switch), for #1587's held screen,
+        which offers the portal only when it can open."""
+        portal = {"portal_available": stripe_live_session_enabled("portal")}
         # 21f: a held account reads as blocked before the person types anything, in the same words as the refusal.
         try:
             held = await deletion_holds(db, user)
@@ -573,7 +607,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # The same keys as every other reply (review of #1492), from the local rows: Stripe is not read for it.
             local = await deletion_billing_state(db, user)
             return {"decision": "block", "reason_code": REASON_DELETION_UNAVAILABLE, "message": HELD_MESSAGE,
-                    **local["summary"]}
+                    **local["summary"], **portal}
         gate = await deletion_gate(db, user)
         try:
             billing = await _billing_from_stripe(user)
@@ -582,16 +616,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             unresolved = isinstance(exc, StripeUnresolved)
             return {"decision": "block", "reason_code": REASON_STRIPE_UNRESOLVED if unresolved else REASON_STRIPE_UNREAD,
                     "message": STRIPE_UNRESOLVED_CHECK_MESSAGE if unresolved else STRIPE_UNREAD_CHECK_MESSAGE,
-                    **local["summary"]}
+                    **local["summary"], **portal}
         if gate["decision"] == "allow" and billing["facility"]:
             return {"decision": "block", "reason_code": REASON_FACILITY_PLAN_PAYER, "message": FACILITY_PLAN_CHECK_MESSAGE,
-                    **billing["summary"]}
-        cancel_available = stripe_live_session_enabled("portal")
-        if gate["decision"] == "allow" and billing["stripe"] and not cancel_available:
+                    **billing["summary"], **portal}
+        if gate["decision"] == "allow" and billing["stripe"] and not portal["portal_available"]:
             return {"decision": "block", "reason_code": REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE,
-                    "message": CANCEL_UNAVAILABLE_CHECK_MESSAGE, **billing["summary"]}
+                    "message": CANCEL_UNAVAILABLE_CHECK_MESSAGE, **billing["summary"], **portal}
         return {"decision": gate["decision"], "reason_code": gate["reason_code"], "message": gate["message"],
-                **billing["summary"]}
+                **billing["summary"], **portal}
 
     @router.get("/account/deletion-preview")
     async def deletion_preview(user=Depends(get_current_user)):
