@@ -5,7 +5,7 @@ Each entry is keyed ``METHOD path`` exactly as in
 matrix's target, before any D-04 delegation:
 
 - ``execute``: the platform roles that may run the route once P01-H enforces it.
-  For the 65 rows the matrix lists as changes, that is not today's gate;
+  For the 68 rows the matrix lists as changes, that is not today's gate;
 - ``apply``: where the matrix gives a route's apply step roles of its own (the
   retention run), the roles that may apply;
 - ``eligible``: the roles a later recorded D-04 delegation may add (ADM-031), as
@@ -14,21 +14,22 @@ matrix's target, before any D-04 delegation:
 - ``scoped``: roles that pass but see a narrower scope, which the route applies;
 - ``section``: for a read, the ``SECTION_CAPABILITIES`` key it follows, so the map
   the portal shows will be the map the server enforces;
-- ``non_production_only``: the matrix keeps the route out of production (the
-  seed and tenant reset).
+- ``non_production_only``: the matrix keeps the route out of production. No
+  route is marked so today: the two that were, the seed and the tenant reset,
+  are retired.
 
 Conditions the matrix adds beyond roles stay with each route: a step-up, a
 hold's own release authority, a case reason, a dry run with no apply authority.
 
 It covers every route P01-H gates. P01-H's product routes, which it doesn't
-gate, the retired route and rows other packets own are not in it.
+gate, the retired routes and rows other packets own are not in it.
 
 ``backend/tests/test_platform_authority_records.py`` holds this table, the matrix
 and its companion document to one another.
 
 Enforcement, group by group, behind ``IDENTITY_FEATURES=platform_role_matrix``:
 
-- H1 (``H1``): the 27 read and double-gate rows. Each of those routes asks
+- H1 (``H1``): the 26 read and double-gate rows. Each of those routes asks
   ``roles(key, today)`` for the roles its own gate checks. With the switch on,
   that is the entry's ``execute`` set; with it off, it is ``today``, the route's
   own set, unchanged. With the switch on, the legacy routes' barn-role gate
@@ -43,7 +44,7 @@ Enforcement, group by group, behind ``IDENTITY_FEATURES=platform_role_matrix``:
 - H3 (``H3``): the 27 money-action, financial-repair, financial-policy-and-batch
   and KYC-and-reminder rows, the same way. Each asks only for its ``execute``
   set: a role the row records as ``eligible`` runs nothing, as above.
-- ``ENFORCED`` is H1, H2 and H3: every one of the change table's 69 rows. A
+- ``ENFORCED`` is H1, H2 and H3: every one of the change table's 68 rows. A
   route outside it keeps the gate it has, and may not ask ``roles``.
 """
 from __future__ import annotations
@@ -149,8 +150,6 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
     "GET /api/admin/review-queue/history": _a("SA PA SUP"),
     "POST /api/admin/review-queue/{user_id}/approve": _a("SA"),
     "POST /api/admin/review-queue/{user_id}/reject": _a("SA"),
-    "POST /api/admin/tenant-reset": _a("SA", non_production_only=True),
-    "POST /api/seed": _a("SA", non_production_only=True),
     "GET /api/admin/retention/policy": _a("SA PA SUP BA AUD"),
     "GET /api/admin/retention/runs": _a("SA PA AUD"),
     "POST /api/admin/retention/run": _a("SA PA", apply="SA"),
@@ -258,7 +257,6 @@ H1 = frozenset({
     "GET /api/admin/billing/overview", "GET /api/admin/billing/subscriptions",
     "GET /api/admin/billing/subscriptions/{subscription_id}", "GET /api/admin/billing/stuck-events",
     "GET /api/admin/billing/stuck-emails", "GET /api/admin/barns", "POST /api/admin/subscriptions/email-pass",
-    "POST /api/seed",
 })
 
 # H2: the critical access actions, their editor aliases (each alias's row records the same roles as its canonical
@@ -313,7 +311,7 @@ H3 = frozenset({
     "POST /api/admin/care-reminders/run",
 })
 
-# Every row the switch decides: all 65 of the change table's.
+# Every row the switch decides: all 68 of the change table's.
 ENFORCED = H1 | H2 | H3
 
 

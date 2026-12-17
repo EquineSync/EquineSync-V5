@@ -108,7 +108,6 @@ from routes.admin_billing_actions import build_router as build_admin_billing_act
 from routes.retention import build_router as build_retention_router
 from routes.recurring_charges import build_router as build_recurring_charges_router
 from routes.system import build_router as build_system_router
-from routes.admin import build_router as build_admin_router
 from routes.analytics import build_router as build_analytics_router
 from routes.digests import build_router as build_digests_router
 from routes.barns import build_router as build_barns_router
@@ -205,7 +204,6 @@ from routes.support import build_router as build_support_router
 from routes.ai_assistant import build_router as build_ai_assistant_router
 from routes.input_recovery import build_router as build_input_recovery_router
 from routes.recovery_custody_operations import build_router as build_recovery_custody_operations_router
-from seed_data import run_seed
 
 # Phase Admin-4b: tenancy enforcement for soft-disabled facilities.
 # Builds the FastAPI dependency that blocks barn-scoped users whose
@@ -1406,14 +1404,6 @@ api_router.include_router(build_recurring_charges_router(
 
 # System — root + health (routes/system.py)
 api_router.include_router(build_system_router(db))
-
-# Admin — seed + tenant-reset (routes/admin.py)
-api_router.include_router(build_admin_router(
-    db=db,
-    get_current_user=get_current_user,
-    track=_track,
-    run_seed=run_seed,
-))
 
 # Admin Portal — platform-level role foundation (Admin-1).
 from routes.admin_portal import build_router as build_admin_portal_router  # noqa: E402
