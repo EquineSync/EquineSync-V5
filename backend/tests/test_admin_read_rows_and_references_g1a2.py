@@ -334,6 +334,38 @@ def test_rr6_the_facilitys_recent_list_shows_what_was_done_and_no_read(actor, mo
     assert not [x for x in listed if _served_read(x)], listed
 
 
+# The drawers label each row with its outcome, and a row without one shows no label, so it would
+# read as done. The two reads must keep sending it.
+def _with_outcomes(actor, resource_type: str, resource_id: str) -> dict:
+    stored = {f"admin.g1a2.{outcome}": outcome for outcome in ("refused", "failed", "uncertain")}
+    actor.db.audit_log.insert_many([
+        {"id": uuid.uuid4().hex, "ts": NOW, "action": action, "outcome": outcome, "actor_email": actor.email,
+         "barn_id": actor.barn, "resource_type": resource_type, "resource_id": resource_id, "metadata": {}}
+        for action, outcome in stored.items()])
+    return stored
+
+
+def test_rr7_the_support_ticket_sends_each_rows_outcome(actor):
+    stored = _with_outcomes(actor, "support_ticket", actor.ticket["id"])
+    r = actor.client.get(f"/api/admin/portal/support/{_admin_ref('st', actor.ticket['_id'])}", headers=actor.headers)
+    assert r.status_code == 200, r.text[:200]
+    sent = {a["action"]: a.get("outcome") for a in r.json()["recent_activity"]}
+    assert {action: sent.get(action) for action in stored} == stored
+
+
+def test_rr8_the_subscription_sends_each_rows_outcome(actor):
+    sub = f"sub_g1a2{uuid.uuid4().hex[:12]}"
+    actor.db.subscriptions.insert_one({
+        "_id": LETTERS, "id": sub, "barn_id": actor.barn, "owner_user_id": actor.uid, "plan_id": "starter_barn",
+        "plan_tier_code": "starter_barn", "stripe_subscription_id": sub, "status": "active",
+        "billing_cycle": "monthly", "created_at": NOW, "updated_at": NOW, "last_event_at": NOW})
+    stored = _with_outcomes(actor, "subscription", sub)
+    r = actor.client.get(f"/api/admin/portal/subscriptions/{_admin_ref('as', LETTERS)}", headers=actor.headers)
+    assert r.status_code == 200, r.text[:200]
+    sent = {a["action"]: a.get("outcome") for a in r.json()["recent_activity"]}
+    assert {action: sent.get(action) for action in stored} == stored
+
+
 # ---------------------------------------------------------------------------
 # REF: one spelling per reference
 
