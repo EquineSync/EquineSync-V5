@@ -12,8 +12,8 @@ Refuses an empty name or one over 80 characters; prints BEFORE and AFTER with
 the password hash and every secret field excluded.
 
 Refuses a student's or rider's login unless the person is known to be an adult:
-its name is copied from the student profile the barn keeps, and no route changes
-either, so changing it here would leave the two different.
+its name is copied from the student profile the barn keeps, and no route lets
+anyone edit either, so changing it here would leave the two different.
 """
 from __future__ import annotations
 

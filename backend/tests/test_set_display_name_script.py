@@ -1,7 +1,7 @@
 """scripts/set_display_name.py renames no login of a student or rider who isn't known to be an adult.
 
-Such a login's name is copied from the student profile the barn keeps when the login is issued, and no route changes
-either, so a name changed here would no longer match the profile.
+Such a login's name is copied from the student profile the barn keeps when the login is issued, and no route lets
+anyone edit either, so a name changed here would no longer match the profile.
 """
 import sys
 
