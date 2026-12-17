@@ -312,8 +312,20 @@ def step_done(row: Optional[Dict[str, Any]]) -> bool:
     return bool(row) and not row.get("skipped") and not row.get("error") and row.get("outcome") != "already_completing"
 
 
-INVITE_AGAIN = ("Guardian access that ended when this rider was recorded as 18 or over isn't restored. The barn must invite "
-                "the guardian again.")
+def step_answer(rows: List[Dict[str, Any]]) -> Optional[str]:
+    """The account route's one word for the profiles its correction reached: "waiting" while any isn't recorded as 18 or
+    over (its records don't agree, or the step failed and will be tried again), "done" when all are. None when there
+    were none, or the only ones left say minor by their own date, which this route doesn't change."""
+    rows = [row for row in rows if row.get("skipped") != "profile_date_says_minor"]
+    return None if not rows else "done" if all(step_done(row) for row in rows) else "waiting"
+
+
+INVITE_AGAIN = ("What ended for a guardian when this rider was recorded as 18 or over isn't restored: their guardian access, "
+                "the consents they gave, and their entry on the rider's horses. The barn must invite the guardian again and, "
+                "once they accept, link them to this rider. Through that link they see the horses this rider owns again; "
+                "their consents must be given again.")
+LIMITS_BACK = ("Contact limits a guardian had set for this rider are in force again. Only a guardian linked to this rider can "
+               "lift one, so until the barn has invited and linked a guardian, nobody can.")
 
 
 async def guardians_to_invite_again(db, change: Dict[str, Any]) -> Optional[int]:

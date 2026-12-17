@@ -83,7 +83,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 act.outcome_override = "uncertain"   # the date is written; a profile's adulthood did not complete
         told = await corrections.tell(db, target, change, guardians_before=guardians_before, released=released)
         return {"ok": True, "user_id": user_id, "birthdate": change["birthdate"], "minor_status": change["minor_status"],
-                "notified": told, "adulthood": came_of_age}
+                "notified": told, "adulthood": came_of_age, "adulthood_step": corrections.step_answer(came_of_age)}
 
     @router.post(BASE + "/riders/{rider_id}")
     async def correct_rider_birthdate(rider_id: str, body: CorrectionIn, request: Request,
@@ -195,6 +195,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "linked_records_disagree": disagree, "adulthood": came_of_age,
                 "adulthood_step": ("done" if step_done else "waiting") if change["to_adult"] and step_profile_id else None,
                 "adulthood_undone": undone,
-                "guardian_access": corrections.INVITE_AGAIN if invite_again else None}
+                "guardian_access": corrections.INVITE_AGAIN if invite_again else None,
+                "contact_limits": corrections.LIMITS_BACK if undone.get("contact_limits_put_back") else None}
 
     return router

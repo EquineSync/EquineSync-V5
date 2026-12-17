@@ -605,15 +605,15 @@ def build_router(
             raise HTTPException(status_code=403, detail="Guardian user is not eligible")
         await _refuse_a_minor_guardian(db, guardian_user_id, barn_id)
 
-        existing = await db.guardian_links.find_one(
-            {
-                "barn_id": barn_id,
-                "student_profile_id": student_id,
-                "guardian_user_id": guardian_user_id,
-                "status": {"$ne": "revoked"},
-            },
-            {"_id": 0},
-        )
+        from core.adulthood import LINK_CONTINUING   # read when used: harnesses stub core modules
+        # A minor's link left at "continuing" (a guardian who stayed on for billing or horse care when the rider was
+        # recorded as 18 or over) holds no authority, so it doesn't stand in the way of a full one: it is replaced.
+        def standing(profile: Dict[str, Any]) -> Dict[str, Any]:
+            gone = ["revoked", LINK_CONTINUING] if requires_guardian(profile.get("minor_status")) else ["revoked"]
+            return {"barn_id": barn_id, "student_profile_id": student_id, "guardian_user_id": guardian_user_id,
+                    "status": {"$nin": gone}}
+
+        existing = await db.guardian_links.find_one(standing(student), {"_id": 0})
         if existing:
             return existing
 
@@ -671,10 +671,15 @@ def build_router(
                 raise HTTPException(409, 'The guardian membership source needs review.')
             for membership in memberships:
                 await fence(store, 'account_memberships', membership)
-            duplicate = await store.guardian_links.find_one({'barn_id': barn_id, 'student_profile_id': student_id,
-                'guardian_user_id': current_guardian_id, 'status': {'$ne': 'revoked'}}, {'_id': 0})
+            duplicate = await store.guardian_links.find_one(standing(current_student), {'_id': 0})
             if duplicate:
                 return duplicate
+            if requires_guardian(current_student.get('minor_status')):
+                now = _iso(_now_utc())
+                await store.guardian_links.update_many(
+                    {**standing(current_student), 'status': LINK_CONTINUING},
+                    {'$set': {'status': 'revoked', 'revoked_at': now, 'updated_at': now,
+                              'revoked_reason': 'replaced_by_new_guardian_link'}, '$inc': {'version': 1}})
             scopes = body.authority_scopes
             if requires_guardian(current_student.get('minor_status')) and scopes is not None:
                 if sorted({value.strip().upper() for value in scopes}) != _default_authority_scopes():

@@ -56,7 +56,6 @@ from core.minor_safety import (
     MINOR_STATUS_UNDER_13,
     STUDENT_PROFILE_COLLECTION,
     minor_status_from_birthdate,
-    normalize_minor_status,
 )
 
 ENV_VAR = "IDENTITY_FEATURES"
@@ -82,8 +81,9 @@ SCHEDULED = "scheduled"
 COMPLETING = "completing"
 COMPLETED = "completed"
 ENDED_AT_ADULTHOOD = "ended_at_adulthood"
-# On a case: the bands its completion replaced (accounts and rider rows), for a correction back to a minor.
-BEFORE_FIELD = "before_adult"
+LIMITS_ENDED_REASON = "rider_reached_adulthood"
+# On a case: the accounts and rider rows its completion turned adult, for a correction back to a minor. In no view.
+MADE_ADULT_FIELD = "made_adult"
 CONTINUATION_ENDED = "continuation_ended_by_rider"
 OWNER_FIELDS = ("owner_id", "primary_owner_id", "secondary_owner_ids", "owner_user_id", "owner_user_ids")
 _indexed = False
@@ -357,13 +357,16 @@ async def _unclaim(db, case: Dict[str, Any]) -> None:
 
 async def move_case(db, case: Dict[str, Any], on: date, *, reason: str, session=None) -> bool:
     """Schedule this case again on another date. What it had done goes into its history. Its id is a new one: each
-    notice is sent once per case id (_notify), so under the old id the notices nearer the new date would never go."""
+    notice is sent once per case id (_notify), so under the old id the notices nearer the new date would never go. A
+    guardian's answer for the old date isn't one for the new: they are asked again."""
     now = _iso_now()
-    earlier = {k: case[k] for k in ("id", "adult_on", "status", "notices", "outcome", "completed_at") if case.get(k)}
+    earlier = {k: case[k] for k in ("id", "adult_on", "status", "notices", "continuations", "outcome", "completed_at")
+               if case.get(k)}
     moved = await db[COLLECTION].update_one(
         {"id": case["id"], "status": case["status"]},
-        {"$set": {"id": f"adt_{uuid.uuid4().hex[:16]}", "adult_on": on.isoformat(), "status": SCHEDULED, "notices": {}},
-         "$unset": {"outcome": "", "completed_at": "", "completing_at": "", BEFORE_FIELD: ""},
+        {"$set": {"id": f"adt_{uuid.uuid4().hex[:16]}", "adult_on": on.isoformat(), "status": SCHEDULED, "notices": {},
+                  "continuations": {}},
+         "$unset": {"outcome": "", "completed_at": "", "completing_at": "", MADE_ADULT_FIELD: ""},
          "$push": {"history": {"action": "rescheduled", "reason": reason, "at": now, "earlier": earlier}}}, session=session)
     return moved.matched_count == 1
 
@@ -391,52 +394,56 @@ async def case_after_correction(db, profile: Dict[str, Any], *, birthdate: str, 
     return undone
 
 
-def _strictest(*bands: Any) -> str:
-    """The stricter of the minor bands given (the last one always is one)."""
-    known = [normalize_minor_status(b) for b in bands]
-    return MINOR_STATUS_UNDER_13 if MINOR_STATUS_UNDER_13 in known else MINOR_STATUS_MINOR_13_TO_17
-
-
 async def _undo_completion(db, case: Dict[str, Any], profile: Dict[str, Any], *, band: str, rider_id: str,
                            session) -> Dict[str, Any]:
     """What complete() set for someone who turns out to be a minor, put back: the accounts and rider rows it made
-    adult, and the contact limits it ended. An account or row whose own date says 18 or over is left as it is and
-    named, for support to correct. The band put back is the stricter of the corrected one and the one held before."""
-    pid, outcome, before = case["student_profile_id"], case.get("outcome") or {}, case.get(BEFORE_FIELD) or {}
-    held = {kind: {row.get("id"): row.get("minor_status") for row in before.get(kind) or []} for kind in ("accounts", "riders")}
+    adult, and the contact limits it ended. Each goes to the band the corrected date gives today, or to its own date's
+    where it has one. An account it can't put back (its own date says 18 or over, or something else made it adult) is
+    left as it is and named, for support. Counts and ids only: no names."""
+    pid, outcome, made = case["student_profile_id"], case.get("outcome") or {}, case.get(MADE_ADULT_FIELD)
     ids = {profile.get("linked_user_id")} | {row["id"] for row in await db.users.find(
         {"student_profile_id": pid}, {"_id": 0, "id": 1}, session=session).to_list(10)}
     done: Dict[str, Any] = {"accounts_put_back": [], "accounts_left_adult": [], "rider_ids_put_back": [],
                             "rider_ids_left_adult": [], "contact_limits_put_back": 0}
     for account in await db.users.find(
-            {"id": {"$in": sorted(i for i in ids if i)}, "minor_status": MINOR_STATUS_ADULT, "adult_since": case["adult_on"]},
-            {"_id": 0, "id": 1, "birthdate": 1}, session=session).to_list(20):
+            {"id": {"$in": sorted(i for i in ids if i)}, "minor_status": MINOR_STATUS_ADULT},
+            {"_id": 0, "id": 1, "birthdate": 1, "adult_since": 1}, session=session).to_list(20):
         own = minor_status_from_birthdate(account.get("birthdate"))
-        if own == MINOR_STATUS_ADULT:
+        # A completion before this change recorded no accounts: there its own date on the account is the only trace.
+        its_doing = account["id"] in (made.get("account_ids") or []) if made is not None \
+            else account.get("adult_since") == case["adult_on"]
+        if own == MINOR_STATUS_ADULT or not its_doing:
             done["accounts_left_adult"].append(account["id"])
             continue
-        dated = own in (MINOR_STATUS_UNDER_13, MINOR_STATUS_MINOR_13_TO_17)
-        back = own if dated else _strictest(held["accounts"].get(account["id"]), band)
+        back = own if own in (MINOR_STATUS_UNDER_13, MINOR_STATUS_MINOR_13_TO_17) else band
         ops: Dict[str, Any] = {"$set": {"minor_status": back}, "$unset": {"adult_since": ""}}
-        if dated and back == MINOR_STATUS_UNDER_13:
+        if back == MINOR_STATUS_UNDER_13 and own == back:
             ops["$set"][AGE_BASIS_FIELD] = AGE_BASIS_BIRTHDATE
         await db.users.update_one({"id": account["id"]}, ops, session=session)
         done["accounts_put_back"].append(account["id"])
-    rows = [r for r in outcome.get("rider_ids_updated") or [] if r != rider_id]
-    for row in await db.riders.find({"id": {"$in": rows}, "student_profile_id": pid, "minor_status": MINOR_STATUS_ADULT},
+    rows = {*(outcome.get("rider_ids_updated") or []), *((made or {}).get("rider_ids") or [])} - {rider_id}
+    for row in await db.riders.find({"id": {"$in": sorted(rows)}, "student_profile_id": pid, "minor_status": MINOR_STATUS_ADULT},
                                     {"_id": 0, "id": 1, "birthdate": 1}, session=session).to_list(20):
         own = minor_status_from_birthdate(row.get("birthdate"))
         if own == MINOR_STATUS_ADULT:
             done["rider_ids_left_adult"].append(row["id"])
             continue
+        back = own if own in (MINOR_STATUS_UNDER_13, MINOR_STATUS_MINOR_13_TO_17) else band
         await db.riders.update_one({"id": row["id"]}, {"$set": {
-            "minor_status": _strictest(held["riders"].get(row["id"]), own, band), "age": None,
-            "updated_at": _iso_now()}}, session=session)
+            "minor_status": back, "age": None, "updated_at": _iso_now()}}, session=session)
         done["rider_ids_put_back"].append(row["id"])
-    limits = await db[RESTRICTIONS].update_many(
-        {"id": {"$in": outcome.get("ended_restriction_ids") or []}, "student_profile_id": pid, "status": ENDED_AT_ADULTHOOD},
-        {"$set": {"status": "active"}, "$unset": {"ended_at": "", "ended_reason": ""}}, session=session)
-    done["contact_limits_put_back"] = limits.modified_count
+    limits = db[RESTRICTIONS]
+    for limit in await limits.find(
+            {"id": {"$in": outcome.get("ended_restriction_ids") or []}, "student_profile_id": pid,
+             "status": ENDED_AT_ADULTHOOD, "ended_reason": LIMITS_ENDED_REASON},
+            {"_id": 0, "id": 1, "scope": 1, "adult_user_id": 1}, session=session).to_list(200):
+        same = {"student_profile_id": pid, "status": "active", "scope": limit.get("scope"),
+                "adult_user_id": limit.get("adult_user_id")}
+        if await limits.find_one(same, {"_id": 1}, session=session):
+            continue   # a newer limit on the same person stands already
+        await limits.update_one({"id": limit["id"]}, {"$set": {"status": "active"},
+                                                      "$unset": {"ended_at": "", "ended_reason": ""}}, session=session)
+        done["contact_limits_put_back"] += 1
     return done
 
 
@@ -468,10 +475,12 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
             await move_case(db, case, on, reason="profile_date_says_minor")
             return None
     riders = await rider_user_ids(db, profile)
-    if case.get(BEFORE_FIELD) is None:   # what a correction back to a minor puts back; in no view
-        await db[COLLECTION].update_one({"id": case["id"], BEFORE_FIELD: {"$exists": False}}, {"$set": {BEFORE_FIELD: {
-            "accounts": await db.users.find({"id": {"$in": riders}}, {"_id": 0, "id": 1, "minor_status": 1}).to_list(20),
-            "riders": await db.riders.find({"student_profile_id": pid}, {"_id": 0, "id": 1, "minor_status": 1}).to_list(20)}}})
+    if case.get(MADE_ADULT_FIELD) is None:   # before the first change, so a run after a crash doesn't lose any
+        minors = {"minor_status": {"$ne": MINOR_STATUS_ADULT}}
+        accounts = await db.users.find({"id": {"$in": riders}, **minors}, {"_id": 0, "id": 1}).to_list(20)
+        rows = await db.riders.find({"student_profile_id": pid, **minors}, {"_id": 0, "id": 1}).to_list(20)
+        await db[COLLECTION].update_one({"id": case["id"], MADE_ADULT_FIELD: {"$exists": False}}, {"$set": {
+            MADE_ADULT_FIELD: {"account_ids": [r["id"] for r in accounts], "rider_ids": [r["id"] for r in rows]}}})
     adult: Dict[str, Any] = {"minor_status": MINOR_STATUS_ADULT, "minor_status_source": "adulthood_transition",
                              "adult_since": case["adult_on"], "updated_at": now}
     if mark is None:
@@ -530,7 +539,7 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
         {"_id": 0, "id": 1, "adult_user_id": 1, "status": 1}).to_list(200)
     await db[RESTRICTIONS].update_many(
         {"student_profile_id": pid, "status": "active"},
-        {"$set": {"status": ENDED_AT_ADULTHOOD, "ended_at": now, "ended_reason": "rider_reached_adulthood"}})
+        {"$set": {"status": ENDED_AT_ADULTHOOD, "ended_at": now, "ended_reason": LIMITS_ENDED_REASON}})
     names = []
     for row in restrictions:
         person = await db.users.find_one({"id": row["adult_user_id"]}, {"_id": 0, "full_name": 1}) \
