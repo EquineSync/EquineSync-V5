@@ -10,6 +10,9 @@ import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 // return true only after its own validation/confirmation and known outcome.
 // isEmptyCopy(saved), optional: whether a kept copy holds nothing to bring back. Such a copy is not restored or
 // announced, and the kept copy then follows the form back to empty, so cleared or sent words do not return.
+// The statuses in which a draft is never ready, whatever else holds.
+const NOT_READY = ["preparing", "unavailable", "error", "conflict", "locked", "completed"];
+
 export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, draftId, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, isEmptyCopy, onDiscard, onLock }) {
   const auth = useAuth();
   const user = auth?.user;
@@ -66,7 +69,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     if (!adapter || !userId) { setState({ status: "unavailable", error: "Private recovery is not available for this form in the current session.", restored: false, ready: false }); return undefined; }
     const current = new ProtectedDraftSession({ api, onState: (change) => {
       if (alive && change.status === "locked") { participantHandoff.current = null; setConflicts(null); callbacks.current.onLock?.(); }
-      if (alive) setState((old) => ({ ...old, ...change, ready: opened.current === current && choosing.current !== current && !["preparing", "unavailable", "error", "conflict", "locked", "completed"].includes(change.status) }));
+      if (alive) setState((old) => ({ ...old, ...change, ready: opened.current === current && choosing.current !== current && !NOT_READY.includes(change.status) }));
     } });
     session.current = current;
     setState({ status: "preparing", error: null, restored: false, ready: false });
@@ -138,6 +141,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       await createParticipantPreparation(current,next);
     }
     await current.flush();
+    if (choosing.current === current) throw new Error("Private recovery is unavailable. Keep this page open; the action has not been submitted.");   // a choice started meanwhile
     if (accountAcknowledgement) {
       // Consequential online callers may require the exact private reference
       // acknowledged before their domain command can change its source.
@@ -203,7 +207,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const chooseConflict = useCallback(async (id) => {
     const current = session.current;
     const available = () => current && current === session.current && !current.locked && !current.sealing;
-    if (!available()) return;
+    if (!available() || choosing.current === current) return;   // a second click can't end the first choice's hold
     choosing.current = current;
     setState((old) => ({ ...old, ready: false }));
     try {
@@ -214,7 +218,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       setConflicts(null); setState((old) => ({ ...old, restored: true, ready: true, retainedCopies: true }));
     } catch (error) {
       if (available()) setState((old) => ({ ...old, error: error.message || "The retained copy could not be selected.",
-        ready: opened.current === current && !current.conflicted }));
+        ready: opened.current === current && !current.conflicted && !NOT_READY.includes(old.status) }));
     } finally {
       if (choosing.current === current) choosing.current = null;
     }
