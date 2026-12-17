@@ -210,13 +210,16 @@ rows, add its switch to `TEST_ENV_DEFAULTS`.
 
 In a sandbox with no MongoDB at all (no service, no binary — not just a
 misconfigured connection string), the FIRST test that touches the app pays a
-fixed ~215s tax, even a test with zero MongoDB dependency of its own. Cause:
+fixed ~280s tax, even a test with zero MongoDB dependency of its own. Cause:
 `conftest.py`'s autouse, session-scoped `keep_app_client_open`/`app_client`
 fixture boots the real FastAPI app once per session, which runs its real
 `on_startup()` — several independent index-creation/provisioning blocks, each
 retrying against Motor's default 30s server-selection timeout with no
-internal backoff. Confirmed: 7 distinct real timeouts, ~215s total, present
-in a Mongo-less sandbox regardless of whether PR #30's CI reachability gate
+internal backoff, so each new independent block adds about 30s. First
+confirmed as 7 distinct real timeouts, ~215s total; measured again on 17 Dec
+2026 with one test and MongoDB stopped: 254s of pytest time on `main` at
+`719c78940`, and 280s with the `barn_ids` block (the unique index on
+`barns.id`) added. Present in a Mongo-less sandbox regardless of whether PR #30's CI reachability gate
 exists (that gate governs how CI classifies an unreachable MongoDB — pass,
 skip, or hard-fail — not how long `on_startup()` itself takes to give up).
 Against a reachable MongoDB (real CI's `mongo:7` service included), the same
