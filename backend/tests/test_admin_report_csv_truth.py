@@ -10,6 +10,12 @@ subscriptions by `tier`, a field no subscription writer sets, so every plan read
 * CT5  a breakdown that stops halfway leaves none of its lines, which would read as the whole of it.
 * CT6  the export's audit row says whether anything was missing.
 * CT7  a Stripe-shaped plan or status never reaches the file.
+* CT8  groups that end up under one label are added together, in the file and on the screen: a facility with no
+       stored status counts as active beside the ones stored as active.
+* CT9  the file and the screen give the same number for every metric both of them have.
+* CT10 only what is inside the window counts as new.
+       And only a person waiting for review, or a refused action, counts as one.
+* CT11 the file is named after the window that was read, not after the text that asked for it.
 """
 from __future__ import annotations
 
@@ -161,3 +167,83 @@ def test_ct7_a_stripe_shaped_label_never_reaches_the_file(field):
     assert planted not in r.text and "PLANT" not in r.text
     prefix = {"plan_tier_code": "tier_", "status": "status_"}[field]
     assert len([line for line in r.text.splitlines() if line.startswith(prefix)]) == 1, "the line is still there"
+
+
+def _screen(db, kind: str) -> dict:
+    r = _client(db).get(f"/api/admin/portal/reports/{kind}?window=30d")
+    assert r.status_code == 200, r.text[:300]
+    return r.json()
+
+
+def _mixed():
+    """Labels that meet: no status beside a stored one, and two Stripe-shaped plans that scrub to one label."""
+    db = _seeded()
+    barn, sub = db.barns.rows[0], db.subscriptions.rows[0]
+    db.barns.rows[:] = [{**barn, "id": "b1", "status": None}, {**barn, "id": "b2", "status": None},
+                        {**barn, "id": "b3", "status": "active"}, {**barn, "id": "b4", "status": "suspended"}]
+    db.subscriptions.rows[:] = [
+        {**sub, "id": "s1", "status": None, "plan_tier_code": "sub_PLANT0123456789abcdef"},
+        {**sub, "id": "s2", "status": "unknown", "plan_tier_code": "sub_PLANT9876543210fedcba"},
+        {**sub, "id": "s3", "status": "active", "plan_tier_code": "professional"}]
+    return db
+
+
+def test_ct8_the_file_adds_groups_under_one_label_together():
+    status = {k: v for k, v in _report(_mixed(), "facilities").items() if k.startswith("status_")}
+    assert status == {"status_active": "3", "status_suspended": "1"}
+
+
+def test_ct8_the_screen_adds_groups_under_one_label_together():
+    assert _screen(_mixed(), "facilities")["facilities_by_status"] == {"active": 3, "suspended": 1}
+    plans = _screen(_mixed(), "subscriptions")
+    assert plans["by_status"] == {"unknown": 2, "active": 1}
+    assert plans["by_tier"]["professional"] == 1 and sorted(plans["by_tier"].values()) == [1, 2]
+    assert "PLANT" not in str(plans), "a Stripe-shaped plan is scrubbed on the screen as it is in the file"
+
+
+# The report, then the screen's plain numbers and its breakdowns, each with the name the file gives it.
+SHARED = [
+    ("usage", {name: f"{name}_30d" for name in ("new_users", "new_facilities", "new_horses", "audit_events",
+                                                "denied_events", "new_support_tickets")}, {}),
+    ("subscriptions", {"total": "total_subscriptions", "new_in_window": "new_subscriptions_30d"},
+     {"by_status": "status_", "by_tier": "tier_"}),
+    ("facilities", {"total_facilities": "total_facilities", "new_facilities_in_window": "new_facilities_30d"},
+     {"facilities_by_status": "status_"}),
+]
+
+
+@pytest.mark.parametrize("kind,numbers,breakdowns", SHARED, ids=[s[0] for s in SHARED])
+def test_ct9_the_file_and_the_screen_agree(kind, numbers, breakdowns):
+    db = _mixed()
+    screen = _screen(db, kind)
+    shown = {in_file: str(screen[name]) for name, in_file in numbers.items()}
+    for name, prefix in breakdowns.items():
+        shown.update({f"{prefix}{label}": str(n) for label, n in screen[name].items()})
+    assert _report(db, kind) == shown
+
+
+def test_ct10_only_what_is_inside_the_window_is_new():
+    db = _seeded()
+    before = _report(db, "users")
+    db.users.rows.append({**db.users.rows[-1], "id": "old", "created_at": "2001-01-01T00:00:00+00:00"})
+    after = _report(db, "users")
+    assert int(after["total_users"]) == int(before["total_users"]) + 1
+    assert after["new_users_30d"] == before["new_users_30d"] == "1"
+
+
+def test_ct10_only_people_waiting_and_refused_actions_are_counted_as_such():
+    db = _seeded()
+    person = db.users.rows[-1]
+    db.users.rows.append({**person, "id": "waiting", "role_status": "pending_review"})
+    db.audit_log.rows[:] = [{"id": f"a{i}", "ts": person["created_at"], "outcome": outcome}
+                            for i, outcome in enumerate(("success", "success", "denied"))]
+    assert _report(db, "users")["pending_review_users"] == "1"
+    usage = _report(db, "usage")
+    assert (usage["audit_events_30d"], usage["denied_events_30d"]) == ("3", "1")
+
+
+def test_ct11_the_file_is_named_after_the_window_that_was_read():
+    r = _client(_seeded()).get("/api/admin/portal/reports/export.csv?type=users&window=30D%0A")
+    assert r.status_code == 200
+    assert r.headers["content-disposition"] == 'attachment; filename="equinesync-users-30d.csv"'
+    assert "new_users_30d," in r.text
