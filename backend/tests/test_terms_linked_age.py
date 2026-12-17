@@ -183,3 +183,53 @@ def test_the_linked_age_never_leaves_in_a_response():
     user = {"id": "u1", "full_name": "U", terms_prompt.LINKED_AGE: "minor_13_to_17"}
     assert terms_prompt.LINKED_AGE in USER_SECRET_FIELDS
     assert _user_safe(user) == {"id": "u1", "full_name": "U"}
+
+
+# ------------------------------------------------------------------ accepting an invitation (#1587 PR 3, #2084)
+
+def _invitation(db, email, barn="linked_age_invite_barn", role="rider"):
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+    from routes.invites import hash_token
+    if not db.barns.find_one({"id": barn}):
+        db.barns.insert_one({"id": barn, "name": "Invite Barn", "status": "active", "timezone": "America/Denver"})
+    token = uuid4().hex
+    db.invites.insert_one({"id": f"inv_{uuid4().hex[:8]}", "token_hash": hash_token(token), "email": email,
+                           "full_name": "Invited", "role": role, "barn_id": barn, "status": "pending",
+                           "invited_by_id": "inviter", "invited_by_name": "Inviter",
+                           "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
+    return token
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_an_existing_login_whose_age_is_only_on_its_profile_is_not_asked_on_an_invitation(
+        client, isolated_app_database, monkeypatch, reads, fails):
+    """With account_terms on, an existing account agrees on the invitation's form unless it is a child's own login. A
+    login whose own row records no age reads its profile's age here too; a read that fails asks nobody and records
+    nothing, and the person is asked at sign-in later if they are an adult."""
+    from core.auth import hash_pwd
+    monkeypatch.setenv("IDENTITY_FEATURES", "unrelated_switch, account_terms")
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    db = isolated_app_database
+    _login(db, "invited_teen", profile={"birthdate": TEEN})
+    db.users.update_one({"id": "invited_teen"}, {"$set": {"password_hash": hash_pwd("longenough1")}})
+    reads.fail = fails
+    token = _invitation(db, "invited_teen@example.test")
+    r = client.post("/api/invites/accept", json={"token": token, "password": "longenough1"})
+    assert r.status_code == 200, r.text                                      # not asked for an agreement
+    assert "terms_acceptance" not in db.users.find_one({"id": "invited_teen"})
+    assert "_terms_linked_age" not in r.json()["user"]
+    assert reads.seen == ["invited_teen"]
+
+
+def test_an_existing_adult_by_its_profile_is_still_asked_on_an_invitation(client, isolated_app_database, monkeypatch,
+                                                                          reads):
+    from core.auth import hash_pwd
+    monkeypatch.setenv("IDENTITY_FEATURES", "unrelated_switch, account_terms")
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    db = isolated_app_database
+    _login(db, "invited_adult", profile={"birthdate": ADULT})
+    db.users.update_one({"id": "invited_adult"}, {"$set": {"password_hash": hash_pwd("longenough1")}})
+    token = _invitation(db, "invited_adult@example.test")
+    r = client.post("/api/invites/accept", json={"token": token, "password": "longenough1", **CURRENT})
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "agreements_required", r.text
