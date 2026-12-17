@@ -132,7 +132,8 @@ def test_switch_on_a_new_account_that_did_not_show_the_current_versions_creates_
         rules.TERMS_VERSION, rules.PRIVACY_VERSION)
     assert _untouched(db, token, "new@example.com")
     blocked = db.audit_log.find_one({"action": "invite.accept_blocked"})
-    assert blocked["metadata"]["reason_code"] == "legal_versions_changed"
+    assert blocked["metadata"]["reason_code"] == "legal_versions_changed" and blocked["status_code"] == 409
+    assert blocked["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID          # never the inviting barn
 
 
 @pytest.mark.parametrize(("choices", "missing"), [
@@ -151,7 +152,8 @@ def test_switch_on_each_document_needs_its_own_yes(client, isolated_app_database
     assert r.json()["detail"] == rules.agreements_refusal(missing)
     assert _untouched(db, token, "new@example.com")
     blocked = db.audit_log.find_one({"action": "invite.accept_blocked"})
-    assert blocked["metadata"]["reason_code"] == "agreements_required"
+    assert blocked["metadata"]["reason_code"] == "agreements_required" and blocked["status_code"] == 422
+    assert blocked["barn_id"] == audit.PLATFORM_AUDIT_BARN_ID
 
 
 def test_switch_on_the_versions_are_checked_before_the_yeses(client, isolated_app_database, monkeypatch):
@@ -206,6 +208,10 @@ def test_switch_on_an_existing_account_gives_its_password_first_then_agrees(clie
     assert db.invites.find_one({"token_hash": hash_token(token)})["status"] == "pending"
     assert db.account_memberships.find_one({"user_id": "old_owner", "barn_id": BARN}) is None
     assert "terms_acceptance" not in db.users.find_one({"id": "old_owner"})
+    # The refusal after the password is the person's own (their export reads it), and is filed under neither their
+    # home barn nor the inviting one (the review of PR 3).
+    blocked = db.audit_log.find_one({"action": "invite.accept_blocked"})
+    assert (blocked["actor_user_id"], blocked["barn_id"]) == ("old_owner", audit.PLATFORM_AUDIT_BARN_ID)
     r = _accept(client, token, **AGREED)
     assert r.status_code == 200, r.text
     record = db.users.find_one({"id": "old_owner"})["terms_acceptance"]
@@ -259,3 +265,43 @@ def test_switch_off_an_existing_account_accepts_as_on_main_and_an_agreement_to_t
     assert "terms_acceptance" not in db.users.find_one({"id": "old_owner"})
     assert _accept(client, _invite(db, email), **AGREED).status_code == 200
     assert db.users.find_one({"id": "old_owner"})["terms_acceptance"]["source"] == "invitation"
+
+
+def test_switch_on_an_existing_account_that_did_not_show_the_current_versions_joins_nothing(
+        client, isolated_app_database, monkeypatch, earlier_versions):
+    _on(monkeypatch)
+    db = isolated_app_database
+    _barn(db)
+    email = _existing(db)
+    token = _invite(db, email)
+    r = _accept(client, token, **YES, **STALE)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "legal_versions_changed", r.text
+    assert db.invites.find_one({"token_hash": hash_token(token)})["status"] == "pending"
+    assert db.account_memberships.find_one({"user_id": "old_owner", "barn_id": BARN}) is None
+    assert "terms_acceptance" not in db.users.find_one({"id": "old_owner"})
+
+
+def test_an_existing_account_that_agreed_already_records_it_again(client, isolated_app_database, monkeypatch):
+    _on(monkeypatch)
+    db = isolated_app_database
+    _barn(db)
+    email = _existing(db)
+    assert _accept(client, _invite(db, email), **AGREED).status_code == 200
+    assert _accept(client, _invite(db, email), **AGREED).status_code == 200
+    assert db.users.find_one({"id": "old_owner"})["terms_acceptance"]["prior_state"] == "current"
+
+
+def test_switch_on_an_existing_rider_with_no_age_records_nothing_until_they_agree(
+        client, isolated_app_database, monkeypatch):
+    """The agreement is asked before the age the form gives is written."""
+    _on(monkeypatch)
+    db = isolated_app_database
+    _barn(db)
+    email = _existing(db, uid="ageless_rider", role="rider", birthdate=None, minor_status=None)
+    token = _invite(db, email, role="rider")
+    r = _accept(client, token, **CURRENT, birthdate=ADULT)
+    assert r.status_code == 422 and r.json()["detail"]["code"] == "agreements_required", r.text
+    assert db.users.find_one({"id": "ageless_rider"}).get("birthdate") is None
+    r = _accept(client, token, **AGREED, birthdate=ADULT)
+    assert r.status_code == 200, r.text
+    assert db.users.find_one({"id": "ageless_rider"})["birthdate"] == ADULT

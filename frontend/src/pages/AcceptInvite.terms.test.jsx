@@ -6,7 +6,7 @@
 // main and sends nothing new.
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
 import { toast } from "sonner";
 import AcceptInvite from "./AcceptInvite";
 import {
@@ -150,4 +150,35 @@ test("a missing yes is answered in the server's words", async () => {
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
     "Please agree to the Terms of Service and the Privacy Policy to continue."));
   expect(screen.queryByTestId("accept-terms-error")).toBeNull();
+});
+
+test("a page that wasn't asked but is refused for the versions says to reload, and stays shut", async () => {
+  // Loaded before the switch went on, or answered by an older server mid-deploy: the page sent no versions.
+  api.get.mockResolvedValue(invite(false));
+  api.post.mockRejectedValue(refusal(TERMS_VERSION, PRIVACY_VERSION));
+  show();
+  await screen.findByTestId("accept-form");
+  passwords();
+  fireEvent.submit(screen.getByTestId("accept-form"));
+  expect(await screen.findByTestId("accept-terms-error")).toHaveTextContent(LEGAL_VERSIONS_CHANGED_ON_WEB);
+  expect(screen.getByTestId("accept-terms-reload")).toHaveAttribute("href", "/accept-invite?token=t1");
+  expect(screen.getByTestId("accept-submit")).toBeDisabled();
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+test("another invitation opened in the same page starts with both boxes unticked", async () => {
+  api.get.mockResolvedValue(invite(true));
+  render(
+    <MemoryRouter initialEntries={["/accept-invite?token=t1"]}>
+      <Routes>
+        <Route path="/accept-invite" element={<><AcceptInvite /><Link to="/accept-invite?token=t2" data-testid="next-link">next</Link></>} />
+      </Routes>
+    </MemoryRouter>);
+  await screen.findByTestId("accept-terms");
+  agree();
+  expect(screen.getByTestId("accept-terms")).toBeChecked();
+  fireEvent.click(screen.getByTestId("next-link"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/invites/verify?token=t2"));
+  expect(await screen.findByTestId("accept-terms")).not.toBeChecked();
+  expect(screen.getByTestId("accept-privacy")).not.toBeChecked();
 });
