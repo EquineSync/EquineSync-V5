@@ -20,7 +20,7 @@ from test_horse_documents_a9 import _signup  # noqa: E402
 
 TAG = "_emergency_clause_test"
 BLANKS = {"default_approval_limit": 1500, "default_approvers": ["owner", "manager"], "alternate_contact": True,
-          "exclude_listed_providers": True, "include_euthanasia": False, "reimbursement_days": 30,
+          "exclude_listed_providers": False, "include_euthanasia": False, "reimbursement_days": 30,
           "gross_negligence_exception": True, "default_after_sale": True, "printed_copy": True}
 TRAINER_BLANKS = {k: v for k, v in BLANKS.items() if k != "default_approvers"}
 
@@ -118,8 +118,9 @@ def test_a_barn_manager_previews_saves_and_a_changed_blank_is_a_new_version(clie
     assert second["version"] == 2 and "within 14 days of invoice." in second["paragraphs"][4]
     assert db[records.VERSIONS].count_documents({"party_id": world["bid"]}) == 2
     assert db[records.VERSIONS].find_one({"id": first["id"]})["blanks"]["reimbursement_days"] == 30   # kept as it was
-    saved = [c for c in audit if c["action"] == "care.emergency_clause_saved"]
+    saved = [c for c in audit if c["action"] == "care.emergency_clause_saved.intent"]
     assert [c["metadata"]["version"] for c in saved] == [1, 2]
+    assert [c["outcome"] for c in audit if c["action"] == "care.emergency_clause_saved"] == ["success", "success"]
 
 
 def test_a_trainer_fills_in_their_own(client, world):
@@ -181,7 +182,7 @@ def test_a_client_is_asked_for_their_barns_and_trainers_current_versions_and_app
         "user_name": "Olive Owner", "ip": "testclient"}
     assert _approve(client, world["owner"], barn_v).status_code == 200             # again: recorded once
     assert db[records.APPROVALS].count_documents({"clause_id": barn_v["id"]}) == 1
-    approved = [c for c in audit if c["action"] == "care.emergency_clause_approved"]
+    approved = [c for c in audit if c["action"] == "care.emergency_clause_approved.intent"]
     assert len(approved) == 1 and approved[0]["metadata"]["version"] == 1
     mine = client.get("/api/emergency-care-clause/mine", headers=world["mgr"]).json()
     assert mine["approvals"] == [{"user_id": world["owner_id"], "user_name": "Olive Owner",
@@ -247,7 +248,7 @@ def test_an_active_trainer_client_is_asked_for_that_trainers_clause(client, worl
     trainer_v = _save(client, world["trainer"], TRAINER_BLANKS).json()["current"]
     assert _waiting(client, world["stranger"]) == []
     db.trainer_client_links.insert_one({"id": "tcl_1", "barn_id": world["bid"], "trainer_user_id": world["trainer_id"],
-                                        "client_user_id": world["stranger_id"], "state": "invited", TAG: True})
+                                        "client_user_id": world["stranger_id"], "state": "invited", "live": True, TAG: True})
     assert _waiting(client, world["stranger"]) == []                                  # only an accepted link
     db.trainer_client_links.update_one({"id": "tcl_1"}, {"$set": {"state": "active"}})
     assert [v["id"] for v in _waiting(client, world["stranger"])] == [trainer_v["id"]]
@@ -364,9 +365,12 @@ def test_a_barn_kept_in_the_older_record_is_found(client, world):
     assert saved.json()["current"]["party_name"] == "Legacy Meadow"
 
 
-def test_a_save_that_loses_a_race_is_refused_and_leaves_one_audit_row_for_that_version(client, world, monkeypatch):
+def test_each_save_attempt_has_its_own_audit_rows_and_outcome(client, world, monkeypatch):
+    """The lead (#2098): an audit row keyed by version number could name words never stored. Each attempt has its own
+    intent and outcome (audit.required_action); the version row's own _id refuses the loser of a race."""
     db = world["db"]
     first = _save(client, world["mgr"]).json()["current"]
+    assert db[records.VERSIONS].find_one({"id": first["id"]})["_id"] == f"barn:{world['bid']}:1"
     assert _save(client, world["mgr"], {**BLANKS, "reimbursement_days": 14}).json()["current"]["version"] == 2
     real = records.current_version
 
@@ -378,5 +382,105 @@ def test_a_save_that_loses_a_race_is_refused_and_leaves_one_audit_row_for_that_v
     assert lost.status_code == 409
     monkeypatch.setattr(records, "current_version", real)
     assert db[records.VERSIONS].count_documents({"party_id": world["bid"]}) == 2
-    assert db.audit_log.count_documents({"action": "care.emergency_clause_saved", "metadata.version": 2}) == 1
+    intents = list(db.audit_log.find({"action": "care.emergency_clause_saved.intent", "metadata.version": 2}, {"_id": 0}))
+    assert len(intents) == 2 and len({i["metadata"]["action_id"] for i in intents}) == 2
+    outcomes = {o["metadata"]["action_id"]: o["outcome"] for o in db.audit_log.find(
+        {"action": "care.emergency_clause_saved", "metadata.phase": "outcome"}, {"_id": 0})}
+    by_days = {i["metadata"]["sha256"]: outcomes[i["metadata"]["action_id"]] for i in intents}
+    stored = db[records.VERSIONS].find_one({"party_id": world["bid"], "version": 2})["sha256"]
+    assert by_days[stored] == "success" and sorted(by_days.values()) == ["refused", "success"]
+    assert {i["barn_id"] for i in intents} == {world["bid"]}                       # the barn's own log
+
+
+def test_a_trainers_clause_is_logged_by_the_platform_not_a_clients_barn(client, world):
+    db = world["db"]
+    version = _save(client, world["trainer"], TRAINER_BLANKS).json()["current"]
+    assert _approve(client, world["owner"], version).status_code == 200
+    rows = list(db.audit_log.find({"action": {"$regex": "^care\\.emergency_clause_"}}, {"_id": 0, "action": 1, "barn_id": 1}))
+    assert rows and {r["barn_id"] for r in rows} == {"platform"}
+    approval = db[records.APPROVALS].find_one({"clause_id": version["id"]})
+    assert approval["_id"] == f"{version['id']}:{world['owner_id']}"
+
+
+def test_a_client_gets_only_what_the_card_shows(client, world):
+    _save(client, world["mgr"])
+    waiting = _waiting(client, world["owner"])
+    assert set(waiting[0]) == {"id", "party", "party_id", "party_name", "version", "title", "paragraphs", "sha256"}
+
+
+def test_not_listed_as_excluded_is_refused_until_the_vet_lists_exist(client, world):
+    assert _save(client, world["mgr"], {**BLANKS, "exclude_listed_providers": True}).status_code == 422
+    without = {k: v for k, v in BLANKS.items() if k != "exclude_listed_providers"}
+    saved = _save(client, world["mgr"], without).json()["current"]
+    assert saved["blanks"]["exclude_listed_providers"] is False
+    assert "not listed as excluded" not in saved["paragraphs"][2]
+
+
+@pytest.mark.parametrize("gone", ["left", "not-a-trainer"])
+def test_a_trainer_who_left_or_is_no_longer_a_trainer_asks_nobody(client, world, gone):
+    db = world["db"]
+    _save(client, world["trainer"], TRAINER_BLANKS)
+    db.trainer_client_links.insert_one({"id": "tcl_gone", "barn_id": world["bid"], "trainer_user_id": world["trainer_id"],
+                                        "client_user_id": world["stranger_id"], "state": "active", "live": True, TAG: True})
+    assert {v["party"] for v in _waiting(client, world["owner"])} == {"trainer"}     # named on the horse
+    assert {v["party"] for v in _waiting(client, world["stranger"])} == {"trainer"}  # through the link
+    change = {"barn_id": "barn_elsewhere"} if gone == "left" else {"role": "horse_owner"}
+    db.users.update_one({"id": world["trainer_id"]}, {"$set": change})
+    assert _waiting(client, world["owner"]) == []
+    assert _waiting(client, world["stranger"]) == []
+
+
+def test_a_child_whose_age_is_only_on_a_linked_profile_isnt_asked_through_a_trainer_link(client, world):
+    db = world["db"]
+    _save(client, world["trainer"], TRAINER_BLANKS)
+    db.trainer_client_links.insert_one({"id": "tcl_kid", "barn_id": world["bid"], "trainer_user_id": world["trainer_id"],
+                                        "client_user_id": world["stranger_id"], "state": "active", "live": True, TAG: True})
+    assert [v["party"] for v in _waiting(client, world["stranger"])] == ["trainer"]
+    db.riders.insert_one({"id": "rider_kid", "barn_id": "barn_elsewhere", "linked_user_id": world["stranger_id"],
+                          "birthdate": "2012-03-01", TAG: True})            # another barn's profile: only the login's age
+    assert _waiting(client, world["stranger"]) == []
+
+
+def test_a_manager_working_at_another_barn_isnt_asked_about_the_barn_they_manage(client, world):
+    db = world["db"]
+    _save(client, world["mgr"])
+    db.horses.insert_one({"id": f"horse_ecc_{uuid.uuid4().hex[:8]}", "barn_id": world["bid"], "name": "Mine",
+                          "status": "active", "owner_id": world["mgr_id"], TAG: True})
+    db.account_memberships.insert_one({"id": "m_ecc", "user_id": world["mgr_id"], "barn_id": world["bid"],
+                                       "account_id": world["bid"], "account_type": "facility", "role": "barn_manager",
+                                       "membership_status": "active", TAG: True})
+    db.users.update_one({"id": world["mgr_id"]}, {"$set": {"barn_id": world["other_bid"]}})   # working elsewhere now
+    assert _waiting(client, world["mgr"]) == []
+
+
+def test_the_deletion_page_says_approvals_and_saved_versions_are_kept():
+    from core.account_lifecycle import DELETION_PREVIEW
+    kept = next(s for s in DELETION_PREVIEW if s["kind"] == "kept")["items"]
+    line = [i for i in kept if i.startswith("If you approved a barn's or a trainer's emergency veterinary care clause")]
+    assert len(line) == 1 and "internet address" in line[0] and "your name stays on each version you saved" in line[0]
+
+
+def test_only_a_barn_or_trainer_with_a_current_unapproved_clause_is_checked_and_one_horse_proves_it(client, world, monkeypatch):
+    """The lead (#2098): drop parties with no current clause, or one already approved, before checking any standing,
+    and stop at the first horse that proves each one."""
+    db = world["db"]
+    for n in range(4):
+        db.horses.insert_one({"id": f"horse_ecc_many_{n}", "barn_id": world["bid"], "name": f"Many {n}", "status": "active",
+                              "owner_id": world["owner_id"], TAG: True})
+    from core import care_item_instructions as cii
+    real, calls = cii.owner_side_basis, []
+
+    async def counted(*args, **kwargs):
+        calls.append(args[2]["id"])
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(cii, "owner_side_basis", counted)
+    assert _waiting(client, world["owner"]) == [] and calls == []                   # no clause anywhere: nothing checked
+    version = _save(client, world["mgr"]).json()["current"]
+    calls.clear()
+    assert [v["party"] for v in _waiting(client, world["owner"])] == ["barn"] and len(calls) == 1
+    assert _approve(client, world["owner"], version).status_code == 200
+    calls.clear()
+    assert _waiting(client, world["owner"]) == [] and calls == []                   # approved: nothing checked
+
 

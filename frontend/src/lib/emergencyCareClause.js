@@ -5,9 +5,10 @@ import { api } from "./api";
 export const CLAUSE_PAGE = "/emergency-care-clause";
 
 // The yes/no blanks, each naming the paragraph it changes. Nothing is chosen for a barn or trainer until they choose.
+// "Not listed as excluded" (paragraph 3) isn't offered until owners can list approved and excluded vets (#1588): it is
+// sent as left out, and the server refuses it.
 export const CLAUSE_CHOICES = [
   { key: "alternate_contact", label: "Name the owner's alternate contact", where: "paragraphs 2 and 3" },
-  { key: "exclude_listed_providers", label: "Never call a vet the owner has listed as excluded", where: "paragraph 3" },
   { key: "include_euthanasia", label: "Include the humane-euthanasia paragraph", where: "paragraph 4" },
   { key: "gross_negligence_exception", label: "Except gross negligence and willful misconduct from your protection", where: "paragraph 7" },
   { key: "default_after_sale", label: "Use your default limit after a sale, until the new owner records instructions", where: "paragraph 8" },
@@ -38,7 +39,7 @@ export const blanksFrom = (form, party) => {
   const days = daysOf(form.reimbursement_days);
   if (!amount || amount <= 0 || !days || days < 1 || days > 365) return null;
   if (CLAUSE_CHOICES.some((c) => typeof form[c.key] !== "boolean")) return null;
-  const out = { default_approval_limit: amount, reimbursement_days: days,
+  const out = { default_approval_limit: amount, reimbursement_days: days, exclude_listed_providers: false,
     ...Object.fromEntries(CLAUSE_CHOICES.map((c) => [c.key, form[c.key]])) };
   if (party === "barn") {
     if (!form.default_approvers.length) return null;
@@ -49,13 +50,22 @@ export const blanksFrom = (form, party) => {
   return out;
 };
 
-export const sameBlanks = (a, b) => JSON.stringify(a || null) === JSON.stringify(b || null);
+// The same answers, whatever order their names come in (the server's and the form's differ).
+const canonical = (o) => (o && typeof o === "object" && !Array.isArray(o)
+  ? JSON.stringify(Object.keys(o).sort().map((k) => [k, o[k]])) : JSON.stringify(o ?? null));
+export const sameBlanks = (a, b) => canonical(a) === canonical(b);
 
 const detail = (err, fallback) => {
   const d = err?.response?.data?.detail;
   return typeof d === "string" ? d : d?.message || fallback;
 };
 export const refusalOf = detail;
+
+// The server's answer never came: the request may or may not have landed. Neither a save nor an approval is ever
+// recorded twice, so trying again is safe.
+export const noAnswer = (err) => !err?.response;
+export const SAVE_UNCONFIRMED = "Your clause couldn't be confirmed as saved. Trying again is safe: the same answers are never saved twice.";
+export const APPROVAL_UNCONFIRMED = "Your approval couldn't be confirmed. Trying again is safe: it is never recorded twice.";
 
 // Each call starts inside a promise, so a caller's .catch also sees a call that throws before it answers.
 const call = (send) => Promise.resolve().then(send).then((r) => r?.data);

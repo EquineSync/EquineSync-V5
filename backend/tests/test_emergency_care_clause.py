@@ -49,7 +49,10 @@ APPROVED_ALL_IN = [
 
 
 def _render(party, blanks):
-    return clause.render(party, clause.validate(party, blanks))
+    """Rendered as validate takes the blanks; "not listed as excluded" (refused until #1588's lists exist) is set after."""
+    excluded = blanks.get("exclude_listed_providers") is True
+    clean = clause.validate(party, {**blanks, "exclude_listed_providers": False})
+    return clause.render(party, {**clean, "exclude_listed_providers": excluded})
 
 
 def test_a_barn_taking_every_choice_gets_the_approved_words():
@@ -106,7 +109,8 @@ def test_a_trainers_version_names_the_trainer():
     assert paragraphs[0].endswith("the Approval Limit is $1,500 and only Trainer may approve.")
     assert "Trainer and Trainer's staff are not liable" in paragraphs[6]
     assert paragraphs[8].endswith("on the most recent Instructions Trainer holds, including a printed copy, and this Section.")
-    assert clause.validate("trainer", {**blanks, "default_approvers": ["trainer"]})["default_approvers"] == ["trainer"]
+    assert clause.validate("trainer", {**blanks, "exclude_listed_providers": False,
+                                       "default_approvers": ["trainer"]})["default_approvers"] == ["trainer"]
 
 
 @pytest.mark.parametrize("change", [
@@ -126,7 +130,18 @@ def test_a_blank_filled_in_wrongly_is_refused(change):
     assert refused.value.status_code == 422
 
 
-@pytest.mark.parametrize("missing", [f for f in clause.FIELDS])
+def test_not_listed_as_excluded_waits_for_the_vet_lists():
+    """The approved table: that blank applies once the lists of approved and excluded vets (#1588) exist. Until then
+    it is never offered, is stored as left out, and a version can't take it."""
+    assert clause.validate("barn", {**ALL_IN, "exclude_listed_providers": False})["exclude_listed_providers"] is False
+    without = {k: v for k, v in ALL_IN.items() if k != "exclude_listed_providers"}
+    assert clause.validate("barn", without)["exclude_listed_providers"] is False
+    with pytest.raises(HTTPException) as refused:
+        clause.validate("barn", ALL_IN)
+    assert refused.value.status_code == 422
+
+
+@pytest.mark.parametrize("missing", [f for f in clause.FIELDS if f != "exclude_listed_providers"])
 def test_every_blank_must_be_filled_in(missing):
     with pytest.raises(HTTPException):
         clause.validate("barn", {k: v for k, v in ALL_IN.items() if k != missing})

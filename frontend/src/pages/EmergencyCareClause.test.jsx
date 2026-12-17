@@ -9,9 +9,9 @@ import { api } from "../lib/api";
 import EmergencyCareClause from "./EmergencyCareClause";
 import EmergencyCareClausePrompt from "../components/EmergencyCareClausePrompt";
 import EmergencyCareClauseApprovals, { APPROVE_BOX, CLAUSE_CHANGED } from "../components/EmergencyCareClauseApprovals";
-import { CLAUSE_CHOICES, blanksFrom, emptyForm } from "../lib/emergencyCareClause";
+import { APPROVAL_UNCONFIRMED, CLAUSE_CHOICES, SAVE_UNCONFIRMED, blanksFrom, emptyForm } from "../lib/emergencyCareClause";
 
-const BLANKS = { default_approval_limit: 1500, reimbursement_days: 30, alternate_contact: true, exclude_listed_providers: true,
+const BLANKS = { default_approval_limit: 1500, reimbursement_days: 30, alternate_contact: true, exclude_listed_providers: false,
   include_euthanasia: false, gross_negligence_exception: true, default_after_sale: true, printed_copy: false,
   default_approvers: ["owner", "manager"] };
 const PREVIEW = { title: "Emergency Veterinary Care; Pre-Authorization", paragraphs: ["1. Owner's instructions. …", "2. Reaching Owner first. …"] };
@@ -245,15 +245,35 @@ test("a clause that changed since it was opened is read again, with the box clea
   expect(screen.getByTestId("emergency-care-clause-box")).not.toBeChecked();
 });
 
-test("an approval that wasn't recorded keeps the clause open and says so", async () => {
+test("an approval with no answer says it couldn't be confirmed and that trying again is safe", async () => {
   api.get.mockResolvedValue({ data: { to_approve: [CURRENT] } });
   api.post.mockRejectedValue(Object.assign(new Error("offline"), { request: {} }));
   render(<EmergencyCareClauseApprovals />);
   fireEvent.click(await screen.findByTestId("emergency-care-clause-read-v1"));
   fireEvent.click(await screen.findByTestId("emergency-care-clause-box"));
   fireEvent.click(screen.getByTestId("emergency-care-clause-approve"));
-  expect(await screen.findByTestId("emergency-care-clause-error")).toHaveTextContent("Your approval could not be recorded.");
+  expect(await screen.findByTestId("emergency-care-clause-error")).toHaveTextContent(APPROVAL_UNCONFIRMED);
   expect(screen.getByTestId("emergency-care-clause-dialog")).toBeInTheDocument();
+});
+
+test("a save with no answer says it couldn't be confirmed and that trying again is safe", async () => {
+  api.get.mockResolvedValue({ data: MINE() });
+  api.post.mockImplementation(async (url) => { if (url.endsWith("/preview")) return { data: PREVIEW };
+    throw Object.assign(new Error("offline"), { request: {} }); });
+  render(<EmergencyCareClause />);
+  await screen.findByTestId("emergency-care-clause-incomplete");
+  fillEveryBlank();
+  await screen.findByTestId("emergency-care-clause-preview");
+  fireEvent.click(screen.getByTestId("emergency-care-clause-save"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(SAVE_UNCONFIRMED));
+});
+
+test("\"not listed as excluded\" isn't offered, and is sent as left out", async () => {
+  api.get.mockResolvedValue({ data: MINE() });
+  render(<EmergencyCareClause />);
+  await screen.findByTestId("emergency-care-clause-incomplete");
+  expect(screen.queryByTestId("clause-choice-exclude_listed_providers")).toBeNull();
+  expect(CLAUSE_CHOICES.map((c) => c.key)).not.toContain("exclude_listed_providers");
 });
 
 test.each([["nothing waiting", { data: { to_approve: [] } }], ["switched off", null]])("the card shows nothing with %s", async (_name, answer) => {

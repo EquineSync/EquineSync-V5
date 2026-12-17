@@ -11,13 +11,11 @@ Behind CARE_EMERGENCY_CLAUSE_ENABLED (core/emergency_care_clause_records): with 
 """
 from __future__ import annotations
 
-from functools import partial
 from typing import Any, Dict
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, StrictBool
 
-from core import audit
 from core import emergency_care_clause as clause
 from core import emergency_care_clause_records as records
 from core.client_ip import client_ip
@@ -30,9 +28,6 @@ class ApprovalIn(BaseModel):
 
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["emergency-care-clause"])
-
-    def _audit(user, request):
-        return partial(audit.record_required, user=user, request=request, outcome="success", status_code=200, _db=db)
 
     @router.get("/emergency-care-clause/mine")
     async def my_clause(user=Depends(get_current_user)):
@@ -50,7 +45,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def save_clause(request: Request, body: Dict[str, Any] = Body(default_factory=dict),
                           user=Depends(get_current_user)):
         records.require_enabled()
-        return await records.save_version(db, user, body, audit_record=_audit(user, request))
+        return await records.save_version(db, user, body, request=request)
 
     @router.get("/emergency-care-clause/to-approve")
     async def clauses_to_approve(user=Depends(get_current_user)):
@@ -62,7 +57,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         records.require_enabled()
         if body.agreed is not True:
             raise HTTPException(422, {"code": "clause_not_agreed", "message": "Tick the box to approve the clause."})
-        return await records.approve(db, user, clause_id, sha256=body.sha256, ip=client_ip(request),
-                                     audit_record=_audit(user, request))
+        return await records.approve(db, user, clause_id, sha256=body.sha256, ip=client_ip(request), request=request)
 
     return router

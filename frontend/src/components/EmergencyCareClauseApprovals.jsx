@@ -6,7 +6,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Card } from "./Primitives";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "./ui/alert-dialog";
-import { approveClause, clauseChanged, readToApprove, refusalOf } from "../lib/emergencyCareClause";
+import { APPROVAL_UNCONFIRMED, approveClause, clauseChanged, noAnswer, readToApprove, refusalOf } from "../lib/emergencyCareClause";
 
 export const APPROVE_BOX = "I have read this clause and approve it.";
 export const CLAUSE_CHANGED = "This clause has changed since you opened it. Please read it again.";
@@ -44,7 +44,7 @@ export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx
           setOpen(again || null);
         }
       } else {
-        setError(refusalOf(err, "Your approval could not be recorded. Check your connection and try again."));
+        setError(noAnswer(err) ? APPROVAL_UNCONFIRMED : refusalOf(err, "Your approval was not recorded."));
       }
     } finally {
       setSending(false);

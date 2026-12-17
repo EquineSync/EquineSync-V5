@@ -434,14 +434,14 @@ class ActionHandle:
 
 
 async def _record_outcome(handle: ActionHandle, *, outcome: str, status_code: Optional[int],
-                          user, request, resource_type, resource_id, _db) -> None:
+                          user, request, resource_type, resource_id, _db, barn_id: Optional[str] = None) -> None:
     """The linked outcome row, written through ``record_required`` so it leaves
     by the same seam as the intent row. Its loss is reported on the handle and
     counted; it is never raised, because the action has already happened."""
     handle.outcome = outcome
     try:
         await record_required(
-            action=handle.action, user=user, request=request,
+            action=handle.action, user=user, request=request, barn_id=barn_id,
             resource_type=resource_type, resource_id=resource_id,
             outcome=outcome, status_code=status_code,
             metadata={**handle.outcome_metadata, "action_id": handle.action_id, "phase": "outcome",
@@ -467,6 +467,7 @@ async def required_action(
     metadata: Optional[Dict[str, Any]] = None,
     operation_id: Optional[str] = None,
     action_id: Optional[str] = None,
+    barn_id: Optional[str] = None,
     _db: Any = None,
 ) -> AsyncIterator[ActionHandle]:
     """Fail-closed intent, then a linked outcome, for money / messaging / critical actions.
@@ -482,12 +483,14 @@ async def required_action(
     * ``action_id`` (P01-E2, R-487-01): a caller that holds a durable action
       identity (``core.admin_action_claims``) passes it, so a retry runs under
       the same id and its intent row is the same row (deterministic ``_id``).
+    * ``barn_id`` files both rows in that barn's log (``build_entry`` otherwise uses
+      the actor's own barn), as ``record_required`` does.
     """
     stable = action_id is not None
     action_id = action_id or uuid.uuid4().hex
     try:
         intent = await record_required(
-            action=f"{action}.intent", user=user, request=request,
+            action=f"{action}.intent", user=user, request=request, barn_id=barn_id,
             resource_type=resource_type, resource_id=resource_id,
             outcome="intent", status_code=None,
             metadata={**(metadata or {}), "action_id": action_id, "phase": "intent",
@@ -507,17 +510,17 @@ async def required_action(
     except HTTPException as exc:
         outcome = "uncertain" if handle.external_started_at else "refused"
         await _record_outcome(handle, outcome=outcome, status_code=exc.status_code, user=user,
-                              request=request, resource_type=resource_type, resource_id=resource_id, _db=_db)
+                              request=request, resource_type=resource_type, resource_id=resource_id, _db=_db, barn_id=barn_id)
         raise
     except BaseException:
         outcome = "uncertain" if handle.external_started_at else "failed"
         await _record_outcome(handle, outcome=outcome, status_code=None, user=user, request=request,
-                              resource_type=resource_type, resource_id=resource_id, _db=_db)
+                              resource_type=resource_type, resource_id=resource_id, _db=_db, barn_id=barn_id)
         raise
     else:
         await _record_outcome(handle, outcome=handle.outcome_override or "success",
                               status_code=handle.status_override or 200, user=user,
-                              request=request, resource_type=resource_type, resource_id=resource_id, _db=_db)
+                              request=request, resource_type=resource_type, resource_id=resource_id, _db=_db, barn_id=barn_id)
     finally:
         current_action_id.reset(token)
 

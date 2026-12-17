@@ -9,7 +9,9 @@ The blanks:
 - paragraph 1: the default Approval Limit, in dollars, and who may approve when the owner has recorded nothing (a
   barn chooses among its owner, manager and trainers; a trainer's version names the trainer);
 - paragraphs 2 and 3: whether an alternate contact is named;
-- paragraph 3: whether a vet the owner has listed as excluded is never called;
+- paragraph 3: whether a vet the owner has listed as excluded is never called. The approved table says this applies
+  once the lists of approved and excluded vets (#1588) exist: until then it isn't offered, is stored as left out, and
+  `validate` refuses it;
 - paragraph 4: whether the humane-euthanasia paragraph is included;
 - paragraph 5: the reimbursement period, in days;
 - paragraph 7: whether the gross-negligence and willful-misconduct exception is included;
@@ -59,6 +61,9 @@ def validate(party: str, body: Dict[str, Any]) -> Dict[str, Any]:
     extra = sorted(set(body) - set(FIELDS))
     if extra:
         raise HTTPException(422, f"Unknown blank: {extra[0]}")
+    if body.get("exclude_listed_providers") is True:
+        raise HTTPException(422, "\"Not listed as excluded\" applies once owners can list approved and excluded vets")
+    body = {**body, "exclude_listed_providers": False}
     missing = [f for f in FIELDS if f not in body and not (f == "default_approvers" and party == TRAINER)]
     if missing:
         raise HTTPException(422, f"Fill in every blank (missing: {missing[0]})")

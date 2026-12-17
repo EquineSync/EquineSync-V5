@@ -6,7 +6,8 @@ import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Card, PageHeader } from "../components/Primitives";
 import {
-  APPROVER_CHOICES, CLAUSE_CHOICES, blanksFrom, formFrom, notHere, previewClause, readMine, refusalOf, sameBlanks, saveClause,
+  APPROVER_CHOICES, CLAUSE_CHOICES, SAVE_UNCONFIRMED, blanksFrom, formFrom, noAnswer, notHere, previewClause, readMine, refusalOf,
+  sameBlanks, saveClause,
 } from "../lib/emergencyCareClause";
 import { fmtDate } from "../lib/api";
 
@@ -60,7 +61,7 @@ export default function EmergencyCareClause() {
       setMine(data); setForm(formFrom(data?.current?.blanks));
       toast.success(`Saved as version ${data?.current?.version}. Your clients are asked to approve it.`);
     } catch (err) {
-      toast.error(refusalOf(err, "The clause could not be saved. Check your connection and try again."));
+      toast.error(noAnswer(err) ? SAVE_UNCONFIRMED : refusalOf(err, "The clause was not saved."));
     } finally {
       setSaving(false);
     }
