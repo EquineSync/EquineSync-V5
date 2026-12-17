@@ -33,6 +33,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const lastWritten = useRef(null);
   const participantHandoff = useRef(null);
   const settled = useRef(null);
+  const holding = useRef(null);
   const dirty = useRef(false);
   const [state, setState] = useState({ status: "inactive", error: null, restored: false, ready: false });
   const [conflicts, setConflicts] = useState(null);
@@ -47,6 +48,13 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       // after its await. Intermediate renders must not mirror its old form.
       if (serialized === participantHandoff.current) { lastWritten.current = serialized; participantHandoff.current = null; }
       return Promise.resolve(false);
+    }
+    // The page holds an action only after the copy saying so is saved. A render from before that doesn't hold it: kept
+    // after that copy, it would take the action out of it, and the next visit would not know it had been sent. Nor does
+    // such a render make the form clean. The first render that holds the action is saved as any other, with its words.
+    if (holding.current) {
+      if (next.pendingCreate?.request_id !== holding.current) return Promise.resolve(false);
+      holding.current = null;
     }
     dirty.current = callbacks.current.dirtyOverride === undefined ? serialized !== baseline.current : Boolean(callbacks.current.dirtyOverride);
     const current = session.current;
@@ -66,7 +74,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   useEffect(() => {
     let alive = true;
     baseline.current = JSON.stringify(callbacks.current.value);
-    dirty.current = false; lastWritten.current = null; opened.current = null; participantHandoff.current = null; settled.current = null;
+    dirty.current = false; lastWritten.current = null; opened.current = null; participantHandoff.current = null; settled.current = null; holding.current = null;
     setConflicts(null);
     if (!enabled) { setState({ status: "inactive", error: null, restored: false, ready: false }); return undefined; }
     if (!adapter || !userId) { setState({ status: "unavailable", error: "Private recovery is not available for this form in the current session.", restored: false, ready: false }); return undefined; }
@@ -158,12 +166,14 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     lastWritten.current = JSON.stringify(next);
     return true;
   }, [adapter]);
-  const preserve = useCallback(async (next, options) => {
+  const preserve = useCallback(async (next, { holdsAction = false, ...options } = {}) => {
     // With isEmptyCopy only: the action the last copy held and this one no longer does. If this copy is not saved, the
     // action is still held.
     settled.current = callbacks.current.isEmptyCopy && !next.pendingCreate && lastWritten.current !== null
       ? JSON.parse(lastWritten.current).pendingCreate?.request_id || null : null;
-    try { return await keep(next, options); } catch (error) { settled.current = null; throw error; }
+    // holdsAction: this copy says an action is being sent, and the page takes the action up once it is saved.
+    holding.current = holdsAction ? next.pendingCreate?.request_id || null : null;
+    try { return await keep(next, options); } catch (error) { settled.current = null; holding.current = null; throw error; }
   }, [keep]);
   const inspectPreparedReply = useCallback(async value => {
     const current = session.current;
@@ -179,7 +189,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     if (session.current && !session.current.conflicted && opened.current !== session.current) throw new Error("Private recovery is still preparing. Stay here until retained copies have been checked.");
     if (callbacks.current.value?.pendingApply || callbacks.current.value?.pendingSave || callbacks.current.value?.pendingCreate || callbacks.current.value?.pendingConfirmation || callbacks.current.value?.sendAttempt || Object.keys(callbacks.current.value?.attempts || {}).length || callbacks.current.value?.submission?.state === "unknown") throw new Error("A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
     if (!session.current?.id) { dirty.current = false; callbacks.current.onDiscard?.(); return true; }
-    await session.current.discard(); dirty.current = false;
+    await session.current.discard(); dirty.current = false; holding.current = null;
     callbacks.current.onDiscard?.(); return true;
   }, []);
   const complete = useCallback(async ({ participantPreparation } = {}) => {
@@ -219,7 +229,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     try {
       const restored = await current.resolveConflict(id);
       if (!available()) return;
-      opened.current = current;
+      opened.current = current; holding.current = null;
       callbacks.current.onRestore?.(restored); lastWritten.current = JSON.stringify(restored); dirty.current = true;
       setConflicts(null); setState((old) => ({ ...old, restored: true, ready: true, retainedCopies: true }));
     } catch (error) {

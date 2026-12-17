@@ -80,11 +80,17 @@ OUT_OF_SCOPE = {
 FAMILIES_UNDER_R011 = ("FF-08", "FF-09", "FF-10", "FF-11")
 
 
+def _is_withdraw(route):
+    """An editor's withdraw closes the person's own action, which never arrived, and writes no Care record. Known by the
+    route core/editor_commands.py registers, not by its path: another write under such a path is still a writer."""
+    return route.endpoint.__module__ == "core.editor_commands" and route.name.startswith("editor_withdraw_")
+
+
 def _mounted():
     import server
     out = {}
     for route in server.app.routes:
-        if not isinstance(route, APIRoute):
+        if not isinstance(route, APIRoute) or _is_withdraw(route):
             continue
         for method in route.methods - {"HEAD"}:
             out[(method, route.path)] = route.endpoint.__module__
@@ -164,7 +170,8 @@ def test_a_switched_lane_names_exactly_its_routers_routes(row_id):
     flag, module = SWITCHED[row_id]
     row = matrix.action(row_id)
     router = importlib.import_module(module).build_router(db=None, get_current_user=lambda: None)
-    built = {(m, "/api" + r.path) for r in router.routes if isinstance(r, APIRoute) for m in r.methods - {"HEAD"}}
+    built = {(m, "/api" + r.path) for r in router.routes if isinstance(r, APIRoute) and not _is_withdraw(r)
+             for m in r.methods - {"HEAD"}}
     assert set(row.switched_routes) == built
     # Off: held with its reason. On: current, and its routes are classified.
     assert matrix.state(row, {}) == matrix.HELD

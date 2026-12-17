@@ -67,6 +67,9 @@ HOLD_ALLOWED_PREFIXES = ("/api/auth", "/api/account/private-export", "/api/accou
 HOLD_ALLOWED_EXACT = frozenset({
     "/api/account/export", "/api/account/delete", "/api/account/deletion-check", "/api/account/deletion-preview",
     "/api/me/birthdate", "/api/notifications/push-token/disable",
+    # The lead (#1587, 17 Dec): a person who won't agree can still stop a paid plan, in the customer portal, with the
+    # route's own checks. Buying a plan, the reinstatement fee and every other billing route stay held.
+    "/api/subscriptions/customer-portal",
 })
 
 
@@ -123,15 +126,16 @@ def status_for(user: Dict[str, Any]) -> Dict[str, Any]:
     return status
 
 
-def acceptance_record(*, now_iso: str, ip: Optional[str], prior_state: str) -> Dict[str, Any]:
-    """An agreement given here, to the current pair: the route has checked both yeses and the versions shown."""
+def acceptance_record(*, now_iso: str, ip: Optional[str], prior_state: str, source: str = SOURCE) -> Dict[str, Any]:
+    """An agreement given after sign-up, to the current pair: the route has checked both yeses and the versions shown.
+    ``source``: where it was given, the prompt at sign-in or an invitation's form (#1587 PR 3)."""
     return {
         "terms_version": rules.TERMS_VERSION,
         "privacy_version": rules.PRIVACY_VERSION,
         "versions_presented": True,
         "terms_accepted_at": now_iso,
         "privacy_accepted_at": now_iso,
-        "source": SOURCE,
+        "source": source,
         "prior_state": prior_state,
         "ip": ip,
     }
