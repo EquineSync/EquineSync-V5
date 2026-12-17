@@ -12,7 +12,7 @@ lead, 12 Nov 2026); sharing a horse stays open there.
 Lead's rulings, 10 Nov 2026 (from the founder's words):
 - the horse-owner dunning carve-out (core.tenancy) is for paying customers who fall behind, not accounts that never
   paid;
-- "free" (the Invited Horse Owner Portal) is never a self-serve choice; it is for owners a barn invites, so a "free"
+- "free" (the Free Horse Owner Account) is never a self-serve choice; it is for owners a barn invites, so a "free"
   subscription does not count as paid here.
 
 Paid status is read from the workspace's subscriptions only, never the user row: sign-up leaves the user row at

@@ -20,7 +20,7 @@ jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), patch: 
   subscribeAuthorityChanges: () => () => {},
   activeBarn: { get: () => null },
 }));
-jest.mock("../lib/roleNavigation", () => ({ getRoleNavigation: () => [{ items: [{ label: "AI Drafts", to: "/ai-automation" }] }] }));
+jest.mock("../lib/roleNavigation", () => ({ getRoleNavigation: () => [{ items: [{ label: "AI Assistant", to: "/ai-automation" }] }] }));
 jest.mock("../lib/edgeSwipe", () => ({ attachEdgeSwipe: () => () => {} }));
 jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
 

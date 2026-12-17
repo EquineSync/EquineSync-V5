@@ -1297,7 +1297,7 @@ export default function Signup() {
               <p className="text-equine-inkMuted text-[15px] mb-8">
                 Your first paid subscription includes a <span className="text-equine-ink font-semibold">14-day free trial</span>;
                 a provider who joined through an invite upgrades without one. Cancel from your account anytime — invited
-                owner portal access stays free.
+                horse owner accounts stay free.
               </p>
               {paymentRequired && !nativeShell && !selectedPlanForTier?.contact_sales && (
                 <p className="text-equine-ink text-[15px] -mt-5 mb-8" data-testid="signup-card-before-access">

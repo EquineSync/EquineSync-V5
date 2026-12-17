@@ -22,7 +22,7 @@ const PLANS = [
   { tier_code: "advanced_barn", name: "Advanced Barn", monthly_price_cents: 12999, has_monthly: true },
 ];
 // The live catalog lists the free tier too, under a name that is not for this heading.
-const WITH_FREE = [...PLANS, { tier_code: "free", name: "Invited Horse Owner Portal" }];
+const WITH_FREE = [...PLANS, { tier_code: "free", name: "Free Horse Owner Account" }];
 const sub = (extra = {}) => ({ plan_tier_code: "starter_barn", status: "active", billing_cycle: "monthly", billing_provider: "stripe",
   current_period_end: "2026-12-15T00:00:00+00:00", manage_through: "stripe", ...extra });
 const serve = ({ subscription, plans = PLANS, inForce = !!subscription, usageTier, usageRead = true }) => api.get.mockImplementation((path) => (
