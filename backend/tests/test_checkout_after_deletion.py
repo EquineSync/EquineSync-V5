@@ -937,3 +937,45 @@ def test_a_refresh_token_of_an_ended_account_never_mints_a_session(client, isola
     refresh = r.json()["refresh_token"]
     db.users.update_one({"id": r.json()["user"]["id"]}, {"$set": {"account_status": status}})
     assert client.post("/api/auth/refresh", json={"refresh_token": refresh}).status_code == 401
+
+
+def test_a_pending_item_whose_delete_answers_missing_is_named_as_not_confirmed_by_stripe(
+        client, isolated_app_database, stripe):
+    """The lead on #2086 (17 Dec): when a delete's first reply is lost, the library tries again and Stripe answers
+    "missing". The fee is gone, so the deletion's record names it, with its amount, marked as not confirmed by Stripe;
+    an item deleted with Stripe's own confirmation is named as before. Each item is named once, however often listed."""
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    gone, fee = sorted([_item(stripe), _item(stripe)])
+    stripe.items_vanish.add(gone)
+    assert client.post("/api/account/delete", headers=headers, json={"confirm": True}).status_code == 200
+    assert _deleted(db, user)
+    done = db.audit_log.find_one({"action": "account.deletion_completed", "resource_id": user["id"]})
+    assert sorted(done["metadata"]["pending_invoice_items_waived"], key=str) == sorted([
+        {"amount": 5000, "currency": "usd", "description": "Reinstatement fee", "stripe_confirmed": False},
+        {"amount": 5000, "currency": "usd", "description": "Reinstatement fee"},
+    ], key=str)
+
+
+def test_an_item_found_missing_on_a_later_pass_is_named_once(client, isolated_app_database, stripe):
+    """Stripe can still list an item for a moment after it is gone; the second pass that finds it missing again does
+    not name it twice."""
+    db = isolated_app_database
+    user, headers = _owner(client, db)
+    gone = _item(stripe)
+    stripe.items_vanish.add(gone)
+    real_list = stripe.v1.invoice_items.list
+    passes = []
+
+    def _list_twice(params=None, options=None):
+        passes.append(1)
+        if len(passes) == 2:                            # still listed once more after it is gone
+            row = {"id": gone, "customer": "cus_personal", "amount": 5000, "currency": "usd",
+                   "description": "Reinstatement fee"}
+            return {"data": [row], "has_more": False}
+        return real_list(params, options)
+    stripe.v1.invoice_items.list = _list_twice
+    assert client.post("/api/account/delete", headers=headers, json={"confirm": True}).status_code == 200
+    done = db.audit_log.find_one({"action": "account.deletion_completed", "resource_id": user["id"]})
+    assert done["metadata"]["pending_invoice_items_waived"] == [
+        {"amount": 5000, "currency": "usd", "description": "Reinstatement fee", "stripe_confirmed": False}]

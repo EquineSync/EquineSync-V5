@@ -352,7 +352,7 @@ def test_both_context_variables_are_restored_and_a_direct_request_sees_no_bindin
             calls["hook"] = boom
             failed = await c.post(path, json=envelope(subject, record, {"status": "resolved"},
                                                       await _src(c, subject), "d07-ctx-03"))
-            assert failed.status_code >= 500
+            assert failed.status_code == 200 and failed.json()["rejection_code"] == NOT_APPLIED, failed.text
             assert (claims.alias_key.get(), claims.alias_binding.get()) == (None, None)
             calls["hook"] = None
             # a direct request after the alias calls: no binding, its own proof key

@@ -107,6 +107,13 @@ test("U02 acknowledge exact saved draft before clear and callback; no success or
   expect(mockOptions.value).toEqual(saved(null));
 });
 
+test("U02b the answer that asks for a review of the record releases the action too, and its own words are shown",async()=>{
+  const review="Nothing was saved by this action. Review the current records before another.";
+  render(<Harness/>);await restore();api.get.mockResolvedValue({data:{...envelope(),message:review}});await check();
+  expect(editor.pending).toBe(false);expect(rejected).toHaveBeenCalledTimes(1);expect(editor.error).toBe(review);
+  expect(screen.getByLabelText("draft")).toHaveValue("retained");expect(success).not.toHaveBeenCalled();expect(api.post).not.toHaveBeenCalled();
+});
+
 test.each([false,undefined,"reject"])("U03 unconfirmed preservation retains the attempt: %p",async mode=>{
   mockRecovery.preserve.mockImplementationOnce(()=>mode==="reject"?Promise.reject(new Error("save failed")):Promise.resolve(mode));
   render(<Harness/>);await restore();api.get.mockResolvedValue({data:envelope()});await check();

@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { api } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
 import QualityGatePanel from "../../components/QualityGatePanel";
+import AdminTableScroll from "./AdminTableScroll";
 
 // FD-2026-09-09-31 — Features: detailed insight into each feature module's
 // function (the RF4 classification) and usability (audited activity in the
@@ -60,34 +61,36 @@ export default function AdminFeatures() {
 
       {busy && !report && <div className="text-[13px] text-equinesync-graphite/75">Loading…</div>}
       {report && (
-        <div className="rounded-xl border border-equinesync-graphite/15 bg-white overflow-x-auto">
+        <div className="rounded-xl border border-equinesync-graphite/15 bg-white overflow-hidden">
           <div className="px-4 py-2 text-[11.5px] text-equinesync-graphite/75 border-b border-equinesync-graphite/10" data-testid="features-meta">
             {report.audit_rows_considered} audit entries since {String(report.since).slice(0, 10)} (sample cap {report.audit_sample_cap}).
           </div>
-          <table className="w-full text-[13px]" data-testid="features-table">
-            <thead className="text-left text-[11px] tracking-[0.15em] uppercase text-equinesync-graphite/75">
-              <tr>
-                <th className="px-4 py-2">Feature</th>
-                <th className="px-4 py-2">Function</th>
-                <th className="px-4 py-2 text-right">Activity</th>
-                <th className="px-4 py-2 text-right">Failures</th>
-                <th className="px-4 py-2 text-right">Open tickets</th>
-                <th className="px-4 py-2">Signal</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-equinesync-graphite/10">
-              {report.features.map((f) => (
-                <tr key={f.feature} data-testid={`feature-row-${f.feature}`}>
-                  <td className="px-4 py-2 text-equinesync-graphite">{f.feature}</td>
-                  <td className="px-4 py-2 text-equinesync-graphite/75">{f.classification}</td>
-                  <td className="px-4 py-2 text-right text-equinesync-graphite/85">{f.activity}</td>
-                  <td className="px-4 py-2 text-right text-equinesync-graphite/85">{f.failures}{f.activity ? ` (${Math.round(f.failure_share * 100)}%)` : ""}</td>
-                  <td className="px-4 py-2 text-right text-equinesync-graphite/85">{f.open_support_tickets}</td>
-                  <td className="px-4 py-2"><span className={`rounded-full px-2 py-0.5 text-[11.5px] ${SIGNAL_TONE[f.signal] || SIGNAL_TONE.no_activity}`}>{f.signal.replace(/_/g, " ")}</span></td>
+          <AdminTableScroll label="Features table">
+            <table className="w-full text-[13px]" data-testid="features-table">
+              <thead className="text-left text-[11px] tracking-[0.15em] uppercase text-equinesync-graphite/75">
+                <tr>
+                  <th className="px-4 py-2">Feature</th>
+                  <th className="px-4 py-2">Function</th>
+                  <th className="px-4 py-2 text-right">Activity</th>
+                  <th className="px-4 py-2 text-right">Failures</th>
+                  <th className="px-4 py-2 text-right">Open tickets</th>
+                  <th className="px-4 py-2">Signal</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody className="divide-y divide-equinesync-graphite/10">
+                {report.features.map((f) => (
+                  <tr key={f.feature} data-testid={`feature-row-${f.feature}`}>
+                    <td className="px-4 py-2 text-equinesync-graphite">{f.feature}</td>
+                    <td className="px-4 py-2 text-equinesync-graphite/75">{f.classification}</td>
+                    <td className="px-4 py-2 text-right text-equinesync-graphite/85">{f.activity}</td>
+                    <td className="px-4 py-2 text-right text-equinesync-graphite/85">{f.failures}{f.activity ? ` (${Math.round(f.failure_share * 100)}%)` : ""}</td>
+                    <td className="px-4 py-2 text-right text-equinesync-graphite/85">{f.open_support_tickets}</td>
+                    <td className="px-4 py-2"><span className={`rounded-full px-2 py-0.5 text-[11.5px] ${SIGNAL_TONE[f.signal] || SIGNAL_TONE.no_activity}`}>{f.signal.replace(/_/g, " ")}</span></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </AdminTableScroll>
         </div>
       )}
     </div>
