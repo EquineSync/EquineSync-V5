@@ -554,7 +554,9 @@ def build_router(
                     if await guardian_managed(db, existing_user):
                         await _record_accept_blocked(existing_user, request, inv["id"])
                         raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
-                if terms_prompt.asked(existing_user):
+                # A login whose own row records no age takes its linked profile's age (#1587, point 9).
+                await terms_prompt.load_linked_age(db, existing_user, always=True)
+                if terms_prompt.asked_or_not_when_unreadable(existing_user):
                     await agreement_gate(existing_user)
                 accepted_user = existing_user
                 accepted_existing_user = True
@@ -597,7 +599,7 @@ def build_router(
             # #1587 PR 3: an existing account that agreed on this form, to the current pair, keeps it as the agreement at
             # sign-in keeps one, whatever the switch. A pair that isn't current isn't recorded: that record names the
             # current pair. A child's own login isn't asked, so nothing is recorded for it.
-            if (accepted_existing_user and terms_prompt.asked(accepted_user)
+            if (accepted_existing_user and terms_prompt.asked_or_not_when_unreadable(accepted_user)
                     and not signup_rules.missing_agreements(agreement)
                     and signup_rules.versions_refusal(agreement, required=True) is None):
                 prior_state = terms_prompt.status_for(accepted_user)["state"]
