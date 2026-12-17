@@ -474,6 +474,8 @@ def test_start_up_makes_the_clauses_indexes(world):
     """core/lifespan calls records.ensure_indexes; the start-up harness (test_dunning_test_environment) stands in for it."""
     from motor.motor_asyncio import AsyncIOMotorClient
     db = world["db"]
+    for coll in (records.VERSIONS, records.APPROVALS):      # the app's start-up made them: start here from none
+        db.drop_collection(coll)
 
     async def go():
         mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
