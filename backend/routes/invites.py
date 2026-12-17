@@ -554,8 +554,12 @@ def build_router(
                     if await guardian_managed(db, existing_user):
                         await _record_accept_blocked(existing_user, request, inv["id"])
                         raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
-                # A login whose own row records no age takes its linked profile's age (#1587, point 9).
-                await terms_prompt.load_linked_age(db, existing_user, always=True)
+                # A login whose own row records no age takes its linked profile's age (#1587, point 9), read only where it
+                # decides something: the form asks (account_terms), or the request carries an agreement that would be
+                # kept below. A plain acceptance with the switch off reads nothing.
+                if terms_required or (not signup_rules.missing_agreements(agreement)
+                                      and signup_rules.versions_refusal(agreement, required=True) is None):
+                    await terms_prompt.load_linked_age(db, existing_user, always=True)
                 if terms_prompt.asked_or_not_when_unreadable(existing_user):
                     await agreement_gate(existing_user)
                 accepted_user = existing_user
