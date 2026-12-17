@@ -28,6 +28,7 @@ import { isNativeShell } from "../lib/nativeShell";
 import { UsageMeter } from "../components/UsageMeter";
 import { useSubscriptionUsage } from "../lib/useSubscriptionUsage";
 import FindProviderLink from "../features/directory/FindProviderLink";
+import EmergencyCareClausePrompt from "../components/EmergencyCareClausePrompt";
 
 /**
  * Stable Command — operational glance, not an analytics board.
@@ -364,6 +365,9 @@ function DashboardWorkspace({ actorId, barnId }) {
           </ul>
         </div>
       )}
+
+      {/* #1597: the barn's emergency care clause, for its owner or manager to fill in (nothing for anyone else). */}
+      <EmergencyCareClausePrompt className="mt-3" />
 
       {/* FF-27-R004: the provider directory, shown only once GET /directory/providers answers. */}
       <FindProviderLink className="mt-8" />
