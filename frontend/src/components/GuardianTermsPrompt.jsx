@@ -12,7 +12,7 @@ import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 // agreement does (routes/guardian_terms.py).
 const HIDE_KEY = "guardian-terms-prompt-hidden";
 export const GUARDIAN_TERMS_INTRO = "As their parent or guardian, you agree for each child under 18 who has their own "
-  + "login. One parent or guardian's agreement covers a child. Their login keeps working while you decide.";
+  + "login. One parent or guardian's agreement covers a child. Nothing about their login changes while you decide.";
 export const GUARDIAN_TERMS_FALLBACK = "We couldn't record your agreement. Please try again.";
 const STATE_WORDS = { none: "Not agreed yet", older: "Agreed to an earlier version" };
 
@@ -20,7 +20,10 @@ function hiddenThisSession() {
   try { return sessionStorage.getItem(HIDE_KEY) === "1"; } catch { return false; }
 }
 
-export function ChildRow({ item, onListing, onStale }) {
+// A 404 (the child is no longer on this guardian's list) or 409 (the versions shown aren't current) is told by the
+// reminder itself, above the list, so the words stay when the list is read again and the child's row goes. Any other
+// failure stays on the row, which keeps its boxes.
+export function ChildRow({ item, onListing, onRefused }) {
   const [terms, setTerms] = useState(false);
   const [privacy, setPrivacy] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -36,10 +39,11 @@ export function ChildRow({ item, onListing, onStale }) {
       onListing(data);
     } catch (e) {
       const detail = e?.response?.data?.detail;
-      setError((typeof detail?.message === "string" && detail.message) || (typeof detail === "string" && detail)
-        || GUARDIAN_TERMS_FALLBACK);
+      const words = (typeof detail?.message === "string" && detail.message) || (typeof detail === "string" && detail)
+        || GUARDIAN_TERMS_FALLBACK;
       const status = e?.response?.status;
-      if (status === 404 || status === 409) onStale();       // the list or the versions changed: read the list again
+      if (status === 404 || status === 409) onRefused(words);   // the list or the versions changed
+      else setError(words);
     } finally {
       setBusy(false);
     }
@@ -84,11 +88,13 @@ export default function GuardianTermsPrompt() {
   const [items, setItems] = useState([]);
   const [open, setOpen] = useState(false);
   const [hidden, setHidden] = useState(hiddenThisSession);
+  const [notice, setNotice] = useState(null);             // a refusal's words, kept above the list
   const on = Boolean(user?.guardian_terms);
+  // A read that fails keeps what is on screen; before the first read that is nothing.
   const load = useCallback(() => api.get("/me/guardian-terms")
-    .then((r) => setItems(r.data?.items || [])).catch(() => setItems([])), []);
+    .then((r) => setItems(r.data?.items || [])).catch(() => {}), []);
   useEffect(() => { if (user?.id && on) load(); }, [user?.id, on, load]);
-  if (!on || hidden || !items.length) return null;
+  if (!on || hidden || (!items.length && !notice)) return null;
 
   const title = items.length === 1
     ? `Agree to the Terms of Service and Privacy Policy for ${items[0].name}'s account`
@@ -103,20 +109,28 @@ export default function GuardianTermsPrompt() {
       <div className="equine-card p-4 text-sm" data-testid="guardian-terms-prompt">
         <div className="flex flex-wrap items-start gap-3">
           <div className="flex-1 min-w-[220px]">
-            <div className="font-medium text-equine-ink mb-0.5">{title}</div>
-            <div className="text-equine-ink text-sm">{GUARDIAN_TERMS_INTRO}</div>
+            {items.length > 0 && <div className="font-medium text-equine-ink mb-0.5">{title}</div>}
+            {items.length > 0 && <div className="text-equine-ink text-sm">{GUARDIAN_TERMS_INTRO}</div>}
+            {notice && (
+              <div className="mt-1 text-[14px] text-equine-clay font-medium" role="alert" data-testid="guardian-terms-notice">
+                {notice}
+              </div>
+            )}
           </div>
-          <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setOpen((o) => !o)} aria-expanded={open}
-            data-testid="guardian-terms-toggle">
-            {open ? "Hide list" : "Read and agree"}
-          </button>
+          {items.length > 0 && (
+            <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setOpen((o) => !o)} aria-expanded={open}
+              data-testid="guardian-terms-toggle">
+              {open ? "Hide list" : "Read and agree"}
+            </button>
+          )}
           <button type="button" className="btn-secondary min-h-[44px]" onClick={hide} data-testid="guardian-terms-later">Later</button>
         </div>
-        {open && (
+        {open && items.length > 0 && (
           <div className="mt-3 space-y-3 max-h-96 overflow-y-auto" data-testid="guardian-terms-list">
             {items.map((item) => (
               <ChildRow key={item.student_profile_id} item={item}
-                onListing={(data) => setItems(data?.items || [])} onStale={load} />
+                onListing={(data) => { setNotice(null); setItems(data?.items || []); }}
+                onRefused={(words) => { setNotice(words); load(); }} />
             ))}
           </div>
         )}
