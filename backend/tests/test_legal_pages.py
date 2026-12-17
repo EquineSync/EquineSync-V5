@@ -142,6 +142,23 @@ def test_the_privacy_policy_names_the_crm_and_what_it_holds():
         assert needle in section(number), (number, needle)
 
 
+def test_the_privacy_policy_says_a_facilitys_own_records_keep_a_persons_details():
+    """Founder, 17 Dec 2026: a barn's own records keep a person's name and contact details after the account is deleted,
+    and the policy says so. It used to say they were removed, which no deletion does. Section 10 names what does go."""
+    page = PAGE.read_text(encoding="utf-8")
+    privacy = page[page.index("const PRIVACY_SECTIONS"):page.index("export const sectionId")]
+    keep = privacy[privacy.index('["9. '):privacy.index('["10. ')]
+    deleting = privacy[privacy.index('["10. '):privacy.index('["11. ')]
+    for needle in ("A facility's own records, such as its client and rider records, shifts, tasks, time clock entries, "
+                   "training plans, signed forms and its change log, stay with the facility too.",
+                   "What these records say about you, such as your name and contact details, stays on them, except for "
+                   "what Settings, Your data, Delete account says is removed."):
+        assert needle in keep, needle
+    assert ("Deleting your account removes your name, email address, phone number, password and photo from your account "
+            "at once and ends your sign-in.") in deleting
+    assert "identifying details" not in privacy
+
+
 def test_the_react_pages_are_the_only_copies():
     """The static SMS-era pages under frontend/public shadowed the versioned
     pages through vercel.json rewrites; both are gone so /privacy and /terms
