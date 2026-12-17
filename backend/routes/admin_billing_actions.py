@@ -3496,14 +3496,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
             async def grant_and_record(session):
                 # One transaction (PR D): the row, the pointer, the account records and the ledger row, or none.
-                await comped_plans.apply_grant(db, target=target, row=row, session=session)
+                await comped_plans.apply_grant(db, target=target, row=row, session=session, expected=current)
                 await db.billing_actions.insert_one(dict(entry), session=session)
 
             try:
-                await comped_plans.in_transaction(db, grant_and_record)
+                await comped_plans.run_recorded(db, grant_and_record, ledger_id=entry["id"], act=act)
+            except comped_plans.WriteUnconfirmed:
+                raise comped_plans.unconfirmed_answer()
             except comped_plans.PointerMoved:
-                # The barn's plan changed between the check and the write (a checkout landed, or the plan moved to
-                # the barn its holder created): nothing was pointed or written; refused, not uncertain.
+                # The barn's plan or this record changed between the checks and the write (a checkout landed, the
+                # plan moved to the barn its holder created, or the record was ended and given another plan): nothing
+                # was pointed or written; refused, not uncertain.
                 act.outcome_override, act.status_override = "refused", 409
                 act.note(reason_code="comp_pointer_moved")
                 return JSONResponse(status_code=409, content={"detail": {
@@ -3546,8 +3549,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     await db.billing_actions.insert_one(dict(entry), session=session)
                 return ended
 
-            ended = await comped_plans.in_transaction(db, end_and_record)
+            try:
+                ended = await comped_plans.run_recorded(db, end_and_record, ledger_id=entry["id"], act=act)
+            except comped_plans.WriteUnconfirmed:
+                raise comped_plans.unconfirmed_answer()
             if ended is None:
+                # As the free period's end (slice 1): ended, moved, or ended and followed by another plan, between the
+                # read and the write: nothing was written. Read again, an ended comp is answered noop.
                 act.outcome_override, act.status_override = "refused", 409
                 act.note(reason_code="comp_changed")
                 return JSONResponse(status_code=409, content={"detail": {
@@ -3726,6 +3734,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     "be given here without taking that account's plan. Nothing was changed. Report this to "
                     "engineering with the workspace's id.")
         if current and current.get("status") == "active":
+            if (free_periods.is_free_period(current) and current.get("plan_tier_code") == tier
+                    and current.get(free_periods.FIELD) == free_periods.stored(end)
+                    and (target["barn"] or {}).get("subscription_id") == current["id"]):
+                # The same free period, given: a grant whose answer was lost, sent again, is answered so, as the comp
+                # grant answers the same plan (the independent review of PR D).
+                return {"ok": True, "noop": True, "free_period": await _free_period_answer(current, at)}
             if free_periods.is_free_period(current):
                 _refuse(409, "free_period_exists",
                         f"This workspace already has a free period, ending {current.get(free_periods.FIELD)}. Move "
@@ -3758,11 +3772,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
             async def grant_and_record(session):
                 # One transaction (PR D): the row, the pointer, the account records and the ledger row, or none.
-                await comped_plans.apply_grant(db, target=target, row=row, session=session)
+                await comped_plans.apply_grant(db, target=target, row=row, session=session, expected=current)
                 await db.billing_actions.insert_one(dict(entry), session=session)
 
             try:
-                await comped_plans.in_transaction(db, grant_and_record)
+                await comped_plans.run_recorded(db, grant_and_record, ledger_id=entry["id"], act=act)
+            except comped_plans.WriteUnconfirmed:
+                raise comped_plans.unconfirmed_answer()
             except comped_plans.PointerMoved:
                 act.outcome_override, act.status_override = "refused", 409
                 act.note(reason_code="comp_pointer_moved")
@@ -3793,6 +3809,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return {"ok": True, "noop": True, "free_period": await _free_period_answer(row, at)}
         old_end = free_periods.parse_end(previous)
         change = "reopen" if old_end is None or old_end <= at else "extend" if end > old_end else "shorten"
+        not_the_workspaces_plan = ("This workspace's plan is no longer this free period, so its end is not moved. End "
+                                   f"it with POST /api/admin/billing/free-periods/{row['id']}/end and give a new one.")
         if change != "shorten":
             barn = await db.barns.find_one({"id": row.get("barn_id")}, {"_id": 0})
             paid = await comped_plans.current_paid_source(db, row.get("barn_id"), barn,
@@ -3800,9 +3818,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if paid:
                 _paid_refusal(paid)
             if (barn or {}).get("subscription_id") != row["id"]:
-                _refuse(409, "free_period_not_the_workspaces_plan",
-                        "This workspace's plan is no longer this free period, so its end is not moved. End it with "
-                        f"POST /api/admin/billing/free-periods/{row['id']}/end and give a new one.")
+                _refuse(409, "free_period_not_the_workspaces_plan", not_the_workspaces_plan)
         now = _now_iso()
         async with audit.required_action(
             action=f"admin.billing.free_period.{change}", user=user, request=request, resource_type="subscription",
@@ -3826,11 +3842,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
                               "last_event_at": now}}, session=session)
                 if not moved.matched_count:
                     return False
+                if change != "shorten":
+                    # The check above, kept in the transaction: the workspace's pointer is written only while it names
+                    # this free period, so a checkout that re-points it meanwhile conflicts with the move (the second
+                    # independent review of PR D: a read alone does not conflict).
+                    held = await db.barns.update_one({"id": row.get("barn_id"), "subscription_id": row["id"]},
+                                                     {"$set": {"subscription_updated_at": now}}, session=session)
+                    if not held.matched_count:
+                        raise comped_plans.PointerMoved(row["id"])
                 await sync_account_subscription_records(db, updated, session=session)
                 await db.billing_actions.insert_one(dict(entry), session=session)
                 return True
 
-            if not await comped_plans.in_transaction(db, move_and_record):
+            try:
+                moved = await comped_plans.run_recorded(db, move_and_record, ledger_id=entry["id"], act=act)
+            except comped_plans.WriteUnconfirmed:
+                raise comped_plans.unconfirmed_answer()
+            except comped_plans.PointerMoved:
+                act.outcome_override, act.status_override = "refused", 409
+                act.note(reason_code="free_period_not_the_workspaces_plan")
+                return JSONResponse(status_code=409, content={"detail": {
+                    "code": "free_period_not_the_workspaces_plan", "message": not_the_workspaces_plan}})
+            if not moved:
                 # Ended, its end moved, or ended and followed by another free period on the same record, between
                 # the read and the write: nothing was written.
                 act.outcome_override, act.status_override = "refused", 409
@@ -3873,7 +3906,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     await db.billing_actions.insert_one(dict(entry), session=session)
                 return ended
 
-            ended = await comped_plans.in_transaction(db, end_and_record)
+            try:
+                ended = await comped_plans.run_recorded(db, end_and_record, ledger_id=entry["id"], act=act)
+            except comped_plans.WriteUnconfirmed:
+                raise comped_plans.unconfirmed_answer()
             if ended is None:
                 # Ended, moved to its holder's new barn under a new id, or ended and followed by another plan on
                 # the same record, between the read and the write: nothing was written.

@@ -635,22 +635,25 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
     return view
 
 
-async def _resolve_or_create_barn(db, user, *, tier: Optional[str] = None) -> dict:
+async def _resolve_or_create_barn(db, user, *, tier: Optional[str] = None, session=None) -> dict:
     """READ-OR-CREATE barn lookup. Used by mutating endpoints (checkout) that
     legitimately need a persisted barn row to attach Stripe customer + sub
-    references.
+    references. With ``session`` the read and the insert join the caller's
+    transaction (a comp's grant, core/comped_plans.py), so a grant that fails
+    leaves no workspace behind.
     """
     barn_id = _billing_workspace_id(user, tier)
     if not barn_id:
         raise HTTPException(400, "User is not associated with a barn.")
-    barn = await db.barns.find_one({"id": barn_id})
+    joined = {"session": session} if session is not None else {}
+    barn = await db.barns.find_one({"id": barn_id}, **joined)
     if barn:
         return barn
     barn = {"id": barn_id, "created_at": _now_iso()}
     if barn_id == billing_workspace.personal_workspace_id(user):
         barn.update({**_personal_row_fields(user),
                      "name": f"{user.get('full_name') or user.get('email') or 'Horse Owner'} Membership"})
-    await db.barns.insert_one(barn)
+    await db.barns.insert_one(barn, **joined)
     return barn
 
 

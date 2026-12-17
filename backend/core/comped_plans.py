@@ -43,13 +43,24 @@ PROVIDER = "comped"
 COLLECTIONS = ("subscriptions", "barns", "account_subscriptions", "account_usage_limits", "billing_actions")
 # A transient conflict (another writer touched the same plan or pointer) is tried again: nothing was committed.
 TRANSIENT_WAITS = (0.1, 0.2, 0.4, 0.8, 1.5, 2.0)
+# A commit MongoDB cannot confirm is sent this many times in all, each waiting at most max_commit_time_ms (10s).
+COMMIT_TRIES = 3
 _NAMESPACE_EXISTS = 48
 _ensured: set = set()
 
 
 class PointerMoved(Exception):
-    """Raised inside a grant's transaction when the workspace's pointer is not the one read: the transaction is
-    aborted, so nothing of the grant is written, and the caller answers 409."""
+    """Raised inside a grant's transaction when the workspace's pointer, or the record the grant's checks read, is not
+    the one read: the transaction is aborted, so nothing of the grant is written, and the caller answers 409."""
+
+
+class WriteUnconfirmed(Exception):
+    """MongoDB could not confirm an action's commit, and the action's ``billing_actions`` row is not there to show it
+    was written (``run_recorded``). The caller answers 503: the same request sent again does the action, or, if it
+    was written after all, answers that it was."""
+
+
+_UNREAD = object()
 
 
 async def ensure_collections(db) -> None:
@@ -75,23 +86,101 @@ def commit_unknown(error: BaseException) -> bool:
     return isinstance(error, PyMongoError) and error.has_error_label("UnknownTransactionCommitResult")
 
 
+async def _commit(session) -> None:
+    """Commit, and send the commit again while MongoDB cannot confirm it, as the driver advises (a commit is safe to
+    send again): a commit still on its way, or waiting for a majority, then lands and is confirmed (the second
+    independent review of PR D). A transient error is raised as it is: nothing was committed, and the transaction is
+    tried again from the start. Any other error from the commit leaves it unknown whether the primary applied it, so
+    it is raised as an unconfirmed commit (``commit_unknown``), never as one known to have written nothing."""
+    for tries_left in range(COMMIT_TRIES - 1, -1, -1):
+        try:
+            await session.commit_transaction()
+            return
+        except PyMongoError as error:
+            if error.has_error_label("TransientTransactionError"):
+                raise
+            if tries_left and commit_unknown(error):
+                continue
+            raise PyMongoError(f"the commit was not confirmed: {error}",
+                               error_labels=["UnknownTransactionCommitResult"]) from error
+
+
 async def in_transaction(db, work: Callable[[Any], Awaitable[T]]) -> T:
     """Run ``work(session)`` in one snapshot transaction, committed with a majority. A transient conflict is tried
-    again from the start, a few times (nothing was committed); any other failure aborts it, so nothing is written."""
+    again from the start, a few times (nothing was committed); any other failure in the work aborts it, so nothing is
+    written; a commit MongoDB cannot confirm is sent again (``_commit``)."""
     await ensure_collections(db)
     attempt = 0
     while True:
         try:
             async with await db.client.start_session() as session:
-                async with session.start_transaction(read_concern=ReadConcern("snapshot"),
-                                                     write_concern=WriteConcern("majority"), max_commit_time_ms=10000):
-                    return await work(session)
+                session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
+                                          max_commit_time_ms=10000)
+                try:
+                    result = await work(session)
+                except BaseException:
+                    if session.in_transaction:
+                        try:
+                            await session.abort_transaction()
+                        except PyMongoError:
+                            pass  # ending the session aborts it too; the work's own error is the one raised
+                    raise
+                await _commit(session)
+                return result
         except PyMongoError as error:
             if (commit_unknown(error) or attempt >= len(TRANSIENT_WAITS)
                     or not error.has_error_label("TransientTransactionError")):
                 raise
             await asyncio.sleep(TRANSIENT_WAITS[attempt])
             attempt += 1
+
+
+async def run_recorded(db, work: Callable[[Any], Awaitable[T]], *, ledger_id: str, act=None) -> T:
+    """``in_transaction`` for an action whose ``billing_actions`` row (``ledger_id``, made before the transaction)
+    is written in the same transaction, so that row says whether the action was committed. Answers the work's result.
+
+    When MongoDB could not confirm the commit, even sent again (the independent reviews of PR D: it answered 500, and
+    the same request sent again could read as refused): the row, read with a majority, decides. There, the action was
+    committed, and the result of the work that was committed is answered; not there, ``WriteUnconfirmed`` (the commit
+    may still land, so the caller says it could not be confirmed, never that nothing was written). Any other failure
+    aborted the transaction, so nothing was written: ``act.no_effect()`` lets the audit record it as failed rather
+    than uncertain, and the error is raised."""
+    last = {}
+
+    async def recorded(session):
+        last["result"] = await work(session)  # the last try's, the one committed if any was
+        return last["result"]
+
+    try:
+        return await in_transaction(db, recorded)
+    except PyMongoError as error:
+        if not commit_unknown(error):
+            if act is not None:
+                act.no_effect()
+            raise
+        ledger = db.billing_actions.with_options(read_concern=ReadConcern("majority"))
+        if await ledger.find_one({"id": ledger_id}, {"_id": 0, "id": 1}):
+            if act is not None:
+                act.note(commit_confirmed_by="billing_actions")
+            return last.get("result")
+        raise WriteUnconfirmed(ledger_id) from error
+    except PointerMoved:
+        raise
+    except Exception:
+        # Raised inside the work, so the transaction was aborted: nothing was written.
+        if act is not None:
+            act.no_effect()
+        raise
+
+
+def unconfirmed_answer() -> HTTPException:
+    """The 503 a route answers for ``WriteUnconfirmed``."""
+    return HTTPException(503, {
+        "code": "comp_write_unconfirmed",
+        "message": "The database could not confirm whether this change was saved. Send the same request again: it "
+                   "makes the change, or answers that it was made."})
+
+
 # Every paid plan in the catalog (core/billing_provisioning PLAN_CATALOG); the two
 # free plans are not comps.
 PERSONAL_TIERS = frozenset({"individual_owner", "private_owner_plus", "service_provider_premium",
@@ -202,11 +291,17 @@ def comp_row(*, barn_id: str, owner_user_id: Optional[str], tier: str, snapshot:
     }
 
 
-async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any], session=None) -> bool:
-    """Create a person's private workspace if missing (as checkout does), then, in one transaction: write the comp row,
+async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any], session=None,
+                      expected: Any = _UNREAD) -> bool:
+    """In one transaction: create a person's private workspace if missing (as checkout does), write the comp row,
     point the barn at it only if its pointer is still the one read (compare and set), and sync the account projection.
     False when the pointer moved meanwhile (a checkout landed, or the plan moved to the barn its holder created,
     core/barn_plan.py): the transaction is aborted, so nothing of the grant is written, and the caller answers 409.
+
+    ``expected`` is the record under the comp's id as the caller's checks read it (None: there was none). The record
+    is read again in the transaction and must be that one, or the grant is refused the same way: a record ended and
+    given another plan meanwhile can come back to the same id and the same pointer, which the pointer's compare and
+    set alone does not see (the independent review of PR D).
 
     With ``session`` the grant joins the caller's transaction (the route adds its ``billing_actions`` row to it) and
     raises ``PointerMoved`` instead of answering False, so the caller's transaction is aborted with it. Without one it
@@ -216,22 +311,28 @@ async def apply_grant(db, *, target: Dict[str, Any], row: Dict[str, Any], sessio
     wins whole: a grant answered "refused" has written nothing, and a grant answered done is the plan the account
     holds. (Before one transaction, the grant put the row back by hand after a lost pointer, and could not when the row
     had moved meanwhile: a refused grant changed the comp the barn held. Independent reviews, 15 Nov 2026.)"""
-    if target["barn"] is None:
-        from routes.subscriptions import _resolve_or_create_barn
-        target["barn"] = await _resolve_or_create_barn(db, target["person"], tier=row["plan_tier_code"])
     if session is None:
         try:
-            await in_transaction(db, lambda own: _grant_in(db, target, row, own))
+            await in_transaction(db, lambda own: _grant_in(db, target, row, own, expected))
         except PointerMoved:
             return False
         return True
-    await _grant_in(db, target, row, session)
+    await _grant_in(db, target, row, session, expected)
     return True
 
 
-async def _grant_in(db, target: Dict[str, Any], row: Dict[str, Any], session) -> None:
+async def _grant_in(db, target: Dict[str, Any], row: Dict[str, Any], session, expected: Any = _UNREAD) -> None:
     from core.subscription_records import sync_account_subscription_records
+    if expected is not _UNREAD:
+        now_stored = await db.subscriptions.find_one({"id": row["id"]}, {"_id": 0}, session=session)
+        if now_stored != expected:
+            raise PointerMoved(row["id"])
+    # The workspace is made inside the transaction (never written to ``target``: a transaction tried again makes it
+    # again), so a grant that fails leaves no workspace behind.
     barn = target["barn"]
+    if barn is None:
+        from routes.subscriptions import _resolve_or_create_barn
+        barn = await _resolve_or_create_barn(db, target["person"], tier=row["plan_tier_code"], session=session)
     created_at = row["comped_at"]
     # A comp written over a free period that ended is open-ended, and a free period has its own end: the field goes
     # unless the row being written carries it (core/free_periods.py).
@@ -246,8 +347,11 @@ async def _grant_in(db, target: Dict[str, Any], row: Dict[str, Any], session) ->
          "$unset": cleared},
         upsert=True, session=session,
     )
+    # Only over the pointer the caller's checks read: none when the workspace did not exist yet, so a workspace a
+    # checkout made and pointed at a paid plan meanwhile is never written over (the second independent review).
+    read_pointer = (target["barn"] or {}).get("subscription_id")
     pointed = await db.barns.update_one(
-        {"id": barn["id"], "subscription_id": barn.get("subscription_id")},
+        {"id": barn["id"], "subscription_id": read_pointer},
         {"$set": {"subscription_id": row["id"], "subscription_tier_code": row["plan_tier_code"],
                   "subscription_entitlements": row["entitlements_snapshot"], "subscription_updated_at": created_at}},
         session=session,

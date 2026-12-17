@@ -148,9 +148,21 @@ async def _with_a_comp(db, api):
         assert given.status_code == 200, given.text
 
 
+NEW_OWNER = {"id": "owner-new", "email": "owner-new@example.test", "full_name": "Nell Newcomer",
+             "role": "horse_owner", "barn_id": "facility", "email_verified": True}
+
+
+async def _with_an_owner_and_no_workspace_yet(db, api):
+    """A person whose own plan goes on a private workspace not created yet: the grant creates it, as checkout does."""
+    await db.users.insert_one(dict(NEW_OWNER))
+
+
 ACTIONS = {
     "comp_grant": (None, "POST", COMPS, {"plan_tier_code": "starter_barn", "barn_id": "facility", "reason": WHY},
                    "comp.grant"),
+    "comp_grant_new_workspace": (_with_an_owner_and_no_workspace_yet, "POST", COMPS,
+                                 {"plan_tier_code": "individual_owner", "user_id": NEW_OWNER["id"], "reason": WHY},
+                                 "comp.grant"),
     "comp_end": (_with_a_comp, "POST", COMPS + "/comp_facility/end", {"reason": "The pilot finished, back to free"},
                  "comp.end"),
     "free_period_grant": (None, "POST", FREE_PERIODS, {"plan_tier_code": "starter_barn", "barn_id": "facility",
@@ -178,10 +190,102 @@ def test_a_ledger_row_that_fails_leaves_nothing_written_and_the_retry_completes(
             failed = await office.request(method, path, json=body)
         assert failed.status_code == 500, failed.text
         assert await _state(db) == before, "the failed action left something written"
+        # The transaction was aborted, so the action is known to have written nothing: the audit says failed, not
+        # uncertain (the independent review of PR D).
+        which = {"action": f"admin.billing.{recorded}", "metadata.phase": "outcome"}
+        outcomes = await db.audit_log.distinct("outcome", which)
+        assert outcomes == ["failed"], outcomes
         async with api() as office:
             again = await office.request(method, path, json=body)
         assert again.status_code == 200 and not again.json().get("noop"), again.text
         assert await db.billing_actions.count_documents({"action": recorded}) == 1
+    on_mongo(scenario)
+
+
+# --- a commit MongoDB could not confirm: the answer comes from what was committed ---------------------------------
+
+_REAL_IN_TRANSACTION = cp.in_transaction
+
+
+def _unconfirmed(committed):
+    """``comped_plans.in_transaction`` as it behaves when MongoDB cannot confirm the commit: the work committed (or
+    not), and the call raises with UnknownTransactionCommitResult either way."""
+    real = _REAL_IN_TRANSACTION
+
+    async def in_transaction(db, work):
+        if committed:
+            await real(db, work)
+        error = PyMongoError("the commit was not confirmed (injected)")
+        error._add_error_label("UnknownTransactionCommitResult")
+        raise error
+    return in_transaction
+
+
+@pytest.mark.parametrize("action", list(ACTIONS))
+def test_a_commit_that_was_not_confirmed_is_answered_from_what_was_committed(on_mongo, monkeypatch, action):
+    """The independent review of PR D: a commit MongoDB could not confirm answered 500, and the free-period grant sent
+    again then read as refused (409 ``free_period_exists``). The action's ledger row is written in the same
+    transaction and its id is known before it starts, so it says whether the action was committed: committed, the
+    action is answered done; not committed, 503 and nothing was written, so it can be sent again."""
+    from core import comped_plans
+    given, method, path, body, recorded = ACTIONS[action]
+
+    async def scenario(db, api):
+        if given:
+            await given(db, api)
+        before = await _state(db)
+        monkeypatch.setattr(comped_plans, "in_transaction", _unconfirmed(committed=False))
+        async with api() as office:
+            lost = await office.request(method, path, json=body)
+        assert lost.status_code == 503 and lost.json()["detail"]["code"] == "comp_write_unconfirmed", lost.text
+        assert await _state(db) == before, "an action not committed left something written"
+        monkeypatch.setattr(comped_plans, "in_transaction", _unconfirmed(committed=True))
+        async with api() as office:
+            landed = await office.request(method, path, json=body)
+        assert landed.status_code == 200 and not landed.json().get("noop"), landed.text
+        assert await db.billing_actions.count_documents({"action": recorded}) == 1
+    on_mongo(scenario)
+
+
+def test_the_same_free_period_given_again_is_a_noop(on_mongo):
+    """A grant whose answer was lost, sent again, finds its free period given: it answers so (noop), as the comp
+    grant does, not 409 ``free_period_exists`` (the independent review of PR D)."""
+    async def scenario(db, api):
+        body = {"plan_tier_code": "starter_barn", "barn_id": "facility", "ends_at": END_TEXT, "reason": WHY}
+        async with api() as office:
+            first = await office.post(FREE_PERIODS, json=body)
+            again = await office.post(FREE_PERIODS, json=body)
+            other_end = await office.post(FREE_PERIODS, json={**body, "ends_at": LATER_TEXT})
+        assert first.status_code == 200, first.text
+        assert again.status_code == 200 and again.json()["noop"] is True, again.text
+        assert again.json()["free_period"]["id"] == "comp_facility"
+        assert other_end.status_code == 409 and other_end.json()["detail"]["code"] == "free_period_exists"
+        assert await db.billing_actions.count_documents({"action": "free_period.grant"}) == 1
+    on_mongo(scenario)
+
+
+def test_a_grant_whose_record_changed_after_it_was_read_is_refused(on_mongo):
+    """The independent review of PR D. The grant's checks (not over a free period, not over a paid plan, the same
+    grant twice) read the record before the transaction; the pointer's compare-and-set alone did not see a record that
+    changed and came back to the same id. Admin B ended the open-ended comp and gave a free period on the same record
+    meanwhile: admin A's grant then wrote over it and dropped the free period's end. The record is now read again in
+    the transaction and must be the one the checks read."""
+    async def scenario(db, api):
+        await _with_a_comp(db, api)
+
+        async def b_ends_it_and_gives_a_free_period():
+            async with api() as office:
+                ended = await office.post(COMPS + "/comp_facility/end", json={"reason": "Moving to a free period"})
+                given = await office.post(FREE_PERIODS, json={"plan_tier_code": "starter_barn", "barn_id": "facility",
+                                                              "ends_at": END_TEXT, "reason": WHY})
+            assert ended.status_code == 200 and given.status_code == 200, (ended.text, given.text)
+
+        async with api(_Through(db, {("subscriptions", "update_one"): b_ends_it_and_gives_a_free_period})) as office:
+            a = await office.post(COMPS, json={"plan_tier_code": "elite_barn", "barn_id": "facility", "reason": WHY})
+        assert a.status_code == 409 and a.json()["detail"]["code"] == "comp_pointer_moved", a.text
+        row = await db.subscriptions.find_one({"id": "comp_facility"})
+        assert (row["status"], row["plan_tier_code"], row.get("free_period_ends_at")) == (
+            "active", "starter_barn", "2027-03-01T17:00:00.000000+00:00")
     on_mongo(scenario)
 
 
@@ -291,10 +395,13 @@ def test_a_barn_plan_move_in_the_same_instant_as_a_grant_never_leaves_a_refused_
         assert moved and moved["barn_id"] == "barn_created"
         assert (await db.barns.find_one({"id": "barn_created"}))["subscription_id"] == moved["id"]
         assert await db.subscriptions.count_documents({}) == 1
-        if granted:
-            assert moved["plan_tier_code"] == "elite_barn", "the grant was answered done; the barn holds another"
-        else:
-            assert moved["plan_tier_code"] == "starter_barn", "the grant was answered refused and its plan was written"
+        # In this order the grant has written the row first, so the move conflicts, tries again once the grant has
+        # committed, and carries the grant's plan to the new barn: the grant wins whole. (The other order, the move
+        # first, is refused and leaves the moved plan as it was: tests/test_admin_comped_plans.py's
+        # test_a_grant_whose_earlier_record_moved_before_it_wrote_leaves_no_record_of_its_own.) On main the grant
+        # answered refused here, and the moved plan was the grant's.
+        assert granted is True, "the grant was answered refused"
+        assert moved["plan_tier_code"] == "elite_barn", "the grant was answered done; the barn holds another plan"
     on_mongo(scenario)
 
 
@@ -329,3 +436,183 @@ def test_a_plain_grant_and_end_write_what_they_always_wrote(on_mongo):
             again = await office.post(COMPS + "/comp_facility/end", json={"reason": "The pilot finished, back to free"})
             assert again.status_code == 200 and again.json()["noop"] is True
     on_mongo(scenario)
+
+
+# --- the second independent review of PR D ------------------------------------------------------------------------
+
+class _Committing:
+    """The database the routes write through, whose transactions commit through ``commit(real)``: ``real`` is the
+    session's own commit, so a test can fail it before or after it commits."""
+
+    def __init__(self, db, commit):
+        self._db, self._commit = db, commit
+        outer = self
+
+        class _Client:
+            def __getattr__(self, name):
+                return getattr(db.client, name)
+
+            async def start_session(self, *args, **kwargs):
+                session = await db.client.start_session(*args, **kwargs)
+                session.commit_transaction = outer._commit(session.commit_transaction)
+                return session
+        self.client = _Client()
+
+    def __getitem__(self, name):
+        return self._db[name]
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+
+def _unknown(message):
+    error = PyMongoError(message)
+    error._add_error_label("UnknownTransactionCommitResult")
+    return error
+
+
+@pytest.mark.parametrize("action", ["comp_grant", "comp_end", "free_period_end_date"])
+def test_a_commit_not_confirmed_once_is_sent_again(on_mongo, action):
+    """The review: a commit MongoDB could not confirm (a timeout waiting for a majority, say) went straight to the
+    ledger read, and a commit still on its way read as not written. The commit is sent again first, as the driver
+    advises; here its first answer is lost before it reaches MongoDB, and the second commits."""
+    given, method, path, body, recorded = ACTIONS[action]
+
+    def commit(real):
+        lost = []
+
+        async def once(*args, **kwargs):
+            if not lost:
+                lost.append(True)
+                raise _unknown("the first commit's answer was lost (injected)")
+            return await real(*args, **kwargs)
+        return once
+
+    async def scenario(db, api):
+        if given:
+            await given(db, api)
+        async with api(_Committing(db, commit)) as office:
+            done = await office.request(method, path, json=body)
+        assert done.status_code == 200 and not done.json().get("noop"), done.text
+        assert await db.billing_actions.count_documents({"action": recorded}) == 1
+    on_mongo(scenario)
+
+
+def test_a_commit_that_failed_after_it_was_written_is_answered_from_what_was_written(on_mongo):
+    """The review: an error from the commit itself that the driver does not label unknown (a write concern MongoDB
+    cannot satisfy, after the primary applied the commit) was read as nothing written: 500, audited failed. Any error
+    from the commit is now an unconfirmed commit, answered from the ledger row."""
+    from pymongo.errors import OperationFailure
+
+    def commit(real):
+        async def then_fail(*args, **kwargs):
+            await real(*args, **kwargs)
+            raise OperationFailure("the write concern could not be satisfied (injected)", code=100)
+        return then_fail
+
+    async def scenario(db, api):
+        async with api(_Committing(db, commit)) as office:
+            done = await office.post(COMPS, json={"plan_tier_code": "starter_barn", "barn_id": "facility",
+                                                  "reason": WHY})
+        assert done.status_code == 200, done.text
+        assert (await db.barns.find_one({"id": "facility"}))["subscription_id"] == "comp_facility"
+        assert await db.billing_actions.count_documents({"action": "comp.grant"}) == 1
+    on_mongo(scenario)
+
+
+def test_a_grant_to_a_person_whose_workspace_appeared_meanwhile_keeps_its_paid_plan(on_mongo):
+    """The review: a grant to a person with no workspace yet checked for a paid plan on no workspace. A checkout that
+    made the workspace and pointed it at a paid plan meanwhile was then written over: the grant set its pointer from
+    the workspace it found in the transaction. It is set only over the pointer the checks read (none)."""
+    from core.billing_workspace import personal_workspace_id
+
+    async def scenario(db, api):
+        await _with_an_owner_and_no_workspace_yet(db, api)
+        workspace = personal_workspace_id(NEW_OWNER)
+
+        async def a_checkout_lands():
+            await db.subscriptions.insert_one({"id": "sub_paid", "barn_id": workspace, "owner_user_id": NEW_OWNER["id"],
+                                               "plan_tier_code": "individual_owner", "status": "active",
+                                               "billing_provider": "stripe", "stripe_subscription_id": "sub_paid"})
+            await db.barns.insert_one({"id": workspace, "subscription_id": "sub_paid",
+                                       "subscription_tier_code": "individual_owner"})
+
+        async with api(_Through(db, {("subscriptions", "find_one"): a_checkout_lands})) as office:
+            refused = await office.post(COMPS, json={"plan_tier_code": "individual_owner", "user_id": NEW_OWNER["id"],
+                                                     "reason": WHY})
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "comp_pointer_moved", refused.text
+        assert (await db.barns.find_one({"id": workspace}))["subscription_id"] == "sub_paid"
+        assert await db.subscriptions.count_documents({"id": cp.comp_id(workspace)}) == 0
+        assert await db.billing_actions.count_documents({}) == 0
+    on_mongo(scenario)
+
+
+def test_an_extension_racing_a_checkout_that_repoints_the_workspace_is_refused(on_mongo):
+    """The review: an extension checked that the workspace still pointed at the free period before its transaction,
+    and the transaction only wrote the free period's row. A checkout that re-pointed the workspace meanwhile did not
+    conflict with it, so a free period no longer the workspace's plan was extended. The transaction now writes the
+    pointer only while it names the free period, as the check outside it asks."""
+    async def scenario(db, api):
+        await _with_a_free_period(db, api)
+
+        async def a_checkout_repoints_it():
+            await db.barns.update_one({"id": "facility"}, {"$set": {"subscription_id": "sub_paid"}})
+
+        async with api(_Through(db, {("subscriptions", "update_one"): a_checkout_repoints_it})) as office:
+            refused = await office.post(FREE_PERIODS + "/comp_facility/end-date",
+                                        json={"ends_at": LATER_TEXT, "reason": WHY})
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["detail"]["code"] == "free_period_not_the_workspaces_plan", refused.text
+        row = await db.subscriptions.find_one({"id": "comp_facility"})
+        assert row["free_period_ends_at"] == "2027-03-01T17:00:00.000000+00:00"
+        assert await db.billing_actions.count_documents({"action": "free_period.extend"}) == 0
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("given,path,changed", [
+    (_with_a_comp, COMPS + "/comp_facility/end", "comp_changed"),
+    (_with_a_free_period, FREE_PERIODS + "/comp_facility/end", "free_period_changed"),
+], ids=["comp_end", "free_period_end"])
+def test_the_same_end_sent_twice_at_once_ends_it_once(on_mongo, given, path, changed):
+    """The review asked what a double click does. An end cancels only the plan it read, so the end that loses the race
+    to the same end finds the plan changed and writes nothing: 409, as the free period's end has answered since slice
+    1 (tests/test_free_periods.py). The plan is ended once, with one ledger row, and read again it answers noop."""
+    async def scenario(db, api):
+        await given(db, api)
+        body = {"reason": "The pilot finished, back to free"}
+        answers = []
+
+        async def the_same_end_lands_first():
+            async with api() as office:
+                answers.append(await office.post(path, json=body))
+
+        async with api(_Through(db, {("subscriptions", "update_one"): the_same_end_lands_first})) as office:
+            second = await office.post(path, json=body)
+            again = await office.post(path, json=body)
+        first = answers[0]
+        assert first.status_code == 200 and not first.json().get("noop"), first.text
+        assert second.status_code == 409 and second.json()["detail"]["code"] == changed, second.text
+        assert again.status_code == 200 and again.json()["noop"] is True, again.text
+        assert (await db.subscriptions.find_one({"id": "comp_facility"}))["status"] == "canceled"
+        assert await db.billing_actions.count_documents({"action": {"$in": ["comp.end", "free_period.end"]}}) == 1
+    on_mongo(scenario)
+
+
+# --- at startup: the collections are made only when the database was reached -------------------------------------
+
+@pytest.mark.parametrize("billing_block,ensured", [(True, True), (False, False)])
+def test_startup_makes_the_collections_only_when_the_billing_block_reached_the_database(
+        monkeypatch, billing_block, ensured):
+    """The independent review of PR D: with no database reachable, the startup step waited out one more server
+    selection (about 30s) on top of the seven tests/README.md counts. It runs only when the billing block before it,
+    which writes two of the same collections, reached the database; each transaction makes them in any case."""
+    from core import lifespan, runtime_state
+    monkeypatch.setattr(runtime_state, "_index_blocks", dict(runtime_state._index_blocks))
+    runtime_state.mark_index_block("stripe_id_uniqueness", billing_block)
+    calls = []
+
+    async def ensure_collections(db):
+        calls.append(db)
+    monkeypatch.setattr(cp, "ensure_collections", ensure_collections)
+    asyncio.run(lifespan.ensure_comp_collections("the database"))
+    assert calls == (["the database"] if ensured else [])

@@ -232,7 +232,7 @@ class _Probe:
         runtime = SimpleNamespace(
             mark_started=mark_started, mark_index_block=mark_index_block,
             mark_index_block_skipped=mark_index_block_skipped, mark_job_failure=mark_job_failure,
-            snapshot=self.runtime.snapshot,
+            snapshot=self.runtime.snapshot, failed_index_blocks=self.runtime.failed_index_blocks,
         )
 
         async def tick(database):
@@ -265,7 +265,10 @@ class _Probe:
                                    ensure_indexes=ensure("agreement_texts")),
                                # FF-14-R002: the allowance-use indexes' own startup step (core/lesson_allowance).
                                lesson_allowance=SimpleNamespace(
-                                   at_startup=ensure("lesson_allowance")))
+                                   at_startup=ensure("lesson_allowance")),
+                               # PR D: the collections a comp's transaction writes (core/comped_plans).
+                               comped_plans=SimpleNamespace(
+                                   ensure_collections=ensure("comped_plans")))
         if core_modules:
             vars(core).update(core_modules)
         imports = {
@@ -337,6 +340,7 @@ class _Probe:
         assert self.index_results and all(ok for _, ok in self.index_results)
         assert "runtime.started" in self.dependency_calls
         assert "lesson_allowance" in self.dependency_calls  # FF-14-R002: startup runs the allowance step (stubbed here)
+        assert "comped_plans" in self.dependency_calls  # PR D: startup makes the comp transactions' collections
         assert ("database", "ping") in self.db.operations
 
     def install_memory_store(self):
