@@ -518,6 +518,21 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
                   shape=lambda r: _only(r, _GUARDIAN_LINK_FIELDS))
     await section("guardian_workflow_consents", "guardian_workflow_consents", {**in_barn, "guardian_user_id": uid},
                   shape=lambda r: _only(r, _GUARDIAN_CONSENT_FIELDS))
+    # #1587 PR 4: agreements to the Terms that a guardian gave for a child's login (core/guardian_terms.py), wherever the
+    # child's barn is. The guardian's own export has the full record; the child's says only that a guardian agreed, when
+    # and to which versions (the lead, #1587, 17 Dec, point 3). With IDENTITY_FEATURES=guardian_terms off, a person with
+    # neither has no such sections, as before.
+    from core import guardian_terms
+    given = await db[guardian_terms.COLLECTION].find({"guardian_user_id": uid}, {"_id": 0}).sort(
+        "terms_accepted_at", 1).to_list(EXPORT_CAP + 1) if uid else []
+    about = await db[guardian_terms.COLLECTION].find(
+        {"child_user_id": uid}, {"_id": 0, "terms_version": 1, "privacy_version": 1, "terms_accepted_at": 1}).sort(
+        "terms_accepted_at", 1).to_list(EXPORT_CAP + 1) if uid else []
+    if guardian_terms.enabled() or given or about:
+        cut_off["guardian_terms_agreements_given"] = len(given) > EXPORT_CAP
+        out["guardian_terms_agreements_given"] = given[:EXPORT_CAP]
+        cut_off["guardian_terms_agreements_about_me"] = len(about) > EXPORT_CAP
+        out["guardian_terms_agreements_about_me"] = [guardian_terms.about_me(row) for row in about[:EXPORT_CAP]]
     # Incident reports the person filed, with only what they wrote; others' escalations and resolutions stay out.
     # FD-27 (#1700): on a horse whose owner removed them, only what they sent, as a replayed report gives them: no
     # horse name, and no status or time of what others did since.

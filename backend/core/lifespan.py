@@ -304,6 +304,9 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             try:
                 await ensure_minor_safety_indexes(db)
                 await ensure_guardian_minor_safeguarding_indexes(db)
+                # #1587 PR 4: one agreement per guardian, child and pair of versions, so a double press writes one.
+                from core import guardian_terms
+                await guardian_terms.ensure_indexes(db)
                 # C48: protected reports are read per subject, reporter and student (audit reads, notice exceptions).
                 await db.safeguarding_reports.create_index([("barn_id", 1), ("about_user_id", 1)])
                 await db.safeguarding_reports.create_index([("barn_id", 1), ("reported_by_user_id", 1)])

@@ -321,6 +321,11 @@ async def user_safe_with_context(db, user: dict) -> dict:
         terms_status = terms_prompt.me_status(user)
         if terms_status is not None:
             safe["terms_status"] = terms_status
+        # #1587 PR 4 (IDENTITY_FEATURES=guardian_terms): the app asks for the children a guardian agrees for only while
+        # this is on, so with it off no screen sends that request.
+        from core import guardian_terms
+        if guardian_terms.enabled():
+            safe["guardian_terms"] = True
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
     # It is the state the write guards enforce: converted is the workspace's paid plan, never the user row. A plan
     # that cannot be read must not stop a sign-in; the state then makes no claim, and the guards answer 503.

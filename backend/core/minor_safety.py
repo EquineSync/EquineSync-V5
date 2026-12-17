@@ -606,6 +606,26 @@ def guardian_link_stands(link: Dict[str, Any], *, student: Dict[str, Any], requi
     return True
 
 
+def guardian_counts_for_login(link: Dict[str, Any], *, student: Dict[str, Any],
+                              as_of: Optional[datetime] = None) -> bool:
+    """A guardian whose link would let staff issue this student's login (routes/student_guardians.py issue-login, the
+    link checks of guardian_minor_workflow_gate for WORKFLOW_ACCOUNT_CREATION): proven to the student's barn, active,
+    not expired, suspended or disputed, holding ACCOUNT_CREATION and not restricted for it, with a guardian named. An
+    expiry that can't be read refuses it. Unlike issue-login it needs no consent row: it says who may agree to the
+    Terms of Service for the child's login (the lead, #1587, 17 Dec, point 2)."""
+    now = as_of or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    try:
+        if _unreadable_expiry(link):
+            return False
+        return _link_failure_reason(link, student=student, barn_id=str(student.get("barn_id") or ""),
+                                    workflow=WORKFLOW_ACCOUNT_CREATION,
+                                    required_scope=AUTHORITY_SCOPE_ACCOUNT_CREATION, as_of=now) is None
+    except (TypeError, ValueError, AttributeError):  # a malformed link row is refused, not a server error
+        return False
+
+
 def _public_code_for_workflow(workflow: str, internal_reason: str) -> str:
     if internal_reason == INTERNAL_AUTHORIZATION_STATE_CHANGED_RETRY_REQUIRED:
         return PUBLIC_CODE_AUTHORIZATION_CHANGED_RETRY
