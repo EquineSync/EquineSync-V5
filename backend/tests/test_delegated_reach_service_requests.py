@@ -2,8 +2,8 @@
 further than the delegator's own, for approving and declining a service request.
 
 With ``IDENTITY_FEATURES=delegated_reach``, a decision on a request about a horse needs that action's own capability
-(``service_request:approve`` or ``service_request:decline``) for that horse (``core.delegation.holds_for_horse``): by the
-decider's own role, or from a delegator who holds it for that horse now, their own delegators followed. That holds for
+(``service_request:approve`` or ``service_request:decline``) for that horse (``core.delegation.holds_for_horse``):
+by the decider's own role, or from a delegator who holds it for that horse now, their own delegators followed. That holds for
 the REST routes, for the editor's decision commands, and for reading and retrying an arena decision's notice, which go
 by the capability of the decision that was saved. A reach refusal is ``require``'s 403, before the request's status is
 read: the request is still on the delegate's list.
@@ -13,9 +13,10 @@ The decider's own removal (FD-27) stays as #1787 made it, switch on or off: an i
 a delegator's removal (FD-28). A request that names no horse is never refused by reach. With the switch off, nothing
 changes.
 
-Live with no switch, and not about delegation: the editor asks for the action's own capability. Before, it asked for
-decline whichever action was sent, so an approve-only holder could not approve through it, and a decline-only holder got
-as far as the look-up on an approve.
+Live with no switch, and not about delegation: the editor asks for the action's own capability, in each command's
+preflight, before it looks or claims. Before, it asked for decline whichever action was sent, so an approve-only holder
+could not approve through it, and a decline-only holder's approve was claimed and then refused by the route, leaving a
+receipt held. The editor's source, drafts and receipts admit either decision, so a receipt stays readable to its maker.
 
 Real app and MongoDB, with synthetic people, horses and requests."""
 from __future__ import annotations
@@ -52,7 +53,8 @@ def db(isolated_app_database):
     db.barns.insert_one({"id": BARN, "name": "Request Reach Barn", "status": "active", "timezone": "UTC"})
     for uid, role in USERS.items():
         db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid.title(), "role": role,
-                             "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
+                             "barn_id": BARN, "email_verified": True, "account_status": "active",
+                             "role_status": "active"})
     db.horses.insert_many([
         {"id": "h_fenced", "barn_id": BARN, "name": "Fenced", "status": "active", "owner_user_id": "owner_f",
          "removed_custodian_user_ids": ["mgr_removed", "groom_removed"]},
@@ -69,7 +71,8 @@ def db(isolated_app_database):
         return row
     db.service_requests.insert_many([
         request("sr_fenced", "h_fenced"), request("sr_fenced2", "h_fenced"), request("sr_open", "h_open"),
-        request("sr_open2", "h_open"), request("sr_own", "h_own"),
+        request("sr_open2", "h_open"), request("sr_own", "h_own"), request("sr_own2", "h_own"),
+        request("sr_gone", "h_gone"), request("sr_no_horse2", None),
         request("sr_no_horse", None, "arena_use", arena_name="Indoor", requested_date="2026-12-03",
                 requested_time="08:00", rental_duration="60"),
         request("sr_arena", "h_fenced", "arena_use", arena_name="Indoor", requested_date="2026-12-02",
@@ -130,10 +133,14 @@ def test_a_delegate_whose_only_delegator_was_removed_is_refused_on_that_horse_by
     assert ok(rest(client, "groom_d", "sr_open", action))["status"] == DECIDED[action]   # the manager reaches it
 
 
-def test_a_reach_refusal_comes_before_the_status_is_read(client, db, reach):
-    db.service_requests.update_one({"id": "sr_fenced"}, {"$set": {"status": "approved"}})
+@pytest.mark.parametrize("action", ["approve", "decline"])
+def test_a_reach_refusal_comes_before_the_status_is_read(client, db, reach, action):
+    db.service_requests.update_many({"id": {"$in": ["sr_fenced", "sr_fenced2"]}}, {"$set": {"status": "approved"}})
     delegate(db, "mgr_removed", "groom_d")
-    assert answer(rest(client, "groom_d", "sr_fenced", "decline")) == (403, WORDS["decline"])   # not "already approved"
+    assert answer(rest(client, "groom_d", "sr_fenced", action)) == (403, WORDS[action])   # not "already approved"
+    for adapter in ("service_decision_portal", "service_decision_notice"):   # not "no longer pending"
+        refused = editor(client, "groom_d", "sr_fenced2", action, adapter=adapter)
+        assert answer(refused) == (403, refused_in_editor(action)), adapter
 
 
 @pytest.mark.parametrize("action", ["approve", "decline"])
@@ -174,8 +181,9 @@ def test_a_decider_who_holds_it_by_their_own_role_is_not_asked(client, db, reach
 def test_the_deciders_own_removal_stays_an_id_that_does_not_exist_and_comes_first(client, db, reach):
     delegate(db, "mgr_removed", "groom_removed")   # removed themselves, and so is their delegator
     for user in ("mgr_removed", "groom_removed"):
-        assert answer(rest(client, user, "sr_fenced", "approve")) == NOT_FOUND, user
-        assert answer(editor(client, user, "sr_fenced", "decline")) == (409, NO_LONGER), user
+        for action in ("approve", "decline"):
+            assert answer(rest(client, user, "sr_fenced", action)) == NOT_FOUND, (user, action)
+            assert answer(editor(client, user, "sr_fenced", action)) == (409, NO_LONGER), (user, action)
     assert status(db, "sr_fenced") == "pending"
 
 
@@ -184,6 +192,8 @@ def test_the_deciders_own_removal_stays_an_id_that_does_not_exist_and_comes_firs
 def test_a_delegate_who_owns_the_horse_decides_on_it_but_not_on_one_beside_it(client, db, reach):
     delegate(db, "mgr_removed", "groom_owner")   # mgr_removed was removed from both horses
     assert ok(rest(client, "groom_owner", "sr_own", "approve"))["status"] == "approved"
+    assert editor(client, "groom_owner", "sr_own2", "decline").status_code == 200
+    assert status(db, "sr_own2") == "declined"
     assert answer(rest(client, "groom_owner", "sr_fenced", "approve")) == (403, WORDS["approve"])
 
 
@@ -201,6 +211,21 @@ def test_a_holder_of_one_action_takes_that_action_and_only_that_one_by_route_and
     assert answer(rest(client, holder, "sr_fenced", refused)) == (403, WORDS[refused])
     assert answer(editor(client, holder, "sr_fenced2", refused)) == (403, refused_in_editor(refused))
     assert (status(db, "sr_fenced"), status(db, "sr_fenced2")) == ("pending", "pending")
+    # refused before anything is claimed, so no receipt is left held
+    held = {"request_id": f"srreach-sr_fenced2-{refused}-0001"}
+    assert db.registered_editor_command_receipts.count_documents(held) == 0
+
+
+def test_a_decision_receipt_still_reads_for_its_maker_who_now_holds_only_the_other_decision(client, db):
+    """The command asks for its own action before it looks; its receipt is read under the editor's own authorize, which
+    admits either decision. So a receipt someone made stays readable to them, and one left held can be cleared."""
+    delegate(db, "mgr_other", "groom_a", caps=(APPROVE,))
+    assert editor(client, "groom_a", "sr_open", "approve").status_code == 200
+    db.delegations.update_one({"id": "dlg_mgr_other_groom_a"}, {"$set": {"capabilities": [DECLINE]}})
+    read = client.get("/api/editor-commands/service_decision_portal/approve/srreach-sr_open-approve-0001",
+                      headers=h("groom_a"))
+    assert read.status_code == 200, read.text
+    assert read.json()["state"] == "completed" and read.json()["result"]["status"] == "approved"
 
 
 # ---------------- an arena decision's notice ----------------
@@ -223,6 +248,36 @@ def test_reading_and_retrying_a_notice_go_by_the_capability_of_the_saved_decisio
     assert answer(client.post(notice + "/retry", headers=h("groom_d"))) == (403, WORDS[action])
 
 
+def test_a_notice_for_a_decision_that_is_not_an_arena_one_is_not_found_whatever_the_reach(client, db, reach,
+                                                                                         monkeypatch):
+    from core import in_app_notices
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_notices")
+    monkeypatch.setattr(in_app_notices, "_in_effect", lambda: False)
+    delegate(db, "mgr_other", "groom_mid")
+    delegate(db, "groom_mid", "groom_d")
+    assert editor(client, "groom_d", "sr_fenced", "approve").status_code == 200   # a farrier request, not arena
+    notice = "/api/arena-decision-notices/service_decision_portal/approve/srreach-sr_fenced-approve-0001"
+    assert answer(client.get(notice, headers=h("groom_d"))) == (404, "Decision not found")
+    db.delegations.update_one({"id": "dlg_groom_mid_groom_d"}, {"$set": {"status": "revoked"}})
+    delegate(db, "mgr_removed", "groom_d")   # still holds approve, but not for this horse
+    assert answer(client.get(notice, headers=h("groom_d"))) == (404, "Decision not found")
+
+
+# ---------------- a horse the store can't read, or no longer on file ----------------
+
+def test_a_horse_the_store_cannot_read_is_the_familys_503_and_nothing_is_decided(client, db, reach, monkeypatch):
+    from core import delegation, horse_ledger_grants
+    monkeypatch.setattr(horse_ledger_grants, "FENCE_FIELDS", {"removed_custodian_user_ids": {"$unknown": 1}})
+    delegate(db, "mgr_other", "groom_d")
+    assert answer(rest(client, "groom_d", "sr_fenced", "approve")) == (503, delegation.REACH_UNCHECKED)
+    assert status(db, "sr_fenced") == "pending"
+
+
+def test_a_request_whose_horse_is_no_longer_on_file_is_asked_as_a_horse_that_fences_nobody(client, db, reach):
+    delegate(db, "mgr_removed", "groom_d")   # removed from h_fenced only; h_gone has no record to remove anyone
+    assert ok(rest(client, "groom_d", "sr_gone", "approve"))["status"] == "approved"
+
+
 # ---------------- a request that names no horse ----------------
 
 def test_a_request_naming_no_horse_is_never_refused_by_reach(client, db, reach):
@@ -230,6 +285,8 @@ def test_a_request_naming_no_horse_is_never_refused_by_reach(client, db, reach):
     db.users.update_one({"id": "tr_demoted"}, {"$set": {"role": "groom"}})   # passes on nothing for any horse
     assert answer(rest(client, "groom_d", "sr_open", "decline")) == (403, WORDS["decline"])
     assert ok(rest(client, "groom_d", "sr_no_horse", "decline"))["status"] == "declined"
+    assert editor(client, "groom_d", "sr_no_horse2", "approve").status_code == 200
+    assert status(db, "sr_no_horse2") == "approved"
 
 
 # ---------------- the switch off ----------------

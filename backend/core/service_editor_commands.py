@@ -42,16 +42,6 @@ async def authorize_horse(db,user,horse_id):
 async def verify_source(db,user,base):
     if version(await request_source(db,user))!=base:raise HTTPException(409,'The service request list changed. Review it before submitting.')
 
-def action_authorize(action):
-    """The decision command's own authorize: the editor's (core/recovery_notifications.authorize, which admits a holder
-    of either decision), then the action's own capability, so an approve-only holder approves through the editor and a
-    decline-only holder declines (lead, #1700, 17 Dec; live, no switch)."""
-    async def authorize(db,user,context):
-        await recovery.authorize(db,user,context)
-        from core.permissions import require
-        require(user,'service_request:'+action)
-    return authorize
-
 def register(router,db,get_current_user,create_callback,approve_callback,decline_callback,service_model,decline_model,validate):
     for adapter in ('service_request_editor','service_decision_notice','service_decision_portal'):
         def source_for(adapter):
@@ -98,13 +88,11 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
         if adapter not in ("service_decision_notice", "service_decision_portal") or action not in ("approve", "decline"):
             raise HTTPException(404, "Decision not found")
         row = await decision_row(user, adapter, action, operation_id)
-        if not row:
-            raise HTTPException(404, "Decision not found")
+        if not row or row.get("type") != "arena_use":
+            raise HTTPException(404, "Decision not found")   # no notice, whatever the reach
         # #1780 (lead, #1700, 17 Dec): reading or retrying a notice goes by the capability of the decision saved
         saved = "service_request:approve" if row.get("status") == "approved" else "service_request:decline"
         await service_request_fence.require_decision_reach(db, user, saved, row)
-        if row.get("type") != "arena_use":
-            raise HTTPException(404, "Decision not found")
         return row
 
     notice_path = "/arena-decision-notices/{adapter}/{action}/{operation_id}"
@@ -178,7 +166,9 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
         for action in ('approve','decline'):
             def handlers(adapter, action):
                 async def preflight(body,user,context,base):
-                    # The action's own capability before anything is looked up (lead, #1700, 17 Dec; live, no switch).
+                    # The action's own capability before anything is looked up or claimed (lead, #1700, 17 Dec; live,
+                    # no switch). Here, not in authorize: authorize also reads and withdraws this command's receipt,
+                    # which its maker keeps once they hold only the other decision.
                     from core.permissions import require
                     require(user,'service_request:'+action)
                     await verify_source(db,user,base)
@@ -225,7 +215,7 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
                                                              **(notice_reference(row) if status == decided else {})}}
                 return preflight,execute,reconcile
             preflight,execute,reconcile=handlers(adapter, action)
-            register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=Decision,project_result=decision_projection,authorize=action_authorize(action),preflight=preflight,execute=execute,reconcile=reconcile)
+            register_editor_command(router,db=db,get_current_user=get_current_user,adapter=adapter,action=action,model=Decision,project_result=decision_projection,authorize=recovery.authorize,preflight=preflight,execute=execute,reconcile=reconcile)
 
 def register_owner(router,db,get_current_user,create_callback,receipt_callback):
     def data(body,request_id):

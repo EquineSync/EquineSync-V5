@@ -6,9 +6,12 @@ A request names a horse. A reader whom its owner removed sees no request on it b
 one only as they sent it: no horse name, and no decision, note or time the barn added since. This is the founder's
 "Removal is not retroactive: the removed user retains the information they already hold" (FD-2026-09-09-27), and the
 rule core/account_lifecycle.py applies to incident reports. For a reader the fence doesn't reach, nothing changes."""
+import logging
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from core.horse_scope import fence_clause, fenced_horse_ids
+
+logger = logging.getLogger(__name__)
 
 # What the author of a request sent (ServiceRequestIn, and the stamps of their own sending), the fields a reader the
 # horse's owner removed keeps. Not the horse's name, nor any decision, time or note the barn added since.
@@ -76,6 +79,7 @@ async def require_decision_reach(db, user: Dict[str, Any], capability: str, row:
     try:
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, "id": 1, **FENCE_FIELDS})
     except Exception:
+        logger.exception("delegated reach check failed")
         raise delegation.ReachUnchecked(delegation.REACH_UNCHECKED) from None
     horse = horse or {"id": horse_id}   # no longer on file: it fences nobody, as require_for_horse_ids reads it
     if is_owner_of(user, horse):

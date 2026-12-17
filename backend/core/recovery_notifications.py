@@ -30,8 +30,9 @@ async def authorize(db,user,context):
     if adapter=='notification_barn_clock':barn_scope.require_barn_management(user)
     if adapter=='paperwork_renewal':await require_paperwork_renewal(db,user)
     if adapter=='notification_sms_proof':require_platform_role(user,'super_admin','platform_admin')
-    # Either decision admits the editor's source and drafts; each command then asks for its own action
-    # (core/service_editor_commands.action_authorize). Before, decline was asked whichever action was sent.
+    # Either decision admits the editor's source, drafts and receipts; each command asks for its own action in its
+    # preflight, before it looks or claims (core/service_editor_commands). Before, decline was asked whichever action
+    # was sent, so an approve-only holder could not approve here.
     if adapter.startswith('service_decision_') and not (can(user,'service_request:approve') or can(user,'service_request:decline')):require(user,'service_request:decline')
 
 def validate_payload(adapter,payload,context=None):
