@@ -111,6 +111,21 @@ Siblings (R-487-D05)
     take what differs between those actions from the plan. An order group alone
     settles nothing: routes that share one can complete differently.
 
+Closing an alias's receipt (issue 1953)
+    An editor command never runs a request twice, so an alias's claim that is left
+    open is of no use to anyone and its receipt would stay pending. It is sealed
+    when nothing was applied and nothing can be:
+    - refused before its write, or its one write matched nothing: no effect marker
+      and no live lease. The marker is stored under the lease before a write can
+      start, so the seal and a late original exclude each other;
+    - never recorded: no claim exists, and a sealed one is inserted under the same
+      identity. A late original finds it and is refused;
+    - superseded: the order on the record already stops the write for good.
+    A live lease, a write that started without an answer, and anything unread stay
+    as they are. Direct requests are never sealed: their key can be sent again.
+    ``NoEffect`` releases a claim that looks refused although the command succeeded,
+    so a command that can raise it needs its own state before it becomes an alias.
+
 Stored data (N-487-D01)
     The claim keeps the fingerprint, the initiating actor's id and platform
     role, the plan (timestamps, ids, before evidence, and the reason strings a
@@ -153,14 +168,20 @@ _KEY = re.compile(r"^[A-Za-z0-9_-]{6,128}$")
 _GROUP = re.compile(r"^[a-z0-9_]{1,64}$")  # it names a field inside PROOF_FIELD, so no dots
 
 RUNNING, OPEN, UNCERTAIN, COMPLETED = "running", "open", "uncertain", "completed"
-# R-487-D07: terminal. Written only by the seal (an alias's intent refused before
-# any effect, under the runner's own lease); every later transition refuses it.
+# R-487-D07: terminal, an alias's claims only: nothing of the action was applied and nothing
+# can be. Written by the runner when the intent is refused, and by ``seal_unapplied`` and
+# ``seal_unrecorded`` (see "Closing an alias's receipt"). Every later transition refuses it.
 SEALED = "sealed_no_effect"
-# G2: terminal. A later action on the record landed first, so this one can never apply.
+# G2: a later action on the record landed first, so this one can never apply. Only an alias's moves on, to SEALED.
 SUPERSEDED = "superseded"
 STATES = frozenset({RUNNING, OPEN, UNCERTAIN, COMPLETED, SEALED, SUPERSEDED})
 NOT_APPLIED_SCHEMA = "admin_action_not_applied/v1"
 NOT_APPLIED_REASON = "intent_refused"
+# Why a claim is sealed; its receipt repeats it (core.editor_commands holds the same list).
+REFUSED_REASON, UNRECORDED_REASON, SUPERSEDED_REASON = "refused_before_write", "never_recorded", "superseded"
+NOT_APPLIED_REASONS = frozenset({NOT_APPLIED_REASON, REFUSED_REASON, UNRECORDED_REASON, SUPERSEDED_REASON})
+# The input digest of a claim made by ``seal_unrecorded``: the input is not known there.
+UNKNOWN_INPUT = "0" * 64
 
 # Set by the editor alias around its call into the canonical handler: the
 # alias's own receipt id is the identity, so both contracts name one action.
@@ -603,6 +624,12 @@ def _mismatch(key):
                                       "This Idempotency-Key belongs to a different request. Use a new key.", None, key))
 
 
+def _not_applied(claim, key):
+    return HTTPException(409, _detail("admin_action_not_applied",
+                                      "This action was not applied and is closed. Send a new request to try again.",
+                                      claim, key))
+
+
 def _in_progress(claim, key):
     return HTTPException(409, _detail("admin_action_in_progress",
                                       "Another attempt may be applying this action. Repeat it with the same "
@@ -699,9 +726,7 @@ async def _cas(store, claim: Dict[str, Any], fields: Dict[str, Any], **condition
 async def _take(store, claim: Dict[str, Any], key: str, now: datetime) -> Dict[str, Any]:
     """Hold an existing, unfinished claim under a new lease, or refuse."""
     if claim.get("state") == SEALED:
-        raise HTTPException(409, _detail("admin_action_not_applied",
-                                         "This action was not applied and is closed. Send a new request to try again.",
-                                         claim, key))
+        raise _not_applied(claim, key)
     if claim.get("state") == SUPERSEDED:
         raise _superseded(claim, key)
     if claim.get("state") == RUNNING and (claim.get("lease_until") or "") > _iso(now):
@@ -793,6 +818,13 @@ Complete = Callable[[Attempt], Awaitable[Dict[str, Any]]]
 Landed = Optional[Callable[[Attempt], Awaitable[Optional[bool]]]]
 
 
+def _new_claim(claim_id: str, *, action: str, resource_type: str, resource_id: Any, actor: Dict[str, Any],
+               fingerprint: str, proof_key: str, now: datetime) -> Dict[str, Any]:
+    return {"_id": claim_id, "action": action, "resource_type": resource_type, "resource_id": resource_id,
+            "actor": actor, "fingerprint": fingerprint, "proof_key": proof_key, "action_id": uuid.uuid4().hex,
+            "unresolved": None, "plan": None, "effect_started_at": None, "evidence": {}, "created_at": _iso(now)}
+
+
 async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, Any]], action: str,
               resource_type: str, resource_id: Optional[str], payload: Any,
               prepare: Prepare, effect: Effect, complete: Complete, receipt: Complete, landed: Landed,
@@ -842,13 +874,10 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
     claim = await _read(store, claim_id, key)
     fresh = claim is None
     if fresh:
-        claim = {"_id": claim_id, "action": action, "resource_type": resource_type, "resource_id": resource_id,
-                 "actor": actor, "fingerprint": fingerprint, "key_supplied": supplied,
-                 "proof_key": alias_key.get() or f"admin_action:{claim_id}", "order_group": group,
-                 "action_id": uuid.uuid4().hex, "state": RUNNING, "lease": uuid.uuid4().hex,
-                 "lease_until": _iso(now + timedelta(seconds=LEASE_SECONDS)), "attempts": 1,
-                 "unresolved": None, "plan": None, "effect_started_at": None, "evidence": {},
-                 "created_at": _iso(now)}
+        claim = {**_new_claim(claim_id, action=action, resource_type=resource_type, resource_id=resource_id, actor=actor,
+                              fingerprint=fingerprint, proof_key=alias_key.get() or f"admin_action:{claim_id}", now=now),
+                 "key_supplied": supplied, "order_group": group, "state": RUNNING, "lease": uuid.uuid4().hex,
+                 "lease_until": _iso(now + timedelta(seconds=LEASE_SECONDS)), "attempts": 1}
         binding = alias_binding.get()
         if binding is not None:
             claim["association"] = association(binding, claim)  # immutable from here on
@@ -862,6 +891,8 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
             raise _store_unavailable(key) from exc
     bound = alias_binding.get()
     if not fresh:
+        if bound is not None and claim.get("state") == SEALED:
+            raise _not_applied(claim, key)  # before the input check: an unrecorded one does not know its input
         if claim.get("fingerprint") != fingerprint:
             raise _mismatch(key)
         if bound is None and "association" in claim:
@@ -1057,6 +1088,54 @@ async def _seal(store, claim: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             and type(row.get("sealed_at")) is str and row["sealed_at"]):
         return row
     return None
+
+
+async def seal_unapplied(store, claim: Dict[str, Any]) -> None:
+    """Seal an alias's claim, read by the caller, when nothing of it was applied and
+    nothing can be (see "Closing an alias's receipt"). The compare-and-set is on the
+    state and lease that were read, so a holder that moved on since is never sealed.
+    It answers nothing: the caller reads the claim again."""
+    state, lease = claim.get("state"), claim.get("lease")
+    if "association" not in claim or "effect_started_at" not in claim:
+        return
+    if state == SUPERSEDED:
+        reason = SUPERSEDED_REASON
+    elif claim["effect_started_at"] is None and (
+            (state in (OPEN, UNCERTAIN) and lease is None)
+            or (state == RUNNING and lease and (claim.get("lease_until") or "") <= _iso(_now()))):
+        reason = REFUSED_REASON
+    else:
+        return
+    sealed_at = _iso(_now())
+    try:
+        await store.update_one(
+            {"_id": claim["_id"], "state": state, "lease": lease, "effect_started_at": claim["effect_started_at"],
+             "association": claim["association"]},
+            {"$set": {"state": SEALED, "reason": reason, "sealed_at": sealed_at, "unresolved": None,
+                      "lease": None, "lease_until": None, "updated_at": sealed_at}})
+    except Exception:
+        logger.exception("admin action seal write raised claim=%s", claim["_id"])
+
+
+async def seal_unrecorded(store, binding: Any, *, actor_id: Any, action: str, resource_type: str,
+                          resource_id: Any) -> None:
+    """Insert the sealed claim of an alias's action that stored none, under the identity
+    its command would have used, only if none exists. The caller reads it back: whatever
+    is stored then, this one or the original's, is the evidence."""
+    now = _now()
+    key = binding["receipt_id"]
+    claim = _new_claim(claim_identity(actor_id, action, resource_type, resource_id, key, alias=True), action=action,
+                       resource_type=resource_type, resource_id=resource_id, actor={"id": actor_id},
+                       fingerprint=UNKNOWN_INPUT, proof_key=key, now=now)
+    claim.update(state=SEALED, reason=UNRECORDED_REASON, sealed_at=_iso(now), lease=None, lease_until=None,
+                 key_supplied=True, order_group=None, attempts=0, updated_at=_iso(now),
+                 association=association(binding, claim))
+    try:
+        await store.insert_one(claim)
+    except DuplicateKeyError:
+        pass
+    except Exception:
+        logger.exception("admin action sealed insert raised claim=%s", claim["_id"])
 
 
 async def _settle(ctx: Dict[str, Any], claim: Dict[str, Any], attempt: Attempt) -> Dict[str, Any]:
