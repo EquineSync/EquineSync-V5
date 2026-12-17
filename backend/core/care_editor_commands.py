@@ -105,7 +105,7 @@ def register_source(router, db, get_current_user, name):
 
 
 def register(router, db, get_current_user, name, action, execute, model=dict, project_result=None, validator=None, dependencies=None, reconcile=None,
-             claim_record=None, recovery_authorize=None, repair=None):
+             claim_record=None, recovery_authorize=None, repair=None, withdrawable=True):
     from core.editor_commands import register_editor_command, default_projection
     adapter = 'care_editor_' + name
     async def preflight(parsed, user, context, base_version):
@@ -148,7 +148,8 @@ def register(router, db, get_current_user, name, action, execute, model=dict, pr
     register_editor_command(router, db=db, get_current_user=get_current_user, adapter=adapter, action=action, model=model,
                             authorize=authorize, execute=guarded_execute, preflight=preflight,
                             project_result=project_result or default_projection, dependencies=dependencies, reconcile=reconcile,
-                            claim_record=claim_record, recovery_authorize=recovery_authorize, repair=repair)
+                            claim_record=claim_record, recovery_authorize=recovery_authorize, repair=repair,
+                            withdrawable=withdrawable)
 
 # The command carries the exact source projection loaded before mutation. The
 # actual write matches that projection, closing the preflight-to-write race.

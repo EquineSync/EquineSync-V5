@@ -102,19 +102,19 @@ export default function ShowApprovalsPanel({ horseId, className = "" }) {
     const mine = item.lessee_user_id === user?.id;
     const name = item.show?.name || "Show";
     return (
-      <li key={item.id} className="rounded border border-equine-hairline p-2 text-[13px]" data-testid={`show-approval-${item.id}`}>
+      <li key={item.id} className="rounded border border-equine-hairline p-2 text-sm" data-testid={`show-approval-${item.id}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span>{name} · {fmtDates(item.show)}{item.show?.location ? ` · ${item.show.location}` : ""}</span>
           <StatusPill tone={STATUS_TONE[item.status] || "neutral"}>{STATUS_LABEL[item.status] || item.status}</StatusPill>
         </div>
-        {item.note && <div className="text-[12px] mt-1">{item.note}</div>}
-        {item.decline_reason && <div className="text-[12px] mt-1">Owner's reason: {item.decline_reason}</div>}
+        {item.note && <div className="text-sm mt-1">{item.note}</div>}
+        {item.decline_reason && <div className="text-sm mt-1">Owner's reason: {item.decline_reason}</div>}
         {item.organizer_contact && (
-          <div className="text-[12px] mt-1" data-testid={`show-approval-contact-${item.id}`}>
+          <div className="text-sm mt-1" data-testid={`show-approval-contact-${item.id}`}>
             For the show organizer: {item.organizer_contact.name} · {item.organizer_contact.value || `no ${item.organizer_contact.kind} on the owner's account`}
           </div>
         )}
-        <div className="mt-1 flex flex-wrap gap-3 text-[12px]">
+        <div className="mt-1 flex flex-wrap gap-3 text-sm">
           {meta.owner && item.status === "requested" && confirming !== item.id && <>
             <button type="button" className="underline" disabled={busy} data-testid={`show-approval-approve-${item.id}`}
               aria-label={`Approve ${name}`} onClick={() => { setConfirming(item.id); setAgreed(false); }}>Approve</button>
@@ -134,7 +134,7 @@ export default function ShowApprovalsPanel({ horseId, className = "" }) {
           )}
         </div>
         {confirming === item.id && (
-          <div className="mt-2 rounded border border-equine-hairline p-2 text-[12px]" data-testid="show-approval-confirm">
+          <div className="mt-2 rounded border border-equine-hairline p-2 text-sm" data-testid="show-approval-confirm">
             <p>{meta.wording}</p>
             <fieldset className="flex gap-3 mt-1">
               <legend className="sr-only">Contact to share</legend>
@@ -173,40 +173,40 @@ export default function ShowApprovalsPanel({ horseId, className = "" }) {
     <div className={className} data-testid="show-approvals-panel">
       <div className="label-eyebrow mb-2">Shows</div>
       {meta.canRequest && (
-        <form onSubmit={ask} className="flex flex-wrap items-end gap-2 mb-3 text-[13px]" data-testid="show-approval-form">
+        <form onSubmit={ask} className="flex flex-wrap items-end gap-2 mb-3 text-sm" data-testid="show-approval-form">
           <label className="flex flex-col flex-1 min-w-[160px]">
-            <span className="text-[12px]">Show</span>
+            <span className="text-sm">Show</span>
             <input value={form.name} maxLength={200} disabled={busy} onChange={set("name")}
               className="border rounded px-2 py-1" data-testid="show-approval-name" />
           </label>
           <label className="flex flex-col">
-            <span className="text-[12px]">First day</span>
+            <span className="text-sm">First day</span>
             <input type="date" value={form.starts_on} disabled={busy} onChange={set("starts_on")}
               className="border rounded px-2 py-1" data-testid="show-approval-starts" />
           </label>
           <label className="flex flex-col">
-            <span className="text-[12px]">Last day</span>
+            <span className="text-sm">Last day</span>
             <input type="date" value={form.ends_on} disabled={busy} onChange={set("ends_on")}
               className="border rounded px-2 py-1" data-testid="show-approval-ends" />
           </label>
           <label className="flex flex-col flex-1 min-w-[140px]">
-            <span className="text-[12px]">Place (optional)</span>
+            <span className="text-sm">Place (optional)</span>
             <input value={form.location} maxLength={300} disabled={busy} onChange={set("location")}
               className="border rounded px-2 py-1" data-testid="show-approval-location" />
           </label>
           <label className="flex flex-col flex-1 min-w-[160px]">
-            <span className="text-[12px]">Note (optional)</span>
+            <span className="text-sm">Note (optional)</span>
             <input value={form.note} maxLength={500} disabled={busy} onChange={set("note")}
               className="border rounded px-2 py-1" data-testid="show-approval-note" />
           </label>
           <button type="submit" disabled={busy} className="underline" data-testid="show-approval-submit">Ask the owner</button>
         </form>
       )}
-      {loadError && <p role="alert" className="text-[12px]">Show requests could not be loaded. <button type="button" className="underline" onClick={load}>Try again</button></p>}
-      {!loadError && items.length === 0 && <p className="text-[12px]">No show requests yet.</p>}
+      {loadError && <p role="alert" className="text-sm">Show requests could not be loaded. <button type="button" className="underline" onClick={load}>Try again</button></p>}
+      {!loadError && items.length === 0 && <p className="text-sm">No show requests yet.</p>}
       {open.length > 0 && <ul className="space-y-2" data-testid="show-approvals-open">{open.map(row)}</ul>}
       {closed.length > 0 && (
-        <details className="mt-3 text-[12px]">
+        <details className="mt-3 text-sm">
           <summary>Earlier requests ({closed.length})</summary>
           <ul className="space-y-2 mt-2" data-testid="show-approvals-closed">{closed.map(row)}</ul>
         </details>

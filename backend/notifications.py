@@ -34,6 +34,7 @@ import httpx
 from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+import email_look
 from core import audit
 from core import fcm_push
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
@@ -630,12 +631,10 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
         result = mailer["send"](
             to=to_email or user["email"],
             subject=subject,
-            html=(
+            html=email_look.message(
                 f"<p>Hi {user.get('full_name','there')},</p>"
                 f"<p>{summary}</p>"
-                f'<p style="font-family:Georgia,serif">— '
-                f'<span style="color:#232734">Equine</span>'
-                f'<span style="color:#6E5A99">Sync</span></p>'
+                f"<p>— {email_look.WORDMARK}</p>"
             ),
             text=body_text,
             # With the ledger on, a possibly-accepted failure is kept apart from a refusal (_email_outcome); with it
@@ -1157,6 +1156,18 @@ async def start_dispatcher(db, mailer=None):
         except Exception:
             logger.exception("Notification loop failed")
         await asyncio.sleep(POLL_INTERVAL_SECONDS)
+
+
+NOTIFICATION_ID_INDEX = "notifications_id_unique"
+
+
+async def ensure_notification_id_index(db) -> None:
+    """notifications.id is unique, so a notice written once by a fixed id (an upsert on {"id": ...}) is one row even
+    when two requests write it at the same moment: MongoDB retries the second upsert as an update. Raises if rows
+    already share an id; startup runs it as a block of its own (core/lifespan.py, "notification_ids"), so that failure
+    is reported on /api/health/ready and stops nothing else. Kept beside ensure_indexes, which builds the collection's
+    other two indexes."""
+    await db.notifications.create_index([("id", 1)], unique=True, name=NOTIFICATION_ID_INDEX)
 
 
 async def ensure_indexes(db):

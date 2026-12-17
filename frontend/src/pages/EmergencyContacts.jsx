@@ -88,26 +88,26 @@ export default function EmergencyContacts() {
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading emergency contacts…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading emergency contacts…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Emergency contacts unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <ShieldAlert strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No emergency contacts</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add a contact, phone number, and horse association.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add a contact, phone number, and horse association.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="emergency-empty-add">
             <Plus className="w-4 h-4" /> Add first contact
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">No contacts match this search.</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">No contacts match this search.</div></Card>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-5">
           {filtered.map((record) => {
@@ -117,17 +117,17 @@ export default function EmergencyContacts() {
                 <div className="flex items-start justify-between gap-3 mb-4">
                   <div className="min-w-0">
                     <div className="font-display text-2xl text-equine-ink truncate">{data.person_name}</div>
-                    <div className="text-[12.5px] text-equine-inkMuted">{data.relationship || "Contact"} · {data.horse_name || "Horse TBD"}</div>
+                    <div className="text-sm text-equine-inkMuted">{data.relationship || "Contact"} · {data.horse_name || "Horse TBD"}</div>
                   </div>
                   <StatusPill tone={Number(data.priority) === 1 ? "critical" : "warning"}>priority {data.priority || "—"}</StatusPill>
                 </div>
-                <a href={`tel:${data.phone || ""}`} className="inline-flex items-center gap-2 text-equine-navy hover:underline text-[14px] mb-3">
+                <a href={`tel:${data.phone || ""}`} className="inline-flex items-center gap-2 text-equine-navy hover:underline text-[15px] mb-3">
                   <PhoneCall className="w-4 h-4" /> {data.phone}
                 </a>
-                {data.notes && <div className="text-[13px] text-equine-inkMuted leading-relaxed">{data.notes}</div>}
+                {data.notes && <div className="text-sm text-equine-inkMuted leading-relaxed">{data.notes}</div>}
                 <div className="hairline mt-4 pt-3 flex items-center justify-between gap-3">
-                  <span className="text-[11px] text-equine-inkMuted truncate">{record.id}</span>
-                  <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink">
+                  <span className="text-sm text-equine-inkMuted truncate">{record.id}</span>
+                  <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink">
                     Archive
                   </button>
                 </div>

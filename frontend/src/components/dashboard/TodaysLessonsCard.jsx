@@ -94,13 +94,13 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
     <Card hover={false} data-testid="todays-lessons-card">
       <div className="flex items-center justify-between gap-3 mb-4">
         <div className="label-eyebrow">Today's lessons</div>
-        <Link to="/lessons" className="text-[12px] text-equine-inkMuted hover:text-equine-ivory inline-flex items-center gap-1">
+        <Link to="/lessons" className="text-sm text-equine-inkMuted hover:text-equine-ivory inline-flex items-center gap-1">
           Open Lessons <ArrowRight className="w-3 h-3" />
         </Link>
       </div>
-      {loading && !failed && <p role="status" className="text-[13px] text-equine-inkMuted">Checking today's lessons…</p>}
+      {loading && !failed && <p role="status" className="text-sm text-equine-inkMuted">Checking today's lessons…</p>}
       {failed && (
-        <div role="alert" className="text-[13px] text-equine-clay flex items-center gap-3 flex-wrap">
+        <div role="alert" className="text-sm text-equine-clay flex items-center gap-3 flex-wrap">
           <span>Today's lessons could not be loaded. Check your connection before assuming there are none.</span>
           <button type="button" className="btn-secondary min-h-[44px]" onClick={dayMissing ? onRetryDay : retry}
             disabled={dayMissing ? today.retrying : read.retrying}>
@@ -109,7 +109,7 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
         </div>
       )}
       {signedOut && <SignInAgain testid="todays-lessons" />}
-      {rows && rows.length === 0 && <p className="text-[13px] text-equine-inkMuted">No lessons today.</p>}
+      {rows && rows.length === 0 && <p className="text-sm text-equine-inkMuted">No lessons today.</p>}
       {rows && rows.length > 0 && (
         <ul className="space-y-2">
           {rows.slice(0, SHOWN).map((lesson) => {
@@ -117,14 +117,14 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
             return (
               <li key={lesson.id} data-testid={`todays-lesson-${lesson.id}`} className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-[14px] text-equine-ivory truncate">{lesson.rider_name || "Lesson"}</div>
-                  <div className="text-[12px] text-equine-inkMuted truncate">
+                  <div className="text-[15px] text-equine-ivory truncate">{lesson.rider_name || "Lesson"}</div>
+                  <div className="text-sm text-equine-inkMuted truncate">
                     {[startWords(lesson, today.data?.timezone), lesson.trainer_name, lesson.horse_name]
                       .filter(Boolean).join(" · ")}
                   </div>
                   {/* As the Lessons page says them: a completion waiting on review, a substitute ridden. */}
                   {(lesson.completion_review || lesson.substitution_state === "substituted") && (
-                    <div className="text-[12px] text-equine-inkMuted">
+                    <div className="text-sm text-equine-inkMuted">
                       {[lesson.completion_review && "Review needed", lesson.substitution_state === "substituted" && "Substituted"]
                         .filter(Boolean).join(" · ")}
                     </div>
@@ -137,12 +137,12 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
         </ul>
       )}
       {rows && rows.length > SHOWN && (
-        <p className="mt-2 text-[12.5px] text-equine-inkMuted" data-testid="todays-lessons-more">
+        <p className="mt-2 text-sm text-equine-inkMuted" data-testid="todays-lessons-more">
           and {rows.length - SHOWN} more lessons today
         </p>
       )}
       {checkedAt && (
-        <p className="mt-3 text-[11.5px] text-equine-inkMuted" data-testid="todays-lessons-as-of">
+        <p className="mt-3 text-sm text-equine-inkMuted" data-testid="todays-lessons-as-of">
           Checked <time dateTime={checkedAt}>{barnTime(checkedAt, today.data?.timezone, TIME, "")}</time>
         </p>
       )}

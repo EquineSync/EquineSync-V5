@@ -64,31 +64,31 @@ function LeaseTermsFields({ value, onChange, options, disabled, input, muted, id
     ? value.permitted_uses.filter((u) => u !== use) : [...value.permitted_uses, use] });
   return (
     <fieldset className="space-y-2" data-testid={`${idPrefix}-terms`}>
-      <legend className={`text-[12px] ${muted}`}>Lease terms (optional, recorded only)</legend>
-      <label className={`block text-[12px] ${muted}`}>
+      <legend className={`text-sm ${muted}`}>Lease terms (optional, recorded only)</legend>
+      <label className={`block text-sm ${muted}`}>
         Agreement reference
         <input disabled={disabled} value={value.agreement_reference} maxLength={200} onChange={(e) => set({ agreement_reference: e.target.value })} placeholder="e.g. signed lease of 1 Nov, held by the barn office" className={input} data-testid={`${idPrefix}-agreement`} />
       </label>
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-        <label className={`text-[12px] ${muted}`}>
+        <label className={`text-sm ${muted}`}>
           Lease starts
           <input disabled={disabled} type="date" value={value.starts_on} onChange={(e) => set({ starts_on: e.target.value })} className={input} data-testid={`${idPrefix}-starts`} />
         </label>
-        <label className={`text-[12px] ${muted}`}>
+        <label className={`text-sm ${muted}`}>
           Proposed end
           <input disabled={disabled} type="date" value={value.proposed_end_on} onChange={(e) => set({ proposed_end_on: e.target.value })} className={input} data-testid={`${idPrefix}-proposed-end`} />
         </label>
       </div>
-      <div className={`text-[12px] ${muted}`}>Permitted uses</div>
+      <div className={`text-sm ${muted}`}>Permitted uses</div>
       <div className="flex flex-wrap gap-x-4 gap-y-2">
         {options.map((o) => (
-          <label key={o.value} className={`inline-flex items-center gap-2 text-[13px] ${muted} min-h-11`}>
+          <label key={o.value} className={`inline-flex items-center gap-2 text-sm ${muted} min-h-11`}>
             <input disabled={disabled} type="checkbox" checked={value.permitted_uses.includes(o.value)} onChange={() => toggle(o.value)} data-testid={`${idPrefix}-use-${o.value}`} />
             {o.label}
           </label>
         ))}
       </div>
-      <label className={`block text-[12px] ${muted}`}>
+      <label className={`block text-sm ${muted}`}>
         Note on uses (recorded, not enforced)
         <input disabled={disabled} value={value.uses_note} maxLength={500} onChange={(e) => set({ uses_note: e.target.value })} className={input} data-testid={`${idPrefix}-uses-note`} />
       </label>
@@ -141,7 +141,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const input = light
     ? "w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac"
     : "w-full bg-equine-black/60 border border-equine-silver/20 rounded-lg px-3 py-2.5 text-equine-silver outline-none focus:border-equine-silver/50";
-  const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 px-4 py-2 rounded disabled:opacity-50";
+  const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 px-4 py-2 rounded disabled:opacity-50";
 
   const viewerRole = data.viewer_role;
   // FF-07-R002: approving a lease's terms and the show disclosure follow the backend's acts-as-owner test.
@@ -290,22 +290,22 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
     <li className={rowFrame} data-testid={`leasee-grant-${grant.id}`}>
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
         <div className="min-w-0">
-          <div className={`text-[14px] ${text} break-words`}>{who(grant)}</div>
-          <div className={`text-[12px] ${muted}`}>
+          <div className={`text-[15px] ${text} break-words`}>{who(grant)}</div>
+          <div className={`text-sm ${muted}`}>
             {grant.grantee?.role ? `${grant.grantee.role.replace(/_/g, " ")} · ` : ""}
             {grant.granted_by_role ? `granted by ${grant.granted_by_role.replace(/_/g, " ")}` : "granted"} on {fmtDate(grant.created_at)}
             {grant.ends_at ? ` · until ${fmtDate(grant.ends_at)}` : " · open-ended"}
             {grant.note ? ` · ${grant.note}` : ""}
             {grant.revoke_reason ? ` · revoked: ${grant.revoke_reason}` : ""}
           </div>
-          <LeaseTermsSummary terms={grant.lease_terms} options={useOptions} className={`text-[12px] ${muted} mt-1 break-words`} />
+          <LeaseTermsSummary terms={grant.lease_terms} options={useOptions} className={`text-sm ${muted} mt-1 break-words`} />
           {grant.awaiting_agreement && (
-            <div className={`text-[12px] ${muted} mt-1`} data-testid={`leasee-grant-awaiting-${grant.id}`}>
+            <div className={`text-sm ${muted} mt-1`} data-testid={`leasee-grant-awaiting-${grant.id}`}>
               Awaiting the signed lease agreement. The lease starts when it is in effect.
             </div>
           )}
           {grant.agreement && (
-            <div className={`text-[12px] ${muted} mt-1`} data-testid={`leasee-grant-agreement-${grant.id}`}>
+            <div className={`text-sm ${muted} mt-1`} data-testid={`leasee-grant-agreement-${grant.id}`}>
               Agreement in effect {fmtDate(grant.agreement.in_effect_at)}
               {grant.agreement.kind === "signed_copy" ? " · signed copy" : " · signed via DocuSign"}
               {grant.agreement.kind === "signed_copy" && peopleShown && (
@@ -314,7 +314,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
             </div>
           )}
           {grant.lease_terms_v2 && (
-            <div className={`text-[12px] ${muted} mt-1 break-words`}>
+            <div className={`text-sm ${muted} mt-1 break-words`}>
               <LeaseTermsV2Summary terms={grant.lease_terms_v2} />
               {grant.awaiting_agreement && (
                 <div data-testid={`leasee-grant-terms-v2-approval-${grant.id}`}>
@@ -337,7 +337,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
             </div>
           )}
           {grant.awaiting_agreement && showActions && canRevoke(grant) && termsV2For?.id !== grant.id && (
-            <button type="button" className={`text-[11px] ${muted} underline mt-1`}
+            <button type="button" className={`text-sm ${muted} underline mt-1`}
               onClick={() => setTermsV2For({ id: grant.id, version: grant.lease_terms_v2_version || 0 })}
               data-testid={`leasee-grant-terms-v2-open-${grant.id}`}>
               {grant.lease_terms_v2 ? "edit the lease's rights and requirements" : "set the lease's rights and requirements"}
@@ -353,7 +353,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
             </div>
           )}
           {grant.awaiting_agreement && showActions && data.can_mark_agreement && (
-            <label className={`text-[12px] ${muted} mt-1 inline-flex items-center gap-2`}>
+            <label className={`text-sm ${muted} mt-1 inline-flex items-center gap-2`}>
               Upload the signed lease ({documentUploadHint})
               <input type="file" accept={DOCUMENT_UPLOAD.accept} disabled={saving}
                 onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; uploadSignedCopy(grant, file); }}
@@ -363,23 +363,23 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.awaiting_agreement ? "awaiting agreement" : grant.status}</StatusPill>
-          {peopleShown && <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`leasee-grant-history-${grant.id}`}>
+          {peopleShown && <button type="button" className={`text-sm ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`leasee-grant-history-${grant.id}`}>
             history
           </button>}
           {showActions && canRevoke(grant) && (
-            <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => editor.guardLeave(() => { setTermsFor({ id: grant.id, version: grant.lease_terms_version || 0 }); setTermsDraft(termsForm(grant.lease_terms)); })} data-testid={`leasee-grant-terms-${grant.id}`}>
+            <button type="button" className={`text-sm ${muted} underline`} onClick={() => editor.guardLeave(() => { setTermsFor({ id: grant.id, version: grant.lease_terms_version || 0 }); setTermsDraft(termsForm(grant.lease_terms)); })} data-testid={`leasee-grant-terms-${grant.id}`}>
               terms
             </button>
           )}
           {showActions && canRevoke(grant) && (
-            <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => { setRevokeFor(grant.id); setRevokeReason(""); }} data-testid={`leasee-grant-revoke-${grant.id}`}>
+            <button type="button" className={`text-sm ${muted} underline`} onClick={() => { setRevokeFor(grant.id); setRevokeReason(""); }} data-testid={`leasee-grant-revoke-${grant.id}`}>
               revoke
             </button>
           )}
         </div>
       </div>
       {openHistory === grant.id && (
-        <ul className={`mt-3 space-y-1 text-[12px] ${muted}`}>
+        <ul className={`mt-3 space-y-1 text-sm ${muted}`}>
           {(grant.history || []).map((h, i) => (
             <li key={i}>{fmtDate(h.at)} · {h.event}{h.reason ? ` · ${h.reason}` : ""}{h.via ? ` · via ${h.via}` : ""}</li>
           ))}
@@ -388,7 +388,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
       {termsFor?.id === grant.id && (
         <div className="mt-3 space-y-2" data-testid="leasee-terms-form">
           <LeaseTermsFields value={termsDraft} onChange={setTermsDraft} options={useOptions} disabled={fieldsDisabled} input={input} muted={muted} idPrefix="leasee-terms" />
-          <div className={`text-[12px] ${muted}`}>{data.record_only_notice}</div>
+          <div className={`text-sm ${muted}`}>{data.record_only_notice}</div>
           <div className="flex flex-col sm:flex-row gap-2">
             <button type="button" disabled={saving || editor.disabled} onClick={() => submitTerms(grant)} className={`${button} ${text}`} data-testid="leasee-terms-save">Record terms</button>
             <button type="button" onClick={() => editor.guardLeave(() => setTermsFor(null))} className={`${button} ${muted}`}>Cancel</button>
@@ -411,7 +411,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
         <div>
           <div className="label-eyebrow">Leasee access</div>
-          <div className={`text-[12.5px] ${muted}`}>
+          <div className={`text-sm ${muted}`}>
             Read access to this horse for a lessee. The owner keeps oversight and may end any grant.
           </div>
         </div>
@@ -427,18 +427,18 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
           <PrivacyNudge context="leasee" tone={tone} />
           <input disabled={editor.busy || editor.pending || editor.locked} value={form.target} onChange={(e) => setForm({ ...form, target: e.target.value })} placeholder="Lessee's email or user id" className={input} data-testid="leasee-grant-target" />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            <label className={`text-[12px] ${muted}`}>
+            <label className={`text-sm ${muted}`}>
               Ends on (optional)
               <input disabled={editor.busy || editor.pending || editor.locked} type="date" value={form.ends_at} onChange={(e) => setForm({ ...form, ends_at: e.target.value })} className={input} data-testid="leasee-grant-ends" />
             </label>
-            <label className={`text-[12px] ${muted}`}>
+            <label className={`text-sm ${muted}`}>
               Note (optional)
               <input disabled={editor.busy || editor.pending || editor.locked} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} className={input} data-testid="leasee-grant-note" />
             </label>
           </div>
           <LeaseTermsFields value={form.terms} onChange={(terms) => setForm({ ...form, terms })} options={useOptions} disabled={fieldsDisabled} input={input} muted={muted} idPrefix="leasee-grant" />
-          <div className={`text-[12px] ${muted}`} data-testid="leasee-record-only-notice">{data.record_only_notice}</div>
-          <div className={`text-[12px] ${muted}`}>
+          <div className={`text-sm ${muted}`} data-testid="leasee-record-only-notice">{data.record_only_notice}</div>
+          <div className={`text-sm ${muted}`}>
             An email without an account yet waits as pending and activates when that person joins the barn.
           </div>
           <button type="submit" disabled={saving || editor.disabled} className={`${button} ${text}`} data-testid="leasee-grant-submit">
@@ -448,14 +448,14 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
       )}
 
       {live.length === 0 && past.length === 0 && held.length === 0 ? (
-        <div className={`text-[13px] ${muted}`}>No leasee access on this horse.</div>
+        <div className={`text-sm ${muted}`}>No leasee access on this horse.</div>
       ) : (
         <>
           {live.length > 0 && <ul className="space-y-2">{live.map((g) => <React.Fragment key={g.id}>{GrantRow({ grant: g, showActions: true })}</React.Fragment>)}</ul>}
           {held.length > 0 && (
             <ul className="space-y-2" data-testid="held-grants">
               {held.map((g) => (
-                <li key={g.id} className={`${rowFrame} text-[13px]`} data-testid={`held-grant-${g.id}`}>
+                <li key={g.id} className={`${rowFrame} text-sm`} data-testid={`held-grant-${g.id}`}>
                   <span className={text}>{who(g)}</span>
                   <span className={muted}> · on hold since the horse changed owners{g.held_waiting ? `, ${g.held_waiting}` : ""}.</span>
                 </li>
@@ -464,7 +464,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
           )}
           {past.length > 0 && (
             <details className="mt-3">
-              <summary className={`text-[12px] ${muted} cursor-pointer`}>Ended access ({past.length})</summary>
+              <summary className={`text-sm ${muted} cursor-pointer`}>Ended access ({past.length})</summary>
               <ul className="space-y-2 mt-2">{past.map((g) => <React.Fragment key={g.id}>{GrantRow({ grant: g, showActions: false })}</React.Fragment>)}</ul>
             </details>
           )}
@@ -487,37 +487,37 @@ export function MyLeaseeAccessCard({ className = "" }) {
   return (
     <div className={className} data-testid="my-leasee-access-card">
       <div className="label-eyebrow mb-2">Leasee access</div>
-      <div className="text-[12.5px] text-equine-inkMuted mb-3">
+      <div className="text-sm text-equine-inkMuted mb-3">
         Horses you may follow as a lessee. The owner keeps oversight and may end this access.
       </div>
       <ul className="space-y-2">
         {items.map((g) => (
-          <li key={g.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-[13px]" data-testid={`my-leasee-grant-${g.id}`}>
+          <li key={g.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-sm" data-testid={`my-leasee-grant-${g.id}`}>
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <span className="text-equine-ink">{g.horse?.name || g.horse_id}</span>
               <span className="text-equine-inkMuted">{g.held_note ? "on hold" : g.ends_at ? `until ${fmtDate(g.ends_at)}` : "open-ended"}</span>
             </div>
             {g.awaiting_agreement && (
-              <div className="text-[12px] text-equine-inkMuted mt-1" data-testid={`my-leasee-awaiting-${g.id}`}>
+              <div className="text-sm text-equine-inkMuted mt-1" data-testid={`my-leasee-awaiting-${g.id}`}>
                 Starts when the lease agreement is signed.
               </div>
             )}
             {g.held_note && (   // the lead, 10 Nov 2026: held after the horse changed owners; gives nothing until decided
-              <div className="text-[12px] text-equine-inkMuted mt-1" role="status" data-testid={`my-leasee-held-${g.id}`}>{g.held_note}</div>
+              <div className="text-sm text-equine-inkMuted mt-1" role="status" data-testid={`my-leasee-held-${g.id}`}>{g.held_note}</div>
             )}
             {/* The lease's own rights and requirements: what the lessee accepts by signing (a draft says so). */}
-            <LeaseTermsV2Summary terms={g.lease_terms_v2} className="text-[12px] text-equine-inkMuted mt-1 break-words" />
+            <LeaseTermsV2Summary terms={g.lease_terms_v2} className="text-sm text-equine-inkMuted mt-1 break-words" />
             {g.lease_terms_v2 && g.awaiting_agreement && !g.lease_terms_v2_owner_approved && (
-              <div className="text-[12px] text-equine-inkMuted" data-testid={`my-leasee-terms-draft-${g.id}`}>
+              <div className="text-sm text-equine-inkMuted" data-testid={`my-leasee-terms-draft-${g.id}`}>
                 A draft: waiting for the owner's approval before the agreement goes out.
               </div>
             )}
-            <LeaseTermsSummary terms={g.lease_terms} options={context.permitted_use_options} className="text-[12px] text-equine-inkMuted mt-1 break-words" />
+            <LeaseTermsSummary terms={g.lease_terms} options={context.permitted_use_options} className="text-sm text-equine-inkMuted mt-1 break-words" />
           </li>
         ))}
       </ul>
       {context.record_only_notice && items.some((g) => g.lease_terms) && (
-        <div className="text-[12px] text-equine-inkMuted mt-2" data-testid="my-leasee-record-only-notice">{context.record_only_notice}</div>
+        <div className="text-sm text-equine-inkMuted mt-2" data-testid="my-leasee-record-only-notice">{context.record_only_notice}</div>
       )}
     </div>
   );

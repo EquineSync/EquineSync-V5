@@ -340,3 +340,62 @@ test("what changes keeps its line breaks", async () => {
   const shown = screen.getByText((_, el) => el?.tagName === "P" && el.textContent === "Board moves to the 5th.\nTurnout is unchanged.");
   expect(shown).toHaveClass("whitespace-pre-wrap");
 });
+
+// #2002's carried item: the Approve button goes once the date has passed, and focus with it.
+test("an approval refused for its date keeps focus on the card, on Decline", async () => {
+  api.get.mockResolvedValueOnce({ data: PROPOSAL }).mockResolvedValue({ data: { ...PROPOSAL, approvable: false } });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "This proposal's effective date has passed; propose it again with a new date." } } });
+  render(<AmendmentDecision doc={doc} onDecided={jest.fn()} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  screen.getByRole("button", { name: "Approve the change" }).focus();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
+  expect(screen.getByRole("button", { name: "Decline the change" })).toHaveFocus();
+});
+
+test("an approval refused for its date leaves focus alone if the person moved it", async () => {
+  api.get.mockResolvedValueOnce({ data: PROPOSAL }).mockResolvedValue({ data: { ...PROPOSAL, approvable: false } });
+  let refuse;
+  api.post.mockReturnValueOnce(new Promise((resolve, reject) => { refuse = reject; }));
+  render(<><button type="button">Elsewhere</button><AmendmentDecision doc={doc} onDecided={jest.fn()} /></>);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: OPEN })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
+  screen.getByRole("button", { name: "Elsewhere" }).focus();
+  await act(async () => { refuse({ response: { status: 409, data: { detail: "date passed" } } }); });
+  expect(screen.getByRole("button", { name: "Elsewhere" })).toHaveFocus();
+});
+
+// --- The C3 follow-up: CodeRabbit's findings on #2068 ------------------------------------------------------------------
+
+test("an approval refused for its date leaves focus on a control the person moved to in the card", async () => {
+  // CodeRabbit (4942951938): only focus lost with the removed Approve moves to Decline.
+  api.get.mockResolvedValueOnce({ data: PROPOSAL }).mockResolvedValue({ data: { ...PROPOSAL, approvable: false } });
+  let refuse;
+  api.post.mockReturnValueOnce(new Promise((resolve, reject) => { refuse = reject; }));
+  render(<AmendmentDecision doc={doc} onDecided={jest.fn()} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review the proposed change: Boarding agreement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
+  const toggle = screen.getByRole("button", { name: "Hide the proposed change: Boarding agreement" });
+  act(() => { toggle.focus(); });
+  await act(async () => { refuse({ response: { status: 409, data: { detail: "date passed" } } }); });
+  expect(toggle).toHaveFocus();
+});
+
+test("a decision answered after the list names a newer change gives way to it", async () => {
+  // CodeRabbit (4942951946): the outcome is reconciled when it is set, not only when the list changes.
+  let answer;
+  api.post.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+  api.get.mockResolvedValueOnce({ data: PROPOSAL }).mockResolvedValue({ data: { ...PROPOSAL, number: 3, effects: "The newer change." } });
+  const onDecided = jest.fn(() => Promise.resolve());
+  const { rerender } = render(<AmendmentDecision doc={doc} onDecided={onDecided} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Review the proposed change: Boarding agreement" })); });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Decline the change" })); });
+  await act(async () => { rerender(<AmendmentDecision doc={{ ...doc, amendment_waiting: { number: 3 } }} onDecided={onDecided} />); });
+  // The person moved focus to a control in the card meanwhile; the outcome takes it with it, then gives it to Review
+  // (CodeRabbit on #2077).
+  act(() => { screen.getByRole("button", { name: /Hide the proposed change/ }).focus(); });
+  await act(async () => { answer({ data: { accepted: false } }); });
+  expect(screen.queryByText(/You declined this change/)).not.toBeInTheDocument();
+  const review = screen.getByRole("button", { name: /Review the proposed change|Hide the proposed change/ });
+  expect(review).toBeInTheDocument();
+  expect(review).toHaveFocus();
+});

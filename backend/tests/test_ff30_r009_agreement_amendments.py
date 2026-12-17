@@ -744,7 +744,7 @@ def test_an_untimed_signature_after_a_timed_view_is_never_back_dated(amend):
         new_id = await approve(as_)
         await db[REQUESTS].update_one({"id": new_id}, {"$set": {
             "status": "completed", "local_status": "completed", "provider_envelope_id": "env-x",
-            "provider_status_changed_at": day(8) + "T10:00:00+00:00", "provider_status_changed_basis": "status_changed_at",
+            "provider_status_changed_at": day(8) + "T10:00:00+00:00", "provider_status_changed_basis": "envelope_status_changed",
             "provider_event_at": day(22) + "T15:00:00+00:00"}})
         rows = (await (await as_("mgr")).get("/api/document-signatures/requests/req-1/amendments")).json()["versions"]
         assert (rows[1]["effective_from"], rows[1]["effective_from_actual"]) == (day(6), day(22))
@@ -808,7 +808,7 @@ def test_a_draft_in_provider_attention_is_voided_at_docusign_first(amend, monkey
                 raise RuntimeError("docusign_envelope_lookup_failed")
             return status
         monkeypatch.setattr(envelopes, "void_envelope", void)
-        monkeypatch.setattr(envelopes, "envelope_status", status_of, raising=False)
+        monkeypatch.setattr(envelopes, "envelope_status", status_of)
         r = await (await as_("mgr")).post("/api/document-signatures/requests/req-1/amendments/2/void-draft")
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
         assert asked == [("void", "env-x")] + ([("status", "env-x")] if status else [])
@@ -837,6 +837,7 @@ def test_a_void_confirmed_by_webhook_meanwhile_is_still_answered_as_done(amend, 
         async def voided_and_webhook(envelope_id):
             await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "voided", "local_status": "voided",
                                                                     "provider_envelope_id": envelope}})
+            return "voided"
         monkeypatch.setattr(amendments, "_void_at_docusign", voided_and_webhook)
         r = await (await as_("mgr")).post("/api/document-signatures/requests/req-1/amendments/2/void-draft")
         assert r.status_code == answer, r.text
@@ -845,6 +846,13 @@ def test_a_void_confirmed_by_webhook_meanwhile_is_still_answered_as_done(amend, 
             assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"] and audited == 1
         else:
             assert audited == 0
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert "amendment_void_claim" not in draft   # let go
+        if answer == 200:
+            # This void is done: its intent is gone, and how DocuSign had it is on the draft (the follow-up to #2068).
+            assert "amendment_void_intent" not in draft and draft.get("amendment_void_outcome") == "voided"
+            # It is voided here, as the direct commit marks it, so no later event moves it (CodeRabbit on #2077).
+            assert draft.get("voided_reason") == "amendment_draft_voided"
     amend(scenario)
 
 
@@ -874,8 +882,12 @@ def test_an_envelopes_status_is_read_from_docusign(monkeypatch):
     seen = []
     monkeypatch.setattr(requests, "get", lambda url, **kw: seen.append(url) or _Response(200, {"status": "Voided"}))
     assert envelopes.envelope_status({}, "env-x") == "voided" and seen == ["https://demo.docusign.net/x/envelopes/env-x"]
-    for answer in (_Response(404, {"errorCode": "ENVELOPE_DOES_NOT_EXIST"}), _Response(200, {"status": " "}),
-                   _Response(200, ValueError("not json"))):
+    # No such envelope there (the lead's #1999 item 3): said as missing, not as a failed read.
+    monkeypatch.setattr(requests, "get", lambda url, **kw: _Response(404, {"errorCode": "ENVELOPE_DOES_NOT_EXIST"}))
+    assert envelopes.envelope_status({}, "env-x") == envelopes.ENVELOPE_MISSING == "missing"
+    # A body that isn't an object is a failed read, never an AttributeError (CodeRabbit on #1999).
+    for answer in (_Response(200, {"status": " "}), _Response(200, ValueError("not json")), _Response(200, ["voided"]),
+                   _Response(500, {"errorCode": "X"})):
         monkeypatch.setattr(requests, "get", lambda url, answer=answer, **kw: answer)
         with pytest.raises(RuntimeError):
             envelopes.envelope_status({}, "env-x")
@@ -1157,7 +1169,6 @@ def test_the_staff_read_says_plainly_when_the_minor_check_cant_run(amend, monkey
     amend(scenario)
 
 
-
 # --- PR C1: the lead's list after #2001 (comment 7722590379) -------------------------------------------------------------
 
 def test_a_proposal_past_its_date_can_still_be_declined(amend):
@@ -1219,7 +1230,6 @@ def test_a_minor_lookup_error_is_logged_and_a_proposal_still_fails_closed(amend,
     amend(scenario)
 
 
-
 # --- PR C1: the signer is told in the app (lead's condition on #2000, comment 7721030088) -------------------------------
 
 def test_a_proposal_tells_the_signer_in_the_app_once_with_the_barn_and_the_agreement(amend):
@@ -1254,8 +1264,6 @@ def test_a_notice_that_cant_be_written_leaves_the_proposal_standing_and_says_so(
         assert shown["pending"]["number"] == 2 and shown["pending"]["signer_told"] is False
         assert await db.notifications.count_documents({}) == 0
     amend(scenario)
-
-
 
 
 # --- PR C2: CodeRabbit's five minors on #2002 -----------------------------------------------------------------------------
@@ -1306,8 +1314,7 @@ def test_my_documents_includes_a_linked_document_beyond_the_newest_hundred(amend
 
 # --- #2002, the lead's review (7725388228) ---------------------------------------------------------------------------
 
-SIGNER_CANT_OPEN = ("The signer can't open My Documents in this barn, so they couldn't approve a change there. "
-                    "Send a new agreement instead.")
+SIGNER_CANT_OPEN = "The signer can't open My Documents in this barn, so a change can't be proposed to them here."
 SIGNER_NOT_CHECKED = ("Whether the signer can open My Documents in this barn can't be checked just now, so a change "
                       "can't be proposed. Try again shortly.")
 
@@ -1317,8 +1324,12 @@ SIGNER_NOT_CHECKED = ("Whether the signer can open My Documents in this barn can
     {"role": "service_provider"},
     {"barn_id": "barn-b"},                 # left the barn: no membership there
     {"account_status": "suspended"},       # can't sign in
-], ids=["trainer", "service-provider", "left-the-barn", "suspended"])
-def test_a_signer_who_cant_open_my_documents_here_is_not_proposed_a_change(amend, change):
+    {"email_verified": False},             # can't sign in where verification is enforced (#2002, point 6)
+], ids=["trainer", "service-provider", "left-the-barn", "suspended", "email-unverified"])
+def test_a_signer_who_cant_open_my_documents_here_is_not_proposed_a_change(amend, change, monkeypatch):
+    # The refusal is true for each case, and never says why (a suspended account isn't named; #2002, point 5).
+    monkeypatch.setenv("ENFORCE_EMAIL_VERIFICATION", "true")
+
     async def scenario(db, as_):
         await db.users.update_one({"id": "owner"}, {"$set": change})
         r = await propose(as_, db)
@@ -1442,7 +1453,6 @@ def test_with_the_minor_rules_on_an_owner_with_no_age_on_file_is_told(amend, mon
     amend(scenario)
 
 
-
 # --- PR C2: the amendment's envelope opens with a cover page (lead, #1999) --------------------------------------------------
 
 def test_an_amendments_envelope_opens_with_a_cover_page_naming_what_it_amends(amend, ds):  # noqa: F811
@@ -1465,7 +1475,7 @@ def test_an_amendments_envelope_opens_with_a_cover_page_naming_what_it_amends(am
         flat = " ".join(amendment.split())
         # No change number (the lead's review of #2009, point 5): the first change ever isn't "Change 2".
         assert "A change to a signed agreement" in flat and "Change 2" not in flat
-        assert "It amends Boarding agreement (request req-1), signed on stored text version 1 on 2026-11-02 (UTC)." in flat
+        assert "It amends Boarding agreement (request req-1), stored text version 1, completed on 2026-11-02 (UTC)." in flat
         assert (f"Proposed to take effect {LATER}; it takes effect on that day or the day this is signed (UTC), "
                 "whichever is later.") in flat
         assert f"What changes: {EFFECTS}" in flat
@@ -1552,10 +1562,19 @@ def test_what_changes_refuses_control_and_invisible_characters(amend, effects):
     amend(scenario)
 
 
-def test_what_changes_keeps_its_line_breaks(amend):
+def test_what_changes_keeps_its_line_breaks(amend, ds):  # noqa: F811
+    # Point 7 of the lead's review of #2012: checked on the page sent, not only by the answer to propose.
     async def scenario(db, as_):
         r = await propose(as_, db, effects="Board moves to the 5th.\nTurnout is unchanged.")
         assert r.status_code == 200, r.text
+        new_id = await approve(as_)
+        v2 = await newer(db)
+        sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                             json={"agreement_text_version_id": v2["id"], "agreement_text_sha256": v2["sha256"]})
+        assert sent.status_code == 200, sent.text
+        from test_docusign_sending import pdf_text
+        lines = [line.strip() for line in pdf_text(ds.created[-1]).splitlines()]
+        assert "What changes: Board moves to the 5th." in lines and "Turnout is unchanged." in lines
     amend(scenario)
 
 
@@ -1592,7 +1611,7 @@ def test_a_cover_line_that_wont_print_in_full_is_refused_at_render():
     with pytest.raises(envelopes.SendRefused) as refused:
         envelopes.render_pdf(title="Boarding agreement", text="1. Board.", reference=REF, signers=SIGNERS,
                              cover=_cover(effects="Board moves.\x00 Nothing else changes."))
-    assert refused.value.code == "cover_not_printed"
+    assert refused.value.code == "unprintable_character" and "U+0000" in refused.value.message
 
 
 def test_the_cover_is_a_page_of_its_own_and_prints_what_changes_as_typed():
@@ -1609,10 +1628,10 @@ def test_the_cover_is_a_page_of_its_own_and_prints_what_changes_as_typed():
 def test_the_cover_says_its_days_are_utc_and_leaves_off_a_day_it_doesnt_know():
     # Points 3 and 4: the signing day says UTC; with no completion time from DocuSign there is no day.
     lines = _cover()
-    assert lines[1] == "It amends Boarding agreement (request req-1), signed on stored text version 1 on 2026-11-02 (UTC)."
+    assert lines[1] == "It amends Boarding agreement (request req-1), stored text version 1, completed on 2026-11-02 (UTC)."
     unknown = _cover(amends={"request_id": "req-1", "display_name": "Boarding agreement", "text_version": 1,
                              "signed_on": None})
-    assert unknown[1] == "It amends Boarding agreement (request req-1), signed on stored text version 1."
+    assert unknown[1] == "It amends Boarding agreement (request req-1), stored text version 1."
     assert "the day this is signed (UTC)" in lines[2]
 
 
@@ -1637,8 +1656,8 @@ def test_a_change_to_a_changed_agreement_names_the_one_it_changes_and_the_first(
     lines = _cover(number=3, amends={"request_id": "req-2", "display_name": "Boarding agreement", "text_version": 2,
                                      "signed_on": "2026-12-01"})
     assert lines[0] == "A change to a signed agreement"
-    assert lines[1] == "It amends Boarding agreement (request req-2), signed on stored text version 2 on 2026-12-01 (UTC)."
-    assert lines[2] == "That agreement itself changed the one first signed as request req-1."
+    assert lines[1] == "It amends Boarding agreement (request req-2), stored text version 2, completed on 2026-12-01 (UTC)."
+    assert lines[2] == "That agreement is itself a change; the first agreement in its chain is request req-1."
 
 
 @pytest.mark.parametrize("missing", ["amends", "effects"])
@@ -1712,4 +1731,1089 @@ def test_propose_refuses_a_change_whose_cover_would_overrun_the_page_limit(amend
         r = await propose(as_, db)
         assert r.status_code == 422 and r.json()["detail"]["code"] == "agreement_text_too_large", r.text
         assert await db["agreement_amendments"].count_documents({}) == 0
+    amend(scenario)
+
+
+# --- C3a: the void path, the lead's list carried from #1999 (7717773789) ---------------------------------------------
+
+VOID = "/api/document-signatures/requests/req-1/amendments/2/void-draft"
+ATTENTION = {"status": "provider_attention", "local_status": "provider_attention", "provider_attention": True}
+
+
+async def _approved_draft(as_, db, **fields):
+    assert (await propose(as_, db)).status_code == 200
+    new_id = await approve(as_)
+    await db[REQUESTS].update_one({"id": new_id}, {"$set": {"provider_envelope_id": "env-x", **fields}})
+    return new_id
+
+
+async def _voided_audit(db):
+    rows = await db.audit_log.find({"action": "agreement_amendment.draft_voided"}, {"_id": 0}).to_list(None)
+    return [(row.get("metadata") or {}).get("docusign") for row in rows]
+
+
+def test_a_late_webhook_between_the_docusign_void_and_the_local_write_is_still_this_void(amend, monkeypatch):
+    # Item 1: a late "sent" applies after DocuSign voided the envelope (there is no rank for provider_attention).
+    # Voided there is voided here: answered as done, and audited.
+    from core import agreement_amendments as amendments
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+
+        async def voided_then_late_sent(envelope_id):
+            await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "sent", "local_status": "sent",
+                                                                    "provider_attention": False}})
+            return "voided"
+        monkeypatch.setattr(amendments, "_void_at_docusign", voided_then_late_sent)
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 200, r.text
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+        assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"]
+        assert await _voided_audit(db) == ["voided"]
+    amend(scenario)
+
+
+def test_an_unknown_status_under_the_webhook_gate_leaves_the_draft_voidable(amend, monkeypatch):
+    # Item 2: with the gate on, an unknown status sets provider_attention but keeps local_status (sent here). The void
+    # path keys on the flag too: voided at DocuSign first, then here, and the flag is cleared.
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, status="sent", local_status="sent", provider_attention=True)
+        asked = []
+        monkeypatch.setattr(envelopes, "void_envelope",
+                            lambda env, envelope_id, *, reason, timeout=15: asked.append(envelope_id) or "voided")
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 200, r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert asked == ["env-x"] and draft["local_status"] == "voided" and draft["provider_attention"] is False
+        assert await _voided_audit(db) == ["voided"]
+    amend(scenario)
+
+
+def test_an_ordinary_sent_draft_still_ends_through_its_envelope(amend, monkeypatch):
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, status="sent", local_status="sent", provider_attention=False)
+        asked = []
+        monkeypatch.setattr(envelopes, "void_envelope",
+                            lambda env, envelope_id, *, reason, timeout=15: asked.append(envelope_id) or "voided")
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 409 and "ends through its envelope" in r.text, r.text
+        assert asked == [] and (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "sent"
+    amend(scenario)
+
+
+@pytest.mark.parametrize("there, said", [("missing", "missing"), ("voided", "already_voided")])
+def test_an_envelope_docusign_no_longer_has_is_voided_here_and_audited_as_missing(amend, monkeypatch, there, said):
+    # Item 3: a 404 from the void and from the status read is gone at DocuSign, not a 502 every time. The audit says
+    # how DocuSign had it: missing there, or voided there before.
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        monkeypatch.setattr(envelopes, "void_envelope", lambda env, envelope_id, *, reason, timeout=15: "not_voidable")
+        monkeypatch.setattr(envelopes, "envelope_status", lambda env, envelope_id, *, timeout=15: there)
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 200, r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "voided" and draft["provider_attention"] is False
+        assert await _voided_audit(db) == [said]
+    amend(scenario)
+
+
+def test_a_row_already_final_here_is_never_voided_over(amend, monkeypatch):
+    # Voided at DocuSign voids the row here only while it isn't final here: a completed row stays completed.
+    from core import agreement_amendments as amendments
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+
+        async def completed_meanwhile(envelope_id):
+            await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "completed", "local_status": "completed",
+                                                                    "provider_attention": False}})
+            return "voided"
+        monkeypatch.setattr(amendments, "_void_at_docusign", completed_meanwhile)
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 409, r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "completed" and "amendment_void_claim" not in draft
+        assert await _voided_audit(db) == []
+    amend(scenario)
+
+
+@pytest.mark.parametrize("minutes_ago, answer", [(10, 200), (0, 409)], ids=["stale-claim", "fresh-claim"])
+def test_a_claim_left_by_a_void_that_never_finished_is_taken_over(amend, monkeypatch, minutes_ago, answer):
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        at = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()
+        await _approved_draft(as_, db, **ATTENTION, amendment_void_claim={"at": at, "by_user_id": "mgr"})
+        monkeypatch.setattr(envelopes, "void_envelope", lambda env, envelope_id, *, reason, timeout=15: "voided")
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == answer, r.text
+    amend(scenario)
+
+
+def test_an_unsent_draft_void_is_audited_as_never_sent(amend):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        await approve(as_)
+        assert (await (await as_("mgr")).post(VOID)).status_code == 200
+        assert await _voided_audit(db) == ["not_sent"]
+    amend(scenario)
+
+
+def test_a_void_answer_that_isnt_an_object_is_a_failed_void(monkeypatch):
+    # CodeRabbit on #1999: void_envelope reads errorCode only from an object.
+    import requests
+    from core import docusign_envelopes as envelopes
+    from test_docusign_sending import _Response
+    monkeypatch.setattr(envelopes, "_session", lambda env: {"base": "https://demo.docusign.net/x", "auth": "Bearer t"})
+    for body in (["ENVELOPE_INVALID_STATUS"], "INVALID_STATE", None):
+        monkeypatch.setattr(requests, "put", lambda url, body=body, **kw: _Response(400, body))
+        with pytest.raises(RuntimeError) as failed:
+            envelopes.void_envelope({}, "env-x", reason="r")
+        assert str(failed.value) == "docusign_void_failed"
+
+
+def test_a_committed_void_whose_final_read_fails_is_answered_from_the_record_it_had(amend, monkeypatch):
+    # CodeRabbit on #1999, and the lead's nit: the void is committed, so a failed final read never turns it into a 500.
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from core import agreement_amendments as amendments
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        real, calls = amendments.record_for, []
+
+        async def fails_after_the_first(db_, request_):
+            calls.append(1)
+            if len(calls) > 1:
+                raise ServerSelectionTimeoutError("down")
+            return await real(db_, request_)
+        monkeypatch.setattr(amendments, "record_for", fails_after_the_first)
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 200, r.text
+        assert [v["number"] for v in r.json()["versions"]] == [1, 2]
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+        assert await _voided_audit(db) == ["not_sent"]
+    amend(scenario)
+
+
+def test_two_voids_at_once_make_one_docusign_call_and_one_audit(amend, monkeypatch):
+    # The two overlap through the claim, not through timing (CodeRabbit on #2068, 4942951927): the first void's
+    # DocuSign call is held until the second has answered.
+    import threading
+
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        await _approved_draft(as_, db, **ATTENTION)
+        asked = []
+        started, release = threading.Event(), threading.Event()
+
+        expired = []
+
+        def held_void(env, envelope_id, *, reason, timeout=15):
+            asked.append(envelope_id)
+            started.set()
+            if not release.wait(10):    # CodeRabbit on #2077: a hold that ran out tests no overlap
+                expired.append(envelope_id)
+            return "voided"
+        monkeypatch.setattr(envelopes, "void_envelope", held_void)
+        first, second = await as_("mgr"), await as_("mgr")
+        first_call = asyncio.ensure_future(first.post(VOID))
+        assert await asyncio.to_thread(started.wait, 10)   # the first void holds the claim now
+        try:
+            second_answer = await asyncio.wait_for(second.post(VOID), 10)
+        finally:
+            release.set()
+        answers = [await first_call, second_answer]
+        assert expired == [], "the first void's hold ran out before the second answered"
+        assert [a.status_code for a in answers] == [200, 409], [a.text for a in answers]
+        assert "already being voided" in second_answer.text
+        assert asked == ["env-x"] and await _voided_audit(db) == ["voided"]
+    amend(scenario)
+
+
+@pytest.mark.parametrize("failing", ["void", "status"])
+def test_a_docusign_sign_in_failure_says_so_when_voiding(amend, monkeypatch, failing):
+    # The lead's nit: a refused sign-in isn't "couldn't be reached".
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+
+        def void(env, envelope_id, *, reason, timeout=15):
+            if failing == "void":
+                raise envelopes.DocuSignSignInFailed("invalid_grant")
+            return "not_voidable"
+
+        def status_of(env, envelope_id, *, timeout=15):
+            raise envelopes.DocuSignSignInFailed("invalid_grant")
+        monkeypatch.setattr(envelopes, "void_envelope", void)
+        monkeypatch.setattr(envelopes, "envelope_status", status_of)
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 502, r.text
+        assert r.json()["detail"] == "This app couldn't sign in to DocuSign, so this draft wasn't voided. Try again."
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "provider_attention" and "amendment_void_claim" not in draft
+        # The claim is let go, so a second try goes ahead.
+        monkeypatch.setattr(envelopes, "void_envelope", lambda env, envelope_id, *, reason, timeout=15: "voided")
+        assert (await (await as_("mgr")).post(VOID)).status_code == 200
+    amend(scenario)
+
+
+
+# --- C2d: the lead's review of #2012 (7733560654) -------------------------------------------------------------------------
+
+async def _send_draft(as_, db, new_id):
+    v2 = await newer(db)
+    return await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                         json={"agreement_text_version_id": v2["id"], "agreement_text_sha256": v2["sha256"]})
+
+
+@pytest.mark.parametrize("found", [True, False], ids=["found", "none-there"])
+@pytest.mark.parametrize("kind, code", [("outdated", "amendment_draft_outdated"),
+                                        ("minor", "amendment_guardian_copies_not_ready"),
+                                        ("printed", "reserved_marker_in_text")])
+def test_a_refused_send_looks_for_an_earlier_unconfirmed_envelope_first(amend, ds, kind, code, found):  # noqa: F811
+    # Point 1: after an unknown outcome, the draft is never stuck. An earlier envelope is found and recorded; with none
+    # there, the refusal stands and the attempt is settled, so the draft can be voided.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        ds.create_result = RuntimeError("timed out")
+        first = await _send_draft(as_, db, new_id)
+        assert first.status_code == 502 and first.json()["detail"]["code"] == "docusign_outcome_unknown", first.text
+        ds.create_result = None
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        attempt = draft["docusign_send"]["uncertain"][0]["attempt_id"]
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"docusign_send.claimed_at": stale}})
+        if kind == "outdated":
+            await db[REQUESTS].update_one({"id": new_id}, {"$unset": {"amendment.amends": ""}})
+        elif kind == "minor":
+            await db.student_profiles.insert_one({"id": "stu-1", "barn_id": BARN, "user_id": "owner",
+                                                  "birthdate": years_ago(15)})
+            await db[REQUESTS].update_one({"id": new_id}, {"$set": {"subject_student_profile_id": "stu-1"}})
+        else:
+            await db[REQUESTS].update_one({"id": new_id}, {"$set": {"display_name": "Boarding /e\u00ads_sig_1/"}})
+        created = len(ds.created)
+        if found:
+            ds.existing = [{"envelope_id": "env-first-attempt", "status": "sent", "attempt_id": attempt,
+                            "created": "2026-12-15T09:00:00Z"}]
+        r = await _send_draft(as_, db, new_id)
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert len(ds.created) == created   # nothing new was posted
+        if found:
+            assert r.status_code == 200, r.text
+            assert draft["provider_envelope_id"] == "env-first-attempt" and draft["docusign_send"]["uncertain"] == []
+        else:
+            assert r.status_code in (409, 422) and r.json()["detail"]["code"] == code, r.text
+            assert draft["docusign_send"]["uncertain"] == [] and draft["provider_envelope_id"] is None
+            voided = await (await as_("mgr")).post(VOID_PATH)
+            assert voided.status_code == 200, voided.text
+    amend(scenario)
+
+
+VOID_PATH = "/api/document-signatures/requests/req-1/amendments/2/void-draft"
+
+
+@pytest.mark.parametrize("sample", ["बोर्ड पाँच तारीख को", "تنتقل الرسوم إلى اليوم الخامس", "ค่าดูแลม้าวันที่ห้า",
+                                    "Board moves \u2764\ufe0f", "马房费用改到五号", "Pensión: el día cinco",
+                                    "Family \U0001F468\u200d\U0001F469\u200d\U0001F467", "Board \u200emoves\u200f \u2764\ufe0e",
+                                    "Board moves \u2764\U000E0067\U000E007F", "Board moves x\u0301 \u2764\ufe0f"],
+                         ids=["hindi", "arabic", "thai", "emoji", "chinese", "spanish", "joined-emoji", "marks",
+                              "tag-characters", "mark-on-an-x"])
+def test_text_that_prints_is_never_refused(sample):
+    # Point 2: text extracted from the PDF isn't the text printed for every script; what prints is never refused.
+    from core import docusign_envelopes as envelopes
+    pdf = envelopes.render_pdf(title="Boarding agreement", text=f"1. {sample}", reference=REF, signers=SIGNERS,
+                               cover=_cover(effects=sample))
+    assert pdf.startswith(b"%PDF")
+
+
+@pytest.mark.parametrize("char, code", [("\ue000", "U+E000"), ("\U00020000", "U+20000"), ("\uffff", "U+FFFF")],
+                         ids=["private-use", "no-font", "noncharacter"])
+@pytest.mark.parametrize("where, named", [("text", "The agreement text"), ("cover", "The cover page"),
+                                          ("title", "The agreement's title")])
+def test_a_character_no_font_can_show_is_refused_and_named(where, named, char, code):
+    # Point 2: what is really lost is refused, and the character named (it may itself show as nothing).
+    from core import docusign_envelopes as envelopes
+    odd = f"Board moves {char} to the 5th."
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title=odd if where == "title" else "Boarding agreement",
+                             text=odd if where == "text" else "1. Board.", reference=REF,
+                             signers=SIGNERS, cover=_cover(effects=odd) if where == "cover" else None)
+    assert refused.value.code == "unprintable_character", refused.value.message
+    assert refused.value.message.startswith(f"{named} has a character that can't be printed: {code}.")
+
+
+def test_a_lost_character_is_named_among_many():
+    # The character named is the one lost, wherever it falls among the characters checked.
+    from core import docusign_envelopes as envelopes
+    many = "".join(chr(0x4E00 + i) for i in range(300))
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text=f"1. {many} \ue000 {many[::-1]}", reference=REF,
+                             signers=SIGNERS)
+    assert refused.value.message.startswith("The agreement text has a character that can't be printed: U+E000.")
+
+
+def test_a_control_character_in_the_agreement_text_is_refused_and_named():
+    # A NUL drops the rest of its line from the page with no error from the renderer.
+    from core import docusign_envelopes as envelopes
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text="1. Board.\x00 2. Turnout.", reference=REF, signers=SIGNERS)
+    assert refused.value.code == "unprintable_character" and "U+0000" in refused.value.message
+
+
+def test_a_long_web_address_in_the_agreement_text_wraps_and_prints_whole():
+    # The lead's review of #2012: an unbroken run wider than the line was cut off in the agreement's own text.
+    from core import docusign_envelopes as envelopes
+    url = "https://example.test/" + "a" * 150
+    pdf = envelopes.render_pdf(title="Boarding agreement", text=f"1. See {url} for the rules.", reference=REF,
+                               signers=SIGNERS)
+    assert url in "".join("".join(_pages(pdf)).split())
+
+
+def test_a_run_that_fits_is_printed_unbroken():
+    # Only a run that would be cut off is broken: one that fits reads back from the page as stored, which the fixed-term
+    # offer's appearance check relies on (boarding_agreement_terms.document_appearance).
+    from core import docusign_envelopes as envelopes
+    import pymupdf
+    url = "https://example.test/rules/" + "b" * 20
+    pdf = envelopes.render_pdf(title="Boarding agreement", text=f"1. See {url} for the rules.", reference=REF,
+                               signers=SIGNERS)
+    with pymupdf.open(stream=pdf, filetype="pdf") as printed:
+        assert url in printed[0].get_text()
+
+
+def test_a_run_that_still_cannot_fit_is_refused(monkeypatch):
+    # The check behind the wrapping: anything printed past the margin is refused, never cut off.
+    from core import docusign_envelopes as envelopes
+    monkeypatch.setattr(envelopes, "_BREAK_AFTER", 100000)
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text="1. " + "x" * 400, reference=REF, signers=SIGNERS)
+    assert refused.value.code == "line_overflow"
+
+
+def test_the_signer_is_told_what_they_can_do_when_an_approval_cant_be_printed(amend, monkeypatch):
+    # Point 4: the signer never sees staff advice.
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        monkeypatch.setattr(envelopes, "MAX_PAGES", 1)
+        owner = await as_("owner")
+        shown = (await owner.get(SIGNER)).json()
+        r = await owner.post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": shown["terms_hash"]})
+        assert r.status_code == 422, r.text
+        assert r.json()["detail"]["message"] == ("This change can't be approved: its updated agreement couldn't be "
+                                                 "prepared for signing. You can decline it, or ask the barn to propose "
+                                                 "it again.")
+    amend(scenario)
+
+
+def test_blank_lines_in_what_changes_are_capped(amend):
+    # Point 6: 1,900 blank lines made a 43-page document. Runs of blank lines are kept to one, and lines to 100.
+    async def scenario(db, as_):
+        r = await propose(as_, db, effects="Board moves to the 5th." + "\r\n" * 950 + "\n" * 950 + "Turnout is unchanged.")
+        assert r.status_code == 200, r.text
+        record = await db["agreement_amendments"].find_one({}, {"_id": 0})
+        assert record["versions"][1]["terms"]["effects"] == "Board moves to the 5th.\n\nTurnout is unchanged."
+        assert (await (await as_("mgr")).post(f"{STAFF}/2/withdraw")).status_code == 200
+        too_many = await propose(as_, db, effects="\n".join(f"{n}. A change." for n in range(101)))
+        assert too_many.status_code == 422 and too_many.json()["detail"] == "Say what changes in at most 100 lines."
+    amend(scenario)
+
+
+def test_a_marker_hidden_by_a_soft_hyphen_is_refused_as_typed(monkeypatch):
+    # CodeRabbit on #2012 (4928719604): typed text is folded as the printed text is read, so a marker hidden behind a
+    # soft hyphen is refused before rendering, never left to make up the printed count (with a NUL dropping the real
+    # signature blocks, the count came out right). The printed check is set aside to show the typed one alone.
+    from core import docusign_envelopes as envelopes
+    monkeypatch.setattr(envelopes, "check_printed", lambda *args, **kwargs: None)
+    hidden = "/e\u00ads_sig_1/ /e\u00ads_date_1/ /e\u00ads_sig_2/ /e\u00ads_date_2/"
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text=hidden + " the rest", reference=REF, signers=SIGNERS)
+    assert refused.value.code == "reserved_marker_in_text"
+
+
+@pytest.mark.parametrize("changed_at, day", [("2026-11-01T23:30:00-05:00", "2026-11-02"), (None, None)],
+                         ids=["status-time", "no-status-time"])
+def test_the_completion_day_is_read_from_the_ungated_webhooks_record_too(amend, changed_at, day):
+    # CodeRabbit on #2012 (4928719592): without the webhook gate, the completion writer keeps DocuSign's status time in
+    # provider_status_changed_at (None without one) and no webhook_last_applied.
+    async def scenario(db, as_):
+        await db[REQUESTS].update_one({"id": "req-1"}, {
+            "$set": {"provider_status_changed_at": changed_at,
+                     "provider_event_at": changed_at or "2026-11-09T10:00:00+00:00"},
+            "$unset": {"webhook_last_applied": ""}})
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["amendment"]["amends"]["signed_on"] == day
+    amend(scenario)
+
+
+def test_a_status_time_is_a_signing_day_only_once_completed():
+    from core.agreement_amendments import docusign_signing_day
+    assert docusign_signing_day({"local_status": "sent", "provider_status_changed_at": "2026-11-02T10:00:00Z"}) is None
+    assert docusign_signing_day({"local_status": "completed",
+                                 "provider_status_changed_at": "2026-11-02T10:00:00Z"}) == "2026-11-02"
+
+
+# --- C2d, the lead's review of #2028 (7737098154) -------------------------------------------------------------------------
+
+async def _uncertain_draft(as_, db, ds):
+    """A draft whose first send timed out (an attempt in ``uncertain``), its claim gone stale: the next send may look."""
+    assert (await propose(as_, db)).status_code == 200
+    new_id = await approve(as_)
+    ds.create_result = RuntimeError("timed out")
+    first = await _send_draft(as_, db, new_id)
+    assert first.status_code == 502 and first.json()["detail"]["code"] == "docusign_outcome_unknown", first.text
+    ds.create_result = None
+    draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+    await db[REQUESTS].update_one({"id": new_id}, {"$set": {"docusign_send.claimed_at": stale}})
+    return new_id, draft["docusign_send"]["uncertain"][0]["attempt_id"]
+
+
+async def _refusal_before_send(as_, db, kind):
+    """Makes the next send refused before send() is reached (routes/docusign_sending.py), and sends: what it answers."""
+    template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+    if kind in ("text_changed", "version_changed"):
+        v3 = await texts.add_version(db, template=template, text=NEWER + "3. Farrier every six weeks.\n",
+                                     created_by="mgr", expected_latest_version=2)
+        reviewed = v3 if kind == "text_changed" else await newer(db)
+        draft = await db[REQUESTS].find_one({"amends_request_id": "req-1"}, {"_id": 0})
+        return await (await as_("mgr")).post(f"/api/document-signatures/requests/{draft['id']}/docusign-send", json={
+            "agreement_text_version_id": reviewed["id"], "agreement_text_sha256": reviewed["sha256"]})
+    if kind == "signer_left":
+        await db.users.update_one({"id": "owner"}, {"$set": {"email": ""}})
+    else:   # template_gone
+        await db.document_templates.delete_one({"id": "tpl-1"})
+    draft = await db[REQUESTS].find_one({"amends_request_id": "req-1"}, {"_id": 0})
+    return await _send_draft(as_, db, draft["id"])
+
+
+# Each refusal's answer as it is without an earlier attempt: (status, what the detail carries).
+REFUSED_BEFORE_SEND = {"text_changed": (409, {"code": "amendment_text_changed", "approved_version": 2,
+                                              "current_version": 3}),
+                       "version_changed": (409, {"code": "agreement_text_version_changed", "current_version": 3}),
+                       "signer_left": (409, {"code": "signer_unavailable"}),
+                       "template_gone": (404, "Document template not found")}
+
+
+@pytest.mark.parametrize("found", [True, False], ids=["found", "none-there"])
+@pytest.mark.parametrize("kind", sorted(REFUSED_BEFORE_SEND))
+def test_every_refusal_looks_for_an_earlier_unconfirmed_envelope_first(amend, ds, kind, found):  # noqa: F811
+    # Point 2 of the review of #2028: while an attempt is uncertain, a refusal made before send() (the text changed, the
+    # signer left, the template gone) looks the attempt up first. Found, it is recorded; none there, the refusal stands
+    # as it was and the attempt is settled, so the draft can be voided.
+    async def scenario(db, as_):
+        new_id, attempt = await _uncertain_draft(as_, db, ds)
+        created = len(ds.created)
+        if found:
+            ds.existing = [{"envelope_id": "env-first-attempt", "status": "sent", "attempt_id": attempt,
+                            "created": "2026-12-15T09:00:00Z"}]
+        r = await _refusal_before_send(as_, db, kind)
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert len(ds.created) == created   # nothing new was posted
+        if found:
+            assert r.status_code == 200, r.text
+            assert draft["provider_envelope_id"] == "env-first-attempt" and draft["docusign_send"]["uncertain"] == []
+        else:
+            status, carried = REFUSED_BEFORE_SEND[kind]
+            detail = r.json()["detail"]
+            assert r.status_code == status, r.text
+            # Answered as it was raised: its own keys, or its plain message.
+            assert detail == carried if isinstance(carried, str) else carried.items() <= detail.items(), r.text
+            assert draft["docusign_send"]["uncertain"] == [] and draft["provider_envelope_id"] is None
+            assert (await (await as_("mgr")).post(VOID_PATH)).status_code == 200
+    amend(scenario)
+
+
+def test_a_refused_send_never_settles_an_attempt_tried_from_another_account(amend, ds):  # noqa: F811
+    # The lead on #2079 (7794555008): a refusal made before send() looks the attempt up, but in the account in use, which
+    # has no such envelope; it would settle the attempt as absent, so the draft could be voided while its envelope may
+    # still be signable in the old account. Refused before any lookup instead: the attempt stays, and the void waits.
+    async def scenario(db, as_):
+        new_id, _attempt = await _uncertain_draft(as_, db, ds)
+        await db[REQUESTS].update_one({"id": new_id},
+                                      {"$set": {"docusign_send.uncertain.0.contents.account_id": "acct-before"}})
+        earlier = (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["docusign_send"]["uncertain"]
+        asked = (len(ds.lookups), len(ds.created))
+        r = await _refusal_before_send(as_, db, "signer_left")
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "earlier_attempt_other_account", r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["docusign_send"]["uncertain"] == earlier and draft["provider_envelope_id"] is None
+        assert (len(ds.lookups), len(ds.created)) == asked                   # DocuSign was never asked
+        voided = await (await as_("mgr")).post(VOID_PATH)
+        assert voided.status_code == 409 and "ends through its envelope" in voided.text, voided.text
+    amend(scenario)
+
+
+def test_a_lookup_that_fails_keeps_the_earlier_attempt(amend, ds):  # noqa: F811
+    # A failed lookup is never "none there": the attempt stays uncertain, so the draft is not voided over it.
+    async def scenario(db, as_):
+        new_id, attempt = await _uncertain_draft(as_, db, ds)
+        ds.lookup_error = RuntimeError("DocuSign down")
+        r = await _refusal_before_send(as_, db, "signer_left")
+        assert r.status_code == 502 and r.json()["detail"]["code"] == "docusign_unreachable", r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert [u["attempt_id"] for u in draft["docusign_send"]["uncertain"]] == [attempt]
+        assert (await (await as_("mgr")).post(VOID_PATH)).status_code == 409
+    amend(scenario)
+
+
+ARABIC = "يدفع الإيجار شهرياً مسبقاً"
+
+
+@pytest.mark.parametrize("emoji", ["❤️", "©️", "™️"], ids=["heart", "copyright", "trade-mark"])
+def test_arabic_marks_that_print_are_never_refused_beside_an_emoji(emoji):
+    # Point 1 of the review of #2028: tanwin prints after its own letters, so it isn't refused when an emoji's variation
+    # selector (a harmless glyph 0) sets the check looking for a lost character.
+    from core import docusign_envelopes as envelopes
+    pdf = envelopes.render_pdf(title="Boarding agreement", text=f"1. {ARABIC}\n2. لطفاً ممنون {emoji}", reference=REF,
+                               signers=SIGNERS, cover=_cover(effects=f"Board moves {emoji}"))
+    assert pdf.startswith(b"%PDF")
+
+
+def test_a_missing_character_beside_marks_that_print_is_still_named():
+    from core import docusign_envelopes as envelopes
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text=f"1. {ARABIC} ❤️ ", reference=REF,
+                             signers=SIGNERS)
+    assert refused.value.message.startswith("The agreement text has a character that can't be printed: U+E000.")
+
+
+@pytest.mark.parametrize("after", ["‎", ""], ids=["with-a-direction-mark", "alone"])
+def test_a_mark_with_no_glyph_on_its_letter_is_refused_and_named(after):
+    # Point 3: an invisible character that draws nothing no longer lets a real loss through.
+    from core import docusign_envelopes as envelopes
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text=f"1. ש́{after}", reference=REF, signers=SIGNERS)
+    assert refused.value.message.startswith("The agreement text has a character that can't be printed: U+0301.")
+
+
+def test_a_loss_no_character_explains_is_still_refused(monkeypatch):
+    # Point 3: a glyph 0 that neither a named character nor an invisible one accounts for is refused all the same.
+    from core import docusign_envelopes as envelopes
+    monkeypatch.setattr(envelopes, "_glyphs_in_context", lambda *args, **kwargs: (set(), 0))
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text="1. Board .", reference=REF, signers=SIGNERS)
+    assert refused.value.code == "unprintable_character" and "U+" not in refused.value.message
+
+
+def test_a_form_feed_prints_as_a_line_break():
+    # Point 4: text copied from a PDF carries form feeds; one prints as a line break, as stored text keeps it.
+    from core import docusign_envelopes as envelopes
+    pdf = envelopes.render_pdf(title="Boarding agreement", text="1. Board.\f2. Turnout.", reference=REF, signers=SIGNERS)
+    lines = [line.strip() for line in "".join(_pages(pdf)).splitlines()]
+    assert "1. Board." in lines and "2. Turnout." in lines
+
+
+@pytest.mark.parametrize("char, code", [("\v", "U+000B"), ("\x1b", "U+001B")], ids=["vertical-tab", "escape"])
+def test_other_control_characters_are_still_refused(char, code):
+    from core import docusign_envelopes as envelopes
+    with pytest.raises(envelopes.SendRefused) as refused:
+        envelopes.render_pdf(title="Boarding agreement", text=f"1. Board.{char}2. Turnout.", reference=REF,
+                             signers=SIGNERS)
+    assert refused.value.code == "unprintable_character" and code in refused.value.message
+
+
+def test_a_fixed_term_offer_whose_longest_run_fits_prints_as_before(monkeypatch):
+    # Point 4 of the review of #2028: nothing is wrapped unless a run would be cut off, so a fixed-term offer whose run
+    # ends just inside the margin renders once, as on main, and reads back word for word, as its appearance check needs.
+    # (Past the margin the text is clipped, on main too: the ink stops there and the page reads the run back short.)
+    from core import boarding_agreement_terms as boarding
+    from core import docusign_envelopes as envelopes
+    term = {"effective_from": "2025-10-01", "effective_through": "2026-12-31", "continuation": "none"}
+    run = "BoardRef" + "a" * 76   # no break opportunity in it: a "/" in a web address is one
+    text = f"1. Rules: {run}\n2. Board is paid monthly."
+    passes = []
+    real = envelopes._rendered
+    monkeypatch.setattr(envelopes, "_rendered", lambda **kwargs: passes.append(kwargs["wrap"]) or real(**kwargs))
+    pdf = envelopes.render_pdf(title="Boarding agreement", text=text, reference=REF, signers=SIGNERS, boarding_term=term)
+    assert passes == [False]
+    assert run in "".join(_pages(pdf)).split()
+    assert boarding.document_appearance(pdf, offered_wording=" ".join((text, *boarding.term_lines(term)))) is not None
+
+
+def test_a_run_cut_at_the_margin_is_wrapped_though_it_ends_on_the_page():
+    # The text is clipped at the margin (on main too: the ink stops there), so a run that ends past it but still on the
+    # page is cut off unless it is wrapped. 90 letters reach x 587.6 of 612.
+    from core import docusign_envelopes as envelopes
+    run = "BoardRef" + "a" * 82
+    pdf = envelopes.render_pdf(title="Boarding agreement", text=f"1. Rules: {run}\n2. Board is paid monthly.",
+                               reference=REF, signers=SIGNERS)
+    assert run in "".join("".join(_pages(pdf)).split())
+
+
+# --- C3: the lead's items carried from #2002 (7725388228) -----------------------------------------------------------
+
+def test_a_change_withdrawn_before_its_notice_is_written_is_never_told(amend, monkeypatch):
+    # A withdrawal lands between the proposal's save and its notice: the notice reads the change again, and a change no
+    # longer proposed isn't told.
+    from core import agreement_amendments as amendments
+    from core import audit
+
+    real = audit.record
+
+    async def withdrawn_after_the_audit(**kwargs):
+        await real(**kwargs)
+        if kwargs.get("action") == "agreement_amendment.proposed":
+            db_ = kwargs["_db"]
+            doc = await db_[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+            await amendments.withdraw(db_, request=doc, number=2)
+
+    async def scenario(db, as_):
+        monkeypatch.setattr(audit, "record", withdrawn_after_the_audit)
+        assert (await propose(as_, db)).status_code == 200
+        assert await db.notifications.count_documents({}) == 0
+        record = await db["agreement_amendments"].find_one({"subject_id": "req-1"}, {"_id": 0})
+        assert [v["status"] for v in record["versions"]] == ["accepted", "withdrawn"]
+    amend(scenario)
+
+
+# --- The C3 follow-up: the lead's notes on #2068 (7787249496) and CodeRabbit's findings there ---------------------------
+
+INTENT = "amendment_void_intent"
+CLAIM = "amendment_void_claim"
+
+
+def _fail_the_void_write_once(monkeypatch):
+    """The local write that commits a void fails once, after DocuSign has voided the envelope."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import AutoReconnect
+    real = AsyncIOMotorCollection.update_one
+    failed = []
+
+    def update_one(self, filter, update, *args, **kwargs):
+        if not failed and ((update or {}).get("$set") or {}).get("voided_reason") == "amendment_draft_voided":
+            failed.append(True)
+
+            async def lost():
+                raise AutoReconnect("the void's local write was lost")
+            return lost()
+        return real(self, filter, update, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", update_one)
+    return failed
+
+
+def test_a_void_whose_local_write_failed_reaches_docusign_again_after_a_late_viewed(amend, monkeypatch):
+    # The lead's first case: DocuSign voided the envelope, the local write failed, and a late "viewed" then cleared
+    # provider_attention. The void's intent, kept on the draft apart from the flag, lets the retry ask DocuSign again.
+    from pymongo.errors import AutoReconnect
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        asked = []
+
+        def void(env, envelope_id, *, reason, timeout=15):
+            asked.append(envelope_id)
+            return "voided" if len(asked) == 1 else "not_voidable"
+        monkeypatch.setattr(envelopes, "void_envelope", void)
+        monkeypatch.setattr(envelopes, "envelope_status", lambda env, envelope_id, *, timeout=15: "voided")
+        failed = _fail_the_void_write_once(monkeypatch)
+        with pytest.raises(AutoReconnect):
+            await (await as_("mgr")).post(VOID)
+        assert failed == [True]
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "provider_attention" and (draft.get(INTENT) or {}).get("envelope") == "env-x"
+        assert CLAIM not in draft                                                     # the claim was let go
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "viewed", "local_status": "viewed",
+                                                                "provider_attention": False}})
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 200, r.text
+        assert asked == ["env-x", "env-x"]
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "voided" and INTENT not in draft and CLAIM not in draft
+        assert draft.get("amendment_void_outcome") == "already_voided"
+        assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"]
+        assert await _voided_audit(db) == ["already_voided"]
+    amend(scenario)
+
+
+def test_a_void_whose_outcome_is_unknown_reaches_docusign_again(amend, monkeypatch):
+    # The lead's second case: a timeout says nothing of the envelope, so the intent stays and the retry asks again,
+    # even once a webhook has cleared the flag.
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, status="sent", local_status="sent", provider_attention=True)
+        asked = []
+
+        def void(env, envelope_id, *, reason, timeout=15):
+            asked.append(envelope_id)
+            if len(asked) == 1:
+                raise RuntimeError("DocuSign timed out")
+            return "voided"
+        monkeypatch.setattr(envelopes, "void_envelope", void)
+        first = await (await as_("mgr")).post(VOID)
+        assert first.status_code == 502 and "couldn't be reached" in first.text, first.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert (draft.get(INTENT) or {}).get("envelope") == "env-x" and CLAIM not in draft
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"provider_attention": False}})
+        again = await (await as_("mgr")).post(VOID)
+        assert again.status_code == 200, again.text
+        assert asked == ["env-x", "env-x"]
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "voided" and INTENT not in draft and draft.get("amendment_void_outcome") == "voided"
+        assert await _voided_audit(db) == ["voided"]
+    amend(scenario)
+
+
+@pytest.mark.parametrize("answer", ["sign-in-refused", "signed-there"])
+def test_a_void_docusign_clearly_didnt_make_leaves_no_intent_and_an_ordinary_sent_draft_is_refused(
+        amend, monkeypatch, answer):
+    # The lead's third case: DocuSign clearly didn't void (the sign-in was refused, or the envelope is signed there), so
+    # the intent is cleared, and once the flag clears the draft is an ordinary sent one, refused without DocuSign.
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        asked = []
+
+        def void(env, envelope_id, *, reason, timeout=15):
+            asked.append(envelope_id)
+            if answer == "sign-in-refused":
+                raise envelopes.DocuSignSignInFailed("invalid_grant")
+            return "not_voidable"
+        monkeypatch.setattr(envelopes, "void_envelope", void)
+        monkeypatch.setattr(envelopes, "envelope_status", lambda env, envelope_id, *, timeout=15: "completed")
+        first = await (await as_("mgr")).post(VOID)
+        assert first.status_code == (502 if answer == "sign-in-refused" else 409), first.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert INTENT not in draft and CLAIM not in draft and draft["local_status"] == "provider_attention"
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "sent", "local_status": "sent",
+                                                                "provider_attention": False}})
+        again = await (await as_("mgr")).post(VOID)
+        assert again.status_code == 409 and "ends through its envelope" in again.text, again.text
+        assert asked == ["env-x"]
+    amend(scenario)
+
+
+def test_an_envelope_sent_from_another_docusign_account_is_never_lapsed_as_missing(amend, monkeypatch):
+    # CodeRabbit (4942951909, and its Major in review 6367495178): a 404 from the account in use says nothing of an
+    # envelope sent from another one. Refused before DocuSign is asked, and nothing changes.
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION, **{"docusign_send.sent.account_id": "acct-before"})
+        asked = []
+        monkeypatch.setattr(envelopes, "void_envelope",
+                            lambda env, envelope_id, *, reason, timeout=15: asked.append(envelope_id) or "voided")
+        before = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 409 and "another DocuSign account" in r.text, r.text
+        # The lead on #2077 (7792701322): it ends as the account screens do, so staff know where to turn.
+        assert r.json()["detail"].endswith(" Please contact support."), r.text
+        assert asked == [] and await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}) == before
+        assert await _voided_audit(db) == []
+        # The account in use is the one it was sent from: voided as before.
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"docusign_send.sent.account_id": "acct"}})
+        assert (await (await as_("mgr")).post(VOID)).status_code == 200 and asked == ["env-x"]
+    amend(scenario)
+
+
+def test_a_void_never_claims_a_draft_already_final_here(amend, monkeypatch):
+    # CodeRabbit (4942951851): a void that read the draft before another void committed doesn't claim the voided row,
+    # so DocuSign isn't asked twice and no second audit is written.
+    from fastapi import HTTPException
+    from core import agreement_amendments as amendments
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        asked = []
+        monkeypatch.setattr(envelopes, "void_envelope",
+                            lambda env, envelope_id, *, reason, timeout=15: asked.append(envelope_id) or "voided")
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "voided", "local_status": "voided"}})
+        request = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        record = await amendments.record_for(db, request)
+        scope = {"id": new_id, "barn_id": BARN, "amends_request_id": "req-1"}
+        with pytest.raises(HTTPException) as refused:
+            await amendments._void_sent_draft(db, request, record, scope, "env-x", {"$set": {}}, {"id": "mgr"},
+                                              amendments._now())
+        assert refused.value.status_code == 409 and asked == []
+        assert CLAIM not in await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+    amend(scenario)
+
+
+def test_a_void_whose_claim_was_taken_over_neither_commits_nor_answers_as_its_own(amend, monkeypatch):
+    # CodeRabbit (4942951887 and review 6367495178): a void stalled past VOID_CLAIM_SECONDS loses its claim to
+    # another. The claim carries an id: the stalled one can't commit, answer success or let the other's claim go.
+    from core import agreement_amendments as amendments
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+
+        async def taken_over(envelope_id):
+            await db[REQUESTS].update_one({"id": new_id}, {"$set": {CLAIM: {"id": "the-other-void", "at": amendments._now(),
+                                                                            "by_user_id": "mgr"}}})
+            return "voided"
+        monkeypatch.setattr(amendments, "_void_at_docusign", taken_over)
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 409 and "already being voided" in r.text, r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "provider_attention" and (draft.get(CLAIM) or {}).get("id") == "the-other-void"
+        assert await _voided_audit(db) == []
+    amend(scenario)
+
+
+def test_an_unsent_drafts_void_records_its_outcome_on_the_draft(amend):
+    # CodeRabbit (review 6367495178): the outcome the audit gives is on the draft too, written with the void itself.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        r = await (await as_("mgr")).post(VOID)
+        assert r.status_code == 200, r.text
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})).get("amendment_void_outcome") == "not_sent"
+    amend(scenario)
+
+
+def _webhook_on(monkeypatch, gate):
+    for key, value in {"DOCUSIGN_WEBHOOKS_ENABLED": "true", "DOCUSIGN_WEBHOOK_SECRET": "hook-secret",
+                       "DOCUSIGN_CONNECT_CONFIGURATION_ID": "cfg-1", "DOCUSIGN_ACCOUNT_ID": "acct"}.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("COMMS_FEATURES", ON + (",signature_webhook_gate" if gate == "on" else ""))
+
+
+async def _sent_event(db):
+    """DocuSign's "sent" event for env-x, through the real webhook route."""
+    import json
+    from core.document_signing import docusign_hmac_signature
+    from routes.document_signatures import build_router
+    app = FastAPI()
+    app.include_router(build_router(get_current_user=lambda: {}, db=db), prefix="/api")
+    payload = {"event": "envelope-sent", "configurationId": "cfg-1", "generatedDateTime": "2027-01-02T10:00:00Z",
+               "data": {"accountId": "acct", "envelopeId": "env-x",
+                        "envelopeSummary": {"status": "sent", "statusChangedDateTime": "2027-01-02T10:00:00Z"}}}
+    body = json.dumps(payload).encode()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as hook:
+        return await hook.post("/api/document-signatures/docusign/webhook", content=body, headers={
+            "Content-Type": "application/json", "X-DocuSign-Signature-1": docusign_hmac_signature(body, "hook-secret")})
+
+
+@pytest.mark.parametrize("gate", ["off", "on"])
+def test_an_event_never_moves_an_amendment_draft_voided_here(amend, monkeypatch, gate):
+    # The lead's rule for the older webhook write (CodeRabbit, review 6367495178): an event never moves an amendment
+    # draft already voided here, whichever way the webhook gate is set.
+    from core import docusign_envelopes as envelopes
+    _webhook_on(monkeypatch, gate)
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        monkeypatch.setattr(envelopes, "void_envelope", lambda env, envelope_id, *, reason, timeout=15: "voided")
+        assert (await (await as_("mgr")).post(VOID)).status_code == 200
+        r = await _sent_event(db)
+        assert r.status_code == 200, r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "voided" and draft["status"] == "voided"
+    amend(scenario)
+
+
+@pytest.mark.parametrize("gate", ["off", "on"])
+def test_an_event_read_before_a_void_committed_never_moves_the_draft(amend, monkeypatch, gate):
+    # The same rule when the webhook read the draft before the void committed here and writes after it: the write
+    # doesn't apply, and the event is refused so DocuSign sends it again, when it meets the draft voided here.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from core import docusign_envelopes as envelopes
+    _webhook_on(monkeypatch, gate)
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        monkeypatch.setattr(envelopes, "void_envelope", lambda env, envelope_id, *, reason, timeout=15: "voided")
+        real = AsyncIOMotorCollection.find_one
+        voids = []
+
+        def find_one(self, filter=None, *args, **kwargs):
+            read = real(self, filter, *args, **kwargs)
+            if self.name != REQUESTS or "workflow_kind" not in (filter or {}) or voids:
+                return read
+
+            async def read_then_void():
+                doc = await read
+                voids.append("started")
+                voids.append((await (await as_("mgr")).post(VOID)).status_code)   # commits after the webhook's read
+                return doc
+            return read_then_void()
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+        r = await _sent_event(db)
+        assert voids == ["started", 200]
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "voided" and draft["status"] == "voided"
+        assert r.status_code == 409 and "retry the event" in r.text, r.text
+        again = await _sent_event(db)
+        assert again.status_code == 200 and again.json().get("outcome") == "voided_here", again.text
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+    amend(scenario)
+
+
+def test_a_void_whose_draft_changed_after_the_webhook_voided_it_is_not_answered_as_done(amend, monkeypatch):
+    # CodeRabbit on #2077 (Major): the webhook voided the draft before this void's write, and a late event moved it
+    # back before the write that takes it as this void. That write must match the voided draft, or nothing is done.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from core import agreement_amendments as amendments
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+
+        async def voided_by_webhook(envelope_id):
+            await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "voided", "local_status": "voided"}})
+            return "voided"
+        monkeypatch.setattr(amendments, "_void_at_docusign", voided_by_webhook)
+        real = AsyncIOMotorCollection.find_one
+        moved = []
+
+        def find_one(self, filter=None, projection=None, *args, **kwargs):
+            read = real(self, filter, projection, *args, **kwargs)
+            if self.name != REQUESTS or CLAIM not in (projection or {}) or moved:
+                return read
+
+            async def read_then_late_sent():
+                row = await read
+                moved.append(True)
+                await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "sent", "local_status": "sent"}})
+                return row
+            return read_then_late_sent()
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+        r = await (await as_("mgr")).post(VOID)
+        assert moved == [True]
+        assert r.status_code == 409, r.text
+        assert await _voided_audit(db) == []
+    amend(scenario)
+
+
+def test_a_void_that_no_longer_qualifies_when_it_claims_never_asks_docusign(amend, monkeypatch):
+    # CodeRabbit on #2077: the void read an intent that another void then cleared. The claim checks again, so an
+    # ordinary sent draft is refused without DocuSign, as a fresh request would be.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, status="sent", local_status="sent", provider_attention=False,
+                                       **{INTENT: {"envelope": "env-x", "at": "2026-12-16T00:00:00+00:00"}})
+        asked = []
+        monkeypatch.setattr(envelopes, "void_envelope",
+                            lambda env, envelope_id, *, reason, timeout=15: asked.append(envelope_id) or "voided")
+        real = AsyncIOMotorCollection.find_one
+        cleared = []
+
+        def find_one(self, filter=None, projection=None, *args, **kwargs):
+            read = real(self, filter, projection, *args, **kwargs)
+            if self.name != REQUESTS or INTENT not in (projection or {}) or cleared:
+                return read
+
+            async def read_then_cleared():
+                row = await read
+                cleared.append(True)
+                await db[REQUESTS].update_one({"id": new_id}, {"$unset": {INTENT: ""}})
+                return row
+            return read_then_cleared()
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+        r = await (await as_("mgr")).post(VOID)
+        assert cleared == [True]
+        assert r.status_code == 409, r.text
+        assert asked == [] and await _voided_audit(db) == []
+    amend(scenario)
+
+
+def test_a_refused_sign_in_never_erases_an_earlier_voids_intent(amend, monkeypatch):
+    # CodeRabbit on #2077: a refused sign-in says only that this attempt didn't reach DocuSign. An earlier void that
+    # may have voided the envelope keeps its intent, so a later void still asks DocuSign.
+    from pymongo.errors import AutoReconnect
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        answers = iter(["voided", "sign-in", "not_voidable"])
+        asked = []
+
+        def void(env, envelope_id, *, reason, timeout=15):
+            asked.append(envelope_id)
+            answer = next(answers)
+            if answer == "sign-in":
+                raise envelopes.DocuSignSignInFailed("invalid_grant")
+            return answer
+        monkeypatch.setattr(envelopes, "void_envelope", void)
+        monkeypatch.setattr(envelopes, "envelope_status", lambda env, envelope_id, *, timeout=15: "voided")
+        _fail_the_void_write_once(monkeypatch)
+        with pytest.raises(AutoReconnect):
+            await (await as_("mgr")).post(VOID)            # DocuSign voided it; the local write was lost
+        refused = await (await as_("mgr")).post(VOID)      # this attempt's sign-in is refused
+        assert refused.status_code == 502, refused.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert (draft.get(INTENT) or {}).get("envelope") == "env-x", "the earlier void's intent was erased"
+        await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "sent", "local_status": "sent",
+                                                                "provider_attention": False}})
+        again = await (await as_("mgr")).post(VOID)
+        assert again.status_code == 200, again.text
+        assert asked == ["env-x", "env-x", "env-x"]
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+    amend(scenario)
+
+
+def test_a_void_that_began_and_ended_after_this_void_read_the_draft_keeps_its_intent(amend, monkeypatch):
+    # The lead on #2077 (7792701322): the earlier void's intent is read from the row the claim takes, not from the read
+    # before it. Another void starts and ends, its outcome unknown, after this void read the draft and before it claims
+    # it; this attempt's sign-in is then refused, and that other void's intent stays, so the next void asks DocuSign.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, as_):
+        new_id = await _approved_draft(as_, db, **ATTENTION)
+        real = AsyncIOMotorCollection.find_one
+        meanwhile = []
+
+        async def find_one(self, filter=None, *args, **kwargs):
+            row = await real(self, filter, *args, **kwargs)
+            projection = (args[0] if args else kwargs.get("projection")) or {}
+            if not meanwhile and "docusign_send.sent.account_id" in projection:   # the void's read of the draft
+                meanwhile.append(True)
+                await db[REQUESTS].update_one({"id": new_id}, {"$set": {INTENT: {
+                    "envelope": "env-x", "at": "2026-12-17T02:00:00+00:00", "by_user_id": "another-manager"}}})
+            return row
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+
+        def void(env, envelope_id, *, reason, timeout=15):
+            raise envelopes.DocuSignSignInFailed("invalid_grant")
+        monkeypatch.setattr(envelopes, "void_envelope", void)
+        refused = await (await as_("mgr")).post(VOID)
+        assert refused.status_code == 502, refused.text
+        assert meanwhile == [True]
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert (draft.get(INTENT) or {}).get("envelope") == "env-x", "the other void's intent was erased"
+        assert CLAIM not in draft
+    amend(scenario)
+
+
+def test_an_event_for_a_draft_voided_here_still_lets_unfinished_guardian_voids_retry(amend, monkeypatch):
+    # CodeRabbit on #2077: the event a draft voided here answers early still runs the sweep that retries unfinished
+    # guardian voids, as every other delivery does.
+    from core import docusign_envelopes as envelopes
+    from core import guardian_envelopes
+    _webhook_on(monkeypatch, "off")
+
+    async def scenario(db, as_):
+        await _approved_draft(as_, db, **ATTENTION)
+        monkeypatch.setattr(envelopes, "void_envelope", lambda env, envelope_id, *, reason, timeout=15: "voided")
+        assert (await (await as_("mgr")).post(VOID)).status_code == 200
+        swept = []
+        real = guardian_envelopes.settle_after_status
+
+        async def counted(database, doc):
+            swept.append(doc.get("id"))
+            return await real(database, doc)
+        monkeypatch.setattr(guardian_envelopes, "settle_after_status", counted)
+        r = await _sent_event(db)
+        assert r.status_code == 200 and r.json().get("outcome") == "voided_here", r.text
+        assert swept != [], "no sweep of unfinished guardian voids ran"
     amend(scenario)

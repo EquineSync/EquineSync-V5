@@ -15,7 +15,7 @@ export const BrandLoader = ({ label = "Loading…", tone }) => (
     <div className="animate-pulse" style={{ animationDuration: "2.5s" }}>
       <Logo variant="icon" size={80} tone={tone} />
     </div>
-    <div className="text-[11px] tracking-[0.2em] uppercase text-equine-inkMuted">
+    <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted">
       {label}
     </div>
   </div>

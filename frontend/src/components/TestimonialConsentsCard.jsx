@@ -68,7 +68,7 @@ function TestimonialConsentsWorkspace({ className }) {
 
 const Fact = ({ label, children }) => (
   <div>
-    <dt className="text-[11px] uppercase tracking-[0.16em] text-equine-inkMuted">{label}</dt>
+    <dt className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted">{label}</dt>
     <dd className="break-words">{children || "—"}</dd>
   </div>
 );
@@ -165,7 +165,7 @@ function Consent({ item, capture, requestConfig, onSaved, onReload }) {
           <label className="block text-sm text-equine-inkMuted">Type your name to {guardian ? "authorize" : "sign"} these exact terms
             <input className={FIELD} maxLength={200} autoComplete="name" value={typed} onChange={(event) => setTyped(event.target.value)} />
           </label>
-          <p className="mt-1 text-xs text-equine-inkMuted">
+          <p className="mt-1 text-sm text-equine-inkMuted">
             Your account, your account's name and the time are recorded with what you type.
             {guardian && ` ${child}'s other guardians get a notice in EquineSync when you authorize it; it doesn't name you.`}
           </p>

@@ -89,8 +89,8 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
       <PageHeader eyebrow="Billing" title={title} subtitle={error ? "Invoice status is unavailable." : headline(row, paid)} />
       <Card>
         {error && <div role="alert"><p>We could not load the current invoice status. Try again before taking another payment action.</p><button className="btn-secondary mt-3" onClick={() => setTries((n) => n + 1)}>Try again</button></div>}
-        {!error && row === undefined && <div className="text-[13px] text-equine-inkMuted">Loading…</div>}
-        {row === null && <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-missing">We could not find this invoice on your account.</div>}
+        {!error && row === undefined && <div className="text-sm text-equine-inkMuted">Loading…</div>}
+        {row === null && <div className="text-sm text-equine-inkMuted" data-testid="invoice-payment-missing">We could not find this invoice on your account.</div>}
         {row && (
           <div data-testid={`invoice-payment-${row.id}`}>
             {kind === "provider" && brand && (brand.logo_url || brand.display_name) && (
@@ -98,7 +98,7 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
                 {brand.logo_url && <img src={brand.logo_url} alt="" className="h-10 w-auto rounded" data-testid="invoice-payment-logo" />}
                 <div>
                   <div className="text-equine-ink text-[15px]">{brand.display_name}</div>
-                  {brand.tagline && <div className="text-[12px] text-equine-inkMuted">{brand.tagline}</div>}
+                  {brand.tagline && <div className="text-sm text-equine-inkMuted">{brand.tagline}</div>}
                 </div>
               </div>
             )}
@@ -106,12 +106,12 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
               {row.status === "paid" && !row.financial_projection?.collection_hold ? <CheckCircle2 className="w-6 h-6 text-equine-sage" /> : <RefreshCw className="w-6 h-6 text-equine-inkMuted" />}
               <div>
                 <div className="text-equine-ink text-[16px]">{kind === "provider" ? (row.branding?.business_name || row.provider_name || "Provider") : "Barn"} invoice</div>
-                <div className="text-[12.5px] text-equine-inkMuted">{row.horse_name ? `${row.horse_name} · ` : ""}{row.due_date ? `Due ${row.due_date}` : ""}</div>
+                <div className="text-sm text-equine-inkMuted">{row.horse_name ? `${row.horse_name} · ` : ""}{row.due_date ? `Due ${row.due_date}` : ""}</div>
               </div>
               <StatusPill tone={isPastDue(row) ? pastDueTone(row, !invoiceFinancialProjection(row) || Boolean(row.financial_projection?.collection_hold)) : TONE[row.status] || "neutral"}>{processing ? "awaiting bank transfer" : row.financial_projection?.collection_hold ? "Needs review" : isPastDue(row) && !invoiceFinancialProjection(row) ? "Needs review" : returned ? (pastDueWord(row) === "overdue" ? "overdue · payment returned" : pastDueWord(row) || "payment returned") : pastDueWord(row) || (row.status === "overdue" ? "open" : row.status)}</StatusPill>
             </div>
             {row.platform_service_fee_cents != null && !row.financial_projection?.collection_hold && (
-              <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-[12.5px] mb-3 rounded-lg border border-equine-hairline px-3 py-2" data-testid="invoice-payment-receipt">
+              <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-sm mb-3 rounded-lg border border-equine-hairline px-3 py-2" data-testid="invoice-payment-receipt">
                 <dt className="text-equine-inkMuted">Invoice total</dt>
                 <dd className="text-equine-ink text-right">{cents(totalCents)}</dd>
                 <dt className="text-equine-inkMuted">EquineSync platform service fee</dt>
@@ -127,30 +127,30 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
               </dl>
             )}
             {processing && (
-              <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-awaiting-settlement">
+              <div className="text-sm text-equine-inkMuted" data-testid="invoice-payment-awaiting-settlement">
                 Your bank transfer is processing. The invoice shows as paid once it settles, usually within 4 business days. Nothing further is needed from you.
               </div>
             )}
             {returned && (
-              <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-returned">
+              <div className="text-sm text-equine-inkMuted" data-testid="invoice-payment-returned">
                 Your bank transfer was returned unpaid. The invoice is still due.{Number.isSafeInteger(row.returned_payment_fee_due_cents) ? ` A $${(row.returned_payment_fee_due_cents / 100).toFixed(2)} returned-payment fee is recorded.` : " Any returned-payment fee needs verification."} Ask the issuer to reconcile the payment and fee before paying again.
               </div>
             )}
             {unconfirmed && paid && (
-              <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-pending">
+              <div className="text-sm text-equine-inkMuted" data-testid="invoice-payment-pending">
                 {tries < 5 ? "Checking for a completed payment. Return to My bills to check the current status before retrying payment." : "No completed payment has been confirmed. Return to My bills to check the current status before retrying payment."}
               </div>
             )}
             {unconfirmed && !paid && (
-              <div className="text-[13px] text-equine-inkMuted" data-testid="invoice-payment-not-completed">No completed payment is confirmed for this invoice. A payment may still be in progress; return to My bills to check its current status before retrying payment.</div>
+              <div className="text-sm text-equine-inkMuted" data-testid="invoice-payment-not-completed">No completed payment is confirmed for this invoice. A payment may still be in progress; return to My bills to check its current status before retrying payment.</div>
             )}
             {kind === "provider" && brand?.footer && (
-              <div className="text-[11.5px] text-equine-inkMuted mt-3 whitespace-pre-line" data-testid="invoice-payment-footer">{brand.footer}</div>
+              <div className="text-sm text-equine-inkMuted mt-3 whitespace-pre-line" data-testid="invoice-payment-footer">{brand.footer}</div>
             )}
           </div>
         )}
         {row && <button className="btn-secondary mt-4 mr-4" onClick={() => setTries((n) => n + 1)}>Refresh status</button>}
-        <Link to="/my-bills" className="inline-flex items-center gap-2 mt-4 text-[13px] text-equine-navy" data-testid="invoice-payment-back">
+        <Link to="/my-bills" className="inline-flex items-center gap-2 mt-4 text-sm text-equine-navy" data-testid="invoice-payment-back">
           Back to My bills <ArrowRight className="w-4 h-4" />
         </Link>
       </Card>

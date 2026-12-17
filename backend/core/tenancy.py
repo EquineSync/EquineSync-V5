@@ -238,19 +238,22 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     ("POST", "/api/student-profiles/{student_id}/guardian-links/{link_id}/revoke"),
     ("POST", "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict"),
     ("POST", "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict"),
+    ("POST", "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict/withdraw"),   # one that never arrived
     ("POST", "/api/staff-portal/time-clock/clock-in"),
     ("POST", "/api/staff-portal/time-clock/{record_id}/clock-out"),
     # Horse continuity (FF-07-R007; lead 7 Nov, confirmed by the founder 8 Nov 22:29Z): sales between barns,
     # transfers for a minor owner and departures go ahead while the barn is read-only for nonpayment. Each route keeps
     # its own check of who may act; this only stops the barn's nonpayment refusing it. The editor routes are the same
-    # create and cancel, as the owner's page sends them.
+    # create and cancel, as the owner's page sends them, each with its withdraw: closing one that never arrived.
     ("POST", "/api/horse-transfers"),
     ("POST", "/api/horse-stays"),
     ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/create"),
+    ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/create/withdraw"),
     ("POST", "/api/horse-transfers/{transfer_id}/barn-approve"),
     ("POST", "/api/horse-transfers/{transfer_id}/accept"),
     ("POST", "/api/horse-transfers/{transfer_id}/cancel"),
     ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel"),
+    ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel/withdraw"),
     ("POST", "/api/horse-stays/{stay_id}/departure"),
     ("POST", "/api/horse-stays/{stay_id}/finish"),
     # The owner's page saves a private draft before it starts a transfer. routes/input_recovery.py opens these for the
@@ -323,6 +326,7 @@ SHARING_ROUTES = frozenset({
     ("GET", "/api/editor-sources/" + SHARING_ADAPTER),
     ("POST", "/api/editor-commands/" + SHARING_ADAPTER + "/save"),
     ("GET", "/api/editor-commands/" + SHARING_ADAPTER + "/save/{request_id}"),
+    ("POST", "/api/editor-commands/" + SHARING_ADAPTER + "/save/withdraw"),   # closing a save that never arrived
 })
 # Founder 21h, 14 Nov 2026 ("let them pay"; scope, lead 15 Nov 2026): an owner who has not paid EquineSync can still
 # pay a bill already issued to them, a barn's, a provider's or a trainer's, because that money is owed to someone else.
@@ -510,7 +514,7 @@ def make_require_paid_owner_optional_auth(db, security):
     from auth_security import session_revoked
     from core.auth import pending_account_blocked
     from core.config import JWT_SECRET, JWT_ALG, user_verification_ok
-    from core import paywall_gate
+    from core import paywall_gate, terms_prompt
     from core.active_barn import HEADER as ACTIVE_BARN_HEADER, apply_active_barn
 
     def _route_refuses(user, payload, path) -> bool:
@@ -518,7 +522,7 @@ def make_require_paid_owner_optional_auth(db, security):
         ended = (str(user.get("account_status") or "").strip().lower() in {"suspended", "deleted", "disabled"}
                  or user.get("disabled"))
         return bool(ended or session_revoked(user, payload) or not user_verification_ok(user)
-                    or pending_account_blocked(user, path))
+                    or pending_account_blocked(user, path) or terms_prompt.hold_blocks(user, path))
 
     async def _gate(request: Request, creds=Depends(security)):
         if not creds or _route_key(request) in _OPEN_TO_UNPAID:

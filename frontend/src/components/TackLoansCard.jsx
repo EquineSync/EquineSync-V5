@@ -154,12 +154,12 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
   return (
     <Card hover={false} className={className} data-testid="tack-loans">
       <div className="label-eyebrow-muted mb-3">Loans</div>
-      {loadError && <div className="text-[13px] text-equine-clay mb-2" role="alert">Loans could not be loaded. Refresh before acting.</div>}
-      {loans === null && !loadError && <div className="text-[13px] text-equine-inkMuted">Loading…</div>}
+      {loadError && <div className="text-sm text-equine-clay mb-2" role="alert">Loans could not be loaded. Refresh before acting.</div>}
+      {loans === null && !loadError && <div className="text-sm text-equine-inkMuted">Loading…</div>}
       {items.length > 0 && (
         <div className="space-y-2 mb-4" data-testid="tack-loan-items">
           {items.map((item) => (
-            <div key={item.item_id} className="flex items-center gap-2 flex-wrap text-[13px]" data-testid={`tack-loan-item-${item.item_id}`}>
+            <div key={item.item_id} className="flex items-center gap-2 flex-wrap text-sm" data-testid={`tack-loan-item-${item.item_id}`}>
               <span className="text-equine-ink font-medium">{item.item_name}</span>
               <StatusPill tone="neutral">{item.ownership === "client" ? `Owned by ${item.owner?.name || "a client"}` : "Barn item"}</StatusPill>
               {item.ownership_unresolved && <StatusPill tone="warning">Owner not recorded on the item</StatusPill>}
@@ -168,11 +168,11 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
                 : item.lend_blocked ? <span className="text-equine-inkMuted">Lendable, but {item.lend_blocked}</span>
                 : <span className="text-equine-inkMuted">Lendable</span>}
               {item.may_edit && (
-                <button type="button" className="btn-secondary text-[12px]" disabled={busy}
+                <button type="button" className="btn-secondary text-sm" disabled={busy}
                   onClick={() => saveProfile(item, { loanable: !item.loanable })}>{item.loanable ? "Stop lending" : "Allow lending"}</button>
               )}
               {item.may_edit && !ownerOnRecord && item.ownership === "barn" && members.length > 0 && !item.active_loan && (
-                <select className="input text-[12px]" value="" disabled={busy} aria-label={`Record owner of ${item.item_name}`}
+                <select className="input text-sm" value="" disabled={busy} aria-label={`Record owner of ${item.item_name}`}
                   onChange={(e) => e.target.value && window.confirm("Record this person as the item's owner? Only they will decide how it is lent.")
                     && saveProfile(item, { ownership: "client", owner_user_id: e.target.value })}>
                   <option value="">Owned by a client…</option>
@@ -180,12 +180,12 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
                 </select>
               )}
               {item.may_edit && !ownerOnRecord && item.ownership === "client" && !item.active_loan && (
-                <button type="button" className="btn-secondary text-[12px]" disabled={busy}
+                <button type="button" className="btn-secondary text-sm" disabled={busy}
                   onClick={() => window.confirm("Release this item to the barn? Barn management will decide how it is lent.")
                     && saveProfile(item, { ownership: "barn" })}>Release to barn</button>
               )}
               {item.may_edit && members.length > 0 && (
-                <select className="input text-[12px]" value="" disabled={busy} aria-label={`Add a custodian for ${item.item_name}`}
+                <select className="input text-sm" value="" disabled={busy} aria-label={`Add a custodian for ${item.item_name}`}
                   onChange={(e) => e.target.value && saveProfile(item, { custodian_user_ids: [...(item.custodians || []).map((c) => c.id), e.target.value] })}>
                   <option value="">Add custodian…</option>
                   {members.filter((m) => m.id !== item.owner?.id && !(item.custodians || []).some((c) => c.id === m.id))
@@ -195,13 +195,13 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
               {(item.custodians || []).map((c) => (
                 <span key={c.id} className="text-equine-inkMuted">
                   · {c.name}{item.may_edit && (
-                    <button type="button" className="ml-1 underline text-[12px]" disabled={busy} aria-label={`Remove custodian ${c.name}`}
+                    <button type="button" className="ml-1 underline text-sm" disabled={busy} aria-label={`Remove custodian ${c.name}`}
                       onClick={() => saveProfile(item, { custodian_user_ids: item.custodians.filter((x) => x.id !== c.id).map((x) => x.id) })}>remove</button>
                   )}
                 </span>
               ))}
               {item.may_lend && !item.active_loan && !item.lend_blocked && (
-                <button type="button" className="btn-primary text-[12px]" onClick={() => setLending(item)}>Lend</button>
+                <button type="button" className="btn-primary text-sm" onClick={() => setLending(item)}>Lend</button>
               )}
             </div>
           ))}
@@ -209,20 +209,20 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
       )}
       {lending && (
         <form onSubmit={lend} className="flex flex-wrap items-end gap-2 mb-4" data-testid="tack-loan-lend">
-          <div className="w-full text-[13px] text-equine-ink">Lend {lending.item_name}</div>
-          <label className="text-[12px] text-equine-inkMuted">To
+          <div className="w-full text-sm text-equine-ink">Lend {lending.item_name}</div>
+          <label className="text-sm text-equine-inkMuted">To
             <select className="input block" required value={form.holder_user_id} onChange={(e) => setForm({ ...form, holder_user_id: e.target.value })}>
               <option value="">Choose…</option>
               {members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select>
           </label>
-          <label className="text-[12px] text-equine-inkMuted">Where it is used
+          <label className="text-sm text-equine-inkMuted">Where it is used
             <input className="input block" maxLength={120} value={form.use_location} onChange={(e) => setForm({ ...form, use_location: e.target.value })} />
           </label>
-          <label className="text-[12px] text-equine-inkMuted">For
+          <label className="text-sm text-equine-inkMuted">For
             <input className="input block" maxLength={300} value={form.context} onChange={(e) => setForm({ ...form, context: e.target.value })} />
           </label>
-          <label className="text-[12px] text-equine-inkMuted">Expected back (optional)
+          <label className="text-sm text-equine-inkMuted">Expected back (optional)
             <input type="datetime-local" className="input block" value={form.expected_return_at} onChange={(e) => setForm({ ...form, expected_return_at: e.target.value })} />
           </label>
           <button type="submit" className="btn-primary">Record loan</button>
@@ -232,7 +232,7 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
       {loans && loans.length > 0 && (
         <div className="space-y-2" data-testid="tack-loan-list">
           {loans.map((loan) => (
-            <div key={loan.id} className="text-[13px]" data-testid={`tack-loan-${loan.id}`}>
+            <div key={loan.id} className="text-sm" data-testid={`tack-loan-${loan.id}`}>
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-equine-ink font-medium">{loan.item_name}</span>
                 <span className="text-equine-inkMuted">with {loan.holder?.name} · lent by {loan.lender?.name} {fmtDate(loan.checked_out_at)}</span>
@@ -244,24 +244,24 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
                   </StatusPill>
                 )}
                 {loan.may_record_return && (
-                  <button type="button" className="btn-secondary text-[12px]" onClick={() => setReturning(loan)}>Record return</button>
+                  <button type="button" className="btn-secondary text-sm" onClick={() => setReturning(loan)}>Record return</button>
                 )}
                 {loan.may_correct && (
-                  <button type="button" className="btn-secondary text-[12px]" onClick={() => { setCorrecting(loan); setFix({ condition: "", notes: "", reason: "" }); }}>Correct return</button>
+                  <button type="button" className="btn-secondary text-sm" onClick={() => { setCorrecting(loan); setFix({ condition: "", notes: "", reason: "" }); }}>Correct return</button>
                 )}
                 {loan.may_review && (
-                  <button type="button" className="btn-secondary text-[12px]" disabled={busy} onClick={() => markReady(loan)}>Ready to lend</button>
+                  <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => markReady(loan)}>Ready to lend</button>
                 )}
                 {loan.review?.outcome === "ready" && <span className="text-equine-inkMuted">· checked by {loan.review.by?.name}</span>}
                 {loan.review_needed && canReport && (
-                  <Link className="underline text-[12px]" to={`/maintenance?kind=equipment_item&target=${encodeURIComponent(loan.item_id)}&label=${encodeURIComponent(loan.item_name || "")}`}>
+                  <Link className="underline text-sm" to={`/maintenance?kind=equipment_item&target=${encodeURIComponent(loan.item_id)}&label=${encodeURIComponent(loan.item_name || "")}`}>
                     Report a problem
                   </Link>
                 )}
               </div>
               {loan.return?.notes && <div className="text-equine-inkMuted">{loan.return.notes}</div>}
               {(loan.corrections || []).map((c, i) => (
-                <div key={i} className="text-[12px] text-equine-inkMuted" data-testid={`tack-loan-correction-${loan.id}-${i}`}>
+                <div key={i} className="text-sm text-equine-inkMuted" data-testid={`tack-loan-correction-${loan.id}-${i}`}>
                   Corrected by {c.by?.name} ({c.reason}): was {CONDITION[c.before?.condition] || c.before?.condition}, now {CONDITION[c.after?.condition] || c.after?.condition}.
                 </div>
               ))}
@@ -271,16 +271,16 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
       )}
       {returning && (
         <form onSubmit={giveBack} className="flex flex-wrap items-end gap-2 mt-3" data-testid="tack-loan-return">
-          <div className="w-full text-[13px] text-equine-ink">Return of {returning.item_name} from {returning.holder?.name}</div>
-          <label className="text-[12px] text-equine-inkMuted">Returned at (blank for now)
+          <div className="w-full text-sm text-equine-ink">Return of {returning.item_name} from {returning.holder?.name}</div>
+          <label className="text-sm text-equine-inkMuted">Returned at (blank for now)
             <input type="datetime-local" className="input block" value={ret.returned_at} onChange={(e) => setRet({ ...ret, returned_at: e.target.value })} />
           </label>
-          <label className="text-[12px] text-equine-inkMuted">Condition
+          <label className="text-sm text-equine-inkMuted">Condition
             <select className="input block" value={ret.condition} onChange={(e) => setRet({ ...ret, condition: e.target.value })}>
               {(caps.return_conditions || Object.keys(CONDITION)).map((c) => <option key={c} value={c}>{CONDITION[c] || c}</option>)}
             </select>
           </label>
-          <label className="text-[12px] text-equine-inkMuted">Notes
+          <label className="text-sm text-equine-inkMuted">Notes
             <input className="input block" maxLength={1000} value={ret.notes} onChange={(e) => setRet({ ...ret, notes: e.target.value })} />
           </label>
           <button type="submit" className="btn-primary">Record return</button>
@@ -289,17 +289,17 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
       )}
       {correcting && (
         <form onSubmit={correct} className="flex flex-wrap items-end gap-2 mt-3" data-testid="tack-loan-correct">
-          <div className="w-full text-[13px] text-equine-ink">Correct the return of {correcting.item_name} (the original stays in its history)</div>
-          <label className="text-[12px] text-equine-inkMuted">Condition
+          <div className="w-full text-sm text-equine-ink">Correct the return of {correcting.item_name} (the original stays in its history)</div>
+          <label className="text-sm text-equine-inkMuted">Condition
             <select className="input block" value={fix.condition} onChange={(e) => setFix({ ...fix, condition: e.target.value })}>
               <option value="">Unchanged</option>
               {(caps.return_conditions || Object.keys(CONDITION)).map((c) => <option key={c} value={c}>{CONDITION[c] || c}</option>)}
             </select>
           </label>
-          <label className="text-[12px] text-equine-inkMuted">Notes
+          <label className="text-sm text-equine-inkMuted">Notes
             <input className="input block" maxLength={1000} value={fix.notes} onChange={(e) => setFix({ ...fix, notes: e.target.value })} />
           </label>
-          <label className="text-[12px] text-equine-inkMuted">Why
+          <label className="text-sm text-equine-inkMuted">Why
             <input className="input block" required maxLength={500} value={fix.reason} onChange={(e) => setFix({ ...fix, reason: e.target.value })} />
           </label>
           <button type="submit" className="btn-primary">Record correction</button>
@@ -307,9 +307,9 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
         </form>
       )}
       {caps.can_run_overdue && (loans || []).some((l) => l.state === "out" && l.expected_return_at) && (
-        <button type="button" className="btn-secondary text-[12px] mt-3" onClick={runOverdue}>Send overdue notices now</button>
+        <button type="button" className="btn-secondary text-sm mt-3" onClick={runOverdue}>Send overdue notices now</button>
       )}
-      <div className="text-[12px] text-equine-inkMuted mt-3">
+      <div className="text-sm text-equine-inkMuted mt-3">
         A return does not change the item's condition or clear a repair hold. An item back in any condition but "as lent" is not lent again until it is checked. {Object.values(caps.unavailable || {}).join(" ")}
       </div>
     </Card>

@@ -77,9 +77,11 @@ def test_a_pair_recorded_for_another_service_is_not_paired(monkeypatch):
 def test_the_field_is_only_in_the_readiness_answer(monkeypatch):
     _pair(monkeypatch)
     health, ready = _call("/health")["dependencies"], _call("/health/ready")["dependencies"]
-    # /health keeps the block it has always had; readiness is that block plus the one new boolean.
+    # /health keeps the block it has always had; readiness is that block plus this boolean (and the one that
+    # test_readiness_input_recovery.py covers).
     assert health == dependencies_snapshot()
-    assert ready == {**health, "recovery_mail_paired": True}
+    assert {name: value for name, value in ready.items() if name != "input_recovery_configured"} == {
+        **health, "recovery_mail_paired": True}
 
 
 def _states():

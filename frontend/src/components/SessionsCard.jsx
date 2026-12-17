@@ -31,7 +31,7 @@ export default function SessionsCard() {
         <div className="flex-1 min-w-[min(260px,100%)]">
           <div className="label-eyebrow">Sessions</div>
           <h3 className="font-display text-2xl text-equine-ivory mt-1">Sign out everywhere</h3>
-          <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">
+          <p className="text-equine-silver/70 text-[15px] mt-2 max-w-xl">
             Ends your session on every phone, tablet and browser at once, including this one. Use it if a device is lost or you signed in somewhere shared. Other devices are signed out on their next request.
           </p>
         </div>

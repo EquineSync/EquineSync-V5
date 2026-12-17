@@ -96,7 +96,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
     <DropdownMenuRadioGroup id={contextsId} aria-label="Available workspaces" value={current?.barn_id || ""} onValueChange={switchContext}>
       {barns.map((barn) => <DropdownMenuRadioItem key={barn.barn_id} value={barn.barn_id} disabled={busy}
         className="min-h-11 cursor-pointer focus:bg-equine-soft">
-        <span className="min-w-0 break-words">{barn.name || "Workspace"}<span className="block text-xs capitalize">{roleLabel(barn.role)}{barn.barn_id === current?.barn_id ? " · Active" : ""}</span></span>
+        <span className="min-w-0 break-words">{barn.name || "Workspace"}<span className="block text-sm capitalize">{roleLabel(barn.role)}{barn.barn_id === current?.barn_id ? " · Active" : ""}</span></span>
       </DropdownMenuRadioItem>)}
     </DropdownMenuRadioGroup>
   );
@@ -114,8 +114,8 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
           </span>
           {!compact && <>
             <span className="flex-1 min-w-0">
-              <span className="block text-[13px] text-white truncate">{user.full_name || "My profile"}</span>
-              <span className="block text-[11px] text-equine-lavender/80 capitalize truncate">{currentRole} · {currentName}</span>
+              <span className="block text-sm text-white truncate">{user.full_name || "My profile"}</span>
+              <span className="block text-sm text-equine-lavender/80 capitalize leading-snug break-words">{currentRole} · {currentName}</span>
             </span>
             <ChevronUp aria-hidden="true" className="h-4 w-4 shrink-0 text-equine-lavender" />
           </>}
@@ -125,7 +125,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
         aria-label="Profile menu" className="w-72 max-w-[calc(100vw-24px)] bg-white text-equine-navy border-equine-graphite/40 p-2 shadow-xl">
         <DropdownMenuLabel className="px-3 py-2 font-normal break-words">
           <span className="block font-semibold">{user.full_name || "My profile"}</span>
-          <span className="block text-xs text-equine-inkMuted mt-1">Active context: {currentName} · <span className="capitalize">{currentRole}</span></span>
+          <span className="block text-sm text-equine-inkMuted mt-1">Active context: {currentName} · <span className="capitalize">{currentRole}</span></span>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         {destinations.map(([label, path, Icon]) => (

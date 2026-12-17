@@ -637,3 +637,9 @@ async def ensure_audit_indexes(database: Any = None) -> None:
         await d.audit_log.create_index([("actor_user_id", 1), ("ts", -1)])
     except Exception:
         logger.exception("ensure_audit_indexes failed (non-fatal)")
+    try:
+        # One action's rows (intent, outcome, resolution) are found by their shared id, so it is not
+        # unique; most rows have none, so it is sparse. Apart from the others: neither stops the other.
+        await d.audit_log.create_index("metadata.action_id", name="metadata_action_id_1", sparse=True)
+    except Exception:
+        logger.exception("ensure_audit_indexes: the action id index failed (non-fatal)")

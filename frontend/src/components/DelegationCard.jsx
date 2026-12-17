@@ -81,7 +81,7 @@ const sessionContext = () => {
   return userId ? JSON.stringify([userId, activeBarn?.get?.() || null]) : "";
 };
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 const humanize = (v) => String(v || "").replace(/[:_]/g, " ");
 // A read refused: a 4xx, except a timeout (408) or a throttle (429), which fail like a lost response or a 5xx.
 const refused = (status) => status >= 400 && status < 500 && status !== 408 && status !== 429;
@@ -220,20 +220,20 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     <Card className={className} data-testid="delegation-card">
       <CareEditorStatus editor={editor} /><div className="label-eyebrow">Cover</div>
       <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2"><UserCheck className="w-5 h-5 text-equine-lilac" /> Delegation</h3>
-      <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">{offers && !data.can_delegate
+      <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">{offers && !data.can_delegate
         ? "A delegation offered to you hands you one or more of the delegator's capabilities for a window. It grants nothing until you accept it, works only while they are a current member here, and ends on its date or when it is revoked. An offer you don't answer lapses at that date. Nothing here changes your role."
         : offers
         ? "Offer one or more of your capabilities to a named person for a window, with a reason. It applies once they accept it, while you are a current member here, and ends on the date or when you revoke it. An offer nobody answers lapses at that date. Nothing here changes anyone's role."
         : "Hand one of your capabilities to a named person for a window, with a reason. It applies on their next request and ends on the date or when you revoke it. Nothing here changes anyone's role."}</p>
-      {unconfirmed && <div role="status" className="mt-3 text-[13px] text-equine-ivory flex flex-wrap items-center gap-3" data-testid="delegation-unconfirmed"><span>The list could not be read again, so what it shows may be out of date. Check again to see what was saved.</span><button type="button" onClick={() => load()} data-testid="delegation-check-again" className="btn-secondary text-[12px] !py-1.5 !px-3">Check again</button></div>}
-      {data.active_for_me.length > 0 && <div className="mt-3 text-[13px] text-equine-ivory" data-testid="delegation-active-for-me">Delegated to you now: {data.active_for_me.map(humanize).join(", ")}</div>}
+      {unconfirmed && <div role="status" className="mt-3 text-sm text-equine-ivory flex flex-wrap items-center gap-3" data-testid="delegation-unconfirmed"><span>The list could not be read again, so what it shows may be out of date. Check again to see what was saved.</span><button type="button" onClick={() => load()} data-testid="delegation-check-again" className="btn-secondary text-sm !py-1.5 !px-3">Check again</button></div>}
+      {data.active_for_me.length > 0 && <div className="mt-3 text-sm text-equine-ivory" data-testid="delegation-active-for-me">Delegated to you now: {data.active_for_me.map(humanize).join(", ")}</div>}
       {data.can_delegate && (
         <form onSubmit={submit} className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="delegation-form">
           <label className="block"><div className="label-eyebrow mb-1.5">To</div>
             <select disabled={editor.busy || editor.pending || editor.locked} value={form.to_user_id} onChange={(e) => setForm({ ...form, to_user_id: e.target.value })} data-testid="delegation-to" className={input}><option value="">Choose a person…</option>{staff.map((p) => <option key={p.id} value={p.id}>{staffLabel(p)}</option>)}</select></label>
           <label className="block"><div className="label-eyebrow mb-1.5">Until</div><input disabled={editor.busy || editor.pending || editor.locked} type="datetime-local" value={form.ends_at} onChange={(e) => setForm({ ...form, ends_at: e.target.value })} data-testid="delegation-until" className={input} /></label>
           <div className="md:col-span-2 flex flex-wrap gap-3">
-            {data.delegable_capabilities.map((c) => <label key={c} className="flex items-center gap-1.5 text-[12.5px] text-equine-inkMuted"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={form.capabilities.includes(c)} onChange={() => toggle(c)} data-testid={`delegation-cap-${c}`} /> {humanize(c)}</label>)}
+            {data.delegable_capabilities.map((c) => <label key={c} className="flex items-center gap-1.5 text-sm text-equine-inkMuted"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={form.capabilities.includes(c)} onChange={() => toggle(c)} data-testid={`delegation-cap-${c}`} /> {humanize(c)}</label>)}
           </div>
           <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.reason} onChange={(e) => setForm({ ...form, reason: e.target.value })} data-testid="delegation-reason" className={input} /></label>
           <div className="md:col-span-2 flex justify-end"><button type="submit" disabled={!form.to_user_id || !form.capabilities.length || !form.ends_at || !form.reason.trim() || busy || editor.disabled || held} data-testid="delegation-submit" className="btn-primary disabled:opacity-40">{offers ? "Offer" : "Delegate"}</button></div>
@@ -243,18 +243,18 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
         <div className="mt-4" data-testid="delegation-list">
           {data.delegations.map((d) => (
             <div key={d.id} className="py-2 hairline flex items-start justify-between gap-3" data-testid={`delegation-${d.id}`}>
-              <div className="min-w-0 text-[13px]">
+              <div className="min-w-0 text-sm">
                 <div className="text-equine-ivory">{d.from_name} → {d.to_name}: {d.capabilities.map(humanize).join(", ")}</div>
-                <div className="text-equine-inkMuted text-[12px]">{fmtDate(d.starts_at)} to {fmtDate(d.ends_at)} · {d.reason}{d.status === "revoked" ? ` · ${unanswered(d) ? "ended" : "revoked"}: ${d.revoke_reason}` : ""}{d.status === "declined" && d.decline_reason ? ` · declined: ${d.decline_reason}` : ""}</div>
+                <div className="text-equine-inkMuted text-sm">{fmtDate(d.starts_at)} to {fmtDate(d.ends_at)} · {d.reason}{d.status === "revoked" ? ` · ${unanswered(d) ? "ended" : "revoked"}: ${d.revoke_reason}` : ""}{d.status === "declined" && d.decline_reason ? ` · declined: ${d.decline_reason}` : ""}</div>
               </div>
               {revokeId === d.id && <div><input disabled={editor.busy || editor.pending || editor.locked} aria-label={d.status === "pending" ? "Reason for withdrawing the offer" : "Reason for revoking delegation"} value={revokeReason} onChange={e => setRevokeReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={!revokeReason.trim() || editor.disabled || unconfirmed || held} onClick={() => revoke(d)}>{d.status === "pending" ? "Confirm withdraw" : "Confirm revoke"}</button><button type="button" onClick={() => editor.guardLeave(() => setRevokeId(""))}>Cancel</button></div>}
               {declineId === d.id && d.can_respond && <div><input disabled={Boolean(answering)} aria-label="Reason for declining (optional)" value={declineReason} onChange={e => setDeclineReason(e.target.value)} className={input} /><button type="button" className="btn-secondary" disabled={Boolean(answering) || unconfirmed || sent.includes(d.id)} onClick={() => respond(d, "decline", declineReason)} data-testid={`delegation-decline-confirm-${d.id}`}>Confirm decline</button><button type="button" onClick={() => { setDeclineId(""); setDeclineReason(""); }}>Cancel</button></div>}
               <div className="flex items-center gap-2">
                 <StatusPill tone={d.live ? "success" : d.status === "revoked" ? "critical" : "neutral"}>{pill(d)}</StatusPill>
-                {d.status === "active" && !offersOnly && <button type="button" disabled={unconfirmed} onClick={() => { setRevokeId(d.id); setRevokeReason(""); }} data-testid={`delegation-revoke-${d.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 disabled:opacity-40">Revoke</button>}
-                {d.status === "pending" && d.can_withdraw && <button type="button" disabled={unconfirmed} onClick={() => { setRevokeId(d.id); setRevokeReason(""); }} data-testid={`delegation-withdraw-${d.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 disabled:opacity-40">Withdraw</button>}
-                {d.can_respond && <button type="button" disabled={Boolean(answering) || unconfirmed || sent.includes(d.id) || busy} onClick={() => respond(d, "accept")} data-testid={`delegation-accept-${d.id}`} className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-40">Accept</button>}
-                {d.can_respond && <button type="button" disabled={Boolean(answering) || unconfirmed || sent.includes(d.id)} onClick={() => { setDeclineId(d.id); setDeclineReason(""); }} data-testid={`delegation-decline-${d.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 disabled:opacity-40">Decline</button>}
+                {d.status === "active" && !offersOnly && <button type="button" disabled={unconfirmed} onClick={() => { setRevokeId(d.id); setRevokeReason(""); }} data-testid={`delegation-revoke-${d.id}`} className="btn-secondary text-sm !py-1.5 !px-3 disabled:opacity-40">Revoke</button>}
+                {d.status === "pending" && d.can_withdraw && <button type="button" disabled={unconfirmed} onClick={() => { setRevokeId(d.id); setRevokeReason(""); }} data-testid={`delegation-withdraw-${d.id}`} className="btn-secondary text-sm !py-1.5 !px-3 disabled:opacity-40">Withdraw</button>}
+                {d.can_respond && <button type="button" disabled={Boolean(answering) || unconfirmed || sent.includes(d.id) || busy} onClick={() => respond(d, "accept")} data-testid={`delegation-accept-${d.id}`} className="btn-primary text-sm !py-1.5 !px-3 disabled:opacity-40">Accept</button>}
+                {d.can_respond && <button type="button" disabled={Boolean(answering) || unconfirmed || sent.includes(d.id)} onClick={() => { setDeclineId(d.id); setDeclineReason(""); }} data-testid={`delegation-decline-${d.id}`} className="btn-secondary text-sm !py-1.5 !px-3 disabled:opacity-40">Decline</button>}
               </div>
             </div>
           ))}

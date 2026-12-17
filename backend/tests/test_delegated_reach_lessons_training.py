@@ -648,7 +648,8 @@ def test_the_lessons_screen_opens_no_editor_and_takes_no_command_for_that_horse(
     assert seen.status_code == 200, seen.text
     response = command(client, "groom_d", adapter, action, record_id, f"reach-cmd-{name}", payload,
                        seen.json()["source_version"])
-    assert refused(response), response.text
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == {"code": "editor_command_rejected", "message": REFUSED}
     assert db[COLLECTION].find_one({"request_id": f"reach-cmd-{name}"}) is None
     assert db[collection].find_one({"id": record_id}, {"_id": 0}) == before
 
