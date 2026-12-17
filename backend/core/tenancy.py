@@ -208,6 +208,21 @@ def make_require_active_facility(db, get_current_user):
     return _require_active_facility
 
 
+async def require_active_facility_to_write(db, user: Dict[str, Any]) -> Dict[str, Any]:
+    """The facility gate, called directly just before a write it has no request for: an AI workflow's official save
+    rechecks it inside a request the gate already admitted (core/ai_workflows.current_actor). A direct call has no
+    method to judge, so the gate lets a workspace read-only after its free period through
+    (_free_period_read_only_passes), as it must for a read or a cleanup; told it is a write, this refuses it with the
+    free period's 403, as the gate refuses a write it can see (CodeRabbit on #2036). The gate's own answer for this
+    call is read, not the payment gate again. Dunning's read-only check is left as it is for a direct call. With
+    FINANCE_FEATURES lacking free_period this is the gate alone."""
+    from core import paywall_gate
+    admitted = await make_require_active_facility(db, lambda: None)(user)
+    if _GATE_REFUSAL.get() == (user.get("id"), user.get("barn_id"), paywall_gate.FREE_PERIOD_READ_ONLY):
+        raise paywall_gate.free_period_read_only_refusal()
+    return admitted
+
+
 # FF-35-R006: what a read-only barn may still do besides GET, as (method, route template) pairs, so a
 # later PUT or DELETE on the same path is not let through. Matched on the route's template, never the URL,
 # so a path parameter cannot make one request look like another. test_nonpayment_read_only pins this list
@@ -281,9 +296,10 @@ async def read_only_refusal(db, user: Dict[str, Any], *, free_period: bool = Tru
     drafts, _OPEN_DRAFT_ADAPTERS) is not narrowed more than it is when the account is locked. The facility gate's own
     answer for this request is reused when it has one. Otherwise dunning's, as before: its switch is on, their barn is
     past due, and they're neither a horse owner nor a platform admin in session. With the free-period switch off
-    nothing more is read."""
-    from core import paywall_gate
-    if free_period:
+    nothing more is read, and nothing kept is looked at: a request the gate has not judged yet (the calendar status
+    asks before it while the switch is off) never reuses what it kept for an earlier request in the same task."""
+    from core import finance_features, paywall_gate
+    if free_period and finance_features.enabled(finance_features.FREE_PERIOD):
         known = _GATE_REFUSAL.get()
         if known is not _UNREAD and known[:2] == (user.get("id"), user.get("barn_id")):
             lapsed = known[2] == paywall_gate.FREE_PERIOD_READ_ONLY
