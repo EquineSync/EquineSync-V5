@@ -10,6 +10,7 @@ import { api, fmtDate } from "../../lib/api";
 import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import UserStatusBadge from "./UserStatusBadge";
+import AdminRowOpen from "./AdminRowOpen";
 import AdminTableScroll from "./AdminTableScroll";
 import UserDetailDrawer from "./UserDetailDrawer";
 import ConfirmActionModal from "./ConfirmActionModal";
@@ -136,8 +137,10 @@ export default function AdminApprovals() {
                   className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer"
                 >
                   <td className="px-4 py-3">
-                    <div className="text-equinesync-graphite font-medium">{u.full_name || "—"}</div>
-                    <div className="text-equinesync-graphite/55 text-[11.5px]">{u.email}</div>
+                    <AdminRowOpen record={u.id} onOpen={() => setOpenUserId(u.id)}>
+                      <span className="block text-equinesync-graphite font-medium">{u.full_name || "—"}</span>{" "}
+                      <span className="block text-equinesync-graphite/55 text-[11.5px]">{u.email}</span>
+                    </AdminRowOpen>
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{u.role || "—"}</td>
                   <td className="px-4 py-3 text-equinesync-graphite/65 hidden md:table-cell">

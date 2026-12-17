@@ -154,6 +154,13 @@ class _FakeDB:
         self.provider_service_requests = _Collection([])   # and from the requests they made
         self.provider_visit_requests = _Collection([])
         self.barn_join_requests = _Collection([])
+        self.provider_booking_requests = _Collection([])
+        self.service_requests = _Collection([])
+        self.care_owner_requests = _Collection([])
+        self.clinical_correction_requests = _Collection([])
+        self.horse_identity_requests = _Collection([])
+        self.horse_document_requests = _Collection([])
+        self.turnout_change_requests = _Collection([])
         self.legal_holds = _Collection([])   # 21f: every deletion reads the active holds first
 
     def __getitem__(self, name):

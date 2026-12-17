@@ -48,3 +48,33 @@ test('changing ticket status preserves a separate unsent note and freezes it dur
   expect(screen.getByTestId('admin-support-note-input')).toHaveValue('Still composing this note');
   expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+test.each([
+  ['status',()=>fireEvent.click(screen.getByTestId('admin-support-status-resolved')),{status:'resolved'}],
+  ['assign',()=>{fireEvent.change(screen.getByTestId('admin-support-assign-input'),{target:{value:'helper'}});fireEvent.click(screen.getByTestId('admin-support-assign-btn'));},{assignee_user_id:'helper'}],
+  ['notes',()=>{fireEvent.change(screen.getByTestId('admin-support-note-input'),{target:{value:'Kept note'}});fireEvent.click(screen.getByTestId('admin-support-note-submit'));},{body:'Kept note'}],
+])('a %s that was not applied shows its sentence and the ticket as it is now, and keeps the version last read',async(action,send,data)=>{
+  const AdminSupportDrawer=require('./AdminSupportDrawer').default;
+  const said='Nothing was saved by this action. Review the current records before another.';
+  let now={status:'new',source:'source'},reread,hold=Promise.resolve();
+  useProtectedDraft.mockImplementation(()=>({ready:true,status:'ready',preserve:async()=>true,complete:async()=>{},discard:async()=>{}}));
+  api.get.mockImplementation(async url=>{if(url.includes('/editor-sources/'))return {data:{source_version:now.source}};
+    await hold;return {data:{ticket:{id:'ticket',status:now.status,subject:'Help',internal_notes:[]},recent_activity:[]}};});
+  api.post.mockImplementation((url,b)=>{hold=new Promise(r=>{reread=r;});now={status:'waiting',source:'changed'};return Promise.resolve({data:{state:'rejected',adapter:'admin_support_editor',action,request_id:b.request_id,rejection_code:'command_not_applied',retry_with_new_request:true,message:said}});});
+  const tickets=()=>api.get.mock.calls.filter(([url])=>url==='/admin/portal/support/st_ticket').length;
+  render(<AdminSupportDrawer open ticketRef='st_ticket' onClose={()=>{}}/>);
+  await waitFor(()=>expect(screen.getByTestId('admin-support-status-resolved')).not.toBeDisabled());
+  const read=tickets();await act(async()=>send());
+  expect(tickets()).toBe(read+1);
+  expect(screen.getByTestId('admin-support-status-in_progress')).toBeDisabled();  // until the ticket has been read again
+  await act(async()=>reread());
+  expect(await screen.findByText(said)).toBeInTheDocument();
+  await waitFor(()=>expect(screen.getByTestId('admin-support-status-waiting')).toBeDisabled());
+  expect(screen.getByTestId('admin-support-status-resolved')).not.toBeDisabled();
+  if(action==='assign')expect(screen.getByTestId('admin-support-assign-input')).toHaveValue('helper');
+  if(action==='notes')expect(screen.getByTestId('admin-support-note-input')).toHaveValue('Kept note');
+  await act(async()=>send());
+  expect(api.post).toHaveBeenCalledTimes(2);
+  for(const [,body] of api.post.mock.calls)expect([body.base_version,body.data]).toEqual(['source',data]);
+  expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
+});

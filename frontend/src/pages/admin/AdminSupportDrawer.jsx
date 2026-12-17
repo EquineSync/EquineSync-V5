@@ -13,6 +13,7 @@ import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
 import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
+import useAdminPanelFocus from "./useAdminPanelFocus";
 
 const STATUSES = ["new", "in_progress", "waiting", "resolved"];
 
@@ -24,15 +25,16 @@ const formatTs = (iso) => {
 
 export default function AdminSupportDrawer(props) { return props.open ? <AdminSupportBody key={props.ticketRef} {...props}/> : null; }
 function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
+  const panelTitle = useAdminPanelFocus(ticketRef);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
   const [note, setNote] = useState("");
   const [assignee, setAssignee] = useState("");
   const afterSave=()=>{reload();onMutated?.();};
-  const editor=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"note",form:{note},setForm:v=>setNote(v.note||""),label:"Support ticket note",onLock:()=>setData(null),onSuccess:afterSave});
-  const assignment=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"assignment",form:{assignee},setForm:v=>setAssignee(v.assignee||""),label:"Support ticket assignment",onSuccess:afterSave});
-  const statusEditor=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"status",form:{},setForm:()=>{},label:"Support ticket status",onSuccess:afterSave});
+  const editor=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"note",form:{note},setForm:v=>setNote(v.note||""),label:"Support ticket note",onLock:()=>setData(null),onSuccess:afterSave,onRejected:()=>reload()});
+  const assignment=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"assignment",form:{assignee},setForm:v=>setAssignee(v.assignee||""),label:"Support ticket assignment",onSuccess:afterSave,onRejected:()=>reload()});
+  const statusEditor=useWorkspaceEditor({adapter:"admin_support_editor",subjectId:ticketRef,recordId:"status",form:{},setForm:()=>{},label:"Support ticket status",onSuccess:afterSave,onRejected:()=>reload()});
   const busy=editor.busy || assignment.busy || statusEditor.busy;
   const held=busy || editor.pending || assignment.pending || statusEditor.pending || editor.locked;
   const {capture,requestConfig}=editor;
@@ -41,7 +43,7 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
     if (!ticketRef) return;
     const current=capture();
     setLoading(true);
-    api.get(`/admin/portal/support/${ticketRef}`,requestConfig)
+    return api.get(`/admin/portal/support/${ticketRef}`,requestConfig)
       .then((r) => { if(current()){setData(r.data); setErr(null);} })
       .catch((e) => {if(current())setErr(adminReadError(e, "Could not load ticket."));})
       .finally(() => {if(current())setLoading(false);});
@@ -74,7 +76,7 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               Support ticket
             </div>
-            <div className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
+            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
               {ticket?.subject || ticketRef}
             </div>
           </div>
@@ -100,6 +102,7 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
                   <Mail className="w-3 h-3" />Ticket
                 </div>
                 <div className="rounded-lg bg-equinesync-frost p-3 text-[13px] text-equinesync-graphite space-y-1">
+                  <div><span className="text-equinesync-graphite/55">Reference:</span> <span className="font-mono text-[11.5px] break-all">{ticketRef}</span></div>
                   <div><span className="text-equinesync-graphite/55">From:</span> {ticket.submitter_email || ticket.submitter_user_id || "—"}</div>
                   <div><span className="text-equinesync-graphite/55">Channel:</span> {ticket.channel || "—"}</div>
                   <div><span className="text-equinesync-graphite/55">Category:</span> {ticket.category || "support"}</div>
