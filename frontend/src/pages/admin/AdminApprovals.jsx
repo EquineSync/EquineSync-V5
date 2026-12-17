@@ -10,6 +10,7 @@ import { api, fmtDate } from "../../lib/api";
 import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import UserStatusBadge from "./UserStatusBadge";
+import AdminTableScroll from "./AdminTableScroll";
 import UserDetailDrawer from "./UserDetailDrawer";
 import ConfirmActionModal from "./ConfirmActionModal";
 
@@ -116,6 +117,7 @@ export default function AdminApprovals() {
           </div>
         )}
         {items && items.length > 0 && (
+          <AdminTableScroll label="Approvals table">
           <table className="w-full text-[13px]" data-testid="admin-approvals-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
@@ -148,6 +150,7 @@ export default function AdminApprovals() {
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         )}
       </div>
 

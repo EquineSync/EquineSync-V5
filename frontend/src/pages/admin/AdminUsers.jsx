@@ -10,6 +10,7 @@ import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import UserStatusBadge from "./UserStatusBadge";
+import AdminTableScroll from "./AdminTableScroll";
 import UserDetailDrawer from "./UserDetailDrawer";
 import ConfirmActionModal from "./ConfirmActionModal";
 
@@ -214,6 +215,7 @@ function AdminUsersBody() {
           </div>
         )}
         {items && items.length > 0 && (
+          <AdminTableScroll label="Users table">
           <table className="w-full text-[13px]" data-testid="admin-users-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
@@ -257,6 +259,7 @@ function AdminUsersBody() {
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         )}
 
         {/* Pagination */}

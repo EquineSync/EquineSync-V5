@@ -15,6 +15,7 @@ import { adminReadError } from "../../lib/adminErrorText";
 import { PLAN_ORDER } from "../../lib/subscriptionBilling";
 import { sourceLabel } from "../../lib/subscriptionSource";
 import UserStatusBadge from "./UserStatusBadge";
+import AdminTableScroll from "./AdminTableScroll";
 import AdminSubscriptionDrawer from "./AdminSubscriptionDrawer";
 
 const STATUS_OPTIONS = ["", "active", "trialing", "past_due", "canceled", "incomplete", "unpaid"];
@@ -164,6 +165,7 @@ export default function AdminSubscriptions() {
           </div>
         )}
         {items && items.length > 0 && (
+          <AdminTableScroll label="Subscriptions table">
           <table className="w-full text-[13px]" data-testid="admin-subscriptions-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
@@ -204,6 +206,7 @@ export default function AdminSubscriptions() {
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         )}
         {items && items.length > 0 && (
           <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
