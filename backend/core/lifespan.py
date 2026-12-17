@@ -320,8 +320,6 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             try:
                 await ensure_minor_safety_indexes(db)
                 await ensure_guardian_minor_safeguarding_indexes(db)
-                # #1587 PR 4: one agreement per guardian, child and pair of versions, so a double press writes one.
-                await guardian_terms.ensure_indexes(db)
                 # C48: protected reports are read per subject, reporter and student (audit reads, notice exceptions).
                 await db.safeguarding_reports.create_index([("barn_id", 1), ("about_user_id", 1)])
                 await db.safeguarding_reports.create_index([("barn_id", 1), ("reported_by_user_id", 1)])
@@ -333,6 +331,13 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             except Exception:
                 logger.exception("Build-Next-5A minor safety index foundation failed")
                 runtime_state.mark_index_block("minor_safety", False)
+            # #1587 PR 4: one agreement per guardian, child and pair of versions, so a double press writes one. Its own
+            # step: the store is only written with IDENTITY_FEATURES=guardian_terms on, so a failure here is logged and
+            # neither skips the safeguarding indexes above nor fails a block readiness reads.
+            try:
+                await guardian_terms.ensure_indexes(db)
+            except Exception:
+                logger.exception("guardian_terms indexes failed; a double press can write a second agreement row")
             # Retained compatibility hook; production no longer creates templates automatically.
             admin_user = await db.users.find_one({"role": "admin"}, {"_id": 0, "id": 1})
             admin_id = admin_user.get("id") if admin_user else None
