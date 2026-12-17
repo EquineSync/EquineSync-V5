@@ -106,6 +106,24 @@ describe.each(LISTS)("the %s list", (list, page, items, name, address) => {
   });
 });
 
+// Words inside a button cannot be picked out with a mouse, so what the list shows there is also plain text in the panel.
+it.each([
+  ["users", "b@example.com", { user: people[1] }],
+  ["approvals", "b@example.com", { user: people[1] }],
+  ["subscriptions", "ref-b", { subscription: { status: "active" }, facility: { id: "barn-1", name: "Example Barn" } }],
+  ["support", "ref-b", { ticket: { subject: "Feed chart", status: "open" } }],
+  ["facilities", "id-b", { barn: { id: "id-b", name: "Example Barn" }, usage: {} }],
+  ["horses", "id-b", { horse: { id: "id-b", name: "Biscuit" }, ledger_summary: {} }],
+  ["audit-logs", "a@example.com", { row: { action: "admin.user.read", actor_email: "a@example.com", ts: AT } }],
+])("a record opened from the %s list shows %s as text that can be copied", async (list, value, record) => {
+  const [, page, items] = LISTS.find(([name]) => name === list);
+  await show(page, items, record);
+  await userEvent.click(within(rowB(list, items)).getByRole("button"));
+  const panel = within(screen.getByRole("button", { name: "Close" }).closest("aside"));
+  const shown = await panel.findByText((_, el) => [...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim() === value));
+  expect(shown.closest("button")).toBeNull();
+});
+
 describe("focus and a record's panel", () => {
   const casey = { ...people[1], role_status: "pending_review", account_status: "active" };
   const openB = async (list, items) => {

@@ -121,6 +121,7 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
                 <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
                   <CreditCard className="w-3 h-3" />Subscription
                 </div>
+                <div className="mb-2 text-[13px] text-equinesync-graphite"><span className="text-equinesync-graphite/55">Reference:</span> <span className="font-mono text-[11.5px] break-all">{adminRef}</span></div>
                 <div className="grid grid-cols-2 gap-2.5">
                   <Tile label="Plan" value={sub.plan_tier_code} testid="admin-sub-detail-plan" />
                   <Tile label="Status" value={sub.status} testid="admin-sub-detail-status" />

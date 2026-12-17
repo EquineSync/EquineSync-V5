@@ -102,6 +102,7 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
                   <Mail className="w-3 h-3" />Ticket
                 </div>
                 <div className="rounded-lg bg-equinesync-frost p-3 text-[13px] text-equinesync-graphite space-y-1">
+                  <div><span className="text-equinesync-graphite/55">Reference:</span> <span className="font-mono text-[11.5px] break-all">{ticketRef}</span></div>
                   <div><span className="text-equinesync-graphite/55">From:</span> {ticket.submitter_email || ticket.submitter_user_id || "—"}</div>
                   <div><span className="text-equinesync-graphite/55">Channel:</span> {ticket.channel || "—"}</div>
                   <div><span className="text-equinesync-graphite/55">Category:</span> {ticket.category || "support"}</div>
