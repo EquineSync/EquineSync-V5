@@ -369,6 +369,8 @@ def register_read_routes(router, db, get_current_user):
         result = await project(db, user, context, rows[0])
         from core import message_opens  # call time: harnesses stub other core modules
         await message_opens.mark_reader_view(db, user, context['barn_id'], result)   # FF-28-R009 PR 1 (dormant)
+        from core import contact_block_routes  # FF-28-R008 (dormant): Block on the messages you received
+        await contact_block_routes.mark_thread(db, user, context, result)
         if await current_context(db, user) != context:
             deny(403)
         return JSONResponse(result, headers=PRIVATE_HEADERS)
