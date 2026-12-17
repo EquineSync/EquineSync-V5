@@ -4,13 +4,13 @@
 // shows it in a page's place while the person is held (`held`).
 // A refusal of the versions is handled as on sign-up: a page older than the server is shut and says to reload (on the
 // web) or to update the app; a page newer than the server says to try again later and keeps the boxes.
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { AccountCard, AccountShell } from "../components/AccountShell";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
-import { isNativeShell } from "../lib/nativeShell";
+import { NATIVE_BILLING_NOTE, isNativeShell, storeManagedNote } from "../lib/nativeShell";
 import { BUTTON_PRIMARY } from "../lib/siteButtons";
 import {
   LEGAL_VERSIONS_AHEAD_IN_APP, LEGAL_VERSIONS_AHEAD_ON_WEB, LEGAL_VERSIONS_CHANGED_ON_WEB, pageAhead, serverVersionsOf,
@@ -23,8 +23,6 @@ export const AGREE_DONE = "You've agreed to the current Terms of Service and Pri
 export const AGREE_NOT_ASKED =
   "A parent or guardian agrees to the Terms of Service and Privacy Policy for a child's account.";
 export const AGREE_NOTHING = "There's nothing to agree to here.";
-// The lead (#1587, 15 Dec): an older app bundle can't load the current text, so the person updates the app or agrees on
-// the web; the words name both.
 // #1587 PR 5b: beside the agreement when it holds the person (components/TermsGate.jsx). /settings/your-data offers
 // all three and is open to a held person, as its routes are.
 export const AGREE_HELD_YOUR_DATA = "You can still download your data, sign out everywhere or delete your account.";
@@ -32,6 +30,12 @@ export const AGREE_HELD_YOUR_DATA = "You can still download your data, sign out 
 export const AGREE_HELD_YOUR_DATA_IN_APP =
   "You can still sign out everywhere or delete your account. To download your data, sign in on the web.";
 export const AGREE_HELD_SIGN_OUT_FAILED = "Could not sign out. Please try again.";
+// The lead (#1587, 17 Dec): a person who won't agree can still stop a paid plan. One control opens the same customer
+// portal as the billing page; the plans come from the deletion check, which the hold allows.
+export const AGREE_HELD_PLAN = "Manage or cancel your plan";
+const PORTAL_FALLBACK = "Could not open the Stripe portal.";     // the billing page's own words
+// The lead (#1587, 15 Dec): an older app bundle can't load the current text, so the person updates the app or agrees on
+// the web; the words name both.
 export const AGREE_CHANGED_IN_APP =
   "We couldn't confirm this app shows the current Terms of Service and Privacy Policy. Update the app, or sign in on the web, to read them and agree.";
 
@@ -48,6 +52,38 @@ export default function AgreeTerms({ held = false, onAgreed }) {
   const [shut, setShut] = useState(false);
   const [error, setError] = useState(null);           // { words, next }
   const [signOutFailed, setSignOutFailed] = useState(false);
+  const [plans, setPlans] = useState(null);           // what the deletion check names, for a held person
+  const [planBusy, setPlanBusy] = useState(false);
+  const [planError, setPlanError] = useState(null);
+
+  useEffect(() => {
+    if (!held) return undefined;
+    let alive = true;
+    Promise.resolve().then(() => api.get("/account/deletion-check"))
+      .then((response) => { if (alive) setPlans(response?.data || null); })
+      .catch(() => { if (alive) setPlans(null); });   // nothing to offer; the agreement still works
+    return () => { alive = false; };
+  }, [held]);
+  const barnPlan = (plans?.facility_plans || []).length > 0;
+  const cardPlan = barnPlan || (plans?.plans_to_cancel || []).length > 0;
+  const storePlans = plans?.store_subscriptions || [];
+
+  const openPortal = async () => {
+    setPlanError(null);
+    setPlanBusy(true);
+    try {
+      // The barn's plan when they pay one, as the billing page opens it for management; otherwise their own.
+      const { data } = await api.post("/subscriptions/customer-portal", {
+        origin_url: window.location.origin, ...(barnPlan ? {} : { scope: "own" }),
+      });
+      window.location.assign(data.url);
+    } catch (e) {
+      const detail = e?.response?.data?.detail;
+      setPlanError((typeof detail === "string" && detail) || (typeof detail?.message === "string" && detail.message)
+        || PORTAL_FALLBACK);
+      setPlanBusy(false);
+    }
+  };
   const state = agreed ? "current" : user?.terms_status?.state;
 
   const send = async () => {
@@ -158,6 +194,22 @@ export default function AgreeTerms({ held = false, onAgreed }) {
               </button>
               {signOutFailed && (
                 <p role="alert" className="mt-2 text-equine-clay" data-testid="agree-sign-out-error">{AGREE_HELD_SIGN_OUT_FAILED}</p>
+              )}
+              {cardPlan && !nativeShell && (
+                <button type="button" onClick={openPortal} disabled={planBusy} className="mt-3 block underline disabled:opacity-60"
+                  data-testid="agree-held-plan">
+                  {planBusy ? "Opening…" : AGREE_HELD_PLAN}
+                </button>
+              )}
+              {((cardPlan && nativeShell) || storePlans.length > 0) && (
+                <p className="mt-3 text-equine-inkMuted" data-testid="agree-held-plan-note">
+                  {cardPlan && nativeShell ? NATIVE_BILLING_NOTE : ""}
+                  {cardPlan && nativeShell && storePlans.length > 0 ? " " : ""}
+                  {storePlans.length > 0 ? storeManagedNote(storePlans.map((s) => s.manage_through).join(" and ")) : ""}
+                </p>
+              )}
+              {planError && (
+                <p role="alert" className="mt-2 text-equine-clay" data-testid="agree-held-plan-error">{planError}</p>
               )}
             </div>
           )}

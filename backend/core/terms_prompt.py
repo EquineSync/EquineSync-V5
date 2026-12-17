@@ -67,6 +67,9 @@ HOLD_ALLOWED_PREFIXES = ("/api/auth", "/api/account/private-export", "/api/accou
 HOLD_ALLOWED_EXACT = frozenset({
     "/api/account/export", "/api/account/delete", "/api/account/deletion-check", "/api/account/deletion-preview",
     "/api/me/birthdate", "/api/notifications/push-token/disable",
+    # The lead (#1587, 17 Dec): a person who won't agree can still stop a paid plan, in the customer portal, with the
+    # route's own checks. Buying a plan, the reinstatement fee and every other billing route stay held.
+    "/api/subscriptions/customer-portal",
 })
 
 
