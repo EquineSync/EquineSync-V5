@@ -518,10 +518,10 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
                   shape=lambda r: _only(r, _GUARDIAN_LINK_FIELDS))
     await section("guardian_workflow_consents", "guardian_workflow_consents", {**in_barn, "guardian_user_id": uid},
                   shape=lambda r: _only(r, _GUARDIAN_CONSENT_FIELDS))
-    # #1587 PR 4: agreements to the Terms that a guardian gave for a child's login (core/guardian_terms.py), wherever the
-    # child's barn is. The guardian's own export has the full record; the child's says only that a guardian agreed, when
-    # and to which versions (the lead, #1587, 17 Dec, point 3). With IDENTITY_FEATURES=guardian_terms off, a person with
-    # neither has no such sections, as before.
+    # #1587 PR 4: agreements to the Terms that a guardian gave for a child's login (core/guardian_terms.py), wherever
+    # the child's barn is. The guardian's own export has the full record; the child's says only that a guardian agreed,
+    # when and to which versions (the lead, #1587, 17 Dec, point 3). With IDENTITY_FEATURES=guardian_terms off, a person
+    # with neither has no such sections, as before.
     from core import guardian_terms
     given = await db[guardian_terms.COLLECTION].find({"guardian_user_id": uid}, {"_id": 0}).sort(
         "terms_accepted_at", 1).to_list(EXPORT_CAP + 1) if uid else []
@@ -605,12 +605,15 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         if checks:
             checks = sorted(checks[:EXPORT_CAP], key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")))
             out["provider_credentials"] = [provider_credentials.export_view(r) for r in checks]
+    # #1587 PR 4: the agreements a guardian gave for a child are named only when the file has their sections.
+    agreements = (", agreements to the Terms you gave for a child or that a guardian gave for you"
+                  if "guardian_terms_agreements_given" in out else "")
     out["note"] = (
         "This export holds your account details; the records about you in your current barn: your own rider profile and "
         "records, your guardian links, the incidents you reported, and your own activity log (what you did and when); "
         "and, wherever they are kept, the bills you pay, your subscription history, rider health records, tack, "
-        "recurring orders, saved report settings and, if you are a provider, your licence checks. Records you created "
-        "about other people are not included, and "
+        f"recurring orders, saved report settings{agreements} and, if you are a provider, your licence checks. "
+        "Records you created about other people are not included, and "
         "neither are messages. Horses are listed by reference only, not exported in full - a horse's record is not "
         "your personal data. A section marked in cut_off reached the limit of 2000 records."
     )
@@ -1304,10 +1307,10 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "stay on it.",
         # A consent record, which the Privacy Policy keeps for seven years. A person's own is on the account row:
         # signup_consent, given when the account was made (at sign-up or by accepting an invitation), and
-        # terms_acceptance, given later (core/terms_prompt.py RECORD_FIELDS). One a guardian gave for a child's login is a
-        # row in guardian_terms_agreements (core/guardian_terms.py, #1587 PR 4), which neither deletion nor any clean-up
-        # touches. The 90-day clean-up of deleted accounts (core/retention.py) must leave all of them there. The line
-        # shows whatever IDENTITY_FEATURES says: it starts with "if", and the records outlive the switch.
+        # terms_acceptance, given later (core/terms_prompt.py RECORD_FIELDS). One a guardian gave for a child's login is
+        # a row in guardian_terms_agreements (core/guardian_terms.py, #1587 PR 4), which neither deletion nor any
+        # clean-up touches. The 90-day clean-up of deleted accounts (core/retention.py) must leave all of them there.
+        # The line shows whatever IDENTITY_FEATURES says: it starts with "if", and the records outlive the switch.
         "If you agreed to the Terms of Service and the Privacy Policy, for yourself or for a child, or a parent or "
         "guardian agreed for you, the record of it: which versions, the dates, and the internet address it was agreed "
         "from. It is the evidence of the agreement: kept for at least seven years.",

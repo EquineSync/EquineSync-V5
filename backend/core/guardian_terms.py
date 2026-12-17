@@ -79,7 +79,8 @@ async def _is_child(db, login: Dict[str, Any]) -> bool:
 async def _counting_guardians(db, profile: Dict[str, Any], now: datetime) -> Dict[str, str]:
     """Each guardian who counts for this profile now, with the link that makes them count."""
     # Every status is read, as issue-login reads them: the rule decides, not the query.
-    links = await db[GUARDIAN_LINK_COLLECTION].find({"student_profile_id": profile["id"]}, {"_id": 0}).to_list(LINK_LIMIT)
+    links = await db[GUARDIAN_LINK_COLLECTION].find(
+        {"student_profile_id": profile["id"]}, {"_id": 0}).to_list(LINK_LIMIT)
     out: Dict[str, str] = {}
     for link in links:
         guardian = str(link.get("guardian_user_id") or "").strip()
