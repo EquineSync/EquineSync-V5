@@ -271,7 +271,8 @@ async def _mark_stale(db, row: Dict[str, Any], ev: Dict[str, Any], reason: str, 
     await db.message_attachments.update_many(
         {"id": row.get("id"), "storage_key": row.get("storage_key"), "scan_state": dict(attachment_scan.CLEAN_MATCH),
          "scan_result.evidence.submission_id": ev.get("submission_id")},
-        {"$set": fields})
+        # and no digest is left for the day-90 retention reader to act on (attachment_scan.record_result)
+        {"$set": fields, "$unset": {"scan_result.sha256": ""}})
 
 
 async def still_bound(db, row: Optional[Dict[str, Any]], *, provider=None) -> bool:

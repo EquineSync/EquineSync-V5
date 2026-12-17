@@ -170,6 +170,7 @@ def test_a_clean_verdict_goes_stale_when_its_object_is_replaced(client, isolated
     # Review 5 (D5): the file's own evidence says so too, so nothing reading it later takes it as current.
     assert row["scan_result"]["evidence"]["retention_eligible"] is False
     assert row["scan_result"]["evidence"]["stale"] is True
+    assert "sha256" not in row["scan_result"]   # the day-90 retention reader finds no digest to act on
     assert _download(client, ADMIN, msg, att).status_code == 404            # and stays closed until scanned again
 
 
@@ -225,6 +226,7 @@ def test_without_store_versions_a_bound_verdict_is_not_retention_eligible(client
     assert _verdict(db, att, submission_id=sub["submission_id"]) is True
     ev = _row(db, att)["scan_result"]["evidence"]
     assert ev["bound"] is True and ev["identity_kind"] == "etag_modified_size" and ev["retention_eligible"] is False
+    assert "sha256" not in _row(db, att)["scan_result"]   # never final-byte evidence, so no digest for retention
     assert _download(client, ADMIN, _sent(client, att), att).status_code == 200
 
 

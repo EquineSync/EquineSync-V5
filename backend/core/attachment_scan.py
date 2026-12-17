@@ -282,6 +282,11 @@ async def record_result(db, attachment_id: str, *, state: str, scanner: str, at:
         await db.message_attachments.update_many(
             file, {"$push": {"scan_verdicts": {"$each": [verdict], "$slice": -20}}})
         result["scan_result"]["evidence"] = evidence
+        if evidence.get("bound") is True and evidence.get("retention_eligible") is True:
+            # The digest the day-90 retention reader matches against the file's own attachment_sha256 (Reliability's
+            # core/retention.py reads scan_result.sha256): written only for final-byte evidence, never for an unbound
+            # verdict or one bound by the surrogate identity, and removed when the verdict goes stale.
+            result["scan_result"]["sha256"] = evidence["sha256"]
         if state == CLEAN:
             if not evidence["bound"]:
                 return False
