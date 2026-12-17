@@ -645,6 +645,15 @@ def held_tell(payload):
 
 
 DECISION_ADAPTERS = ("service_decision_notice", "service_decision_portal")
+SERVICE_REQUEST_EDITOR = "service_request_editor"
+
+
+async def require_horse_here(db, user, barn, horse_id):
+    """A horse a form names: in this barn, and not one whose owner removed this person (FD-27)."""
+    horse = await db.horses.find_one({"id": horse_id, "barn_id": barn})
+    from core.horse_ledger_grants import is_removed_custodian
+    if not horse or is_removed_custodian(user, horse):
+        fail(404, "recovery_denied", "This recovery context is unavailable.")
 
 
 async def refuse_a_new_name(db, user, row, previous, payload):
@@ -652,10 +661,21 @@ async def refuse_a_new_name(db, user, row, previous, payload):
     may no longer act on. Asked only when the name changes from the snapshot it replaces, so a draft from before a
     removal still opens, keeps its own words and can be changed, settled and cleared; opening, export and restore are
     unchanged. A decision draft's request is looked up as a decision would look it up
-    (``service_request_fence.decision_clause``), and one it can't reach is answered as an id that does not exist."""
-    def named(snapshot):
+    (``service_request_fence.decision_clause``), and one it can't reach is answered as an id that does not exist. The
+    service-request editor's horse is asked as it was on every save before, in the barn, unfenced and then
+    ``authorize_horse`` (a lease that ended, for one), but only when it is a new name; ``create_preflight`` still
+    refuses the request itself."""
+    def named(snapshot, field="target_id"):
         form = (snapshot or {}).get("form")
-        return form.get("target_id") if isinstance(form, dict) else None
+        return form.get(field) if isinstance(form, dict) else None
+    if row["adapter"] == SERVICE_REQUEST_EDITOR:
+        horse_id = named(payload, "horse_id")
+        if not horse_id or horse_id == "__none__" or horse_id == named(previous, "horse_id"):
+            return
+        await require_horse_here(db, user, row["barn_id"], horse_id)
+        from core.service_editor_commands import authorize_horse
+        await authorize_horse(db, user, horse_id)
+        return
     if row["adapter"] in DECISION_ADAPTERS:
         target = named(payload)
         if not target or target == named(previous):
@@ -675,11 +695,9 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
     if row["adapter"] in recovery_provider_editors.FIELDS:
         await recovery_provider_editors.validate_references(db, user, payload, row["adapter"])
         return
-    if horse_id and horse_id != "__none__":
-        horse = await db.horses.find_one({"id": horse_id, "barn_id": barn})
-        from core.horse_ledger_grants import is_removed_custodian
-        if not horse or is_removed_custodian(user, horse):
-            fail(404, "recovery_denied", "This recovery context is unavailable.")
+    # The service-request editor's horse is asked only of a new name (refuse_a_new_name), never on opening.
+    if horse_id and horse_id != "__none__" and row["adapter"] != SERVICE_REQUEST_EDITOR:
+        await require_horse_here(db, user, barn, horse_id)
     adapter = row["adapter"]
     if adapter == CARE_PLAN_CHANGE:
         # The B12 recheck of 93696836, correction 2: a held care-plan save that tells the owner keeps the owner's copy,
@@ -693,9 +711,6 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
     if adapter == "participant_reply":
         from core.participant_replies import validate_recovery_fields
         await validate_recovery_fields(db, user, row, payload)
-    if adapter == "service_request_editor" and horse_id:
-        from core.service_editor_commands import authorize_horse
-        await authorize_horse(db, user, horse_id)
     if adapter in {"service_decision_notice", "service_decision_portal"} and form.get("target_id"):
         from core.tenancy import barn_filter
         if not await db.service_requests.find_one(barn_filter(user, {"id": form["target_id"]}), {"id": 1}):
