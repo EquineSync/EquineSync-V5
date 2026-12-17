@@ -11,10 +11,10 @@ jest.mock("../lib/api", () => ({ api: { put: jest.fn() } }));
 beforeEach(() => { mockUser = { id: "u1" }; api.put.mockReset(); mockRefreshMe.mockReset(); });
 const pick = (name) => screen.getByRole("radio", { name: new RegExp(`^${name}`) });
 
-test("the three looks are offered, starting on blue-grey", () => {
+test("the three looks are offered, starting on lilac", () => {
   render(<LookCard />);
-  expect(screen.getAllByRole("radio").map((r) => r.value)).toEqual(["blue-grey", "lagoon", "lilac"]);
-  expect(pick("Blue-grey")).toBeChecked();
+  expect(screen.getAllByRole("radio").map((r) => r.value)).toEqual(["lilac", "blue-grey", "lagoon"]);
+  expect(pick("Lilac")).toBeChecked();
 });
 
 test("choosing one saves it, reads the account again and says so", async () => {
@@ -34,7 +34,7 @@ test("a second choice waits for the first", async () => {
   mockRefreshMe.mockResolvedValue(null);
   render(<LookCard />);
   fireEvent.click(pick("Lagoon"));
-  fireEvent.click(pick("Lilac"));
+  fireEvent.click(pick("Blue-grey"));
   expect(api.put).toHaveBeenCalledTimes(1);
   await act(async () => { finish({ data: {} }); });
 });
@@ -42,16 +42,16 @@ test("a second choice waits for the first", async () => {
 test("a save that fails leaves the current choice and says why", async () => {
   api.put.mockRejectedValue({ response: { status: 503 } });
   render(<LookCard />);
-  fireEvent.click(pick("Lilac"));
+  fireEvent.click(pick("Blue-grey"));
   expect(await screen.findByRole("alert")).toHaveTextContent("Your colors were not saved. Try again.");
-  expect(pick("Blue-grey")).toBeChecked();
+  expect(pick("Lilac")).toBeChecked();
   expect(mockRefreshMe).not.toHaveBeenCalled();
 });
 
 test("saved, but the account could not be read again: it says when the colors will show", async () => {
-  api.put.mockResolvedValue({ data: { app_look: "lilac" } });
+  api.put.mockResolvedValue({ data: { app_look: "blue-grey" } });
   mockRefreshMe.mockResolvedValue(null);
   render(<LookCard />);
-  fireEvent.click(pick("Lilac"));
+  fireEvent.click(pick("Blue-grey"));
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved. Your new colors show the next time you open EquineSync."));
 });

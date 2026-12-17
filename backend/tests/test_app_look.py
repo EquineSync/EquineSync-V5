@@ -21,11 +21,13 @@ def _person(db, uid, role="barn_manager"):
 def test_each_role_can_choose_and_the_account_returns_it(app_client, isolated_app_database, role):
     db = isolated_app_database
     headers, other = _person(db, f"look_{role}", role), _person(db, f"look_other_{role}", role)
-    assert "app_look" not in app_client.get("/api/auth/me", headers=headers).json()
+    before = app_client.get("/api/auth/me", headers=headers).json()
+    assert "app_look" not in before and before["choose_look"] is True
     for look in ("lagoon", "lilac", "blue-grey"):
         saved = app_client.put("/api/account/look", json={"look": look}, headers=headers)
         assert saved.status_code == 200, saved.text
         assert app_client.get("/api/auth/me", headers=headers).json()["app_look"] == look
+    assert "choose_look" not in app_client.get("/api/auth/me", headers=headers).json()
     assert "app_look" not in app_client.get("/api/auth/me", headers=other).json()
 
 

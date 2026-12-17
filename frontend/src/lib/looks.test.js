@@ -24,8 +24,8 @@ const NAVY = hex(colors.equine.navy);
 const TAGLINE = hex(fs.readFileSync(path.resolve(__dirname, "../components/Logo.jsx"), "utf8").match(/circuits \? "(#\w{6})"/)[1]);
 
 test("the stylesheet has exactly the looks a person can choose, and the server takes the same ones", () => {
-  const ids = LOOKS.map((look) => look.id);
-  expect(Object.keys(blocks)).toEqual(ids);
+  const ids = LOOKS.map((look) => look.id).sort();
+  expect(Object.keys(blocks).sort()).toEqual(ids);
   expect(ids).toContain(DEFAULT_LOOK);
   const route = fs.readFileSync(path.resolve(__dirname, "../../../backend/routes/account.py"), "utf8");
   const accepted = route.match(/look: Literal\[([^\]]+)\]/)[1];
@@ -82,7 +82,7 @@ test("without a look the colours are the ones the public site has always had", (
 });
 
 test("an account with no choice, or one this version does not know, gets the starting look", () => {
-  expect([null, {}, { app_look: "sage" }, { app_look: "toString" }].map(lookFor)).toEqual(Array(4).fill("blue-grey"));
+  expect([null, {}, { app_look: "sage" }, { app_look: "toString" }].map(lookFor)).toEqual(Array(4).fill("lilac"));
   expect(lookFor({ app_look: "lilac" })).toBe("lilac");
 });
 

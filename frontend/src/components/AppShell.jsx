@@ -22,6 +22,7 @@ import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
 import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
 import MissingAgesPrompt from "./MissingAgesPrompt";
+import LookFirstChoice, { isEmergencyPage } from "./LookFirstChoice";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./ui/sheet";
 
 const MIN_SEARCH_LENGTH = 2;
@@ -250,7 +251,10 @@ const categoryNouns = (sources) => {
 };
 
 export default function AppShell() {
-  const look = lookFor(useAuth().user);
+  const account = useAuth().user;
+  const [trying, setTrying] = useState(null);   // the look picked in LookFirstChoice, until the account answers with one
+  useEffect(() => setTrying(null), [account?.app_look]);
+  const look = trying || lookFor(account);
   // Before paint, so a page never draws in another look first. It goes with the shell, so sign-in keeps its own colours.
   useLayoutEffect(() => { applyLook(look); return clearLook; }, [look]);
   const [open, setOpen] = useState(false);
@@ -647,6 +651,8 @@ export default function AppShell() {
         <MembershipBanners user={user} />
         {!user?.birthdate_required && <RiderBirthdatePrompt />}
         {!user?.payment_required && <MissingAgesPrompt />}
+        {/* After the required steps: terms and date of birth come before the shell, payment is here. */}
+        {user?.choose_look && !user.payment_required && !isEmergencyPage(location.pathname) && <LookFirstChoice key={user.id} onTry={setTrying} />}
         <ConnectionBanner />
 
         <main className="flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">

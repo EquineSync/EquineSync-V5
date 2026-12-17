@@ -107,14 +107,15 @@ and are the extended palette's tokens in `docs/brand/brand-colors.json`.
 
 ### Colours in the app
 
-Each person picks their own colours for the signed-in app, in Settings (approved 17 Dec 2026). The
-choice is kept on their account, so every device they sign in on shows it.
+Each person picks their own colours for the signed-in app (approved 17 Dec 2026). The app offers the
+choice when they first sign in, after any step they must finish first, and Settings changes it any
+time. It is kept on their account, so every device they sign in on shows it.
 
 | Look | Main button | Chosen items and links | Menu | Logo in the menu |
 |---|---|---|---|---|
-| Blue-grey (everyone starts here) | `#BCC9D6` | Deep Ice `#3A6788` | Ice Mist `#EEF4F9` | `deep-ice` |
+| Lilac (everyone starts here) | Smoky Lilac `#B8AECF` | Deep Lilac `#6E5A99` | `#F0EDF5` | the approved light logo |
+| Blue-grey | `#BCC9D6` | Deep Ice `#3A6788` | Ice Mist `#EEF4F9` | `deep-ice` |
 | Lagoon | Lagoon `#73B2B4` | Deep Lagoon `#3A6B6C` | Lagoon Mist `#E9F6F7` | `deep-lagoon` |
-| Lilac | Smoky Lilac `#B8AECF` | Deep Lilac `#6E5A99` | `#F0EDF5` | the approved light logo |
 
 - There is no green look: green means "done" in the app. Done, warning and problem colours are the
   same in every look.

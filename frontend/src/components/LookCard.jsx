@@ -4,7 +4,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { Palette } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
-import { LOOKS, lookFor } from "../lib/looks";
+import { lookFor } from "../lib/looks";
+import LookOptions from "./LookOptions";
 import { Card } from "./Primitives";
 
 export default function LookCard({ className = "" }) {
@@ -34,26 +35,7 @@ export default function LookCard({ className = "" }) {
     <Card className={className} data-testid="look-card">
       <h2 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Palette aria-hidden="true" className="w-5 h-5 text-equine-deepIce" /> Colors</h2>
       <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">Choose how EquineSync looks for you, on every device you sign in on. Nobody else's colors change.</p>
-      <fieldset className="mt-4">
-        <legend className="sr-only">Your colors</legend>
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {LOOKS.map((look) => {
-            const checked = look.id === (saving || current);
-            return (
-              <label key={look.id} data-testid={`look-${look.id}`}
-                className={`flex items-center gap-3 rounded-xl border-2 bg-white p-3 min-h-[44px] cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-equine-navy ${checked ? "border-equine-chosen" : "border-equine-hairline hover:border-equine-graphite"}`}>
-                <input type="radio" name="app-look" value={look.id} checked={checked} aria-disabled={Boolean(saving)}
-                  onChange={() => choose(look)} className="w-4 h-4 shrink-0 accent-equine-chosen" />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[15px] font-medium text-equine-ink">{look.name}</span>
-                  <span className="block text-sm text-equine-inkMuted">{look.about}</span>
-                </span>
-                <span aria-hidden="true" className={`look-swatch ${look.swatch}`} />
-              </label>
-            );
-          })}
-        </div>
-      </fieldset>
+      <LookOptions name="app-look" value={saving || current} busy={saving} onChoose={choose} className="mt-4" />
       <p role={notice?.failed ? "alert" : "status"} className={`text-sm mt-3 ${notice?.failed ? "text-equine-clay" : "text-equine-ink"}`}>{saving ? "Saving…" : notice?.text}</p>
     </Card>
   );
