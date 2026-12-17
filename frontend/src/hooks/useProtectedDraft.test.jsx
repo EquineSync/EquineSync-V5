@@ -347,3 +347,33 @@ test("a save being kept when a choice starts is refused, not sent from the old c
   await act(async () => { finish(true); });
   expect(await screen.findByText("blocked")).toBeInTheDocument();
 });
+
+// The lead on #2083 (7796926245): a choice that starts during the account wait, or starts and finishes during the durable
+// commit, must still refuse the save that was being kept.
+test("a choice started while the account confirms a save refuses that save", async () => {
+  render(<Form />); await screen.findByText("ready");
+  const session = mockSessions[0];
+  session.write = jest.fn(async (value) => { session.latest = value; });
+  session.record = { acknowledged: true };
+  let confirm;
+  session.synchronize = jest.fn(() => new Promise(done => { confirm = done; }));
+  let outcome;
+  await act(async () => { outcome = controls.preserve({ text: "old copy" }, { accountAcknowledgement: true }).then(() => "kept", () => "refused"); });
+  session.resolveConflict = () => new Promise(() => {});
+  await act(async () => { controls.chooseConflict("copy"); });
+  await act(async () => { confirm(); });
+  expect(await outcome).toBe("refused");
+});
+
+test("a choice that starts and finishes while a save is being kept still refuses that save", async () => {
+  render(<Form />); await screen.findByText("ready");
+  const session = mockSessions[0];
+  let commit;
+  session.flush = jest.fn(() => new Promise(done => { commit = done; }));
+  let outcome;
+  await act(async () => { outcome = controls.preserve({ text: "old copy" }).then(() => "kept", () => "refused"); });
+  session.resolveConflict = async () => ({ text: "chosen copy" });
+  await act(async () => { await controls.chooseConflict("copy"); });   // made and done before the save is handed back
+  await act(async () => { commit(true); });
+  expect(await outcome).toBe("refused");
+});
