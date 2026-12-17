@@ -13,6 +13,7 @@ import { StatusPill } from "./Primitives";
 import { can } from "../lib/permissions";
 import { authorizationSummary, effectiveAuthorization } from "./EmergencyVetAuthorizationCard";
 import SpecialistReportsPanel from "./SpecialistReportsPanel";
+import VetDisclaimerGate from "./VetDisclaimerGate";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px]";
 const when = (iso) => (iso ? `${fmtDate(iso)} ${fmtTime(iso)}` : "");
@@ -86,10 +87,14 @@ export default function IncidentDetail({ incidentId, onChanged }) {
       <div className="lg:col-span-3"><CareEditorStatus editor={editor} /></div>
       <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4" data-testid="incident-emergency-contacts">
         <div className="label-eyebrow mb-2 flex items-center gap-2"><Phone className="w-3.5 h-3.5" /> Who to call</div>
+        {/* #1588: the owner's instructions show once the person has agreed to the Authorization Record's disclaimer */}
         {data.horse_id && authorization && (
+          <VetDisclaimerGate testid="incident-vet-disclaimer"
+            frame={(inner) => <div className="text-sm mb-2 rounded-lg px-2.5 py-2 bg-equine-soft/60" data-testid="incident-vet-authorization-gated">{inner}</div>}>
           <div className={`text-sm mb-2 rounded-lg px-2.5 py-2 ${authorization.authorized ? "bg-equine-sage/10 text-equine-ivory" : "bg-equine-clay/10 text-equine-ivory"}`} data-testid="incident-vet-authorization">
             <span className="text-equine-inkMuted">Vet authorization: </span>{authorizationSummary(authorization)}{authorization.preferred_vet ? ` · ${authorization.preferred_vet}${authorization.preferred_vet_phone ? ` ${authorization.preferred_vet_phone}` : ""}` : ""}
           </div>
+          </VetDisclaimerGate>
         )}
         {data.emergency_contacts.length === 0 ? (
           <div className="text-sm text-equine-inkMuted">No emergency contacts recorded for this barn. Add them under Communication → Emergency Contacts.</div>
