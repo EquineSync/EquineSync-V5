@@ -894,6 +894,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     db = isolated_app_database
     monkeypatch.setenv("ALLOW_SEED_ROUTE", "true")
     monkeypatch.setenv("PROVIDER_FEATURES", "credentials")  # the credential routes are 404 while it is off
+    monkeypatch.setenv("FINANCE_FEATURES", "free_period")  # so are the free-period routes: they check it first
     import notifications as notifications_module
 
     async def _no_drain(_db):  # the fresh pass must not dispatch anything from this database
