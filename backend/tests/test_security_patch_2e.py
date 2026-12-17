@@ -100,6 +100,8 @@ def test_escalated_registrant_cannot_reach_admin_endpoints():
     # The barn list is admin-only; an escalated registrant must be forbidden.
     res = requests.get(f"{API}/admin/barns", headers=h, timeout=30)
     assert res.status_code == 403, res.text
+    # A barn admin passes this gate and is refused in the platform gate's own words instead.
+    assert res.json()["detail"] == "Admin only"
 
 
 # ---------------- 3. Email-verification enforcement gate ----------------

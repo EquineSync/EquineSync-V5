@@ -508,7 +508,7 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
             mounted.add((m, route.path))
     # R-420-04: every route the admin-portal router mounts is privileged whatever its
     # URL (the #406 editor adapters included), plus /api/admin/* on the
-    # other five routers; the customer-tier routes those routers also carry are not.
+    # other routers; the customer-tier routes those routers also carry are not.
 
     async def _u():
         return dict(SA)

@@ -33,8 +33,8 @@ behaviours and requires every classification to be explicit:
 Paths are the full mounted paths. The tested boundary (AD-19) is: **every**
 route the admin-portal router mounts, whatever its URL (so the #406 editor
 adapters under ``/api/editor-sources/admin_*`` and ``/api/editor-commands/admin_*``
-cannot escape the inventory), plus ``/api/admin/*`` on the five other wired
-routers. The customer-tier routes those five routers also carry (care
+cannot escape the inventory), plus ``/api/admin/*`` on the other wired
+routers. The customer-tier routes those routers also carry (care
 schedules, reminders, provider reminder editors) are outside this inventory by
 rule; they are not privileged routes.
 """

@@ -181,7 +181,7 @@ def test_h3_enforces_exactly_its_27_rows():
             groups[cells[1]] = routes
     assert len(groups) == 4
     assert set().union(*groups.values()) == set(H3)
-    # ... and with them the switch decides every one of the change table's 69 rows.
+    # ... and with them the switch decides every one of the change table's 68 rows.
     assert len(every) == 68 and every == set(pa.ENFORCED)
 
 

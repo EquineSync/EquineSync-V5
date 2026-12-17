@@ -178,10 +178,9 @@ def _client(monkeypatch, who: _Who, seen: Dict[str, list]) -> TestClient:
         return {"sent": 0}
 
     async def record(**kwargs):
-        seen["records"].append(kwargs)
+        return None
 
     async def record_required(**kwargs):
-        seen["records"].append(kwargs)
         return {"id": "audit-1", **kwargs}
 
     def record_denial(*args, **kwargs):
@@ -280,7 +279,7 @@ def test_each_h1_route_runs_for_exactly_its_roles(rows, monkeypatch, key, on):
         monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
     else:
         monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
-    who, seen = _Who(), {"records": [], "denials": []}
+    who, seen = _Who(), {"denials": []}
     client = _client(monkeypatch, who, seen)
     today = _today(rows[key])
     who.user = _user("super_admin", barn_admin=bool(today["barn_admin"]) and not on)
@@ -322,7 +321,7 @@ def test_a_receipt_read_shows_its_audit_repair_and_only_a_billing_role_s_read_wr
         monkeypatch.setenv("IDENTITY_FEATURES", SWITCH)
     else:
         monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
-    who, seen = _Who(), {"records": [], "denials": []}
+    who, seen = _Who(), {"denials": []}
     client = _client(monkeypatch, who, seen)
 
     async def found(action_id, _db=None):

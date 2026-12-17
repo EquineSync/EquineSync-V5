@@ -134,7 +134,7 @@ CLOSURE_ROWS: tuple[ClosureRow, ...] = (
         area="Seed safety",
         item="Demo/test seed exclusion",
         status="ready_for_bn21_go_no_go",
-        evidence="BN18B seed-safety proof records production seed route and auto-seed guards as fail-closed.",
+        evidence="BN18B seed-safety proof records the production auto-seed guard as fail-closed.",
         launch_boundary="No pilot if demo/test records can contaminate production customer truth.",
     ),
     ClosureRow(

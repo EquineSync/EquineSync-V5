@@ -53,7 +53,7 @@ def test_admin_access_only_message():
         assert _detail(r) == "Admin only"
     # a barn admin passes this gate; the route's own platform-role gate answers next, in its own words
     r = requests.get(f"{API}/admin/barns", headers=_headers(ADMIN), timeout=30)
-    assert _detail(r) != "Admin only", r.text
+    assert r.status_code == 200 or (r.status_code == 403 and _detail(r).startswith("Platform role required")), r.text
 
 
 # ---------------- service_request:approve / decline ----------------

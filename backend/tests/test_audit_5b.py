@@ -5,7 +5,7 @@ Live API + Mongo. Each audited action is driven through the real endpoint and
 the resulting `audit_log` row is asserted. Every poll is bounded by this run's
 start timestamp so an assertion can only pass on a row created by THIS run
 (never a stale row). Teardown deletes audit rows by the exact ids captured
-during the run (covers the shared `groom` `permission.denied` row precisely), plus a unique-throwaway-email
+during the run (covers the shared `groom` `permission.denied` rows precisely), plus a unique-throwaway-email
 backstop for the high-volume lockout failure rows.
 
 Guardrails proven here:
@@ -211,6 +211,9 @@ def test_permission_denied_on_the_admin_gate_is_audited():
                     "resource_id": "admin:access"})
     assert row and row["outcome"] == "denied" and row["status_code"] == 403
     assert row["metadata"]["capability"] == "admin:access"
+    # the audited route adds a row of its own: captured too, so teardown removes both
+    assert _capture({"action": "permission.denied", "actor_email": GROOM["email"],
+                     "resource_id": "route:GET /api/admin/barns"})
 
 
 def test_barn_created_is_audited():
