@@ -1302,12 +1302,15 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "owned.",
         "Your account record without the details removed above: your date of birth, location and sign-up profile "
         "stay on it.",
-        # A consent record, which the Privacy Policy keeps for seven years. It is on the account row: signup_consent,
-        # given when the account was made (at sign-up or by accepting an invitation), and terms_acceptance, given later
-        # (core/terms_prompt.py RECORD_FIELDS). The 90-day clean-up of deleted accounts (core/retention.py) must leave
-        # both there.
-        "If you agreed to the Terms of Service and the Privacy Policy, the record of it: which versions, the dates, "
-        "and the internet address you agreed from. It is the evidence that you agreed: kept for at least seven years.",
+        # A consent record, which the Privacy Policy keeps for seven years. A person's own is on the account row:
+        # signup_consent, given when the account was made (at sign-up or by accepting an invitation), and
+        # terms_acceptance, given later (core/terms_prompt.py RECORD_FIELDS). One a guardian gave for a child's login is a
+        # row in guardian_terms_agreements (core/guardian_terms.py, #1587 PR 4), which neither deletion nor any clean-up
+        # touches. The 90-day clean-up of deleted accounts (core/retention.py) must leave all of them there. The line
+        # shows whatever IDENTITY_FEATURES says: it starts with "if", and the records outlive the switch.
+        "If you agreed to the Terms of Service and the Privacy Policy, for yourself or for a child, or a parent or "
+        "guardian agreed for you, the record of it: which versions, the dates, and the internet address it was agreed "
+        "from. It is the evidence of the agreement: kept for at least seven years.",
         "The rest of the profile you filled in for your role, such as goals and notes.",
         "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
         "that name, written the same way, in its own records. This covers your own rider profile and a child's name "
