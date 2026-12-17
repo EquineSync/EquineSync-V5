@@ -819,3 +819,130 @@ def test_the_s3_store_names_an_objects_version_and_time():
                                              "last_modified": "2026-12-08T10:00:01+00:00"}
         assert asyncio.run(s3.stat("gone")) == {"exists": False}
         stub.assert_no_pending_responses()
+
+
+# ---------------- Faults that survived review 6 (8 Dec), closed when this thread took B34 back (17 Dec) ----------------
+
+class _FloatSizeStore(VersionedStore):
+    """A store that names an object's size as a float (as a JSON reader can), not a whole number of bytes."""
+
+    async def stat(self, key):
+        found = await super().stat(key)
+        if found.get("exists"):
+            found["size"] = float(found["size"])
+        return found
+
+
+def test_a_store_that_names_no_whole_byte_size_submits_nothing(client, isolated_app_database, both_on, monkeypatch):
+    db = isolated_app_database
+    store = _FloatSizeStore()
+    monkeypatch.setattr(storage, "_provider", store)
+    att, _key = _ready(client, db, store)
+    assert _submit(db, att) is None
+    assert db.attachment_scan_submissions.count_documents({"attachment_id": att}) == 0
+
+
+def test_a_reply_file_whose_bytes_arent_its_recorded_size_submits_nothing(isolated_app_database, both_on, monkeypatch):
+    from core import recovery_attachments
+    db = isolated_app_database
+    data = b"%PDF-1.4 a reply's file\n"
+    db.message_attachments.insert_one({"id": "att-reply", "status": "uploaded", "storage_provider": evidence.RECOVERY_PROVIDER,
+                                       "private_draft_id": "pd-1", "private_attachment_id": "pa-1"})
+    recorded = {"size": len(data) + 1}
+
+    async def raw_file(_db, draft, item):
+        assert (draft, item) == ("pd-1", "pa-1")
+        return dict(recorded), data
+    monkeypatch.setattr(recovery_attachments, "raw_file", raw_file)
+    assert _submit(db, "att-reply") is None
+    recorded["size"] = len(data)
+    assert _submit(db, "att-reply")["sha256"] == hashlib.sha256(data).hexdigest()   # the size agrees: submitted
+
+
+def test_a_read_never_reopens_a_file_an_infected_verdict_closed_while_it_checked(client, isolated_app_database,
+                                                                                both_on, store):
+    """A read finds the object replaced, but an infected verdict on the same submission landed while it looked: the
+    file stays closed as infected, never pending again."""
+    db = isolated_app_database
+    att, key = _ready(client, db, store)
+    sub = _submit(db, att)
+    assert _verdict(db, att, submission_id=sub["submission_id"]) is True
+    row = _row(db, att)
+
+    async def go(m):
+        real = store.stat
+
+        async def stat(k):
+            store.stat = real
+            await attachment_scan.record_result(m, att, state="infected", scanner="test-stub",
+                                                submission_id=sub["submission_id"])
+            store.put(key, b"%PDF-1.4 replaced\n")
+            return await real(k)
+        store.stat = stat
+        return await evidence.still_bound(m, row)
+    assert _run(db, go) is False
+    after = _row(db, att)
+    assert after["scan_state"] == "infected" and "scan_stale" not in after, after
+
+
+def test_a_read_is_pinned_only_to_a_version_of_its_own_copy_with_both_switches_on(monkeypatch):
+    ev = {"bound": True, "identity_kind": "version", "storage_key": "k-1", "storage_version": "v1"}
+    row = {"scan_state": "clean", "storage_key": "k-1", "scan_result": {"state": "clean", "evidence": ev}}
+    _switches(monkeypatch, RECHECK, attachment_scan.GATE)
+    assert evidence.pinned(row) == {"version_id": "v1"}
+    assert evidence.pinned({**row, "storage_key": "k-2"}) == {}   # a copy on another key names no version of its own
+    _switches(monkeypatch, RECHECK)                                # the recheck without the gate: nothing is pinned
+    assert evidence.pinned(row) == {}
+
+
+def test_bytes_served_for_a_clean_file_bound_to_nothing_are_refused(isolated_app_database, both_on):
+    db = isolated_app_database
+    row = {"id": "att-x", "scan_state": "clean", "scan_result": {"state": "clean", "evidence": {"bound": False}}}
+    assert _run(db, lambda m: evidence.served_bytes_hold(m, row, PDF)) is False
+
+
+def test_a_reply_files_verdict_moves_only_the_copies_of_its_own_draft_file():
+    ev = {"identity_kind": "recovery", "private_draft_id": "pd-1", "private_attachment_id": "pa-1"}
+    assert evidence.copies(ev) == {"storage_provider": evidence.RECOVERY_PROVIDER, "private_draft_id": "pd-1",
+                                   "private_attachment_id": "pa-1"}
+
+
+def test_a_send_of_a_file_a_correction_request_holds_is_refused_as_not_claimable_and_checks_no_object(
+        client, isolated_app_database, both_on, store):
+    """The send can't take a held file whatever its scan says, so it neither checks the object nor marks the file
+    stale: it gives the existing refusal."""
+    from core.provider_messaging import ATTACHMENT_NOT_CLAIMABLE
+    db = isolated_app_database
+    att, key = _ready(client, db, store)
+    sub = _submit(db, att)
+    assert _verdict(db, att, submission_id=sub["submission_id"]) is True
+    db.message_attachments.update_one({"id": att}, {"$set": {"correction_request_id": "synthetic-request"}})
+    store.put(key, b"%PDF-1.4 replaced\n")
+    refused = _send(client, att)
+    assert refused.status_code == 422 and refused.json()["detail"] == ATTACHMENT_NOT_CLAIMABLE, refused.text
+    assert _row(db, att)["scan_state"] == "clean" and "scan_stale" not in _row(db, att)
+
+
+def test_a_reply_files_bytes_are_served_only_while_they_are_the_ones_scanned(client, isolated_app_database, both_on,
+                                                                           monkeypatch):
+    from core import recovery_attachments
+    from test_participant_inbox_reads import headers as inbox_headers, seed as inbox_seed
+    from test_participant_replies import open_draft, payload, private_file, url
+    db = inbox_seed(isolated_app_database)
+    body = payload(client)
+    identity, content = private_file(client, open_draft(client, body))
+    body["attachment_ids"] = [identity]
+    sub = _submit(db, identity)
+    assert _verdict(db, identity, submission_id=sub["submission_id"], scanned_sha256=sub["sha256"]) is True
+    sent = client.post(url() + "/replies", headers=inbox_headers(), json=body)
+    assert sent.status_code == 201, sent.text
+    download = f"/api/messages/{sent.json()['result']['id']}/attachments/{identity}/download"
+    assert client.get(download, headers=inbox_headers("trainer", "trainer")).content == content
+    real = recovery_attachments.raw_file
+
+    async def other_bytes(m, draft, item):
+        metadata, _content = await real(m, draft, item)
+        return metadata, b"%PDF-1.4 not the bytes scanned\n"
+    monkeypatch.setattr(recovery_attachments, "raw_file", other_bytes)
+    assert client.get(download, headers=inbox_headers("trainer", "trainer")).status_code == 404
+    assert _row(db, identity)["scan_stale"]["reason"] == "bytes_changed"
