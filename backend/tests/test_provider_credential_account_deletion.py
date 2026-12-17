@@ -477,7 +477,7 @@ def test_the_deletion_names_the_booking_requests_whose_copy_it_empties():
     assert pc.BOOKING_REQUESTS == pbr.COLLECTION
     from core import in_app_notices
     assert al._NOTICES == in_app_notices.COLLECTION
-    assert al.deletion_rows()[pbr.COLLECTION] == ("provider_user_id",)
+    assert al.deletion_rows()[pbr.COLLECTION] == ("provider_user_id", "requester_user_id")
 
 
 def _booking(rid, provider, status="verified"):

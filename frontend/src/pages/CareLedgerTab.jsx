@@ -43,7 +43,7 @@ import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { visitBy } from "../lib/visitAttribution";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
-import CareOwnerRequestDetails, { END_REVIEW_OUTCOMES, RequestMessages, answeredOff, careRequestsPath, isRequestFor, listFor,
+import CareOwnerRequestDetails, { CARE_MESSAGE_REMOVED, END_REVIEW_OUTCOMES, RequestMessages, answeredOff, careRequestsPath, isRequestFor, listFor,
   newRequestId, refused, requestPath, serverText, useRequestMessages } from "../components/CareOwnerRequestDetails";
 
 const SECTION_LABELS = {
@@ -2214,7 +2214,7 @@ function OwnerRequestsSection({ horseId }) {
                 <div className="text-sm tracking-[0.06em] uppercase text-equine-inkMuted">
                   {r.request_type} · {r.preferred_contact}
                 </div>
-                <div className="text-equine-silver/85 truncate">{r.message}</div>
+                <div className={r.message ? "text-equine-silver/85 truncate" : "text-equine-silver/85 break-words"}>{r.message || (r.sender_deleted_at && CARE_MESSAGE_REMOVED)}</div>
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <select
@@ -2309,7 +2309,7 @@ function BarnCareRequestRow({ item, horseId, scope, onReplaced }) {
       <div className="flex flex-wrap gap-2">
         {!panel && open && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("cancel")}>Cancel request</button>}
         {!panel && reviewDue && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("review")}>Record the end review</button>}
-        {!panel && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("message")}>Message the person who asked</button>}
+        {!panel && !item.sender_deleted && <button type="button" className="btn-secondary min-h-11" onClick={() => openPanel("message")}>Message the person who asked</button>}
         <button type="button" className="btn-secondary min-h-11" onClick={messages ? hide : show}>{messages ? "Hide messages" : "Messages about this request"}</button>
       </div>
       {panel === "cancel" && <CancelCareRequest item={item} horseId={horseId} scope={scope} onClose={() => setPanel(null)}
@@ -2355,7 +2355,7 @@ function CancelCareRequest({ item, horseId, scope, onDone, onClose }) {
   };
   return (
     <form onSubmit={submit} className="space-y-2" aria-label="Cancel this request">
-      <label className="block text-sm text-equine-inkMuted">Reason (the person who asked sees it)
+      <label className="block text-sm text-equine-inkMuted">{item.sender_deleted ? "Reason" : "Reason (the person who asked sees it)"}
         <textarea value={reason} maxLength={500} rows={3} disabled={command.busy} className={`${REQUEST_FIELD} mt-1`} onChange={(e) => setReason(e.target.value)} />
       </label>
       <p className="text-sm text-equine-inkMuted">Cancelling closes the request for good.</p>
@@ -2375,7 +2375,7 @@ function EndReviewCareRequest({ item, horseId, scope, onDone, onClose }) {
   const submit = (event) => {
     event.preventDefault();
     if (!outcome) { command.setError("Choose what followed the end of the dates."); return; }
-    if (!note.trim()) { command.setError("A note is required. The person who asked sees it."); return; }
+    if (!note.trim()) { command.setError(item.sender_deleted ? "A note is required." : "A note is required. The person who asked sees it."); return; }
     command.run(async (current) => {
       const { data } = await api.post(requestPath(horseId, item.id, "/end-review"), { outcome, note: note.trim() }, scope.requestConfig);
       if (!current()) return;
@@ -2394,7 +2394,7 @@ function EndReviewCareRequest({ item, horseId, scope, onDone, onClose }) {
           </label>
         ))}
       </fieldset>
-      <label className="block text-sm text-equine-inkMuted">Note (the person who asked sees it)
+      <label className="block text-sm text-equine-inkMuted">{item.sender_deleted ? "Note" : "Note (the person who asked sees it)"}
         <textarea value={note} maxLength={500} rows={3} disabled={command.busy} className={`${REQUEST_FIELD} mt-1`} onChange={(e) => setNote(e.target.value)} />
       </label>
       <p className="text-sm text-equine-inkMuted">Recording the review changes no care plan, and the request's status stays as it is.</p>

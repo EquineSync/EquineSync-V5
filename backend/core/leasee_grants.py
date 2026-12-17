@@ -440,12 +440,14 @@ async def owner_writes_closed(db, user: Dict[str, Any], horse: Dict[str, Any]) -
         or (on_record and not guards and await known_minor(db, user.get("id"), barn_id))
 
 
-async def asks_from_an_owner_record(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+async def asks_from_an_owner_record(db, user: Dict[str, Any], horse: Dict[str, Any], *,
+                                    refuse_a_minor: bool = True) -> bool:
     """For a request gate that reads the horse's own fields: an adult on an owner record owns it too (FF-07-R001). A minor
-    there is refused here, with the reason, so an editor refuses before it claims a receipt (C103)."""
+    there is refused here, with the reason, so an editor refuses before it claims a receipt (C103). ``refuse_a_minor``
+    False only answers whether they are on one."""
     if not await _on_owner_record(db, user.get("id"), horse):
         return False
-    if await known_minor(db, user.get("id"), horse.get("barn_id") or ""):
+    if refuse_a_minor and await known_minor(db, user.get("id"), horse.get("barn_id") or ""):
         raise HTTPException(403, MINOR_OWNER_MESSAGE)
     return True
 
@@ -620,6 +622,24 @@ def effective_status(grant: Dict[str, Any], now: Optional[datetime] = None) -> s
         if ends and ends <= (now or now_utc()):
             return STATUS_EXPIRED
     return status
+
+
+async def lease_stood(db, uid: str, horse_id: str, moment: datetime) -> bool:
+    """Whether the person had a lease on the horse at ``moment``, whatever their role is. This says whose the horse was
+    and gives no access (provider_lessee_reads.is_active_lessee decides that). One revoked at ``moment`` or later
+    counts, because deleting an account ends its leases, but not one that was held for the horse's new owner to
+    review (core/transfer_grant_review.py) until it was revoked."""
+    for lease in await db[COLLECTION].find(
+            {"horse_id": horse_id, "grant_type": GRANT_TYPE, "grantee_user_id": uid}, {"_id": 0}).to_list(None):
+        ends, revoked = parse_iso(lease.get("ends_at")), parse_iso(lease.get("revoked_at"))
+        if ends and ends <= moment:
+            continue
+        status = lease.get("status")
+        if status in (STATUS_ACTIVE, STATUS_EXPIRED) or (
+                status == STATUS_REVOKED and lease.get("activated_at") and revoked and revoked >= moment
+                and not lease.get("held_at")):
+            return True
+    return False
 
 
 def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
