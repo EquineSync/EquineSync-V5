@@ -6,7 +6,7 @@ A request names a horse. A reader whom its owner removed sees no request on it b
 one only as they sent it: no horse name, and no decision, note or time the barn added since. This is the founder's
 "Removal is not retroactive: the removed user retains the information they already hold" (FD-2026-09-09-27), and the
 rule core/account_lifecycle.py applies to incident reports. For a reader the fence doesn't reach, nothing changes."""
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from core.horse_scope import fence_clause, fenced_horse_ids
 
@@ -14,6 +14,16 @@ from core.horse_scope import fence_clause, fenced_horse_ids
 # horse's owner removed keeps. Not the horse's name, nor any decision, time or note the barn added since.
 SENT_FIELDS = ("id", "barn_id", "horse_id", "type", "details", "requested_date", "requested_time", "rental_duration",
                "arena_name", "event_id", "student_profile_id", "requested_by", "requester_name", "created_at")
+
+
+# Who a request was raised as (routes/operations.create_sr). Deleting an account reads it
+# (core/service_request_deletion); no screen does.
+REQUESTED_AS, OWNER, STAFF = "requested_as", "owner", "staff"
+
+
+def shown(row: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """A request as a screen receives it."""
+    return row and {key: value for key, value in row.items() if key != REQUESTED_AS}
 
 
 def as_sent(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -35,10 +45,8 @@ async def reader_scope(db, user: Dict[str, Any], extra: Dict[str, Any]) -> Tuple
 
 
 def as_the_reader_may_see(rows: List[Dict[str, Any]], fenced: Set[str]) -> List[Dict[str, Any]]:
-    """Every row on a fenced horse as its author sent it; every other row untouched."""
-    if not fenced:
-        return rows
-    return [as_sent(row) if row.get("horse_id") in fenced else row for row in rows]
+    """Every row on a fenced horse as its author sent it; every other row as it is stored, less ``REQUESTED_AS``."""
+    return [as_sent(row) if row.get("horse_id") in fenced else shown(row) for row in rows]
 
 
 async def decision_clause(db, user: Dict[str, Any]) -> Dict[str, Any]:

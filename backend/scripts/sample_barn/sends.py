@@ -288,3 +288,27 @@ def keep_notice_claim(collection_name: str, update: Any) -> Any:
         kept["$unset"] = others
     kept["$set"] = {**setting, "dispatch_claim": _claim()}
     return kept
+
+
+@contextmanager
+def own_claims_not_waited_for() -> Iterator[None]:
+    """Until the block ends, a message sent in this process does not wait for
+    a pass that holds its notice.
+
+    The app delivers a message's notice inside the request that sends it
+    (``notifications.dispatch_now``). Where another pass holds the notice, it
+    asks again for up to ``DISPATCH_WAIT_SECONDS`` and then leaves the notice
+    to that pass. During a seed run the holder is always the seed itself
+    (``claim_new_notice``), which delivers once the pack is built
+    (``run.settle_notices``): the wait could only run out, once for every
+    message. Here the app asks once and leaves the notice at once, with the
+    answer the wait would have ended in. Nothing it stores is different, and
+    the app's own setting is untouched in every other process."""
+    import notifications
+
+    wait = notifications.DISPATCH_WAIT_SECONDS
+    notifications.DISPATCH_WAIT_SECONDS = 0
+    try:
+        yield
+    finally:
+        notifications.DISPATCH_WAIT_SECONDS = wait

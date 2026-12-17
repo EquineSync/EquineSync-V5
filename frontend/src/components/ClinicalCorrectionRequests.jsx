@@ -308,7 +308,8 @@ function StaffRequest({ request, row, kind, fields, replacements, onSaved }) {
     <li className="rounded border border-equine-hairline p-2 space-y-1" data-testid={`correction-request-${request.id}`}>
       <div className="text-equine-ink">Correction asked by {request.requested_by_name || "the owner"} ({AS[request.requested_as] || "owner"}) · {fmtDate(request.created_at)}</div>
       <AskedFor request={request} fields={fields} />
-      <div>Their reason: {request.reason}</div>
+      {request.reason ? <div>Their reason: {request.reason}</div>
+        : <div className="text-equine-inkMuted">Their reason was removed when their account was deleted.</div>}
       <Files request={request} />
       {!request.can_decide && <div data-testid={`correction-request-words-${request.id}`}>{request.words}</div>}
       {request.can_decide && request.changed_since && <div>This entry changed since it was asked, so this request can't be applied. Declining tells the owner why; they may ask again.</div>}
