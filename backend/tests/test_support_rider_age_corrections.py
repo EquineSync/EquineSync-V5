@@ -596,9 +596,9 @@ def test_a_stricter_linked_record_keeps_the_guardian_links_and_the_coming_of_age
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
         assert prof.get("minor_status_source") != "birthdate_correction"
-        # The lead's reviewer: the profile keeps its old effective band (13 to 17), so its adult date can't make it read
-        # adult before the step runs.
-        assert prof["minor_status"] == "minor_13_to_17"
+        # The profile keeps its own date, so nothing that reads it can take them for an adult before the step runs.
+        assert prof["birthdate"] == _born(15) and prof.get("minor_status") != "adult"
+        assert (resp.json()["adulthood_step"], resp.json()["profile_corrected"]) == ("waiting", False)
         outcome = [meta for action, meta in audit_rows
                    if action == rider_ages.SUPPORT_AUDIT_ACTION and meta.get("phase") == "outcome"]
         assert [w["id"] for w in outcome[0]["adulthood_waits_for"]] == ["kid-1"]
@@ -887,14 +887,15 @@ async def _waiting(db):
 
 
 def test_the_waiting_mark_names_no_other_record(audit_rows):
-    """N2: barn management reads raw profile documents (GET /students), so the mark carries the rider row, when and the
-    date it waits for, never another record's id or band (those stay in the audit row)."""
+    """N2: the mark carries the rider row, when, the date it waits for and the profile's own age it replaces, never
+    another record's id or band (those stay in the audit row)."""
     from routes.student_guardians import _load_student_or_404
 
     async def check(db):
         await _waiting(db)
         doc = await _load_student_or_404(db, {"id": "own-1", "role": "barn_owner", "barn_id": "barn-1"}, "stu-1")
-        assert set(doc[rider_ages.WAITS_FIELD]) == {"rider_id", "since", "for_birthdate"}
+        assert set(doc[rider_ages.WAITS_FIELD]) == {"rider_id", "since", "for_birthdate", "over"}
+        assert doc[rider_ages.WAITS_FIELD]["over"] == {"birthdate": doc["birthdate"], "minor_status": doc.get("minor_status")}
         assert "kid-1" not in str(doc[rider_ages.WAITS_FIELD])
         outcome = [meta for action, meta in audit_rows
                    if action == rider_ages.SUPPORT_AUDIT_ACTION and meta.get("phase") == "outcome"]
@@ -914,7 +915,7 @@ def test_a_correction_back_to_a_minor_clears_the_waiting_mark(audit_rows):
 
 
 def test_with_adulthood_on_a_mark_for_another_date_is_dropped_and_the_case_opens(monkeypatch, audit_rows):
-    """B2(a): the sweep honours the mark only while the profile's date is the one it was set for."""
+    """B2(a): the sweep honours the mark only while the profile's own age is the one the correction read."""
     from core import adulthood
 
     async def check(db):
@@ -943,9 +944,9 @@ def test_with_adulthood_on_an_account_whose_own_date_is_past_18_stops_the_wait(m
     run_db(check)
 
 
-def test_an_unreadable_profile_date_waits_at_the_rows_band(audit_rows):
-    """S1: the profile's date can't be read and it stores no band, so its own band reads unknown. Kept as unknown beside
-    the adult date it would read adult at once; it keeps the row's minor band instead, so a guardian read ends no link."""
+def test_an_unreadable_profile_date_waits_as_it_is(audit_rows):
+    """S1: the profile's date can't be read and it stores no band. While the step waits it stays exactly so, never
+    beside the adult date (where it would read adult at once), so a guardian read ends no link."""
     from routes.student_guardians import _load_student_or_404
 
     async def check(db):
@@ -957,7 +958,7 @@ def test_an_unreadable_profile_date_waits_at_the_rows_band(audit_rows):
         resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
         assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
         prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
-        assert prof["minor_status"] == "minor_13_to_17", prof
+        assert prof["birthdate"] == "not-a-date" and "minor_status" not in prof, prof
         await _load_student_or_404(db, {"id": "own-1", "role": "barn_owner", "barn_id": "barn-1"}, "stu-1")
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
     run_db(check)
@@ -1019,16 +1020,17 @@ async def _profiles_rider_account(db, *, linked):
         await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"linked_user_id": "kid-1"}})
 
 
-def test_with_adulthood_off_the_profiles_own_account_does_not_agree_and_the_step_waits(audit_rows):
-    """Round 5 (1): the account would agree only because the adulthood case lifts its band, and with the switch off no
-    case runs, so nothing lifts it. It doesn't agree: the step waits, the link stands, and the read after the step
-    lists the account too (the same rule)."""
+def test_with_adulthood_off_the_step_itself_lifts_the_profiles_own_account(audit_rows):
+    """Round 5 (1), and the sixth round (F7): the account agrees by its date and only its stored band is behind. With
+    the switch off no case lifts that band, and waiting for it would never end (the date is already right, so support
+    has nothing to correct). The step lifts it: the link ends, the account reads adult, and no record disagrees."""
     async def check(db):
         await _profiles_rider_account(db, linked=True)
         resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
-        assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
-        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
-        assert "kid-1" in [r["id"] for r in resp.json()["linked_records_disagree"]], resp.text
+        assert resp.status_code == 200 and resp.json()["adulthood_step"] == "done", resp.text
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] != "active"
+        assert (await db.users.find_one({"id": "kid-1"}))["minor_status"] == "adult"
+        assert resp.json()["linked_records_disagree"] == [], resp.text
     run_db(check)
 
 
@@ -1189,12 +1191,13 @@ def test_with_adulthood_on_a_continuing_guardian_is_not_told_their_access_ended(
 
 
 def test_the_steps_own_removal_of_the_mark_keeps_a_newer_one(monkeypatch, audit_rows):
-    """Round 5 (4): the coming-of-age step removes a waiting mark only as it read it; a mark a newer correction wrote
-    meanwhile stays."""
+    """Round 5 (4): the coming-of-age step finishes and removes a waiting mark only as it read it; a mark a newer
+    correction wrote meanwhile stays, and so do the profile's date and the guardian's link."""
     from core import birthdate_corrections as core_corrections
 
     async def check(db):
         prof = await _waiting(db)
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(30), "minor_status": "adult"}})
         newer = {**prof[rider_ages.WAITS_FIELD], "since": "2026-12-01T00:00:00+00:00"}
         real, calls = core_corrections._active_guardian_ids, []
 
@@ -1205,22 +1208,26 @@ def test_the_steps_own_removal_of_the_mark_keeps_a_newer_one(monkeypatch, audit_
             return await real(db_, profile_id)
         monkeypatch.setattr(core_corrections, "_active_guardian_ids", newer_mark_lands)
         rows = await core_corrections.come_of_age_profiles(db, ["stu-1"])
-        assert [r.get("error") for r in rows] == [None], rows
-        assert (await db.student_profiles.find_one({"id": "stu-1"}))[rider_ages.WAITS_FIELD] == newer
+        assert rows == [{"student_profile_id": "stu-1", "skipped": "birthdate_changed_meanwhile"}] and calls, rows
+        after = await db.student_profiles.find_one({"id": "stu-1"})
+        assert after[rider_ages.WAITS_FIELD] == newer and after["birthdate"] == _born(15)
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
     run_db(check)
 
 
 
 def test_a_stricter_record_that_appears_before_the_step_makes_it_wait(monkeypatch, audit_rows):
-    """N1 (in round 5): the check before the write found nothing stricter, but a stricter record appears before the step
-    runs. The step reads again right before it, waits, and marks the profile, so the sweep waits too."""
+    """N1 (in round 5): the step's first check found nothing stricter, but a stricter record appears before the case
+    completes. The completion reads again once it holds the case, gives the case back and leaves the profile waiting."""
+    from core import adulthood
+    monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
     real, calls = rider_ages.records_that_disagree, []
 
     async def appears_later(db_, rider_after, new_status, **kw):
         if kw.get("skip_profile_ids"):
             calls.append(1)
             if len(calls) == 1:
-                return []   # the check before the write
+                return []   # the step's first check
             return [{"kind": "account", "id": "kid-1", "minor_status": "minor_13_to_17"}]
         return await real(db_, rider_after, new_status, **kw)
     monkeypatch.setattr(rider_ages, "records_that_disagree", appears_later)
@@ -1228,10 +1235,11 @@ def test_a_stricter_record_that_appears_before_the_step_makes_it_wait(monkeypatc
     async def check(db):
         await _seed(db)
         resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), "reason": REASON, "evidence_note": NOTE})
-        assert resp.status_code == 200 and resp.json()["adulthood"] == [], resp.text
+        assert resp.status_code == 200 and resp.json()["adulthood_step"] == "waiting" and len(calls) == 2, resp.text
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         prof = await db.student_profiles.find_one({"id": "stu-1"}, {"_id": 0})
-        assert prof[rider_ages.WAITS_FIELD]["for_birthdate"] == _born(30), prof
+        assert prof[rider_ages.WAITS_FIELD]["for_birthdate"] == _born(30) and prof["birthdate"] == _born(15), prof
+        assert (await adulthood.case_for(db, "stu-1"))["status"] == adulthood.SCHEDULED
     run_db(check)
 
 

@@ -180,7 +180,10 @@ def _normalize_relationship(value: str) -> str:
 
 
 def _project_student(doc: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: v for k, v in doc.items() if k != "_id"}
+    """Without EquineSync support's waiting correction: until it takes effect the date recorded here is the one the app
+    uses, so barn management sees that one only (core/barn_age_corrections.WAITS_FIELD)."""
+    from core.barn_age_corrections import WAITS_FIELD
+    return {k: v for k, v in doc.items() if k not in ("_id", WAITS_FIELD)}
 
 
 async def _load_student_or_404(db, user: Dict[str, Any], student_id: str) -> Dict[str, Any]:
@@ -407,12 +410,12 @@ def build_router(
             barn_filter(user),
             {"_id": 0},
         ).sort("created_at", -1).to_list(500)
-        return rows
+        return [_project_student(row) for row in rows]
 
     @router.get("/{student_id}")
     async def get_student_profile(student_id: str, user=Depends(get_current_user)):
         _require_student_manager(user)
-        return await _load_student_or_404(db, user, student_id)
+        return _project_student(await _load_student_or_404(db, user, student_id))
 
     @router.post("/{student_id}/guardian-invites")
     async def create_guardian_invite(
@@ -1146,7 +1149,7 @@ def build_router(
             guardian_links=links,
         )
         await _release_held_assessment_notices(db, user, barn_id, student_id, request)  # e.g. an archived profile reactivated
-        return updated
+        return _project_student(updated)
 
     from core.access_editor_commands import register as register_access_editors
     register_access_editors(router, db, get_current_user, "student_guardians", locals())

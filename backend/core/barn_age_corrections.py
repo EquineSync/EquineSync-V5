@@ -157,7 +157,34 @@ async def profile_ids_for_rider(db, rider: Dict[str, Any]) -> List[str]:
         for pid in await birthdate_corrections.linked_profile_ids(db, {"id": uid}):
             if pid not in profile_ids:
                 profile_ids.append(pid)
-    return profile_ids
+    return [pid for pid in profile_ids if pid != rider.get(BROKEN_TIE)]
+
+
+# Never stored: on a rider row read for support's correction, the profile id its tie names when the row has no claim on
+# that profile (without_broken_tie). Every read of the rider's profiles leaves it out.
+BROKEN_TIE = "_broken_student_profile_id"
+TIE_BROKEN = ("This rider record is linked to a student profile that isn't a current one at this barn, so it can't be moved "
+              "to 18 or over. The barn corrects that link first.")
+
+
+async def tied_profile(db, rider: Dict[str, Any]) -> tuple:
+    """(the student profile this row may speak for, whether its tie is broken), by rider_profile_links._audience's
+    rule: exactly one profile has the id, it is in the row's barn, and it hasn't ended. A broken tie names someone this
+    row says nothing about: their profile, login, guardian links and guardians are left alone."""
+    from core.minor_safety import STUDENT_PROFILE_COLLECTION
+    from core.rider_access import is_live_record
+    pid = rider.get("student_profile_id")
+    if not pid:
+        return None, False
+    rows = await db[STUDENT_PROFILE_COLLECTION].find({"id": str(pid)}, {"_id": 0}).to_list(2)
+    if len(rows) != 1 or rows[0].get("barn_id") != rider.get("barn_id") or not is_live_record(rows[0]):
+        return None, True
+    return rows[0], False
+
+
+def without_broken_tie(rider: Dict[str, Any]) -> Dict[str, Any]:
+    """The row as support's correction reads it when its tie is broken."""
+    return {**rider, "student_profile_id": None, BROKEN_TIE: str(rider.get("student_profile_id"))}
 
 
 async def linked_records(db, rider: Dict[str, Any], *, profile_ids: Optional[List[str]] = None) -> List[tuple]:
@@ -301,31 +328,19 @@ async def refuse_support_target(db, caller: Dict[str, Any], rider: Dict[str, Any
     await birthdate_corrections.refuse_linked_caller(db, caller, await profile_ids_for_rider(db, rider))
 
 
-def _kept_band(profile: Dict[str, Any], before: Before, today: Optional[date], case_completed: bool = False) -> str:
-    """The band a profile moved to adult keeps until its coming-of-age step: its own, when that is a minor band; else
-    the band the correction read (a minor: to adult moves only a minor). An unreadable date with no stored band reads
-    unknown, and unknown kept beside an adult date would read adult at once (the lead's reviewer on #1512: S1)."""
-    from core.minor_safety import minor_status_for_student
-    if case_completed:
-        # The profile's adulthood case is COMPLETED: nothing can claim it again (adulthood._claim), so a minor band kept
-        # now would never lift, whatever the profile reads today (the lead's reviewer on a7f8b6c4: round 5, 2).
-        return MINOR_STATUS_ADULT
-    if normalize_minor_status(minor_status_for_student(profile, as_of=today)) == MINOR_STATUS_ADULT:
-        # Already adult (a completed adulthood case, say, with the row still dated 15): a completed case can't be
-        # claimed again, so a minor band written now would never lift (the lead's reviewer on 3b5a6179: BL-1).
-        return MINOR_STATUS_ADULT
-    kept = record_band(profile, today=today)
-    return kept if is_minor(kept) else before.band
-
-
 def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reason: str,
                  evidence_note: Optional[str], profile: Optional[Dict[str, Any]] = None,
-                 today: Optional[date] = None, profile_case_completed: bool = False) -> Dict[str, Any]:
+                 today: Optional[date] = None, tie_broken: bool = False) -> Dict[str, Any]:
     """What support's correction changes, or the refusal (422/409) in words that say what is missing. ``loosens`` is
     whether the barn would be refused this change (refuse_support_only, from the band the app reads now): such a change
     needs the evidence note. The row's own student profile, when it holds an age, is corrected in the same change
     (lead's review): otherwise it keeps the old age, the age readers keep the stricter, and support's account route
-    stays refused by it. The band before is then the stricter of the row's and that profile's."""
+    stays refused by it. The band before is then the stricter of the row's and that profile's.
+
+    A minor moved to 18 or over: the row changes now, and the profile keeps its own date and band, with the new date
+    waiting on it as a mark (WAITS_FIELD) written in the same transaction. Every reader of the profile (the Terms, the
+    under-13 lock, guardian access) goes on reading the minor until the coming-of-age step has read the other records
+    again and written date and band together. While a mark stands, the same date again is a retry, not a refusal."""
     import re
     raw = str(birthdate or "").strip()
     status = minor_status_from_birthdate(raw, as_of=today) if re.match(r"^\d{4}-\d{2}-\d{2}$", raw) \
@@ -339,7 +354,8 @@ def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reaso
     from core.minor_safety import AGE_BASIS_BIRTHDATE, AGE_BASIS_FIELD
     from core.birthdate_corrections import SUPPORT_SET_FIELD
     with_profile = bool(profile) and _holds_age(profile)
-    if str(rider.get("birthdate") or "").strip()[:10] == raw and \
+    pending = bool(profile) and profile.get(WAITS_FIELD) is not None
+    if str(rider.get("birthdate") or "").strip()[:10] == raw and not pending and \
             (not with_profile or str(profile.get("birthdate") or "").strip()[:10] == raw):
         raise HTTPException(409, "That is already the date on record.")
     if with_profile:
@@ -355,6 +371,10 @@ def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reaso
         loosens = False
     except HTTPException:
         loosens = True
+    if tie_broken and status == MINOR_STATUS_ADULT and normalize_minor_status(before.band) != MINOR_STATUS_ADULT:
+        raise HTTPException(409, TIE_BROKEN)
+    to_adult = status == MINOR_STATUS_ADULT and (is_minor(before.band) or pending)
+    loosens = loosens or to_adult
     evidence = _clean(evidence_note)[:MAX_TEXT]
     if loosens and len(evidence) < MIN_EVIDENCE:
         raise HTTPException(422, EVIDENCE_MISSING)
@@ -362,32 +382,31 @@ def support_plan(rider: Dict[str, Any], before: Before, *, birthdate: str, reaso
     if status != MINOR_STATUS_ADULT and rider.get("account_user_id"):
         update["account_user_id"] = None   # a minor is reached through a verified guardian, as the barn's route does
     profile_change = None
-    if with_profile:
-        to_adult_profile = is_minor(before.band) and status == MINOR_STATUS_ADULT
-        # Moved to adult: the profile keeps its old effective band until the coming-of-age step
-        # (core.birthdate_corrections.come_of_age_profiles, run by the route) sets adult, honouring a guardian's choice
-        # to continue (FF-04-R013), as the account route does. Stored beside the adult date, that band keeps the
-        # fail-closed reading (minor_safety.minor_status_for_student) a minor, so no lazy release
-        # (release_adult_guardian_links, on every guardian read) ends the links while the step waits (the lead's
-        # reviewer on #1512).
-        p_set: Dict[str, Any] = {"birthdate": raw, SUPPORT_SET_FIELD: raw,
-                                 "updated_at": datetime.now(timezone.utc).isoformat(),
-                                 "minor_status": _kept_band(profile, before, today, profile_case_completed) if to_adult_profile else status}
-        # A later correction ends any earlier wait (the lead's reviewer: B2); mark_waiting takes this out again when
-        # this correction waits too.
-        p_unset: Dict[str, Any] = {WAITS_FIELD: ""}
-        if status == MINOR_STATUS_UNDER_13:
-            p_set[AGE_BASIS_FIELD] = AGE_BASIS_BIRTHDATE   # as support's account route writes an under-13 date
+    if profile and (with_profile or pending or to_adult):
+        now = datetime.now(timezone.utc).isoformat()
+        p_set: Dict[str, Any] = {"updated_at": now}
+        p_unset: Dict[str, Any] = {}
+        if to_adult:
+            p_set[WAITS_FIELD] = {"rider_id": rider["id"], "since": now, "for_birthdate": raw, "over": _own_age(profile)}
         else:
-            p_unset[AGE_BASIS_FIELD] = ""
+            p_unset[WAITS_FIELD] = ""   # a later correction, either way, ends an earlier wait
+            if with_profile:
+                p_set.update({"birthdate": raw, SUPPORT_SET_FIELD: raw, "minor_status": status})
+                if status == MINOR_STATUS_UNDER_13:
+                    p_set[AGE_BASIS_FIELD] = AGE_BASIS_BIRTHDATE   # as support's account route writes an under-13 date
+                else:
+                    p_unset[AGE_BASIS_FIELD] = ""
+                if status != MINOR_STATUS_ADULT:
+                    p_unset.update({"adult_since": "", "minor_status_source": ""})
         guard = {"id": profile["id"], **{key: profile[key] if key in profile else {"$exists": False}
-                                         for key in ("birthdate", "minor_status", AGE_BASIS_FIELD, SUPPORT_SET_FIELD)}}
+                                         for key in ("birthdate", "minor_status", AGE_BASIS_FIELD, SUPPORT_SET_FIELD,
+                                                     WAITS_FIELD, "barn_id", "status")}}
         profile_change = {"id": profile["id"], "guard": guard, "ops": {"$set": p_set, **({"$unset": p_unset} if p_unset else {})},
+                          "corrected": with_profile and not to_adult, "record": profile,
                           "old_birthdate": profile.get("birthdate"), "old_minor_status": record_band(profile, today=today)}
     return {"update": update, "minor_status": status, "reason": cleaned, "evidence_note": evidence or None,
             "loosens": loosens, "old_band": before.band, "profile": profile_change,
-            "first_recording": before.first_recording,
-            "to_adult": is_minor(before.band) and status == MINOR_STATUS_ADULT}
+            "first_recording": before.first_recording, "to_adult": to_adult}
 
 
 class _Changed(Exception):
@@ -395,8 +414,10 @@ class _Changed(Exception):
 
 
 async def apply_support(db, rider: Dict[str, Any], change: Dict[str, Any]) -> bool:
-    """The rider row, and its profile when the change corrects it, in one transaction, each guarded on what was read:
-    either both change or neither (False: one of them changed meanwhile)."""
+    """The rider row, its profile when the change touches it, and that profile's adulthood case, in one transaction,
+    each guarded on what was read: either all change or none (False: one of them changed meanwhile). What a correction
+    back to a minor undid is left in change["undone"]. Raises adulthood.CaseCompleting while a completion runs."""
+    from core import adulthood
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
     from core.minor_safety import STUDENT_PROFILE_COLLECTION
@@ -411,6 +432,9 @@ async def apply_support(db, rider: Dict[str, Any], change: Dict[str, Any]) -> bo
                                                                    session=session)
             if prof.matched_count != 1:
                 raise _Changed()
+            change["undone"] = await adulthood.case_after_correction(
+                db, change["profile"]["record"], birthdate=change["update"]["birthdate"], band=change["minor_status"],
+                rider_id=rider["id"], session=session)
 
     try:
         async with await db.client.start_session() as session:
@@ -421,67 +445,98 @@ async def apply_support(db, rider: Dict[str, Any], change: Dict[str, Any]) -> bo
     return True
 
 
-# On a profile a support correction moved to adult while another record the age readers consult stays stricter (or
-# could not be read): {"rider_id", "since", "for_birthdate"}. Nothing about the other records: barn management reads raw
-# profile documents (routes/student_guardians.py), and the stricter records stay in the audit row (the lead's reviewer:
-# N2). adulthood.sweep leaves such a profile while its date is still the one the mark was set for and those records
-# still disagree (still_waits); a later correction, or the coming-of-age step, removes it (the lead's reviewer: B2).
+# On a profile, while support's correction of its rider to 18 or over has not taken effect on it: {"rider_id", "since",
+# "for_birthdate", "over"}, and "started" once the step has written the date. It is the only copy of the new date on the
+# profile, whose own date and band stay the minor's ("over": those, as corrected). It names no other record (those stay
+# in the audit row). It ends when the step is done, when the row's or the profile's own age is changed later, or when
+# the row no longer points at the profile.
 WAITS_FIELD = "adulthood_waits_for"
+WAITS, READY, ENDED = "waits", "ready", "ended"
 
 
-def mark_waiting(change: Dict[str, Any], rider_id: str) -> None:
-    """Add the waiting mark to the corrected profile's write, so it lands in the same transaction as the date."""
-    if change.get("profile"):
-        ops = change["profile"]["ops"]
-        ops["$set"][WAITS_FIELD] = {"rider_id": rider_id, "since": datetime.now(timezone.utc).isoformat(),
-                                    "for_birthdate": ops["$set"]["birthdate"]}
-        (ops.get("$unset") or {}).pop(WAITS_FIELD, None)
-        if "$unset" in ops and not ops["$unset"]:
-            del ops["$unset"]
+def _own_age(profile: Dict[str, Any]) -> Dict[str, Any]:
+    return {"birthdate": profile.get("birthdate"), "minor_status": profile.get("minor_status")}
 
 
-async def mark_waiting_now(db, profile_id: str, rider_id: str, for_birthdate: str) -> None:
-    """The waiting mark written after the date (N1: a stricter record found right before the step): only while the
-    profile still holds this correction's date and carries no mark."""
-    from core.minor_safety import STUDENT_PROFILE_COLLECTION
-    await db[STUDENT_PROFILE_COLLECTION].update_one(
-        {"id": profile_id, "birthdate": for_birthdate, WAITS_FIELD: {"$exists": False}},
-        {"$set": {WAITS_FIELD: {"rider_id": rider_id, "since": datetime.now(timezone.utc).isoformat(),
-                                "for_birthdate": for_birthdate}}})
+async def mark_stands(db, profile: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The rider row a profile's mark speaks for, while it does: the row is live, still tied to this profile by the
+    same rule as the correction (tied_profile), and still holds the date the mark waits to record; and the profile's
+    own age is still the one it corrects (an age recorded on it since, by anyone, is newer). None otherwise, and for a
+    mark that can't be read."""
+    from core.rider_access import is_live_record
+    mark = (profile or {}).get(WAITS_FIELD)
+    if not isinstance(mark, dict) or not mark.get("rider_id") or not mark.get("since") or \
+            mark.get("over") != _own_age(profile) or \
+            minor_status_from_birthdate(mark.get("for_birthdate")) != MINOR_STATUS_ADULT:
+        return None
+    rider = await db.riders.find_one({"id": str(mark["rider_id"])}, {"_id": 0})
+    if not rider or not is_live_record(rider) or band_now(rider) != MINOR_STATUS_ADULT or \
+            str(rider.get("birthdate") or "")[:10] != str(mark["for_birthdate"])[:10]:
+        return None
+    tied, _broken = await tied_profile(db, rider)
+    return rider if tied and tied["id"] == profile["id"] else None
 
 
-def mark_still_holds(profile: Dict[str, Any]) -> bool:
-    """The mark speaks only while the profile's date is the one it was set for (B2)."""
-    mark = profile.get(WAITS_FIELD) or {}
-    return bool(mark) and str(mark.get("for_birthdate") or "") == str(profile.get("birthdate") or "")
-
-
-async def still_waits(db, profile: Dict[str, Any]) -> bool:
-    """Whether a profile carrying the waiting mark must still wait: its rider row still has a linked record stricter
-    than adult, or that can't be read (fail closed). A rider row that is gone leaves nothing to wait for."""
-    mark = profile.get(WAITS_FIELD) or {}
+async def waiting_state(db, profile: Dict[str, Any]) -> tuple:
+    """(state, the records it waits for) of a profile carrying a mark, read now: READY once every other record agrees
+    (or the step has started: it is finished, never left half done), WAITS while one is stricter or can't be read
+    ("unread": fail closed), ENDED when the mark no longer stands."""
+    mark = profile.get(WAITS_FIELD)
+    if isinstance(mark, dict) and mark.get("started"):
+        return READY, []
     try:
-        rider = await db.riders.find_one({"id": str(mark.get("rider_id") or "")}, {"_id": 0})
-        if not rider:
-            return False
-        if band_now(rider) != MINOR_STATUS_ADULT:
-            return True   # the row itself no longer says adult (a barn's back-correction): the reviewer, SF-4
-        return bool(await records_that_disagree(db, rider, MINOR_STATUS_ADULT, skip_profile_ids=(profile.get("id"),),
-                                                step=(profile.get("id"), mark.get("for_birthdate"))))
+        rider = await mark_stands(db, profile)
+        if rider is None:
+            return ENDED, []
+        stricter = await records_that_disagree(db, rider, MINOR_STATUS_ADULT, skip_profile_ids=(profile["id"],),
+                                               step=(profile["id"], mark["for_birthdate"]))
     except Exception:
         logger.exception("the records a waiting profile %s follows could not be read", profile.get("id"))
-        return True
+        return WAITS, "unread"
+    return (WAITS, stricter) if stricter else (READY, [])
+
+
+async def record_waiting_date(db, profile_id: str, mark: Dict[str, Any], adult: Dict[str, Any]) -> bool:
+    """The step's own write: the mark's date and the adult band together, only while the profile carries this mark as
+    read. The mark stays, marked as started, until clear_mark."""
+    from core.birthdate_corrections import SUPPORT_SET_FIELD
+    from core.minor_safety import AGE_BASIS_FIELD, STUDENT_PROFILE_COLLECTION
+    date_ = str(mark["for_birthdate"])[:10]
+    done = await db[STUDENT_PROFILE_COLLECTION].update_one(
+        {"id": profile_id, WAITS_FIELD: mark},
+        {"$set": {**adult, "birthdate": date_, SUPPORT_SET_FIELD: date_, f"{WAITS_FIELD}.started": adult["updated_at"]},
+         "$unset": {AGE_BASIS_FIELD: ""}})
+    return done.matched_count == 1
+
+
+async def clear_mark(db, profile_id: str, mark: Dict[str, Any]) -> None:
+    """The step is done. Only this mark: a newer correction's stays."""
+    from core.minor_safety import STUDENT_PROFILE_COLLECTION
+    await db[STUDENT_PROFILE_COLLECTION].update_one(
+        {"id": profile_id, f"{WAITS_FIELD}.since": mark["since"], f"{WAITS_FIELD}.rider_id": mark["rider_id"]},
+        {"$unset": {WAITS_FIELD: ""}})
+
+
+async def lift_agreeing_accounts(db, profile: Dict[str, Any], mark: Dict[str, Any]) -> List[str]:
+    """With no adulthood case to do it (the switch off, or a case already completed): the profile's own accounts that
+    agree only by their date (account_agrees) get the adult band too, so what the check counted on is true."""
+    from core import adulthood
+    lifted: List[str] = []
+    for uid in await adulthood.rider_user_ids(db, profile):
+        if await account_agrees(db, uid, (profile["id"], mark["for_birthdate"])):
+            done = await db.users.update_one({"id": uid, "minor_status": MINOR_STATUS_MINOR_13_TO_17},
+                                             {"$set": {"minor_status": MINOR_STATUS_ADULT}})
+            lifted += [uid] if done.matched_count else []
+    return lifted
 
 
 async def account_agrees(db, account_id: str, step: Optional[tuple]) -> bool:
     """One rule for the route's check before the step and the sweep's still_waits (the lead's reviewer on 3b5a6179,
     SF-3): an account stored 13 to 17 agrees with a move to adult only when it is the step profile's own rider account
-    (adulthood.rider_user_ids, so the case lifts its band), its own readable date says adult, and that date is the one
-    the step is for. step: (the step profile's id, the date it is for)."""
+    (adulthood.rider_user_ids, so the step lifts its band: its case, or lift_agreeing_accounts), its own readable date
+    says adult, and that date is the one the step is for. step: (the step profile's id, the date it is for)."""
     from core import adulthood
-    if not step or not step[0] or not adulthood.enabled():
-        # With adulthood off no case runs, so nothing lifts the account's band: it doesn't agree, and the step waits
-        # (the lead's reviewer on a7f8b6c4: round 5, 1).
+    if not step or not step[0]:
         return False
     from core.minor_safety import STUDENT_PROFILE_COLLECTION
     profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(step[0])}, {"_id": 0})
@@ -528,7 +583,31 @@ async def records_that_disagree(db, rider_after: Dict[str, Any], new_status: str
             band = record_band(account)
             if band in _RANK and _RANK[band] < _RANK[new] and not await account_agrees(db, str(account["id"]), step):
                 out.append({"kind": "account", "id": account.get("id"), "minor_status": band})
+    for other in await other_rows_for(db, rider_after):
+        band = band_now(other)
+        if band in _RANK and new in _RANK and _RANK[band] < _RANK[new]:
+            out.append({"kind": "rider", "id": other.get("id"), "minor_status": band})
     return out
+
+
+async def other_rows_for(db, rider: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Every other current rider row for the same person (the sixth round, F4): tied to the same profile in the same
+    barn, or naming an account that is theirs (one this row names, or the profile's own login)."""
+    from core import adulthood
+    from core.minor_communication import _RIDER_USER_FIELDS
+    from core.rider_access import is_live_record
+    fields = [f for f in _RIDER_USER_FIELDS if f != "id"]
+    accounts = {str(rider[f]) for f in fields if rider.get(f)}
+    profile, _broken = await tied_profile(db, rider)
+    match: List[Dict[str, Any]] = []
+    if profile:
+        accounts |= set(await adulthood.rider_user_ids(db, profile))
+        match.append({"student_profile_id": profile["id"], "barn_id": rider.get("barn_id")})
+    match += [{f: {"$in": sorted(accounts)}} for f in fields] if accounts else []
+    if not match:
+        return []
+    rows = await db.riders.find({"$or": match, "id": {"$ne": rider.get("id")}}, {"_id": 0}).to_list(50)
+    return [row for row in rows if is_live_record(row)]
 
 
 async def tell_after_support(db, rider: Dict[str, Any], change: Dict[str, Any], *, before: Before,

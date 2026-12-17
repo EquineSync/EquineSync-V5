@@ -421,7 +421,7 @@ def test_a_profile_whose_adulthood_fails_never_stops_the_notices_and_is_noted(on
 
     async def broken(db_, profile_id, **kwargs):
         raise RuntimeError("adulthood store hiccup")
-    monkeypatch.setattr(birthdate_corrections, "_come_of_age_one", broken)
+    monkeypatch.setattr(birthdate_corrections, "come_of_age_one", broken)
 
     async def check(db):
         await _seed(db)

@@ -92,42 +92,29 @@ def build_router(*, db, get_current_user) -> APIRouter:
         written evidence note for a change the barn may not make (a looser band, or the next birthday boundary brought
         within a year, judged from the band the app reads now); a required audit row before the change; and every
         guardian who may be told is told. The record's linked profile and account keep their own age: where they
-        differ, the age readers keep the stricter (support corrects an account on the route above)."""
+        differ, the age readers keep the stricter (support corrects an account on the route above).
+
+        A move to 18 or over changes the row now and the profile only once every other record agrees: "adulthood_step"
+        says "done" or "waiting", and the same request again, while it waits, is the retry."""
         require_platform_role(user, *corrections.CORRECTION_ROLES)
         privileged_session.enforce_step_up(user)
         from core import barn_age_corrections as rider_ages
         from core import rider_access
-        from core.minor_safety import STUDENT_PROFILE_COLLECTION
         rider = await db.riders.find_one({"id": rider_id}, {"_id": 0})
         if not rider or not rider_access.is_live_record(rider):
             raise HTTPException(404, "Rider not found")   # an ended record is refused, as an ended account is
         await rider_ages.refuse_support_target(db, user, rider)
-        before = await rider_ages.before_for(db, rider)
-        profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0}) \
-            if rider.get("student_profile_id") else None
+        # A tie to a profile this row has no claim on (another barn's, ended, not exactly one) is never followed: that
+        # person's profile, login, links and guardians are left alone and stay out of the answer and the audit row.
+        profile, tie_broken = await rider_ages.tied_profile(db, rider)
+        seen = rider_ages.without_broken_tie(rider) if tie_broken else rider
+        before = await rider_ages.before_for(db, seen)
         from core import adulthood
-        case = await adulthood.case_for(db, str(profile["id"])) if profile else None
         change = rider_ages.support_plan(rider, before, birthdate=body.birthdate, reason=body.reason,
-                                         evidence_note=body.evidence_note, profile=profile,
-                                         profile_case_completed=(case or {}).get("status") == adulthood.COMPLETED)
+                                         evidence_note=body.evidence_note, profile=profile, tie_broken=tie_broken)
         guardians_mid = None
-        # The coming-of-age step's profile: the row's own, corrected or not (the lead's reviewer on #1512: an ageless
-        # profile's guardians are released too, and told so). It waits while any other record the age readers consult
-        # stays stricter, or that read fails; the wait is marked on a corrected profile in the same transaction as its
-        # date, so adulthood.sweep leaves it until those records agree.
-        step_profile_id = (change["profile"] or {}).get("id") or \
-            (str(rider["student_profile_id"]) if rider.get("student_profile_id") else None)
+        step_profile_id = profile["id"] if profile else None
         waits_for = None
-        if change["to_adult"] and step_profile_id:
-            try:
-                stricter = await rider_ages.records_that_disagree(db, {**rider, **change["update"]}, change["minor_status"],
-                                                                  skip_profile_ids=(step_profile_id,),
-                                                                  step=(step_profile_id, change["update"]["birthdate"]))
-            except Exception:
-                stricter = None
-            if stricter is None or stricter:
-                waits_for = stricter if stricter is not None else "unread"
-                rider_ages.mark_waiting(change, rider_id)
         async with audit.required_action(
                 action=rider_ages.SUPPORT_AUDIT_ACTION, user=user, request=request, resource_type="rider",
                 resource_id=rider_id,
@@ -142,40 +129,38 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           "new_birthdate": change["update"]["birthdate"], "new_minor_status": change["minor_status"],
                           "reason": change["reason"], "evidence_note": change["evidence_note"],
                           "loosens": change["loosens"],
-                          "account_unlinked": "account_user_id" in change["update"]}) as act:
+                          "account_unlinked": "account_user_id" in change["update"],
+                          **({"profile_link": "not a current profile at this barn: left alone"} if tie_broken else {})}) as act:
             act.effect_started()   # R-420-02: the write can commit even if its acknowledgement is lost
-            if not await rider_ages.apply_support(db, rider, change):
+            try:
+                applied = await rider_ages.apply_support(db, rider, change)
+            except adulthood.CaseCompleting:
+                act.external_started_at = None   # the transaction wrote nothing: a plain refusal
+                raise HTTPException(409, "This rider's move to 18 or over is being completed right now. Try again in a "
+                                         "few minutes.") from None
+            if not applied:
                 act.external_started_at = None   # matched nothing, so nothing was written: a plain refusal
                 raise HTTPException(409, "This rider's record changed meanwhile. Read it again and retry.")
-            after_row = {**rider, **change["update"]}
+            after_row = {**seen, **change["update"]}
             try:   # the guardians just after the write, before the coming-of-age step (as on the account route)
                 guardians_mid = await rider_ages.guardians_for_rider(db, after_row)
             except Exception:
                 guardians_mid = None   # told nobody from this read; the counts row says failed
             came_of_age = []
-            if waits_for is not None:
-                act.note(adulthood_waits_for=waits_for)
-            elif change["to_adult"] and step_profile_id:
-                # Read again right before the step (the lead's notes, N1): a stricter record that appeared since the
-                # check before the write makes it wait too, and the profile is marked so the sweep waits as well.
-                try:
-                    again = await rider_ages.records_that_disagree(
-                        db, after_row, change["minor_status"], skip_profile_ids=(step_profile_id,),
-                        step=(step_profile_id, change["update"]["birthdate"]))
-                except Exception:
-                    again = None
-                if again is None or again:
-                    waits_for = again if again is not None else "unread"
+            if change["to_adult"] and step_profile_id:
+                # What an 18th birthday does (the lead's review of #1512), only for this correction's own date, and only
+                # once every other record agrees: the step reads them itself. Until then the profile waits, unchanged.
+                came_of_age = await corrections.come_of_age_profiles(db, [step_profile_id],
+                                                                     expect_birthdate=change["update"]["birthdate"])
+                waits_for = next((row["waits_for"] for row in came_of_age
+                                  if row.get("skipped") == corrections.WAITS_SKIP), None)
+                if waits_for is not None:
                     act.note(adulthood_waits_for=waits_for)
-                    if change["profile"]:
-                        await rider_ages.mark_waiting_now(db, change["profile"]["id"], rider_id,
-                                                          change["update"]["birthdate"])
-                else:
-                    # What an 18th birthday does (the lead's review of #1512); guarded on this correction's date when
-                    # it corrected the profile (CodeRabbit).
-                    came_of_age = await corrections.come_of_age_profiles(
-                        db, [step_profile_id],
-                        expect_birthdate=change["update"]["birthdate"] if change["profile"] else None)
+                    came_of_age = []
+            step_done = bool(came_of_age) and all(corrections.step_done(row) for row in came_of_age)
+            undone = {k: v for k, v in (change.get("undone") or {}).items() if v}
+            if undone:
+                act.note(adulthood_undone=undone)
             released = corrections.released_by(came_of_age)
             came_of_age = corrections.without_released(came_of_age)
             if came_of_age:
@@ -183,20 +168,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if any(row.get("error") for row in came_of_age):
                 act.outcome_override = "uncertain"   # the date is written; the adulthood step did not complete
             try:   # read after the write: a failure here must not make the committed correction read uncertain
-                disagree = await rider_ages.records_that_disagree(db, {**rider, **change["update"]},
-                                                                  change["minor_status"],
+                disagree = await rider_ages.records_that_disagree(db, after_row, change["minor_status"],
                                                                   step=(step_profile_id, change["update"]["birthdate"]))
             except Exception:
                 import logging
                 logging.getLogger(__name__).exception("linked records of rider %s not read after a correction", rider_id)
                 disagree = None
             act.note(linked_records_disagree=disagree)
+            invite_again = await corrections.guardians_to_invite_again(db, change)
+            if invite_again:
+                act.note(guardian_links_not_restored=invite_again)
         # A move to adult whose coming-of-age step did not run in full (waited, skipped for a newer correction, or
         # failed) has not ended anyone's access, so its words are the cautious ones too.
-        step_incomplete = bool(change["to_adult"]) and (
-            not came_of_age or any(row.get("skipped") or row.get("error") for row in came_of_age))
+        step_incomplete = bool(change["to_adult"]) and not step_done
         # Unread (None): the cautious words, never "now recorded as" (the lead's review of #1512).
-        notice = await rider_ages.tell_after_support(db, rider, change, before=before,
+        notice = await rider_ages.tell_after_support(db, seen, change, before=before,
                                                      guardians_before=guardians_mid, corrected_by=user,
                                                      released=released,
                                                      disagree=disagree is None or bool(disagree) or step_incomplete)
@@ -205,7 +191,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await hlc_notices.an_age_was_recorded(db, user_ids=[rider.get(field) for field in _RIDER_USER_FIELDS])
         return {"ok": True, "rider_id": rider_id, "birthdate": change["update"]["birthdate"],
                 "minor_status": change["minor_status"], "notified": notice["told"],
-                "profile_corrected": bool(change["profile"]), "linked_records_disagree": disagree,
-                "adulthood": came_of_age}
+                "profile_corrected": bool((change["profile"] or {}).get("corrected")) or step_done,
+                "linked_records_disagree": disagree, "adulthood": came_of_age,
+                "adulthood_step": ("done" if step_done else "waiting") if change["to_adult"] and step_profile_id else None,
+                "adulthood_undone": undone,
+                "guardian_access": corrections.INVITE_AGAIN if invite_again else None}
 
     return router

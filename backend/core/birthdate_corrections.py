@@ -121,8 +121,11 @@ async def barn_record_holds_age(db, target: Dict[str, Any]) -> bool:
     match = [{field: uid} for field in _STUDENT_USER_FIELDS]
     if target.get("student_profile_id"):
         match.append({"id": str(target["student_profile_id"])})
+    # A profile with support's waiting mark is support's open entry: its own date is the one being corrected.
+    from core.barn_age_corrections import mark_stands
     for profile in await db[STUDENT_PROFILE_COLLECTION].find({"$or": match}, {"_id": 0}).to_list(50):
-        if _holds_age(profile) and not support_entry(profile) and not await _age_from_a_correction(db, profile):
+        if _holds_age(profile) and not support_entry(profile) and not await _age_from_a_correction(db, profile) \
+                and not await mark_stands(db, profile):
             return True
     for rider in await db.riders.find({"$or": [{field: uid} for field in _RIDER_USER_FIELDS]}, {"_id": 0}).to_list(50):
         linked = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0}) \
@@ -134,7 +137,7 @@ async def barn_record_holds_age(db, target: Dict[str, Any]) -> bool:
                    and normalize_minor_status(rider.get("minor_status")) in (MINOR_STATUS_ADULT, MINOR_STATUS_UNKNOWN))
         if _holds_age(rider) and not settled and not support_entry(rider):
             return True
-        if _holds_age(linked) and not from_correction and not support_entry(linked):
+        if _holds_age(linked) and not from_correction and not support_entry(linked) and not await mark_stands(db, linked):
             return True
     return False
 
@@ -213,37 +216,57 @@ async def come_of_age(db, target: Dict[str, Any], *, today=None) -> List[Dict[st
 async def come_of_age_profiles(db, profile_ids: List[str], *, today=None,
                                expect_birthdate: Optional[str] = None) -> List[Dict[str, Any]]:
     """come_of_age for these profiles (also support's rider-record route, for the profile it corrects).
-    expect_birthdate: the date the caller's correction wrote. A profile whose date has changed since (a newer correction
-    landed between the write and this step) is left as that newer correction set it (CodeRabbit on #1512)."""
+    expect_birthdate: the date the caller's correction left waiting. A profile waiting for another date since (a newer
+    correction landed between the write and this step) is left as that newer correction set it (CodeRabbit on #1512)."""
     from core import minor_safety
     today = today or minor_safety._today_utc()
     done: List[Dict[str, Any]] = []
     for profile_id in profile_ids:
         try:
-            done.append(await _come_of_age_one(db, profile_id, today=today, expect_birthdate=expect_birthdate))
+            done.append(await come_of_age_one(db, profile_id, today=today, expect_birthdate=expect_birthdate))
         except Exception as exc:   # one profile never stops the others; the outcome names it (uncertain)
             logger.exception("adulthood for profile %s after a birthdate correction did not complete", profile_id)
             done.append({"student_profile_id": profile_id, "error": type(exc).__name__})
     return [row for row in done if row]
 
 
-async def _come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Optional[str] = None) -> Optional[Dict[str, Any]]:
+WAITS_SKIP = "waits_for_records"
+
+
+async def come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """The step for one profile: support's two routes and adulthood.sweep all run it here. A profile waiting for a
+    support correction (barn_age_corrections.WAITS_FIELD) is finished on that correction's date, whoever asks, once
+    every other record agrees; otherwise it stays as it is and the row says so. A profile whose own date can be read
+    and says minor is left alone: its guardian access doesn't end because an account's date changed."""
     from core import adulthood, minor_safety
+    from core import barn_age_corrections as rider_ages
     profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": profile_id}, {"_id": 0})
     if not profile:
         return None
-    changed = {"student_profile_id": profile_id, "skipped": "birthdate_changed_meanwhile"}
-    if expect_birthdate is not None and profile.get("birthdate") != expect_birthdate:
-        return changed
+
+    def skipped(why: str, **more: Any) -> Dict[str, Any]:
+        return {"student_profile_id": profile_id, "skipped": why, **more}
+
+    mark = None
+    if profile.get(rider_ages.WAITS_FIELD) is not None:
+        state, records = await rider_ages.waiting_state(db, profile)
+        if state == rider_ages.WAITS:
+            return skipped(WAITS_SKIP, waits_for=records)
+        if state == rider_ages.READY:
+            mark = profile[rider_ages.WAITS_FIELD]
+        elif not await adulthood.drop_waiting_mark(db, profile):
+            return skipped("birthdate_changed_meanwhile")
+    if expect_birthdate is not None and (mark or {}).get("for_birthdate") != expect_birthdate:
+        return skipped("birthdate_changed_meanwhile")
+    own = minor_status_from_birthdate(profile.get("birthdate"), as_of=today)
+    if mark is None and own not in (MINOR_STATUS_ADULT, MINOR_STATUS_UNKNOWN):
+        return skipped("profile_date_says_minor")
     # The guardians whose link this step itself ends are told so (the lead's reviewer on #1512): read before and after.
     standing = await _active_guardian_ids(db, profile_id)
-    # The step runs now, so a support correction's "waits" mark (barn_age_corrections.WAITS_FIELD) is done with.
-    from core.barn_age_corrections import WAITS_FIELD
-    if profile.get(WAITS_FIELD):
-        # Only the mark this step read: one a newer correction wrote meanwhile stays (round 5, 4).
-        await adulthood.drop_waiting_mark(db, profile)
-    if adulthood.enabled():
-        case = await adulthood.case_for(db, profile_id)
+    case = await adulthood.case_for(db, profile_id) if adulthood.enabled() else None
+    done_already = (case or {}).get("status") == adulthood.COMPLETED and mark is not None \
+        and minor_status_for_student(profile, as_of=today) == MINOR_STATUS_ADULT
+    if adulthood.enabled() and not done_already:
         stamp = datetime.now(timezone.utc).isoformat()
         if case is None:
             await adulthood._ensure_indexed(db)
@@ -259,20 +282,57 @@ async def _come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Opti
                 {"id": case["id"], "status": adulthood.SCHEDULED},
                 {"$set": {"adult_on": today.isoformat()},
                  "$push": {"history": {"action": "brought_forward", "reason": "birthdate_correction", "at": stamp}}})
+        elif case.get("status") == adulthood.COMPLETED and mark is not None:
+            # Completed once, and the profile reads a minor since: only a case scheduled again can be completed.
+            await adulthood.move_case(db, case, today, reason="birthdate_correction")
+            case = await adulthood.case_for(db, profile_id)
         outcome = await adulthood.complete(db, case["id"], today=today) if case else None
-        # None: another run holds the case ("completing") and the sweep finishes it.
+        # None: another run holds the case ("completing") and the sweep finishes it, or a record changed meanwhile.
         return {"student_profile_id": profile_id, "adulthood_case_id": (case or {}).get("id"),
                 "outcome": outcome if outcome is not None else "already_completing",
                 RELEASED_KEY: sorted(standing - await _active_guardian_ids(db, profile_id))}
-    now = datetime.now(timezone.utc).isoformat()
-    moved = await db[STUDENT_PROFILE_COLLECTION].update_one(
-        {"id": profile_id, **({"birthdate": expect_birthdate} if expect_birthdate is not None else {})},
-        {"$set": {"minor_status": MINOR_STATUS_ADULT, "minor_status_source": "birthdate_correction", "updated_at": now}})
-    if expect_birthdate is not None and not moved.matched_count:
-        return changed   # a newer correction landed after the read: its band stands, and so do the guardian links
+    adult = {"minor_status": MINOR_STATUS_ADULT, "minor_status_source": "birthdate_correction",
+             "updated_at": datetime.now(timezone.utc).isoformat()}
+    if mark is None:
+        await db[STUDENT_PROFILE_COLLECTION].update_one({"id": profile_id}, {"$set": adult})
+    else:
+        if not await rider_ages.record_waiting_date(db, profile_id, mark, adult):
+            return skipped("birthdate_changed_meanwhile")
+        await rider_ages.lift_agreeing_accounts(db, profile, mark)
+        profile = {**profile, "birthdate": mark["for_birthdate"]}
     revoked = await minor_safety.release_adult_guardian_links(db, {**profile, "minor_status": MINOR_STATUS_ADULT})
+    if mark is not None:
+        await rider_ages.clear_mark(db, profile_id, mark)   # last: until then the mark brings the step back
     return {"student_profile_id": profile_id, "guardian_links_ended": revoked,
             RELEASED_KEY: sorted(standing - await _active_guardian_ids(db, profile_id))}
+
+
+def step_done(row: Optional[Dict[str, Any]]) -> bool:
+    """Whether a step's row says the profile is recorded as 18 or over: not skipped, failed or held by another run."""
+    return bool(row) and not row.get("skipped") and not row.get("error") and row.get("outcome") != "already_completing"
+
+
+INVITE_AGAIN = ("Guardian access that ended when this rider was recorded as 18 or over isn't restored. The barn must invite "
+                "the guardian again.")
+
+
+async def guardians_to_invite_again(db, change: Dict[str, Any]) -> Optional[int]:
+    """After a correction from adult back to a minor: how many of the profile's guardian links had ended at adulthood
+    (or were left for billing or horse care only) and stay so. None when the correction was not that, or they can't be
+    read: the correction stands either way."""
+    from core import adulthood
+    from core.minor_safety import GUARDIAN_LINK_COLLECTION
+    profile = change.get("profile") or {}
+    if not profile.get("corrected") or change["minor_status"] == MINOR_STATUS_ADULT \
+            or profile.get("old_minor_status") != MINOR_STATUS_ADULT:
+        return None
+    try:
+        return await db[GUARDIAN_LINK_COLLECTION].count_documents(
+            {"student_profile_id": profile["id"], "$or": [{"revoked_reason": "minor_reached_18"},
+                                                          {"status": adulthood.LINK_CONTINUING}]})
+    except Exception:
+        logger.exception("ended guardian links of %s not read after a correction to a minor", profile.get("id"))
+        return None
 
 
 # The guardians a coming-of-age step released (user ids). Routes take it out of the row before noting or returning it.
