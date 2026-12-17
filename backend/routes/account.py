@@ -46,6 +46,7 @@ from core.account_lifecycle import (
     deletion_gate,
     export_user_data,
     find_linked_minor_profile,
+    portal_opens_here,
 )
 from core.permissions import require
 from core.stripe_client import stripe_client, stripe_key_mode, stripe_live_session_enabled, stripe_value
@@ -358,7 +359,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         summary = {**local["summary"],
                    "plans_to_cancel": [{"plan_tier_code": p["plan_tier_code"], "status": p["status"],
                                         "current_period_end": p["current_period_end"]} for p in personal_rows],
-                   "facility_plans": [{"plan_tier_code": p["plan_tier_code"], "status": p["status"]}
+                   "facility_plans": [{"plan_tier_code": p["plan_tier_code"], "status": p["status"],
+                                       "portal_opens_here": portal_opens_here(user, p["barn_id"])}
                                       for p in facility_rows]}
         return {**local, "stripe": personal_rows, "facility": facility_rows, "summary": summary, "stripe_read": True,
                 "open_checkouts": open_checkouts, "customers": sorted(customers), "key_live": key_live}
@@ -563,7 +565,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/account/deletion-check")
     async def deletion_check(user=Depends(get_current_user)):
         """What deleting this account would do, read before the person confirms: whether it may be deleted at all,
-        the card plans it would cancel, and the store subscriptions that keep charging."""
+        the card plans it would cancel, and the store subscriptions that keep charging. ``portal_available``: whether
+        the Stripe portal can be opened at all (a live key needs its self-service switch), for #1587's held screen,
+        which offers the portal only when it can open."""
+        portal = {"portal_available": stripe_live_session_enabled("portal")}
         # 21f: a held account reads as blocked before the person types anything, in the same words as the refusal.
         try:
             held = await deletion_holds(db, user)
@@ -573,7 +578,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # The same keys as every other reply (review of #1492), from the local rows: Stripe is not read for it.
             local = await deletion_billing_state(db, user)
             return {"decision": "block", "reason_code": REASON_DELETION_UNAVAILABLE, "message": HELD_MESSAGE,
-                    **local["summary"]}
+                    **local["summary"], **portal}
         gate = await deletion_gate(db, user)
         try:
             billing = await _billing_from_stripe(user)
@@ -582,16 +587,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             unresolved = isinstance(exc, StripeUnresolved)
             return {"decision": "block", "reason_code": REASON_STRIPE_UNRESOLVED if unresolved else REASON_STRIPE_UNREAD,
                     "message": STRIPE_UNRESOLVED_CHECK_MESSAGE if unresolved else STRIPE_UNREAD_CHECK_MESSAGE,
-                    **local["summary"]}
+                    **local["summary"], **portal}
         if gate["decision"] == "allow" and billing["facility"]:
             return {"decision": "block", "reason_code": REASON_FACILITY_PLAN_PAYER, "message": FACILITY_PLAN_CHECK_MESSAGE,
-                    **billing["summary"]}
-        cancel_available = stripe_live_session_enabled("portal")
-        if gate["decision"] == "allow" and billing["stripe"] and not cancel_available:
+                    **billing["summary"], **portal}
+        if gate["decision"] == "allow" and billing["stripe"] and not portal["portal_available"]:
             return {"decision": "block", "reason_code": REASON_SUBSCRIPTION_CANCEL_UNAVAILABLE,
-                    "message": CANCEL_UNAVAILABLE_CHECK_MESSAGE, **billing["summary"]}
+                    "message": CANCEL_UNAVAILABLE_CHECK_MESSAGE, **billing["summary"], **portal}
         return {"decision": gate["decision"], "reason_code": gate["reason_code"], "message": gate["message"],
-                **billing["summary"]}
+                **billing["summary"], **portal}
 
     @router.get("/account/deletion-preview")
     async def deletion_preview(user=Depends(get_current_user)):
