@@ -3100,6 +3100,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.service_requests.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Service request not found")
+        # #1780 (lead, #1700, 17 Dec): the delegator's reach too, before the status is read
+        await service_request_fence.require_decision_reach(db, user, "service_request:approve", existing)
         if existing.get("status") != "pending":
             raise HTTPException(409, f"Request is already {existing.get('status')}")
         now = _iso(_now_utc())
@@ -3176,9 +3178,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         require(user, "service_request:decline")
         # FD-27 (lead, #1700, 29 Nov 01:38Z): as for approval, a request on a fenced horse is an id that does not exist.
         scope = barn_filter(user, {"id": sr_id, **(await service_request_fence.decision_clause(db, user))})
-        existing = await db.service_requests.find_one(scope, {"_id": 0, "status": 1})
+        existing = await db.service_requests.find_one(scope, {"_id": 0, "status": 1, "horse_id": 1})
         if not existing:
             raise HTTPException(404, "Service request not found")
+        # #1780 (lead, #1700, 17 Dec): as for approval, with decline's own delegators
+        await service_request_fence.require_decision_reach(db, user, "service_request:decline", existing)
         if existing.get("status") != "pending":
             raise HTTPException(409, f"Request is already {existing.get('status')}")
         # A decline without a note says so; no reason is invented for it.
