@@ -93,15 +93,32 @@ class _Recording(_Stripe):
 def stripe(monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_account_off_loop")
     fake = _Recording()
-    built = []
+    built, served = [], []
 
     def _client(*args, **kwargs):
         built.append(kwargs)
-        return fake
+        return _Via(fake, kwargs.get("timeout"), served)
 
     monkeypatch.setattr("routes.account.stripe_client", _client)
-    fake.built = built
+    fake.built, fake.served = built, served
     return fake
+
+
+class _Via:
+    """The fake, as one built client serves it: each call is recorded with that client's timeout."""
+
+    def __init__(self, target, timeout, served, path=""):
+        self._target, self._timeout, self._served, self._path = target, timeout, served, path
+
+    def __getattr__(self, name):
+        attr = getattr(self._target, name)
+        path = f"{self._path}.{name}" if self._path else name
+        if callable(attr) and not isinstance(attr, type):
+            def _call(*args, **kwargs):
+                self._served.append((path.removeprefix("v1."), self._timeout))
+                return attr(*args, **kwargs)
+            return _call
+        return _Via(attr, self._timeout, self._served, path)
 
 
 def test_the_client_these_calls_use_has_a_bounded_timeout(client, isolated_app_database, stripe):
@@ -231,3 +248,22 @@ def test_the_pending_item_read_before_any_write_is_off_the_event_loop(client, is
     assert ("invoice_items.list", False) in stripe.calls
     assert [c for c in stripe.calls if c[1]] == []
     assert not _deleted(db, user) and stripe.pending_items == ["ii_fee"]
+
+
+def test_the_irreversible_writes_keep_the_client_they_had_and_every_read_is_bounded(
+        client, isolated_app_database, stripe):
+    """A cancel and a pending item's delete change Stripe for good, and a reply that comes after a cut-off would be
+    read as a failure: a deleted fee would then go unrecorded as waived. So those two keep the client they had (its
+    own wait and retries), still off the event loop; every read, and the expiry, has the bound."""
+    db = isolated_app_database
+    user, headers = _owner(client)
+    _plan(db, stripe, user)
+    stripe.open_sessions = ["cs_open"]
+    stripe.pending_items = ["ii_fee"]
+    assert _delete(client, headers).status_code == 200
+    bound = account_routes.STRIPE_CALL_TIMEOUT_SECONDS
+    writes = {"subscriptions.cancel", "invoice_items.delete"}
+    assert {name for name, _ in stripe.served} >= writes | {"subscriptions.list", "checkout.sessions.expire",
+                                                             "invoice_items.list"}
+    for name, timeout in stripe.served:
+        assert timeout == (None if name in writes else bound), (name, timeout)
