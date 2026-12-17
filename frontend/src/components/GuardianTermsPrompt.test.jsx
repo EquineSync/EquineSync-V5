@@ -47,6 +47,7 @@ test("one child is named, and agreeing sends both yeses and the versions shown",
   const prompt = await screen.findByTestId("guardian-terms-prompt");
   expect(prompt).toHaveTextContent("Agree to the Terms of Service and Privacy Policy for Ava's account");
   expect(prompt).toHaveTextContent(GUARDIAN_TERMS_INTRO);
+  expect(GUARDIAN_TERMS_INTRO).toContain("Nothing about their login changes while you decide.");
   fireEvent.click(screen.getByTestId("guardian-terms-toggle"));
   const row = screen.getByTestId("guardian-terms-row-sp_ava");
   expect(within(row).getByTestId("guardian-terms-state-sp_ava")).toHaveTextContent("Not agreed yet");
@@ -80,19 +81,57 @@ test("each child has its own boxes, and an earlier agreement says so in words", 
   expect(within(ben).getByRole("button", { name: "Agree for Ben" })).toBeDisabled();
 });
 
-test.each([
-  [409, { code: "legal_versions_changed", message: "We couldn't confirm you were shown the current Terms of Service and Privacy Policy. Reload the page, or update the app, to read them, then agree again." }],
-  [404, { code: "guardian_terms_not_listed", message: "This child isn't on your list. Reload the page to see the current list." }],
-])("a %s refusal shows the server's words and reads the list again", async (status, detail) => {
-  api.post.mockRejectedValue({ response: { status, data: { detail } } });
-  show();
-  fireEvent.click(await screen.findByTestId("guardian-terms-toggle"));
+const REFUSALS = {
+  409: { code: "legal_versions_changed", message: "We couldn't confirm you were shown the current Terms of Service and Privacy Policy. Reload the page, or update the app, to read them, then agree again." },
+  404: { code: "guardian_terms_not_listed", message: "This child isn't on your list. Reload the page to see the current list." },
+};
+
+function agreeForAva() {
   const row = screen.getByTestId("guardian-terms-row-sp_ava");
   fireEvent.click(within(row).getByLabelText(/Terms of Service .* for Ava/));
   fireEvent.click(within(row).getByLabelText(/Privacy Policy .* for Ava/));
   fireEvent.click(within(row).getByRole("button", { name: "Agree for Ava" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent(detail.message);
+}
+
+test.each([404, 409])("a %s refusal keeps the server's words in the reminder after the list is read again without the child", async (status) => {
+  api.post.mockRejectedValue({ response: { status, data: { detail: REFUSALS[status] } } });
+  api.get.mockResolvedValueOnce(listing([AVA])).mockResolvedValueOnce(listing([]));
+  show();
+  fireEvent.click(await screen.findByTestId("guardian-terms-toggle"));
+  agreeForAva();
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(screen.queryByTestId("guardian-terms-row-sp_ava")).toBeNull());
+  expect(screen.getByTestId("guardian-terms-prompt")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent(REFUSALS[status].message);
+});
+
+test("a refusal's words stay above the list when another child is still listed", async () => {
+  api.post.mockRejectedValue({ response: { status: 404, data: { detail: REFUSALS[404] } } });
+  api.get.mockResolvedValueOnce(listing([AVA, BEN])).mockResolvedValueOnce(listing([BEN]));
+  show();
+  fireEvent.click(await screen.findByTestId("guardian-terms-toggle"));
+  agreeForAva();
+  await waitFor(() => expect(screen.queryByTestId("guardian-terms-row-sp_ava")).toBeNull());
+  expect(screen.getByTestId("guardian-terms-row-sp_ben")).toBeInTheDocument();
+  expect(screen.getByTestId("guardian-terms-notice")).toHaveTextContent(REFUSALS[404].message);
+});
+
+test("a list that can't be read again keeps what was on screen", async () => {
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: REFUSALS[409] } } });
+  api.get.mockResolvedValueOnce(listing([AVA])).mockRejectedValueOnce({ response: { status: 503 } });
+  show();
+  fireEvent.click(await screen.findByTestId("guardian-terms-toggle"));
+  agreeForAva();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(screen.getByTestId("guardian-terms-row-sp_ava")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent(REFUSALS[409].message);
+});
+
+test("a list that can't be read the first time shows nothing", async () => {
+  api.get.mockRejectedValue({ response: { status: 503 } });
+  show();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  expect(screen.queryByTestId("guardian-terms-prompt")).toBeNull();
 });
 
 test("a failure with no words of its own says to try again, and keeps the boxes", async () => {
