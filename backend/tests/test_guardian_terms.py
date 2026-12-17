@@ -154,6 +154,8 @@ def test_the_account_read_says_so_only_while_both_switches_are_on(client, isolat
         assert me["guardian_terms"] is True
     else:
         assert "guardian_terms" not in me
+    # #2091: a person with no colors chosen is offered the choice; both flags come together when both apply.
+    assert me["choose_look"] is True
 
 
 # ------------------------------------------------------------------ who is asked, and for whom
