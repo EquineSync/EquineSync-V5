@@ -120,7 +120,8 @@ it.each([
   await show(page, items, record);
   await userEvent.click(within(rowB(list, items)).getByRole("button"));
   const panel = within(screen.getByRole("button", { name: "Close" }).closest("aside"));
-  const shown = await panel.findByText((_, el) => [...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim() === value));
+  // Not the title: that shows the id only until the record arrives.
+  const shown = await panel.findByText((_, el) => !el.matches("[tabindex]") && [...el.childNodes].some((n) => n.nodeType === 3 && n.data.trim() === value));
   expect(shown.closest("button")).toBeNull();
 });
 
