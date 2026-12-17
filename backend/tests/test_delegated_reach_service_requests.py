@@ -3,10 +3,10 @@ further than the delegator's own, for approving and declining a service request.
 
 With ``IDENTITY_FEATURES=delegated_reach``, a decision on a request about a horse needs that action's own capability
 (``service_request:approve`` or ``service_request:decline``) for that horse (``core.delegation.holds_for_horse``):
-by the decider's own role, or from a delegator who holds it for that horse now, their own delegators followed. That holds for
-the REST routes, for the editor's decision commands, and for reading and retrying an arena decision's notice, which go
-by the capability of the decision that was saved. A reach refusal is ``require``'s 403, before the request's status is
-read: the request is still on the delegate's list.
+by the decider's own role, or from a delegator who holds it for that horse now, their own delegators followed. That
+holds for the REST routes, for the editor's decision commands, and for reading and retrying an arena decision's
+notice, which go by the capability of the decision that was saved. A reach refusal is ``require``'s 403, before the
+request's status is read: the request is still on the delegate's list.
 
 The decider's own removal (FD-27) stays as #1787 made it, switch on or off: an id that does not exist (404; the editor
 409), checked first, so a removed person never gets the 403. A horse the decider owns is never fenced from them through
