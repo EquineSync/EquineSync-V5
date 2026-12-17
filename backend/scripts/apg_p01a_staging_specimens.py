@@ -77,6 +77,8 @@ FORBIDDEN_RESPONSE_KEYS = frozenset({
     "provider_brought_in", "invited_via_grant_id",  # founder 21m: how a provider was brought in, kept server-side
     "signup_consent",  # #1587: the agreement receipt and the IP it holds
     "terms_acceptance",  # #1587 PR 5a: an agreement given at sign-in, and its IP
+    # #1588: agreements to the emergency vet Authorization Record disclaimer, and their IP
+    "emergency_vet_disclaimer_full", "emergency_vet_disclaimer_short",
 })
 EVIDENCE_REDACT_KEYS = {"token", "access_token", "refresh_token", "authorization", "challenge", "set-cookie"}
 

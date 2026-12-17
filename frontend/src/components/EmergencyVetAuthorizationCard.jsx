@@ -7,6 +7,7 @@ import { Stethoscope } from "lucide-react";
 import { toast } from "sonner";
 import { fmtDate } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
+import VetDisclaimerGate from "./VetDisclaimerGate";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[15px]";
 // A site can briefly serve a newer frontend with the previous API. Its stale
@@ -80,10 +81,14 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
     catch (err) { toast.error(err?.response?.data?.detail || "Could not save"); }
     finally { setBusy(false); }
   };
+  // #1588: the record shows once the person has agreed to its disclaimer; until then only its heading does.
+  const heading = <div><div className="label-eyebrow mb-1">Emergency vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Authorization Record</h3></div>;
   return (
+    <VetDisclaimerGate testid="emergency-authorization-disclaimer"
+      frame={(inner) => <Card className={className} data-testid="emergency-authorization-gated">{heading}<div className="mt-3">{inner}</div></Card>}>
     <Card className={className} data-testid="emergency-authorization-card">
       <div className="flex items-start justify-between gap-3">
-        <div><div className="label-eyebrow mb-1">Emergency vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Authorization Record</h3></div>
+        {heading}
         {data.set && <StatusPill tone={data.authorized ? "success" : "warning"}>{data.authorized ? "authorized" : "reach owner first"}</StatusPill>}
       </div>
       {!settled && <CareEditorStatus editor={editor} />}
@@ -113,5 +118,6 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
         </form>
       )}
     </Card>
+    </VetDisclaimerGate>
   );
 }
