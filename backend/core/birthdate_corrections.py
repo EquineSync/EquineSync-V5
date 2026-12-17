@@ -272,6 +272,13 @@ async def come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Optio
     # The guardians whose link this step itself ends are told so (the lead's reviewer on #1512): read before and after.
     standing = await _active_guardian_ids(db, profile_id)
     case = await adulthood.case_for(db, profile_id) if adulthood.enabled() else None
+    if (case or {}).get("status") == adulthood.COMPLETED and mark is not None:
+        now_ = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": profile_id}, {"_id": 0}) or {}
+        if now_.get(rider_ages.WAITS_FIELD) is None and minor_status_for_student(now_, as_of=today) == MINOR_STATUS_ADULT:
+            # Another run finished this step after this one read the profile: never open the case again.
+            return {"student_profile_id": profile_id, "adulthood_case_id": case["id"],
+                    "outcome": case.get("outcome") or adulthood.COMPLETED,
+                    RELEASED_KEY: sorted(standing - await _active_guardian_ids(db, profile_id))}
     done_already = (case or {}).get("status") == adulthood.COMPLETED and mark is not None \
         and minor_status_for_student(profile, as_of=today) == MINOR_STATUS_ADULT
     if adulthood.enabled() and not done_already:

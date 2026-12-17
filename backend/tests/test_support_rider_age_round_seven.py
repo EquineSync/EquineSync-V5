@@ -245,6 +245,10 @@ def test_a_retry_leaves_a_row_or_login_corrected_to_a_minor_since_and_lists_it(o
 
 # --- a waiting change never delays the birthday the profile's own date gives -----------------------------------------
 
+RIDER_WORDS = ("{on} {day} your account becomes an adult account. Guardian access ends {then}, except billing or horse care "
+               "a guardian chooses to continue. You can end that at any time.")
+
+
 def _turns_18(days):
     """A date of birth whose 18th birthday is this many days from today."""
     on_ = adulthood.today_utc() + timedelta(days=days)
@@ -279,7 +283,7 @@ def test_a_waiting_profile_still_gets_its_birthday_notices_in_words_that_fit_the
         assert told["summary"] == (f"Guardian access for this rider ends by {day}, except billing or horse care a guardian "
                                    "chooses to continue. The rider can end that at any time.")
         [rider] = await _notes(db, "kid-1", "adulthood_notice_30")
-        assert rider["summary"] == f"By {day} your account becomes an adult account. Your guardian has been told too."
+        assert rider["summary"] == RIDER_WORDS.format(on="By", day=day, then="by then")
         assert MARK in await _profile(db) and await _link_status(db) == "active"
     run_db(check)
 
@@ -428,3 +432,222 @@ def test_waiting_wins_over_replaced_and_replaced_over_done():
     answer = birthdate_corrections.step_answer
     assert answer([done, replaced, waiting]) == "waiting" and answer([replaced, {"error": "X"}]) == "waiting"
     assert answer([done, replaced]) == "replaced" and answer([done, minors]) == "done" and answer([minors]) is None
+
+
+# --- the birthday notices and a guardian under a protected report ----------------------------------------------------
+
+async def _due_notice(db, waiting):
+    """Their 18th birthday is 20 days away; a login, and two guardians."""
+    born = _turns_18(20)
+    if waiting:
+        await _waits_on_its_login(db, born)
+        await db.notifications.delete_many({})
+    else:
+        await _seed(db)
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"birthdate": born}})
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"birthdate": born}})
+        await _login(db, years=15, band=TEEN)
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": born}})
+    await db.users.insert_one({"id": "par-2", "role": "parent", "barn_id": "barn-1", "full_name": "Other Parent",
+                               "account_status": "active"})
+    link = await db.guardian_links.find_one({"id": "gl-1"}, {"_id": 0})
+    await db.guardian_links.insert_one({**link, "id": "gl-2", "guardian_user_id": "par-2"})
+
+
+async def _reported(db, profile_id):
+    """An open protected report about par-1; stu-2 is another profile of the same login, with no age of its own."""
+    if profile_id == "stu-2":
+        await db.student_profiles.insert_one({"id": "stu-2", "barn_id": "barn-1", "display_name": "Sam Rider",
+                                              "linked_user_id": "kid-1", "status": "lesson_ready"})
+    await db.safeguarding_reports.insert_one({"id": "rep-1", "student_profile_id": profile_id, "barn_id": "barn-1",
+                                              "about_user_id": "par-1", "guardian_notice_exception": True, "status": "open"})
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+@pytest.mark.parametrize("named", ["stu-1", "stu-2"])
+def test_a_withheld_guardian_gets_no_birthday_notice_and_the_others_do(on, waiting, named, audit_rows):
+    async def check(db):
+        await _due_notice(db, waiting)
+        await _reported(db, named)
+        assert (await adulthood.sweep(db))["failed"] == 0
+        assert not await _notes(db, "par-1", "adulthood_notice_30")
+        assert len(await _notes(db, "par-2", "adulthood_notice_30")) == 1
+        assert len(await _notes(db, "kid-1", "adulthood_notice_30")) == 1
+        case = await adulthood.case_for(db, "stu-1")
+        assert list(case["notices"]) == ["d30"]
+        assert "par-1" not in str(adulthood.view_for(case, audience="management"))
+    run_db(check)
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+@pytest.mark.parametrize("guardian", ["withheld", "ordinary", "none"])
+def test_the_rider_reads_the_same_words_whoever_was_told(on, waiting, guardian, audit_rows):
+    async def check(db):
+        await _due_notice(db, waiting)
+        await db.guardian_links.delete_one({"id": "gl-2"})
+        if guardian == "withheld":
+            await _reported(db, "stu-1")
+        elif guardian == "none":
+            await db.guardian_links.delete_many({})
+        for _hour in range(2):
+            await adulthood.sweep(db)
+        day = (adulthood.today_utc() + timedelta(days=20)).isoformat()
+        [note] = await _notes(db, "kid-1", "adulthood_notice_30")
+        assert note["summary"] == RIDER_WORDS.format(on="By" if waiting else "On", day=day,
+                                                     then="by then" if waiting else "then")
+        assert list((await adulthood.case_for(db, "stu-1"))["notices"]) == ["d30"]   # sent, whoever was told
+    run_db(check)
+
+
+@pytest.mark.parametrize("waiting", [False, True])
+def test_a_birthday_notice_waits_for_the_next_sweep_when_the_withholding_cannot_be_read(on, monkeypatch, waiting, audit_rows):
+    from core import safeguarding
+    real = safeguarding.guardian_notice_exceptions
+
+    async def fails(*_a, **_k):
+        raise RuntimeError("no answer")
+
+    async def check(db):
+        await _due_notice(db, waiting)
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", fails)
+        assert (await adulthood.sweep(db))["failed"] == 1
+        assert await db.notifications.count_documents({"event_type": "adulthood_notice_30"}) == 0
+        assert (await adulthood.case_for(db, "stu-1"))["notices"] == {}
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", real)
+        for _hour in range(2):
+            assert (await adulthood.sweep(db))["failed"] == 0
+        for person in ("par-1", "par-2", "kid-1"):
+            assert len(await _notes(db, person, "adulthood_notice_30")) == 1, person
+    run_db(check)
+
+
+def test_a_guardian_withheld_through_another_profile_is_not_told_the_wait_ended(on, audit_rows):
+    async def check(db):
+        await _due_notice(db, True)
+        await _reported(db, "stu-2")
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(30), "minor_status": "adult"}})
+        await adulthood.sweep(db)
+        assert await _link_status(db) == "revoked"
+        assert not await _notes(db, "par-1", "adulthood_wait_ended")
+        assert len(await _notes(db, "par-2", "adulthood_wait_ended")) == 1
+    run_db(check)
+
+
+# --- the review at 81dc3370 -----------------------------------------------------------------------------------------
+
+def test_with_adulthood_off_no_birthday_is_made_and_the_login_still_holds_the_change(monkeypatch, audit_rows):
+    """With the switch off, nothing on main writes an 18th birthday. The profile's old date passed 18 and it still says
+    13 to 17, as its login does: the change waits, rather than end the guardian's link and leave the login a minor."""
+    async def check(db):
+        monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
+        old = _turns_18(-1)
+        await _seed(db)
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"birthdate": old, "minor_status": TEEN}})
+        await db.riders.update_one({"id": "rider-1"}, {"$set": {"birthdate": old, "minor_status": TEEN}})
+        await _login(db, years=15, band=TEEN)
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": old}})
+        resp = await _call(db, PA, "rider-1", {"birthdate": _born(30), **ADULT})
+        assert resp.json()["adulthood_step"] == "waiting", resp.text
+        prof = await _profile(db)
+        assert (prof["birthdate"], prof["minor_status"]) == (old, TEEN) and MARK in prof
+        assert await _link_status(db) == "active"
+        assert (await db.users.find_one({"id": "kid-1"}))["minor_status"] == TEEN
+    run_db(check)
+
+
+def test_a_case_claimed_and_then_held_goes_back_so_support_can_still_correct_the_rider(on, monkeypatch, audit_rows):
+    """The step claimed the case and stopped before its first write. The login is then corrected to 15, so the change
+    waits: the case must not stay "completing", which would refuse every correction and answer."""
+    async def stops(*_a, **_k):
+        raise RuntimeError("the server stopped")
+    real = rider_ages.record_waiting_date
+
+    async def check(db):
+        await _seed(db)
+        born, day = _turns_18(20), (adulthood.today_utc() + timedelta(days=20)).isoformat()
+        for rows, rid in ((db.student_profiles, "stu-1"), (db.riders, "rider-1")):
+            await rows.update_one({"id": rid}, {"$set": {"birthdate": born}})
+        await _login(db, years=30, band="adult")
+        monkeypatch.setattr(rider_ages, "record_waiting_date", stops)
+        await _call(db, PA, "rider-1", {"birthdate": _born(30), **ADULT})
+        monkeypatch.setattr(rider_ages, "record_waiting_date", real)
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(15), "minor_status": TEEN}})
+        await adulthood.sweep(db)
+        assert (await adulthood.case_for(db, "stu-1"))["status"] == adulthood.COMPLETING   # it may still be running
+        await _stale(db)
+        await adulthood.sweep(db)
+        case = await adulthood.case_for(db, "stu-1")
+        assert (case["status"], case["adult_on"]) == (adulthood.SCHEDULED, day), case
+        assert len(await _notes(db, "par-1", "adulthood_notice_30")) == 1
+        down = await _call(db, PA, "rider-1", {"birthdate": _born(15), "reason": REASON})
+        assert down.status_code == 200 and await _link_status(db) == "active", down.text
+    run_db(check)
+
+
+def test_a_case_whose_wait_ended_before_it_was_put_back_keeps_its_answers(on, audit_rows):
+    async def check(db):
+        await _seed(db)
+        day = (adulthood.today_utc() + timedelta(days=20)).isoformat()
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"birthdate": _turns_18(20)}})
+        answers = {"gl-1": {"billing": True, "horse_care": False}}
+        await db[adulthood.COLLECTION].insert_one({
+            "id": "adt_1", "student_profile_id": "stu-1", "barn_id": "barn-1", "status": adulthood.SCHEDULED,
+            "adult_on": adulthood.today_utc().isoformat(), "majority_age": 18, "notices": {"d30": "sent"},
+            "continuations": answers, "history": [], adulthood.FOR_MARK_FIELD: {"since": "x", "adult_on": day}})
+        await adulthood.sweep(db)
+        case = await adulthood.case_for(db, "stu-1")
+        assert (case["id"], case["adult_on"], case["status"]) == ("adt_1", day, adulthood.SCHEDULED), case
+        assert case["continuations"] == answers and case["notices"] == {"d30": "sent"}
+        assert adulthood.FOR_MARK_FIELD not in case and await _link_status(db) == "active"
+    run_db(check)
+
+
+def test_a_birthday_that_stopped_after_its_first_write_is_finished_as_a_birthday(on, monkeypatch, audit_rows):
+    real = rider_ages.record_waiting_date
+
+    async def stops_after(*a, **k):
+        assert await real(*a, **k)
+        raise RuntimeError("the server stopped")
+
+    async def check(db):
+        await _waits_on_its_login(db, _turns_18(20))
+        old = _turns_18(-1)
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"birthdate": old, f"{MARK}.over.birthdate": old}})
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": old}})
+        await db.riders.insert_one({"id": "rider-2", "barn_id": "barn-1", "full_name": "Sam Rider", "age": 17,
+                                    "minor_status": TEEN, "student_profile_id": "stu-1"})
+        monkeypatch.setattr(rider_ages, "record_waiting_date", stops_after)
+        await adulthood.sweep(db)
+        monkeypatch.setattr(rider_ages, "record_waiting_date", real)
+        await _stale(db)
+        await adulthood.sweep(db)
+        assert (await db.users.find_one({"id": "kid-1"}))["minor_status"] == "adult"
+        assert (await db.riders.find_one({"id": "rider-2"}))["minor_status"] == "adult"
+        assert MARK not in await _profile(db) and await _link_status(db) == "revoked"
+    run_db(check)
+
+
+def test_a_second_run_that_read_the_profile_first_never_reopens_a_completed_case(on, monkeypatch, audit_rows):
+    """Two runs at once: the other one finishes between this one's read and its writes. Reopened, the case would forget
+    which logins it made adult, and a later correction to a minor would leave them."""
+    real, calls = rider_ages.waiting_state, []
+
+    async def the_other_run_finishes(db_, profile, **kw):
+        calls.append(1)
+        state = await real(db_, profile, **kw)
+        if len(calls) == 1:
+            row = await birthdate_corrections.come_of_age_one(db_, profile["id"], today=adulthood.today_utc())
+            assert birthdate_corrections.step_done(row), row
+        return state
+
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "kid-2", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider",
+                                   "birthdate": _born(30), "minor_status": TEEN, "student_profile_id": "stu-1"})
+        monkeypatch.setattr(rider_ages, "waiting_state", the_other_run_finishes)
+        assert (await _call(db, PA, "rider-1", {"birthdate": _born(30), **ADULT})).status_code == 200
+        case = await adulthood.case_for(db, "stu-1")
+        assert case["status"] == adulthood.COMPLETED
+        assert case[adulthood.MADE_ADULT_FIELD]["account_ids"] == ["kid-2"]
+        assert len(await _notes(db, "kid-2", "adulthood_completed")) == 1
+    run_db(check)

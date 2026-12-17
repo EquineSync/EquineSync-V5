@@ -493,7 +493,8 @@ async def waiting_state(db, profile: Dict[str, Any], *, today: Optional[date] = 
     """(state, the records it waits for) of a profile carrying a mark, read now: READY once every other record agrees
     (or the step has started: it is finished, never left half done), WAITS while one is stricter or can't be read
     ("unread": fail closed), ENDED when the mark no longer stands. BIRTHDAY when the profile's own date, the one being
-    corrected, says 18 by now: they would have come of age today without any correction, whatever the others say."""
+    corrected, says 18 by now: they would have come of age today without any correction, whatever the others say. Only
+    with adulthood on: with it off no 18th birthday writes anything, so the others still decide."""
     mark = profile.get(WAITS_FIELD)
     if isinstance(mark, dict) and mark.get("started"):
         return READY, []
@@ -503,7 +504,7 @@ async def waiting_state(db, profile: Dict[str, Any], *, today: Optional[date] = 
             return ENDED, []
         from core import adulthood
         own = adulthood.own_day(profile)
-        if own and own <= (today or adulthood.today_utc()):
+        if own and adulthood.enabled() and own <= (today or adulthood.today_utc()):
             return BIRTHDAY, []
         stricter = await records_that_disagree(db, rider, MINOR_STATUS_ADULT, skip_profile_ids=(profile["id"],),
                                                step=(profile["id"], mark["for_birthdate"]))

@@ -202,6 +202,22 @@ async def rider_user_ids(db, profile: Dict[str, Any]) -> List[str]:
     return sorted(i for i in ids if i)
 
 
+async def _withheld_for(db, profile: Dict[str, Any]) -> set:
+    """Every guardian a protected report withholds from this person's notices, whichever of their profiles it names:
+    this one, those of their logins, and those their current rider rows here reach. A failed read raises."""
+    from core import barn_age_corrections as rider_ages
+    from core import birthdate_corrections
+    from core.rider_access import is_live_record
+    ids = {profile["id"]}
+    for uid in await rider_user_ids(db, profile):
+        ids.update(await birthdate_corrections.linked_profile_ids(db, {"id": uid}))
+    for row in await db.riders.find({"student_profile_id": profile["id"], "barn_id": profile.get("barn_id")},
+                                    {"_id": 0}).to_list(50):
+        if is_live_record(row):
+            ids.update(await rider_ages.profile_ids_for_rider(db, row))
+    return await birthdate_corrections.withheld_guardians(db, sorted(ids))
+
+
 async def _active_links(db, profile_id: str) -> List[Dict[str, Any]]:
     return await db[GUARDIAN_LINK_COLLECTION].find(
         {"student_profile_id": profile_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 0}).to_list(50)
@@ -271,6 +287,11 @@ async def _send_due_notice(db, case: Dict[str, Any], *, today: date, waiting: bo
         return None
     stage = min(due)
     key = f"d{stage}"
+    if key in (case.get("notices") or {}):
+        return None
+    # Before the stage is claimed: a failed read raises, so the next sweep sends it, to everyone who may be told.
+    profile = await _profile(db, case["student_profile_id"]) or {"id": case["student_profile_id"]}
+    withheld = await _withheld_for(db, profile)
     claimed = await db[COLLECTION].update_one(
         {"id": case["id"], "status": SCHEDULED, f"notices.{key}": {"$exists": False}},
         {"$set": {f"notices.{key}": _iso_now()}})
@@ -279,20 +300,23 @@ async def _send_due_notice(db, case: Dict[str, Any], *, today: date, waiting: bo
     days = f"{left} day" if left == 1 else f"{left} days"
     summary = (f"This rider reaches adulthood on {case['adult_on']}. Guardian access then ends, except billing "
                "or horse care a guardian chooses to continue; the rider can end that at any time.")
-    title, on_or_by = f"Adulthood in {days}", "On"
+    title, on_or_by, then = f"Adulthood in {days}", "On", "then"
     if waiting:
-        title, on_or_by = f"Guardian access ends in {days}", "By"
+        title, on_or_by, then = f"Guardian access ends in {days}", "By", "by then"
         summary = (f"Guardian access for this rider ends by {case['adult_on']}, except billing or horse care a guardian "
                    "chooses to continue. The rider can end that at any time.")
     event = f"adulthood_notice_{stage}"
     for link in await _active_links(db, case["student_profile_id"]):
+        if link.get("guardian_user_id") in withheld:
+            continue
         await _notify(db, link.get("guardian_user_id"), case_id=case["id"], event_type=event,
                       title=title, summary=summary)
-    profile = await _profile(db, case["student_profile_id"])
-    for uid in await rider_user_ids(db, profile or {"id": case["student_profile_id"]}):
+    for uid in await rider_user_ids(db, profile):   # the same words whoever was told, so they give nothing away
         await _notify(db, uid, case_id=case["id"], event_type=event,
                       title=f"Your account becomes an adult account in {days}",
-                      summary=f"{on_or_by} {case['adult_on']} your account becomes an adult account. Your guardian has been told too.")
+                      summary=(f"{on_or_by} {case['adult_on']} your account becomes an adult account. Guardian access "
+                               f"ends {then}, except billing or horse care a guardian chooses to continue. You can end "
+                               "that at any time."))
     return stage
 
 
@@ -510,6 +534,12 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
         elif state == rider_ages.WAITS or not await drop_waiting_mark(db, profile):
             await _unclaim(db, case)
             return None
+    if mark is None and case.get(FOR_MARK_FIELD) and \
+            normalize_minor_status(profile.get("minor_status")) != MINOR_STATUS_ADULT:
+        # Due only for a correction that no longer stands (it ended after the step read it): back to its own date, with
+        # its notices and the guardians' answers.
+        await _unclaim(db, case)
+        return None
     born = _birthdate(profile.get("birthdate"))
     if mark is None and born:
         # A date that can be read and says minor stops it, whatever the case said: the case moves to that date.
@@ -517,10 +547,10 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
         if on > today:
             await move_case(db, case, on, reason="profile_date_says_minor")
             return None
-    elif mark is None and normalize_minor_status(profile.get("minor_status")) != MINOR_STATUS_ADULT and (
-            case.get(FOR_MARK_FIELD) or await rider_ages.a_row_says_minor(db, profile)):
-        # A profile with no date completes as before, with two exceptions: the case was only due for a correction that
-        # no longer stands, or the barn's own record of this rider says minor. (One already adult was begun: finish it.)
+    elif mark is None and normalize_minor_status(profile.get("minor_status")) != MINOR_STATUS_ADULT and \
+            await rider_ages.a_row_says_minor(db, profile):
+        # A profile with no date completes as before, unless the barn's own record of this rider says minor. (One
+        # already adult was begun: finish it.)
         await _unclaim(db, case)
         return None
     riders = await rider_user_ids(db, profile)
@@ -770,9 +800,8 @@ async def _tell_wait_ended(db, profile: Dict[str, Any], since: str) -> None:
     stopped part-way and ran again still tells them; each is told once per case. One who continues is told by
     complete() itself. A guardian a protected report withholds is left out, as the correction's own notice left them
     (the sixth round, F3); if that can't be read, nobody is told."""
-    from core import birthdate_corrections
     pid = profile["id"]
-    withheld = await birthdate_corrections.withheld_guardians(db, [pid])
+    withheld = await _withheld_for(db, profile)
     links = await db[GUARDIAN_LINK_COLLECTION].find({"student_profile_id": pid}, {"_id": 0}).to_list(50)
     still = {link.get("guardian_user_id") for link in links if link.get("status") in (GUARDIAN_LINK_ACTIVE, LINK_CONTINUING)}
     ended = {link.get("guardian_user_id") for link in links
@@ -800,8 +829,14 @@ async def _sweep_waiting(db, counts: Dict[str, int], *, today: date) -> None:
                 await drop_waiting_mark(db, profile)
             if state not in (rider_ages.READY, rider_ages.BIRTHDAY):
                 case = await case_for(db, profile["id"]) or {}
-                if case.get("status") == SCHEDULED and case.get(FOR_MARK_FIELD):
+                stale = (datetime.now(timezone.utc) - timedelta(minutes=COMPLETION_STALE_MINUTES)).isoformat()
+                if case.get(FOR_MARK_FIELD) and case.get("status") == SCHEDULED:
                     await _put_back(db, case, {"status": SCHEDULED, FOR_MARK_FIELD: case[FOR_MARK_FIELD]})
+                elif case.get(FOR_MARK_FIELD) and case.get("status") == COMPLETING and \
+                        str(case.get("completing_at") or "") < stale:
+                    # A step that claimed it and stopped before its first record: nothing was written (the date is
+                    # what makes the state READY), so it goes back rather than refuse every correction meanwhile.
+                    await _put_back(db, case, {"status": COMPLETING, "completing_at": case.get("completing_at")})
                 continue
             row = await birthdate_corrections.come_of_age_one(db, profile["id"], today=today)
             if not birthdate_corrections.step_done(row):
