@@ -943,6 +943,30 @@ async def withdraw(db, user: Dict[str, Any], request_id: str, *, now: str) -> Di
     return await for_requester(db, user, await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}))
 
 
+# ---------------- When the person who asked deletes their account (core/account_lifecycle._request_modules) ----------
+# An applied request is part of the entry's history and stays whole. On any other, the name and the reason go; what was
+# asked for stays, with the decision and its explanation.
+PERSON_FIELDS = ("requested_by_user_id",)
+DELETED_NAME = "Deleted User"
+
+
+def unforgotten(people: Any) -> Dict[str, Any]:
+    """The requests still to clear for ``people``, a deleted account's id or a filter on one."""
+    return {"requested_by_user_id": people, "status": {"$ne": APPLIED},
+            "$or": [{"status": PENDING}, {"requested_by_name": {"$nin": [None, DELETED_NAME]}},
+                    {"reason": {"$ne": None}}]}
+
+
+async def forget_person(db, uid: str) -> None:
+    """Clear a person whose account is being deleted, whether or not the feature is on. A waiting request is withdrawn
+    in the same write, as ``withdraw`` does and with nobody told. One applied at that moment wins, and stays whole."""
+    now = _now()
+    cleared = {"requested_by_name": DELETED_NAME, "reason": None}
+    await db[COLLECTION].update_many({"requested_by_user_id": uid, "status": PENDING}, {
+        "$set": {**cleared, "status": WITHDRAWN, "updated_at": now, "withdrawn_at": now}})
+    await db[COLLECTION].update_many(unforgotten(uid), {"$set": cleared})
+
+
 # ---------------- Accepting through R008-A ----------------
 
 async def to_apply(db, user: Dict[str, Any], collection: str, entry: Dict[str, Any], horse: Optional[Dict[str, Any]],
