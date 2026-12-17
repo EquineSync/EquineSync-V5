@@ -160,6 +160,20 @@ def test_the_privacy_policy_says_a_facilitys_own_records_keep_a_persons_details(
     assert "identifying details" not in privacy
 
 
+def test_the_privacy_policy_says_what_is_kept_on_a_persons_device():
+    """Founder, 17 Dec 2026. It used to say the browser stored only the session token and preferences. Drafts, files,
+    waiting records and device identifiers are kept there too; drafts and files can stay after they are received."""
+    page = PAGE.read_text(encoding="utf-8")
+    privacy = page[page.index("const PRIVACY_SECTIONS"):page.index("export const sectionId")]
+    collected = privacy[privacy.index('["2. '):privacy.index('["3. ')]
+    assert ("EquineSync uses no advertising or cross-site tracking cookies. Your browser or the app keeps a few "
+            "things on your device: the session token that keeps you signed in, your preferences, and identifiers"
+            " for that device used for notifications, sign-in and saved drafts. It also keeps records waiting for"
+            " a connection, and drafts and files you attached, which can stay on your device after they reach us."
+            " If sign-up has to reload, it keeps what you typed, but never your password, in that tab.") in collected
+    assert "stores only the session token" not in page
+
+
 def test_a_new_version_reminds_people_who_agreed_to_an_earlier_one_and_never_holds_them(monkeypatch):
     """Checked against every published pair, so each new version date is checked with the dates before it."""
     monkeypatch.setenv("IDENTITY_FEATURES", "terms_prompt,terms_hold")
