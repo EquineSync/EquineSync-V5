@@ -26,7 +26,7 @@ The privacy text is structured so each section answers a question the store form
 | --- | --- |
 | Pages | `frontend/src/pages/LegalPage.jsx` (one component, `doc="terms"` or `doc="privacy"`), routes `/terms` and `/privacy` in `frontend/src/App.js` |
 | Versions shown on the pages and next to the consent checkboxes | `frontend/src/lib/legalVersions.js` (`TERMS_VERSION`, `PRIVACY_VERSION`, `LEGAL_REVIEW_STATUS`) |
-| Versions recorded on the account at sign-up | `backend/core/signup_requirements.py` (`TERMS_VERSION`, `PRIVACY_VERSION`, and every published version in `PUBLISHED_TERMS_VERSIONS` and `PUBLISHED_PRIVACY_VERSIONS`; `consent_record` writes the versions the page showed with the acceptance timestamps) |
+| Versions recorded on the account at sign-up | `backend/core/signup_requirements.py` (`TERMS_VERSION`, `PRIVACY_VERSION`, and every published version in `PUBLISHED_TERMS_VERSIONS` and `PUBLISHED_PRIVACY_VERSIONS`; `consent_record` writes the versions the page showed with the acceptance timestamps, for public sign-up and, as `registration`, for `POST /auth/register` (#1587 PR 2)) |
 | Consent links | `frontend/src/pages/Signup.jsx` consent step: each checkbox label links to its page in a new tab and names the version |
 | Pin | `backend/tests/test_legal_pages.py` keeps the two version files equal and the pages, routes, links, and this document consistent |
 

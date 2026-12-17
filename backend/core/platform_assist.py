@@ -145,7 +145,9 @@ def clean_case_ref(case_ref: Optional[str]) -> Optional[str]:
 
 
 def _is_minor_data(user: Optional[Dict[str, Any]]) -> bool:
-    status = ((user or {}).get("minor_status") or "").strip().lower()
+    raw = (user or {}).get("minor_status")
+    # A band that isn't text can't be read, so it is unknown, which is minor data (#1587 PR 2).
+    status = raw.strip().lower() if isinstance(raw, str) else ("unknown" if raw else "")
     return bool(user) and status not in ("", "adult")
 
 

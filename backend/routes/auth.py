@@ -385,6 +385,13 @@ class UserCreate(BaseModel):
     # NOTE: `role` is intentionally accepted-but-ignored on public registration.
     # Any client-supplied value is discarded; the server forces a safe default.
     role: Optional[str] = None
+    # #1587 PR 2: as on public sign-up, each document's yes and the versions the form showed beside them. Any type is
+    # taken, so only an exact `true` is a yes (the model would read "true" as one) and a value that isn't a published
+    # version is recorded as unconfirmed, never refused by the model.
+    accept_terms: Any = None
+    accept_privacy: Any = None
+    terms_version: Any = None
+    privacy_version: Any = None
 
 
 class MfaVerifyBody(BaseModel):
@@ -596,6 +603,23 @@ def build_router(db) -> APIRouter:
         existing = await db.users.find_one({"email": body.email.lower()})
         if existing:
             raise HTTPException(400, "Email already registered")
+        # #1587 PR 2: the same check as public sign-up. With IDENTITY_FEATURES=account_terms a form that didn't show the
+        # current versions (or doesn't say) answers sign-up's 409, then each document needs its own yes; both before the
+        # age gate, and nothing is written. Off, nothing is refused here.
+        payload = body.model_dump()
+        terms_required = signup_rules.account_terms_enabled()
+        versions_detail = signup_rules.versions_refusal(payload, required=terms_required)
+        if versions_detail:
+            await audit.record(action="auth.signup_rejected", actor_email=body.email.lower(), request=request,
+                               resource_type="user", outcome="denied", status_code=409,
+                               metadata={"path": "register", "code": versions_detail["code"]})
+            raise HTTPException(409, versions_detail)
+        missing_yes = signup_rules.missing_agreements(payload) if terms_required else []
+        if missing_yes:
+            await audit.record(action="auth.signup_rejected", actor_email=body.email.lower(), request=request,
+                               resource_type="user", outcome="denied", status_code=422,
+                               metadata={"path": "register", "missing": missing_yes})
+            raise HTTPException(422, signup_rules.agreements_refusal(missing_yes))
         from core import signup_birthdate
         age: dict = {}
         if signup_birthdate.enabled():   # founder, 9 Nov 2026: every sign-up gives a date of birth
@@ -620,6 +644,12 @@ def build_router(db) -> APIRouter:
             "created_at": now_iso(),
         }
         user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
+        # #1587 PR 2: the versions shown are the versions recorded, whatever the switch, as on public sign-up. Nothing is
+        # recorded without both yeses.
+        consent = signup_rules.consent_record(payload, now_iso=user["created_at"], ip=(await client_meta(request))[1],
+                                              source="registration")
+        if consent:
+            user["signup_consent"] = consent
         await db.users.insert_one(user)
         # FD-08, FD-27 and provider requests addressed to this email wait until the email is verified (verify_email
         # below): a signup alone doesn't prove the inbox, so it binds nothing addressed to it.
@@ -1398,8 +1428,7 @@ def build_router(db) -> APIRouter:
             raise HTTPException(409, refusal)
         missing = signup_rules.missing_agreements(payload)
         if missing:
-            raise HTTPException(422, {"code": "agreements_required", "missing": missing, "message": (
-                "Please agree to the Terms of Service and the Privacy Policy to continue.")})
+            raise HTTPException(422, signup_rules.agreements_refusal(missing))
         prior_state = terms_prompt.status_for(user)["state"]
         record = terms_prompt.acceptance_record(now_iso=now_iso(), ip=(await client_meta(request))[1],
                                                 prior_state=prior_state)
