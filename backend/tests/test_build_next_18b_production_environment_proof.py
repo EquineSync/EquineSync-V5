@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import pathlib
 
+from core.bn20_bn12_closure import REQUIRED_INPUTS, _evaluate_input
 from core.production_environment_proof import (
     DEFAULT_API_BASE_URL,
     DEFAULT_FRONTEND_URL,
@@ -244,6 +245,29 @@ def test_email_verification_not_enforced_is_warning():
     report = build_production_environment_proof(_operator_env(), fetcher=fetcher)
     assert report["overall_status"] == "attention"
     assert any(issue["kind"] == "email_verification_not_enforced" for issue in report["issues"])
+
+
+def test_every_rendered_report_says_whether_the_auto_seed_guard_holds(tmp_path):
+    """BN20's closure reads this line from the written report, so it is printed whatever else the run found."""
+    line = "| production_auto_seed_fail_closed | True |"
+
+    def unreachable(url):
+        return {"ok": False, "status_code": None, "headers": {}, "body_bytes": 0, "json": None, "error": "unreachable"}
+
+    nothing_answers = render_production_environment_proof_markdown(build_production_environment_proof({}, fetcher=unreachable))
+    clean = render_production_environment_proof_markdown(
+        build_production_environment_proof(_operator_env(), fetcher=_fetcher))
+    assert line in nothing_answers.splitlines()
+    assert line in clean.splitlines()
+
+    closure_input = next(i for i in REQUIRED_INPUTS if i.key == "bn18b_production_environment")
+    written = tmp_path / closure_input.path
+    written.parent.mkdir(parents=True)
+    written.write_text(clean, encoding="utf-8")
+    assert _evaluate_input(tmp_path, closure_input)["status"] == "present"
+    written.write_text(clean.replace(line, ""), encoding="utf-8")
+    found = _evaluate_input(tmp_path, closure_input)
+    assert (found["status"], found["missing"]) == ("missing", "production_auto_seed_fail_closed | True")
 
 
 def test_rendered_report_does_not_include_operator_values_or_secret_shapes():
