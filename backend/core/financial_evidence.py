@@ -152,7 +152,8 @@ async def project(db, invoice):
     sends = await db.invoice_send_attempts.find(scope).to_list(length=501)
     editors = await db.registered_editor_command_receipts.find({
         'barn_id': invoice.get('barn_id'), 'context.record_id': invoice['id'],
-        'adapter': {'$in': ['financial_reconciliation', 'financial_disclosure']}
+        'adapter': {'$in': ['financial_reconciliation', 'financial_disclosure']},
+        'state': {'$ne': 'withdrawn'}   # closed by its sender before it arrived: it never reached this invoice
     }).to_list(length=501)
     entries = (invoice.get('financial_ledger') or {}).get('entries') or []
     # Provider metadata alone is untrusted linkage. Join only session IDs held

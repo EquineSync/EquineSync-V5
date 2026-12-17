@@ -328,6 +328,10 @@ def _client(user: Dict[str, Any], barn: Dict[str, Any]):
                  "/api/student-profiles/{student_id}/guardian-links/{link_id}/revoke",
                  "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict",
                  "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict/lift",
+                 "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict",
+                 "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict/withdraw",
+                 "/api/student-profiles/editor-commands/care_editor_access_guardian/lift",
+                 "/api/student-profiles/editor-commands/care_editor_access_guardian/lift/withdraw",
                  "/api/staff-portal/time-clock/clock-in", "/api/staff-portal/time-clock/{record_id}/clock-out",
                  "/api/emergency-authorization/disclaimer/agree"):
         app.add_api_route(path, _ok, methods=["POST"], dependencies=[Depends(gate)])
@@ -380,18 +384,25 @@ def test_payments_and_safety_actions_stay_open_while_read_only(monkeypatch):
     client = _client({**STAFF, "role": "rider"}, {"id": "barn-1", "status": "active", "dunning_read_only": True})
     for path in ("/api/invoices/i1/checkout", "/api/billing/trainer-invoices/i1/checkout", "/api/safeguarding/reports",
                  "/api/student-profiles/s1/guardian-links/l1/revoke", "/api/student-profiles/s1/guardian-links/l1/restrict",
+                 "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict",
+                 "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict/withdraw",
                  "/api/staff-portal/time-clock/clock-in", "/api/staff-portal/time-clock/r1/clock-out",
                  # #1588: without this agreement the page hides the owner's emergency vet instructions
                  "/api/emergency-authorization/disclaimer/agree"):
         assert client.post(path).status_code == 200, path
     # Lifting a guardian restriction is not a safety action; another method on an allowed path is not allowed.
     assert client.post("/api/student-profiles/s1/guardian-links/l1/restrict/lift").status_code == 403
+    for tail in ("lift", "lift/withdraw"):
+        path = "/api/student-profiles/editor-commands/care_editor_access_guardian/" + tail
+        assert client.post(path).status_code == 403, path
     assert client.delete("/api/invoices/i1/checkout").status_code == 403
 
 
 CONTINUITY = ("/api/horse-transfers", "/api/horse-stays", "/api/horse-transfers/editor-commands/care_editor_transfer/create",
               "/api/horse-transfers/{transfer_id}/barn-approve", "/api/horse-transfers/{transfer_id}/accept",
               "/api/horse-transfers/{transfer_id}/cancel", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel",
+              "/api/horse-transfers/editor-commands/care_editor_transfer/create/withdraw",
+              "/api/horse-transfers/editor-commands/care_editor_transfer/cancel/withdraw",
               "/api/horse-stays/{stay_id}/departure", "/api/horse-stays/{stay_id}/finish")
 STILL_READ_ONLY = ("/api/horse-stays/{stay_id}/arrival", "/api/horse-stays/{stay_id}/plan",
                    "/api/horse-stays/{stay_id}/corrections", "/api/horse-stays/{stay_id}/items/{key}",
