@@ -43,6 +43,8 @@ export const blanksFrom = (form, party) => {
   if (party === "barn") {
     if (!form.default_approvers.length) return null;
     out.default_approvers = APPROVER_CHOICES.map((c) => c.key).filter((k) => form.default_approvers.includes(k));
+  } else {
+    out.default_approvers = ["trainer"];        // a trainer's version names the trainer, as the server stores it
   }
   return out;
 };

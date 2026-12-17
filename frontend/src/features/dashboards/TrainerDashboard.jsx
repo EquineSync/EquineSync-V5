@@ -13,6 +13,7 @@ import ConnectStatusPanel from "../../components/ConnectStatusPanel";
 import StaffReviewsCard from "../../components/StaffReviewsCard";
 import TrainerConnectionsCard from "../../components/TrainerConnectionsCard";
 import EmergencyCareClausePrompt from "../../components/EmergencyCareClausePrompt";
+import EmergencyCareClauseApprovals from "../../components/EmergencyCareClauseApprovals";
 import TurnoutDesigneesCard from "../../components/TurnoutDesigneesCard";
 import FindProviderLink from "../directory/FindProviderLink";
 
@@ -123,6 +124,8 @@ export default function TrainerDashboard() {
           <TrainerConnectionsCard quiet />
           {/* #1597: the trainer's own emergency care clause, for their clients to approve. */}
           <EmergencyCareClausePrompt className="mb-6" />
+          {/* #1597: clauses waiting for this person's approval, if they own a horse somewhere (nothing otherwise). */}
+          <EmergencyCareClauseApprovals className="mb-6" />
           <TurnoutDesigneesCard />
           {/* FF-27-R004: the trainer's way in to the provider directory; it shows only while search answers. */}
           <FindProviderLink className="mb-6" />

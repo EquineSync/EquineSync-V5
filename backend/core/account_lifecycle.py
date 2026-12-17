@@ -475,10 +475,6 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     in_barn = {"barn_id": barn_id}
     # The client record the barn keeps about the person: the one linked to their account (the same fields as their own
     # owner read, routes/care.py). An email alone never links a record (core/owner_record_links.py).
-    # #1597: the person's approvals of a barn's or trainer's emergency care clause (which version, its words' hash, when,
-    # and the internet address they approved from), wherever the barn is.
-    await section("emergency_care_clause_approvals", "emergency_care_clause_approvals", {"user_id": uid},
-                  shape=lambda r: _only(r, ("party", "party_id", "version", "sha256", "approved_at", "ip")))
     await section("owners", "owners", {**in_barn, "$or": [{"user_id": uid}, {"owner_user_id": uid}, {"account_user_id": uid},
                                                          {"linked_user_id": uid}, {"user_ids": uid}]},
                   shape=lambda r: _only(r, _OWNER_FIELDS))
@@ -552,7 +548,7 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     cut_off["subscription_history"] = any(len(out["subscription_history"].get(k) or []) >= 2000
                                           for k in ("subscriptions", "store_billing_events"))
     cut_off["owner_tack"] = cut_off["recurring_orders"] = cut_off["report_settings"] = False
-    cut_off["provider_credentials"] = False
+    cut_off["provider_credentials"] = cut_off["emergency_care_clause_approvals"] = False
     if uid:
         # FF-48-R005: present only when the person has rider-health records.
         from core.rider_health import export_for_account
@@ -594,6 +590,14 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         if checks:
             checks = sorted(checks[:EXPORT_CAP], key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")))
             out["provider_credentials"] = [provider_credentials.export_view(r) for r in checks]
+        # #1597: the person's approvals of a barn's or trainer's emergency care clause, wherever the barn is: which version,
+        # the hash of its words, when, and the internet address they approved from. Present only when they have any.
+        approvals = await db.emergency_care_clause_approvals.find({"user_id": uid}, {"_id": 0}).to_list(EXPORT_CAP + 1)
+        cut_off["emergency_care_clause_approvals"] = len(approvals) > EXPORT_CAP
+        if approvals:
+            approvals = sorted(approvals[:EXPORT_CAP], key=lambda r: (str(r.get("approved_at") or ""), str(r.get("id") or "")))
+            out["emergency_care_clause_approvals"] = [
+                _only(r, ("party", "party_id", "version", "sha256", "approved_at", "ip")) for r in approvals]
     out["note"] = (
         "This export holds your account details; the records about you in your current barn: your own rider profile and "
         "records, your guardian links, the incidents you reported, and your own activity log (what you did and when); "

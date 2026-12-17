@@ -261,7 +261,8 @@ def test_a_minors_own_login_isnt_asked_and_their_guardian_is(client, world):
     db.student_profiles.insert_one({"id": "s_ecc", "barn_id": bid, "minor_status": "minor_13_to_17",
                                     "user_id": world["owner_id"], TAG: True})
     db.guardian_links.insert_one({"id": "gl_ecc", "barn_id": bid, "guardian_user_id": guardian_id,
-                                  "student_profile_id": "s_ecc", "status": "active", "authority_scopes": ["CARE"], TAG: True})
+                                  "student_profile_id": "s_ecc", "status": "active",
+                                  "authority_scopes": ["CARE", "DOCUMENT_SIGNATURE"], TAG: True})
     version = _save(client, world["mgr"]).json()["current"]
     assert _waiting(client, world["owner"]) == []
     assert _approve(client, world["owner"], version).status_code == 404
@@ -286,3 +287,96 @@ def test_the_persons_export_lists_their_approvals(client, world):
     exported = asyncio.run(go())["emergency_care_clause_approvals"]
     assert exported == [{"party": "barn", "party_id": world["bid"], "version": 1, "sha256": version["sha256"],
                          "approved_at": exported[0]["approved_at"], "ip": "testclient"}]
+
+
+def _minor_owner_with_guardian(client, world, **link):
+    db, bid = world["db"], world["bid"]
+    db.users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "s_ecc2",
+                                                             "birthdate": "2011-05-01"}})
+    guardian, guardian_id = _account(client, db, bid, "parent", "Gus Guardian")
+    db.student_profiles.insert_one({"id": "s_ecc2", "barn_id": bid, "minor_status": "minor_13_to_17",
+                                    "user_id": world["owner_id"], TAG: True})
+    db.guardian_links.insert_one({"id": "gl_ecc2", "barn_id": bid, "guardian_user_id": guardian_id,
+                                  "student_profile_id": "s_ecc2", "status": "active",
+                                  "authority_scopes": ["CARE", "DOCUMENT_SIGNATURE"], TAG: True, **link})
+    return guardian
+
+
+@pytest.mark.parametrize("link", [{"authority_scopes": ["CARE"]}, {"status": "suspended"}, {"status": "revoked"}],
+                         ids=["no-signature-authority", "suspended", "revoked"])
+def test_a_guardian_without_signature_authority_or_a_standing_link_isnt_asked(client, world, link):
+    guardian = _minor_owner_with_guardian(client, world, **link)
+    version = _save(client, world["mgr"]).json()["current"]
+    assert [v for v in _waiting(client, guardian) if v["party"] == "barn"] == []
+    assert _approve(client, guardian, version).status_code == 404
+
+
+def test_a_child_known_as_one_only_by_their_rider_profile_isnt_asked(client, world):
+    db, bid = world["db"], world["bid"]
+    db.student_profiles.insert_one({"id": "s_ecc3", "barn_id": bid, "minor_status": "minor_13_to_17",
+                                    "user_id": world["owner_id"], TAG: True})
+    db.users.update_one({"id": world["owner_id"]}, {"$set": {"student_profile_id": "s_ecc3"},
+                                                    "$unset": {"birthdate": "", "minor_status": ""}})
+    version = _save(client, world["mgr"]).json()["current"]
+    assert _waiting(client, world["owner"]) == []
+    assert _approve(client, world["owner"], version).status_code == 404
+
+
+@pytest.mark.parametrize("gone", [{"status": "archived"}, {"status": "inactive"}, {"archived_at": "2026-12-01T00:00:00+00:00"},
+                                  {"life_status": "deceased"}, {"lifecycle_state": "merged"}],
+                         ids=["archived", "inactive", "archived-at", "deceased", "merged"])
+def test_a_horse_no_longer_at_the_barn_asks_nothing(client, world, gone):
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": gone})
+    _save(client, world["mgr"])
+    _save(client, world["trainer"], TRAINER_BLANKS)
+    assert _waiting(client, world["owner"]) == []
+
+
+@pytest.mark.parametrize(("owner_field", "trainer_field"), [("secondary_owner_ids", "trainer_user_id"),
+                                                            ("owner_user_ids", "trainer_id")])
+def test_co_owners_and_either_trainer_field_count(client, world, owner_field, trainer_field):
+    db = world["db"]
+    db.horses.insert_one({"id": f"horse_ecc_{uuid.uuid4().hex[:8]}", "barn_id": world["bid"], "name": "Twin",
+                          "status": "active", "owner_id": "someone-else", owner_field: [world["stranger_id"]],
+                          trainer_field: world["trainer_id"], TAG: True})
+    _save(client, world["mgr"])
+    _save(client, world["trainer"], TRAINER_BLANKS)
+    assert sorted(v["party"] for v in _waiting(client, world["stranger"])) == ["barn", "trainer"]
+
+
+def test_nobody_is_asked_to_approve_their_own(client, world):
+    db = world["db"]
+    for uid, name in ((world["mgr_id"], "Mgr Horse"), (world["trainer_id"], "Trainer Horse")):
+        db.horses.insert_one({"id": f"horse_ecc_{uuid.uuid4().hex[:8]}", "barn_id": world["bid"], "name": name,
+                              "status": "active", "owner_id": uid, "trainer_id": world["trainer_id"], TAG: True})
+    _save(client, world["mgr"])
+    _save(client, world["trainer"], TRAINER_BLANKS)
+    assert [v["party"] for v in _waiting(client, world["mgr"])] == ["trainer"]      # the trainer's, never their own barn's
+    assert [v["party"] for v in _waiting(client, world["trainer"])] == ["barn"]     # the barn's, never their own
+
+
+def test_a_barn_kept_in_the_older_record_is_found(client, world):
+    db, bid = world["db"], world["bid"]
+    db.barns.delete_one({"id": bid})
+    db.barn.update_one({"id": bid}, {"$set": {"name": "Legacy Meadow"}})
+    saved = _save(client, world["mgr"])
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["current"]["party_name"] == "Legacy Meadow"
+
+
+def test_a_save_that_loses_a_race_is_refused_and_leaves_one_audit_row_for_that_version(client, world, monkeypatch):
+    db = world["db"]
+    first = _save(client, world["mgr"]).json()["current"]
+    assert _save(client, world["mgr"], {**BLANKS, "reimbursement_days": 14}).json()["current"]["version"] == 2
+    real = records.current_version
+
+    async def stale(db_, party, party_id):           # read before the other save landed
+        return await db_[records.VERSIONS].find_one({"id": first["id"]}, {"_id": 0})
+
+    monkeypatch.setattr(records, "current_version", stale)
+    lost = _save(client, world["mgr"], {**BLANKS, "reimbursement_days": 7})
+    assert lost.status_code == 409
+    monkeypatch.setattr(records, "current_version", real)
+    assert db[records.VERSIONS].count_documents({"party_id": world["bid"]}) == 2
+    assert db.audit_log.count_documents({"action": "care.emergency_clause_saved", "metadata.version": 2}) == 1
+

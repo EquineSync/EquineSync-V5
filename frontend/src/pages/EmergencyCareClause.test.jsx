@@ -16,6 +16,7 @@ const BLANKS = { default_approval_limit: 1500, reimbursement_days: 30, alternate
   default_approvers: ["owner", "manager"] };
 const PREVIEW = { title: "Emergency Veterinary Care; Pre-Authorization", paragraphs: ["1. Owner's instructions. …", "2. Reaching Owner first. …"] };
 const CURRENT = { id: "v1", party: "barn", party_id: "b1", party_name: "Meadow Barn", version: 1, blanks: BLANKS, ...PREVIEW,
+  template_version: "2026-12-17",
   sha256: "a".repeat(64), created_at: "2026-12-17", created_by_name: "Morgan Manager" };
 const MINE = (over = {}) => ({ party: "barn", party_id: "b1", template_version: "2026-12-17", current: null, approvals: [], ...over });
 const refused = (status, detail) => Object.assign(new Error("refused"), { response: { status, data: { detail } } });
@@ -37,7 +38,7 @@ test("the blanks are complete only when every one is answered with a valid value
   const form = { ...emptyForm(), default_approval_limit: "1500", reimbursement_days: "30", default_approvers: ["manager", "owner"],
     ...Object.fromEntries(CLAUSE_CHOICES.map((c) => [c.key, BLANKS[c.key]])) };
   expect(blanksFrom(form, "barn")).toEqual(BLANKS);                       // the approvers in the clause's order
-  const { default_approvers, ...trainer } = BLANKS;
+  const trainer = { ...BLANKS, default_approvers: ["trainer"] };                // as the server stores a trainer's
   expect(blanksFrom(form, "trainer")).toEqual(trainer);
   expect(blanksFrom({ ...form, default_approval_limit: "250.50" }, "barn").default_approval_limit).toBe(250.5);
   for (const amount of ["", "0", "-5", "1,500", "1.234", "abc"]) expect(blanksFrom({ ...form, default_approval_limit: amount }, "barn")).toBeNull();
@@ -89,8 +90,26 @@ test("a trainer has no barn roles to choose", async () => {
   await screen.findByTestId("emergency-care-clause-incomplete");
   expect(screen.queryByTestId("clause-default-approvers")).toBeNull();
   fillEveryBlank({ approvers: false });
-  const { default_approvers, ...trainer } = BLANKS;
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause/preview", trainer));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause/preview", { ...BLANKS, default_approvers: ["trainer"] }));
+});
+
+test("a trainer's saved version reads as saved until a blank changes", async () => {
+  const saved = { ...CURRENT, party: "trainer", party_id: "t1", blanks: { ...BLANKS, default_approvers: ["trainer"] } };
+  api.get.mockResolvedValue({ data: MINE({ party: "trainer", party_id: "t1", current: saved }) });
+  api.post.mockResolvedValue({ data: PREVIEW });
+  render(<EmergencyCareClause />);
+  await screen.findByTestId("emergency-care-clause-preview");
+  expect(screen.getByTestId("emergency-care-clause-save")).toHaveTextContent("Saved");
+  expect(screen.getByTestId("emergency-care-clause-save")).toBeDisabled();
+});
+
+test("new approved wording can be saved from the same blanks", async () => {
+  api.get.mockResolvedValue({ data: MINE({ template_version: "2027-01-05", current: CURRENT }) });   // newer wording than CURRENT's
+  api.post.mockResolvedValue({ data: PREVIEW });
+  render(<EmergencyCareClause />);
+  await screen.findByTestId("emergency-care-clause-preview");
+  await waitFor(() => expect(screen.getByTestId("emergency-care-clause-save")).toBeEnabled());
+  expect(screen.getByTestId("emergency-care-clause-save")).toHaveTextContent("Save as a new version");
 });
 
 test("a saved version is shown with who has approved it, and only a changed blank can be saved again", async () => {

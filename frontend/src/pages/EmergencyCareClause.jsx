@@ -37,7 +37,9 @@ export default function EmergencyCareClause() {
 
   const party = mine?.party;
   const blanks = useMemo(() => (party ? blanksFrom(form, party) : null), [form, party]);
-  const unchanged = Boolean(mine?.current) && sameBlanks(blanks, mine.current.blanks);
+  // The same blanks on the same wording: nothing to save. New approved wording makes a new version from the same blanks.
+  const unchanged = Boolean(mine?.current) && sameBlanks(blanks, mine.current.blanks)
+    && mine.current.template_version === mine.template_version;
 
   useEffect(() => {
     setPreview(null); setPreviewError("");
