@@ -283,6 +283,19 @@ def test_children_are_listed_from_every_barn_not_only_the_one_signed_in_to(clien
     assert [item["name"] for item in _listed(client, headers)] == ["Ava"]
 
 
+def test_an_agreement_for_a_child_in_another_barn_is_audited_in_the_childs_barn(client, isolated_app_database,
+                                                                               monkeypatch):
+    """Pat is signed in to gt_barn; Cal rides in the other barn. gt_barn's audit readers don't see Cal."""
+    _on(monkeypatch)
+    headers, _ = _family(isolated_app_database)
+    _child(isolated_app_database, "sp_cal", "Cal", barn=OTHER)
+    _link(isolated_app_database, "parent_pat", "sp_cal", barn=OTHER)
+    assert _agree(client, headers, "sp_cal").status_code == 200
+    audit = isolated_app_database.audit_log.find_one({"action": "guardian.terms_accepted_for_child"}, {"_id": 0})
+    assert (audit["resource_id"], audit["barn_id"]) == ("sp_cal", OTHER)
+    assert isolated_app_database.audit_log.count_documents({"barn_id": BARN, "resource_id": "sp_cal"}) == 0
+
+
 def test_staff_and_other_families_cannot_agree_for_a_child(client, isolated_app_database, monkeypatch):
     _on(monkeypatch)
     _family(isolated_app_database)
@@ -366,6 +379,29 @@ def test_startup_builds_the_index():
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Await) and isinstance(node.value, ast.Call)
              and ast.unparse(node.value.func) == "guardian_terms.ensure_indexes"]
     assert len(calls) == 1
+
+
+def test_an_index_that_cant_be_made_is_logged_and_leaves_the_safeguarding_indexes_and_readiness_alone():
+    """The real startup handler, with every dependency stubbed (test_dunning_test_environment's probe). The agreement
+    store's index failing must not skip the safeguarding reports' indexes after it or fail the block readiness reads."""
+    import asyncio
+    from types import SimpleNamespace
+    from .test_dunning_test_environment import _Probe
+
+    async def fails(database):
+        raise RuntimeError("synthetic guardian_terms index failure")
+
+    async def go():
+        probe = _Probe("true", False, core_modules={"guardian_terms": SimpleNamespace(ensure_indexes=fails)})
+        try:
+            await probe.start_handlers()
+            assert ("safeguarding_reports", "create_index") in probe.db.operations
+            assert ("minor_safety", True) in probe.index_results
+            assert probe.runtime.snapshot()["index_blocks_failed"] == []
+            assert len(probe.errors) == 1 and "guardian_terms" in probe.errors[0]
+        finally:
+            await probe.cleanup()
+    asyncio.run(go())
 
 
 def test_the_versions_shown_and_each_yes_are_checked_before_anything_is_written(client, isolated_app_database,
