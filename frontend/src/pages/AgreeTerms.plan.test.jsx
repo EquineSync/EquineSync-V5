@@ -98,6 +98,29 @@ test("someone with both a barn plan and their own gets a control for each, each 
   expect(api.post).toHaveBeenLastCalledWith("/subscriptions/customer-portal", { origin_url: "https://app.example.test" });
 });
 
+test("while one portal opens, both controls wait", async () => {
+  api.post.mockReturnValue(new Promise(() => {}));
+  open({ check: { ...NOTHING, plans_to_cancel: OWN, facility_plans: BARN_HERE } });
+  fireEvent.click(await screen.findByTestId("agree-held-plan"));
+  await waitFor(() => expect(screen.getByTestId("agree-held-barn-plan")).toBeDisabled());
+  expect(screen.getByTestId("agree-held-plan")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("agree-held-barn-plan"));
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a barn plan that opens here and one that doesn't: the control for one, the words for the other", async () => {
+  open({ check: { ...NOTHING, facility_plans: [...BARN_HERE, ...BARN_ELSEWHERE] } });
+  expect(await screen.findByTestId("agree-held-barn-plan")).toHaveTextContent(AGREE_HELD_BARN_PLAN);
+  expect(screen.getByTestId("agree-held-plan-note")).toHaveTextContent(HELD_BARN_PLAN_ELSEWHERE);
+});
+
+test("an older server that doesn't say whether the portal opens still offers a plan of one's own", async () => {
+  const { portal_available: _, ...older } = NOTHING;
+  open({ check: { ...older, plans_to_cancel: OWN } });
+  expect(await screen.findByTestId("agree-held-plan")).toHaveTextContent(AGREE_HELD_PLAN);
+  expect(screen.queryByTestId("agree-held-plan-note")).toBeNull();
+});
+
 test.each([
   ["it doesn't open here", BARN_ELSEWHERE],
   ["the check doesn't say (an older server)", [{ plan_tier_code: "starter_barn", status: "active" }]],

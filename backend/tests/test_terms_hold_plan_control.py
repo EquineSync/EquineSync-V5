@@ -197,6 +197,44 @@ def test_a_payer_who_no_longer_manages_the_barn_is_not_offered_it(client, isolat
     assert stripe.portals == []
 
 
+def _member_elsewhere(db, stripe, uid, home_role, barn, member_role, customer):
+    """Someone whose home barn is their own, in ``home_role``, and who is ``member_role`` in ``barn``, whose plan they
+    pay for."""
+    home = f"{uid}_home"
+    db.barns.insert_one({"id": home, "name": "Home", "status": "active", "owner_user_id": "someone"})
+    db.barns.insert_one({"id": barn, "name": "Paid Barn", "status": "active", "owner_user_id": uid,
+                         "stripe_customer_id": customer, "subscription_id": f"sub_{barn}"})
+    db.subscriptions.insert_one({"id": f"sub_{barn}", "barn_id": barn, "status": "active",
+                                 "plan_tier_code": "starter_barn", "owner_user_id": uid,
+                                 "stripe_subscription_id": f"sub_stripe_{barn}", "stripe_customer_id": customer})
+    stripe.charging(f"sub_stripe_{barn}", customer)
+    db.account_memberships.insert_one({"id": f"m_{uid}", "user_id": uid, "barn_id": barn, "membership_status": "active",
+                                       "account_type": "facility", "role": member_role, "role_status": "active"})
+    db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": "Two Roles", "role": home_role,
+                         "barn_id": home, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "birthdate": "1980-01-01", "minor_status": "adult"})
+    return home
+
+
+def test_the_role_that_counts_is_the_one_held_in_the_barn_stood_in(client, isolated_app_database, stripe):
+    """A trainer at home who owns the barn they pay for: standing there, the plan opens, as the portal opens it. The
+    reverse, a manager at home who is only a trainer in the barn they pay for: it doesn't, as the portal refuses."""
+    db = isolated_app_database
+    home = _member_elsewhere(db, stripe, "two_roles_a", "trainer", BARN, "barn_owner", "cus_plan_barn")
+    there = _headers("two_roles_a", "trainer", home, active=BARN)
+    assert [p["portal_opens_here"] for p in _check(client, there)["facility_plans"]] == [True]
+    assert _portal(client, there).status_code == 200
+    assert [p["customer"] for p in stripe.portals] == ["cus_plan_barn"]
+    assert [p["portal_opens_here"] for p in _check(client, _headers("two_roles_a", "trainer", home))[
+        "facility_plans"]] == [False]                                                   # at home, it isn't the barn
+    home = _member_elsewhere(db, stripe, "two_roles_b", "barn_manager", OTHER_BARN, "trainer", "cus_other_barn")
+    there = _headers("two_roles_b", "barn_manager", home, active=OTHER_BARN)
+    assert [p["portal_opens_here"] for p in _check(client, there)["facility_plans"]] == [False]
+    r = _portal(client, there)
+    assert r.status_code == 403 and _answer(r) != HELD, r.text
+    assert [p["customer"] for p in stripe.portals] == ["cus_plan_barn"]                 # nothing more opened
+
+
 def test_when_stripe_cannot_be_read_the_check_still_says_where_each_barn_plan_opens(
         client, isolated_app_database, stripe):
     """The check falls back to the local rows when Stripe can't be read, and says the same of them."""

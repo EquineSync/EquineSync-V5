@@ -1,8 +1,9 @@
 // #1587 PR 5b (IDENTITY_FEATURES=terms_hold): a person with no Terms agreement on record is held until they agree. The
 // server refuses them every route but its allowed ones (core/terms_prompt.py: sign-in and sign-out, password, sessions,
-// two-step sign-in, a missing date of birth, data export and account deletion), with these exact words, and /auth/me
-// says so (terms_status.held). components/TermsGate.jsx shows the agreement in the
-// page's place; the write queue keeps work the hold refuses waiting until the person agrees.
+// two-step sign-in, a missing date of birth, data export, account deletion, turning off push notifications, and the
+// customer portal for a paid plan), with these exact words, and /auth/me says so (terms_status.held).
+// components/TermsGate.jsx shows the agreement in the page's place; the write queue keeps work the hold refuses
+// waiting until the person agrees.
 
 // The server's refusal, word for word (backend/tests/test_terms_hold.py checks this copy against it).
 export const TERMS_HOLD_REFUSAL =
