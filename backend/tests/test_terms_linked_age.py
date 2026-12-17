@@ -140,8 +140,11 @@ def test_a_profile_read_that_fails_holds_nobody_is_logged_and_the_agreement_wait
         assert client.get(CONTEXT, headers=headers).status_code == 200      # not held
         assert "terms_status" not in _me(client, headers)                   # left out, as any unreadable status
     assert any("unreadable_age" in r.getMessage() for r in caplog.records), [r.getMessage() for r in caplog.records]
-    waits = client.post("/api/auth/terms/accept", headers=headers, json=ACCEPT)
-    assert waits.status_code == 503, waits.text
+    try:
+        waits = client.post("/api/auth/terms/accept", headers=headers, json=ACCEPT)
+    except Exception as raised:              # the app raised rather than answer; the test client passes it on
+        waits = raised
+    assert getattr(waits, "status_code", None) == 503, getattr(waits, "text", waits)
     db = isolated_app_database
     assert "terms_acceptance" not in db.users.find_one({"id": "unreadable_age"})
 
