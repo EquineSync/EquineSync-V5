@@ -656,6 +656,50 @@ async def tell_the_decider_it_was_withdrawn(db, row: Dict[str, Any], horse: Dict
                 minor_text=(f"A change to {horse.get('name') or 'your horse'} was withdrawn", "Nothing changes."))
 
 
+# When the person who asked deletes their account (core/account_lifecycle._request_modules): the name goes, and a
+# waiting request is withdrawn. What was asked and why stay, with the horse.
+PERSON_FIELDS = ("requester_user_id",)
+DELETED_NAME = "Deleted User"
+
+
+def unforgotten(people: Any) -> Dict[str, Any]:
+    """The requests still to clear for ``people``, a deleted account's id or a filter on one."""
+    return {"requester_user_id": people,
+            "$or": [{"status": PENDING}, {"requester_name": {"$nin": [None, DELETED_NAME]}}]}
+
+
+async def _withdraw_for_deleted(db, row: Dict[str, Any]) -> None:
+    """Withdraw a waiting request as the system, with its entry in the horse's history in the same transaction, as the
+    person's own withdrawal has (routes/horses.py). A decision at that moment either wins or finds it closed."""
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    now = datetime.now(timezone.utc).isoformat()
+
+    async def close(session):
+        closed = await db[COLLECTION].update_one(
+            {"id": row["id"], "status": PENDING},
+            {"$set": {"status": WITHDRAWN, "decided_at": now, "decided_by_user_id": None, "decision_note": None}},
+            session=session)
+        if closed.modified_count:
+            await db.horse_lifecycle_events.insert_one({
+                "id": str(uuid.uuid4()), "barn_id": row["barn_id"], "horse_id": row["horse_id"], "actor_user_id": None,
+                "event_type": "horse.identity_request_withdrawn", "created_at": now,
+                "payload": {"source": "identity_request", "request_id": row["id"], "fields": row.get("fields")}},
+                session=session)
+    async with await db.client.start_session() as session:
+        await session.with_transaction(close, read_concern=ReadConcern("snapshot"),
+                                       write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+
+
+async def forget_person(db, uid: str) -> None:
+    """Clear a person whose account is being deleted from the changes they asked for. Nobody is told: the request reads
+    as withdrawn wherever it is shown."""
+    for row in await db[COLLECTION].find({"requester_user_id": uid, "status": PENDING}, {"_id": 0}).to_list(None):
+        await _withdraw_for_deleted(db, row)
+    await db[COLLECTION].update_many({"requester_user_id": uid, "requester_name": {"$nin": [None, DELETED_NAME]}},
+                                     {"$set": {"requester_name": DELETED_NAME}})
+
+
 async def tell_the_requester(db, row: Dict[str, Any], horse: Dict[str, Any], *, outcome: str, now: str) -> Dict[str, Any]:
     """FF-06-R007: the decision's own notice to the person who asked. Whether it reached them is kept on the request
     (``outcome_notice``), apart from the decision: a failure never undoes or hides the decision, and whoever decided

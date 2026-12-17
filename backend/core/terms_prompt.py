@@ -126,15 +126,16 @@ def status_for(user: Dict[str, Any]) -> Dict[str, Any]:
     return status
 
 
-def acceptance_record(*, now_iso: str, ip: Optional[str], prior_state: str) -> Dict[str, Any]:
-    """An agreement given here, to the current pair: the route has checked both yeses and the versions shown."""
+def acceptance_record(*, now_iso: str, ip: Optional[str], prior_state: str, source: str = SOURCE) -> Dict[str, Any]:
+    """An agreement given after sign-up, to the current pair: the route has checked both yeses and the versions shown.
+    ``source``: where it was given, the prompt at sign-in or an invitation's form (#1587 PR 3)."""
     return {
         "terms_version": rules.TERMS_VERSION,
         "privacy_version": rules.PRIVACY_VERSION,
         "versions_presented": True,
         "terms_accepted_at": now_iso,
         "privacy_accepted_at": now_iso,
-        "source": SOURCE,
+        "source": source,
         "prior_state": prior_state,
         "ip": ip,
     }
