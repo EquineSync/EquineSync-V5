@@ -36,6 +36,7 @@ class _Stripe:
 
     def __init__(self):
         self.portals, self.subs = [], {}
+        self.unreadable = False
         outer = self
 
         class _NS:
@@ -48,10 +49,14 @@ class _Stripe:
 
         class _Subscriptions:
             def list(self, params=None, options=None):
+                if outer.unreadable:
+                    raise RuntimeError("Stripe unreachable")
                 mine = [dict(s) for s in outer.subs.values() if s["customer"] == params["customer"]]
                 return {"data": mine, "has_more": False}
 
             def retrieve(self, sid, params=None, options=None):
+                if outer.unreadable:
+                    raise RuntimeError("Stripe unreachable")
                 return dict(outer.subs[sid])
 
         class _Empty:
@@ -190,6 +195,21 @@ def test_a_payer_who_no_longer_manages_the_barn_is_not_offered_it(client, isolat
     r = _portal(client, headers)
     assert r.status_code == 403 and _answer(r) != HELD, r.text
     assert stripe.portals == []
+
+
+def test_when_stripe_cannot_be_read_the_check_still_says_where_each_barn_plan_opens(
+        client, isolated_app_database, stripe):
+    """The check falls back to the local rows when Stripe can't be read, and says the same of them."""
+    db = isolated_app_database
+    stripe.unreadable = True
+    headers = _barn_plan_buyer(db, stripe)
+    check = _check(client, headers)
+    assert check["reason_code"] == "subscription_state_unconfirmed"                    # read from the local rows
+    assert [p["portal_opens_here"] for p in check["facility_plans"]] == [True]
+    assert check["portal_available"] is True
+    db.users.update_one({"id": "plan_payer"}, {"$set": {"role": "trainer"}})
+    check = _check(client, _headers("plan_payer", "trainer", BARN))
+    assert [p["portal_opens_here"] for p in check["facility_plans"]] == [False]
 
 
 def test_a_held_person_with_a_plan_of_their_own_is_told_of_it_and_reaches_its_portal(
