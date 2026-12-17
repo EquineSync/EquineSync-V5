@@ -19,6 +19,9 @@
  * session and the server rechecks it. A 403 is a refusal by the current
  * owning rule and is never retried, automatically or in bulk. A 401 means the
  * session ended; the same person may retry explicitly after signing in again.
+ * #1587 PR 5b: the Terms hold's 403 (lib/termsHold.js) is not a refusal of the work. The server answers it before
+ * the route runs, so nothing was saved; the item waits on the retry ladder with that reason, and agreeing makes it
+ * due at once (resumeAfterTermsHold).
  * Only an eligible item is retried, from its own row or by "Retry now"
  * for every eligible item (FF-39-R007/R008).
  *
@@ -41,6 +44,7 @@
 import { api } from "./api";
 import { registerRecoveryLifecycle } from "./recoveryLifecycle";
 import { TaskCompletionProtection, minimalTaskBody, protectedTaskAction, UNSAVED_TASK } from "./taskCompletionProtection";
+import { TERMS_HOLD_REFUSAL, TERMS_HOLD_WAITING, isTermsHoldRefusal } from "./termsHold";
 
 const MAX_TASK_AGE = 14 * 24 * 60 * 60 * 1000;
 
@@ -273,7 +277,7 @@ const saveAttempt = (item, context, { explicitRetry = false } = {}) => {
     delete change.path;
     delete change.method;
     // A server error may quote input. Keep its outcome/status and safe UI wording.
-    if (change.error && change.state !== "held") change.error = change.errorStatus
+    if (change.error && change.state !== "held" && !change.termsHold) change.error = change.errorStatus
       ? `The server returned HTTP ${change.errorStatus}.` : "Waiting for a connection.";
     if (change.result?.differences) change.result = {existing_id: change.result.existing_id};
   }
@@ -311,12 +315,14 @@ async function prepareStoredTask(id, context) {
 }
 
 // What one failed key request leaves in memory: whether that answer is final, and when to ask again.
+// A key request the Terms hold refused (#1587 PR 5b) is a wait, not a refusal: agreeing asks again at once.
 const keyFailure = (seen, error) => {
-  const status = error?.keyStatus || null;
+  const termsHold = Boolean(error?.termsHold);
+  const status = termsHold ? null : error?.keyStatus || null;
   const failures = (seen?.failures || 0) + 1;
   return {
     refused: Boolean(error?.unreadable) || (isNonRetryableStatus(status) && status !== SESSION_ENDED),
-    status, failures, retryAt: Date.now() + RETRY_DELAYS[Math.min(failures - 1, RETRY_DELAYS.length - 1)],
+    status, failures, retryAt: Date.now() + RETRY_DELAYS[Math.min(failures - 1, RETRY_DELAYS.length - 1)], termsHold,
   };
 };
 
@@ -355,6 +361,7 @@ const attemptItem = async (item, context) => {
   Object.assign(item, latest);
   if (item.nextAttemptAt && Date.now() < item.nextAttemptAt) return false;
   item.state = "syncing";
+  item.termsHold = false;
   item.attempts = (item.attempts || 0) + 1;
   if (!saveAttempt(item, context) || !sameContext(context, currentContext)) return false;
   try {
@@ -391,7 +398,12 @@ const attemptItem = async (item, context) => {
     }
   } catch (err) {
     const status = err?.response?.status;
-    if (isTurnoutCommand(item) && (!status || status >= 500 || status === 408)) {
+    if (isTermsHoldRefusal(err)) {
+      // Held until the person agrees to the Terms (#1587 PR 5b): refused before the route ran, so it stays queued.
+      scheduleRetry(item);
+      item.termsHold = true;
+      item.error = TERMS_HOLD_WAITING;
+    } else if (isTurnoutCommand(item) && (!status || status >= 500 || status === 408)) {
       item.state = "held";
       item.error = "The original turnout outcome needs confirmation. Check its saved receipt before retrying.";
       item.errorStatus = status || null;
@@ -565,8 +577,15 @@ export const getQueueSummary = () => {
  * nothing unless the server releases it, and the outcome itself is then judged
  * by its own route as usual.
  */
+// An app or tab older than #1587 PR 5b stored the Terms hold's 403 as a refusal, with the hold's exact words. The hold
+// answers before the route runs, so nothing was saved: it may be retried, and agreeing sends it (resumeAfterTermsHold).
+// (A task outcome stored encrypted kept only the status, so it can't be told apart and stays a refusal.)
+const refusedByAnOlderTermsHold = (item) =>
+  item?.state === "failed" && item.errorStatus === AUTHORITY_DENIED && item.error === TERMS_HOLD_REFUSAL;
+
 export const isRetryEligible = (item) => Boolean(item) && !item.commandCopies && !item.tooOld && (
   item.state === "queued"
+  || refusedByAnOlderTermsHold(item)
   || (item.keyRefused && item.keyStatus !== AUTHORITY_DENIED && ["failed", "held"].includes(item.state))
   || (item.state === "failed" && !item.authorityDenied
       && ((item.turnoutReceiptMissing === true && item.errorStatus === 404) || item.errorStatus === SESSION_ENDED)));
@@ -600,6 +619,24 @@ export const confirmAgedCompletion = id => {
   if (!saveAttempt({...item, state: "queued", nextAttemptAt: 0}, currentContext, {explicitRetry: true})) return false;
   processQueue().catch(() => {});
   return true;
+};
+
+/**
+ * The person agreed to the Terms (#1587 PR 5b): what the hold refused is due now, not on the ladder, a stored
+ * outcome whose key request the hold refused asks for its key again now, and what an older app stored as refused by
+ * the hold is sent again.
+ */
+export const resumeAfterTermsHold = () => {
+  const context = currentContext;
+  if (!context) return;
+  const unlocked = new Set();
+  context.locks.forEach((lock, id) => { if (lock.termsHold) { context.locks.delete(id); unlocked.add(id); } });
+  load(context).filter((item) => item.state === "queued" && (item.termsHold || unlocked.has(item.id)))
+    .forEach((item) => saveAttempt({ ...item, nextAttemptAt: 0 }, context));
+  load(context).filter((item) => !item.commandCopies && !item.tooOld && refusedByAnOlderTermsHold(item))
+    .forEach((item) => saveAttempt({ ...item, state: "queued", nextAttemptAt: 0, error: null, errorStatus: null,
+      authorityDenied: false }, context, { explicitRetry: true }));
+  processQueue().catch(() => {});
 };
 
 export const retryFailed = () => {

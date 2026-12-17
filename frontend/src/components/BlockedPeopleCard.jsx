@@ -13,6 +13,11 @@ import { Card } from "./Primitives";
 
 export const BLOCKED_PEOPLE_PATH = "/settings/blocked-people";
 
+// What a block does and who can always reach you, in the same words here and in a thread's Block question
+// (ParticipantInbox.jsx), as the lead asked on #2071.
+export const BLOCK_EXPLAINED = "Someone you block can't start a conversation or reply to you in this barn. Barn owners "
+  + "and managers, and trainers who work with you or your horse, can always reach you.";
+
 export default function BlockedPeopleCard({ className = "" }) {
   const { user } = useAuth();
   const adult = Boolean(user) && !isMinorAccount(user) && !riderAgeUnknown(user);
@@ -34,10 +39,7 @@ export default function BlockedPeopleCard({ className = "" }) {
       <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2">
         <UserX className="w-5 h-5 text-equine-lilac" aria-hidden="true" /> Blocked people
       </h3>
-      <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">
-        Someone you block can't start a conversation or reply to you in this barn. Barn owners and managers, and
-        trainers who work with you or your horse, can always reach you.
-      </p>
+      <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">{BLOCK_EXPLAINED}</p>
       <Link to={BLOCKED_PEOPLE_PATH} className="btn-secondary inline-flex mt-4">See who you've blocked</Link>
     </Card>
   );

@@ -1,5 +1,6 @@
 import {api} from "./api";
 import {decryptDraft, encryptDraft, importDraftKey} from "./protectedDraftJournal";
+import {isTermsHoldRefusal} from "./termsHold";
 
 const ADAPTER = "care_editor_task_completion_queue";
 const SOURCE = "everyday-editor:v1";
@@ -98,7 +99,8 @@ export class TaskCompletionProtection {
     try { confirmed = await request; }
     catch (error) {
       if (this.keys.get(cacheKey) === request) this.keys.delete(cacheKey);
-      throw unavailable({keyStatus: error?.response?.status || null});
+      // #1587 PR 5b: the Terms hold refused the request, not the key; lib/writeQueue.js waits for the person to agree.
+      throw unavailable({keyStatus: error?.response?.status || null, termsHold: isTermsHoldRefusal(error)});
     }
     if (this.closed) throw unavailable();
     this.keys.set(JSON.stringify([taskId, confirmed.binding.draft_id]), request);

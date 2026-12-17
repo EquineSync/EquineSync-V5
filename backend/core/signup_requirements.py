@@ -223,6 +223,13 @@ def missing_agreements(body: Dict[str, Any]) -> List[str]:
     return [field for field in ("accept_terms", "accept_privacy") if body.get(field) is not True]
 
 
+def agreements_refusal(missing: List[str]) -> Dict[str, Any]:
+    """The 422 detail when a document lacks its yes, where the agreement isn't one of several sign-up fields: the
+    agreement at sign-in (#1587 PR 5a) and direct registration (PR 2)."""
+    return {"code": "agreements_required", "missing": missing,
+            "message": "Please agree to the Terms of Service and the Privacy Policy to continue."}
+
+
 def presented_versions(body: Dict[str, Any]) -> Optional[Tuple[str, str]]:
     """The (terms, privacy) pair the form says it showed, or None unless it sent both and each is a published version.
 

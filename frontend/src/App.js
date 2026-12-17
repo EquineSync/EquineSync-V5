@@ -188,12 +188,13 @@ import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pa
 import AddPeople from "./pages/AddPeople";
 import PurchaseOrders from "./pages/PurchaseOrders";
 import PaymentGate from "./components/PaymentGate";
+import TermsGate from "./components/TermsGate";
 
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
   if (loading) return <div className="min-h-screen flex items-center justify-center text-equine-inkMuted">Loading…</div>;
   if (!user) return <LoginRedirect />;
-  return <BirthdateGate>{children}</BirthdateGate>;
+  return <BirthdateGate><TermsGate>{children}</TermsGate></BirthdateGate>;
 };
 
 const RoleProtected = ({ roles, children }) => {
