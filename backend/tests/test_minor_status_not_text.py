@@ -1,0 +1,42 @@
+"""A recorded age band that isn't text reads as unknown (the lead, #1587 comment 7793067402).
+
+Nothing in the app writes one, but `normalize_minor_status` called `.strip()` on whatever was stored, so a band such as
+the number 15 made a reader of it fail: with IDENTITY_FEATURES=birthdate_required on, `/auth/me` answered 500 for that
+account. Unknown is the conservative reading
+the module already uses for anything it doesn't recognise.
+"""
+from __future__ import annotations
+
+import pytest
+
+from core.auth import create_token
+from core.minor_safety import (MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13, MINOR_STATUS_UNKNOWN,
+                               normalize_minor_status)
+
+
+@pytest.mark.parametrize("value", [15, 15.0, True, ["minor_13_to_17"], {"band": "under_13"}, b"under_13", object()])
+def test_a_band_that_is_not_text_reads_as_unknown(value):
+    assert normalize_minor_status(value) == MINOR_STATUS_UNKNOWN
+
+
+@pytest.mark.parametrize(("value", "band"), [
+    (" Minor_13_To_17 ", MINOR_STATUS_MINOR_13_TO_17), ("under_13", MINOR_STATUS_UNDER_13),
+    (None, MINOR_STATUS_UNKNOWN), ("", MINOR_STATUS_UNKNOWN), ("teen", MINOR_STATUS_UNKNOWN),
+])
+def test_text_reads_as_before(value, band):
+    assert normalize_minor_status(value) == band
+
+
+@pytest.mark.parametrize("switches", ["", "birthdate_required", "under_13_guardian_profiles", "terms_prompt",
+                                      "birthdate_required,under_13_guardian_profiles,terms_prompt,terms_hold"])
+def test_an_account_whose_band_is_not_text_can_load_its_account(client, isolated_app_database, monkeypatch, switches):
+    """With birthdate_required on, /auth/me answered 500 for this account before the fix."""
+    monkeypatch.setenv("IDENTITY_FEATURES", switches)
+    db = isolated_app_database
+    db.barns.insert_one({"id": "band_barn", "name": "Band Barn", "status": "active", "owner_user_id": "band_owner"})
+    db.users.insert_one({"id": "band_rider", "email": "band_rider@example.test", "full_name": "Band Rider",
+                         "role": "rider", "barn_id": "band_barn", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": 15})
+    me = client.get("/api/auth/me", headers={"Authorization": f"Bearer {create_token('band_rider', 'rider', 'band_barn')}"})
+    assert me.status_code == 200, me.text
+    assert me.json()["id"] == "band_rider"
