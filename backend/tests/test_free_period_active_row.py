@@ -10,7 +10,8 @@ The lead's three things to cover:
   drops it.
 - Stored answers: ``account_usage_limits`` is written when a row changes, never when the clock passes the end. Its two
   readers (``GET /billing/usage`` and the pulse's plan card) ask the stored row's end at read time
-  (``entitlements.limits_in_force``). ``account_subscriptions`` has no reader.
+  (``entitlements.limits_in_force``). ``account_subscriptions`` has no reader. Only a comp's stored row lapses, so an
+  end an older worker left on a paid plan's row takes nothing away.
 - The other callers of ``is_active`` keep their answers: a lapsed free period never reaches them, or they already ask
   its end (the PR's description says which).
 """
@@ -22,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from core import entitlements, free_periods
+from core import comped_plans, entitlements, free_periods
 from core.auth import create_token
 from core.store_subscriptions import is_active
 from core.subscription_records import account_subscription_shape
@@ -34,7 +35,7 @@ BARN = "barn_active_row"
 
 def _free_period(**extra):
     return {"id": f"comp_{BARN}", "barn_id": BARN, "owner_user_id": "mgr", "plan_tier_code": "starter_barn",
-            "status": "active", "billing_provider": "comped", "purchase_platform": "admin",
+            "status": "active", "billing_provider": comped_plans.PROVIDER, "purchase_platform": "admin",
             free_periods.FIELD: free_periods.stored(END), "current_period_end": free_periods.stored(END), **extra}
 
 
@@ -123,6 +124,62 @@ def test_the_stored_limits_are_asked_at_read_time(clock):
     assert entitlements.limits_in_force(plain) == plain
 
 
+def _paid(provider):
+    ids = ({"stripe_subscription_id": "sub_paid_1", "stripe_customer_id": "cus_paid_1"} if provider == "stripe"
+           else {"store": provider, "store_product_id": "advanced_barn_monthly"})
+    return {"id": f"{provider}_paid_{BARN}", "barn_id": BARN, "owner_user_id": "mgr", "plan_tier_code": "advanced_barn",
+            "status": "active", "billing_provider": provider, **ids}
+
+
+def _set_by_an_older_writer(row):
+    """A row's stored limits as a worker from before the account shapes carried the free period's end writes them: its
+    shape has no such key, so its ``$set`` leaves an end already on the account's row in place."""
+    shape = entitlements.subscription_to_account_limits_shape(subscription=account_subscription_shape(row))
+    shape.pop(entitlements.FREE_PERIOD_END)
+    return shape
+
+
+@pytest.mark.parametrize("provider", ["stripe", "apple", "google"])
+def test_an_end_left_on_a_paid_plans_stored_limits_takes_nothing_away(clock, provider):
+    """account_usage_limits is one row per account, written with $set. While old and new workers overlap, an old one
+    can set a paid plan over a free period's stored limits and leave the free period's end behind. A free period is a
+    comp row (core/free_periods.py), so only a comp's stored limits lapse at its end; the paid plan's stay as stored."""
+    comp = entitlements.subscription_to_account_limits_shape(subscription=account_subscription_shape(_free_period()))
+    stored = {**comp, **_set_by_an_older_writer(_paid(provider))}
+    assert stored[free_periods.FIELD] == free_periods.stored(END) and stored["billing_provider"] == provider
+    assert stored["plan_code"] == "advanced_barn"
+    clock.at = END
+    assert entitlements.limits_in_force(stored) == stored
+    clock.at = END + timedelta(days=400)
+    assert entitlements.limits_in_force(stored) == stored
+    # A free period's own stored limits still lapse at its end.
+    assert entitlements.limits_in_force(comp)["plan_code"] == "free"
+
+
+def test_a_comp_an_older_worker_set_over_a_free_periods_stored_limits_keeps_its_own(clock):
+    """Two comp writes an older worker can make over a free period's stored limits, leaving the end behind: an
+    open-ended comp (comped_plans.comp_row: no current_period_end), and the same free period's end moved. Every
+    free-period write sets current_period_end with the end, and the older shape carries current_period_end, so a comp's
+    row lapses only once both have passed."""
+    free_period = entitlements.subscription_to_account_limits_shape(
+        subscription=account_subscription_shape(_free_period()))
+    open_ended = {k: v for k, v in _free_period(current_period_end=None).items() if k != free_periods.FIELD}
+    stored = {**free_period, **_set_by_an_older_writer(open_ended)}
+    assert stored[free_periods.FIELD] == free_periods.stored(END)
+    assert stored["billing_provider"] == comped_plans.PROVIDER
+    clock.at = END + timedelta(days=400)
+    assert entitlements.limits_in_force(stored) == stored                  # the open-ended comp's limits
+
+    later = free_periods.stored(END + timedelta(days=30))
+    stored = {**free_period, **_set_by_an_older_writer(
+        _free_period(current_period_end=later, **{free_periods.FIELD: later}))}
+    assert (stored[free_periods.FIELD], stored["current_period_end"]) == (free_periods.stored(END), later)
+    clock.at = END
+    assert entitlements.limits_in_force(stored) == stored                  # not at the end it had
+    clock.at = END + timedelta(days=30)
+    assert entitlements.limits_in_force(stored)["plan_code"] == "free"     # at the one it was moved to
+
+
 def _manager(db):
     db.barns.insert_one({"id": BARN, "name": "Active Row Barn", "status": "active", "timezone": "UTC",
                          "subscription_id": f"comp_{BARN}"})
@@ -147,6 +204,20 @@ def test_billing_usage_reads_the_free_plans_limits_once_the_free_period_has_ende
     assert lapsed.status_code == 200, lapsed.text
     assert lapsed.json()["plan_tier_code"] == "free"
     assert lapsed.json()["usage"]["horses"]["limit"] == _free_limits()["horse_limit"]
+
+
+def test_billing_usage_keeps_a_paid_plan_an_older_worker_set_over_a_free_periods_stored_limits(
+        client, isolated_app_database, clock):
+    headers = _manager(isolated_app_database)          # the free period's stored limits, with its end
+    isolated_app_database.account_usage_limits.update_one(
+        {"account_id": BARN}, {"$set": _set_by_an_older_writer(_paid("stripe"))})
+    stored = isolated_app_database.account_usage_limits.find_one({"account_id": BARN})
+    assert stored[free_periods.FIELD] == free_periods.stored(END), "the older worker's $set leaves the end in place"
+    clock.at = END
+    answer = client.get("/api/billing/usage", headers=headers)
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["plan_tier_code"] == "advanced_barn"
+    assert answer.json()["usage"]["horses"]["limit"] == stored["horse_limit"] != _free_limits()["horse_limit"]
 
 
 def test_the_pulse_plan_card_reads_the_free_plans_limit_once_the_free_period_has_ended(

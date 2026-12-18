@@ -372,10 +372,10 @@ test("the confirmation shows the server's preview of what it will save, not the 
   expect(row("Status")).toBe("queued"); expect(row("Notes")).toBe("From server");
 });
 
-// CodeRabbit on #2089 and the independent review of PR C: the workspace is read-only after its free period, so the
-// confirmation is refused before anything is written. It answers 403, the refusal's code in X-Refusal-Code and the
-// receipt beside the refusal's words: a known rejection, not an unknown outcome, so the attempt is released and the
-// server's words are shown.
+// The workspace is read-only after its free period, so the confirmation is refused before anything is written. It
+// answers 403, the refusal's code in X-Refusal-Code and the receipt beside the refusal's words: a known rejection, not
+// an unknown outcome, so the attempt is released and the server's words are shown. Read as an unknown outcome, the
+// attempt stayed held and the refusal was never shown.
 test("a confirmation refused because the free period has ended is a rejection shown in the refusal's words", async () => {
   await open(); select("A");
   const words = "Your free period has ended. This workspace is read-only until you choose a plan.";

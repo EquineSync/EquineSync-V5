@@ -189,6 +189,7 @@ def test_the_read_only_inventory_lists_ids_rows_share_and_writes_nothing(mongo_u
         report = await inventory.inventory(db)
         assert report["duplicate_ids"] == 1 and report["rows_sharing_an_id"] == 2, report
         assert report["id_indexes"] == [] and report["startup_builds"] is True, report   # once the rows are repaired
+        assert report["collection_collation"] is None, report
         [shared] = report["barns"]
         assert shared["id"] == "barn-shared" and len(shared["rows"]) == 2
         assert [r["subscription_id"] for r in shared["rows"]] == ["sub_a", None]
@@ -200,45 +201,85 @@ def test_the_read_only_inventory_lists_ids_rows_share_and_writes_nothing(mongo_u
         await db.barns.delete_many({"id": "barn-shared", "subscription_id": None})
         assert (await inventory.inventory(db))["duplicate_ids"] == 0
         # The indexes already on barns.id, and whether startup's build passes over them: the inventory's answer must be
-        # MongoDB's own, so each case asks the inventory, then runs startup's build and compares (the independent
-        # reviews of #2107, and CodeRabbit's two findings on it: an id_1 on another key was missed, and indexes that
-        # MongoDB keeps beside startup's were reported as blocking it).
+        # MongoDB's own, so each case asks the inventory, then runs startup's build and checks MongoDB's answer (builds,
+        # or the error code it refuses with) and that the inventory said the same. A wrong "builds" is the answer the
+        # release rehearsal can never take: it would deploy into a readiness 503. The cases are those the inventory has
+        # answered wrongly or could: an id_1 on another key, an empty partial filter (a filter all the same), startup's
+        # index under another name with an option that does not identify an index (a TTL, hidden, the simple
+        # collation, which MongoDB stores as none), and indexes MongoDB keeps beside startup's.
+        from pymongo.errors import OperationFailure
         from core import tenancy
-        cases = {
-            "none": [],
-            "the plain unique id_1 a save makes": [([("id", 1)], {"unique": True})],
-            "the same index under another name (85)": [([("id", 1)], {"unique": True, "name": "barns_id_unique"})],
-            "id_1 with other options (85/86)": [([("id", 1)], {"unique": True, "sparse": True})],
-            "a non-unique id_1": [([("id", 1)], {})],
-            "id_1 with another option (a TTL)": [([("id", 1)], {"unique": True, "expireAfterSeconds": 3600})],
-            "id_1 on another key (86)": [([("other", 1)], {"name": "id_1"})],
-            "a non-unique index on id under another name": [([("id", 1)], {"name": "barn_lookup"})],
-            "a unique sparse index on id under another name": [([("id", 1)], {"unique": True, "sparse": True,
-                                                                              "name": "sparse_id"})],
-        }
-        answers = {}
-        for case, indexes in cases.items():
+        builds, unique, en = "builds", {"unique": True}, {"locale": "en", "strength": 2}
+
+        async def asked_and_built(cases):
+            answers = {}
+            for case, (indexes, expected) in cases.items():
+                await db.barns.drop_indexes()
+                for keys, options in indexes:
+                    await db.barns.create_index(keys, **options)
+                report = await inventory.inventory(db)
+                named = {i["name"] for i in report["id_indexes"]}
+                assert named == {options.get("name", "id_1") for _, options in indexes}, (case, report["id_indexes"])
+                try:
+                    await tenancy.ensure_barn_id_index(db)
+                    built = builds
+                except OperationFailure as refused:
+                    built = refused.code
+                answers[case] = {"said": report["startup_builds"], "built": built, "expected": expected}
             await db.barns.drop_indexes()
-            for keys, options in indexes:
-                await db.barns.create_index(keys, **options)
-            report = await inventory.inventory(db)
-            named = {i["name"] for i in report["id_indexes"]}
-            assert named == {options.get("name", "id_1") for _, options in indexes}, (case, report["id_indexes"])
-            try:
-                await tenancy.ensure_barn_id_index(db)
-                builds = True
-            except Exception:
-                builds = False
-            answers[case] = (report["startup_builds"], builds)
-        await db.barns.drop_indexes()
-        assert all(said == built for said, built in answers.values()), answers
-        assert [case for case, (_, built) in answers.items() if built] == [
-            "none", "the plain unique id_1 a save makes", "a non-unique index on id under another name",
-            "a unique sparse index on id under another name"], answers
+            wrong = {case: answer for case, answer in answers.items()
+                     if answer["built"] != answer["expected"] or answer["said"] != (answer["built"] == builds)}
+            assert not wrong, wrong
+            return report
+
+        on_id = [("id", 1)]
+        await asked_and_built({
+            "none": ([], builds),
+            "the plain unique id_1 a save makes": ([(on_id, unique)], builds),
+            "a hidden plain unique id_1": ([(on_id, {**unique, "hidden": True})], builds),
+            "a plain unique id_1 with the simple collation": ([(on_id, {**unique, "collation": {"locale": "simple"}})],
+                                                              builds),
+            "the same index under another name": ([(on_id, {**unique, "name": "barns_id_unique"})], 85),
+            "the same index under another name, hidden": ([(on_id, {**unique, "hidden": True, "name": "id_h"})], 85),
+            "the same index under another name, with the simple collation": ([(on_id, {
+                **unique, "collation": {"locale": "simple"}, "name": "id_simple"})], 85),
+            "a unique TTL index on id under another name": ([(on_id, {
+                **unique, "expireAfterSeconds": 3600, "name": "legacy_ttl"})], 85),
+            "a sparse unique id_1": ([(on_id, {**unique, "sparse": True})], 86),
+            "a non-unique id_1": ([(on_id, {})], 86),
+            "id_1 with a TTL": ([(on_id, {**unique, "expireAfterSeconds": 3600})], 85),
+            "id_1 with an empty partial filter": ([(on_id, {**unique, "partialFilterExpression": {}})], 86),
+            "a collated unique id_1": ([(on_id, {**unique, "collation": en})], 86),
+            "id_1 on another key": ([([("other", 1)], {"name": "id_1"})], 86),
+            "a non-unique index on id under another name": ([(on_id, {"name": "barn_lookup"})], builds),
+            "a unique sparse index on id under another name": ([(on_id, {**unique, "sparse": True, "name": "id_s"})],
+                                                               builds),
+            "a non-unique TTL index on id under another name": ([(on_id, {
+                "expireAfterSeconds": 3600, "name": "lookup_ttl"})], builds),
+            "a unique index on id with an empty partial filter under another name": ([(on_id, {
+                **unique, "partialFilterExpression": {}, "name": "id_pfe"})], builds),
+            "a collated unique index on id under another name": ([(on_id, {
+                **unique, "collation": en, "name": "id_ci"})], builds),
+        })
 
         # Rows with no id share one too: the index reads a missing id as null, so two of them fail its build.
         await db.barns.insert_many([{"created_by": "u2"}, {"id": None, "created_by": "u3"}])
         report = await inventory.inventory(db)
         assert report["duplicate_ids"] == 1 and report["barns"][0]["id"] is None, report
         assert [r["created_by"] for r in report["barns"][0]["rows"]] == ["u2", "u3"]
+
+        # A collection with a default collation: startup's index takes it, so an index with that collation is the one
+        # that identifies as startup's, and one with none (the simple collation) is another index.
+        await db.drop_collection("barns")
+        await db.create_collection("barns", collation=en)
+        report = await asked_and_built({
+            "none": ([], builds),
+            "the plain unique id_1 a save makes, with the collection's collation": ([(on_id, unique)], builds),
+            "a unique index on id under another name, with the collection's collation": ([(on_id, {
+                **unique, "name": "barns_id_unique"})], 85),
+            "a unique index on id with the simple collation under another name": ([(on_id, {
+                **unique, "collation": {"locale": "simple"}, "name": "id_simple"})], builds),
+            "a unique id_1 with the simple collation": ([(on_id, {**unique, "collation": {"locale": "simple"}})], 86),
+        })
+        assert report["collection_collation"]["locale"] == "en", report
     _on_db(mongo_url, scenario)

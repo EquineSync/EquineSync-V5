@@ -59,8 +59,8 @@ def fail(code, message, status=409):
 
 def refusal_code(exc, default):
     """A refusal's code for the command's receipt: a dict detail's own, or the code a refusal whose words are a plain
-    string carries in its header (the free period's read-only refusal, core/paywall_gate.REFUSAL_CODE_HEADER: before,
-    it read as the generic default, CodeRabbit on #2089)."""
+    string carries in its header (the free period's read-only refusal, core/paywall_gate.REFUSAL_CODE_HEADER). Read
+    from the detail alone, that refusal took the generic default, and the receipt hid why the command was refused."""
     if isinstance(exc, HTTPException):
         if isinstance(exc.detail, dict):
             return exc.detail.get("code")
@@ -83,7 +83,9 @@ class ReadOnlyRejection(Exception):
 
 class PreWriteRefusal(Exception):
     """An official save's own recheck of its actor refused it: raised before the save writes anything, so the
-    confirmation is settled as rejected rather than left running (CodeRabbit on #2089)."""
+    confirmation is settled as rejected. Before, the bare refusal reached apply_plan's catch-all, which stops without
+    settling: the confirmation stayed running and its unit pending, and the same request sent again could not resume
+    it."""
 
     def __init__(self, refusal):
         super().__init__(str(refusal))
@@ -795,9 +797,10 @@ class Coordinator:
         if fresh and (result.get("command") or {}).get("state") == "rejected" and (
                 result["command"].get("error_code") == paywall_gate.FREE_PERIOD_READ_ONLY):
             # Refused, nothing written, because the workspace is read-only after its free period: answered as every
-            # other write there is (403, its words, its code in X-Refusal-Code), with the receipt (CodeRabbit on
-            # #2089). The same request sent again answers its stored receipt, as any replay does: by then the
-            # workspace may be paid for (the independent review of PR C).
+            # other write there is (403, its words, its code in X-Refusal-Code), with the receipt. A 200 hid the
+            # refusal behind a generic receipt. Only the request that ran the command answers 403: the same request
+            # sent again answers its stored receipt, as any replay does: by then the workspace may be paid for, and a
+            # 403 would tell it again that it is read-only.
             raise ReadOnlyRejection(result)
         return result
 

@@ -79,10 +79,10 @@ test("a workspace read-only after its free period is re-read once a paid plan re
   expect(refreshMe).toHaveBeenCalledTimes(before + 1);
 });
 
-// CodeRabbit on #2089: the paid row can arrive while the first re-read is still out. Two reads at once, and the first
-// to answer changes the session's version, so AuthContext.refreshMe drops the other's answer: when the first (begun
-// before the payment) answered first, the paid read was dropped and the banner stayed. The reads now go one at a time,
-// and a row that changes meanwhile asks for one more read once the first has answered.
+// The paid row can arrive while the first re-read is still out. Two reads at once, and the first to answer changes the
+// session's version, so AuthContext.refreshMe drops the other's answer: when the first (begun before the payment)
+// answered first, the paid read was dropped and the banner stayed. The reads now go one at a time, and a row that
+// changes meanwhile asks for one more read once the first has answered.
 test("a paid row that arrives while the first re-read is out is read again once that read answers", async () => {
   const answers = [];
   const refreshMe = jest.fn(() => new Promise((resolve) => answers.push(resolve)));
@@ -98,9 +98,9 @@ test("a paid row that arrives while the first re-read is out is read again once 
   expect(refreshMe).toHaveBeenCalledTimes(2);
 });
 
-// The independent review of PR C: in React's StrictMode (the app's, frontend/src/index.js) an effect is mounted,
-// unmounted and mounted again; a flag the unmount cleared and nothing set again kept the queued read from ever being
-// made, so the banner stayed in development.
+// In React's StrictMode (the app's, frontend/src/index.js) an effect is mounted, unmounted and mounted again; a flag
+// the unmount cleared and nothing set again kept the queued read from ever being made, so the banner stayed in
+// development.
 test("in StrictMode the paid row's read is still made once the first read answers", async () => {
   const answers = [];
   const refreshMe = jest.fn(() => new Promise((resolve) => answers.push(resolve)));

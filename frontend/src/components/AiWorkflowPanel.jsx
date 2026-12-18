@@ -226,7 +226,8 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
     } catch (error) {
       // The workspace is read-only after its free period: refused before anything was written, with the receipt beside
       // the refusal's words (403, its code in X-Refusal-Code). A known rejection, so the receipt is accepted and the
-      // attempt released, and the server's words are shown (CodeRabbit on #2089; the independent review of PR C).
+      // attempt released, and the server's words are shown. Read as an unknown outcome, it kept the attempt held and
+      // never showed why.
       const refusal = error?.response;
       if (reserved && refusal?.status === 403 && refusal?.headers?.["x-refusal-code"] === "free_period_read_only" && refusal?.data?.command) {
         try {

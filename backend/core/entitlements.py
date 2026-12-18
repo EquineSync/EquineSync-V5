@@ -86,11 +86,25 @@ def limits_in_force(stored: Mapping[str, Any] | None) -> Mapping[str, Any] | Non
     """A stored ``account_usage_limits`` row as it stands now. It is written when its subscription row changes, never
     when the clock passes a free period's end, so a reader asks its end at read time: once passed, the free plan's
     limits are read in its place (subscription_to_account_limits_shape, which asks the row). Any other row is as
-    stored."""
+    stored.
+
+    The row is one per account, written with ``$set``, and a worker from before the account shapes carried the end
+    writes a shape without its key. While old and new workers overlap, such a worker can set another plan over a free
+    period's row and leave the end behind; read as the free period's, it would show the free plan's limits for that
+    plan once it passed. So the row lapses only when it is still the free period's:
+    - a comp's (a free period is a comp row, core/free_periods.py), not a paid plan's;
+    - and its ``current_period_end`` has passed too. Every free-period write sets it with the end, and the older shape
+      carries it, so an open-ended comp set over the row (comped_plans.comp_row: none) does not lapse, and an end moved
+      by an older worker lapses at the end it was moved to."""
     if not stored or not stored.get(FREE_PERIOD_END):
         return stored
     from core import free_periods
-    if free_periods.in_force(stored, free_periods.now()):
+    from core.comped_plans import PROVIDER as COMPED
+    at = free_periods.now()
+    if stored.get("billing_provider") != COMPED or free_periods.in_force(stored, at):
+        return stored
+    period_end = free_periods.parse_end(stored.get("current_period_end"))
+    if period_end is None or at < period_end:
         return stored
     return subscription_to_account_limits_shape(subscription=stored, account_id=stored.get("account_id"))
 

@@ -14,12 +14,14 @@ onboarding's, sorts before them; a plain ``find_one({"id": ...})`` usually retur
 plan pointer only, no names or emails, and how many subscription rows name that id.
 
 It also lists the indexes on ``barns.id``, and any index named ``id_1`` (``id_indexes``), with their keys and options,
-and says whether startup's build passes over them (``startup_builds``), as MongoDB 7.0 answers it. It fails beside
-startup's own index (unique ``id_1`` on ``id``) under another name (MongoDB error 85), and beside an ``id_1`` that is
-anything else: not unique, sparse, partial, collated, or on another key (85, 86). It passes with none, with the plain
-unique ``id_1`` a save makes (the barn clock's, ``cas_fields``, a care editor's), and beside other indexes on ``id``
-(not unique, or unique but sparse) under other names. When it fails, readiness answers 503 and those saves answer 500
-until the index is dropped by hand.
+and says whether startup's build passes over them (``startup_builds``), as MongoDB 7.0 answers it. Startup's index is
+unique ``id_1`` on ``id``: not sparse, no partial filter, and the collection's default collation
+(``collection_collation``, none unless ``barns`` was made by hand). The build fails beside that same index under another
+name, whatever other options that one has, a TTL included (MongoDB error 85), and beside an ``id_1`` that is anything
+else: not unique, sparse, partial (an empty filter included), another collation, another option, or another key (85,
+86). It passes with none, with the plain unique ``id_1`` a save makes (the barn clock's, ``cas_fields``, a care
+editor's), and beside other indexes on ``id`` under other names (not unique, or unique but sparse, partial or with
+another collation). When it fails, readiness answers 503 and those saves answer 500 until the index is dropped by hand.
 
     MONGO_URL=... DB_NAME=... python backend/scripts/barn_id_duplicate_inventory.py > barn_id_duplicates.json
 """
@@ -30,7 +32,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -61,12 +63,16 @@ async def inventory(db) -> Dict[str, Any]:
                    "other_options": sorted(set(index) - _COMPARED - _IGNORED)}
                   for name, index in sorted((await db.barns.index_information()).items())
                   if name == "id_1" or _key(index) == [["id", 1]]]
+    # Startup's index takes the collection's default collation, if it has one (none unless barns was made by hand).
+    collection_collation = (await db.barns.options()).get("collation")
     return {"duplicate_ids": len(barns), "rows_sharing_an_id": sum(len(b["rows"]) for b in barns), "barns": barns,
-            "id_indexes": id_indexes, "startup_builds": not any(_blocks_startup(index) for index in id_indexes)}
+            "id_indexes": id_indexes, "collection_collation": collection_collation,
+            "startup_builds": not any(_blocks_startup(index, collection_collation) for index in id_indexes)}
 
 
-# The options these entries name, and those MongoDB leaves out of its comparison; any other (a TTL, say) on ``id_1``
-# makes it another index than startup's (the independent review of PR C).
+# The options these entries name, and those MongoDB leaves out of its comparison. Any other (a TTL, say) makes an
+# ``id_1`` another index than startup's, which MongoDB refuses to build over; under another name it changes nothing
+# (_blocks_startup).
 _COMPARED = {"key", "unique", "sparse", "partialFilterExpression", "collation"}
 _IGNORED = {"v", "ns", "name", "hidden", "background"}
 
@@ -86,14 +92,31 @@ def _direction(direction: Any) -> Any:
     return int(value) if value.is_integer() else value
 
 
-def _blocks_startup(index: Dict[str, Any]) -> bool:
+def _blocks_startup(index: Dict[str, Any], collection_collation: Optional[Dict[str, Any]] = None) -> bool:
     """Whether MongoDB refuses startup's index (core/tenancy.ensure_barn_id_index: unique ``id_1`` on ``id``) beside
-    this one, as measured on MongoDB 7.0: the name ``id_1`` on anything but that same index (85, 86), or that same
-    index under another name (85). Another index on ``id`` (not unique, or unique but sparse, partial or collated)
-    stays beside it, as does a plain unique ``id_1`` a save made (it is startup's own)."""
-    startups = (index["key"] == [["id", 1]] and index["unique"] and not index["sparse"]
-                and not index["partialFilterExpression"] and not index["collation"] and not index["other_options"])
-    return not startups if index["name"] == "id_1" else startups
+    this one, as measured on MongoDB 7.0. A false "no" is the answer this report must never give: the release would
+    deploy into a readiness 503.
+
+    What identifies an index is its key, unique, sparse, whether it has a partial filter (an empty one, ``{}``, is a
+    filter all the same: 86) and its collation. Startup's index has the collection's default collation, or none (the
+    simple collation, which MongoDB stores as none). Under another name, an index those make startup's own is refused
+    beside it (85), whatever other options it has (a TTL, hidden); any other index on ``id`` (not unique, or unique
+    but sparse, partial or with another collation) stays beside it. The name ``id_1`` is refused unless it is
+    startup's index exactly, with no other option but ``hidden`` (85, 86), as the plain unique ``id_1`` a save makes
+    is."""
+    identifies_as_startups = (index["key"] == [["id", 1]] and index["unique"] and not index["sparse"]
+                              and index["partialFilterExpression"] is None
+                              and _same_collation(index["collation"], collection_collation))
+    if index["name"] == "id_1":
+        return not (identifies_as_startups and not index["other_options"])
+    return identifies_as_startups
+
+
+def _same_collation(index_collation: Any, collection_collation: Any) -> bool:
+    """Both as MongoDB lists them (every field filled in), or both none."""
+    if index_collation is None or collection_collation is None:
+        return index_collation is None and collection_collation is None
+    return dict(index_collation) == dict(collection_collation)
 
 
 async def _main() -> None:

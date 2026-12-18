@@ -23,9 +23,9 @@ export default function PaymentGate({ children }) {
 // reads "active" after the end, so the plan that replaces it arrives "active" as well: a new row (``row``, the
 // subscription read) re-reads the account again.
 //
-// One read at a time (CodeRabbit on #2089): the first re-read to answer changes the session's version, so
-// AuthContext.refreshMe drops the answer of any read begun before it. A row that changes while a read is out (the paid
-// plan arriving) asks for one more read, made once that read has answered, so the paid read is never the one dropped.
+// One read at a time: the first re-read to answer changes the session's version, so AuthContext.refreshMe drops the
+// answer of any read begun before it. A row that changes while a read is out (the paid plan arriving) asks for one
+// more read, made once that read has answered, so the paid read is never the one dropped.
 export function useRefreshWhenPaid(status, row) {
   const { user, refreshMe } = useAuth();
   const waiting = user?.payment_required === true || user?.free_period_read_only === true;
@@ -33,8 +33,8 @@ export function useRefreshWhenPaid(status, row) {
   const reading = useRef(false);
   const again = useRef(false);
   const live = useRef(true);
-  // Set again on each mount: StrictMode mounts, unmounts and mounts again, keeping refs (the independent review of
-  // PR C).
+  // Set again on each mount: StrictMode mounts, unmounts and mounts again, keeping refs, so a flag only the unmount
+  // touched stayed false and the queued read was never made.
   useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   useEffect(() => {
     if (!(waiting && IN_FORCE_STATUSES.has(status) && refreshMe)) return;

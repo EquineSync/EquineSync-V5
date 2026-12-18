@@ -1,5 +1,4 @@
-"""A free period's read-only refusal inside an AI workflow's confirmation (CodeRabbit's two Minors on #2089, carried to
-PR C).
+"""A free period's read-only refusal inside an AI workflow's confirmation, and the two faults it had.
 
 - The free period ends between a unit's validation and its official save's own recheck: the refusal left the
   confirmation ``running`` and its unit ``pending``, and the same request sent again did not resume it. The recheck runs
@@ -49,8 +48,8 @@ async def _confirm(h, key, payload=None):
 
 
 def _refused(answer):
-    """The free period's refusal, with the receipt beside its words (the independent review of PR C: without it the
-    panel read a known rejection as an unknown outcome and kept the attempt held)."""
+    """The free period's refusal, with the receipt beside its words: without it the panel read a known rejection as an
+    unknown outcome and kept the attempt held."""
     assert answer.status_code == 403, answer.text
     assert answer.headers.get(gate.REFUSAL_CODE_HEADER) == gate.FREE_PERIOD_READ_ONLY, dict(answer.headers)
     assert answer.headers.get("cache-control") == "no-store, private", dict(answer.headers)
@@ -79,7 +78,7 @@ def test_a_free_period_that_ends_before_the_saves_recheck_settles_the_confirmati
             assert unit["state"] == "conflict", unit["state"]           # not left pending
             assert await h.db.inventory.count_documents({}) == 0
             # The same request sent again answers its stored receipt, as any replay does: by then the workspace may
-            # be paid for, so it is not told again that it is read-only (the independent review of PR C).
+            # be paid for, so it is not told again that it is read-only.
             again = await _confirm(h, key, payload)
             assert again.status_code == 200, again.text
             assert (again.json()["command"]["state"], again.json()["command"]["error_code"]) == (
