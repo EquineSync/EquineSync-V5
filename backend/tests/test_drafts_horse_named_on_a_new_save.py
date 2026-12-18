@@ -289,3 +289,15 @@ def test_a_line_whose_quick_item_is_gone_is_withheld_whole(client, isolated_app_
     lose(isolated_app_database, "removed")
     released = snapshot(reopened(client, "invoice_composer"))
     assert released["lines"][0] == {**mine["lines"][0], "description": "", "unit_amount": ""}
+
+
+def test_a_line_naming_another_barns_quick_item_is_withheld_whole(client, isolated_app_database):
+    """Only this barn's list is read: another barn's item is no item here, so the line is withheld as if gone."""
+    seed(isolated_app_database)
+    isolated_app_database.invoice_quick_items.insert_one(
+        {"id": "qi-board", "barn_id": "barn_elsewhere", "description": "Something else", "unit_amount": 1.0})
+    mine = edited("Full board, half of December", "450")
+    saved_on_h1(client, isolated_app_database, "invoice_composer", mine)
+    lose(isolated_app_database, "removed")
+    released = snapshot(reopened(client, "invoice_composer"))
+    assert released["lines"][0] == {**mine["lines"][0], "description": "", "unit_amount": ""}
