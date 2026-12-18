@@ -210,6 +210,7 @@ def test_the_read_only_inventory_lists_ids_rows_share_and_writes_nothing(mongo_u
             "the same index under another name (85)": [([("id", 1)], {"unique": True, "name": "barns_id_unique"})],
             "id_1 with other options (85/86)": [([("id", 1)], {"unique": True, "sparse": True})],
             "a non-unique id_1": [([("id", 1)], {})],
+            "id_1 with another option (a TTL)": [([("id", 1)], {"unique": True, "expireAfterSeconds": 3600})],
             "id_1 on another key (86)": [([("other", 1)], {"name": "id_1"})],
             "a non-unique index on id under another name": [([("id", 1)], {"name": "barn_lookup"})],
             "a unique sparse index on id under another name": [([("id", 1)], {"unique": True, "sparse": True,

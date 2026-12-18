@@ -98,6 +98,21 @@ test("a paid row that arrives while the first re-read is out is read again once 
   expect(refreshMe).toHaveBeenCalledTimes(2);
 });
 
+// The independent review of PR C: in React's StrictMode (the app's, frontend/src/index.js) an effect is mounted,
+// unmounted and mounted again; a flag the unmount cleared and nothing set again kept the queued read from ever being
+// made, so the banner stayed in development.
+test("in StrictMode the paid row's read is still made once the first read answers", async () => {
+  const answers = [];
+  const refreshMe = jest.fn(() => new Promise((resolve) => answers.push(resolve)));
+  useAuth.mockReturnValue({ user: { id: "o", payment_required: false, free_period_read_only: true }, refreshMe });
+  const { rerender } = renderHook(({ row }) => useRefreshWhenPaid(row?.status, row),
+    { initialProps: { row: ENDED_FREE_PERIOD }, wrapper: React.StrictMode });
+  const first = refreshMe.mock.calls.length;
+  rerender({ row: PAID_PLAN });
+  await act(async () => { answers.forEach((answer) => answer(null)); });
+  expect(refreshMe.mock.calls.length).toBeGreaterThan(first);   // the paid row's read was made
+});
+
 test("an account that need not pay is not re-read", () => {
   const refreshMe = jest.fn();
   useAuth.mockReturnValue({ user: { id: "o", payment_required: false }, refreshMe });

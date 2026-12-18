@@ -223,7 +223,18 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       if (!reserved || epoch !== generation.current) return;
       const { data } = await api.post(action === "create" ? "/ai/workflows" : `/ai/workflows/${encodeURIComponent(workflowId)}/commands`, entry.body);
       await accept(data, entry, slot, epoch);
-    } catch (_) {
+    } catch (error) {
+      // The workspace is read-only after its free period: refused before anything was written, with the receipt beside
+      // the refusal's words (403, its code in X-Refusal-Code). A known rejection, so the receipt is accepted and the
+      // attempt released, and the server's words are shown (CodeRabbit on #2089; the independent review of PR C).
+      const refusal = error?.response;
+      if (reserved && refusal?.status === 403 && refusal?.headers?.["x-refusal-code"] === "free_period_read_only" && refusal?.data?.command) {
+        try {
+          await accept(refusal.data, entry, slot, epoch);
+          if (epoch === generation.current && typeof refusal.data.detail === "string") setMessage(refusal.data.detail);
+          return;
+        } catch (_) { /* an unverified receipt: its outcome stays held, as below */ }
+      }
       if (epoch === generation.current) setMessage(reserved ? "The outcome could not be confirmed. Keep this exact request and check its receipt. No automatic retry will occur." : "Private recovery could not preserve this action. Nothing was submitted; keep this page open.");
     } finally { busyRef.current.delete(slot); if (epoch === generation.current) setBusy((old) => ({ ...old, [slot]: false })); }
   };

@@ -49,9 +49,15 @@ async def _confirm(h, key, payload=None):
 
 
 def _refused(answer):
+    """The free period's refusal, with the receipt beside its words (the independent review of PR C: without it the
+    panel read a known rejection as an unknown outcome and kept the attempt held)."""
     assert answer.status_code == 403, answer.text
     assert answer.headers.get(gate.REFUSAL_CODE_HEADER) == gate.FREE_PERIOD_READ_ONLY, dict(answer.headers)
-    assert answer.json()["detail"] == gate.FREE_PERIOD_READ_ONLY_DETAIL
+    assert answer.headers.get("cache-control") == "no-store, private", dict(answer.headers)
+    body = answer.json()
+    assert body["detail"] == gate.FREE_PERIOD_READ_ONLY_DETAIL
+    assert (body["command"]["state"], body["command"]["error_code"]) == ("rejected", gate.FREE_PERIOD_READ_ONLY), body
+    assert body["workflow"]["id"], body
 
 
 def test_a_free_period_that_ends_before_the_saves_recheck_settles_the_confirmation(monkeypatch):
@@ -72,7 +78,12 @@ def test_a_free_period_that_ends_before_the_saves_recheck_settles_the_confirmati
             unit = (await h.refresh())["units"][0]
             assert unit["state"] == "conflict", unit["state"]           # not left pending
             assert await h.db.inventory.count_documents({}) == 0
-            _refused(await _confirm(h, key, payload))                    # the same request, sent again
+            # The same request sent again answers its stored receipt, as any replay does: by then the workspace may
+            # be paid for, so it is not told again that it is read-only (the independent review of PR C).
+            again = await _confirm(h, key, payload)
+            assert again.status_code == 200, again.text
+            assert (again.json()["command"]["state"], again.json()["command"]["error_code"]) == (
+                "rejected", gate.FREE_PERIOD_READ_ONLY)
     asyncio.run(run())
 
 

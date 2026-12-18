@@ -71,6 +71,16 @@ def refusal_code(exc, default):
     return default
 
 
+class ReadOnlyRejection(Exception):
+    """A command this request saw rejected because the workspace is read-only after its free period: the route answers
+    the free period's 403 (its words, its code in X-Refusal-Code) with the receipt and the workflow beside them, so the
+    client reads a known rejection, nothing written, not an unknown outcome."""
+
+    def __init__(self, result):
+        super().__init__("free_period_read_only")
+        self.result = result
+
+
 class PreWriteRefusal(Exception):
     """An official save's own recheck of its actor refused it: raised before the save writes anything, so the
     confirmation is settled as rejected rather than left running (CodeRabbit on #2089)."""
@@ -782,12 +792,13 @@ class Coordinator:
             await self.apply_plan(workflow_id, c, user)
         result = await self.response(workflow_id, user, c)
         from core import paywall_gate
-        if (result.get("command") or {}).get("state") == "rejected" and (
+        if fresh and (result.get("command") or {}).get("state") == "rejected" and (
                 result["command"].get("error_code") == paywall_gate.FREE_PERIOD_READ_ONLY):
             # Refused, nothing written, because the workspace is read-only after its free period: answered as every
-            # other write there is (403, its words, its code in X-Refusal-Code), the request sent again too. The
-            # receipt keeps the code (CodeRabbit on #2089).
-            raise paywall_gate.free_period_read_only_refusal()
+            # other write there is (403, its words, its code in X-Refusal-Code), with the receipt (CodeRabbit on
+            # #2089). The same request sent again answers its stored receipt, as any replay does: by then the
+            # workspace may be paid for (the independent review of PR C).
+            raise ReadOnlyRejection(result)
         return result
 
     async def validate_unit(self, w, u, user, session):

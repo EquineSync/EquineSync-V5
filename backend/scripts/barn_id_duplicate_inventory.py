@@ -57,16 +57,33 @@ async def inventory(db) -> Dict[str, Any]:
         })
     id_indexes = [{"name": name, "key": _key(index), "unique": bool(index.get("unique")),
                    "sparse": bool(index.get("sparse")), "partialFilterExpression": index.get("partialFilterExpression"),
-                   "collation": index.get("collation")}
+                   "collation": index.get("collation"),
+                   "other_options": sorted(set(index) - _COMPARED - _IGNORED)}
                   for name, index in sorted((await db.barns.index_information()).items())
                   if name == "id_1" or _key(index) == [["id", 1]]]
     return {"duplicate_ids": len(barns), "rows_sharing_an_id": sum(len(b["rows"]) for b in barns), "barns": barns,
             "id_indexes": id_indexes, "startup_builds": not any(_blocks_startup(index) for index in id_indexes)}
 
 
+# The options these entries name, and those MongoDB leaves out of its comparison; any other (a TTL, say) on ``id_1``
+# makes it another index than startup's (the independent review of PR C).
+_COMPARED = {"key", "unique", "sparse", "partialFilterExpression", "collation"}
+_IGNORED = {"v", "ns", "name", "hidden", "background"}
+
+
 def _key(index: Dict[str, Any]) -> List[List[Any]]:
-    return [[field, direction if isinstance(direction, str) else int(direction)]
-            for field, direction in index.get("key", [])]
+    return [[field, _direction(direction)] for field, direction in index.get("key", [])]
+
+
+def _direction(direction: Any) -> Any:
+    """A key's direction by value (1, 1.0 and a stored Decimal128 1 are the same); "hashed" or "text" as written."""
+    if isinstance(direction, str):
+        return direction
+    try:
+        value = float(str(direction))
+    except ValueError:
+        return str(direction)
+    return int(value) if value.is_integer() else value
 
 
 def _blocks_startup(index: Dict[str, Any]) -> bool:
@@ -75,7 +92,7 @@ def _blocks_startup(index: Dict[str, Any]) -> bool:
     index under another name (85). Another index on ``id`` (not unique, or unique but sparse, partial or collated)
     stays beside it, as does a plain unique ``id_1`` a save made (it is startup's own)."""
     startups = (index["key"] == [["id", 1]] and index["unique"] and not index["sparse"]
-                and not index["partialFilterExpression"] and not index["collation"])
+                and not index["partialFilterExpression"] and not index["collation"] and not index["other_options"])
     return not startups if index["name"] == "id_1" else startups
 
 

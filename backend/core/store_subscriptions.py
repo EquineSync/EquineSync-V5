@@ -269,7 +269,7 @@ def is_active(sub: Mapping[str, Any] | None) -> bool:
     """Whether the row grants its plan now: its status, and its free period's end if it has one (PR C,
     core/entitlements.is_entitlement_active_row)."""
     from core.entitlements import is_entitlement_active_row
-    return bool(sub) and is_entitlement_active_row({"status": None, **sub})
+    return bool(sub) and is_entitlement_active_row({**sub, "subscription_status": None})   # the row's own status
 
 
 def active_source_conflict(existing: Mapping[str, Any] | None, incoming_provider: str) -> Optional[Dict[str, Any]]:

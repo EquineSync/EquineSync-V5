@@ -33,7 +33,9 @@ export function useRefreshWhenPaid(status, row) {
   const reading = useRef(false);
   const again = useRef(false);
   const live = useRef(true);
-  useEffect(() => () => { live.current = false; }, []);
+  // Set again on each mount: StrictMode mounts, unmounts and mounts again, keeping refs (the independent review of
+  // PR C).
+  useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   useEffect(() => {
     if (!(waiting && IN_FORCE_STATUSES.has(status) && refreshMe)) return;
     if (reading.current) {

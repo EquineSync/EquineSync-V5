@@ -371,3 +371,21 @@ test("the confirmation shows the server's preview of what it will save, not the 
   expect(row("Type")).toBe("maintenance"); expect(row("Details")).toBe("Server detail"); expect(row("Priority")).toBe("critical");
   expect(row("Status")).toBe("queued"); expect(row("Notes")).toBe("From server");
 });
+
+// CodeRabbit on #2089 and the independent review of PR C: the workspace is read-only after its free period, so the
+// confirmation is refused before anything is written. It answers 403, the refusal's code in X-Refusal-Code and the
+// receipt beside the refusal's words: a known rejection, not an unknown outcome, so the attempt is released and the
+// server's words are shown.
+test("a confirmation refused because the free period has ended is a rejection shown in the refusal's words", async () => {
+  await open(); select("A");
+  const words = "Your free period has ended. This workspace is read-only until you choose a plan.";
+  api.post.mockImplementation(async (_path, body) => {
+    const receipt = result(body, workflow({ revision: 2, units: [{ ...unit("A", "conflict"), version: "A-2" }, unit("B")] }), "rejected").data;
+    receipt.command.error_code = "free_period_read_only";
+    throw { response: { status: 403, headers: { "x-refusal-code": "free_period_read_only" }, data: { detail: words, ...receipt } } };
+  });
+  confirm(); await screen.findByText(words);
+  expect(mockRecovery.value.attempts).toEqual({});
+  expect(screen.queryByText(/outcome could not be confirmed/)).not.toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
