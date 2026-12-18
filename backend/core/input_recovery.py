@@ -726,6 +726,84 @@ async def _guardian_here(db, user, row, guardian_id, payload=None):
         _unavailable()
 
 
+async def _request_here(db, user, row, target_id, payload=None):
+    """A decision draft's service request, looked up as a decision would look it up (FD-27,
+    ``service_request_fence.decision_clause``); one it can't reach is answered as an id that does not exist."""
+    from core import service_request_fence
+    from core.tenancy import barn_filter
+    fence = await service_request_fence.decision_clause(db, user)
+    if not await db.service_requests.find_one(barn_filter(user, {"id": target_id, **fence}), {"id": 1}):
+        fail(404, "recovery_denied", "This service request is unavailable.")
+
+
+async def _invoice_here(db, user, row, invoice_id, payload=None):
+    if not await db.invoices.find_one({"id": invoice_id, "barn_id": row["barn_id"]}):
+        _unavailable()
+
+
+async def _billing_payer(db, user, row, payer_id, payload=None):
+    from core import billing_responsibility
+    await billing_responsibility.require_adult(db, user, payer_id)
+
+
+async def _billing_subject(db, user, row, value, payload=None):
+    kind, _, subject_id = str(value).partition(":")
+    collection = {"horse": "horses", "rider": "riders", "student": "student_profiles"}.get(kind)
+    if not collection or not subject_id or not await db[collection].find_one({"id": subject_id,
+                                                                           "barn_id": row["barn_id"]}):
+        _unavailable()
+
+
+async def _trainer_program(db, user, row, program_id, payload=None):
+    from core import trainer_billing_authority as tba
+    await tba.require_program_owner(db, user, program_id)
+
+
+async def _trainer_agreement(db, user, row, agreement_id, payload=None):
+    """An active agreement of the draft's program (asked again when the program changes)."""
+    from core import trainer_billing_authority as tba
+    from core.tenancy import barn_filter
+    query = barn_filter(user, {"id": agreement_id, "program_id": _named(payload, "program_id"), "status": "active"})
+    if not await db[tba.AGREEMENTS].find_one(query, {"_id": 0, "id": 1}):
+        raise HTTPException(404, "Agreement unavailable")
+
+
+async def _trainer_payer(db, user, row, payer_id, payload=None):
+    from core import trainer_billing_authority as tba
+    await tba.br.require_adult(db, user, payer_id)
+
+
+async def _trainer_beneficiary(db, user, row, value, payload=None):
+    """The service beneficiary: one of the payer's when a payer is named (asked again when the payer changes)."""
+    from core import trainer_billing_authority as tba
+    from core.tenancy import barn_filter
+    kind, separator, subject_id = str(value).partition(":")
+    if not separator or kind not in {"horse", "rider", "student"} or not subject_id:
+        raise HTTPException(422, "Invalid service beneficiary")
+    payer = _named(payload, "payer_user_id")
+    if payer:
+        await tba.subject(db, user, payer, kind, subject_id)
+        return
+    collection = {"horse": "horses", "rider": "riders", "student": "student_profiles"}[kind]
+    if not await db[collection].find_one(barn_filter(user, {"id": subject_id}), {"_id": 0, "id": 1}):
+        raise HTTPException(404, "Service beneficiary unavailable")
+
+
+async def _provider_horse(db, user, row, horse_id, payload=None):
+    from core import recovery_provider_editors
+    await recovery_provider_editors.require_provider_horse_access(db, user, horse_id)
+
+
+async def _provider_recipient(db, user, row, to_user_id, payload=None):
+    """A provider message's recipient: still one for its horse (asked again when the horse changes)."""
+    horse_id = _named(payload, "horse_id")
+    if not horse_id:
+        return
+    from core.provider_messaging import recipients_for_horse
+    if to_user_id not in (await recipients_for_horse(db, user, horse_id))["recipient_ids"]:
+        raise HTTPException(403, "This recipient is no longer available for the selected horse")
+
+
 # Add forms (the lead on #1700, 18 Dec 2026, 7825164368, item 2): a reference a barn-wide form's draft names is asked
 # only of a save that newly names it (it differs from the snapshot it replaces, or there is none), never on opening,
 # reading, export or restore; each command still asks on submit. One table, read by refuse_a_new_name and skipped by
@@ -748,14 +826,34 @@ NEW_NAME_REFERENCES.update({
 })
 NEW_NAME_REFERENCES["quick_add_lesson"]["rider_id"] = _rider_here
 NEW_NAME_REFERENCES["quick_add_training_plans"]["trainer_user_id"] = _plan_trainer
+# Billing, provider and the decision drafts (PR 4; the decision drafts on the lead's word on #2111, 7830347890), in the
+# order they were asked before. Invoice send attempts name their invoices by the keys of ``attempts``.
+NEW_NAME_REFERENCES.update({
+    "service_decision_notice": {"target_id": _request_here},
+    "service_decision_portal": {"target_id": _request_here},
+    "invoice_send_attempts": {"attempts": _invoice_here},
+    "billing_responsibility": {"payer_user_id": _billing_payer, "subject": _billing_subject},
+    "trainer_billing_binding": {"program_id": _trainer_program, "agreement_id": _trainer_agreement,
+                                "payer_user_id": _trainer_payer, "subject": _trainer_beneficiary},
+    "provider_reminder_editor": {"horse_id": _provider_horse},
+    "provider_document_editor": {"horse_id": _provider_horse},
+    "provider_message_editor": {"horse_id": _provider_horse, "to_user_id": _provider_recipient},
+})
 
 
 # A name whose check reads other fields is asked again when they change: a document request's subject may be an eligible
 # guest only for a boarding template and an adult profile (boarding_agreement_terms.eligible_guest_draft_owner).
-ASKED_AGAIN_WITH = {"quick_add_document_request": {"subject_user_id": ("template_id", "subject_student_profile_id")}}
+ASKED_AGAIN_WITH = {"quick_add_document_request": {"subject_user_id": ("template_id", "subject_student_profile_id")},
+                    "trainer_billing_binding": {"agreement_id": ("program_id",), "subject": ("payer_user_id",)},
+                    "provider_message_editor": {"to_user_id": ("horse_id",)}}
+# Names kept outside the form: invoice send attempts are keyed by the invoice they send.
+OUTSIDE_FORM = {"attempts"}
 
 
 def _named(snapshot, field):
+    if field in OUTSIDE_FORM:
+        value = (snapshot or {}).get(field)
+        return list(value) if isinstance(value, dict) else value
     form = (snapshot or {}).get("form")
     return form.get(field) if isinstance(form, dict) else None
 
@@ -763,7 +861,7 @@ def _named(snapshot, field):
 def _names(value, field):
     """The names a field holds: one id (none for an empty value, or a horse's "__none__"), or each of a guardian list,
     kept as a list or typed as comma-separated ids."""
-    if field == "guardian_user_ids":
+    if field in ("guardian_user_ids", "attempts"):
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
         if isinstance(value, (list, tuple, dict)):
@@ -875,15 +973,7 @@ async def refuse_a_new_name(db, user, row, previous, payload):
         from core.service_editor_commands import authorize_horse
         await authorize_horse(db, user, horse_id)
         return
-    if row["adapter"] in DECISION_ADAPTERS:
-        target = named(payload)
-        if not target or target == named(previous):
-            return
-        from core import service_request_fence
-        from core.tenancy import barn_filter
-        fence = await service_request_fence.decision_clause(db, user)
-        if not await db.service_requests.find_one(barn_filter(user, {"id": target, **fence}), {"id": 1}):
-            fail(404, "recovery_denied", "This service request is unavailable.")
+    # The decision drafts' request is in NEW_NAME_REFERENCES (_request_here), asked above.
 
 
 async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False):
@@ -892,7 +982,7 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
     form = payload.get("form") or {}
     horse_id = form.get("horse_id") if isinstance(form, dict) else None
     if row["adapter"] in recovery_provider_editors.FIELDS:
-        await recovery_provider_editors.validate_references(db, user, payload, row["adapter"])
+        # Their horse and message recipient are asked only of a new name (NEW_NAME_REFERENCES); each command still asks.
         return
     # The service-request editor's horse, and the horse of a barn-wide form in NEW_NAME_REFERENCES, are asked only of a
     # new name (refuse_a_new_name), never on opening.
@@ -912,26 +1002,11 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
     if adapter == "participant_reply":
         from core.participant_replies import validate_recovery_fields
         await validate_recovery_fields(db, user, row, payload)
-    if adapter in {"service_decision_notice", "service_decision_portal"} and form.get("target_id"):
-        from core.tenancy import barn_filter
-        if not await db.service_requests.find_one(barn_filter(user, {"id": form["target_id"]}), {"id": 1}):
-            fail(404, "recovery_denied", "This service request is unavailable.")
+    # The decision drafts' request, the trainer billing and billing responsibility references and the invoices of send
+    # attempts are asked only of a new name (NEW_NAME_REFERENCES, refuse_a_new_name). The trainer must still be one.
     if adapter == "trainer_billing_binding":
-        from core.trainer_billing_authority import validate_recovery_fields
-        await validate_recovery_fields(db, user, payload)
-    if adapter == "billing_responsibility":
-        from core.billing_responsibility import require_adult
-        if form.get("payer_user_id"):
-            await require_adult(db, user, form["payer_user_id"])
-        if form.get("subject"):
-            kind, _, subject_id = str(form["subject"]).partition(":")
-            collection = {"horse": "horses", "rider": "riders", "student": "student_profiles"}.get(kind)
-            if not collection or not subject_id or not await db[collection].find_one({"id": subject_id, "barn_id": barn}):
-                fail(404, "recovery_denied", "This recovery context is unavailable.")
-    if adapter == "invoice_send_attempts":
-        for invoice_id in payload.get("attempts", {}):
-            if not await db.invoices.find_one({"id": invoice_id, "barn_id": barn}):
-                fail(404, "recovery_denied", "This recovery context is unavailable.")
+        from core import trainer_billing_authority
+        await trainer_billing_authority.require_trainer(db, user)
     # Staff, the training plan's trainer, the lesson's rider and the document request's template and people are asked
     # only of a new name (NEW_NAME_REFERENCES, refuse_a_new_name), never on opening.
     if adapter == "care_daily_check" and payload.get("submission"):
