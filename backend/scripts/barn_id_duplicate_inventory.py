@@ -2,8 +2,10 @@
 """Read-only inventory: barns rows that share an id (approved on #1670, 7807512970; the lead on #2101, 7807824714).
 
 From this release, ``barns.id`` is unique. Rows that already share an id fail that index's build at startup, which is
-reported as the "barn_ids" block, and ``/api/health/ready`` then answers 503, so the deploy stops. Run this against the
-database a release will deploy on, before that release, and repair what it lists by hand; it never writes.
+reported as the "barn_ids" block. The new build still goes live (Render's health check is ``/api/health/live``,
+render.yaml), but ``/api/health/ready`` answers 503 until the rows are repaired by hand, so the deploy workflow's
+readiness gate fails. Run this against the database a release will deploy on, before that release, and repair what it
+lists by hand; it never writes.
 
 Rows with no ``id`` count too: the index reads a missing id as null, so two of them share one.
 
