@@ -489,6 +489,11 @@ def build_router(
             from core import signup_requirements as signup_rules
             from core import terms_prompt
             agreement = body.model_dump()
+            # An existing account's agreement sent on the form is kept below whatever the switch (#2084): both yeses,
+            # exactly true, and the current versions shown. The one name for it, so the linked-age read (only when its
+            # answer is used) and the record can't drift apart (#1587, 7806935640).
+            agreement_to_keep = (not signup_rules.missing_agreements(agreement)
+                                 and signup_rules.versions_refusal(agreement, required=True) is None)
             terms_required = signup_rules.account_terms_enabled()
 
             async def agreement_gate(account=None):
@@ -554,8 +559,11 @@ def build_router(
                     if await guardian_managed(db, existing_user):
                         await _record_accept_blocked(existing_user, request, inv["id"])
                         raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
-                # A login whose own row records no age takes its linked profile's age (#1587, point 9).
-                await terms_prompt.load_linked_age(db, existing_user, always=True)
+                # A login whose own row records no age takes its linked profile's age (#1587, point 9), read only when
+                # the answer is used: the form asks (account_terms), or an agreement on the request would be kept. A
+                # plain acceptance with the switch off reads nothing.
+                if terms_required or agreement_to_keep:
+                    await terms_prompt.load_linked_age(db, existing_user, always=True)
                 if terms_prompt.asked_or_not_when_unreadable(existing_user):
                     await agreement_gate(existing_user)
                 accepted_user = existing_user
@@ -599,9 +607,8 @@ def build_router(
             # #1587 PR 3: an existing account that agreed on this form, to the current pair, keeps it as the agreement at
             # sign-in keeps one, whatever the switch. A pair that isn't current isn't recorded: that record names the
             # current pair. A child's own login isn't asked, so nothing is recorded for it.
-            if (accepted_existing_user and terms_prompt.asked_or_not_when_unreadable(accepted_user)
-                    and not signup_rules.missing_agreements(agreement)
-                    and signup_rules.versions_refusal(agreement, required=True) is None):
+            if (accepted_existing_user and agreement_to_keep
+                    and terms_prompt.asked_or_not_when_unreadable(accepted_user)):
                 prior_state = terms_prompt.status_for(accepted_user)["state"]
                 record = terms_prompt.acceptance_record(now_iso=_iso(_now_utc()), ip=(await client_meta(request))[1],
                                                         prior_state=prior_state, source="invitation")

@@ -22,6 +22,7 @@ import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
 import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
 import MissingAgesPrompt from "./MissingAgesPrompt";
+import GuardianTermsPrompt from "./GuardianTermsPrompt";
 import LookFirstChoice, { holdsLookChoice } from "./LookFirstChoice";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./ui/sheet";
 
@@ -655,6 +656,8 @@ export default function AppShell() {
         <MembershipBanners user={user} />
         {!user?.birthdate_required && <RiderBirthdatePrompt />}
         {!user?.payment_required && <MissingAgesPrompt />}
+        {/* #1587 PR 4: a guardian agrees to the Terms for each child with a login (IDENTITY_FEATURES=guardian_terms). */}
+        {!user?.payment_required && <GuardianTermsPrompt />}
         {/* After the required steps: terms and date of birth come before the shell, payment is here. */}
         {user?.choose_look && !user.payment_required && !holdsLookChoice(location.pathname) && <LookFirstChoice key={user.id} onTry={setTrying} />}
         <ConnectionBanner />
