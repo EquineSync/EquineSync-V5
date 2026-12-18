@@ -190,6 +190,21 @@ async def ensure_notification_ids(db) -> None:
     runtime_state.mark_index_block("notification_ids", True)
 
 
+async def ensure_comp_collections(db) -> None:
+    """PR D (the lead, 7693571225 on #1981): every collection a comp's or a free period's transaction writes exists
+    before the first one runs. Skipped when the billing block before it ("stripe_id_uniqueness", which writes two of
+    the same collections) failed: the database was not reached, and a second wait for it would only lengthen a start
+    that cannot reach it either. A failure here is logged, and each transaction makes them first in any case
+    (core.comped_plans.ensure_collections)."""
+    if "stripe_id_uniqueness" in runtime_state.failed_index_blocks():
+        return
+    try:
+        from core import comped_plans
+        await comped_plans.ensure_collections(db)
+    except Exception:
+        logger.exception("comp transaction collections could not be ensured at startup; each transaction tries")
+
+
 def register_lifecycle(app, *, send_nudges, operations_router=None):
     """Attach startup/shutdown handlers (with background loops) to ``app``.
 
@@ -473,6 +488,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             await lesson_allowance.at_startup(db)
         except Exception:
             logger.exception("lesson allowance index creation failed; counting stays fenced, without its backstop")
+        # PR D: the collections a comp's transaction writes. Its own step, outside the blocks above.
+        await ensure_comp_collections(db)
 
         # Phase HorseOps-1A — indexes for the 8 new Ledger collections.
         # Index creation MAY create empty collections in Mongo as a

@@ -6,7 +6,7 @@ import React from "react";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import Sidebar, { NAV_START_OPEN, NAV_ONE_AT_A_TIME, NAV_SUBMENU_TONE, navStorageKey, toggleSection } from "./Sidebar";
+import Sidebar, { NAV_START_OPEN, NAV_ONE_AT_A_TIME, navStorageKey, toggleSection } from "./Sidebar";
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { resetServiceRequestCapabilities } from "../lib/serviceRequestCapabilities";
 import { api } from "../lib/api";
@@ -34,8 +34,8 @@ const draw = (path = "/somewhere-unlisted", props = {}) =>
 const hrefs = (links) => links.map((link) => link.getAttribute("href")).sort();
 const sectionHeader = (label) => screen.getByRole("button", { name: new RegExp(`^${label}`) });
 
-test("the founder's three choices start at the recommended defaults", () => {
-  expect([NAV_START_OPEN, NAV_ONE_AT_A_TIME, NAV_SUBMENU_TONE]).toEqual(["current", false, "ice"]);
+test("the founder's two choices start at the recommended defaults", () => {
+  expect([NAV_START_OPEN, NAV_ONE_AT_A_TIME]).toEqual(["current", false]);
 });
 
 test.each(Object.keys(ACTORS))("%s keeps exactly its menu: every link is there, and all show once the headers are open", async (name) => {
@@ -130,7 +130,7 @@ test("a header shows and hides its options together with aria-expanded", async (
   await userEvent.click(header);
   expect(header).toHaveAttribute("aria-expanded", "true");
   expect(panel).toBeVisible();
-  expect(panel).toHaveClass("bg-equine-ice");
+  expect(panel).toHaveClass("bg-equine-menuPanel");
   await userEvent.click(header);
   expect(header).toHaveAttribute("aria-expanded", "false");
   expect(panel).not.toBeVisible();

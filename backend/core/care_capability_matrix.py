@@ -322,8 +322,11 @@ ACTIONS: Tuple[Action, ...] = (
               "POST /api/service-requests/{sr_id}/decline",
               "POST /api/editor-commands/service_request_editor/create",
               "POST /api/editor-commands/service_request_editor/create_owner_request"),
-           "request: barn staff, or the horse's owner, guardian, lessee or rider; decide: "
-           "require_capability('service_request:approve')",
+           "request: barn staff, or the horse's owner, guardian, lessee or rider; decide: each action's own "
+           "capability (service_request:approve or :decline), the decision editor too; with "
+           "IDENTITY_FEATURES=delegated_reach, for the request's horse (service_request_fence.require_decision_reach: "
+           "by role, from a delegator who holds it for the horse now, or as its owner), the same for an arena "
+           "decision's notice",
            ("service_requests",)),
     Action("provider_care_schedule", "FF-10", ("FF-10-R006",), "Provider care schedules", CURRENT,
            _r("POST /api/service-provider/care-schedules",
