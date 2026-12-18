@@ -63,18 +63,107 @@ def _audits(db):
 
 # ---------------- The switch ----------------
 
-def test_with_the_switch_off_a_withheld_mark_changes_nothing(client, isolated_app_database, monkeypatch):
+def test_with_the_switch_off_an_infected_state_changes_nothing_and_nothing_can_be_withheld(client,
+                                                                                            isolated_app_database,
+                                                                                            monkeypatch):
+    """With the switch off an infected result is PR B's to judge (with the gate off too: nothing is gated), and the
+    withhold route answers 404 and writes nothing. A withheld mark is honoured whatever the switches say (B4, below)."""
     _switches(monkeypatch)
     db = isolated_app_database
     _seed(db)
     att, message_id = _sent_file(client)
-    db.message_attachments.update_one({"id": att}, {"$set": {"withheld": {"at": "2026-12-07T00:00:00+00:00"},
-                                                             "scan_state": "infected"}})
+    db.message_attachments.update_one({"id": att}, {"$set": {"scan_state": "infected"}})
     listed = _listed(client, GROOM, message_id)
     assert [a["id"] for a in listed] == [att] and "filename" in listed[0]
     assert _download(client, GROOM, message_id, att).status_code == 200
     assert _withhold(client, ADMIN, att).status_code == 404
     assert _audits(db) == []
+    assert "withheld" not in db.message_attachments.find_one({"id": att})
+
+
+# ---------------- B4: a withheld file stays withheld whatever the switches say ----------------
+
+# What core/attachment_withholding.py writes on every sent row of the file it withholds.
+WITHHELD = {"at": "2026-12-18T00:00:00+00:00", "by": "management", "by_user_id": "ma_admin"}
+
+
+@pytest.mark.parametrize("switches", [(), (attachment_scan.GATE,)], ids=["both-off", "gate-only"])
+def test_a_withheld_file_stays_withheld_when_the_recheck_is_switched_off(client, isolated_app_database, monkeypatch,
+                                                                         switches):
+    """B4 (lead, #2110): a withhold is a person's decision about their file, and switching the recheck off again must
+    not reopen it. Its download is refused, and a list that reads the files leaves it out. A file that isn't withheld
+    answers exactly as before. With both switches off the message list reads no file rows, so it can't tell (one
+    extra read a page would); the file still doesn't open."""
+    db = isolated_app_database
+    _seed(db)
+    _switches(monkeypatch, RECHECK)
+    held, held_message = _sent_file(client)
+    kept, kept_message = _sent_file(client)
+    assert _withhold(client, ADMIN, held).status_code == 200
+    _switches(monkeypatch, *switches)                                        # the recheck switched off again
+    if switches:   # found clean under the gate alone, so the gate would open both
+        for att in (held, kept):
+            _set_state(db, att, "clean")
+    assert _download(client, GROOM, held_message, held).status_code == 404
+    assert _download(client, GROOM, kept_message, kept).status_code == 200    # not withheld: as before
+    assert [a["id"] for a in _listed(client, GROOM, kept_message)] == [kept]
+    if switches:
+        assert _listed(client, GROOM, held_message) == []
+
+
+def test_the_participant_conversation_leaves_out_a_withheld_file_with_the_switches_off(client, isolated_app_database,
+                                                                                       monkeypatch):
+    """B4: the conversation reads its files, so a withheld one is left out (no placeholder: that is the recheck's,
+    and needs its read by id). A file that isn't withheld is listed as before."""
+    from test_participant_inbox_reads import BARN as INBOX_BARN, headers, seed
+    _switches(monkeypatch)
+    db = seed(isolated_app_database)
+    files = [{"id": i, "filename": f"{i}.pdf", "mime_type": "application/pdf", "byte_size": 10}
+             for i in ("held", "kept")]
+    db.messages.update_one({"id": "incoming-owner"}, {"$set": {"attachments": files}})
+    base = {"message_id": "incoming-owner", "barn_id": INBOX_BARN, "status": "uploaded"}
+    db.message_attachments.insert_many([{**base, **files[0], "withheld": dict(WITHHELD)}, {**base, **files[1]}])
+    view = client.get("/api/messages/conversations/incoming-owner", headers=headers("owner", "horse_owner"))
+    assert view.status_code == 200, view.text
+    assert view.json()["messages"][0]["attachments"] == [files[1]]
+
+
+def test_the_owner_message_staff_read_leaves_out_a_withheld_file_with_the_switches_off(client, isolated_app_database,
+                                                                                       monkeypatch):
+    from test_ordinary_owner_messages import canonical_root, setup, staff_read
+    from test_participant_inbox_reads import BARN as INBOX_BARN
+    _switches(monkeypatch)
+    db = setup(isolated_app_database)
+    root = canonical_root(client)
+    db.messages.update_one({"id": root}, {"$set": {"attachments": [{"id": "held-file"}, {"id": "kept-file"}]}})
+    base = {"message_id": root, "barn_id": INBOX_BARN, "status": "uploaded", "mime_type": "text/plain", "byte_size": 9}
+    db.message_attachments.insert_many([
+        {**base, "id": "held-file", "filename": "PRIVATE NAME.txt", "withheld": dict(WITHHELD)},
+        {**base, "id": "kept-file", "filename": "Kept.txt"}])
+    result = staff_read(client, root)
+    assert result.status_code == 200, result.text
+    assert result.json()["messages"][0]["attachments"] == [
+        {"id": "kept-file", "filename": "Kept.txt", "mime_type": "text/plain", "byte_size": 9}]
+    assert "PRIVATE NAME" not in result.text
+
+
+def test_correction_evidence_that_is_withheld_is_refused_with_the_switches_off(client, isolated_app_database,
+                                                                               monkeypatch):
+    from core import hlc_features
+    from test_clinical_correction_requests import _Holding, _asked, _injury, _upload
+    from test_clinical_corrections import _as, _seed as hlc_seed
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections,historical_attribution")
+    _switches(monkeypatch)
+    db = isolated_app_database
+    hlc_seed(db)
+    rid = _injury(client)
+    att = _upload(client)
+    request_id = _asked(client, rid, attachment_ids=[att])
+    monkeypatch.setattr(storage, "_provider", _Holding())
+    path = f"/api/clinical-correction-requests/{request_id}/evidence/{att}"
+    assert client.get(path, headers=_as("owner_o")).status_code == 200      # not withheld: as before
+    db.message_attachments.update_one({"id": att}, {"$set": {"withheld": dict(WITHHELD)}})
+    assert client.get(path, headers=_as("owner_o")).status_code == 404
 
 
 # ---------------- Withholding a sent file ----------------
@@ -249,7 +338,7 @@ def test_the_participant_conversation_shows_the_placeholder(client, isolated_app
         assert view.status_code == 200, view.text
         return view.json()["messages"][0]["attachments"]
     _switches(monkeypatch)
-    assert shown() == [entry]                                         # switch off: as on main
+    assert shown() == []           # switch off: left out (B4), with no placeholder (that needs the recheck's read)
     _switches(monkeypatch, RECHECK)
     assert shown() == [{"id": "att-p", "withheld": True}]
     assert "lameness" not in str(shown())
@@ -290,8 +379,8 @@ def test_the_readable_rule_is_the_same_in_python_and_in_the_database(isolated_ap
             client.close()
     in_python = {name for name, fields in ROWS.items() if attachment_scan.readable({"id": name, **fields})}
     assert asyncio.run(matched()) == in_python
-    if not switches:
-        assert in_python == set(ROWS)
+    if not switches:   # every file but a withheld one (B4: a withhold outlives the switch)
+        assert in_python == set(ROWS) - {"withheld", "withheld-null", "withheld-list"}
     if set(switches) == {RECHECK, attachment_scan.GATE}:
         assert in_python == {"no-state", "clean", "legacy-unavailable"}
 
@@ -528,7 +617,8 @@ def test_the_participant_conversation_reads_every_copy_of_a_file_before_it_judge
     from test_participant_inbox_reads import BARN as INBOX_BARN, headers, seed
     _switches(monkeypatch, RECHECK, attachment_scan.GATE)
     db = seed(isolated_app_database)
-    files = [{"id": i, "filename": f"{i}.pdf", "mime_type": "application/pdf", "byte_size": 10} for i in ("a", "b", "c")]
+    files = [{"id": i, "filename": f"{i}.pdf", "mime_type": "application/pdf", "byte_size": 10}
+             for i in ("a", "b", "c")]
     db.messages.update_one({"id": "incoming-owner"}, {"$set": {"attachments": files}})
     base = {"message_id": "incoming-owner", "barn_id": INBOX_BARN, "status": "uploaded"}
     a, b, c = ({**base, **f} for f in files)

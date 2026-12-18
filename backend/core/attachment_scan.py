@@ -27,7 +27,10 @@ FF-31-R002 PR C (``COMMS_FEATURES=attachment_read_recheck``, dormant) rechecks e
 - so clean is final only for the verdict that made it: a bound clean answer replaces a clean state bound to nothing
   (recorded under the gate alone) or to another submission, and an infected answer closes a clean file. Every answer
   is kept, with its evidence, in ``scan_verdicts``.
-With the recheck off, everything is as PR B left it.
+With the recheck off, everything is as PR B left it, but for one rule (B4, the lead on #2110): a file someone withheld
+stays withheld whatever the switches say. Every filter of what may be read or sent leaves it out, so its download is
+refused and a list that reads the files omits it; a list that reads no file rows (the message list with both switches
+off) can't tell, and still names it. Nothing else changes: until a file is withheld the rule matches every file.
 """
 from __future__ import annotations
 
@@ -71,10 +74,11 @@ def _exactly(value: Any) -> Dict[str, Any]:
 
 
 def withheld(row: Optional[Dict[str, Any]]) -> bool:
-    """With the recheck on: withheld by someone (any ``withheld`` field: only the writer sets one, and a malformed one
-    still withholds), or found infected. Never true with the recheck off."""
+    """Withheld by someone (any ``withheld`` field: only the writer sets one, and a malformed one still withholds),
+    whatever the switches say (B4: switching the recheck off must not reopen a file someone withheld); or, with the
+    recheck on, found infected."""
     row = row or {}
-    return recheck_enabled() and ("withheld" in row or row.get("scan_state") == INFECTED)
+    return "withheld" in row or (recheck_enabled() and row.get("scan_state") == INFECTED)
 
 
 def _bound(row: Optional[Dict[str, Any]]) -> bool:
@@ -128,7 +132,8 @@ async def readable_file(db, query: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 
 def readable_clause() -> Dict[str, Any]:
-    """``readable`` as a filter on message attachments. With the recheck off it is PR B's ``clean_clause``."""
+    """``readable`` as a filter on message attachments. With the recheck off it is ``clean_clause``: PR B's, and never
+    a withheld file (B4)."""
     if not recheck_enabled():
         return clean_clause()
     parts: List[Dict[str, Any]] = [{"withheld": {"$exists": False}}, {"$nor": [{"scan_state": _exactly(INFECTED)}]}]
@@ -149,18 +154,21 @@ def new_file_fields(at: str) -> Dict[str, Any]:
 
 
 def clean_clause() -> Dict[str, Any]:
-    """A filter on message attachments that keeps only files that may be sent: clean ones while the gate is on, and
-    none that is withheld while the recheck is on. Matches everything while both are off."""
-    clause: Dict[str, Any] = {"scan_state": dict(CLEAN_MATCH)} if enabled() else {}
+    """A filter on message attachments that keeps only files that may be sent: none that is withheld, whatever the
+    switches say (B4); clean ones while the gate is on; and none found infected while the recheck is on. While both
+    are off it matches every file no one has withheld."""
+    clause: Dict[str, Any] = {"withheld": {"$exists": False}}
+    if enabled():
+        clause["scan_state"] = dict(CLEAN_MATCH)
     if recheck_enabled():
-        clause.update({"withheld": {"$exists": False}, "$nor": [{"scan_state": _exactly(INFECTED)}]})
+        clause["$nor"] = [{"scan_state": _exactly(INFECTED)}]
         if enabled():
             clause["scan_result.evidence.bound"] = dict(BOUND_MATCH)
     return clause
 
 
 def is_clean(row: Optional[Dict[str, Any]]) -> bool:
-    """Whether a file may be sent. Always true while both switches are off."""
+    """Whether a file may be sent. While both switches are off, true for every file no one has withheld (B4)."""
     return (not enabled() or _clean(row)) and not withheld(row)
 
 
@@ -178,8 +186,9 @@ async def clean_attachments_only(db, rows: Iterable[Dict[str, Any]]) -> List[Dic
     if ids:
         # A file row whose own id isn't a string (legacy data) can't be one of these files.
         clean = {r["id"] for r in await db.message_attachments.find(
-            # Not capped at len(ids): nothing indexes id, so legacy duplicates must not push a clean file out.
-            {"id": {"$in": ids}, "scan_state": dict(CLEAN_MATCH)}, {"_id": 0, "id": 1}).to_list(None)
+            # Not capped at len(ids): nothing indexes id, so legacy duplicates must not push a clean file out. Clean
+            # and not withheld (B4: a withhold outlives the recheck's switch).
+            {"id": {"$in": ids}, **clean_clause()}, {"_id": 0, "id": 1}).to_list(None)
             if isinstance(r.get("id"), str)}
     for row in rows:
         if row.get("attachments"):

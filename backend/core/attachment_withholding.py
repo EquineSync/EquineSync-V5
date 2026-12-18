@@ -19,6 +19,8 @@ and when, is recorded". The lead's start (#1701, 7 Dec 2026): the uploader may w
 * A commit whose answer is lost is read back: a file now withheld answers withheld; otherwise 503
   ``WITHHOLD_UNCONFIRMED``, and nothing is claimed.
 * Readers then see a neutral placeholder with no filename, and nothing opens the file (core/attachment_scan.py).
+* A withheld file stays withheld if the switch is turned off again (B4): nothing opens it, and a list that reads the
+  files leaves it out (core/attachment_scan.py).
 """
 from __future__ import annotations
 
