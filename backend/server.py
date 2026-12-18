@@ -123,6 +123,7 @@ from routes.horse_life_facts import build_router as build_horse_life_facts_route
 from routes.account_context import build_router as build_account_context_router
 from routes.student_guardians import build_router as build_student_guardians_router
 from routes.adulthood import build_me_router as build_adulthood_me_router, build_router as build_adulthood_router
+from routes.guardian_terms import build_router as build_guardian_terms_router
 from routes.minor_contact_restrictions import build_router as build_minor_contact_restrictions_router
 from routes.document_signatures import build_router as build_document_signatures_router
 from routes.document_signatures import build_webhook_router as build_docusign_webhook_router
@@ -786,6 +787,12 @@ api_router.include_router(build_adulthood_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # The adult rider ends a guardian's continued access whatever the barn's billing state.
 api_router.include_router(build_adulthood_me_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+# #1587 PR 4: a guardian agrees to the Terms for a child's login, behind IDENTITY_FEATURES=guardian_terms. Not one barn's:
+# the agreement is about the child's account, in every barn (routes/guardian_terms.py).
+api_router.include_router(build_guardian_terms_router(
     db=db,
     get_current_user=get_current_user,
 ))

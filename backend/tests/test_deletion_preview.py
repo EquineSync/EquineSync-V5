@@ -192,9 +192,12 @@ def test_kept_is_what_deletion_leaves(deleted):
     assert row["profile"]["display_name"] == "Coach Pat"
     # The sign-up form's record of the two agreements, as core/signup_requirements.consent_record writes it. Someone who
     # joined by an invitation has none.
+    # #1587 PR 4 (the lead's words, #2102): the same line covers an agreement a guardian gave for a child, which deletion
+    # keeps too (core/guardian_terms.py). It shows whatever the switch: it starts with "if", and records outlive it.
     assert _line("kept", "If you agreed to the Terms of Service") == (
-        "If you agreed to the Terms of Service and the Privacy Policy, the record of it: which versions, the dates, "
-        "and the internet address you agreed from. It is the evidence that you agreed: kept for at least seven years.")
+        "If you agreed to the Terms of Service and the Privacy Policy, for yourself or for a child, or a parent or "
+        "guardian agreed for you, the record of it: which versions, the dates, and the internet address it was agreed "
+        "from. It is the evidence of the agreement: kept for at least seven years.")
     agreed = row["signup_consent"]
     assert (agreed["terms_version"], agreed["privacy_version"]) == (TERMS_VERSION, PRIVACY_VERSION)
     assert agreed["terms_accepted_at"] and agreed["privacy_accepted_at"] and agreed["ip"]

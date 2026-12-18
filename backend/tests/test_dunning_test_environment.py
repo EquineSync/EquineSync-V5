@@ -263,6 +263,9 @@ class _Probe:
                                    ensure_indexes=ensure("identity_duplicates")),
                                agreement_texts=SimpleNamespace(
                                    ensure_indexes=ensure("agreement_texts")),
+                               # #1587 PR 4: one agreement per guardian, child and pair of versions.
+                               guardian_terms=SimpleNamespace(
+                                   ensure_indexes=ensure("guardian_terms")),
                                # FF-14-R002: the allowance-use indexes' own startup step (core/lesson_allowance).
                                lesson_allowance=SimpleNamespace(
                                    at_startup=ensure("lesson_allowance")),
