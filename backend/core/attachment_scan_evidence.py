@@ -33,8 +33,8 @@ answer must meet.
   - a scanner that saw other bytes is ``hash_mismatch``;
   - an object that changed after it was submitted, identical bytes under another version included, is
     ``object_changed``;
-  - a store that can't say what it holds now is ``store_unavailable``: nothing is known to have changed, but nothing
-    is bound either.
+  - a store that can't say what it holds now (an error, no answer, or an object it can't name) is
+    ``store_unavailable``: nothing is known to have changed, but nothing is bound either. A read is a 503 then.
   An infected verdict closes the file whatever its evidence says.
 - **At a read** (``still_bound``), and at a send (``still_hold``): with the gate and the recheck on, a clean file whose
   retained object is no longer the one its verdict was bound to goes stale. That is judged on the file row's own key:
@@ -140,11 +140,18 @@ def _same_copy(row: Dict[str, Any], evidence: Dict[str, Any]) -> bool:
 
 
 async def _identity_now(row: Dict[str, Any], provider=None) -> Optional[Tuple[str, str]]:
-    """What is retained now for this row's own object. Raises where the store can't answer. A protected recovery file
-    is immutable by construction, so its identity is the one its row names: nothing is read again."""
+    """What is retained now for this row's own object: None when the store says there is none. Raises where the store
+    can't answer, or can't name what it holds. A protected recovery file is immutable by construction, so its identity
+    is the one its row names: nothing is read again."""
     if row.get("storage_provider") == RECOVERY_PROVIDER:
         return _recovery_identity(row)
-    return identity(await _provider(provider).stat(row["storage_key"]))
+    stat = await _provider(provider).stat(row["storage_key"])
+    named = identity(stat) if isinstance(stat, dict) else None
+    if named is None and not (isinstance(stat, dict) and stat.get("exists") is False):
+        # 4972799261: no answer (a store with no stat, such as the local stub a broken store configuration falls back
+        # to), or an object it can't name, says nothing changed: unavailable, never stale. "Not there" is an answer.
+        raise LookupError("the store can't name the object it holds")
+    return named
 
 
 async def submit(db, attachment_id: str, *, provider=None, at: Optional[str] = None,

@@ -791,6 +791,58 @@ def test_a_read_the_store_cannot_check_is_a_503_and_changes_nothing(client, isol
     assert _row(db, att) == before
 
 
+CANNOT_NAME = pytest.mark.parametrize("answer", [None, {"exists": True, "size": len(PDF)}],
+                                      ids=["no-answer", "no-identity"])
+
+
+@CANNOT_NAME
+def test_a_read_the_store_cannot_name_the_object_for_is_a_503_and_changes_nothing(client, isolated_app_database,
+                                                                                  both_on, store, monkeypatch, answer):
+    """4972799261: a store that can't say what it holds (a stat answering None, as the local stub that a broken store
+    configuration falls back to does, or an object it can't name) hasn't said the object changed. The read is a 503,
+    and the verdict and its digest stay as they are."""
+    db = isolated_app_database
+    att, key = _ready(client, db, store)
+    assert _verdict(db, att, submission_id=_submit(db, att)["submission_id"]) is True
+    msg = _sent(client, att)
+    before = _row(db, att)
+
+    async def cannot_name(key):
+        return answer
+    monkeypatch.setattr(store, "stat", cannot_name)
+    assert _download(client, GROOM, msg, att).status_code == 503
+    assert _row(db, att) == before and before["scan_result"]["sha256"] == SHA
+
+
+@CANNOT_NAME
+def test_a_verdict_the_store_cannot_name_the_object_for_binds_nothing_as_unavailable(client, isolated_app_database,
+                                                                                    both_on, store, monkeypatch,
+                                                                                    answer):
+    """4972799261: the bind records ``store_unavailable``, not ``object_changed``: nothing is known to have changed."""
+    db = isolated_app_database
+    att, key = _ready(client, db, store)
+    sub = _submit(db, att)
+
+    async def cannot_name(key):
+        return answer
+    monkeypatch.setattr(store, "stat", cannot_name)
+    assert _verdict(db, att, submission_id=sub["submission_id"]) is False
+    _refused(db, att, "store_unavailable")
+
+
+def test_an_object_the_store_says_is_gone_goes_stale(client, isolated_app_database, both_on, store):
+    """4972799261's other side: a store that says the object isn't there has answered. The file goes stale."""
+    db = isolated_app_database
+    att, key = _ready(client, db, store)
+    assert _verdict(db, att, submission_id=_submit(db, att)["submission_id"]) is True
+    msg = _sent(client, att)
+    del store.objects[key]                                                    # stat: {"exists": False}
+    assert _download(client, GROOM, msg, att).status_code == 404
+    row = _row(db, att)
+    assert row["scan_state"] == "pending" and row["scan_stale"]["reason"] == "object_changed"
+    assert "sha256" not in row["scan_result"]
+
+
 def test_correction_evidence_whose_object_was_replaced_is_refused(client, isolated_app_database, both_on, store,
                                                                   monkeypatch):
     """R2."""
