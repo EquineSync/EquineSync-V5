@@ -334,7 +334,12 @@ async def _guardian_of(db, request: Dict[str, Any], user_id: str) -> bool:
     from core import guardian_envelopes as fanout
     if not user_id:
         return False
-    student, _status = await _student_today(db, request)
+    try:
+        student, _status = await _student_today(db, request)
+    except (PyMongoError, HTTPException):
+        # Read again here, and as the rest of this check, failing closed: told nothing, never a 500 or another 404
+        # (CodeRabbit 4971749745 on #2095).
+        return False
     if not student:
         named = {str(u) for u in request.get("required_signer_user_ids") or []}
         return user_id in named - {str(request.get("subject_user_id") or "")}

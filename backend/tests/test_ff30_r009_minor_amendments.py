@@ -1266,3 +1266,38 @@ def test_a_guardian_send_answers_as_it_went_whatever_letting_go_of_its_claim_mee
         else:   # req-1 is signed already
             assert r.status_code == 409 and r.json()["detail"]["code"] == "already_signed", r.text
     minor(scenario)
+
+
+# ------------------------------------------------------------------ CodeRabbit 4971749745 on #2095
+
+@pytest.mark.parametrize("failure", ["read_failed", "profile_gone"])
+def test_a_failed_second_read_of_the_student_tells_nobody_the_student_is_an_adult(minor, monkeypatch, failure):
+    # CodeRabbit 4971749745 on #2095: when the student now reads as an adult, whether the person deciding is one of
+    # their guardians is read again, and that read of the student failed open: a database error answered 500, and a
+    # profile gone meanwhile answered its own 404. It fails closed now, as the rest of the check does: nothing waits.
+    async def scenario(db, as_):
+        import sys
+        from fastapi import HTTPException
+        from pymongo.errors import PyMongoError
+        from core import agreement_amendments as amendments
+        assert (await propose(as_, db)).status_code == 200
+        terms_hash = (await (await as_("mom")).get(SIGNER)).json()["terms_hash"]
+        await db.student_profiles.update_one({"id": "sp-teen"}, {"$set": {"minor_status": "adult"}})
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"minor_status": "adult"}})
+        real, failed = amendments._student_today, []
+
+        async def student_today(*args, **kwargs):
+            if sys._getframe(1).f_code.co_name == "_guardian_of":   # the second read, whether they are a guardian
+                failed.append(failure)
+                if failure == "read_failed":
+                    raise PyMongoError("the student couldn't be read")
+                raise HTTPException(404, "Student profile not found")
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(amendments, "_student_today", student_today)
+        before = await snapshot(db)
+        r = await answered((await as_("mom")).post(f"{SIGNER}/2/decision",
+                                                   json={"accept": True, "terms_hash": terms_hash}))
+        assert failed == [failure]
+        assert r.status_code == 404 and r.json()["detail"] == amendments.NOTHING_WAITING, r.text
+        assert await snapshot(db) == before
+    minor(scenario)
