@@ -108,7 +108,6 @@ from routes.admin_billing_actions import build_router as build_admin_billing_act
 from routes.retention import build_router as build_retention_router
 from routes.recurring_charges import build_router as build_recurring_charges_router
 from routes.system import build_router as build_system_router
-from routes.admin import build_router as build_admin_router
 from routes.analytics import build_router as build_analytics_router
 from routes.digests import build_router as build_digests_router
 from routes.barns import build_router as build_barns_router
@@ -124,6 +123,7 @@ from routes.horse_life_facts import build_router as build_horse_life_facts_route
 from routes.account_context import build_router as build_account_context_router
 from routes.student_guardians import build_router as build_student_guardians_router
 from routes.adulthood import build_me_router as build_adulthood_me_router, build_router as build_adulthood_router
+from routes.guardian_terms import build_router as build_guardian_terms_router
 from routes.minor_contact_restrictions import build_router as build_minor_contact_restrictions_router
 from routes.document_signatures import build_router as build_document_signatures_router
 from routes.document_signatures import build_webhook_router as build_docusign_webhook_router
@@ -205,7 +205,6 @@ from routes.support import build_router as build_support_router
 from routes.ai_assistant import build_router as build_ai_assistant_router
 from routes.input_recovery import build_router as build_input_recovery_router
 from routes.recovery_custody_operations import build_router as build_recovery_custody_operations_router
-from seed_data import run_seed
 
 # Phase Admin-4b: tenancy enforcement for soft-disabled facilities.
 # Builds the FastAPI dependency that blocks barn-scoped users whose
@@ -795,6 +794,12 @@ api_router.include_router(build_adulthood_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # The adult rider ends a guardian's continued access whatever the barn's billing state.
 api_router.include_router(build_adulthood_me_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+# #1587 PR 4: a guardian agrees to the Terms for a child's login, behind IDENTITY_FEATURES=guardian_terms. Not one barn's:
+# the agreement is about the child's account, in every barn (routes/guardian_terms.py).
+api_router.include_router(build_guardian_terms_router(
     db=db,
     get_current_user=get_current_user,
 ))
@@ -1406,14 +1411,6 @@ api_router.include_router(build_recurring_charges_router(
 
 # System — root + health (routes/system.py)
 api_router.include_router(build_system_router(db))
-
-# Admin — seed + tenant-reset (routes/admin.py)
-api_router.include_router(build_admin_router(
-    db=db,
-    get_current_user=get_current_user,
-    track=_track,
-    run_seed=run_seed,
-))
 
 # Admin Portal — platform-level role foundation (Admin-1).
 from routes.admin_portal import build_router as build_admin_portal_router  # noqa: E402

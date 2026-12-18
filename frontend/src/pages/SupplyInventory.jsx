@@ -131,7 +131,7 @@ export default function SupplyInventory() {
                 key={item}
                 type="button"
                 onClick={() => setCategory(item)}
-                className={`px-3 py-2 rounded-lg text-sm border capitalize ${category === item ? "bg-equine-navy text-white border-equine-navy" : "bg-white text-equine-inkMuted border-equine-hairline"}`}
+                className={`px-3 py-2 rounded-lg text-sm border capitalize ${category === item ? "bg-equine-chosen text-white border-equine-chosen" : "bg-white text-equine-inkMuted border-equine-hairline"}`}
                 data-testid={`supply-category-${item}`}
               >
                 {labelFor(item)}

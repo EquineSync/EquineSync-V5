@@ -68,7 +68,7 @@ export default function Care() {
         <div role="tablist" aria-label="Group care work" className="flex flex-wrap gap-2">
           {VIEWS.map(([v, label]) => (
             <button key={v} type="button" role="tab" aria-selected={current === v} onClick={() => choose(v)}
-                    className={current === v ? "btn-primary min-h-[44px]" : "btn-secondary min-h-[44px]"} data-testid={`care-view-${v}`}>{label}</button>
+                    className={current === v ? "btn-chosen min-h-[44px]" : "btn-secondary min-h-[44px]"} data-testid={`care-view-${v}`}>{label}</button>
           ))}
         </div>
         <label className="text-sm ml-auto">Day <input type="date" value={date || data?.date || ""} onChange={(e) => setDay(e.target.value)}

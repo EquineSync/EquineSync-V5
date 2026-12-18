@@ -109,7 +109,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
                 onClick={onPayFee}
                 disabled={busy}
                 data-testid="subscription-pay-fee-btn"
-                className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
+                className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
               >
                 {busy ? "Opening…" : `Pay the ${feeName}`} <ArrowRight className="w-3.5 h-3.5" />
               </button>

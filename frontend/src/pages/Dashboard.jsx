@@ -465,7 +465,7 @@ export function SubscriptionResumeBanner({ user }) {
       <Link
         to="/billing/subscription"
         data-testid="dashboard-resume-cta"
-        className="inline-flex items-center gap-1.5 text-sm tracking-wide font-medium px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift transition-colors"
+        className="inline-flex items-center gap-1.5 text-sm tracking-wide font-medium px-4 py-2 rounded-full bg-equine-action text-equine-onAction hover:bg-equine-actionHover transition-colors"
       >
         {expiredCheckout ? (inApp ? "Open Subscription" : "Choose a plan") : "Resume membership"} <ArrowRight className="w-3.5 h-3.5" />
       </Link>

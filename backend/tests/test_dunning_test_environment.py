@@ -232,7 +232,7 @@ class _Probe:
         runtime = SimpleNamespace(
             mark_started=mark_started, mark_index_block=mark_index_block,
             mark_index_block_skipped=mark_index_block_skipped, mark_job_failure=mark_job_failure,
-            snapshot=self.runtime.snapshot,
+            snapshot=self.runtime.snapshot, failed_index_blocks=self.runtime.failed_index_blocks,
         )
 
         async def tick(database):
@@ -266,9 +266,15 @@ class _Probe:
                                # #1597: the emergency care clause's indexes (core/emergency_care_clause_records).
                                emergency_care_clause_records=SimpleNamespace(
                                    ensure_indexes=ensure("emergency_care_clause")),
+                               # #1587 PR 4: one agreement per guardian, child and pair of versions.
+                               guardian_terms=SimpleNamespace(
+                                   ensure_indexes=ensure("guardian_terms")),
                                # FF-14-R002: the allowance-use indexes' own startup step (core/lesson_allowance).
                                lesson_allowance=SimpleNamespace(
-                                   at_startup=ensure("lesson_allowance")))
+                                   at_startup=ensure("lesson_allowance")),
+                               # PR D: the collections a comp's transaction writes (core/comped_plans).
+                               comped_plans=SimpleNamespace(
+                                   ensure_collections=ensure("comped_plans")))
         if core_modules:
             vars(core).update(core_modules)
         imports = {
@@ -341,6 +347,7 @@ class _Probe:
         assert "runtime.started" in self.dependency_calls
         assert "lesson_allowance" in self.dependency_calls  # FF-14-R002: startup runs the allowance step (stubbed here)
         assert "emergency_care_clause" in self.dependency_calls  # #1597: startup makes the clause's indexes (stubbed here)
+        assert "comped_plans" in self.dependency_calls  # PR D: startup makes the comp transactions' collections
         assert ("database", "ping") in self.db.operations
 
     def install_memory_store(self):

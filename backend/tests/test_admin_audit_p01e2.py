@@ -120,9 +120,12 @@ def test_ae1_the_approved_reads_and_the_implemented_actions_have_their_class_and
     assert ap._D08A_ACTION_SUBTYPE == done == {k: table[k]["action_subtype"] for k in done}
     for k, subtype in done.items():
         assert ap.classify(*k) == f"fail_closed_action:{subtype}", k
-    # Not implemented yet: the other 14 approved fail-closed actions keep P01-E's class and behaviour.
-    waiting = actions - set(done)
-    assert len(waiting) == 14 and waiting <= ap.UNRESOLVED
+    # Retired since the table was approved: no handler, so the policy names no class for it.
+    retired = {("POST", "/api/seed")}
+    assert retired <= actions and not (retired & ap.ALL_CLASSIFIED)
+    # Not implemented yet: the other 13 approved fail-closed actions keep P01-E's class and behaviour.
+    waiting = actions - set(done) - retired
+    assert len(waiting) == 13 and waiting <= ap.UNRESOLVED
     for k in waiting:
         assert ap.classify(*k) == "unresolved", k
     # P01-E's own classes are untouched and the sets stay disjoint.
