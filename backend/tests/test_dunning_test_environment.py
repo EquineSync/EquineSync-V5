@@ -271,7 +271,9 @@ class _Probe:
                                    at_startup=ensure("lesson_allowance")),
                                # PR D: the collections a comp's transaction writes (core/comped_plans).
                                comped_plans=SimpleNamespace(
-                                   ensure_collections=ensure("comped_plans")))
+                                   ensure_collections=ensure("comped_plans")),
+                               # barns.id is unique: its own startup block, "barn_ids" (core/tenancy).
+                               tenancy=SimpleNamespace(ensure_barn_id_index=ensure("barn_ids")))
         if core_modules:
             vars(core).update(core_modules)
         imports = {
@@ -344,6 +346,7 @@ class _Probe:
         assert "runtime.started" in self.dependency_calls
         assert "lesson_allowance" in self.dependency_calls  # FF-14-R002: startup runs the allowance step (stubbed here)
         assert "comped_plans" in self.dependency_calls  # PR D: startup makes the comp transactions' collections
+        assert "barn_ids" in self.dependency_calls  # startup builds the barns.id unique index
         assert ("database", "ping") in self.db.operations
 
     def install_memory_store(self):

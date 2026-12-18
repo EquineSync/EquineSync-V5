@@ -32,7 +32,7 @@ from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, Optional, TypeVar
 
 from fastapi import HTTPException
-from pymongo.errors import CollectionInvalid, OperationFailure, PyMongoError
+from pymongo.errors import CollectionInvalid, DuplicateKeyError, OperationFailure, PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
@@ -176,7 +176,13 @@ async def run_recorded(db, work: Callable[[Any], Awaitable[T]], *, ledger_id: st
         if wrote_nothing is not None and "result" in last and wrote_nothing(last["result"]):
             return last["result"]
         ledger = db.billing_actions.with_options(read_concern=ReadConcern("majority"))
-        if await ledger.find_one({"id": ledger_id}, {"_id": 0, "id": 1}):
+        try:
+            recorded_row = await ledger.find_one({"id": ledger_id}, {"_id": 0, "id": 1})
+        except PyMongoError as read_error:
+            # The read that decides it failed too (losing the primary can cause both): still unknown, so answered as
+            # an unconfirmed commit, which says the same request can be sent again (the lead, accepting #2101).
+            raise WriteUnconfirmed(ledger_id) from read_error
+        if recorded_row:
             if act is not None:
                 act.note(commit_confirmed_by="billing_actions")
             return last.get("result")
@@ -349,7 +355,14 @@ async def _grant_in(db, target: Dict[str, Any], row: Dict[str, Any], session, ex
     barn = target["barn"]
     if barn is None:
         from routes.subscriptions import _resolve_or_create_barn
-        barn = await _resolve_or_create_barn(db, target["person"], tier=row["plan_tier_code"], session=session)
+        try:
+            barn = await _resolve_or_create_barn(db, target["person"], tier=row["plan_tier_code"], session=session)
+        except DuplicateKeyError:
+            # barns.id is unique (core/tenancy.BARN_ID_INDEX). A workspace created in the same instant usually makes
+            # this insert conflict, and the transaction is tried again, where the read finds it. Should the insert meet
+            # the row as a duplicate instead, the transaction is aborted: refused (409), never a 500 (the lead's first
+            # point on #2101, 7807824714).
+            raise PointerMoved(row["id"])
     created_at = row["comped_at"]
     # A comp written over a free period that ended is open-ended, and a free period has its own end: the field goes
     # unless the row being written carries it (core/free_periods.py).

@@ -57,6 +57,10 @@ def on_mongo(mongo_url, _require_mongo, monkeypatch):
             db = client["es_comp_transactions_test_" + uuid.uuid4().hex]
             monkeypatch.setattr(audit, "db", db)
             try:
+                # barns.id is unique, as startup makes it on the app's database (core/tenancy): this test's own
+                # database gets it here (the lead's fourth point on #2101, 7807824714).
+                from core import tenancy
+                await tenancy.ensure_barn_id_index(db)
                 await db.barns.insert_one({"id": "facility", "name": "Spring Facility", "created_by": "mgr-1",
                                            "created_at": "2026-10-01T00:00:00+00:00"})
                 from routes.admin_billing_actions import build_router
@@ -657,6 +661,123 @@ def test_a_commit_that_ran_out_of_time_waiting_for_a_majority_is_not_sent_again(
         assert unconfirmed.status_code == 503, unconfirmed.text
         assert unconfirmed.json()["detail"]["code"] == "comp_write_unconfirmed"
         assert len(calls) == 1
+    on_mongo(scenario)
+
+
+class _LedgerReadFails:
+    """The database the routes write through, whose read of ``billing_actions`` (the ledger read that decides an
+    unconfirmed commit) fails; its writes go through."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def __getitem__(self, name):
+        return getattr(self, name) if name == "billing_actions" else self._db[name]
+
+    def __getattr__(self, name):
+        real = getattr(self._db, name)
+        if name != "billing_actions":
+            return real
+
+        class _Read:
+            async def find_one(self, *args, **kwargs):
+                raise PyMongoError("the ledger read failed (injected)")
+
+        class _Ledger:
+            def __getattr__(self, attribute):
+                return getattr(real, attribute)
+
+            def with_options(self, *args, **kwargs):
+                return _Read()
+        return _Ledger()
+
+
+@pytest.mark.parametrize("action", ["comp_grant", "comp_end"])
+def test_a_ledger_read_that_fails_after_an_unconfirmed_commit_answers_send_it_again(on_mongo, action):
+    """The lead, accepting #2101 (7807824714): when the commit is not confirmed and the ledger read that decides it
+    fails too (losing the primary can cause both), the read's error went straight out as a plain 500. Whether the
+    action was written is unknown, so it is answered as an unconfirmed commit: 503 ``comp_write_unconfirmed``, which
+    says the same request can be sent again, and the audit says uncertain."""
+    given, method, path, body, recorded = ACTIONS[action]
+
+    async def scenario(db, api):
+        if given:
+            await given(db, api)
+        async with api(_Committing(_LedgerReadFails(db), _never_confirmed([]))) as office:
+            unconfirmed = await office.request(method, path, json=body)
+        assert unconfirmed.status_code == 503, unconfirmed.text
+        assert unconfirmed.json()["detail"]["code"] == "comp_write_unconfirmed"
+        outcome = await db.audit_log.find_one({"action": f"admin.billing.{recorded}", "metadata.phase": "outcome"})
+        assert outcome["outcome"] == "uncertain", outcome
+    on_mongo(scenario)
+
+
+# --- barns.id is unique (the lead's first point, 7807824714): the grant that loses the race never answers 500 ---
+
+def test_a_grant_racing_a_checkout_for_a_new_workspace_shares_the_one_workspace(on_mongo):
+    """A checkout creates the person's workspace after the grant's transaction read none. Under the unique index the
+    grant's insert conflicts with it, and the transaction is tried again from the start, where it finds that
+    workspace (not yet pointed at a plan) and grants on it: one workspace row, never two with one id."""
+    from core.billing_workspace import personal_workspace_id
+
+    async def scenario(db, api):
+        await _with_an_owner_and_no_workspace_yet(db, api)
+        workspace = personal_workspace_id(NEW_OWNER)
+
+        async def a_checkout_creates_it():
+            await db.barns.insert_one({"id": workspace, "name": "Nell Newcomer Membership", "created_by": "checkout"})
+
+        async with api(_Through(db, {("barns", "insert_one"): a_checkout_creates_it})) as office:
+            granted = await office.post(COMPS, json={"plan_tier_code": "individual_owner", "user_id": NEW_OWNER["id"],
+                                                     "reason": WHY})
+        assert granted.status_code == 200, granted.text
+        assert await db.barns.count_documents({"id": workspace}) == 1
+        barn = await db.barns.find_one({"id": workspace})
+        assert (barn["created_by"], barn["subscription_id"]) == ("checkout", cp.comp_id(workspace))
+    on_mongo(scenario)
+
+
+class _BarnReadMisses:
+    """The database a grant writes through, whose read of the workspace in the transaction finds nothing although
+    the row is there, so the grant inserts it again (a read that missed the row, however that came about)."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def __getitem__(self, name):
+        return getattr(self, name) if name == "barns" else self._db[name]
+
+    def __getattr__(self, name):
+        real = getattr(self._db, name)
+        if name != "barns":
+            return real
+
+        class _Barns:
+            def __getattr__(self, attribute):
+                return getattr(real, attribute)
+
+            async def find_one(self, query, *args, **kwargs):
+                if kwargs.get("session") is not None:
+                    return None
+                return await real.find_one(query, *args, **kwargs)
+        return _Barns()
+
+
+def test_a_grant_whose_workspace_insert_hits_the_unique_index_is_refused_not_a_500(on_mongo):
+    """Should the grant's insert meet a duplicate-key error rather than a conflict, the transaction is aborted and the
+    grant refused (409 ``comp_pointer_moved``, check it and try again), never a 500, and nothing is written."""
+    from core.billing_workspace import personal_workspace_id
+
+    async def scenario(db, api):
+        await _with_an_owner_and_no_workspace_yet(db, api)
+        workspace = personal_workspace_id(NEW_OWNER)
+        await db.barns.insert_one({"id": workspace, "name": "Nell Newcomer Membership", "created_by": "checkout"})
+        target = {"barn_id": workspace, "barn": None, "person": dict(NEW_OWNER), "owner_user_id": NEW_OWNER["id"]}
+        row = cp.comp_row(barn_id=workspace, owner_user_id=NEW_OWNER["id"], tier="individual_owner", snapshot={},
+                          admin=SUPER, reason=WHY, now="2026-12-17T12:00:00+00:00")
+        assert await cp.apply_grant(_BarnReadMisses(db), target=target, row=row) is False
+        assert await db.barns.count_documents({"id": workspace}) == 1
+        assert await db.subscriptions.count_documents({}) == 0
     on_mongo(scenario)
 
 
