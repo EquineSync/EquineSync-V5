@@ -359,7 +359,10 @@ export class ProtectedDraftSession {
         // A validation refusal is a known non-commit. Transport/server errors
         // remain uncertain, so a later edit/reconnect retries the same private
         // write only; it never retries a domain command or forces a revision.
-        if ([413, 422].includes(error?.response?.status)) this.unacknowledgedMirror = null;
+        // So is a 404 recovery_denied: the server refused what the copy names before storing it (FD-27, a draft may
+        // not newly name a record its person lost), so the next value goes as a new write, not this one again.
+        const refusedName = error?.response?.status === 404 && error?.response?.data?.detail?.code === "recovery_denied";
+        if ([413, 422].includes(error?.response?.status) || refusedName) this.unacknowledgedMirror = null;
         this.state("device", "Preserved on this device. Account synchronization needs attention.");
       }
     } finally {
