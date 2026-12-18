@@ -978,7 +978,7 @@ async def refuse_a_new_name(db, user, row, previous, payload):
     # The decision drafts' request is in NEW_NAME_REFERENCES (_request_here), asked above.
 
 
-async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False):
+async def validate_subject_fields(db, user, row, payload):
     """Editable references cannot become a shortcut around subject access."""
     barn = row["barn_id"]
     form = payload.get("form") or {}
@@ -1370,7 +1370,7 @@ class RecoveryStore:
         # domain endpoint. Incomplete values are deliberately permitted.
         payload = self._decrypt_snapshot({**row, "snapshot": snapshot}, _unwrap(row, keys))
         validate_payload(row["adapter"], payload, context=row)
-        await validate_subject_fields(self.db, user, row, payload, proposed_edit=payload.get("submission") is None)
+        await validate_subject_fields(self.db, user, row, payload)
         await refuse_a_new_name(self.db, user, row, previous, payload)
         # Barn walk notes and voice transcripts: young riders' names are withheld from the stored copy too
         # (core/recovery_intake_redaction). Re-encrypted under the same per-draft key with a fresh random nonce,
