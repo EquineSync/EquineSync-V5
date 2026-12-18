@@ -666,6 +666,7 @@ async def _void_guardian_draft(db, request: Dict[str, Any], record: Dict[str, An
                                         {"_id": 1})
         raise HTTPException(409, DRAFT_ENDED if ended else GUARDIAN_DRAFT_BUSY)
     mine = {**scope, f"{VOID_CLAIM}.id": claim_id}
+    committed = False
     try:
         draft = await requests.find_one(mine, {"_id": 0, "guardian_attention": 1, fanout.CONSENT_FIELD: 1}) or {}
         copies = await requests.find(
@@ -677,6 +678,7 @@ async def _void_guardian_draft(db, request: Dict[str, Any], record: Dict[str, An
                 {**mine, "guardian_attention": {"$exists": True}, fanout.CONSENT_FIELD: {"$exists": False}}, voiding)
             if ended.matched_count != 1:
                 raise HTTPException(409, "This draft changed while it was being ended. Reload it.")
+            committed = True
             return await _settle_after_void(db, request, record), "copies_ended"
         if any(c.get("provider_envelope_id") or (c.get("docusign_send") or {}).get("uncertain") for c in copies):
             raise HTTPException(409, COPY_OUT)
@@ -687,10 +689,19 @@ async def _void_guardian_draft(db, request: Dict[str, Any], record: Dict[str, An
         if voided.matched_count != 1:
             raise HTTPException(409, "This amendment's draft has been sent for signature, or a send of it may have "
                                      "reached DocuSign, so it isn't voided here. It ends through its copies.")
+        committed = True
         return await _settle_after_void(db, request, record), "not_sent"
     finally:
-        # Ended, the void's write let the claim go with it; refused or failed, it is let go here.
-        await requests.update_one(mine, {"$unset": {VOID_CLAIM: ""}})
+        # Ended, the void's write let the claim go with it, so nothing is written again (CodeRabbit 4971749775 on
+        # #2095: a failure of that write replaced a committed void's answer, and its audit entry was never written).
+        # Refused or failed, it is let go here, and a failure to is logged, never the answer: the claim is taken over
+        # after VOID_CLAIM_SECONDS.
+        if not committed:
+            try:
+                await requests.update_one(mine, {"$unset": {VOID_CLAIM: ""}})
+            except PyMongoError as error:
+                logger.warning("agreement amendment of %s: the void's claim on its draft wasn't let go (%s); it is "
+                               "taken over once stale", request["id"], type(error).__name__)
 
 
 async def _void_sent_draft(db, request: Dict[str, Any], record: Dict[str, Any], scope: Dict[str, Any], envelope: str,

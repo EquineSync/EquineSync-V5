@@ -11,6 +11,7 @@ agreement goes to every verified guardian (core/guardian_envelopes.py).
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -29,6 +30,8 @@ from core.document_workflows import (
 )
 from core.tenancy import resolve_barn_id
 from routes.document_signatures import DOCUMENT_MANAGER_ROLES
+
+logger = logging.getLogger(__name__)
 
 
 class DocuSignSendIn(BaseModel):
@@ -458,7 +461,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except envelopes.SendRefused as refused:
             raise HTTPException(status_code=refused.status, detail=_refusal(refused))
         finally:
-            await db[DOCUMENT_REQUESTS_COLLECTION].update_one(claim, {"$unset": {fanout.SEND_CLAIM: ""}})
+            # A failure to let the claim go is logged, never the answer: the copies went (or didn't) either way, and
+            # the claim is taken over once stale (CodeRabbit 4971749821 on #2095: it replaced a send's answer, and the
+            # send's audit entry was never written).
+            try:
+                await db[DOCUMENT_REQUESTS_COLLECTION].update_one(claim, {"$unset": {fanout.SEND_CLAIM: ""}})
+            except PyMongoError as error:
+                logger.warning("guardian copies of request %s: the send's claim wasn't let go (%s); it is taken over "
+                               "once stale", doc["id"], type(error).__name__)
         # Sending the rest that reached none of the missing guardians sent nothing: it is not reported as a send
         # (and fan_out wrote nothing to the request for it).
         retry_sent_nothing = bool(outcome.get("sent_nothing_new"))
