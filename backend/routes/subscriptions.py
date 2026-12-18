@@ -24,6 +24,7 @@ from typing import Optional
 import stripe
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
+from pymongo.errors import DuplicateKeyError
 
 from core.billing_provisioning import ADDON_PRICE_CATALOG, BILLING_CYCLES, PLAN_CATALOG, PLAN_ORDER
 from core.stripe_client import (
@@ -653,7 +654,18 @@ async def _resolve_or_create_barn(db, user, *, tier: Optional[str] = None, sessi
     if barn_id == billing_workspace.personal_workspace_id(user):
         barn.update({**_personal_row_fields(user),
                      "name": f"{user.get('full_name') or user.get('email') or 'Horse Owner'} Membership"})
-    await db.barns.insert_one(barn, **joined)
+    try:
+        await db.barns.insert_one(barn, **joined)
+    except DuplicateKeyError:
+        # barns.id is unique (core/tenancy.BARN_ID_INDEX): another request created this workspace between the read
+        # and the insert. A checkout carries on with that row. Inside a caller's transaction the error has aborted it,
+        # so it is raised to that caller (a comp grant answers it 409, core/comped_plans).
+        if session is not None:
+            raise
+        won = await db.barns.find_one({"id": barn_id})
+        if won is None:
+            raise
+        return won
     return barn
 
 
