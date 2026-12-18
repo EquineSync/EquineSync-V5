@@ -18,7 +18,7 @@ jest.mock('../context/AuthContext', () => ({
 jest.mock('../lib/recoveryLifecycle', () => ({ registerRecoveryLifecycle: jest.fn(() => jest.fn()) }));
 
 const locked = { draft_id: 'draft-i', adapter: 'quick_add_incident', revision: 1, state: 'active', can_export: true };
-const QUESTION = 'Discard this draft? Your words in it are deleted.';
+const QUESTION = 'Discard this draft? It moves to your discarded drafts.';
 const HELD = "Check the submitted action's outcome before discarding its recovery copy.";
 const CHANGED = 'This draft changed before it could be discarded.';
 const config = { _expectedUser: 'self', _expectedBarn: 'barn' };

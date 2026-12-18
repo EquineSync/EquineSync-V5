@@ -214,7 +214,7 @@ function DraftList({ user, barn }) {
           {row.state === 'active' && typeof row.revision === 'number' && <div className="mt-3">
             {discarding === row.draft_id
               ? <div role="group" aria-labelledby={`discard-question-${row.draft_id}`}>
-                <p id={`discard-question-${row.draft_id}`}>Discard this draft? Your words in it are deleted.</p>
+                <p id={`discard-question-${row.draft_id}`}>Discard this draft? It moves to your discarded drafts.</p>
                 <div className="flex gap-3 mt-2">
                   <button className="btn-primary" disabled={busy} onClick={() => act(row, 'discard')}>Discard</button>
                   <button className="btn-secondary" ref={keepButton} disabled={busy}
