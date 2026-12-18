@@ -145,6 +145,27 @@ async def _notify(db, *, user_ids: List[str], parent: Dict[str, Any], event: str
             "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
 
 
+class Stopped(envelopes.SendRefused):
+    """The request itself may not be sent now, so no copy goes, not only this one."""
+
+
+async def _open_for_copies(db, collection: str, parent: Dict[str, Any]) -> None:
+    """A copy goes only while its request may be sent: never once it is voided, nor while a void of it is under way
+    (an amendment draft's void holds it, core/agreement_amendments._void_guardian_draft; a claim older than
+    VOID_CLAIM_SECONDS is one that never finished, as routes/docusign_sending._claim_for_copies reads it). Raises
+    Stopped otherwise."""
+    from datetime import timedelta
+    from core import agreement_amendments as amendments
+    current = await db[collection].find_one({"id": parent["id"], "barn_id": parent["barn_id"]},
+                                            {"_id": 0, "local_status": 1, amendments.VOID_CLAIM: 1}) or {}
+    if current.get("local_status") == "voided":
+        raise Stopped(409, "request_voided", "This agreement was voided, so it can't be sent.")
+    stale = (datetime.now(timezone.utc) - timedelta(seconds=amendments.VOID_CLAIM_SECONDS)).isoformat()
+    if str((current.get(amendments.VOID_CLAIM) or {}).get("at") or "") >= stale:
+        raise Stopped(409, "send_in_progress",
+                      "This agreement is being sent or voided just now. Check again in a few minutes.")
+
+
 async def ended(db, *, collection: str, parent: Dict[str, Any]) -> Optional[envelopes.SendRefused]:
     """Why a guardian request can't be sent again: a guardian signed it, or every copy has ended. None otherwise."""
     if parent.get(CONSENT_FIELD) or parent.get("local_status") == "completed":
@@ -263,7 +284,16 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         sent.append(gid)
         new.append(gid)
         looked_up.append(gid)
+    # A send that stalled past its claim may find its request voided since (an amendment's draft, as not sent:
+    # CodeRabbit's review 6403331752 on #2095, its finding on parent-level cancellation). Before each copy, and again by
+    # docusign_envelopes.send once the copy's attempt is written and before anything is posted, the request is read:
+    # voided, or a void under way, and no copy goes (Stopped). A void takes its claim before it reads the copies, so
+    # it sees that attempt, or the send sees the void.
+
+    async def still_open() -> None:
+        await _open_for_copies(db, collection, parent)
     for gid, signers in rows:
+        await still_open()
         row = child_row(parent, gid, [s["user_id"] for s in signers])
         await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]}, {"$setOnInsert": row}, upsert=True)
         child = await db[collection].find_one({"id": row["id"], "barn_id": row["barn_id"]}, {"_id": 0})
@@ -277,9 +307,11 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             # and the refusal stands (docusign_envelopes.send, ``refused``; CodeRabbit on #2095).
             await envelopes.send(db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
                                  send_mode=send_mode, extra_update={}, env=env, new_envelope_refused=new_envelope_refused,
-                                 refused=new_envelope_refused if text_row is None else None)
+                                 refused=new_envelope_refused if text_row is None else None, fence=still_open)
             sent.append(gid)
             new.append(gid)
+        except Stopped:
+            raise
         except envelopes.SendRefused as refusal:
             refused[gid] = refusal.code
             errors[gid] = refusal
@@ -296,8 +328,10 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     # live), even one that found nothing missing.
     mode = agreement_mode or send_mode
     if sent and not sent_nothing_new:
+        # Never to a request voided meanwhile (see still_open above).
         await db[collection].update_one(
-            {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False}},
+            {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False},
+             "local_status": {"$ne": "voided"}},
             {"$set": {f"{FANOUT_FIELD}.guardian_user_ids": list(dict.fromkeys(list(guardians) + looked_up)),
                       f"{FANOUT_FIELD}.mode": mode, f"{FANOUT_FIELD}.updated_at": now, "updated_at": now,
                       **extra_update},
@@ -308,7 +342,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         # completed only with its consent, which the filter above already excludes.
         await db[collection].update_one(
             {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False},
-             "local_status": {"$ne": "completed"}},
+             "local_status": {"$nin": ["completed", "voided"]}},
             {"$set": {"status": "sent", "local_status": "sent", "provider_status": "sent"}})
         # A copy found has the status DocuSign reports for it, which may already be signed or ended, and no webhook for
         # it will come again (it had no envelope id when one came). Its guardian isn't told it was sent to sign, and the

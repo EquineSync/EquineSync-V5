@@ -929,7 +929,7 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                send_mode: str, extra_update: Dict[str, Any], prepare_boarding_issue=None, boarding_recovery_only=False,
                env: Optional[Mapping[str, str]] = None,
                new_envelope_refused: Optional["SendRefused"] = None,
-               refused: Optional["SendRefused"] = None) -> Dict[str, Any]:
+               refused: Optional["SendRefused"] = None, fence=None) -> Dict[str, Any]:
     """Claim the request, find or create its one envelope, and record it.
     Returns the fields written. Raises SendRefused.
 
@@ -948,7 +948,11 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     draft made before its cover page, text that won't print) is refused only once no earlier attempt's envelope is
     found (the lead's review of #2012, point 1): with an attempt in ``uncertain``, it is looked up first and recorded
     if found. When none is found, those attempts are settled as absent, as a refused or failed send settles them, so
-    the request is never held by an attempt that can't be sent, recovered or voided."""
+    the request is never held by an attempt that can't be sent, recovered or voided.
+
+    ``fence``, an async check of the caller's that raises SendRefused, runs once this attempt is written ahead and just
+    before anything is posted (a guardian copy: its request must not have been voided meanwhile,
+    guardian_envelopes.fan_out). When it refuses, this attempt, which posted nothing, is taken back."""
     import asyncio
     from core import agreement_text_receipts as receipts
     from core import boarding_agreement_terms as boarding
@@ -1091,6 +1095,21 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                 mine, {"$push": {f"{SEND_FIELD}.uncertain": {**attempt, "contents": sent_contents}}})
             if not recorded.matched_count:
                 raise SendRefused(409, "send_superseded", "Another attempt is checking this boarding agreement.")
+        if fence is not None:
+            try:
+                await fence()
+            except SendRefused:
+                put_back = {"$inc": {f"{SEND_FIELD}.attempts": -1},
+                            "$pull": {f"{SEND_FIELD}.uncertain": {"attempt_id": attempt_id}}}
+                claim_keys = ("state", "claimed_at", "attempt_id")
+                kept = {f"{SEND_FIELD}.{k}": earlier_send[k] for k in claim_keys if k in earlier_send}
+                gone = {f"{SEND_FIELD}.{k}": "" for k in claim_keys if k not in earlier_send}
+                if kept:
+                    put_back["$set"] = kept
+                if gone:
+                    put_back["$unset"] = gone
+                await db[collection].update_one(mine, put_back)
+                raise
         try:
             created = await asyncio.to_thread(create_envelope, e, body)
         except DocuSignSignInFailed as failure:

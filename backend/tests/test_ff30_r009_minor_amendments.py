@@ -1104,3 +1104,62 @@ def test_with_the_student_profile_gone_an_unconfirmed_copy_is_still_looked_up(mi
         assert not dad["provider_envelope_id"] and dad["docusign_send"]["uncertain"] == [], dad
         assert await told_sent(db, new_id) == []
     minor(scenario)
+
+
+# ------------------------------------------------------------------ CodeRabbit on #2095: a send and a void of a draft
+
+def test_a_send_stalled_past_its_claim_sends_nothing_once_the_draft_is_voided(minor, ds, monkeypatch):  # noqa: F811
+    # CodeRabbit's review 6403331752 on #2095, its finding on parent-level cancellation: a send of a draft's copies
+    # stalled before any copy's attempt was written, its claim went stale, and staff voided the draft as not sent, so
+    # its approval lapsed. The stalled send then went on: it sent the copies and wrote the draft back to "sent".
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        real, voided = envelopes.load_signers, []
+
+        async def stalls(*args, **kwargs):
+            if not voided:
+                stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+                await db[REQUESTS].update_one({"id": new_id}, {"$set": {f"{fanout.SEND_CLAIM}.at": stale}})
+                voided.append(await (await as_("mgr2")).post(f"{STAFF}/2/void-draft"))
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(envelopes, "load_signers", stalls)
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert voided and voided[0].status_code == 200, voided and voided[0].text
+        assert len(ds.created) == created, r.text
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "request_voided", r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "voided" and fanout.FANOUT_FIELD not in draft, draft
+        assert await db[REQUESTS].count_documents({fanout.PARENT_FIELD: new_id}) == 0
+        staff = (await (await as_("mgr")).get(STAFF)).json()
+        assert [v["status"] for v in staff["versions"]] == ["accepted", "lapsed"]
+    minor(scenario)
+
+
+def test_a_copy_whose_draft_is_voided_before_its_attempt_is_written_is_not_sent(minor, ds, monkeypatch):  # noqa: F811
+    # The same point, narrowly: the draft is voided after the send checked it and before a copy's attempt is written.
+    # The copy checks the draft again once its attempt is written and before anything is posted, so nothing goes and
+    # the attempt is taken back. (A void that reads the copies after that attempt refuses instead.)
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        real, meanwhile = AsyncIOMotorCollection.find_one_and_update, []
+
+        async def find_one_and_update(self, filter, *args, **kwargs):
+            if not meanwhile and str(filter.get("id", "")).startswith(f"{new_id}-g-"):   # a copy's claim
+                meanwhile.append(True)
+                await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "voided", "local_status": "voided"}})
+            return await real(self, filter, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one_and_update", find_one_and_update)
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert meanwhile == [True]
+        assert len(ds.created) == created, r.text
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "request_voided", r.text
+        copies = await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0}).to_list(None)
+        assert all(not c["provider_envelope_id"] and not c["docusign_send"].get("uncertain") for c in copies), copies
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+    minor(scenario)
