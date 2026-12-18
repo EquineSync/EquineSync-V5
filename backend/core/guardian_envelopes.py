@@ -323,8 +323,15 @@ async def verified_guardians(db, *, doc: Dict[str, Any], student: Dict[str, Any]
     """Every verified guardian of the request's student (founder, 28 Oct): the student's active guardian links, plus
     anyone the request names, never the minor, each checked by the guardian guard on its own. Send uses it for whom
     each copy goes to (routes/docusign_sending), and an amendment for who decides (core/agreement_amendments), so the
-    two never drift. Returns ``verified`` (in order), ``candidates``, the ``workflow`` and the ``last_gate``."""
+    two never drift. Returns ``verified`` (in order), ``candidates``, the ``workflow`` and the ``last_gate``.
+
+    A guardian withheld from notices about this student by a protected report (HLF-115, C48:
+    safeguarding.guardian_notice_exceptions) is neither a candidate nor verified: never told, never deciding, sent no
+    copy, as every message path leaves them out (the lead's review of #2095, 7823962284). They aren't gated either, so
+    with only withheld guardians left a refusal reads as when nobody passes the guard. A read of those reports that
+    fails raises (PyMongoError), so send and propose refuse, and reads treat it as nobody deciding."""
     from core.minor_safety import DECISION_ALLOW, guardian_minor_workflow_gate, load_guardian_minor_authority_rows
+    from core.safeguarding import guardian_notice_exceptions
     from routes.document_signatures import _document_guard_workflow
     workflow = doc.get("guardian_guard_workflow") or _document_guard_workflow(doc.get("document_type"))
     links, consents = await load_guardian_minor_authority_rows(
@@ -333,21 +340,32 @@ async def verified_guardians(db, *, doc: Dict[str, Any], student: Dict[str, Any]
               if link.get("status") == "active" and link.get("guardian_user_id")]
     named = [str(u) for u in doc.get("required_signer_user_ids") or []]
     minor_ids = {str(doc.get("subject_user_id") or ""), str(student.get("user_id") or "")}
-    candidates = [g for g in dict.fromkeys(linked + named) if g and g not in minor_ids]
+    everyone = [g for g in dict.fromkeys(linked + named) if g and g not in minor_ids]
+    withheld = {str(g) for g in await guardian_notice_exceptions(db, student.get("id")) if g}
+    candidates = [g for g in everyone if g not in withheld]
     verified, last_gate = [], None
-    for gid in candidates:
-        gate = guardian_minor_workflow_gate(
+
+    def guard(participants: List[str]) -> Dict[str, Any]:
+        return guardian_minor_workflow_gate(
             workflow=workflow, students=[student], guardian_links=links, workflow_consents=consents,
-            barn_id=doc["barn_id"], participant_user_ids=[gid],
+            barn_id=doc["barn_id"], participant_user_ids=participants,
             scope_reference=doc.get("guardian_guard_scope_reference") or f"document_request:{doc['id']}",
             policy_version=doc.get("guardian_guard_policy_version") or f"{doc.get('document_type')}-v1",
             expected_state_token=expected_state_token, require_guardian_participant=True, action=action)
+
+    for gid in everyone:
+        if gid in withheld:
+            continue
+        gate = guard([gid])
         last_gate = gate
         # The guard must name this person as a qualifying guardian: an "allow" with nobody qualifying (a student now
         # an adult) is not one.
         qualifying = [str(q) for q in gate.get("qualifying_guardian_user_ids") or []]
         if gate["decision"] == DECISION_ALLOW and gid in qualifying:
             verified.append(gid)
+    if last_gate is None and everyone:
+        # Only withheld guardians: the guard answers as for nobody, so a refusal reads as when none passes it.
+        last_gate = guard([])
     return {"verified": verified, "candidates": candidates, "workflow": workflow, "last_gate": last_gate}
 
 

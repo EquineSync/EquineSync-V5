@@ -21,7 +21,7 @@ from core import docusign_envelopes as envelopes
 from core import guardian_envelopes as fanout
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
 from core.mongo import mongo_client_kwargs
-from test_docusign_sending import AGREEMENT, BARN, MANAGER, ds, minor_setup, user  # noqa: F401
+from test_docusign_sending import AGREEMENT, BARN, MANAGER, ds, minor_setup, request_row, user  # noqa: F401
 
 ON = "docusign_send,agreement_amendments"
 NEWER = "Boarding agreement\n1. Board is due on the 5th.\n2. Turnout as posted.\n"
@@ -763,4 +763,101 @@ def test_a_refused_void_lets_the_draft_go_so_its_missing_copies_can_still_be_sen
         r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
         assert r.status_code == 200, r.text
         assert len(ds.created) == created + 1
+    minor(scenario)
+
+
+# ------------------------------------------------------------------ the lead's review of a94c7d85 (7823962284)
+
+async def withhold(db, gid):
+    """A protected report about this guardian, naming the student, that withholds them from notices (HLF-115, C48)."""
+    await db.safeguarding_reports.insert_one({"id": f"sg-{gid}", "barn_id": BARN, "student_profile_id": "sp-teen",
+                                              "about_user_id": gid, "guardian_notice_exception": True, "status": "open"})
+
+
+async def second_request(db):
+    """req-2: another agreement about the same student, unsent, for both guardians."""
+    await db[REQUESTS].insert_one(request_row(
+        rid="req-2", subject_user_id=None, subject_student_profile_id="sp-teen", minor_status="minor_13_to_17",
+        signer_roles=["guardian", "subject", "facility_countersigner"], required_signer_user_ids=["mom", "dad"]))
+    return "/api/document-signatures/requests/req-2/docusign-send"
+
+
+def test_a_withheld_guardian_is_never_told_never_decides_and_is_sent_no_copy(minor, ds):  # noqa: F811
+    async def scenario(db, as_):
+        await withhold(db, "mom")
+        assert (await propose(as_, db)).status_code == 200
+        told = sorted(n["user_id"] for n in await db.notifications.find(
+            {"event_type": "document_request.amendment_proposed"}, {"_id": 0}).to_list(None))
+        assert told == ["dad"]
+        assert (await (await as_("mom")).get(SIGNER)).status_code == 404
+        terms_hash = (await (await as_("dad")).get(SIGNER)).json()["terms_hash"]
+        mom = await (await as_("mom")).post(f"{SIGNER}/2/decision", json={"accept": True, "terms_hash": terms_hash})
+        assert mom.status_code == 404, mom.text
+        new_id = (await decide(as_, "dad")).json()["new_request_id"]
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert r.status_code == 200, r.text
+        copies = await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0}).to_list(None)
+        assert [c["guardian_user_id"] for c in copies] == ["dad"]
+    minor(scenario)
+
+
+def test_a_withheld_guardian_never_hears_that_the_student_now_reads_as_an_adult(minor):
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        terms_hash = (await (await as_("dad")).get(SIGNER)).json()["terms_hash"]
+        await withhold(db, "mom")
+        await db.student_profiles.update_one({"id": "sp-teen"}, {"$set": {"minor_status": "adult"}})
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"minor_status": "adult"}})
+        body = {"accept": True, "terms_hash": terms_hash}
+        mom = await (await as_("mom")).post(f"{SIGNER}/2/decision", json=body)
+        assert mom.status_code == 404 and "adult" not in mom.text, mom.text
+        assert (await (await as_("dad")).post(f"{SIGNER}/2/decision", json=body)).status_code == 409
+    minor(scenario)
+
+
+def test_when_every_guardian_left_is_withheld_the_refusals_read_as_when_none_passes_the_guard(minor, ds):  # noqa: F811
+    async def scenario(db, as_):
+        send = await second_request(db)
+        for gid in ("mom", "dad"):
+            await withhold(db, gid)
+        withheld = (await propose(as_, db), await (await as_("mgr")).post(send, json={}))
+        await db.safeguarding_reports.delete_many({})
+        for gid in ("mom", "dad"):
+            await revoke(db, gid)
+        refused = (await propose(as_, db), await (await as_("mgr")).post(send, json={}))
+        assert [r.status_code for r in withheld] == [r.status_code for r in refused] == [422, 403]
+        assert [r.json() for r in withheld] == [r.json() for r in refused]
+        assert await db[REQUESTS].count_documents({fanout.PARENT_FIELD: "req-2"}) == 0
+    minor(scenario)
+
+
+def test_a_failed_read_of_withheld_guardians_refuses_send_and_propose_and_keeps_my_documents(minor, ds,  # noqa: F811
+                                                                                            monkeypatch):
+    async def scenario(db, as_):
+        from pymongo.errors import PyMongoError
+        from core import safeguarding
+        send = await second_request(db)
+        await link(db, "aunt")   # a guardian the request doesn't name: only the waiting list shows her the change
+        real = safeguarding.guardian_notice_exceptions
+
+        async def unreadable(*args, **kwargs):
+            raise PyMongoError("the reports couldn't be read")
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable)
+        assert (await propose(as_, db)).status_code == 503
+        assert await db[AMENDMENTS].count_documents({}) == 0
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(send, json={})
+        assert r.status_code == 503, r.text
+        assert len(ds.created) == created and await db[REQUESTS].count_documents({fanout.PARENT_FIELD: "req-2"}) == 0
+        assert fanout.SEND_CLAIM not in await db[REQUESTS].find_one({"id": "req-2"}, {"_id": 0})
+        # A change waits; then the read fails again: My Documents still answers, and shows nothing waiting.
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", real)
+        assert (await propose(as_, db)).status_code == 200
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable)
+        for who in ("aunt", "mom"):
+            listed = await (await as_(who)).get("/api/owner-portal/documents?document=req-1")
+            assert listed.status_code == 200, listed.text
+            assert all("amendment_waiting" not in d for d in listed.json()["documents"]), listed.text
+        aunt = (await (await as_("aunt")).get("/api/owner-portal/documents?document=req-1")).json()["documents"]
+        assert all(d["id"] != "req-1" for d in aunt)
     minor(scenario)

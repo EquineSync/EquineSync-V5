@@ -338,15 +338,24 @@ async def _guardian_of(db, request: Dict[str, Any], user_id: str) -> bool:
     if not student:
         named = {str(u) for u in request.get("required_signer_user_ids") or []}
         return user_id in named - {str(request.get("subject_user_id") or "")}
-    found = await fanout.verified_guardians(db, doc=request, student=student, action="document_request.amendment")
+    try:
+        found = await fanout.verified_guardians(db, doc=request, student=student, action="document_request.amendment")
+    except PyMongoError:
+        return False   # who the guardians are can't be read now: told nothing
     return user_id in found["candidates"]
 
 
 async def _deciders_or_none(db, request: Dict[str, Any]) -> List[str]:
-    """deciders() for a read: nobody when a check would refuse (a failed read still raises)."""
+    """deciders() for a read: nobody when a check would refuse, or when who decides can't be read now (the withheld
+    guardians among them; the lead's review of #2095, 7823962284): My Documents never breaks over it, and the failure
+    is logged."""
     try:
         return (await deciders(db, request))["deciders"]
     except HTTPException:
+        return []
+    except PyMongoError as error:
+        logger.warning("agreement amendment: who decides a change to request %s wasn't read (%s); nobody is shown it "
+                       "as waiting", request.get("id"), type(error).__name__)
         return []
 
 
@@ -1201,6 +1210,10 @@ async def decide(db, *, request: Dict[str, Any], user: Dict[str, Any], number: i
             # nobody else, who gets the same 404 as for anything not waiting for them (CodeRabbit on #2095).
             if refused.status_code == 409 and await _guardian_of(db, request, str(user.get("id") or "")):
                 raise
+            raise HTTPException(404, NOTHING_WAITING)
+        except PyMongoError as error:   # who decides can't be read now: nobody decides (7823962284)
+            logger.warning("agreement amendment: who decides a change to request %s wasn't read (%s)",
+                           request.get("id"), type(error).__name__)
             raise HTTPException(404, NOTHING_WAITING)
         if user.get("id") not in now_deciding:
             raise HTTPException(404, NOTHING_WAITING)

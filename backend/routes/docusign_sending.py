@@ -16,6 +16,8 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from pymongo.errors import PyMongoError
+
 from core import audit
 from core import docusign_envelopes as envelopes
 from core.document_workflows import (
@@ -106,6 +108,11 @@ async def _earlier_attempts(db, doc) -> bool:
         if not copy.get("provider_envelope_id") or str(copy.get("guardian_user_id")) not in recorded:
             return True
     return False
+
+
+GUARDIANS_UNCHECKED = {"code": "guardians_not_checked",
+                       "message": "This agreement's guardians couldn't be checked just now, so nothing was sent. "
+                                  "Try again."}
 
 
 async def _copies_unconfirmed(db, doc) -> bool:
@@ -379,8 +386,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
             verified = candidates = [str(c["guardian_user_id"]) for c in unconfirmed if c.get("guardian_user_id")]
             workflow, last_gate = doc.get("guardian_guard_workflow"), {}
         else:
-            found = await fanout.verified_guardians(db, doc=doc, student=student, action="document_request.docusign_send",
-                                                    expected_state_token=doc.get("guardian_guard_state_token"))
+            try:
+                found = await fanout.verified_guardians(db, doc=doc, student=student,
+                                                        action="document_request.docusign_send",
+                                                        expected_state_token=doc.get("guardian_guard_state_token"))
+            except PyMongoError:
+                # Whom a copy may go to can't be read (the withheld guardians, HLF-115): nothing is sent, and nothing
+                # is claimed, before any copy (the lead's review of #2095, 7823962284).
+                raise HTTPException(status_code=503, detail=dict(GUARDIANS_UNCHECKED))
             verified, candidates, workflow, last_gate = (found["verified"], found["candidates"], found["workflow"],
                                                          found["last_gate"])
         if not verified and text_row is None:
