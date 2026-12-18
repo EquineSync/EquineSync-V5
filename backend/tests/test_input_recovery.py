@@ -397,7 +397,8 @@ def test_registered_quick_add_preserves_raw_incomplete_input_without_command(ada
     assert set(db) == {recovery.COLLECTION}
 
 
-def test_invoice_pending_send_receipts_recheck_every_invoice_and_block_discard():
+def test_invoice_pending_send_receipts_block_discard_and_ask_only_a_new_invoice():
+    """Add forms PR 4: an invoice that left the barn no longer locks the draft; one newly added is asked."""
     c, db, _ = client()
     db.invoices.rows.extend([{"id": "one", "barn_id": "barn"}, {"id": "two", "barn_id": "barn"}])
     opened = open_draft(c, "invoice_send_attempts")
@@ -406,8 +407,10 @@ def test_invoice_pending_send_receipts_recheck_every_invoice_and_block_discard()
     assert put(c, opened, body).status_code == 200
     assert c.delete(f'/api/recovery-drafts/{opened["draft_id"]}', params={"expected_revision": 1}).status_code == 409
     db.invoices.rows[1]["barn_id"] = "other"
-    assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 404
-    assert put(c, opened, body).status_code == 404
+    assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 200
+    assert put(c, opened, body).json()["replayed"] is True
+    added = {"attempts": {**payload["attempts"], "three": {"request_id": "third-command"}}}
+    assert put(c, opened, encrypted(opened, added, revision=1, write_id="write-test-2")).status_code == 404
 
 
 def test_handoff_staff_ids_are_asked_only_of_a_new_name():
@@ -555,7 +558,8 @@ def test_real_mongo_concurrency_and_authorized_discovery(monkeypatch):
     asyncio.run(run())
 
 
-def test_billing_responsibility_recovery_never_restores_new_consent_and_rechecks_adult():
+def test_billing_responsibility_recovery_never_restores_new_consent_and_asks_a_new_payer_for_adulthood():
+    """Add forms PR 4: a payer who is no longer an adult billing payer no longer locks the draft; a new one is asked."""
     c, db, _ = client()
     db.users.rows.append({"id": "payer", "barn_id": "barn", "role": "rider", "minor_status": "adult"})
     db.riders.rows.append({"id": "rider", "barn_id": "barn"})
@@ -564,7 +568,10 @@ def test_billing_responsibility_recovery_never_restores_new_consent_and_rechecks
     assert put(c, opened, encrypted(opened, {"form": {**form, "issuer_review_confirmed": True}})).status_code == 422
     assert put(c, opened, encrypted(opened, {"form": form})).status_code == 200
     db.users.rows[0]["minor_status"] = "age_13_17"
-    assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 409
+    assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 200
+    db.users.rows.append({"id": "young", "barn_id": "barn", "role": "rider", "minor_status": "age_13_17"})
+    anew = {"form": {**form, "payer_user_id": "young"}}
+    assert put(c, opened, encrypted(opened, anew, revision=1, write_id="write-test-2")).status_code == 409
 
 
 def test_exact_queued_care_command_is_bound_and_retained_for_handoff_recovery():

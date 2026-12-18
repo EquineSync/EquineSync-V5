@@ -339,3 +339,17 @@ def test_a_provider_message_recipient_is_asked_again_when_the_horse_changes(lost
             await recovery.refuse_a_new_name(store, PROVIDER, row, payload, with_form(payload, {"horse_id": "hb2"}))
         assert refused.value.status_code == 403
     direct(run)
+
+
+@pytest.mark.usefixtures("_require_mongo")
+def test_a_newly_named_agreement_asks_that_the_trainer_still_owns_its_program(lost):
+    """A draft keeping a program the trainer has since lost may not newly name one of its agreements."""
+    payload = {"form": {"program_id": "pg1", "agreement_id": "", "reviewed_terms": "Weekly"}}
+
+    async def run(store):
+        row = {"barn_id": BARN, "adapter": "trainer_billing_binding"}
+        lost.add("pg1")
+        with pytest.raises(HTTPException) as refused:
+            await recovery.refuse_a_new_name(store, TRAINER, row, payload, with_form(payload, {"agreement_id": "ag1"}))
+        assert refused.value.status_code == 404
+    direct(run)

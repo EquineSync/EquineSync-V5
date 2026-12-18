@@ -645,7 +645,6 @@ def held_tell(payload):
     return held if data.get("notify_owner") or any(str(key).startswith("owner_") for key in data) else None
 
 
-DECISION_ADAPTERS = ("service_decision_notice", "service_decision_portal")
 SERVICE_REQUEST_EDITOR = "service_request_editor"
 
 
@@ -760,9 +759,12 @@ async def _trainer_program(db, user, row, program_id, payload=None):
 
 
 async def _trainer_agreement(db, user, row, agreement_id, payload=None):
-    """An active agreement of the draft's program (asked again when the program changes)."""
+    """An active agreement of the draft's program, which the trainer still owns (asked again when the program
+    changes)."""
     from core import trainer_billing_authority as tba
     from core.tenancy import barn_filter
+    if _named(payload, "program_id"):
+        await tba.require_program_owner(db, user, _named(payload, "program_id"))
     query = barn_filter(user, {"id": agreement_id, "program_id": _named(payload, "program_id"), "status": "active"})
     if not await db[tba.AGREEMENTS].find_one(query, {"_id": 0, "id": 1}):
         raise HTTPException(404, "Agreement unavailable")
@@ -985,7 +987,8 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
         # Their horse and message recipient are asked only of a new name (NEW_NAME_REFERENCES); each command still asks.
         return
     # The service-request editor's horse, and the horse of a barn-wide form in NEW_NAME_REFERENCES, are asked only of a
-    # new name (refuse_a_new_name), never on opening.
+    # new name (refuse_a_new_name), never on opening. Every form naming a horse is one of those today; this stays for
+    # any form added without an entry.
     if (horse_id and horse_id != "__none__" and row["adapter"] != SERVICE_REQUEST_EDITOR
             and "horse_id" not in NEW_NAME_REFERENCES.get(row["adapter"], {})):
         await require_horse_here(db, user, barn, horse_id)
