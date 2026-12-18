@@ -941,7 +941,7 @@ class RecoveryStore:
         await record_snapshot_sources(self.db, row, payload)
         snapshot = row.get("snapshot")
         released = await own_input(self.db, user, row, payload)
-        if released is not payload:
+        if snapshot is not None and released != payload:
             # Re-encrypted under the same per-draft key with a fresh nonce, as core/recovery_intake_redaction stores a
             # redacted copy; this one is not stored, so the full copy is back once the reference is.
             nonce = secrets.token_bytes(12)

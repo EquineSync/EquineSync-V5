@@ -112,7 +112,9 @@ def test_a_draft_naming_a_horse_its_person_lost_still_opens_with_their_own_words
     seed(isolated_app_database)
     payload = saved_on_h1(client, isolated_app_database, adapter)
     lose(isolated_app_database, how)
-    assert snapshot(reopened(client, adapter)) == payload
+    response = open_form(client, adapter)
+    assert response.status_code == 200, response.text   # the lock was a 404 here
+    assert snapshot(response.json()) == payload
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS)
@@ -130,18 +132,18 @@ def test_a_save_that_newly_names_a_horse_its_person_lost_is_refused(client, isol
     saved_on_h1(client, isolated_app_database, adapter)
     lose(isolated_app_database, "removed")
     refused = save(client, reopened(client, adapter), words(adapter, "h3", "Another lost horse"))
-    assert (refused.status_code, refused.json()["detail"]) == (404, UNAVAILABLE)
+    assert (refused.status_code, refused.json().get("detail")) == (404, UNAVAILABLE)
     moved_on = save(client, reopened(client, adapter), words(adapter, "h2", "A horse they keep"))
     assert moved_on.status_code == 200, moved_on.text
     back = save(client, reopened(client, adapter), words(adapter, "h1", "Back to the lost one"))
-    assert (back.status_code, back.json()["detail"]) == (404, UNAVAILABLE)
+    assert (back.status_code, back.json().get("detail")) == (404, UNAVAILABLE)
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS)
 def test_the_first_save_naming_a_horse_its_person_lost_is_refused(client, isolated_app_database, adapter):
     seed(isolated_app_database)
     first = save(client, reopened(client, adapter), words(adapter, "h3", "First save"))
-    assert (first.status_code, first.json()["detail"]) == (404, UNAVAILABLE)
+    assert (first.status_code, first.json().get("detail")) == (404, UNAVAILABLE)
 
 
 @pytest.mark.parametrize("adapter", ADAPTERS)
