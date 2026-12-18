@@ -13,9 +13,10 @@ What each draft holds, and whose it is:
   plan screen adds ``horse_name`` and ``trainer_name`` only to the record it creates, never to the draft.
 * The message composer (``{form, pendingCreate}``): the subject and body they typed (the owner's assistant fills them
   from the owner's own words, only when asked), recipient and attachment ids, a recipient version, and the held send.
-* The invoice composer (``{form, lines, open, pendingCreate}``): their dates, notes and ids, and lines they typed. A line
-  added from the barn's quick items (``catalog_item_id``) has a description and price filled from the barn's list, and
-  the held create repeats them. After a lock, those two are withheld when the draft is opened or exported.
+* The invoice composer (``{form, lines, open, pendingCreate}``): their dates, notes and ids, and lines they typed.
+  A line added from the barn's quick items (``catalog_item_id``) has a description and price filled from the barn's
+  list, and the held create repeats them. After a lock, each of the two is withheld while it still reads as the barn's
+  item (or the item is gone) when the draft is opened or exported; one the person retyped is theirs and stays.
 """
 from __future__ import annotations
 
@@ -194,9 +195,16 @@ OWN_INVOICE = {
 }
 
 
+def quick_item(db, **change):
+    db.invoice_quick_items.insert_one({"id": "qi-board", "barn_id": BARN, "description": "Full board",
+                                       "unit_amount": 900.0, "price_history": [{"unit_amount": 850.0},
+                                                                               {"unit_amount": 900.0}], **change})
+
+
 def test_after_a_lock_the_invoice_draft_shows_only_the_persons_own_fields(client, isolated_app_database):
     """The quick item's description and price came from the barn's list; the held create keeps its request id."""
     seed(isolated_app_database)
+    quick_item(isolated_app_database)
     saved_on_h1(client, isolated_app_database, "invoice_composer", INVOICE)
     assert snapshot(reopened(client, "invoice_composer")) == INVOICE   # no lock: all of it
     lose(isolated_app_database, "removed")
@@ -214,6 +222,7 @@ def test_the_account_export_and_the_closure_export_show_only_the_persons_own_fie
     """Both now carry a locked draft (it was withheld from them before), so both withhold what the barn supplied. The
     closure export decides at preparation, as it freezes everything else."""
     seed(isolated_app_database)
+    quick_item(isolated_app_database)
     saved_on_h1(client, isolated_app_database, "invoice_composer", INVOICE)
     lose(isolated_app_database, "removed")
     page = client.get("/api/account/private-export", headers=h())
@@ -228,10 +237,55 @@ def test_the_account_export_and_the_closure_export_show_only_the_persons_own_fie
     assert next(d for d in archive.json()["drafts"] if d["adapter"] == "invoice_composer")["input"] == OWN_INVOICE
 
 
-def test_a_facility_wide_incident_draft_names_no_horse_and_is_not_asked_one(client, isolated_app_database):
+@pytest.mark.parametrize("adapter", ADAPTERS)
+def test_a_draft_with_no_horse_chosen_is_not_asked_one(client, isolated_app_database, adapter):
     """The Add incident form offers "Facility-wide (no horse)" as the value ``__none__``: a first save of it is kept."""
     seed(isolated_app_database)
-    payload = words("quick_add_incident", "__none__", "Gate latch broken")
-    first = save(client, reopened(client, "quick_add_incident"), payload)
+    payload = words(adapter, "__none__", "Gate latch broken")
+    first = save(client, reopened(client, adapter), payload)
     assert first.status_code == 200, first.text
-    assert snapshot(reopened(client, "quick_add_incident")) == payload
+    assert snapshot(reopened(client, adapter)) == payload
+
+
+def test_every_form_that_holds_barn_content_is_one_whose_reference_is_asked():
+    """Withholding follows a lost reference, so a form listed for it must be one whose references are listed."""
+    assert set(recovery.BARN_SUPPLIED) <= set(recovery.NEW_NAME_REFERENCES)
+
+
+def edited(description, price):
+    line = {**CATALOGUE, "description": description, "unit_amount": price}
+    item = {"description": description, "quantity": 1, "unit_amount": float(price), "catalog_item_id": "qi-board"}
+    body = {**INVOICE["pendingCreate"]["body"], "items": [item, INVOICE["pendingCreate"]["body"]["items"][1]]}
+    return {**INVOICE, "lines": [line, TYPED], "pendingCreate": {**INVOICE["pendingCreate"], "body": body}}
+
+
+def test_a_quick_item_line_the_person_retyped_keeps_their_words_after_a_lock(client, isolated_app_database):
+    """Withheld only while a field still reads as the barn's item: retyped words and price are the person's own."""
+    seed(isolated_app_database)
+    quick_item(isolated_app_database)
+    mine = edited("Full board, half of December", "450")
+    saved_on_h1(client, isolated_app_database, "invoice_composer", mine)
+    lose(isolated_app_database, "removed")
+    assert snapshot(reopened(client, "invoice_composer")) == mine
+
+
+def test_a_quick_item_price_from_before_a_price_change_is_still_the_barns(client, isolated_app_database):
+    seed(isolated_app_database)
+    quick_item(isolated_app_database)
+    older = edited("Full board, half of December", "850")
+    saved_on_h1(client, isolated_app_database, "invoice_composer", older)
+    lose(isolated_app_database, "removed")
+    released = snapshot(reopened(client, "invoice_composer"))
+    assert released["lines"][0] == {**older["lines"][0], "unit_amount": ""}
+    assert released["pendingCreate"]["body"]["items"][0] == {
+        "description": "Full board, half of December", "quantity": 1, "catalog_item_id": "qi-board"}
+
+
+def test_a_line_whose_quick_item_is_gone_is_withheld_whole(client, isolated_app_database):
+    """With the barn's item gone, the person's words can't be told from the barn's, so both fields are withheld."""
+    seed(isolated_app_database)
+    mine = edited("Full board, half of December", "450")
+    saved_on_h1(client, isolated_app_database, "invoice_composer", mine)
+    lose(isolated_app_database, "removed")
+    released = snapshot(reopened(client, "invoice_composer"))
+    assert released["lines"][0] == {**mine["lines"][0], "description": "", "unit_amount": ""}

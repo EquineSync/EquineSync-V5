@@ -15,6 +15,7 @@ import re
 import secrets
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -674,14 +675,44 @@ def _named(snapshot, field):
     return form.get(field) if isinstance(form, dict) else None
 
 
-def _withhold_quick_items(payload):
+def _money(value):
+    try:
+        return None if value in (None, "") else Decimal(str(value)).normalize()
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+async def _withhold_quick_items(db, barn_id, payload):
     """The invoice composer's own fields: a line added from the barn's quick items (``catalog_item_id``) had its
-    description and price filled from the barn's list, and the held create repeats them; both are withheld. The line
+    description and price filled from the barn's list, and the held create repeats them. A field is withheld while it
+    still reads as the barn's item (its description, or its price now or before a change, ``price_history``); one the
+    person retyped is theirs and stays. With the item gone the two can't be told apart, so both are withheld. The line
     keeps its id, quantity and dates, the held create its request id, so a pending create is still reconciled."""
+    held = payload.get("pendingCreate")
+    body = held.get("body") if isinstance(held, dict) else None
+    rows = [*(payload.get("lines") if isinstance(payload.get("lines"), list) else []),
+            *(body.get("items") if isinstance(body, dict) and isinstance(body.get("items"), list) else [])]
+    ids = sorted({row.get("catalog_item_id") for row in rows
+                  if isinstance(row, dict) and isinstance(row.get("catalog_item_id"), str)})
+    items = {item["id"]: item for item in await db.invoice_quick_items.find(
+        {"barn_id": barn_id, "id": {"$in": ids}}, {"_id": 0, "id": 1, "description": 1, "unit_amount": 1,
+                                                    "price_history": 1}).to_list(len(ids))} if ids else {}
+
     def own(line, blank):
         if not isinstance(line, dict) or not line.get("catalog_item_id"):
             return line
-        return {key: value for key, value in line.items() if key not in ("description", "unit_amount")} | blank
+        item = items.get(line["catalog_item_id"]) if isinstance(line["catalog_item_id"], str) else None
+        withheld = {"description", "unit_amount"}
+        if item is not None:
+            prices = {_money(item.get("unit_amount"))} | {_money(entry.get("unit_amount"))
+                                                         for entry in item.get("price_history") or []
+                                                         if isinstance(entry, dict)}
+            if str(line.get("description") or "").strip() != str(item.get("description") or "").strip():
+                withheld.discard("description")
+            if _money(line.get("unit_amount")) not in prices - {None}:
+                withheld.discard("unit_amount")
+        kept = {key: value for key, value in line.items() if key not in withheld}
+        return kept | {key: value for key, value in blank.items() if key in withheld}
     released = dict(payload)
     if isinstance(released.get("lines"), list):
         released["lines"] = [own(line, {"description": "", "unit_amount": ""}) for line in released["lines"]]
@@ -694,6 +725,7 @@ def _withhold_quick_items(payload):
 
 # What a barn-wide draft can hold that the barn supplied, withheld once a reference it names is lost (the same ruling:
 # FD-27 lets a person keep their own input). The other adapters in NEW_NAME_REFERENCES hold only their person's input.
+# Each is ``async (db, barn_id, payload) -> payload``; every adapter here must be one in NEW_NAME_REFERENCES.
 BARN_SUPPLIED = {"invoice_composer": _withhold_quick_items}
 
 
@@ -717,7 +749,7 @@ async def own_input(db, user, row, payload):
     withhold = BARN_SUPPLIED.get(row["adapter"])
     if withhold is None or not await a_reference_is_lost(db, user, row, payload):
         return payload
-    return withhold(payload)
+    return await withhold(db, row["barn_id"], payload)
 
 
 async def refuse_a_new_name(db, user, row, previous, payload):

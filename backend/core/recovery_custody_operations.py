@@ -244,7 +244,8 @@ async def read_closure_export(db,token):
     for frozen in row['frozen']:
         source=frozen['row'];key=_unwrap(source,keys)
         value=RecoveryStore(db)._decrypt_snapshot(source,key)
-        if frozen.get('own_input_only'):value=BARN_SUPPLIED[source['adapter']](value)
+        withhold=BARN_SUPPLIED.get(source['adapter']) if frozen.get('own_input_only') else None
+        if withhold:value=await withhold(db,source['barn_id'],value)
         files=await closure_attachment_page(db,token,source['draft_id'])
         drafts.append({'draft_id':source['draft_id'],'adapter':source['adapter'],
             'source_version':source.get('source_version'),'official_action':False,
