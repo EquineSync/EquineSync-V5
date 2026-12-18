@@ -199,23 +199,41 @@ def test_the_read_only_inventory_lists_ids_rows_share_and_writes_nothing(mongo_u
 
         await db.barns.delete_many({"id": "barn-shared", "subscription_id": None})
         assert (await inventory.inventory(db))["duplicate_ids"] == 0
-        # The indexes already on barns.id, and whether startup's build passes over them (the second independent
-        # review of this change): only none, or the plain unique id_1 a save makes, let it.
-        plain = {"sparse": False, "partialFilterExpression": None, "collation": None}
-        await db.barns.create_index([("id", 1)], unique=True)   # as a barn clock save makes it
-        report = await inventory.inventory(db)
-        assert report["id_indexes"] == [{"name": "id_1", "unique": True, **plain}] and report["startup_builds"], report
-        await db.barns.drop_index("id_1")
-        await db.barns.create_index([("id", 1)], unique=True, name="barns_id_unique")   # another name: error 85
-        report = await inventory.inventory(db)
-        assert report["id_indexes"] == [{"name": "barns_id_unique", "unique": True, **plain}], report
-        assert report["startup_builds"] is False
-        await db.barns.drop_index("barns_id_unique")
-        await db.barns.create_index([("id", 1)], unique=True, sparse=True)   # other options: error 86
-        report = await inventory.inventory(db)
-        assert report["id_indexes"] == [{"name": "id_1", "unique": True, **plain, "sparse": True}], report
-        assert report["startup_builds"] is False
-        await db.barns.drop_index("id_1")
+        # The indexes already on barns.id, and whether startup's build passes over them: the inventory's answer must be
+        # MongoDB's own, so each case asks the inventory, then runs startup's build and compares (the independent
+        # reviews of #2107, and CodeRabbit's two findings on it: an id_1 on another key was missed, and indexes that
+        # MongoDB keeps beside startup's were reported as blocking it).
+        from core import tenancy
+        cases = {
+            "none": [],
+            "the plain unique id_1 a save makes": [([("id", 1)], {"unique": True})],
+            "the same index under another name (85)": [([("id", 1)], {"unique": True, "name": "barns_id_unique"})],
+            "id_1 with other options (85/86)": [([("id", 1)], {"unique": True, "sparse": True})],
+            "a non-unique id_1": [([("id", 1)], {})],
+            "id_1 on another key (86)": [([("other", 1)], {"name": "id_1"})],
+            "a non-unique index on id under another name": [([("id", 1)], {"name": "barn_lookup"})],
+            "a unique sparse index on id under another name": [([("id", 1)], {"unique": True, "sparse": True,
+                                                                              "name": "sparse_id"})],
+        }
+        answers = {}
+        for case, indexes in cases.items():
+            await db.barns.drop_indexes()
+            for keys, options in indexes:
+                await db.barns.create_index(keys, **options)
+            report = await inventory.inventory(db)
+            named = {i["name"] for i in report["id_indexes"]}
+            assert named == {options.get("name", "id_1") for _, options in indexes}, (case, report["id_indexes"])
+            try:
+                await tenancy.ensure_barn_id_index(db)
+                builds = True
+            except Exception:
+                builds = False
+            answers[case] = (report["startup_builds"], builds)
+        await db.barns.drop_indexes()
+        assert all(said == built for said, built in answers.values()), answers
+        assert [case for case, (_, built) in answers.items() if built] == [
+            "none", "the plain unique id_1 a save makes", "a non-unique index on id under another name",
+            "a unique sparse index on id under another name"], answers
 
         # Rows with no id share one too: the index reads a missing id as null, so two of them fail its build.
         await db.barns.insert_many([{"created_by": "u2"}, {"id": None, "created_by": "u3"}])

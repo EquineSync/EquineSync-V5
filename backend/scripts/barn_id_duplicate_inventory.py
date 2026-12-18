@@ -13,11 +13,13 @@ For each shared id it lists every row in ``_id`` order (ObjectIds oldest first; 
 onboarding's, sorts before them; a plain ``find_one({"id": ...})`` usually returns the first), with ids, scopes and the
 plan pointer only, no names or emails, and how many subscription rows name that id.
 
-It also lists the indexes already on ``barns.id`` (``id_indexes``) with their options, and says whether startup's build
-passes over them (``startup_builds``). It passes only with none, or with the plain unique ``id_1`` a save makes (the
-barn clock's, ``cas_fields``, a care editor's). A unique one under another name fails it (MongoDB error 85), and so does
-an ``id_1`` that is not unique or is sparse, partial or collated (86). Then readiness answers 503 and those saves answer
-500 until it is dropped by hand.
+It also lists the indexes on ``barns.id``, and any index named ``id_1`` (``id_indexes``), with their keys and options,
+and says whether startup's build passes over them (``startup_builds``), as MongoDB 7.0 answers it. It fails beside
+startup's own index (unique ``id_1`` on ``id``) under another name (MongoDB error 85), and beside an ``id_1`` that is
+anything else: not unique, sparse, partial, collated, or on another key (85, 86). It passes with none, with the plain
+unique ``id_1`` a save makes (the barn clock's, ``cas_fields``, a care editor's), and beside other indexes on ``id``
+(not unique, or unique but sparse) under other names. When it fails, readiness answers 503 and those saves answer 500
+until the index is dropped by hand.
 
     MONGO_URL=... DB_NAME=... python backend/scripts/barn_id_duplicate_inventory.py > barn_id_duplicates.json
 """
@@ -53,13 +55,28 @@ async def inventory(db) -> Dict[str, Any]:
             "subscriptions_naming_it": (await db.subscriptions.count_documents({"barn_id": barn_id})
                                         if barn_id is not None else None),
         })
-    id_indexes = [{"name": name, "unique": bool(index.get("unique")), "sparse": bool(index.get("sparse")),
-                   "partialFilterExpression": index.get("partialFilterExpression"), "collation": index.get("collation")}
+    id_indexes = [{"name": name, "key": _key(index), "unique": bool(index.get("unique")),
+                   "sparse": bool(index.get("sparse")), "partialFilterExpression": index.get("partialFilterExpression"),
+                   "collation": index.get("collation")}
                   for name, index in sorted((await db.barns.index_information()).items())
-                  if list(index.get("key", [])) == [("id", 1)]]
-    plain_id_1 = {"name": "id_1", "unique": True, "sparse": False, "partialFilterExpression": None, "collation": None}
+                  if name == "id_1" or _key(index) == [["id", 1]]]
     return {"duplicate_ids": len(barns), "rows_sharing_an_id": sum(len(b["rows"]) for b in barns), "barns": barns,
-            "id_indexes": id_indexes, "startup_builds": id_indexes in ([], [plain_id_1])}
+            "id_indexes": id_indexes, "startup_builds": not any(_blocks_startup(index) for index in id_indexes)}
+
+
+def _key(index: Dict[str, Any]) -> List[List[Any]]:
+    return [[field, direction if isinstance(direction, str) else int(direction)]
+            for field, direction in index.get("key", [])]
+
+
+def _blocks_startup(index: Dict[str, Any]) -> bool:
+    """Whether MongoDB refuses startup's index (core/tenancy.ensure_barn_id_index: unique ``id_1`` on ``id``) beside
+    this one, as measured on MongoDB 7.0: the name ``id_1`` on anything but that same index (85, 86), or that same
+    index under another name (85). Another index on ``id`` (not unique, or unique but sparse, partial or collated)
+    stays beside it, as does a plain unique ``id_1`` a save made (it is startup's own)."""
+    startups = (index["key"] == [["id", 1]] and index["unique"] and not index["sparse"]
+                and not index["partialFilterExpression"] and not index["collation"])
+    return not startups if index["name"] == "id_1" else startups
 
 
 async def _main() -> None:
