@@ -511,7 +511,8 @@ def test_the_owner_message_staff_read_judges_a_file_by_id(client, isolated_app_d
     assert "PRIVATE NAME" not in result.text
 
 
-def test_a_scan_answer_reaches_every_pending_copy(isolated_app_database):
+def test_a_scan_answer_reaches_every_pending_copy(isolated_app_database, monkeypatch):
+    _switches(monkeypatch)   # 4972799313: never the switches of the shell it runs in
     db = isolated_app_database
     db.message_attachments.insert_many([{"id": "f-two", "status": "uploaded", "scan_state": "pending"}
                                         for _ in range(2)])
