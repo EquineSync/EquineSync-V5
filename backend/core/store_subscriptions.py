@@ -40,7 +40,6 @@ from core.billing_provisioning import (
     plan_store_billing_cycles,
 )
 from core.entitlements import (
-    ENTITLEMENT_ACTIVE_STATUSES,
     normalize_plan_code,
     normalize_subscription_status,
     plan_by_code,
@@ -267,7 +266,10 @@ def subscription_provider(sub: Mapping[str, Any] | None) -> str:
 
 
 def is_active(sub: Mapping[str, Any] | None) -> bool:
-    return bool(sub) and normalize_subscription_status(sub.get("status")) in ENTITLEMENT_ACTIVE_STATUSES
+    """Whether the row grants its plan now: its status, and its free period's end if it has one (PR C,
+    core/entitlements.is_entitlement_active_row)."""
+    from core.entitlements import is_entitlement_active_row
+    return bool(sub) and is_entitlement_active_row({"status": None, **sub})
 
 
 def active_source_conflict(existing: Mapping[str, Any] | None, incoming_provider: str) -> Optional[Dict[str, Any]]:

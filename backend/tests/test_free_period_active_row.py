@@ -1,0 +1,191 @@
+"""PR C: one active-row check for every reader that judges a barn or trainer plan (the lead, #1670 comment 7797977380).
+
+A status cannot carry an end, so a free period whose end has passed still read as active wherever only its status was
+asked. ``core.entitlements.is_entitlement_active_row`` takes the row: its status is an active one, and its free period,
+if it has one, is still in force (``core.free_periods.in_force``). ``store_subscriptions.is_active``,
+``subscription_to_account_limits_shape`` and the horse-week summary's barn-plan read call it.
+
+The lead's three things to cover:
+- Rows that lose the end: both shapes the account records are written from carry it, and a test here fails if either
+  drops it.
+- Stored answers: ``account_usage_limits`` is written when a row changes, never when the clock passes the end. Its two
+  readers (``GET /billing/usage`` and the pulse's plan card) ask the stored row's end at read time
+  (``entitlements.limits_in_force``). ``account_subscriptions`` has no reader.
+- The other callers of ``is_active`` keep their answers: a lapsed free period never reaches them, or they already ask
+  its end (the PR's description says which).
+"""
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from core import entitlements, free_periods
+from core.auth import create_token
+from core.store_subscriptions import is_active
+from core.subscription_records import account_subscription_shape
+
+END = datetime(2027, 3, 1, 17, 0, tzinfo=timezone.utc)
+SECOND = timedelta(seconds=1)
+BARN = "barn_active_row"
+
+
+def _free_period(**extra):
+    return {"id": f"comp_{BARN}", "barn_id": BARN, "owner_user_id": "mgr", "plan_tier_code": "starter_barn",
+            "status": "active", "billing_provider": "comped", "purchase_platform": "admin",
+            free_periods.FIELD: free_periods.stored(END), "current_period_end": free_periods.stored(END), **extra}
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    class Clock:
+        at = END - SECOND
+    monkeypatch.setattr(free_periods, "now", lambda: Clock.at)
+    return Clock
+
+
+def _free_limits():
+    return entitlements.subscription_to_account_limits_shape(subscription={"plan_code": "free"})
+
+
+# --- the check ----------------------------------------------------------------------------------------------------
+
+def test_the_active_row_check_asks_the_status_and_the_free_periods_end(clock):
+    row = _free_period()
+    assert entitlements.is_entitlement_active_row(row) is True
+    clock.at = END
+    assert entitlements.is_entitlement_active_row(row) is False                    # the end is not in force
+    assert entitlements.is_entitlement_active_row({**row, "status": "canceled"}) is False
+    no_end = {k: v for k, v in row.items() if k != free_periods.FIELD}
+    assert entitlements.is_entitlement_active_row(no_end) is True                 # any other row: its status alone
+    assert entitlements.is_entitlement_active_row({**no_end, "status": "past_due"}) is True
+    assert entitlements.is_entitlement_active_row(None) is False
+
+
+def test_is_active_asks_the_row(clock):
+    assert is_active(_free_period()) is True
+    clock.at = END + SECOND
+    assert is_active(_free_period()) is False
+
+
+# --- rows that lose the end ---------------------------------------------------------------------------------------
+
+def test_both_shapes_keep_the_end_so_the_limits_lapse_with_it(clock):
+    """The lead: sync_account_subscription_records writes from account_subscription_shape, which dropped the end, so
+    the stored limits never lapsed. Both shapes carry it now, always as a key, so a later row without an end clears
+    it."""
+    account_row = account_subscription_shape(_free_period())
+    assert account_row[free_periods.FIELD] == free_periods.stored(END)
+    limits = entitlements.subscription_to_account_limits_shape(subscription=account_row)
+    assert (limits["plan_code"], limits[free_periods.FIELD]) == ("starter_barn", free_periods.stored(END))
+    clock.at = END
+    lapsed = entitlements.subscription_to_account_limits_shape(subscription=account_row)
+    free = _free_limits()
+    assert lapsed["plan_code"] == "free"
+    assert {k: lapsed[k] for k in ("horse_limit", "staff_limit", "owner_manager_limit")} == {
+        k: free[k] for k in ("horse_limit", "staff_limit", "owner_manager_limit")}
+    plain = account_subscription_shape({k: v for k, v in _free_period().items() if k != free_periods.FIELD})
+    assert free_periods.FIELD in plain and plain[free_periods.FIELD] is None
+
+
+def test_the_stored_records_keep_the_end(mongo_url, _require_mongo, clock):
+    """A test that fails if either stored record drops the end: the sync writes both from the shapes."""
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core.mongo import mongo_client_kwargs
+    from core.subscription_records import sync_account_subscription_records
+
+    async def run():
+        client = AsyncIOMotorClient(mongo_url, **mongo_client_kwargs(mongo_url))
+        db = client["es_active_row_" + uuid.uuid4().hex[:12]]
+        try:
+            await sync_account_subscription_records(db, _free_period())
+            for name in ("account_subscriptions", "account_usage_limits"):
+                stored = await db[name].find_one({"account_id": BARN})
+                assert stored[free_periods.FIELD] == free_periods.stored(END), name
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+    asyncio.run(run())
+
+
+# --- stored answers, asked at read time ---------------------------------------------------------------------------
+
+def test_the_stored_limits_are_asked_at_read_time(clock):
+    stored = entitlements.subscription_to_account_limits_shape(subscription=account_subscription_shape(_free_period()))
+    assert entitlements.limits_in_force(stored) == stored
+    clock.at = END
+    read = entitlements.limits_in_force(stored)
+    assert (read["plan_code"], read["horse_limit"]) == ("free", _free_limits()["horse_limit"])
+    assert entitlements.limits_in_force(None) is None
+    plain = {"account_id": BARN, "horse_limit": 1}
+    assert entitlements.limits_in_force(plain) == plain
+
+
+def _manager(db):
+    db.barns.insert_one({"id": BARN, "name": "Active Row Barn", "status": "active", "timezone": "UTC",
+                         "subscription_id": f"comp_{BARN}"})
+    db.users.insert_one({"id": "mgr", "email": "mgr@example.test", "full_name": "Manager", "role": "barn_manager",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active",
+                         "role_status": "active"})
+    db.horses.insert_many([{"id": f"h{n}", "barn_id": BARN, "name": f"Horse {n}"} for n in range(3)])
+    stored = entitlements.subscription_to_account_limits_shape(
+        subscription=account_subscription_shape(_free_period()))
+    db.account_usage_limits.insert_one(dict(stored))
+    return {"Authorization": f"Bearer {create_token('mgr', 'barn_manager', BARN)}"}
+
+
+def test_billing_usage_reads_the_free_plans_limits_once_the_free_period_has_ended(
+        client, isolated_app_database, clock):
+    headers = _manager(isolated_app_database)
+    in_force = client.get("/api/billing/usage", headers=headers)
+    assert in_force.status_code == 200, in_force.text
+    assert in_force.json()["plan_tier_code"] == "starter_barn"
+    clock.at = END
+    lapsed = client.get("/api/billing/usage", headers=headers)
+    assert lapsed.status_code == 200, lapsed.text
+    assert lapsed.json()["plan_tier_code"] == "free"
+    assert lapsed.json()["usage"]["horses"]["limit"] == _free_limits()["horse_limit"]
+
+
+def test_the_pulse_plan_card_reads_the_free_plans_limit_once_the_free_period_has_ended(
+        client, isolated_app_database, clock):
+    from routes import pulse
+    headers = _manager(isolated_app_database)
+    isolated_app_database[pulse.VISIBILITY_POLICY_COLLECTION].insert_one({"barn_id": BARN, "mode": "community"})
+
+    def plan_card():
+        answer = client.get("/api/pulse/today", headers=headers)
+        assert answer.status_code == 200, answer.text[:300]
+        return answer.json()["cards"]["plan_usage"]
+    paid = isolated_app_database.account_usage_limits.find_one({"account_id": BARN})["horse_limit"]
+    assert paid != _free_limits()["horse_limit"]
+    assert plan_card()["horse_limit"] == paid
+    clock.at = END
+    assert plan_card()["horse_limit"] == _free_limits()["horse_limit"]
+
+
+# --- the horse-week summary's barn plan -----------------------------------------------------------------------------
+
+def test_the_horse_week_summary_counts_a_barn_free_period_only_while_it_is_in_force(mongo_url, _require_mongo, clock):
+    """The lead: ai_horse_week.py:71 judges a barn or trainer plan, so it asks the row; line 60 reads owner plans,
+    which are never free periods, and is left alone."""
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import ai_horse_week
+    from core.mongo import mongo_client_kwargs
+
+    async def run():
+        client = AsyncIOMotorClient(mongo_url, **mongo_client_kwargs(mongo_url))
+        db = client["es_active_row_" + uuid.uuid4().hex[:12]]
+        try:
+            await db.barns.insert_one({"id": BARN, "subscription_id": f"comp_{BARN}"})
+            await db.subscriptions.insert_one(_free_period())
+            reader = {"id": "mgr", "barn_id": BARN, "role": "barn_manager"}
+            assert await ai_horse_week._barn_plan(db, reader) == "starter_barn"
+            clock.at = END
+            assert await ai_horse_week._barn_plan(db, reader) is None
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+    asyncio.run(run())
