@@ -224,3 +224,55 @@ def test_a_template_less_request_newly_naming_someone_not_here_is_bad_input(clie
     refused = save(client, reopened(client, adapter), {"form": {"subject_user_id": "u9", "note": "No template yet"}})
     assert (refused.status_code, refused.json().get("detail")) == (422, {
         "code": "boarding_draft_input_invalid", "message": "Check the boarding request input and try again."})
+
+
+@pytest.mark.parametrize("before, after", [
+    ("g1", "g1, g2"),            # the lost guardian, unchanged, beside a new one who is here
+    ("g1", ["g1", "g2"]),        # the same names, now as a list
+    (["g1"], "g1"),              # a list typed back as a string
+])
+def test_a_lost_guardian_kept_in_the_list_is_not_asked_again(client, isolated_app_database, before, after):
+    seed(isolated_app_database)
+    isolated_app_database.users.insert_one(person("g2", "horse_owner"))
+    adapter = "quick_add_document_request"
+    first = save(client, reopened(client, adapter), {"form": {"template_id": "tpl2", "guardian_user_ids": before}})
+    assert first.status_code == 200, first.text
+    moves("users", "g1")(isolated_app_database)
+    kept = save(client, reopened(client, adapter), {"form": {"template_id": "tpl2", "guardian_user_ids": after}})
+    assert kept.status_code == 200, kept.text
+
+
+def test_a_guardian_named_in_any_shape_is_asked(client, isolated_app_database):
+    seed(isolated_app_database)
+    adapter = "quick_add_document_request"
+    payload = {"form": {"template_id": "tpl2", "guardian_user_ids": {"g9": 1}}}
+    refused = save(client, reopened(client, adapter), payload)
+    assert (refused.status_code, refused.json().get("detail")) == (404, UNAVAILABLE)
+
+
+def test_a_subject_is_asked_again_when_the_template_changes(client, isolated_app_database):
+    """The subject's check reads the template (a boarding agreement's eligible guest), so a new template asks it
+    again."""
+    seed(isolated_app_database)
+    adapter, payload = locked(client, isolated_app_database, "document-subject")   # u1 left, template tpl2
+    changed = save(client, reopened(client, adapter), {"form": {**payload["form"], "template_id": "tpl1"}})
+    assert (changed.status_code, changed.json().get("detail")) == (404, UNAVAILABLE)
+
+
+def test_a_template_no_longer_here_is_answered_before_a_new_subject(client, isolated_app_database):
+    """As before: with the draft's template gone, a newly named subject not here is a 404, not the boarding 422."""
+    seed(isolated_app_database)
+    adapter, payload = locked(client, isolated_app_database, "document-template")   # tpl1 left
+    refused = save(client, reopened(client, adapter), {"form": {**payload["form"], "subject_user_id": "u9"}})
+    assert (refused.status_code, refused.json().get("detail")) == (404, UNAVAILABLE)
+
+
+def test_a_manager_made_trainer_keeps_their_plan_draft_naming_another_trainer(client, isolated_app_database):
+    """A trainer names only themselves, but only on a new name: a draft from before their role changed opens."""
+    seed(isolated_app_database)
+    adapter, payload = locked(client, isolated_app_database, "plan-trainer")   # names t1, who then left
+    isolated_app_database.users.update_one({"id": "mgr"}, {"$set": {"role": "trainer"}})
+    as_trainer = {"Authorization": f"Bearer {create_token('mgr', 'trainer', BARN)}"}
+    opened = client.post("/api/recovery-drafts/open", headers=as_trainer, json={"adapter": adapter})
+    assert opened.status_code == 200, opened.text
+    assert snapshot(opened.json()) == payload

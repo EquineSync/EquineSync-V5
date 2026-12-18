@@ -709,6 +709,8 @@ def _document_person(collection, key):
         form = (payload or {}).get("form") or {}
         template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one(
             {"id": form["template_id"], "barn_id": barn}) if form.get("template_id") else None
+        if form.get("template_id") and template is None:
+            _unavailable()   # as before: a template no longer here was answered first
         boarding = (template or {}).get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
         if boarding and key == "subject_user_id" and await boarding_agreement_terms.eligible_guest_draft_owner(
                 db, barn, form, template):
@@ -748,6 +750,11 @@ NEW_NAME_REFERENCES["quick_add_lesson"]["rider_id"] = _rider_here
 NEW_NAME_REFERENCES["quick_add_training_plans"]["trainer_user_id"] = _plan_trainer
 
 
+# A name whose check reads other fields is asked again when they change: a document request's subject may be an eligible
+# guest only for a boarding template and an adult profile (boarding_agreement_terms.eligible_guest_draft_owner).
+ASKED_AGAIN_WITH = {"quick_add_document_request": {"subject_user_id": ("template_id", "subject_student_profile_id")}}
+
+
 def _named(snapshot, field):
     form = (snapshot or {}).get("form")
     return form.get(field) if isinstance(form, dict) else None
@@ -759,7 +766,9 @@ def _names(value, field):
     if field == "guardian_user_ids":
         if isinstance(value, str):
             return [item.strip() for item in value.split(",") if item.strip()]
-        return list(value) if isinstance(value, list) else []
+        if isinstance(value, (list, tuple, dict)):
+            return list(value)
+        return [value] if value else []
     return [] if not value or (field == "horse_id" and value == "__none__") else [value]
 
 
@@ -824,7 +833,7 @@ async def a_reference_is_lost(db, user, row, payload):
             try:
                 await check(db, user, row, value, payload)
             except HTTPException as exc:
-                if exc.status_code in (403, 404):
+                if exc.status_code in (403, 404, 422):
                     return True
                 raise
     return False
@@ -850,8 +859,11 @@ async def refuse_a_new_name(db, user, row, previous, payload):
     refuses the request itself. The barn-wide forms in ``NEW_NAME_REFERENCES`` are asked the same way."""
     def named(snapshot, field="target_id"):
         return _named(snapshot, field)
+    again = ASKED_AGAIN_WITH.get(row["adapter"], {})
     for field, check in NEW_NAME_REFERENCES.get(row["adapter"], {}).items():
         before = _names(named(previous, field), field)
+        if any(named(payload, other) != named(previous, other) for other in again.get(field, ())):
+            before = []
         for value in _names(named(payload, field), field):
             if value not in before:
                 await check(db, user, row, value, payload)
