@@ -966,3 +966,141 @@ def test_with_amendments_switched_off_a_guardian_draft_isnt_sent(minor, ds, monk
         assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_amendments_off", r.text
         assert len(ds.created) == created and await db[REQUESTS].count_documents({fanout.PARENT_FIELD: new_id}) == 0
     minor(scenario)
+
+
+# ------------------------------------------------------------------ CodeRabbit on #2095: copies a send never confirmed
+
+async def unconfirmed_draft(as_, db, ds):  # noqa: F811
+    """An approved guardian draft whose send timed out for both copies: each copy keeps an attempt DocuSign never
+    confirmed, and its claim is stale, so a retry may look it up. Returns the draft's id and its copies by guardian."""
+    assert (await propose(as_, db)).status_code == 200
+    new_id = (await decide(as_, "mom")).json()["new_request_id"]
+    ds.create_result = RuntimeError("timed out")
+    sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+    assert sent.status_code == 502, sent.text
+    ds.create_result = None
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+    await db[REQUESTS].update_many({fanout.PARENT_FIELD: new_id}, {"$set": {"docusign_send.claimed_at": stale}})
+    copies = {c["guardian_user_id"]: c for c in await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0})
+              .to_list(None)}
+    assert set(copies) == {"mom", "dad"} and all(c["docusign_send"]["uncertain"] for c in copies.values()), copies
+    return new_id, copies
+
+
+def found_at_docusign(ds, copy, envelope_id):  # noqa: F811
+    """DocuSign has this copy's earlier attempt (and only this copy's)."""
+    ds.existing.append({"envelope_id": envelope_id, "status": "sent", "request_id": copy["id"],
+                        "attempt_id": copy["docusign_send"]["uncertain"][0]["attempt_id"],
+                        "created": "2026-12-15T09:00:00Z"})
+
+
+def created_for(ds, since):  # noqa: F811
+    """The request ids of the envelopes created since ``since`` (an index into ds.created)."""
+    return [f["value"] for body in ds.created[since:] for f in body["customFields"]["textCustomFields"]
+            if f["name"] == envelopes.REQUEST_ID_FIELD]
+
+
+async def told_sent(db, new_id):
+    return sorted(n["user_id"] for n in await db.notifications.find(
+        {"event_type": "document_request.guardian_copies_sent", "event_id": new_id}, {"_id": 0}).to_list(None))
+
+
+@pytest.mark.parametrize("text", ["same_text", "new_text"])
+def test_an_unconfirmed_copy_of_a_guardian_whose_account_isnt_current_is_still_looked_up(minor, ds, text):  # noqa: F811
+    # CodeRabbit 4971749794 on #2095: a retry read each guardian's account before looking up their copy, so a guardian
+    # suspended since the copy's send timed out never had it looked up, and the attempt held the draft for good.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        mom = copies["mom"]
+        await db.users.update_one({"id": "mom"}, {"$set": {"account_status": "suspended"}})
+        found_at_docusign(ds, mom, "env-mom")
+        if text == "new_text":
+            template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+            await texts.add_version(db, template=template, text=NEWER + "3. New.\n", created_by="mgr",
+                                    expected_latest_version=2)
+        lookups, created = len(ds.lookups), len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert mom["id"] in ds.lookups[lookups:], ds.lookups
+        assert r.status_code == 200, r.text
+        after = await db[REQUESTS].find_one({"id": mom["id"]}, {"_id": 0})
+        assert after["provider_envelope_id"] == "env-mom" and after["docusign_send"]["uncertain"] == [], after
+        assert mom["id"] not in created_for(ds, created)   # looked up, never sent again
+        assert "mom" not in await told_sent(db, new_id)
+    minor(scenario)
+
+
+@pytest.mark.parametrize("found", [True, False], ids=["found", "none-there"])
+@pytest.mark.parametrize("amendments_on", [True, False], ids=["amendments_on", "amendments_off"])
+def test_a_withheld_guardians_unconfirmed_copy_is_looked_up_and_never_sent_again(minor, ds, monkeypatch,  # noqa: F811
+                                                                                 amendments_on, found):
+    # CodeRabbit 4971749796 on #2095 (and review 6403331752's finding on retry eligibility): a retry looked up only the
+    # copies of guardians verified now, so the copy of a guardian withheld since its send timed out was never looked
+    # up, with amendments on or off, and its attempt held the draft. It is looked up now: found, it is recorded; none
+    # there, its attempt is settled. Either way it is never sent again, and its guardian never told.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        mom, dad = copies["mom"], copies["dad"]
+        await withhold(db, "mom")
+        if found:
+            found_at_docusign(ds, mom, "env-mom")
+        if not amendments_on:
+            monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        lookups, created = len(ds.lookups), len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert mom["id"] in ds.lookups[lookups:], ds.lookups
+        after = await db[REQUESTS].find_one({"id": mom["id"]}, {"_id": 0})
+        assert after["provider_envelope_id"] == ("env-mom" if found else None), after
+        assert after["docusign_send"]["uncertain"] == [], after
+        # Dad, verified, is sent his copy with amendments on; off, nothing new goes to anyone.
+        assert created_for(ds, created) == ([dad["id"]] if amendments_on else [])
+        if amendments_on or found:
+            assert r.status_code == 200, r.text
+        else:
+            assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_amendments_off", r.text
+        assert "mom" not in await told_sent(db, new_id)
+    minor(scenario)
+
+
+def test_with_every_guardian_withheld_the_unconfirmed_copies_are_looked_up_first(minor, ds):  # noqa: F811
+    # CodeRabbit 4971749796 on #2095: with nobody verified now, a retry was refused before any copy was looked up.
+    # Each is looked up first; none there, its attempt is settled, the refusal stands as it reads without them, and the
+    # draft can be voided.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        for gid in ("mom", "dad"):
+            await withhold(db, gid)
+        send = f"/api/document-signatures/requests/{new_id}/docusign-send"
+        lookups, created = len(ds.lookups), len(ds.created)
+        r = await (await as_("mgr")).post(send, json={})
+        assert sorted(ds.lookups[lookups:]) == sorted(c["id"] for c in copies.values()), ds.lookups
+        assert len(ds.created) == created
+        after = await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0}).to_list(None)
+        assert all(not c["provider_envelope_id"] and c["docusign_send"]["uncertain"] == [] for c in after), after
+        again = await (await as_("mgr")).post(send, json={})   # nothing left to look up
+        assert r.status_code == again.status_code == 403 and r.json() == again.json(), r.text
+        assert await db.audit_log.count_documents({"action": "document_request.guardian_minor_blocked"}) == 2
+        assert fanout.SEND_CLAIM not in await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert await told_sent(db, new_id) == []
+        assert (await (await as_("mgr")).post(f"{STAFF}/2/void-draft")).status_code == 200
+    minor(scenario)
+
+
+def test_with_the_student_profile_gone_an_unconfirmed_copy_is_still_looked_up(minor, ds):  # noqa: F811
+    # CodeRabbit 4971749807 on #2095: the lookup of an earlier attempt read the student's profile again, so with the
+    # profile gone the retry answered 404 and never asked DocuSign. The copies are looked up without it; nobody can be
+    # checked as a guardian now, so nobody is told.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        found_at_docusign(ds, copies["mom"], "env-mom")
+        await db.student_profiles.delete_one({"id": "sp-teen"})
+        lookups, created = len(ds.lookups), len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert sorted(ds.lookups[lookups:]) == sorted(c["id"] for c in copies.values()), (r.text, ds.lookups)
+        assert r.status_code == 200, r.text
+        assert len(ds.created) == created
+        mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
+        assert mom["provider_envelope_id"] == "env-mom" and mom["docusign_send"]["uncertain"] == [], mom
+        dad = await db[REQUESTS].find_one({"id": copies["dad"]["id"]}, {"_id": 0})
+        assert not dad["provider_envelope_id"] and dad["docusign_send"]["uncertain"] == [], dad
+        assert await told_sent(db, new_id) == []
+    minor(scenario)

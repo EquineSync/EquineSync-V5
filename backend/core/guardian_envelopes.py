@@ -51,7 +51,7 @@ import hashlib
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from pymongo.errors import PyMongoError
 
@@ -164,13 +164,20 @@ async def ended(db, *, collection: str, parent: Dict[str, Any]) -> Optional[enve
 async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: List[str], countersigner: Optional[Dict[str, str]],
                   title: str, text_row: Dict[str, Any], send_mode: str, extra_update: Dict[str, Any],
                   env: Optional[Mapping[str, str]] = None,
-                  new_envelope_refused: Optional[envelopes.SendRefused] = None) -> Dict[str, Any]:
+                  new_envelope_refused: Optional[envelopes.SendRefused] = None,
+                  lookup_only: Sequence[str] = ()) -> Dict[str, Any]:
     """Send one envelope per guardian (each idempotent through
     docusign_envelopes.send). Returns {"sent": [...], "refused": {gid: code}}.
 
     With ``new_envelope_refused`` (FF-30-R001 PR A) no new copy is made: only a guardian whose copy an earlier attempt
     may already have sent is looked for (docusign_envelopes.send), and nobody else is given a copy row. A copy that
-    went and has since ended is then neither sent again nor counted as sent: nothing is caught up from it."""
+    went and has since ended is then neither sent again nor counted as sent: nothing is caught up from it.
+
+    A stored copy with an attempt that may have reached DocuSign and no envelope recorded is looked up whatever its
+    guardian's standing now (CodeRabbit on #2095: 4971749794, 4971749796, 4971749807): the copies of ``lookup_only``,
+    guardians not verified now (withheld, refused by the guard, or not checkable), and of a guardian here whose account
+    can't sign now. Found, it is recorded; none there, its attempt is settled. It is never sent anew and its guardian
+    is never told: only ``guardians`` whose account can sign are."""
     refusal = await ended(db, collection=collection, parent=parent)
     if refusal:
         raise refusal
@@ -222,13 +229,40 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                                         "This agreement's text has changed since its copies were sent, so the rest "
                                         "can't be sent from this request. A new request sends the current text to "
                                         "every verified guardian, so those who already received a copy get it again.")
+    quiet = [g for g in dict.fromkeys(lookup_only) if g and g not in guardians]
     for gid in missing:
         plan = ([countersigner] if countersigner else []) + [{"role": "guardian", "user_id": gid}]
         try:
             rows.append((gid, await envelopes.load_signers(db, plan, barn_id=parent["barn_id"])))
         except envelopes.SendRefused as refusal:   # one guardian's account never holds back the others
+            earlier = await db[collection].find_one(
+                {"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"], "provider_envelope_id": None},
+                {"_id": 0, f"{envelopes.SEND_FIELD}.uncertain": 1})
+            if ((earlier or {}).get(envelopes.SEND_FIELD) or {}).get("uncertain"):
+                quiet.append(gid)   # this account can't sign now, but its copy may have gone: looked up only
+                continue
             refused[gid] = refusal.code
             errors[gid] = refusal
+    # Looked up only: the copy's own earlier attempt is all that is asked of DocuSign (docusign_envelopes.send, with a
+    # refusal of its own, which none there raises back once the attempt is settled), so nothing is posted.
+    looked_up, not_again = [], envelopes.SendRefused(409, "copy_looked_up_only",
+                                                     "This guardian's copy is only looked up, never sent again.")
+    for gid in quiet:
+        child = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"],
+                                               "provider_envelope_id": None}, {"_id": 0})
+        if not ((child or {}).get(envelopes.SEND_FIELD) or {}).get("uncertain"):
+            continue
+        try:
+            await envelopes.send(db, collection=collection, doc=child, send_mode=send_mode, extra_update={}, env=env,
+                                 new_envelope_refused=new_envelope_refused, refused=not_again)
+        except envelopes.SendRefused as refusal:
+            if refusal is not not_again:   # none there is settled; anything else (DocuSign not reached) is said
+                refused[gid] = refusal.code
+                errors[gid] = refusal
+            continue
+        sent.append(gid)
+        new.append(gid)
+        looked_up.append(gid)
     for gid, signers in rows:
         row = child_row(parent, gid, [s["user_id"] for s in signers])
         await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]}, {"$setOnInsert": row}, upsert=True)
@@ -264,7 +298,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     if sent and not sent_nothing_new:
         await db[collection].update_one(
             {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False}},
-            {"$set": {f"{FANOUT_FIELD}.guardian_user_ids": guardians,
+            {"$set": {f"{FANOUT_FIELD}.guardian_user_ids": list(dict.fromkeys(list(guardians) + looked_up)),
                       f"{FANOUT_FIELD}.mode": mode, f"{FANOUT_FIELD}.updated_at": now, "updated_at": now,
                       **extra_update},
              # Added to, never replaced: a concurrent send that saw a copy still being sent must not undo it.
@@ -280,14 +314,16 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         # it will come again (it had no envelope id when one came). Its guardian isn't told it was sent to sign, and the
         # request is settled from it below.
         found_ended = []
-        if new_envelope_refused is not None:
-            for gid in new:
-                found = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
-                                                      {"_id": 0})
-                if (found or {}).get("local_status") in TERMINAL:
-                    found_ended.append(found)
+        for gid in new:
+            if new_envelope_refused is None and gid not in looked_up:
+                continue   # a copy sent just now, not one found
+            found = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
+                                                  {"_id": 0})
+            if (found or {}).get("local_status") in TERMINAL:
+                found_ended.append(found)
         ended_ids = {str(found.get("guardian_user_id")) for found in found_ended}
-        await _notify(db, user_ids=[g for g in sent if str(g) not in ended_ids], parent=parent, event="guardian_copies_sent",
+        untold = ended_ids | set(quiet)   # a copy only looked up is never announced to its guardian
+        await _notify(db, user_ids=[g for g in sent if str(g) not in untold], parent=parent, event="guardian_copies_sent",
                       title=f"{title}: sent to each guardian",
                       summary="Each of the child's guardians has been sent this agreement to sign. "
                               "The first signature completes it and the other copies are cancelled.")
