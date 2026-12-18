@@ -83,8 +83,15 @@ function DraftList({ user, barn }) {
   const [confirmed, setConfirmed] = useState(null), [locked, setLocked] = useState(false);
   // A way out of a draft that locks its form (the lead on #1700, 18 Dec): Discard asks once, then uses the existing
   // DELETE /recovery-drafts/{id} as the server allows it. While an action is held or being sent the server refuses,
-  // and the row says so in the server's own words, with Discard off.
+  // and the row says so in the server's own words, with Discard off but still reachable, so the reason is heard.
   const [discarding, setDiscarding] = useState(null), [held, setHeld] = useState({});
+  const [noticeFocus, setNoticeFocus] = useState(0);
+  const keepButton = useRef(null), discardButtons = useRef({}), returnFocus = useRef(null), noticeLine = useRef(null);
+  useEffect(() => {
+    if (discarding) keepButton.current?.focus();
+    else if (returnFocus.current) { discardButtons.current[returnFocus.current]?.focus(); returnFocus.current = null; }
+  }, [discarding]);
+  useEffect(() => { if (noticeFocus) noticeLine.current?.focus(); }, [noticeFocus]);
   const generation = useRef(0), inFlight = useRef(false);
   const config = { _expectedUser: user?.id, _expectedBarn: barn };
   useEffect(() => {
@@ -94,7 +101,8 @@ function DraftList({ user, barn }) {
   const load = async (after = null) => {
     const attempt = ++generation.current;
     setBusy(true); setError(''); setConfirmed(null);
-    if (!after) setDeviceRows([]);
+    // A fresh read asks the server again: a held reason or an open question is for the list as it was.
+    if (!after) { setDeviceRows([]); setDiscarding(null); setHeld({}); }
     try {
       const { data } = await api.get('/recovery-drafts/catalogue', { ...config, params: { state: kind, ...(after ? { after } : {}) } });
       if (attempt !== generation.current) return;
@@ -155,9 +163,11 @@ function DraftList({ user, barn }) {
         const link = document.createElement('a'); link.href = url; link.download = `private-draft-${row.draft_id}.json`; link.click(); URL.revokeObjectURL(url);
         setNotice('Your private draft was exported. No official action was submitted.');
       } else if (action === 'discard') {
-        await api.delete(`/recovery-drafts/${row.draft_id}`, { ...config, params: { expected_revision: row.revision } });
+        const params = { expected_revision: row.revision };
+        await api.delete(`/recovery-drafts/${row.draft_id}`, { ...config, params });
         if (attempt !== generation.current) return;
-        setDiscarding(null); setNotice('Draft discarded. You can restore it from Discarded drafts.');
+        // No promise of a restore: a draft that names what its person lost can't be restored while it does.
+        setDiscarding(null); setNotice('Draft discarded.'); setNoticeFocus((n) => n + 1);
         setRows((previous) => previous.filter((r) => r.draft_id !== row.draft_id));
       } else {
         await api.post(`/recovery-drafts/${row.draft_id}/restore`, { expected_revision: row.revision }, config);
@@ -168,8 +178,13 @@ function DraftList({ user, barn }) {
     } catch (e) {
       if (attempt !== generation.current) return;
       const detail = e?.response?.data?.detail;
-      if (action === 'discard') setDiscarding(null);
-      if (action === 'discard' && detail?.code === 'recovery_submission_unresolved') setHeld((previous) => ({ ...previous, [row.draft_id]: detail.message }));
+      if (action === 'discard') { returnFocus.current = row.draft_id; setDiscarding(null); }
+      if (action === 'discard' && detail?.code === 'recovery_submission_unresolved') {
+        setHeld((previous) => ({ ...previous, [row.draft_id]: detail.message }));
+      }
+      else if (action === 'discard' && detail?.code === 'recovery_conflict') {
+        setError(`${detail.message} Refresh the list before trying again.`);
+      }
       else setError(detail?.message || 'The result could not be confirmed. Refresh the list before trying again.');
     } finally { inFlight.current = false; if (attempt === generation.current) setBusy(false); }
   };
@@ -187,7 +202,7 @@ function DraftList({ user, barn }) {
           <button type="button" className="btn-secondary mt-3" disabled={busy} onClick={findOnDevice}>Find paperwork drafts on this device</button>}
         {busy && <p role="status">Loading private drafts…</p>}
         {error && <p role="alert" className="mt-3">{error}</p>}
-        {notice && <p role="status" className="mt-3">{notice}</p>}
+        {notice && <p role="status" className="mt-3" ref={noticeLine} tabIndex={-1}>{notice}</p>}
         {!busy && !error && !visibleRows.length && <p className="mt-4">No accessible {kind} drafts on this page.</p>}
         <ul className="mt-4 space-y-4">{visibleRows.map((row) => <li key={row.draft_id} className="border rounded-xl p-4">
           <h2 className="capitalize font-semibold">{label(row.adapter, row.subject_id)}</h2>
@@ -198,11 +213,20 @@ function DraftList({ user, barn }) {
               ? { paperworkDraft: { id: row.draft_id, actor: user?.id, barn } } : undefined}>Open editor</Link>}</div>
           {row.state === 'active' && typeof row.revision === 'number' && <div className="mt-3">
             {discarding === row.draft_id
-              ? <div role="group" aria-label="Confirm discard"><p>Discard this draft? Your words in it are deleted.</p>
-                <div className="flex gap-3 mt-2"><button className="btn-primary" disabled={busy} onClick={() => act(row, 'discard')}>Discard</button>
-                  <button className="btn-secondary" disabled={busy} onClick={() => setDiscarding(null)}>Keep</button></div></div>
-              : <button className="btn-secondary" disabled={busy || Boolean(held[row.draft_id])} onClick={() => setDiscarding(row.draft_id)}>Discard draft</button>}
-            {held[row.draft_id] && <p className="text-sm mt-2">{held[row.draft_id]}</p>}
+              ? <div role="group" aria-labelledby={`discard-question-${row.draft_id}`}>
+                <p id={`discard-question-${row.draft_id}`}>Discard this draft? Your words in it are deleted.</p>
+                <div className="flex gap-3 mt-2">
+                  <button className="btn-primary" disabled={busy} onClick={() => act(row, 'discard')}>Discard</button>
+                  <button className="btn-secondary" ref={keepButton} disabled={busy}
+                    onClick={() => { returnFocus.current = row.draft_id; setDiscarding(null); }}>Keep</button>
+                </div></div>
+              : <button className="btn-secondary aria-disabled:opacity-50 aria-disabled:cursor-not-allowed"
+                  disabled={busy} ref={(element) => { discardButtons.current[row.draft_id] = element; }}
+                  aria-disabled={held[row.draft_id] ? 'true' : undefined}
+                  aria-describedby={held[row.draft_id] ? `discard-held-${row.draft_id}` : undefined}
+                  onClick={() => { if (!held[row.draft_id]) setDiscarding(row.draft_id); }}>Discard draft</button>}
+            {held[row.draft_id] && <p id={`discard-held-${row.draft_id}`} role="status" className="text-sm mt-2">
+              {held[row.draft_id]}</p>}
           </div>}
           {row.can_restore && <div className="mt-3"><label className="flex gap-2"><input type="checkbox" checked={confirmed === row.draft_id} disabled={busy} onChange={(e) => setConfirmed(e.target.checked ? row.draft_id : null)} />Restore this discarded draft for review.</label><button className="btn-primary mt-2" disabled={busy || confirmed !== row.draft_id} onClick={() => act(row, 'restore')}>Restore draft</button></div>}
         </li>)}</ul>
