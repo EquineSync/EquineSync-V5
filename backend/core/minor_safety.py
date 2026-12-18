@@ -195,6 +195,7 @@ _GUARDIAN_MINOR_AUDIT_KEYS = {
 }
 
 _AUDIT_SAFE_FIELDS = {
+    "replaced_guardian_link_ids",
     "student_profile_id",
     "barn_id",
     "minor_status",

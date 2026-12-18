@@ -510,11 +510,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # pointed at another profile or account, between the check and the write matches nothing, and the 409 below
         # refuses it. A change on the linked profile or account itself, or a trainer-client link ended meanwhile, is
         # not caught here.
-        from core.minor_communication import _RIDER_USER_FIELDS as _CHECKED_ACCOUNT_FIELDS
-        guarded = ("age", "birthdate", "minor_status", "account_user_id", "trainer_id", "student_profile_id",
-                   *(f for f in _CHECKED_ACCOUNT_FIELDS if f != "id"))
-        guard = {**barn_filter(user, {"id": rider_id}), **{key: rider[key] if key in rider else {"$exists": False}
-                                                           for key in guarded}}
+        guard = corrections.write_guard(rider, barn_filter(user, {"id": rider_id}))
 
         if reason is None:
             changed = await db.riders.update_one(guard, proven_update({"$set": update}))
