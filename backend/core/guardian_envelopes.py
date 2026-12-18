@@ -421,14 +421,16 @@ async def verified_guardians(db, *, doc: Dict[str, Any], student: Dict[str, Any]
     fails raises (PyMongoError), so send and propose refuse, and reads treat it as nobody deciding."""
     from core.minor_safety import DECISION_ALLOW, guardian_minor_workflow_gate, load_guardian_minor_authority_rows
     from core.safeguarding import guardian_notice_exceptions
-    from routes.document_signatures import _document_guard_workflow
+    from routes.document_signatures import _document_guard_workflow, _student_account_ids
     workflow = doc.get("guardian_guard_workflow") or _document_guard_workflow(doc.get("document_type"))
     links, consents = await load_guardian_minor_authority_rows(
         db, barn_id=doc["barn_id"], student_profile_ids=[student.get("id")], workflow=workflow)
     linked = [str(link.get("guardian_user_id")) for link in links
               if link.get("status") == "active" and link.get("guardian_user_id")]
     named = [str(u) for u in doc.get("required_signer_user_ids") or []]
-    minor_ids = {str(doc.get("subject_user_id") or ""), str(student.get("user_id") or "")}
+    # Every account field of the profile is the student's, as request create reads it (CodeRabbit's review 6403331752
+    # on #2095, its additional comment on this line): a guardian link to one of them never makes the student a guardian.
+    minor_ids = _student_account_ids(student) | {str(doc.get("subject_user_id") or "")}
     everyone = [g for g in dict.fromkeys(linked + named) if g and g not in minor_ids]
     withheld = {str(g) for g in await guardian_notice_exceptions(db, student.get("id")) if g}
     candidates = [g for g in everyone if g not in withheld]

@@ -1163,3 +1163,28 @@ def test_a_copy_whose_draft_is_voided_before_its_attempt_is_written_is_not_sent(
         assert all(not c["provider_envelope_id"] and not c["docusign_send"].get("uncertain") for c in copies), copies
         assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
     minor(scenario)
+
+
+# ------------------------------------------------------------------ CodeRabbit on #2095: the student's own account
+
+@pytest.mark.parametrize("field", ["linked_user_id", "rider_user_id", "minor_user_id", "student_user_id"])
+def test_an_account_the_profile_names_as_the_students_is_never_one_of_their_guardians(minor, ds, field):  # noqa: F811
+    # CodeRabbit's review 6403331752 on #2095 (its additional comment on guardian_envelopes.py:342): the guardians left
+    # out the request's subject and the profile's user_id only, while request create reads every account field of the
+    # profile as the student's. A guardian link to one of the others made the student their own guardian: told,
+    # deciding, and sent a copy.
+    async def scenario(db, as_):
+        await db.users.insert_one(user("teen2"))
+        await db.student_profiles.update_one({"id": "sp-teen"}, {"$set": {field: "teen2"}})
+        await link(db, "teen2")
+        send = await second_request(db)
+        assert (await propose(as_, db)).status_code == 200
+        told = sorted(n["user_id"] for n in await db.notifications.find(
+            {"event_type": "document_request.amendment_proposed"}, {"_id": 0}).to_list(None))
+        assert told == ["dad", "mom"]
+        assert (await (await as_("teen2")).get(SIGNER)).status_code == 404
+        r = await (await as_("mgr")).post(send, json={})
+        assert r.status_code == 200, r.text
+        copies = await db[REQUESTS].find({fanout.PARENT_FIELD: "req-2"}, {"_id": 0}).to_list(None)
+        assert sorted(c["guardian_user_id"] for c in copies) == ["dad", "mom"]
+    minor(scenario)
