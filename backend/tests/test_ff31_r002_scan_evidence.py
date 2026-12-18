@@ -390,11 +390,12 @@ def _hlc(db, monkeypatch):
     hlc_seed(db)
 
 
-@pytest.mark.parametrize("state", ["pending", "clean-unbound", "replaced"])
+@pytest.mark.parametrize("state", ["pending", "clean-unbound", "replaced", "replaced-repeated"])
 def test_correction_evidence_that_is_not_clean_under_both_switches_is_told_so(client, isolated_app_database, both_on,
                                                                               store, monkeypatch, state):
     """D7: the owner's own file, not clean only for its scan, is "not clean", not "not found". D3: a replaced object
-    is found at the claim, as at a message send."""
+    is found at the claim, as at a message send. 4972799289: one file named more times than the limit is still one
+    file, so its object is checked too, never claimed on its old verdict."""
     from test_clinical_correction_requests import _ask, _injury, _typed, _upload
     db = isolated_app_database
     _hlc(db, monkeypatch)
@@ -402,10 +403,11 @@ def test_correction_evidence_that_is_not_clean_under_both_switches_is_told_so(cl
     att = _upload(client)
     if state == "clean-unbound":
         db.message_attachments.update_one({"id": att}, {"$set": {"scan_state": "clean"}})
-    elif state == "replaced":
+    elif state.startswith("replaced"):
         assert record_bound_clean(db, att)
         store.put(_row(db, att)["storage_key"], b"%PDF-1.4 replaced\n")
-    refused = _ask(client, **_typed(rid, attachment_ids=[att]))
+    named = [att] * 6 if state == "replaced-repeated" else [att]   # six times: one more than the limit of five
+    refused = _ask(client, **_typed(rid, attachment_ids=named))
     assert refused.status_code == 422 and refused.json()["detail"] == attachment_scan.NOT_CLEAN, refused.text
     assert _row(db, att).get("correction_request_id") is None
     if state == "clean-unbound":   # refused, but left as PR B recorded it: the recheck may yet be switched off

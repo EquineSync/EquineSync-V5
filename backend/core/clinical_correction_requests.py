@@ -271,6 +271,14 @@ async def _claim(db, user: Dict[str, Any], request_id: str, ids: Any, session=No
     return sorted(rows, key=lambda r: wanted.index(r["id"]))
 
 
+def _distinct(ids: Any) -> Any:
+    """Each file id once, in the order named. Anything but a list of ids is passed on as it is, for the claim to
+    refuse."""
+    if isinstance(ids, list) and all(isinstance(i, str) and i for i in ids):
+        return list(dict.fromkeys(ids))
+    return ids
+
+
 async def _recheck_objects(db, user: Dict[str, Any], ids: Any) -> None:
     """FF-31-R002 PR C (B34, review 5): with both switches on, each of the owner's clean files named is checked against
     the object retained now (one stat each) before the claim, so an object replaced since its verdict goes stale
@@ -412,6 +420,9 @@ async def _save(db, user: Dict[str, Any], row: Dict[str, Any], attachment_ids: A
         raise HTTPException(409, ALREADY_ASKED)
 
     from core import horse_identity_requests as identity
+    # 4972799289: the files named, each once, so the recheck and the claim judge the same list. A file named six times
+    # is one file, under the limit: it must not skip the recheck that the claim, counting it once, then trusts.
+    attachment_ids = _distinct(attachment_ids)
     await _recheck_objects(db, user, attachment_ids)
 
     async def apply(session) -> None:
