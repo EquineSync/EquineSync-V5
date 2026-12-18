@@ -861,3 +861,15 @@ def test_a_failed_read_of_withheld_guardians_refuses_send_and_propose_and_keeps_
         aunt = (await (await as_("aunt")).get("/api/owner-portal/documents?document=req-1")).json()["documents"]
         assert all(d["id"] != "req-1" for d in aunt)
     minor(scenario)
+
+
+def test_with_amendments_switched_off_a_guardian_draft_isnt_sent(minor, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_amendments_off", r.text
+        assert len(ds.created) == created and await db[REQUESTS].count_documents({fanout.PARENT_FIELD: new_id}) == 0
+    minor(scenario)

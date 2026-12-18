@@ -110,6 +110,8 @@ async def _earlier_attempts(db, doc) -> bool:
     return False
 
 
+AMENDMENTS_OFF = ("Changes to signed agreements are switched off here, so this approved change isn't sent. It can be "
+                  "sent once they are switched on again.")
 GUARDIANS_UNCHECKED = {"code": "guardians_not_checked",
                        "message": "This agreement's guardians couldn't be checked just now, so nothing was sent. "
                                   "Try again."}
@@ -211,6 +213,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     raise HTTPException(status_code=over.status, detail=_refusal(over))
                 template_approvals.require(await _load_template_or_404(db, user, doc["template_id"]),
                                            refused=template_approvals.SEND)
+        if doc.get("amends_request_id") or doc.get("amendment"):
+            # The lead's review of #2095 (7823962284), point 2: with agreement_amendments off, an approved draft of
+            # either kind isn't sent. An attempt that may already have reached DocuSign is still looked up, as with a
+            # template that isn't approved: found, it is recorded; none there, the refusal stands.
+            from core import agreement_amendments
+            if not agreement_amendments.enabled():
+                off = envelopes.SendRefused(409, "agreement_amendments_off", AMENDMENTS_OFF)
+                if body.boarding_recovery_only or not await _earlier_attempts(db, doc):
+                    raise HTTPException(status_code=409, detail=_refusal(off))
+                new_envelope_refused = new_envelope_refused or off
         barn_id = resolve_barn_id(user)
 
         async def agreement_text():

@@ -2822,3 +2822,32 @@ def test_an_event_for_a_draft_voided_here_still_lets_unfinished_guardian_voids_r
         assert r.status_code == 200 and r.json().get("outcome") == "voided_here", r.text
         assert swept != [], "no sweep of unfinished guardian voids ran"
     amend(scenario)
+
+
+# --- the lead's review of #2095 (7823962284), point 2 ----------------------------------------------------------------
+
+def test_with_amendments_switched_off_an_approved_draft_isnt_sent(amend, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")   # signature sending on, amendments off
+        created = len(ds.created)
+        r = await _send_draft(as_, db, new_id)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_amendments_off", r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert len(ds.created) == created and draft["provider_envelope_id"] is None and not draft.get("docusign_send")
+    amend(scenario)
+
+
+def test_with_amendments_switched_off_an_earlier_unconfirmed_envelope_is_still_looked_up(amend, ds,  # noqa: F811
+                                                                                      monkeypatch):
+    async def scenario(db, as_):
+        new_id, attempt = await _uncertain_draft(as_, db, ds)
+        ds.existing = [{"envelope_id": "env-first-attempt", "status": "sent", "attempt_id": attempt,
+                        "created": "2026-12-15T09:00:00Z"}]
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        created = len(ds.created)
+        await _send_draft(as_, db, new_id)
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert len(ds.created) == created and draft["provider_envelope_id"] == "env-first-attempt"
+    amend(scenario)
