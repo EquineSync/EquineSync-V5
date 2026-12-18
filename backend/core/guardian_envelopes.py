@@ -53,6 +53,8 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
+from pymongo.errors import PyMongoError
+
 from core import docusign_envelopes as envelopes
 
 log = logging.getLogger(__name__)
@@ -115,9 +117,26 @@ def copy_summary(parent: Dict[str, Any]) -> Optional[Dict[str, int]]:
 
 
 async def _notify(db, *, user_ids: List[str], parent: Dict[str, Any], event: str, title: str, summary: str) -> None:
-    """In-app notices, once per person and event (deterministic ids)."""
+    """In-app notices, once per person and event (deterministic ids). Never to a guardian withheld from notices about
+    this student by a protected report (HLF-115, C48: safeguarding.guardian_notice_exceptions), whatever writes the
+    notice: a send, the lookup of an earlier attempt, or settlement, which reads the copy holders from the stored copies
+    (CodeRabbit on #2095: 4971749814, and its review of b5f13014). When those reports can't be read, nobody is told,
+    and that is logged: a notice can be read later elsewhere, one sent to a withheld guardian can't be taken back."""
+    wanted = list(dict.fromkeys(u for u in user_ids if u))
+    if not wanted:
+        return
+    from core import safeguarding
+    try:
+        withheld = {str(g) for g in await safeguarding.guardian_notice_exceptions(
+            db, parent.get("subject_student_profile_id")) if g}
+    except PyMongoError as error:
+        log.warning("guardian copies of request %s: who is withheld from notices wasn't read (%s), so nobody is told "
+                    "(%s)", parent.get("id"), type(error).__name__, event)
+        return
     now = _now()
-    for uid in dict.fromkeys(u for u in user_ids if u):
+    for uid in wanted:
+        if str(uid) in withheld:
+            continue
         notice_id = "ntf_" + hashlib.sha256(f"{parent['id']}|{event}|{uid}".encode()).hexdigest()[:32]
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
         await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {

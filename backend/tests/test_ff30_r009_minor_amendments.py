@@ -747,6 +747,36 @@ def test_a_refused_send_of_a_guardian_draft_looks_for_its_unconfirmed_copies_fir
     minor(scenario)
 
 
+def test_a_guardian_withheld_since_the_first_attempt_isnt_told_when_their_copy_is_found(minor, ds):  # noqa: F811
+    # CodeRabbit 4971749814 on #2095: looking up an earlier attempt took its guardians from the stored copies, so a
+    # guardian withheld since then was told the copy was sent when it was found. The copy is recorded either way.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        ds.create_result = RuntimeError("timed out")
+        sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert sent.status_code == 502, sent.text
+        copies = await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0}).to_list(None)
+        ds.create_result = None
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+        await db[REQUESTS].update_many({fanout.PARENT_FIELD: new_id}, {"$set": {"docusign_send.claimed_at": stale}})
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER + "3. New.\n", created_by="mgr",
+                                expected_latest_version=2)
+        attempt = copies[0]["docusign_send"]["uncertain"][0]["attempt_id"]
+        ds.existing = [{"envelope_id": "env-first-attempt", "status": "sent", "attempt_id": attempt,
+                        "created": "2026-12-15T09:00:00Z"}]
+        gone = copies[0]["guardian_user_id"]
+        await withhold(db, gone)
+        await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        found = await db[REQUESTS].find_one({"id": copies[0]["id"]}, {"_id": 0})
+        assert found["provider_envelope_id"] == "env-first-attempt", found
+        told = sorted(n["user_id"] for n in await db.notifications.find(
+            {"event_type": "document_request.guardian_copies_sent", "event_id": new_id}, {"_id": 0}).to_list(None))
+        assert told == sorted({"mom", "dad"} - {gone}), told   # the other guardian is still told
+    minor(scenario)
+
+
 def test_a_refused_void_lets_the_draft_go_so_its_missing_copies_can_still_be_sent(minor, ds):  # noqa: F811
     async def scenario(db, as_):
         assert (await propose(as_, db)).status_code == 200
