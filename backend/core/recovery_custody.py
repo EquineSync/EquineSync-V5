@@ -10,7 +10,8 @@ from fastapi import HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from core.input_recovery import RecoveryStore, configuration, authorize, validate_subject_fields, _unwrap, fail
+from core.input_recovery import (RecoveryStore, configuration, authorize, validate_subject_fields, _unwrap, fail,
+                                 own_input)
 from core.recovery_disposition import require_current_policy, _date, lifecycle_metadata
 from core.retention import SOFT_DELETE_RECOVERY_DAYS
 from core.tenancy import resolve_barn_id
@@ -73,6 +74,9 @@ async def exportable_row(db, user, draft_id):
     key = _unwrap(row, keys)
     payload = store._decrypt_snapshot(row, key)
     await validate_subject_fields(db, user, row, payload)
+    # Add forms (the lead on #1700, 18 Dec 2026): once a reference a barn-wide draft names is lost, an export carries
+    # only its person's own fields (core/input_recovery.own_input).
+    payload = await own_input(db, user, row, payload)
     return row, key, payload, access or {}
 
 
