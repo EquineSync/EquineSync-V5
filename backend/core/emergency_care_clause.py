@@ -17,6 +17,8 @@ The blanks:
 - paragraph 7: whether the gross-negligence and willful-misconduct exception is included;
 - paragraph 8: whether the paragraph 1 default applies until a new owner records Instructions;
 - paragraph 9: whether a printed copy counts.
+Paragraph 10 has no blank: where a barn and a trainer both have a version for a horse, the owner names in the
+Instructions which applies, and otherwise the trainer's does.
 
 `render` turns a party and its blanks into the clause's paragraphs. The text's hash is what a client's approval names,
 so an approval counts only for the exact words approved.
@@ -29,7 +31,7 @@ from typing import Any, Dict, List, Tuple
 
 from fastapi import HTTPException
 
-TEMPLATE_VERSION = "2026-12-17"
+TEMPLATE_VERSION = "2026-12-18"     # 2026-12-18: paragraph 10, which version applies where both have one
 TITLE = "Emergency Veterinary Care; Pre-Authorization"
 BARN = "barn"
 TRAINER = "trainer"
@@ -143,6 +145,14 @@ def render(party: str, blanks: Dict[str, Any]) -> Tuple[str, List[str]]:
         "provide veterinary care, contact a veterinarian or authorize treatment, and is not a party to this Agreement. "
         f"If EquineSync is unavailable, {p} will act on the most recent Instructions {holds}"
         f"{', including a printed copy,' if b['printed_copy'] else ''} and this Section.",
+        # Paragraph 10 (#1597): a horse a barn and a trainer both care for. The owner names in the Instructions which
+        # version applies; where they name neither, the trainer's, since the trainer makes the care decisions and the
+        # barn carries them out.
+        ("10. Barn and trainer. If Owner has also approved a trainer's version of this Section for a Horse, the version "
+         "Owner names in the Instructions applies to that Horse. If Owner names neither, the trainer's version applies, "
+         "and Barn will carry out the emergency care decisions the trainer makes under it.") if party == BARN else
+        ("10. Trainer and barn. If Owner has also approved a barn's version of this Section for a Horse, the version "
+         "Owner names in the Instructions applies to that Horse. If Owner names neither, this version applies."),
     ]
     return TITLE, paragraphs
 

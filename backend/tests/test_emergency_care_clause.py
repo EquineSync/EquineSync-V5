@@ -48,7 +48,15 @@ APPROVED_ALL_IN = [
     "9. EquineSync. The parties acknowledge that EquineSync only stores and displays the Instructions, does not provide "
     "veterinary care, contact a veterinarian or authorize treatment, and is not a party to this Agreement. If EquineSync "
     "is unavailable, Barn will act on the most recent Instructions it holds, including a printed copy, and this Section.",
+    BARN_AND_TRAINER_BARN := (
+        "10. Barn and trainer. If Owner has also approved a trainer's version of this Section for a Horse, the version "
+        "Owner names in the Instructions applies to that Horse. If Owner names neither, the trainer's version applies, "
+        "and Barn will carry out the emergency care decisions the trainer makes under it."),
 ]
+# Paragraph 10 in a trainer's version: no blank in it, the same whatever the blanks.
+BARN_AND_TRAINER_TRAINER = (
+    "10. Trainer and barn. If Owner has also approved a barn's version of this Section for a Horse, the version Owner "
+    "names in the Instructions applies to that Horse. If Owner names neither, this version applies.")
 
 
 def _render(party, blanks):
@@ -97,6 +105,19 @@ def test_the_default_approvers_are_named_in_the_clauses_order(roles, words):
 @pytest.mark.parametrize(("amount", "words"), [(1500, "$1,500"), (250.5, "$250.50"), (1_000_000, "$1,000,000")])
 def test_the_default_approval_limit_reads_as_dollars(amount, words):
     assert f"the Approval Limit is {words} and" in _render("barn", {**ALL_OUT, "default_approval_limit": amount})[1][0]
+
+
+@pytest.mark.parametrize("blanks", [ALL_IN, ALL_OUT], ids=["all-in", "all-out"])
+def test_where_a_barn_and_a_trainer_both_have_a_version_the_owner_names_which_and_otherwise_the_trainers(blanks):
+    """Paragraph 10, new in TEMPLATE_VERSION 2026-12-18 (#1597): which version applies to a horse a barn and a trainer
+    both care for. The owner names it in the Instructions; where they name neither, the trainer's, since the trainer
+    makes the care decisions and the barn carries them out."""
+    assert clause.TEMPLATE_VERSION == "2026-12-18"
+    barn = _render("barn", blanks)[1]
+    trainer = _render("trainer", {k: v for k, v in blanks.items() if k != "default_approvers"})[1]
+    assert len(barn) == len(trainer) == 10
+    assert barn[9] == BARN_AND_TRAINER_BARN
+    assert trainer[9] == BARN_AND_TRAINER_TRAINER
 
 
 def test_one_day_reads_as_one_day():
