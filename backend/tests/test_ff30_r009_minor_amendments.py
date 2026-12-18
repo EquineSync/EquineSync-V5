@@ -782,6 +782,16 @@ async def second_request(db):
     return "/api/document-signatures/requests/req-2/docusign-send"
 
 
+async def answered(request):
+    """A request's answer. A failed read that escapes the request (a 500 in service) fails the test here, on this
+    check, rather than as an error raised out of the test client."""
+    from pymongo.errors import PyMongoError
+    try:
+        return await request
+    except PyMongoError as error:
+        pytest.fail(f"a failed read escaped the request, so it would answer 500: {error}")
+
+
 def test_a_withheld_guardian_is_never_told_never_decides_and_is_sent_no_copy(minor, ds):  # noqa: F811
     async def scenario(db, as_):
         await withhold(db, "mom")
@@ -843,10 +853,10 @@ def test_a_failed_read_of_withheld_guardians_refuses_send_and_propose_and_keeps_
         async def unreadable(*args, **kwargs):
             raise PyMongoError("the reports couldn't be read")
         monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable)
-        assert (await propose(as_, db)).status_code == 503
+        assert (await answered(propose(as_, db))).status_code == 503
         assert await db[AMENDMENTS].count_documents({}) == 0
         created = len(ds.created)
-        r = await (await as_("mgr")).post(send, json={})
+        r = await answered((await as_("mgr")).post(send, json={}))
         assert r.status_code == 503, r.text
         assert len(ds.created) == created and await db[REQUESTS].count_documents({fanout.PARENT_FIELD: "req-2"}) == 0
         assert fanout.SEND_CLAIM not in await db[REQUESTS].find_one({"id": "req-2"}, {"_id": 0})
@@ -855,11 +865,35 @@ def test_a_failed_read_of_withheld_guardians_refuses_send_and_propose_and_keeps_
         assert (await propose(as_, db)).status_code == 200
         monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable)
         for who in ("aunt", "mom"):
-            listed = await (await as_(who)).get("/api/owner-portal/documents?document=req-1")
+            listed = await answered((await as_(who)).get("/api/owner-portal/documents?document=req-1"))
             assert listed.status_code == 200, listed.text
             assert all("amendment_waiting" not in d for d in listed.json()["documents"]), listed.text
         aunt = (await (await as_("aunt")).get("/api/owner-portal/documents?document=req-1")).json()["documents"]
         assert all(d["id"] != "req-1" for d in aunt)
+    minor(scenario)
+
+
+def test_a_failed_read_of_withheld_guardians_decides_nothing_and_tells_nobody_the_student_is_an_adult(  # noqa: F811
+        minor, monkeypatch):
+    async def scenario(db, as_):
+        from pymongo.errors import PyMongoError
+        from core import safeguarding
+        assert (await propose(as_, db)).status_code == 200
+        terms_hash = (await (await as_("dad")).get(SIGNER)).json()["terms_hash"]
+        body = {"accept": True, "terms_hash": terms_hash}
+
+        async def unreadable(*args, **kwargs):
+            raise PyMongoError("the reports couldn't be read")
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable)
+        before = await snapshot(db)
+        dad = await answered((await as_("dad")).post(f"{SIGNER}/2/decision", json=body))
+        assert dad.status_code == 404, dad.text
+        assert await snapshot(db) == before
+        # Now an adult: whether she is one of the guardians can't be read either, so she is told nothing about age.
+        await db.student_profiles.update_one({"id": "sp-teen"}, {"$set": {"minor_status": "adult"}})
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"minor_status": "adult"}})
+        mom = await answered((await as_("mom")).post(f"{SIGNER}/2/decision", json=body))
+        assert mom.status_code == 404 and "adult" not in mom.text, mom.text
     minor(scenario)
 
 
