@@ -180,7 +180,8 @@ def direct(run):
         client = AsyncIOMotorClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=3000)
         store = client["es_billing_named_" + uuid.uuid4().hex[:10]]
         try:
-            await store.horses.insert_many([{"id": "hb", "barn_id": BARN}, {"id": "hb2", "barn_id": BARN}])
+            await store.horses.insert_many([{"id": "hb", "barn_id": BARN}, {"id": "hb2", "barn_id": BARN},
+                                            {"id": "h9", "barn_id": ELSEWHERE}])
             await store.trainer_billing_agreements.insert_many([
                 {"id": "ag1", "barn_id": BARN, "program_id": "pg1", "status": "active"},
                 {"id": "ag2", "barn_id": BARN, "program_id": "pg2", "status": "active"}])
