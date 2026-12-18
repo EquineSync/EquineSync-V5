@@ -374,7 +374,7 @@ _ACCOUNT_EXPORT_FIELDS = (
     "profile_type", "enrollment_path", "limited_trial_expires_at", "membership_tier",
     "subscription_plan_code", "subscription_customer_type", "subscription_status",
     "subscription_updated_at", "subscription_cancelled_at",
-    "trial_expires_at", "trial_used", "signup_source",
+    "trial_expires_at", "trial_used", "signup_source", "app_look",
 )
 
 # Fixed signup fields and explicit legacy aliases: core/signup_requirements.py,
@@ -518,6 +518,21 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
                   shape=lambda r: _only(r, _GUARDIAN_LINK_FIELDS))
     await section("guardian_workflow_consents", "guardian_workflow_consents", {**in_barn, "guardian_user_id": uid},
                   shape=lambda r: _only(r, _GUARDIAN_CONSENT_FIELDS))
+    # #1587 PR 4: agreements to the Terms that a guardian gave for a child's login (core/guardian_terms.py), wherever
+    # the child's barn is. The guardian's own export has the full record; the child's says only that a guardian agreed,
+    # when and to which versions (the lead, #1587, 17 Dec, point 3). With IDENTITY_FEATURES=guardian_terms off, a person
+    # with neither has no such sections, as before.
+    from core import guardian_terms
+    given = await db[guardian_terms.COLLECTION].find({"guardian_user_id": uid}, {"_id": 0}).sort(
+        "terms_accepted_at", 1).to_list(EXPORT_CAP + 1) if uid else []
+    about = await db[guardian_terms.COLLECTION].find(
+        {"child_user_id": uid}, {"_id": 0, "terms_version": 1, "privacy_version": 1, "terms_accepted_at": 1}).sort(
+        "terms_accepted_at", 1).to_list(EXPORT_CAP + 1) if uid else []
+    if guardian_terms.enabled() or given or about:
+        cut_off["guardian_terms_agreements_given"] = len(given) > EXPORT_CAP
+        out["guardian_terms_agreements_given"] = given[:EXPORT_CAP]
+        cut_off["guardian_terms_agreements_about_me"] = len(about) > EXPORT_CAP
+        out["guardian_terms_agreements_about_me"] = [guardian_terms.about_me(row) for row in about[:EXPORT_CAP]]
     # Incident reports the person filed, with only what they wrote; others' escalations and resolutions stay out.
     # FD-27 (#1700): on a horse whose owner removed them, only what they sent, as a replayed report gives them: no
     # horse name, and no status or time of what others did since.
@@ -590,12 +605,15 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         if checks:
             checks = sorted(checks[:EXPORT_CAP], key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")))
             out["provider_credentials"] = [provider_credentials.export_view(r) for r in checks]
+    # #1587 PR 4: the agreements a guardian gave for a child are named only when the file has their sections.
+    agreements = (", agreements to the Terms you gave for a child or that a guardian gave for you"
+                  if "guardian_terms_agreements_given" in out else "")
     out["note"] = (
         "This export holds your account details; the records about you in your current barn: your own rider profile and "
         "records, your guardian links, the incidents you reported, and your own activity log (what you did and when); "
         "and, wherever they are kept, the bills you pay, your subscription history, rider health records, tack, "
-        "recurring orders, saved report settings and, if you are a provider, your licence checks. Records you created "
-        "about other people are not included, and "
+        f"recurring orders, saved report settings{agreements} and, if you are a provider, your licence checks. "
+        "Records you created about other people are not included, and "
         "neither are messages. Horses are listed by reference only, not exported in full - a horse's record is not "
         "your personal data. A section marked in cut_off reached the limit of 2000 records."
     )
@@ -1287,12 +1305,15 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "owned.",
         "Your account record without the details removed above: your date of birth, location and sign-up profile "
         "stay on it.",
-        # A consent record, which the Privacy Policy keeps for seven years. It is on the account row: signup_consent,
-        # given when the account was made (at sign-up or by accepting an invitation), and terms_acceptance, given later
-        # (core/terms_prompt.py RECORD_FIELDS). The 90-day clean-up of deleted accounts (core/retention.py) must leave
-        # both there.
-        "If you agreed to the Terms of Service and the Privacy Policy, the record of it: which versions, the dates, "
-        "and the internet address you agreed from. It is the evidence that you agreed: kept for at least seven years.",
+        # A consent record, which the Privacy Policy keeps for seven years. A person's own is on the account row:
+        # signup_consent, given when the account was made (at sign-up or by accepting an invitation), and
+        # terms_acceptance, given later (core/terms_prompt.py RECORD_FIELDS). One a guardian gave for a child's login is
+        # a row in guardian_terms_agreements (core/guardian_terms.py, #1587 PR 4), which neither deletion nor any
+        # clean-up touches. The 90-day clean-up of deleted accounts (core/retention.py) must leave all of them there.
+        # The line shows whatever IDENTITY_FEATURES says: it starts with "if", and the records outlive the switch.
+        "If you agreed to the Terms of Service and the Privacy Policy, for yourself or for a child, or a parent or "
+        "guardian agreed for you, the record of it: which versions, the dates, and the internet address it was agreed "
+        "from. It is the evidence of the agreement: kept for at least seven years.",
         "The rest of the profile you filled in for your role, such as goals and notes.",
         "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
         "that name, written the same way, in its own records. This covers your own rider profile and a child's name "
@@ -1627,7 +1648,7 @@ async def anonymize_and_deactivate_user(
                 "deleted_at": now,
             },
             # Founder 21m (core/provider_brought_in): how owners and barns brought a provider in goes with them.
-            "$unset": {"provider_brought_in": "", "_google_account_key": "", "_google_link_generation": ""},
+            "$unset": {"app_look": "", "provider_brought_in": "", "_google_account_key": "", "_google_link_generation": ""},
         },
     )
     await db.guardian_links.update_many(

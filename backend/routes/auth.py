@@ -313,6 +313,9 @@ async def user_safe_with_context(db, user: dict) -> dict:
                 safe["birthdate_required"] = True
     elif rider_age_missing(user):
         safe["needs_birthdate"] = True
+    # Founder, 17 Dec 2026: a person who has not chosen the app's colours is offered the choice when the app opens.
+    if not safe.get("app_look"):
+        safe["choose_look"] = True
     # #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where the person stands on the Terms of Service and Privacy Policy.
     # It reads the records on the user row, which the safe copy leaves out. PR 5b: with terms_hold on it also says
     # whether the hold applies; status that can't be read is left out (logged) rather than failing the sign-in.
@@ -321,6 +324,11 @@ async def user_safe_with_context(db, user: dict) -> dict:
         terms_status = terms_prompt.me_status(user)
         if terms_status is not None:
             safe["terms_status"] = terms_status
+        # #1587 PR 4 (IDENTITY_FEATURES=guardian_terms): the app asks for the children a guardian agrees for only while
+        # this is on, so with it off no screen sends that request.
+        from core import guardian_terms
+        if guardian_terms.enabled():
+            safe["guardian_terms"] = True
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
     # It is the state the write guards enforce: converted is the workspace's paid plan, never the user row. A plan
     # that cannot be read must not stop a sign-in; the state then makes no claim, and the guards answer 503.

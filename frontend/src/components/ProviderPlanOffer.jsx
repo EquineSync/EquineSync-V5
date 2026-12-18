@@ -148,7 +148,7 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
         onClick={() => onPay(PROVIDER_PLAN, "monthly")}
         disabled={Boolean(busyAction)}
         data-testid="subscription-provider-plan-store-btn"
-        className="mt-4 px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+        className="mt-4 px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
       >
         {busyAction === `store:${PROVIDER_PLAN}` ? "Opening…" : `Choose ${name}`} <ArrowRight className="w-3.5 h-3.5" />
       </button>
@@ -170,7 +170,7 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
                   disabled={Boolean(busyAction)}
                   data-testid={`subscription-provider-plan-btn-${cycle}`}
                   aria-describedby={`${describedBy}-price-${cycle} ${describedBy}-terms-${cycle}`}
-                  className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+                  className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
                 >
                   {busyAction === `checkout:${PROVIDER_PLAN}:${cycle}` ? "Opening…" : `Continue to ${CYCLE_SENTENCE[cycle]} payment`}
                   <ArrowRight className="w-3.5 h-3.5" />

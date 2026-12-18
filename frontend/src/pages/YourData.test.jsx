@@ -54,6 +54,13 @@ test("the page offers download, sign out everywhere and delete", async () => {
   expect(await confirmBox()).toBeInTheDocument();
 });
 
+test("with guardian_terms on, the download names agreements to the Terms given for a child or for you (#1587 PR 4)", async () => {
+  show({ user: { id: "o", role: "horse_owner", barn_id: "barn-a", payment_required: true, guardian_terms: true } });
+  expect(screen.getByTestId("your-data-download-contents")).toHaveTextContent(
+    "and, wherever they are kept, your bills, subscription history, rider health records, tack, recurring orders, saved report settings, agreements to the Terms you gave for a child or that a guardian gave for you and, if you are a provider, your licence checks.");
+  expect(await confirmBox()).toBeInTheDocument();
+});
+
 test("a word other than DELETE sends nothing, even when the form is submitted", async () => {
   show();
   fireEvent.change(await confirmBox(), { target: { value: "delete" } });

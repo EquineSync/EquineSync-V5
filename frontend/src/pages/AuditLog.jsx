@@ -64,7 +64,7 @@ export default function AuditLog() {
               type="button"
               onClick={() => setModuleFilter(key)}
               className={`px-3 py-2 rounded-full text-sm border whitespace-nowrap ${
-                moduleFilter === key ? "bg-equine-navy text-white border-equine-navy" : "bg-equine-soft text-equine-inkMuted border-equine-hairline hover:text-equine-ink"
+                moduleFilter === key ? "bg-equine-chosen text-white border-equine-chosen" : "bg-equine-soft text-equine-inkMuted border-equine-hairline hover:text-equine-ink"
               }`}
               data-testid={`audit-filter-${key}`}
             >

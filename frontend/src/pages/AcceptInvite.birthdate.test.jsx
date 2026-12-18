@@ -7,7 +7,8 @@ import AcceptInvite from "./AcceptInvite";
 import { api } from "../lib/api";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ setSession: jest.fn() }) }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ setSession: (...a) => mockCalls.push(["setSession", ...a]), refreshMe: () => mockCalls.push(["refreshMe"]) }) }));
+const mockCalls = [];
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, tokens: { set: jest.fn() }, fmtDate: (s) => s }));
 
 const invite = (birthdate_required) => ({ data: { email: "new@example.com", role: "horse_owner", full_name: "New",
@@ -26,6 +27,8 @@ test("switch on: an owner invitation asks for the date and sends it", async () =
   fireEvent.submit(screen.getByTestId("accept-form"));
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(api.post.mock.calls[0][1]).toMatchObject({ birthdate: "1985-03-04" });
+  // The account is read in full once the person is signed in: the answer to the invitation leaves out what the app asks first.
+  await waitFor(() => expect(mockCalls).toEqual([["setSession", {}], ["refreshMe"]]));
 });
 
 test("switch off: an owner invitation does not ask, as on main", async () => {
