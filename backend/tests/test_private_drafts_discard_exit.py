@@ -1,11 +1,12 @@
 """The way out of a draft that locks its form (the lead on #1700, 18 Dec 2026, 7825164368), on the real app and MongoDB.
 
-An Add incident draft is one per person per barn. Once it names a horse whose owner removes the person, opening the form
-answers 404, so Quick Add stays off for every horse. Private drafts lists the draft and now offers Discard, which uses
-the existing ``DELETE /recovery-drafts/{id}`` at the catalogue's revision; the form then opens empty and works on
-another horse. A draft that holds an action still being sent is refused, in the words the screen shows (a decision
-draft stands in: an Add incident draft holds no action). Restoring the discarded locked draft is refused today, which
-is why the screen's notice promises no restore."""
+An Add incident draft is one per person per barn. Once it named a horse whose owner removes the person, opening the
+form answered 404, so Quick Add stayed off for every horse; since Add forms PR 2 that horse is asked only of a save that
+newly names it, so the draft opens with its words. Private drafts offers Discard, which uses the existing
+``DELETE /recovery-drafts/{id}`` at the catalogue's revision; the form then opens empty and works on another horse. A
+draft that holds an action still being sent is refused, in the words the screen shows (a decision draft stands in: an
+Add incident draft holds no action). Restoring the discarded draft brings it back, since restore no longer asks the
+horse either."""
 from __future__ import annotations
 
 import secrets
@@ -50,7 +51,7 @@ def locked_draft(client, db):
     saved = save(client, opened, {"form": {"type": "injury", "horse_id": "h1", "title": "Cut on leg"}})
     assert saved.status_code == 200, saved.text
     db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["mgr"]}})
-    assert open_form(client).status_code == 404   # the lock, as on main
+    assert open_form(client).status_code == 200   # no lock since Add forms PR 2 (it was a 404)
     listed = client.get("/api/recovery-drafts/catalogue", headers=h(), params={"state": "active"})
     assert listed.status_code == 200, listed.text
     return next(item for item in listed.json()["items"] if item["draft_id"] == opened["draft_id"])
@@ -71,9 +72,9 @@ def test_a_locked_add_incident_draft_is_discarded_and_the_form_opens_empty_and_w
     assert saved.status_code == 200, saved.text
 
 
-def test_restoring_the_discarded_locked_draft_is_refused_today(client, isolated_app_database):
-    """Restore asks the subject check (``recovery_custody.restore_draft``), so a draft naming a horse its person lost
-    stays discarded: the screen's notice says only "Draft discarded."."""
+def test_restoring_the_discarded_draft_brings_it_back(client, isolated_app_database):
+    """Restore no longer asks the horse (Add forms PR 2): a draft naming a horse its person lost comes back as it
+    was. It was refused before, which is why the screen's notice says only "Draft discarded."."""
     seed(isolated_app_database)
     row = locked_draft(client, isolated_app_database)
     assert client.delete(f"/api/recovery-drafts/{row['draft_id']}", headers=h(),
@@ -82,7 +83,8 @@ def test_restoring_the_discarded_locked_draft_is_refused_today(client, isolated_
     gone = next(item for item in listed if item["draft_id"] == row["draft_id"])
     restored = client.post(f"/api/recovery-drafts/{gone['draft_id']}/restore", headers=h(),
                            json={"expected_revision": gone["revision"]})
-    assert (restored.status_code, restored.json()["detail"]["code"]) == (404, "recovery_denied"), restored.text
+    assert restored.status_code == 200, restored.text
+    assert open_form(client).json()["draft_id"] == row["draft_id"]
 
 
 def test_a_draft_with_an_action_still_being_sent_is_not_discarded_and_says_why(client, isolated_app_database):
