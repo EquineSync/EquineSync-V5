@@ -81,6 +81,10 @@ function DraftList({ user, barn }) {
   const [deviceRows, setDeviceRows] = useState([]);
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), [notice, setNotice] = useState('');
   const [confirmed, setConfirmed] = useState(null), [locked, setLocked] = useState(false);
+  // A way out of a draft that locks its form (the lead on #1700, 18 Dec): Discard asks once, then uses the existing
+  // DELETE /recovery-drafts/{id} as the server allows it. While an action is held or being sent the server refuses,
+  // and the row says so in the server's own words, with Discard off.
+  const [discarding, setDiscarding] = useState(null), [held, setHeld] = useState({});
   const generation = useRef(0), inFlight = useRef(false);
   const config = { _expectedUser: user?.id, _expectedBarn: barn };
   useEffect(() => {
@@ -141,6 +145,7 @@ function DraftList({ user, barn }) {
   };
   const act = async (row, action) => {
     if (locked || inFlight.current || busy || (action === 'restore' && confirmed !== row.draft_id)) return;
+    if (action === 'discard' && (discarding !== row.draft_id || held[row.draft_id])) return;
     inFlight.current = true; setBusy(true); setError(''); const attempt = generation.current;
     try {
       if (action === 'export') {
@@ -149,6 +154,11 @@ function DraftList({ user, barn }) {
         const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
         const link = document.createElement('a'); link.href = url; link.download = `private-draft-${row.draft_id}.json`; link.click(); URL.revokeObjectURL(url);
         setNotice('Your private draft was exported. No official action was submitted.');
+      } else if (action === 'discard') {
+        await api.delete(`/recovery-drafts/${row.draft_id}`, { ...config, params: { expected_revision: row.revision } });
+        if (attempt !== generation.current) return;
+        setDiscarding(null); setNotice('Draft discarded. You can restore it from Discarded drafts.');
+        setRows((previous) => previous.filter((r) => r.draft_id !== row.draft_id));
       } else {
         await api.post(`/recovery-drafts/${row.draft_id}/restore`, { expected_revision: row.revision }, config);
         if (attempt !== generation.current) return;
@@ -156,7 +166,11 @@ function DraftList({ user, barn }) {
         setRows((previous) => previous.filter((r) => r.draft_id !== row.draft_id));
       }
     } catch (e) {
-      if (attempt === generation.current) { const detail = e?.response?.data?.detail; setError(detail?.message || 'The result could not be confirmed. Refresh the list before trying again.'); }
+      if (attempt !== generation.current) return;
+      const detail = e?.response?.data?.detail;
+      if (action === 'discard') setDiscarding(null);
+      if (action === 'discard' && detail?.code === 'recovery_submission_unresolved') setHeld((previous) => ({ ...previous, [row.draft_id]: detail.message }));
+      else setError(detail?.message || 'The result could not be confirmed. Refresh the list before trying again.');
     } finally { inFlight.current = false; if (attempt === generation.current) setBusy(false); }
   };
   const visibleRows = kind === 'active'
@@ -182,6 +196,14 @@ function DraftList({ user, barn }) {
           <div className="flex flex-wrap gap-3 mt-3"><button className="btn-secondary" disabled={busy || row.can_export === false} onClick={() => act(row, 'export')}>Export private draft</button>{privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role) && <Link className="underline py-2" to={privateDraftHome(row.adapter, row.subject_id, row.record_id, user?.role)}
             state={row.adapter === 'paperwork_renewal' && row.state === 'active' && row.subject_id === barn
               ? { paperworkDraft: { id: row.draft_id, actor: user?.id, barn } } : undefined}>Open editor</Link>}</div>
+          {row.state === 'active' && typeof row.revision === 'number' && <div className="mt-3">
+            {discarding === row.draft_id
+              ? <div role="group" aria-label="Confirm discard"><p>Discard this draft? Your words in it are deleted.</p>
+                <div className="flex gap-3 mt-2"><button className="btn-primary" disabled={busy} onClick={() => act(row, 'discard')}>Discard</button>
+                  <button className="btn-secondary" disabled={busy} onClick={() => setDiscarding(null)}>Keep</button></div></div>
+              : <button className="btn-secondary" disabled={busy || Boolean(held[row.draft_id])} onClick={() => setDiscarding(row.draft_id)}>Discard draft</button>}
+            {held[row.draft_id] && <p className="text-sm mt-2">{held[row.draft_id]}</p>}
+          </div>}
           {row.can_restore && <div className="mt-3"><label className="flex gap-2"><input type="checkbox" checked={confirmed === row.draft_id} disabled={busy} onChange={(e) => setConfirmed(e.target.checked ? row.draft_id : null)} />Restore this discarded draft for review.</label><button className="btn-primary mt-2" disabled={busy || confirmed !== row.draft_id} onClick={() => act(row, 'restore')}>Restore draft</button></div>}
         </li>)}</ul>
         {cursor && <button className="btn-secondary mt-4" disabled={busy} onClick={() => load(cursor)}>Load more drafts</button>}
