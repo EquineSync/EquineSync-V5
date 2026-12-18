@@ -164,8 +164,9 @@ server-selection timeout with no backoff, so each new independent block adds
 about 30s. Measured on 17 Dec 2026 with one test and MongoDB stopped: 254s of
 pytest time on `main` at `719c78940`, and 280s once the `barn_ids` block
 (the unique index on `barns.id`) was added; seven timeouts and ~215s were
-observed earlier. This is documented as not fixed in `backend/tests/README.md`. With a reachable
-MongoDB the same calls finish in milliseconds and the cost does not appear.
+observed earlier. This is documented as not fixed in
+`backend/tests/README.md`. With a reachable MongoDB the same calls finish in
+milliseconds and the cost does not appear.
 
 ## Frontend
 

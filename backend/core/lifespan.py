@@ -197,9 +197,12 @@ async def ensure_barn_ids(db) -> None:
     from core import tenancy
     try:
         await tenancy.ensure_barn_id_index(db)
-    except Exception:
-        logger.exception("Could not build the unique index on barns.id; rows may already share an id "
-                         "(scripts/barn_id_duplicate_inventory.py lists them)")
+    except Exception as error:
+        # Rows sharing an id (code 11000), or an index on barns.id under another name or with other options (85, 86):
+        # the inventory lists both (the second independent review of this change).
+        logger.exception("Could not build the unique index on barns.id (code %s): rows may already share an id, or "
+                         "another index on barns.id conflicts with it; scripts/barn_id_duplicate_inventory.py lists "
+                         "both", getattr(error, "code", None))
         runtime_state.mark_index_block("barn_ids", False)
         return
     runtime_state.mark_index_block("barn_ids", True)

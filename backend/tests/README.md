@@ -219,8 +219,9 @@ internal backoff, so each new independent block adds about 30s. First
 confirmed as 7 distinct real timeouts, ~215s total; measured again on 17 Dec
 2026 with one test and MongoDB stopped: 254s of pytest time on `main` at
 `719c78940`, and 280s with the `barn_ids` block (the unique index on
-`barns.id`) added. Present in a Mongo-less sandbox regardless of whether PR #30's CI reachability gate
-exists (that gate governs how CI classifies an unreachable MongoDB — pass,
+`barns.id`) added. Present in a Mongo-less sandbox regardless of whether
+PR #30's CI reachability gate exists (that gate governs how CI classifies an
+unreachable MongoDB — pass,
 skip, or hard-fail — not how long `on_startup()` itself takes to give up).
 Against a reachable MongoDB (real CI's `mongo:7` service included), the same
 calls succeed in milliseconds and this cost does not appear. Not fixed —

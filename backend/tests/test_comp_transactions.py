@@ -57,6 +57,10 @@ def on_mongo(mongo_url, _require_mongo, monkeypatch):
             db = client["es_comp_transactions_test_" + uuid.uuid4().hex]
             monkeypatch.setattr(audit, "db", db)
             try:
+                # barns.id is unique, as startup makes it on the app's database (core/tenancy): this test's own
+                # database gets it here (the lead's fourth point on #2101, 7807824714).
+                from core import tenancy
+                await tenancy.ensure_barn_id_index(db)
                 await db.barns.insert_one({"id": "facility", "name": "Spring Facility", "created_by": "mgr-1",
                                            "created_at": "2026-10-01T00:00:00+00:00"})
                 from routes.admin_billing_actions import build_router
@@ -714,11 +718,9 @@ def test_a_grant_racing_a_checkout_for_a_new_workspace_shares_the_one_workspace(
     """A checkout creates the person's workspace after the grant's transaction read none. Under the unique index the
     grant's insert conflicts with it, and the transaction is tried again from the start, where it finds that
     workspace (not yet pointed at a plan) and grants on it: one workspace row, never two with one id."""
-    from core import tenancy
     from core.billing_workspace import personal_workspace_id
 
     async def scenario(db, api):
-        await tenancy.ensure_barn_id_index(db)   # this test's own database: made here, as startup does
         await _with_an_owner_and_no_workspace_yet(db, api)
         workspace = personal_workspace_id(NEW_OWNER)
 
@@ -764,11 +766,9 @@ class _BarnReadMisses:
 def test_a_grant_whose_workspace_insert_hits_the_unique_index_is_refused_not_a_500(on_mongo):
     """Should the grant's insert meet a duplicate-key error rather than a conflict, the transaction is aborted and the
     grant refused (409 ``comp_pointer_moved``, check it and try again), never a 500, and nothing is written."""
-    from core import tenancy
     from core.billing_workspace import personal_workspace_id
 
     async def scenario(db, api):
-        await tenancy.ensure_barn_id_index(db)
         await _with_an_owner_and_no_workspace_yet(db, api)
         workspace = personal_workspace_id(NEW_OWNER)
         await db.barns.insert_one({"id": workspace, "name": "Nell Newcomer Membership", "created_by": "checkout"})

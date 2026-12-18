@@ -188,7 +188,7 @@ def test_the_read_only_inventory_lists_ids_rows_share_and_writes_nothing(mongo_u
         before = {name: await db[name].count_documents({}) for name in await db.list_collection_names()}
         report = await inventory.inventory(db)
         assert report["duplicate_ids"] == 1 and report["rows_sharing_an_id"] == 2, report
-        assert report["id_indexes"] == [], report   # none yet: startup would build it once the rows are repaired
+        assert report["id_indexes"] == [] and report["startup_builds"] is True, report   # once the rows are repaired
         [shared] = report["barns"]
         assert shared["id"] == "barn-shared" and len(shared["rows"]) == 2
         assert [r["subscription_id"] for r in shared["rows"]] == ["sub_a", None]
@@ -199,8 +199,22 @@ def test_the_read_only_inventory_lists_ids_rows_share_and_writes_nothing(mongo_u
 
         await db.barns.delete_many({"id": "barn-shared", "subscription_id": None})
         assert (await inventory.inventory(db))["duplicate_ids"] == 0
+        # The indexes already on barns.id, and whether startup's build passes over them (the second independent
+        # review of this change): only none, or the plain unique id_1 a save makes, let it.
+        plain = {"sparse": False, "partialFilterExpression": None, "collation": None}
         await db.barns.create_index([("id", 1)], unique=True)   # as a barn clock save makes it
-        assert (await inventory.inventory(db))["id_indexes"] == [{"name": "id_1", "unique": True}]
+        report = await inventory.inventory(db)
+        assert report["id_indexes"] == [{"name": "id_1", "unique": True, **plain}] and report["startup_builds"], report
+        await db.barns.drop_index("id_1")
+        await db.barns.create_index([("id", 1)], unique=True, name="barns_id_unique")   # another name: error 85
+        report = await inventory.inventory(db)
+        assert report["id_indexes"] == [{"name": "barns_id_unique", "unique": True, **plain}], report
+        assert report["startup_builds"] is False
+        await db.barns.drop_index("barns_id_unique")
+        await db.barns.create_index([("id", 1)], unique=True, sparse=True)   # other options: error 86
+        report = await inventory.inventory(db)
+        assert report["id_indexes"] == [{"name": "id_1", "unique": True, **plain, "sparse": True}], report
+        assert report["startup_builds"] is False
         await db.barns.drop_index("id_1")
 
         # Rows with no id share one too: the index reads a missing id as null, so two of them fail its build.

@@ -7,10 +7,15 @@ database a release will deploy on, before that release, and repair what it lists
 
 Rows with no ``id`` count too: the index reads a missing id as null, so two of them share one.
 
-For each shared id it lists every row, oldest first by ``_id`` (a plain ``find_one({"id": ...})`` usually returns the
-first), with ids, scopes and the plan pointer only, no names or emails, and how many subscription rows name that id.
-It also lists the indexes already on ``barns.id`` (``id_indexes``): a save may have made the unique one already
-(``id_1``), and an index on it that is not unique, under that name, would fail startup's block too.
+For each shared id it lists every row in ``_id`` order (ObjectIds oldest first; a string ``_id``, such as Connect
+onboarding's, sorts before them; a plain ``find_one({"id": ...})`` usually returns the first), with ids, scopes and the
+plan pointer only, no names or emails, and how many subscription rows name that id.
+
+It also lists the indexes already on ``barns.id`` (``id_indexes``) with their options, and says whether startup's build
+passes over them (``startup_builds``). It passes only with none, or with the plain unique ``id_1`` a save makes (the
+barn clock's, ``cas_fields``, a care editor's). A unique one under another name fails it (MongoDB error 85), and so does
+an ``id_1`` that is not unique or is sparse, partial or collated (86). Then readiness answers 503 and those saves answer
+500 until it is dropped by hand.
 
     MONGO_URL=... DB_NAME=... python backend/scripts/barn_id_duplicate_inventory.py > barn_id_duplicates.json
 """
@@ -46,11 +51,13 @@ async def inventory(db) -> Dict[str, Any]:
             "subscriptions_naming_it": (await db.subscriptions.count_documents({"barn_id": barn_id})
                                         if barn_id is not None else None),
         })
-    id_indexes = [{"name": name, "unique": bool(index.get("unique"))}
+    id_indexes = [{"name": name, "unique": bool(index.get("unique")), "sparse": bool(index.get("sparse")),
+                   "partialFilterExpression": index.get("partialFilterExpression"), "collation": index.get("collation")}
                   for name, index in sorted((await db.barns.index_information()).items())
                   if list(index.get("key", [])) == [("id", 1)]]
+    plain_id_1 = {"name": "id_1", "unique": True, "sparse": False, "partialFilterExpression": None, "collation": None}
     return {"duplicate_ids": len(barns), "rows_sharing_an_id": sum(len(b["rows"]) for b in barns), "barns": barns,
-            "id_indexes": id_indexes}
+            "id_indexes": id_indexes, "startup_builds": id_indexes in ([], [plain_id_1])}
 
 
 async def _main() -> None:
