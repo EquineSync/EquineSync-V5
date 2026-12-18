@@ -47,9 +47,10 @@ def seed(db):
     db.riders.insert_many([{"id": "r1", "barn_id": BARN, "full_name": "Rider One"},
                            {"id": "r9", "barn_id": ELSEWHERE, "full_name": "Rider Nine"}])
     db.student_profiles.insert_many([{"id": "p1", "barn_id": BARN}, {"id": "p9", "barn_id": ELSEWHERE}])
-    db.document_templates.insert_many([{"id": "tpl1", "barn_id": BARN, "name": "Liability", "document_type": "waiver"},
-                                       {"id": "tpl2", "barn_id": BARN, "name": "Photo", "document_type": "waiver"},
-                                       {"id": "tpl9", "barn_id": ELSEWHERE, "name": "Other", "document_type": "waiver"}])
+    db.document_templates.insert_many([
+        {"id": "tpl1", "barn_id": BARN, "name": "Liability", "document_type": "waiver"},
+        {"id": "tpl2", "barn_id": BARN, "name": "Photo", "document_type": "waiver"},
+        {"id": "tpl9", "barn_id": ELSEWHERE, "name": "Other", "document_type": "waiver"}])
 
 
 def moves(collection, uid):
@@ -188,3 +189,38 @@ def test_export_and_restore_do_not_ask_who_it_names(client, isolated_app_databas
                            json={"expected_revision": discarded["revision"]})
     assert restored.status_code == 200, restored.text
     assert snapshot(reopened(client, adapter)) == payload
+
+
+@pytest.mark.parametrize("case", ["staff-scheduling-left", "time-clock", "handoff-outgoing", "handoff-incoming"])
+def test_a_staff_field_newly_naming_a_member_without_a_staff_role_is_refused(client, isolated_app_database, case):
+    seed(isolated_app_database)
+    adapter = CASES[case][0]
+    refused = save(client, reopened(client, adapter), draft(case, "u1", "An owner, not staff"))
+    assert (refused.status_code, refused.json().get("detail")) == (404, UNAVAILABLE)
+
+
+def test_a_trainer_names_only_themselves_on_a_training_plan(client, isolated_app_database):
+    """A trainer's plan names its trainer; one naming another trainer is refused, as before (403)."""
+    seed(isolated_app_database)
+    isolated_app_database.users.insert_one(person("t2", "trainer"))
+    as_t1 = {"Authorization": f"Bearer {create_token('t1', 'trainer', BARN)}"}
+    opened = client.post("/api/recovery-drafts/open", headers=as_t1, json={"adapter": "quick_add_training_plans"})
+    assert opened.status_code == 200, opened.text
+    body = opened.json()
+    nonce = secrets.token_bytes(12)
+    aad = recovery.canonical({**body["binding"], "revision": body["revision"] + 1})
+    payload = draft("plan-trainer", "t2", "Someone else's plan")
+    cipher = AESGCM(recovery.unb64(body["key_b64"])).encrypt(nonce, recovery.canonical(payload), aad)
+    refused = client.put(f"/api/recovery-drafts/{body['draft_id']}", headers=as_t1, json={
+        "expected_revision": body["revision"], "write_id": "w-plan", "nonce_b64": recovery.b64(nonce),
+        "ciphertext_b64": recovery.b64(cipher)})
+    assert (refused.status_code, refused.json().get("detail")) == (403, UNAVAILABLE)
+
+
+def test_a_template_less_request_newly_naming_someone_not_here_is_bad_input(client, isolated_app_database):
+    """A proposed edit of a request with no template (or a boarding one) answers 422, as before."""
+    seed(isolated_app_database)
+    adapter = "quick_add_document_request"
+    refused = save(client, reopened(client, adapter), {"form": {"subject_user_id": "u9", "note": "No template yet"}})
+    assert (refused.status_code, refused.json().get("detail")) == (422, {
+        "code": "boarding_draft_input_invalid", "message": "Check the boarding request input and try again."})
