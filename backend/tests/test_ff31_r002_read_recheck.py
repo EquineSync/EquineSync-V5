@@ -711,6 +711,32 @@ def test_a_file_with_a_withheld_record_cannot_be_cited_as_evidence(client, isola
     assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
 
 
+@pytest.mark.parametrize("switches", [(RECHECK,), (RECHECK, attachment_scan.GATE), ()],
+                         ids=["recheck", "both", "off"])
+def test_a_withheld_file_named_as_correction_evidence_is_told_it_was_withheld(client, isolated_app_database,
+                                                                              monkeypatch, switches):
+    """The lead on #2110: a withheld file the owner names is told so, not that it is missing or already used (nor,
+    with the gate on, that it hasn't passed its check: withheld, it never will be attached). A missing file is the
+    problem to tell first, and is told as before."""
+    from core import hlc_features
+    from core.clinical_correction_requests import FILE_WITHHELD, FILES_NOT_USABLE
+    from test_clinical_correction_requests import _ask, _injury, _typed, _upload
+    from test_clinical_corrections import _seed as hlc_seed
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections,historical_attribution")
+    db = isolated_app_database
+    hlc_seed(db)
+    rid = _injury(client)
+    att = _upload(client)
+    db.message_attachments.update_one({"id": att}, {"$set": {"withheld": dict(WITHHELD)}})
+    _switches(monkeypatch, *switches)
+    refused = _ask(client, **_typed(rid, attachment_ids=[att]))
+    assert refused.status_code == 422 and refused.json()["detail"] == FILE_WITHHELD, refused.text
+    assert db.message_attachments.find_one({"id": att}).get("correction_request_id") is None
+    for named in (["att-missing"], [att, "att-missing"]):
+        missing = _ask(client, **_typed(rid, attachment_ids=named))
+        assert missing.status_code == 422 and missing.json()["detail"] == FILES_NOT_USABLE, missing.text
+
+
 def test_a_retry_checks_permission_afresh_before_any_read_back(client, isolated_app_database, recheck_on, monkeypatch):
     """Review 4: a manager allowed on the first attempt, then a store error on the retry's permission check, gets
     503, not the first attempt's leave to read the file back."""

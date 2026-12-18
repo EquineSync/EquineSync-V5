@@ -110,6 +110,7 @@ ALREADY_ASKED = "You already asked about this entry, and it's still waiting. Wit
 OPERATION_USED = "That operation id was used for another request."
 BAD_OPERATION = "operation_id must be 8 to 80 letters, digits, '-' or '_'."
 FILES_NOT_USABLE = "A file wasn't found, hasn't finished uploading, or is already used."
+FILE_WITHHELD = "This file was withheld, so it can't be attached."
 TOO_MANY_FILES = f"Add up to {ATTACHMENT_LIMIT} files."
 NOT_YOURS_TO_DECIDE = "The barn, or the provider who recorded it, decides this request."
 NOT_WAITING = "This request was already answered or withdrawn."
@@ -254,16 +255,19 @@ async def _claim(db, user: Dict[str, Any], request_id: str, ids: Any, session=No
     claimed = await db.message_attachments.update_many({**claimable, "correction_request_id": None},
                                                        {"$set": {"correction_request_id": request_id}}, session=session)
     if claimed.modified_count != len(wanted):
-        # What counts as clean (with the recheck too, only a clean state bound to the bytes scanned: B34), and the
-        # owner's own unused files that aren't.
-        counted = {k: claimable[k] for k in ("scan_state", "scan_result.evidence.bound") if k in claimable}
-        unchecked = {**{k: v for k, v in claimable.items() if k not in counted},
-                     "correction_request_id": None, "$nor": [counted]}
-        # "Not clean" only when every file named is the owner's to use but for its scan: a missing or used file is
-        # the problem to tell them about first, as the composer and a reply do.
-        if attachment_scan.enabled() and (claimed.modified_count + await db.message_attachments.count_documents(
-                unchecked, session=session)) == len(wanted):
-            raise HTTPException(422, attachment_scan.NOT_CLEAN)   # the owner's own file, not found clean
+        # The owner's own unused files, whatever their scan says (clean, with the recheck only a clean state bound to
+        # the bytes scanned: B34; or infected) and whether or not someone withheld them.
+        judged = ("scan_state", "scan_result.evidence.bound", "$nor", "withheld")
+        theirs = {**{k: v for k, v in claimable.items() if k not in judged}, "correction_request_id": None}
+        # Only when every file named is the owner's to use but for its scan or a withhold: a missing or used file is
+        # the problem to tell them about first, as the composer and a reply do. Then a withheld one, which will never
+        # be attached, whatever its scan says (the lead on #2110); then, with the gate on, one not found clean.
+        files = db.message_attachments
+        if claimed.modified_count + await files.count_documents(theirs, session=session) == len(wanted):
+            if await files.count_documents({**theirs, "withheld": {"$exists": True}}, session=session):
+                raise HTTPException(422, FILE_WITHHELD)
+            if attachment_scan.enabled():
+                raise HTTPException(422, attachment_scan.NOT_CLEAN)   # the owner's own file, not found clean
         raise HTTPException(422, FILES_NOT_USABLE)   # the transaction ends here, and with it any file it changed
     rows = await db.message_attachments.find({"correction_request_id": request_id},
                                              {"_id": 0, "id": 1, "filename": 1, "mime_type": 1},
