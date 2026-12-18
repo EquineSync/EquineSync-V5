@@ -54,7 +54,7 @@ def svg(x: float, y: float, size: float, *, target: str = TARGET, ink: str = INK
                 c += 1
             runs.append(f"M{ox + start * cell:.3f} {oy + r * cell:.3f}h{(c - start) * cell:.3f}"
                         f"v{cell:.3f}h{-(c - start) * cell:.3f}z")
-    return (f'<g data-field="qr" data-target="{target}" data-modules="{n}">'
+    return (f'<g data-qr-target="{target}" data-qr-modules="{n}">'
             f'<rect x="{x:.3f}" y="{y:.3f}" width="{size:.3f}" height="{size:.3f}" rx="{cell:.3f}" fill="{paper}"/>'
             f'<path fill="{ink}" shape-rendering="crispEdges" d="{"".join(runs)}"/></g>')
 
@@ -62,7 +62,7 @@ def svg(x: float, y: float, size: float, *, target: str = TARGET, ink: str = INK
 def read_back(markup: str) -> tuple[str, list[list[bool]]]:
     """The target and module grid drawn in `markup` (the first code in it), read from the SVG
     itself: used by the tests to check what was drawn, not what was meant."""
-    group = re.search(r'<g data-field="qr" data-target="([^"]+)" data-modules="(\d+)">(.*?)</g>', markup)
+    group = re.search(r'<g data-qr-target="([^"]+)" data-qr-modules="(\d+)">(.*?)</g>', markup)
     if not group:
         raise ValueError("no QR code in this markup")
     target, n = group.group(1), int(group.group(2))

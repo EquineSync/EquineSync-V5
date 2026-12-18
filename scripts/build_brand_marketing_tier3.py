@@ -180,11 +180,15 @@ class Tier3:
         paths, ubox = self.k.text(self.k.label, URL, 1.3 * D, M, box[1] - 1.6 * D, logo.FROST)
         lines, height = self.bullets(c["lines"], 1.9 * D, M, W - 2 * M, logo.FROST, logo.ICE, 2.4 * D)
         body = head + rule + self.centred(lines, height, rbox[3] + 3 * D, ubox[1] - 3 * D)
-        body += qr + lock + logo.path_markup(paths)
+        body += lock + logo.path_markup(paths)
         for colour in (logo.FROST, logo.ICE):
             self.t.check(colour, ends, "pull-up")
-        svg = self.doc(W, H, fill, defs, body)
-        self.save("stand/pull-up-33x80in.svg", svg, w_in, h_in, dpi, gate_on=ends)
+        # The gate judges every ink against the banner's dark gradient, so it would read the QR code's
+        # dark squares as dark-on-dark. They sit on the code's own white tile instead (brand_qr.py,
+        # checked by test_brand_qr.py), so the gate judges the banner without the code.
+        self.gate_copy("pull-up", W, H, fill, defs, body, ends)
+        svg = self.doc(W, H, fill, defs, body + qr)
+        self.save("stand/pull-up-33x80in.svg", svg, w_in, h_in, dpi)
         self.sheet("stand", "pull-up banner, 33x80 in", svg)
 
     def table_cover(self):

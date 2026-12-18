@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import brand_qr  # noqa: E402  (needs qrcode, pinned in CI's brand step as in backend/requirements.txt)
+import brand_logo_contrast  # noqa: E402
 
 MARKETING = ROOT / "docs/brand/marketing"
 ADDRESS = "https://www.equine-sync.com"
@@ -153,6 +154,15 @@ class QrCodeTests(unittest.TestCase):
         self.assertIn(f'fill="{brand_qr.PAPER}"', markup)
         self.assertEqual(brand_qr.PAPER, "#FFFFFF")
 
+    def test_the_squares_are_dark_enough_on_their_tile(self):
+        # The contrast gate cannot judge the code inside a dark piece (it reads the squares against
+        # the piece's background, not the code's own tile), so the code's colours are checked here.
+        markup = brand_qr.svg(0, 0, 330)
+        self.assertIn(f'fill="{brand_qr.INK}"', markup)
+        ratio = brand_logo_contrast.contrast_ratio(brand_logo_contrast.parse_hex(brand_qr.INK),
+                                                   brand_logo_contrast.parse_hex(brand_qr.PAPER))
+        self.assertGreaterEqual(ratio, 14.0)
+
     def test_every_drawn_square_lies_inside_the_quiet_zone(self):
         markup = brand_qr.svg(0, 0, 370)  # 29 modules + 8 of quiet zone = 37, so 10 a module
         for x, y, w in re.findall(r"M([\d.]+) ([\d.]+)h([\d.]+)v", markup):
@@ -170,7 +180,7 @@ class QrCodeTests(unittest.TestCase):
         for rel in WITH_QR:
             with self.subTest(rel):
                 markup = (MARKETING / rel).read_text()
-                self.assertEqual(markup.count('data-field="qr"'), 1)
+                self.assertEqual(markup.count("data-qr-target="), 1)
                 target, grid = brand_qr.read_back(markup)
                 self.assertEqual((target, decode(grid)), (ADDRESS, ADDRESS))
                 self.assertNotIn("stroke-dasharray", markup)  # the old placeholder box
