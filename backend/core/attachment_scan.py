@@ -238,6 +238,52 @@ async def clean_attachments_of(db, row: Optional[Dict[str, Any]]) -> Optional[Di
     return row
 
 
+# A clean answer is bound again, at most this many times in all, when a newer verdict lands while it is written.
+_BIND_ATTEMPTS = 3
+
+
+def _submission_of(row: Dict[str, Any]) -> Any:
+    found = row.get("scan_result")
+    found = found.get("evidence") if isinstance(found, dict) else None
+    return found.get("submission_id") if isinstance(found, dict) else None
+
+
+async def _clean_verdicts(db, query: Dict[str, Any]) -> List[Any]:
+    """The submission each clean copy matching ``query`` is bound to now (None: bound to nothing), each once."""
+    found: List[Any] = []
+    for row in await db.message_attachments.find({**query, "scan_state": dict(CLEAN_MATCH)},
+                                                 {"_id": 0, "scan_result.evidence.submission_id": 1}).to_list(None):
+        if _submission_of(row) not in found:
+            found.append(_submission_of(row))
+    return found
+
+
+def _moves(state: str, takes_clean: Optional[Dict[str, Any]] = None) -> List[tuple]:
+    """The writes that give every copy of a file this answer, as (filter, extra fields), in order. Each copy is matched
+    by one of them only (minor-1). A final answer takes every copy with a state in one write, a clean one it may
+    replace (``takes_clean``) included (arch-4): a read that demotes a clean copy meanwhile lands either first, and
+    the copy is taken as pending, or after, and finds it answered."""
+    # A file confirmed before the switch has no state: PR C marks it, so it stays readable while it's scanned.
+    legacy = ({"scan_state": {"$exists": False}}, {"scan_legacy": True})
+    # exactly pending or unavailable: $in alone would also take an array holding one of them
+    waiting: Dict[str, Any] = {"scan_state": {"$in": [PENDING, UNAVAILABLE], "$not": {"$type": "array"}}}
+    if takes_clean:
+        waiting = {"$or": [waiting, takes_clean]}
+    if state == UNAVAILABLE:
+        return [(waiting, {}), legacy]   # the legacy move last: the copy it answers is unavailable, which waiting takes
+    # The legacy move first: a final answer racing another's legacy move then finds the copy either still without a
+    # state, or answered, and takes it in its second write.
+    return [legacy, (waiting, {})]
+
+
+async def _answer(db, query: Dict[str, Any], moves: List[tuple], result: Dict[str, Any]) -> int:
+    moved = 0
+    for where, extra in moves:
+        changed = await db.message_attachments.update_many({**query, **where}, {"$set": {**result, **extra}})
+        moved += changed.modified_count
+    return moved
+
+
 async def record_result(db, attachment_id: str, *, state: str, scanner: str, at: Optional[str] = None,
                         submission_id: Optional[str] = None, scanned_sha256: Any = None) -> bool:
     """Record a scanner's answer for one confirmed file. This is the only writer of a result.
@@ -247,17 +293,23 @@ async def record_result(db, attachment_id: str, *, state: str, scanner: str, at:
     infected (final), when its stored state is anything else (unknown or malformed: it stays as it is, and held), or
     when the same answer at the same moment is already recorded. Two final answers (clean or infected) for the same
     file can't both land: the second finds the first's final state. An unavailable answer can be followed by another:
-    that is the retry.
+    that is the retry. Every copy of the file takes the answer (review 1: legacy duplicate rows share an id, and one
+    answer is about the file), each in one write.
 
     With the recheck on (B34 controls), a clean answer must be bound to the bytes scanned: it names the API's own
     submission (``submission_id``, from core/attachment_scan_evidence.submit), and any hash the scanner reports for
     what it scanned (``scanned_sha256``) must equal the submission's. An answer that isn't bound changes no state and
     returns False. A bound clean answer's evidence is the file's ``scan_result.evidence``, and it moves only the copies
-    on the submitted object. Every answer under the recheck, one that moves nothing included, is kept with its
-    evidence in each copy's ``scan_verdicts`` (the last 20). Under the recheck, clean is final only for the verdict
+    on the submitted object. An infected or unavailable answer moves every copy, but its evidence of a submitted object
+    is written only to the copies on that object; the others record that it was another copy's (4972799279). The
+    day-90 digest (``scan_result.sha256``) is written only with final-byte evidence, and never for an unavailable
+    answer, which vouches for no bytes. Every answer under the recheck, one that moves nothing included, is kept with
+    its evidence in each copy's ``scan_verdicts`` (the last 20). Under the recheck, clean is final only for the verdict
     that made it so (review 5):
     - a bound clean answer also replaces a clean state that isn't bound (one recorded under the gate alone, before the
-      binding) or that is bound to another submission (an earlier object);
+      binding) or that is bound to another submission (an earlier object), but only one the file held before the
+      answer's object was checked: a verdict that lands after that check (on a newer object) is left as it is, and
+      the answer is bound again (4972799270);
     - an infected answer, bound or not, closes a clean file too: infected always closes;
     - an unavailable answer never moves a clean file."""
     if state not in RESULTS:
@@ -267,37 +319,43 @@ async def record_result(db, attachment_id: str, *, state: str, scanner: str, at:
     at = at or _now_iso()
     result = {"scan_state": state, "scan_state_at": at, "scan_result": {"state": state, "scanner": scanner, "at": at}}
     file = {"id": attachment_id, "status": "uploaded"}
-    # A file confirmed before the switch has no state: PR C marks it, so it stays readable while it's scanned. Every
-    # copy of the file takes the answer (review 1: legacy duplicate rows share an id, and one answer is about the file).
-    moves: List[tuple] = [
-        ({"scan_state": {"$exists": False}}, {"scan_legacy": True}),
-        # exactly pending or unavailable: $in alone would also take an array holding one of them
-        ({"scan_state": {"$in": [PENDING, UNAVAILABLE], "$not": {"$type": "array"}}}, {})]
-    scope: Dict[str, Any] = {}
-    if recheck_enabled():
-        from core import attachment_scan_evidence
+    if not recheck_enabled():
+        return await _answer(db, file, _moves(state), result) > 0
+    from core import attachment_scan_evidence
+    moved = 0
+    for attempt in range(_BIND_ATTEMPTS):
+        # 4972799270: the clean verdicts this answer may replace are the ones the file holds before the bind checks
+        # its object; one that lands after that check is never replaced on this check's word.
+        seen = await _clean_verdicts(db, file) if state == CLEAN else []
         evidence = await attachment_scan_evidence.bind(db, attachment_id, submission_id=submission_id,
                                                        scanned_sha256=scanned_sha256)
-        verdict = {"state": state, "scanner": scanner, "at": at, "evidence": evidence}
-        await db.message_attachments.update_many(
-            file, {"$push": {"scan_verdicts": {"$each": [verdict], "$slice": -20}}})
         result["scan_result"]["evidence"] = evidence
-        if evidence.get("bound") is True and evidence.get("retention_eligible") is True:
+        result["scan_result"].pop("sha256", None)
+        if evidence.get("bound") is True and evidence.get("retention_eligible") is True and state != UNAVAILABLE:
             # The digest the day-90 retention reader matches against the file's own attachment_sha256 (Reliability's
             # core/retention.py reads scan_result.sha256): written only for final-byte evidence, never for an unbound
-            # verdict or one bound by the surrogate identity, and removed when the verdict goes stale.
+            # verdict, one bound by the surrogate identity or an unavailable one, and removed when the verdict goes
+            # stale.
             result["scan_result"]["sha256"] = evidence["sha256"]
-        if state == CLEAN:
-            if not evidence["bound"]:
-                return False
-            scope = attachment_scan_evidence.copies(evidence)
-            moves.append(({"scan_state": dict(CLEAN_MATCH), "$nor": [{
-                "scan_result.evidence.bound": dict(BOUND_MATCH),
-                "scan_result.evidence.submission_id": evidence["submission_id"]}]}, {}))
-        elif state == INFECTED:
-            moves.append(({"scan_state": dict(CLEAN_MATCH)}, {}))
-    moved = 0
-    for where, extra in moves:
-        changed = await db.message_attachments.update_many({**file, **where, **scope}, {"$set": {**result, **extra}})
-        moved += changed.modified_count
-    return moved > 0
+        if state != CLEAN or not evidence["bound"]:
+            break
+        here = {**file, **attachment_scan_evidence.copies(evidence)}
+        replaces = {"scan_state": dict(CLEAN_MATCH), "scan_result.evidence.submission_id": {"$in": seen},
+                    "$nor": [{"scan_result.evidence.bound": dict(BOUND_MATCH),
+                              "scan_result.evidence.submission_id": evidence["submission_id"]}]}
+        moved += await _answer(db, here, _moves(state, replaces), result)
+        # A verdict that landed meanwhile on a copy here (neither one seen nor this one) was left as it is: bind again.
+        if all(s in seen or s == evidence["submission_id"] for s in await _clean_verdicts(db, here)):
+            break
+    verdict = {"state": state, "scanner": scanner, "at": at, "evidence": evidence}
+    await db.message_attachments.update_many(file, {"$push": {"scan_verdicts": {"$each": [verdict], "$slice": -20}}})
+    if state == CLEAN:
+        return moved > 0
+    moves = _moves(state, {"scan_state": dict(CLEAN_MATCH)} if state == INFECTED else None)
+    if not evidence.get("identity_kind"):   # names no submitted object: every copy takes the same answer
+        return await _answer(db, file, moves, result) > 0
+    scanned = attachment_scan_evidence.copies(evidence)
+    elsewhere = {**result, "scan_result": {"state": state, "scanner": scanner, "at": at,
+                                           "evidence": attachment_scan_evidence.other_copy()}}
+    return (await _answer(db, {**file, **scanned}, moves, result)
+            + await _answer(db, {**file, "$nor": [scanned]}, moves, elsewhere)) > 0

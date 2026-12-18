@@ -226,6 +226,12 @@ def _evidence(submission: Optional[Dict[str, Any]], **fields) -> Dict[str, Any]:
     return {**base, **fields}
 
 
+def other_copy() -> Dict[str, Any]:
+    """The evidence an answer leaves on a copy of the file that isn't on the object it was submitted from: none of that
+    object's evidence, and why (4972799279)."""
+    return _evidence(None, reason="other_copy")
+
+
 async def bind(db, attachment_id: str, *, submission_id: Optional[str], scanned_sha256: Any = None,
                provider=None) -> Dict[str, Any]:
     """The evidence for a verdict on this file: bound, or why not, and whether it may be retained."""

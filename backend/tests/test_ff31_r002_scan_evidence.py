@@ -887,6 +887,133 @@ def test_a_read_never_reopens_a_file_an_infected_verdict_closed_while_it_checked
     assert after["scan_state"] == "infected" and "scan_stale" not in after, after
 
 
+class _Watched:
+    """The database as record_result sees it, each ``message_attachments.update_many`` reported to ``seen`` (its filter,
+    its update and its result) as it returns."""
+
+    def __init__(self, db, seen):
+        self._db, self._seen = db, seen
+
+    def __getattr__(self, name):
+        return getattr(self._db, name)
+
+    def __getitem__(self, name):
+        return self._db[name]
+
+    @property
+    def message_attachments(self):
+        return _WatchedFiles(self._db.message_attachments, self._seen)
+
+
+class _WatchedFiles:
+    def __init__(self, files, seen):
+        self._files, self._seen = files, seen
+
+    def __getattr__(self, name):
+        return getattr(self._files, name)
+
+    async def update_many(self, where, update, **kwargs):
+        done = await self._files.update_many(where, update, **kwargs)
+        await self._seen(where, update, done)
+        return done
+
+
+def test_an_infected_verdict_closes_a_file_a_read_demotes_while_it_is_written(client, isolated_app_database, both_on,
+                                                                              store):
+    """arch-4: a read finds the object replaced and demotes the clean file to pending while an infected answer is being
+    written. The file ends infected (withheld), never pending, where a later clean answer could reopen it."""
+    db = isolated_app_database
+    att, key = _ready(client, db, store)
+    assert _verdict(db, att, submission_id=_submit(db, att)["submission_id"]) is True
+    judged = _row(db, att)
+    demoted = []
+
+    async def go(m):
+        async def seen(where, update, done):
+            # once, just after the first write that could take a pending copy has returned
+            if not demoted and "pending" in str(where) and "scan_state" in update.get("$set", {}):
+                demoted.append(where)
+                await evidence._mark_stale(m, judged, judged["scan_result"]["evidence"], "object_changed")
+        return await attachment_scan.record_result(_Watched(m, seen), att, state="infected", scanner="test-stub")
+    answered = _run(db, go)
+    assert demoted
+    row = _row(db, att)
+    assert row["scan_state"] == "infected" and attachment_scan.withheld(row), row
+    assert answered is True
+
+
+@pytest.mark.parametrize("state", ["infected", "unavailable"])
+def test_an_answer_writes_its_evidence_and_digest_only_to_the_copy_it_scanned(client, isolated_app_database, both_on,
+                                                                              store, state):
+    """4972799279: an infected or unavailable answer reaches every copy of the file, but the evidence of the bytes
+    scanned, and the day-90 digest, belong only to the copy on the object submitted. An unavailable answer vouches for
+    no bytes, so it writes no digest at all."""
+    db = isolated_app_database
+    att, k1 = _ready(client, db, store)
+    k2 = k1 + "-copy"
+    db.message_attachments.insert_one({**_row(db, att), "storage_key": k2})
+    sub = _run(db, lambda m: evidence.submit(m, att, storage_key=k1))
+    assert _verdict(db, att, state=state, submission_id=sub["submission_id"]) is True
+    rows = {r["storage_key"]: r for r in db.message_attachments.find({"id": att}, {"_id": 0})}
+    assert {k: r["scan_state"] for k, r in rows.items()} == {k1: state, k2: state}    # every copy takes the answer
+    other = rows[k2]["scan_result"]
+    assert "sha256" not in other                                                    # no digest of k1's bytes on k2
+    assert other["evidence"]["bound"] is False and other["evidence"]["reason"] == "other_copy"
+    assert other["evidence"]["storage_key"] is None and other["evidence"]["submission_id"] is None
+    mine = rows[k1]["scan_result"]
+    assert mine["evidence"]["bound"] is True and mine["evidence"]["storage_key"] == k1
+    assert mine.get("sha256") == (SHA if state == "infected" else None)
+
+
+def test_a_delayed_clean_verdict_never_replaces_one_on_a_newer_object(client, isolated_app_database, both_on, store,
+                                                                      monkeypatch):
+    """4972799270: the answer on the first object is bound (its object is still current), and then, before it is
+    written, the object is replaced, submitted and found clean. The delayed answer must not replace the newer one: it
+    is bound again, finds its object gone, and moves nothing."""
+    db = isolated_app_database
+    att, key = _ready(client, db, store)
+    first = _submit(db, att)
+    real, newer = evidence.bind, []
+
+    async def bind(m, attachment_id, **kwargs):
+        found = await real(m, attachment_id, **kwargs)
+        if not newer:   # once: everything a newer object's answer does, after the first answer's bind
+            newer.append(None)
+            store.put(key, b"%PDF-1.4 replaced\n")
+            second = await evidence.submit(m, att)
+            newer.append(second["submission_id"])
+            assert await attachment_scan.record_result(m, att, state="clean", scanner="test-stub",
+                                                       submission_id=second["submission_id"])
+        return found
+    monkeypatch.setattr(evidence, "bind", bind)
+    answered = _verdict(db, att, submission_id=first["submission_id"])
+    row = _row(db, att)
+    assert row["scan_state"] == "clean" and row["scan_result"]["evidence"]["submission_id"] == newer[1], row
+    assert _run(db, lambda m: evidence.still_bound(m, row)) is True                # the newer verdict holds
+    assert answered is False
+    last = row["scan_verdicts"][-1]
+    assert (last["evidence"]["submission_id"], last["evidence"]["reason"]) == (first["submission_id"], "object_changed")
+
+
+def test_an_unavailable_answer_for_a_file_with_no_state_is_written_once(isolated_app_database, monkeypatch):
+    """minor-1: one write gives a copy with no state its answer. The legacy move used to come first, and the next move
+    (pending or unavailable) then matched the copy it had just answered: a second write for one answer."""
+    _switches(monkeypatch)
+    db = isolated_app_database
+    db.message_attachments.insert_one({"id": "f-legacy", "status": "uploaded"})
+    matched = []
+
+    async def go(m):
+        async def seen(where, update, done):
+            matched.append(done.matched_count)
+        return await attachment_scan.record_result(_Watched(m, seen), "f-legacy", state="unavailable",
+                                                   scanner="test-stub")
+    assert _run(db, go) is True
+    assert sum(matched) == 1, matched
+    row = _row(db, "f-legacy")
+    assert row["scan_state"] == "unavailable" and row["scan_legacy"] is True
+
+
 def test_a_read_is_pinned_only_to_a_version_of_its_own_copy_with_both_switches_on(monkeypatch):
     ev = {"bound": True, "identity_kind": "version", "storage_key": "k-1", "storage_version": "v1"}
     row = {"scan_state": "clean", "storage_key": "k-1", "scan_result": {"state": "clean", "evidence": ev}}
