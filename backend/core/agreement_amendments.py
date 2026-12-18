@@ -647,16 +647,24 @@ async def _void_guardian_draft(db, request: Dict[str, Any], record: Dict[str, An
     requests = db[DOCUMENT_REQUESTS_COLLECTION]
     clock = datetime.now(timezone.utc)
     claim_id = uuid.uuid4().hex
+    # A draft that reads "completed" because a guardian signed, but whose copies all ended with none counted (a signed
+    # copy that failed its check: guardian_attention, no consent), has ended at DocuSign only. It is still staff's to
+    # end, as the copies_ended branch below does; refused here, the change could never be proposed again
+    # (CodeRabbit 4971749768 on #2095).
+    uncounted = {"local_status": "completed", "guardian_attention": {"$exists": True},
+                 fanout.CONSENT_FIELD: {"$exists": False}}
     took = await requests.update_one(
-        {**scope, "local_status": {"$nin": list(FINAL_HERE)},
-         "$and": [{"$or": [{VOID_CLAIM: {"$exists": False}},
+        {**scope,
+         "$and": [{"$or": [{"local_status": {"$nin": list(FINAL_HERE)}}, uncounted]},
+                  {"$or": [{VOID_CLAIM: {"$exists": False}},
                            {f"{VOID_CLAIM}.at": {"$lt": (clock - timedelta(seconds=VOID_CLAIM_SECONDS)).isoformat()}}]},
                   {"$or": [{fanout.SEND_CLAIM: {"$exists": False}},
                            {f"{fanout.SEND_CLAIM}.at": {"$lt": (clock - envelopes.CLAIM_STALE_AFTER).isoformat()}}]}]},
         {"$set": {VOID_CLAIM: {"id": claim_id, "at": clock.isoformat(), "by_user_id": user.get("id")}}})
     if took.matched_count != 1:
-        now_row = await requests.find_one(scope, {"_id": 0, "local_status": 1}) or {}
-        raise HTTPException(409, DRAFT_ENDED if now_row.get("local_status") in FINAL_HERE else GUARDIAN_DRAFT_BUSY)
+        ended = await requests.find_one({**scope, "local_status": {"$in": list(FINAL_HERE)}, "$nor": [uncounted]},
+                                        {"_id": 1})
+        raise HTTPException(409, DRAFT_ENDED if ended else GUARDIAN_DRAFT_BUSY)
     mine = {**scope, f"{VOID_CLAIM}.id": claim_id}
     try:
         draft = await requests.find_one(mine, {"_id": 0, "guardian_attention": 1, fanout.CONSENT_FIELD: 1}) or {}

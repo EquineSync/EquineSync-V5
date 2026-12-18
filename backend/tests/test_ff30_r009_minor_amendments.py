@@ -454,6 +454,35 @@ def test_a_draft_whose_copies_all_ended_with_none_counted_is_ended_by_staff(mino
     minor(scenario)
 
 
+def test_a_draft_left_completed_by_a_signed_copy_that_failed_its_check_is_ended_by_staff(minor, monkeypatch):
+    # CodeRabbit 4971749768 on #2095: with signed copies checked, a draft reads "completed" as soon as a guardian signs.
+    # If that copy then fails its check and every other copy has ended, none counts (guardian_attention), and the
+    # draft stays "completed". The void refused it as ended already, so the change could never be proposed again.
+    async def scenario(db, as_):
+        from core import docusign_signed_copies as signed_copies
+        monkeypatch.setattr(signed_copies, "enabled", lambda env=None: True)
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                json={})).status_code == 200
+        mom_copy, dad_copy = fanout.child_id(new_id, "mom"), fanout.child_id(new_id, "dad")
+        await db[REQUESTS].update_one({"id": mom_copy}, {"$set": {signed_copies.FIELD: {"state": signed_copies.FAILED}}})
+        await sign_copy(db, new_id, "mom", "2026-12-16T09:00:00+00:00")
+        await db[REQUESTS].update_one({"id": dad_copy}, {"$set": {"status": "declined", "local_status": "declined"}})
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "completed" and draft.get("guardian_attention") \
+            and not draft.get("guardian_consent"), draft
+        r = await (await as_("mgr")).post(f"{STAFF}/2/void-draft")
+        assert r.status_code == 200, r.text
+        assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"]
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+        audit = await db.audit_log.find_one({"action": "agreement_amendment.draft_voided"}, {"_id": 0})
+        assert audit["metadata"]["docusign"] == "copies_ended"
+        assert (await propose(as_, db)).status_code == 200
+    minor(scenario)
+
+
 # ------------------------------------------------------------------ notices
 
 def test_each_deciding_guardian_is_told_once_directly_and_the_minor_never(minor):
