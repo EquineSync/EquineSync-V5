@@ -283,7 +283,10 @@ def test_a_billing_or_provider_draft_naming_a_lost_record_still_opens(lost, case
         pending = lose(lost, store, case, name)
         if pending is not None:
             await pending
-        await recovery.validate_subject_fields(store, actor, row, payload)   # opening: the lock raised here
+        try:
+            await recovery.validate_subject_fields(store, actor, row, payload)   # opening: the lock raised here
+        except HTTPException as refused:
+            pytest.fail(f"opening the draft was refused ({refused.status_code}): the lock")
     direct(run)
 
 
