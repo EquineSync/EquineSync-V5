@@ -399,3 +399,48 @@ test("a decision answered after the list names a newer change gives way to it", 
   expect(review).toBeInTheDocument();
   expect(review).toHaveFocus();
 });
+
+// PR C2b: a minor's agreement is decided by any one of its verified guardians, never the minor (the read's by_guardian).
+const GUARDIAN = { ...PROPOSAL, by_guardian: true };
+
+test("a guardian reads that any of the child's guardians may decide, and that a guardian signs", async () => {
+  await review(GUARDIAN);
+  expect(screen.getByText("Any of the child's guardians may decide this change, and the first decision counts.")).toBeInTheDocument();
+  expect(screen.getByText("It would take effect Dec 24, 2026, or the day a guardian signs the updated agreement if that's later.")).toBeInTheDocument();
+  expect(screen.getByText("The text signed (version 1)")).toBeInTheDocument();
+  expect(screen.getByText(/Nothing changes until a guardian signs the updated agreement\./)).toBeInTheDocument();
+  expect(screen.queryByText(/you sign/)).not.toBeInTheDocument();
+});
+
+test("with sending live, a guardian reads that each guardian is sent it and the first signature counts", async () => {
+  await review({ ...GUARDIAN, signing_live: true });
+  expect(screen.getByText(/The barn will send each guardian the updated agreement to sign by email; the first signature counts\./)).toBeInTheDocument();
+  api.post.mockResolvedValue({ data: { accepted: true } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
+  expect(toast.success).toHaveBeenCalledWith("Approved. The barn will send each guardian the updated agreement to sign by email.");
+});
+
+test.each([
+  [true, "Approve the change", "You approved this change. Nothing changes until a guardian signs the updated agreement."],
+  [false, "Decline the change", "You declined this change. The signed agreement stays as it is."],
+])("a guardian's saved decision (accept %s) is said in a guardian's words", async (accept, button, outcome) => {
+  api.post.mockResolvedValue({ data: { accepted: accept } });
+  await review(GUARDIAN);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: button })); });
+  expect(screen.getByText(outcome)).toBeInTheDocument();
+});
+
+test("a guardian whose change another guardian decided first is told so", async () => {
+  await review(GUARDIAN);
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: "This version is not waiting for a decision." } } });
+  api.get.mockRejectedValue({ response: { status: 404, data: { detail: "Nothing is waiting for your decision." } } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Approve the change" })); });
+  expect(screen.getByText("This change is no longer waiting for your decision. Another of the child's guardians may have decided it."))
+    .toBeInTheDocument();
+});
+
+test("a guardian whose change's date passed reads that the signed agreement stands", async () => {
+  await review({ ...GUARDIAN, approvable: false });
+  expect(screen.getByText("This change can no longer be approved: its date has passed. You can decline it; the signed agreement stands."))
+    .toBeInTheDocument();
+});

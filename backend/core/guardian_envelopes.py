@@ -60,6 +60,9 @@ log = logging.getLogger(__name__)
 PARENT_FIELD = "guardian_envelope_of"
 FANOUT_FIELD = "guardian_fanout"
 CONSENT_FIELD = "guardian_consent"
+# Held on the request while a send of its copies runs (routes/docusign_sending._send_to_guardians), so an amendment
+# draft's void (core/agreement_amendments._void_guardian_draft) never reads "no copy out" just before one goes.
+SEND_CLAIM = "guardian_send_claim"
 ROLE_FIELD = "guardian_copy"          # counted | superseded | voided | open
 VOID_FIELD = "guardian_void"
 COUNTED, SUPERSEDED, VOIDED, OPEN, NOT_COUNTED = "counted", "superseded", "voided", "open", "not_counted"
@@ -82,11 +85,14 @@ def child_id(parent_id: str, guardian_user_id: str) -> str:
 
 
 def child_row(parent: Dict[str, Any], guardian_user_id: str, signer_ids: List[str]) -> Dict[str, Any]:
+    # An amendment's draft gives each copy its `amendment` block, so every copy prints the change's cover page
+    # (docusign_envelopes.amendment_cover). Never `amends_request_id`: a copy completing isn't the amendment signed.
     keep = ("barn_id", "template_id", "document_type", "display_name", "workflow_kind", "provider",
             "subject_user_id", "subject_student_profile_id", "minor_status", "launch_behavior", "expires_at",
             "guardian_guard_workflow", "guardian_guard_scope_reference", "guardian_guard_policy_version")
     now = _now()
-    return {**{k: parent.get(k) for k in keep}, "id": child_id(parent["id"], guardian_user_id),
+    amendment = {"amendment": parent["amendment"]} if parent.get("amendment") else {}
+    return {**{k: parent.get(k) for k in keep}, **amendment, "id": child_id(parent["id"], guardian_user_id),
             PARENT_FIELD: parent["id"], "guardian_user_id": guardian_user_id,
             "signer_roles": ["facility_countersigner", "guardian"] if len(signer_ids) > 1 else ["guardian"],
             "required_signer_user_ids": signer_ids, "required_signer_count": len(signer_ids),
@@ -213,8 +219,12 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             raced.append(gid)
             continue
         try:
+            # With no text to send (a send refused before any copy goes, while a copy's earlier attempt may have
+            # reached DocuSign), a copy is only looked up: found, it is recorded; none there, its attempt is settled
+            # and the refusal stands (docusign_envelopes.send, ``refused``; CodeRabbit on #2095).
             await envelopes.send(db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
-                                 send_mode=send_mode, extra_update={}, env=env, new_envelope_refused=new_envelope_refused)
+                                 send_mode=send_mode, extra_update={}, env=env, new_envelope_refused=new_envelope_refused,
+                                 refused=new_envelope_refused if text_row is None else None)
             sent.append(gid)
             new.append(gid)
         except envelopes.SendRefused as refusal:
@@ -306,6 +316,57 @@ async def drain() -> None:
     import asyncio
     while _tasks:
         await asyncio.gather(*list(_tasks), return_exceptions=True)
+
+
+async def verified_guardians(db, *, doc: Dict[str, Any], student: Dict[str, Any], action: str,
+                            expected_state_token: Optional[str] = None) -> Dict[str, Any]:
+    """Every verified guardian of the request's student (founder, 28 Oct): the student's active guardian links, plus
+    anyone the request names, never the minor, each checked by the guardian guard on its own. Send uses it for whom
+    each copy goes to (routes/docusign_sending), and an amendment for who decides (core/agreement_amendments), so the
+    two never drift. Returns ``verified`` (in order), ``candidates``, the ``workflow`` and the ``last_gate``.
+
+    A guardian withheld from notices about this student by a protected report (HLF-115, C48:
+    safeguarding.guardian_notice_exceptions) is neither a candidate nor verified: never told, never deciding, sent no
+    copy, as every message path leaves them out (the lead's review of #2095, 7823962284). They aren't gated either, so
+    with only withheld guardians left a refusal reads as when nobody passes the guard. A read of those reports that
+    fails raises (PyMongoError), so send and propose refuse, and reads treat it as nobody deciding."""
+    from core.minor_safety import DECISION_ALLOW, guardian_minor_workflow_gate, load_guardian_minor_authority_rows
+    from core.safeguarding import guardian_notice_exceptions
+    from routes.document_signatures import _document_guard_workflow
+    workflow = doc.get("guardian_guard_workflow") or _document_guard_workflow(doc.get("document_type"))
+    links, consents = await load_guardian_minor_authority_rows(
+        db, barn_id=doc["barn_id"], student_profile_ids=[student.get("id")], workflow=workflow)
+    linked = [str(link.get("guardian_user_id")) for link in links
+              if link.get("status") == "active" and link.get("guardian_user_id")]
+    named = [str(u) for u in doc.get("required_signer_user_ids") or []]
+    minor_ids = {str(doc.get("subject_user_id") or ""), str(student.get("user_id") or "")}
+    everyone = [g for g in dict.fromkeys(linked + named) if g and g not in minor_ids]
+    withheld = {str(g) for g in await guardian_notice_exceptions(db, student.get("id")) if g}
+    candidates = [g for g in everyone if g not in withheld]
+    verified, last_gate = [], None
+
+    def guard(participants: List[str]) -> Dict[str, Any]:
+        return guardian_minor_workflow_gate(
+            workflow=workflow, students=[student], guardian_links=links, workflow_consents=consents,
+            barn_id=doc["barn_id"], participant_user_ids=participants,
+            scope_reference=doc.get("guardian_guard_scope_reference") or f"document_request:{doc['id']}",
+            policy_version=doc.get("guardian_guard_policy_version") or f"{doc.get('document_type')}-v1",
+            expected_state_token=expected_state_token, require_guardian_participant=True, action=action)
+
+    for gid in everyone:
+        if gid in withheld:
+            continue
+        gate = guard([gid])
+        last_gate = gate
+        # The guard must name this person as a qualifying guardian: an "allow" with nobody qualifying (a student now
+        # an adult) is not one.
+        qualifying = [str(q) for q in gate.get("qualifying_guardian_user_ids") or []]
+        if gate["decision"] == DECISION_ALLOW and gid in qualifying:
+            verified.append(gid)
+    if last_gate is None and everyone:
+        # Only withheld guardians: the guard answers as for nobody, so a refusal reads as when none passes it.
+        last_gate = guard([])
+    return {"verified": verified, "candidates": candidates, "workflow": workflow, "last_gate": last_gate}
 
 
 async def _still_verified(db, parent: Dict[str, Any], guardian_user_id: Optional[str]) -> bool:

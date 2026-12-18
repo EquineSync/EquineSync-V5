@@ -488,3 +488,55 @@ test("what changes keeps its line breaks on the staff panel", async () => {
     && el.textContent === "What changes: Board moves to the 5th.\nTurnout is unchanged.");
   expect(shown).toHaveClass("whitespace-pre-wrap");
 });
+
+// PR C2b: a minor's agreement is decided by any one of its verified guardians (the staff read's by_guardians).
+const guardianRecord = (...versions) => ({ data: { ...record(...versions).data, by_guardians: true } });
+
+test("a minor's agreement says a guardian decides, never the signer", async () => {
+  const waiting = { ...proposed };
+  const versions = guardianRecord(v1, waiting, { ...proposed, number: 3, status: "declined" }).data;
+  routeGets({ data: { ...versions, pending: { ...waiting, signer_told: false, signer_can_open: true } } });
+  await open();
+  expect(screen.getByText(/^Waiting for a guardian's decision\./)).toBeInTheDocument();
+  expect(screen.getByText("Declined by a guardian")).toBeInTheDocument();
+  expect(screen.getByText("Not every guardian who decides was told in the app. Tell them another way, or withdraw it and propose again."))
+    .toBeInTheDocument();
+  expect(screen.queryByText(/signer/)).not.toBeInTheDocument();
+  cleanup();
+  routeGets({ data: { ...versions, pending: { ...waiting, signer_told: true, signer_can_open: false } } });
+  await open();
+  // The owner's Q2 (7804555541): every verified guardian decides as a parent, whatever their role here, so only the
+  // guardian check and an account that can sign in here leave none (CodeRabbit on #2095).
+  expect(screen.getByText("None of the child's guardians passes the guardian check with an account that can sign in "
+    + "here now, so none can approve this change. Withdraw it.")).toBeInTheDocument();
+  expect(screen.queryByText(/signer/)).not.toBeInTheDocument();
+});
+
+test("a minor's agreement says a change waits for a guardian, and proposing one says so", async () => {
+  routeGets(guardianRecord(v1, { ...proposed }));
+  await open();
+  expect(screen.getByText("A change waits for a guardian's decision. Withdraw it to propose another.")).toBeInTheDocument();
+  cleanup();
+  routeGets(guardianRecord(v1));
+  await open();
+  await act(async () => { fireEvent.click(proposeButton()); });
+  expect(screen.getByLabelText("What changes, for the guardians")).toBeInTheDocument();
+  routeGets(guardianRecord(v1, { ...proposed }));
+  api.post.mockResolvedValue({ data: {} });
+  fireEvent.change(screen.getByLabelText("Takes effect on"), { target: { value: "2026-12-24" } });
+  fireEvent.change(screen.getByLabelText("What changes, for the guardians"), { target: { value: "Board moves." } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Propose change" })); });
+  expect(screen.getByText("Proposed. It waits for a guardian's decision.")).toBeInTheDocument();
+});
+
+test("a minor's amendment draft says a guardian approved it, and a guardian's decline lapses it", () => {
+  const draft = { id: "doc_req_2", display_name: "Boarding agreement", local_status: "draft", amends_request_id: "req-1",
+    signer_roles: ["guardian", "subject", "facility_countersigner"], amendment: { number: 2, effective_from: "2026-12-24" } };
+  render(<AgreementAmendments enabled request={draft} />);
+  expect(screen.getByText("Change 1 to a signed agreement, approved by a guardian. Once signed, it takes effect Dec 24, 2026, or the day it's signed if that's later."))
+    .toBeInTheDocument();
+  cleanup();
+  render(<AgreementAmendments enabled request={{ ...draft, local_status: "declined" }} />);
+  expect(screen.getByText("Change 1 to a signed agreement. Lapsed: a guardian declined its draft. The signed agreement stands."))
+    .toBeInTheDocument();
+});
