@@ -656,6 +656,70 @@ async def require_horse_here(db, user, barn, horse_id):
         fail(404, "recovery_denied", "This recovery context is unavailable.")
 
 
+async def _horse_here(db, user, row, horse_id):
+    await require_horse_here(db, user, row["barn_id"], horse_id)
+
+
+# Add forms (the lead on #1700, 18 Dec 2026, 7825164368, item 2): a reference a barn-wide form's draft names is asked
+# only of a save that newly names it (it differs from the snapshot it replaces, or there is none), never on opening,
+# reading, export or restore; each command still asks on submit. One table, read by refuse_a_new_name and skipped by
+# validate_subject_fields. Horses first; staff, billing and provider follow, one PR each.
+NEW_NAME_REFERENCES = {adapter: {"horse_id": _horse_here} for adapter in (
+    "quick_add_incident", "quick_add_lesson", "quick_add_training", "quick_add_training_plans",
+    "invoice_composer", "message_composer")}
+
+
+def _named(snapshot, field):
+    form = (snapshot or {}).get("form")
+    return form.get(field) if isinstance(form, dict) else None
+
+
+def _withhold_quick_items(payload):
+    """The invoice composer's own fields: a line added from the barn's quick items (``catalog_item_id``) had its
+    description and price filled from the barn's list, and the held create repeats them; both are withheld. The line
+    keeps its id, quantity and dates, the held create its request id, so a pending create is still reconciled."""
+    def own(line, blank):
+        if not isinstance(line, dict) or not line.get("catalog_item_id"):
+            return line
+        return {key: value for key, value in line.items() if key not in ("description", "unit_amount")} | blank
+    released = dict(payload)
+    if isinstance(released.get("lines"), list):
+        released["lines"] = [own(line, {"description": "", "unit_amount": ""}) for line in released["lines"]]
+    held = released.get("pendingCreate")
+    body = held.get("body") if isinstance(held, dict) else None
+    if isinstance(body, dict) and isinstance(body.get("items"), list):
+        released["pendingCreate"] = {**held, "body": {**body, "items": [own(item, {}) for item in body["items"]]}}
+    return released
+
+
+# What a barn-wide draft can hold that the barn supplied, withheld once a reference it names is lost (the same ruling:
+# FD-27 lets a person keep their own input). The other adapters in NEW_NAME_REFERENCES hold only their person's input.
+BARN_SUPPLIED = {"invoice_composer": _withhold_quick_items}
+
+
+async def a_reference_is_lost(db, user, row, payload):
+    """Whether a reference this draft names is one its person may no longer name (the check a new save would make)."""
+    for field, check in NEW_NAME_REFERENCES.get(row["adapter"], {}).items():
+        value = _named(payload, field)
+        if value and value != "__none__":
+            try:
+                await check(db, user, row, value)
+            except HTTPException as exc:
+                if exc.status_code in (403, 404):
+                    return True
+                raise
+    return False
+
+
+async def own_input(db, user, row, payload):
+    """The snapshot as it may be released: whole, or, once a reference it names is lost, without what the barn
+    supplied. Opening, reading and export release this; the stored copy is not rewritten."""
+    withhold = BARN_SUPPLIED.get(row["adapter"])
+    if withhold is None or not await a_reference_is_lost(db, user, row, payload):
+        return payload
+    return withhold(payload)
+
+
 async def refuse_a_new_name(db, user, row, previous, payload):
     """FD-27 for a save (the lead on #1700, 17 Dec, 7809720224): a new snapshot may not newly name a record the person
     may no longer act on. Asked only when the name changes from the snapshot it replaces, so a draft from before a
@@ -664,10 +728,13 @@ async def refuse_a_new_name(db, user, row, previous, payload):
     (``service_request_fence.decision_clause``), and one it can't reach is answered as an id that does not exist. The
     service-request editor's horse is asked as it was on every save before, in the barn, unfenced and then
     ``authorize_horse`` (a lease that ended, for one), but only when it is a new name; ``create_preflight`` still
-    refuses the request itself."""
+    refuses the request itself. The barn-wide forms in ``NEW_NAME_REFERENCES`` are asked the same way."""
     def named(snapshot, field="target_id"):
-        form = (snapshot or {}).get("form")
-        return form.get(field) if isinstance(form, dict) else None
+        return _named(snapshot, field)
+    for field, check in NEW_NAME_REFERENCES.get(row["adapter"], {}).items():
+        value = named(payload, field)
+        if value and value != "__none__" and value != named(previous, field):
+            await check(db, user, row, value)
     if row["adapter"] == SERVICE_REQUEST_EDITOR:
         horse_id = named(payload, "horse_id")
         if not horse_id or horse_id == "__none__" or horse_id == named(previous, "horse_id"):
@@ -695,8 +762,10 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
     if row["adapter"] in recovery_provider_editors.FIELDS:
         await recovery_provider_editors.validate_references(db, user, payload, row["adapter"])
         return
-    # The service-request editor's horse is asked only of a new name (refuse_a_new_name), never on opening.
-    if horse_id and horse_id != "__none__" and row["adapter"] != SERVICE_REQUEST_EDITOR:
+    # The service-request editor's horse, and the horse of a barn-wide form in NEW_NAME_REFERENCES, are asked only of a
+    # new name (refuse_a_new_name), never on opening.
+    if (horse_id and horse_id != "__none__" and row["adapter"] != SERVICE_REQUEST_EDITOR
+            and "horse_id" not in NEW_NAME_REFERENCES.get(row["adapter"], {})):
         await require_horse_here(db, user, barn, horse_id)
     adapter = row["adapter"]
     if adapter == CARE_PLAN_CHANGE:
@@ -838,11 +907,21 @@ class RecoveryStore:
         await validate_subject_fields(self.db, user, row, payload)
         from core.recovery_source_dependencies import record_snapshot_sources
         await record_snapshot_sources(self.db, row, payload)
+        snapshot = row.get("snapshot")
+        released = await own_input(self.db, user, row, payload)
+        if released is not payload:
+            # Re-encrypted under the same per-draft key with a fresh nonce, as core/recovery_intake_redaction stores a
+            # redacted copy; this one is not stored, so the full copy is back once the reference is.
+            nonce = secrets.token_bytes(12)
+            cipher = AESGCM(key).encrypt(nonce, canonical(released), snapshot_aad(row, snapshot["revision"]))
+            snapshot = {**snapshot, "nonce_b64": b64(nonce), "ciphertext_b64": b64(cipher)}
         # The write the stored snapshot came from: the server may re-encrypt a snapshot it redacted
         # (core/recovery_intake_redaction), so a client recognises its own lost-response write by this id.
         last = row.get("last_write") or {}
         snapshot_write_id = last.get("write_id") if row.get("snapshot") and (last.get("receipt") or {}).get("revision") == row["snapshot"].get("revision") else None
-        return {**{k: row.get(k) for k in ("draft_id", "adapter", "subject_id", "record_id", "source_version", "schema_version", "revision", "snapshot", "updated_at")},
+        return {**{k: row.get(k) for k in ("draft_id", "adapter", "subject_id", "record_id", "source_version",
+                                           "schema_version", "revision", "updated_at")},
+                "snapshot": snapshot,
                 "snapshot_write_id": snapshot_write_id,
                 "binding": binding_for(row), "key_b64": b64(key), "retention_policy_id": row["retention_policy_id"]}
 
