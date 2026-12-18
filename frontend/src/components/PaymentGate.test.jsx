@@ -1,6 +1,6 @@
 // Founder, 10 Nov 2026: a self-serve horse owner who has not paid reaches billing and settings only.
 import React from "react";
-import { render, renderHook, screen } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import PaymentGate, { useRefreshWhenPaid } from "./PaymentGate";
@@ -77,6 +77,25 @@ test("a workspace read-only after its free period is re-read once a paid plan re
   expect(refreshMe).toHaveBeenCalledTimes(before);
   rerender({ row: PAID_PLAN });
   expect(refreshMe).toHaveBeenCalledTimes(before + 1);
+});
+
+// CodeRabbit on #2089: the paid row can arrive while the first re-read is still out. Two reads at once, and the first
+// to answer changes the session's version, so AuthContext.refreshMe drops the other's answer: when the first (begun
+// before the payment) answered first, the paid read was dropped and the banner stayed. The reads now go one at a time,
+// and a row that changes meanwhile asks for one more read once the first has answered.
+test("a paid row that arrives while the first re-read is out is read again once that read answers", async () => {
+  const answers = [];
+  const refreshMe = jest.fn(() => new Promise((resolve) => answers.push(resolve)));
+  useAuth.mockReturnValue({ user: { id: "o", payment_required: false, free_period_read_only: true }, refreshMe });
+  const { rerender } = renderHook(({ row }) => useRefreshWhenPaid(row?.status, row),
+    { initialProps: { row: ENDED_FREE_PERIOD } });
+  expect(refreshMe).toHaveBeenCalledTimes(1);
+  rerender({ row: PAID_PLAN });
+  expect(refreshMe).toHaveBeenCalledTimes(1);   // not a second read beside the first
+  await act(async () => { answers[0](null); });
+  expect(refreshMe).toHaveBeenCalledTimes(2);   // the paid row's read, after the first answered
+  await act(async () => { answers[1](null); });
+  expect(refreshMe).toHaveBeenCalledTimes(2);
 });
 
 test("an account that need not pay is not re-read", () => {
