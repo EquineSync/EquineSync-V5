@@ -520,6 +520,25 @@ def test_a_scan_answer_reaches_every_pending_copy(isolated_app_database, monkeyp
     assert [r["scan_state"] for r in db.message_attachments.find({"id": "f-two"})] == ["clean", "clean"]
 
 
+def test_the_participant_conversation_reads_every_copy_of_a_file_before_it_judges_them(client, isolated_app_database,
+                                                                                       monkeypatch):
+    """4972799303: copies of one file are judged by id after every copy is read. Fifty-one copies of one file (fifty
+    still pending, one sent before the gate) must not push another file out of the conversation, and a withheld copy
+    still withholds its file."""
+    from test_participant_inbox_reads import BARN as INBOX_BARN, headers, seed
+    _switches(monkeypatch, RECHECK, attachment_scan.GATE)
+    db = seed(isolated_app_database)
+    files = [{"id": i, "filename": f"{i}.pdf", "mime_type": "application/pdf", "byte_size": 10} for i in ("a", "b", "c")]
+    db.messages.update_one({"id": "incoming-owner"}, {"$set": {"attachments": files}})
+    base = {"message_id": "incoming-owner", "barn_id": INBOX_BARN, "status": "uploaded"}
+    a, b, c = ({**base, **f} for f in files)
+    db.message_attachments.insert_many([*({**a, "scan_state": "pending"} for _ in range(50)), dict(a), dict(b), dict(c),
+                                        {**c, "withheld": {"at": "2026-12-18T00:00:00+00:00", "by": "management"}}])
+    view = client.get("/api/messages/conversations/incoming-owner", headers=headers("owner", "horse_owner"))
+    assert view.status_code == 200, view.text
+    assert view.json()["messages"][0]["attachments"] == [files[0], files[1], {"id": "c", "withheld": True}]
+
+
 # ---------------- Review 3: reading back after a failed transaction ----------------
 
 def _commit_aborts(monkeypatch):
