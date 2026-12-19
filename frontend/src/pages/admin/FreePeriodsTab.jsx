@@ -121,7 +121,7 @@ const reasonProblem = (reason) => {
   return length < 10 || length > 500 ? "The reason needs 10 to 500 characters." : null;
 };
 
-// The buttons under a write: Review, then Send (or Send again, once an answer was lost or step-up was asked), and
+// The buttons under a write: Review, then Send (or Send Again, once an answer was lost or step-up was asked), and
 // Discard for a request whose answer was lost. Change goes back to the fields; Review drops a request kept from before
 // (each form's review sets body: null), so what is sent is what was reviewed. A press swaps its button for the next one, so focus that went with it
 // is put on the first of the new ones.
@@ -142,7 +142,7 @@ function Actions({ write, review, sendLabel, onSend, words }) {
       {!kept.reviewing ? <button type="button" className={button} onClick={review}>Review</button> : (
         <>
           <button type="button" className={button} disabled={kept.busy} onClick={onSend}>
-            {kept.busy ? "Sending…" : again ? "Send again" : sendLabel}
+            {kept.busy ? "Sending…" : again ? "Send Again" : sendLabel}
           </button>
           {!locked && <button type="button" className={button} onClick={() => write.set({ reviewing: false, notice: null })}>Change</button>}
           {kept.unknown && !kept.busy && <button type="button" className={button} onClick={() => write.discard(words)}>Discard</button>}
@@ -183,7 +183,7 @@ function GrantForm({ entry, onWrite, onChanged }) {
   return (
     <form className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-free-periods-grant"
           onSubmit={(event) => event.preventDefault()}>
-      <div className="text-[13.5px] text-equinesync-graphite mb-1">Give a free period</div>
+      <div className="text-[13.5px] text-equinesync-graphite mb-1">Give a Free Period</div>
       <div className="text-[12px] text-equinesync-graphite/65 mb-3">
         A barn plan or a trainer plan, free until the end you choose. The reason is kept in the billing log.
       </div>
@@ -255,7 +255,7 @@ function EndDateForm({ period, entry, onWrite, onChanged }) {
   return (
     <form className="mt-4 border-t border-equinesync-graphite/10 pt-3" data-testid="admin-billing-free-periods-end-date"
           onSubmit={(event) => event.preventDefault()}>
-      <div className="text-[13px] text-equinesync-graphite mb-2">Move its end</div>
+      <div className="text-[13px] text-equinesync-graphite mb-2">Move Its End</div>
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <label className={label} htmlFor={`free-period-new-end-${period.id}`}>New end (UTC)</label>
@@ -303,7 +303,7 @@ function EndForm({ period, entry, onWrite, onChanged }) {
   return (
     <form className="mt-4 border-t border-equinesync-graphite/10 pt-3" data-testid="admin-billing-free-periods-end"
           onSubmit={(event) => event.preventDefault()}>
-      <div className="text-[13px] text-equinesync-graphite mb-2">End it now</div>
+      <div className="text-[13px] text-equinesync-graphite mb-2">End It Now</div>
       <label className={label} htmlFor={`free-period-end-reason-${period.id}`}>Reason</label>
       <input id={`free-period-end-reason-${period.id}`} className={input} value={fields.reason || ""} maxLength={500}
              disabled={locked || kept.reviewing}
@@ -315,7 +315,7 @@ function EndForm({ period, entry, onWrite, onChanged }) {
         </div>
       )}
       <div className="mt-3">
-        <Actions write={write} review={review} sendLabel="End it now" words={words}
+        <Actions write={write} review={review} sendLabel="End It Now" words={words}
                  onSend={() => write.send(`${LIST}/${encodeURIComponent(period.id)}/end`, body, words)} />
       </div>
       <Problem text={kept.problem} />

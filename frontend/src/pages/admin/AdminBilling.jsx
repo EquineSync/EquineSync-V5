@@ -49,7 +49,7 @@ const TABS = [
   { key: "events", label: "Webhook events", Icon: Activity },
   { key: "dunning", label: "Dunning", Icon: AlertTriangle },
   { key: "kyc", label: "KYC & payouts", Icon: Landmark },
-  { key: "free-periods", label: "Free periods", Icon: CalendarClock },
+  { key: "free-periods", label: "Free Periods", Icon: CalendarClock },
 ];
 
 const PAY_STATUSES = ["", "paid", "open", "draft", "uncollectible", "void"];

@@ -229,7 +229,7 @@ test("a step-up refusal keeps the request, and Send again sends the same body", 
   await press(form, "Send");
   await waitFor(() => expect(noticeOf(form)).toHaveTextContent(
     "Enter your authenticator code in the box that opened, then press Send again. Nothing was sent yet."));
-  await press(form, "Send again");
+  await press(form, "Send Again");
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(sent(1)).toEqual(sent(0));
 });
@@ -246,7 +246,7 @@ test("an answer that was lost keeps the request and its fields as they were; Sen
   expect(within(form).getByLabelText("Plan")).toBeDisabled();
   expect(within(form).queryByRole("button", { name: "Change" })).toBeNull();   // its request cannot be changed now
   expect(within(form).getByLabelText("Reason")).toHaveValue("Pilot facility for the spring");
-  await press(form, "Send again");
+  await press(form, "Send Again");
   await waitFor(() => expect(noticeOf(form)).toHaveTextContent("Nothing changed: this free period was already given."));
   expect(sent(1)).toEqual(sent(0));
   expect(within(form).getByLabelText("Reason")).not.toBeDisabled();
@@ -272,7 +272,7 @@ test("ending it now sends the reason; a refusal is shown in the server's words a
   const form = within(detail).getByTestId(tid("end"));
   await userEvent.type(within(form).getByLabelText("Reason"), "The pilot finished early");
   await press(form, "Review");
-  await press(form, "End it now");
+  await press(form, "End It Now");
   await waitFor(() => expect(noticeOf(form)).toHaveTextContent("server words for free_period_changed"));
   expect(sent(0)).toEqual({ url: `${detailUrl(barnPeriod.id)}/end`, body: { reason: "The pilot finished early" } });
   expect(within(form).getByLabelText("Reason")).not.toBeDisabled();
@@ -284,9 +284,9 @@ test("an unconfirmed write (503) is a lost answer, not a refusal", async () => {
   const form = within(detail).getByTestId(tid("end"));
   await userEvent.type(within(form).getByLabelText("Reason"), "The pilot finished early");
   await press(form, "Review");
-  await press(form, "End it now");
+  await press(form, "End It Now");
   await waitFor(() => expect(noticeOf(form)).toHaveTextContent("The answer was lost, so it may or may not have ended."));
-  expect(within(form).getByRole("button", { name: "Send again" })).toBeInTheDocument();
+  expect(within(form).getByRole("button", { name: "Send Again" })).toBeInTheDocument();
 });
 
 test("an answer that arrives after the tab was left is still shown when it is opened again", async () => {
@@ -326,7 +326,7 @@ test("a refusal after a lost answer leaves the request as possibly written, and 
   await press(form, "Send");
   await waitFor(() => expect(noticeOf(form)).toHaveTextContent("may or may not have been given"));
   const before = listReads().length;
-  await press(form, "Send again");
+  await press(form, "Send Again");
   await waitFor(() => expect(noticeOf(form)).toHaveTextContent("server words for free_period_end_not_future"));
   expect(noticeOf(form)).toHaveTextContent("The request before may still have been given");
   expect(within(form).getByLabelText("Reason")).toBeDisabled();
@@ -341,7 +341,7 @@ test("a step-up after a lost answer does not say that nothing was sent", async (
   await press(form, "Review");
   await press(form, "Send");
   await waitFor(() => expect(noticeOf(form)).toHaveTextContent("may or may not have been given"));
-  await press(form, "Send again");
+  await press(form, "Send Again");
   await waitFor(() => expect(noticeOf(form)).toHaveTextContent("Enter your authenticator code"));
   expect(noticeOf(form)).not.toHaveTextContent("Nothing was sent yet");
   expect(noticeOf(form)).toHaveTextContent("The request before may still have been given");
@@ -385,7 +385,7 @@ test("after ending it, the record shows it ended and keeps the answer's words", 
   const form = within(detail).getByTestId(tid("end"));
   await userEvent.type(within(form).getByLabelText("Reason"), "The pilot finished early");
   await press(form, "Review");
-  await press(form, "End it now");
+  await press(form, "End It Now");
   await waitFor(() => expect(screen.getByTestId(tid("detail"))).toHaveTextContent("Ended by admin-1"));
   expect(screen.getByTestId(tid("detail"))).toHaveTextContent(
     "Ended now. If it was still the workspace's plan, the workspace is on the free plan.");
@@ -447,4 +447,26 @@ test("Review, Change and Send each leave focus on the button that replaces them"
   await press(form, "Send");
   await waitFor(() => expect(noticeOf(form)).toHaveTextContent("Given:"));
   expect(within(form).getByRole("button", { name: "Review" })).toHaveFocus();
+});
+
+test("the tab, the headings and the buttons are in Title Case; states, steps and sentences are not", async () => {
+  api.post.mockRejectedValueOnce(lost);
+  render(<AdminBilling />);
+  expect(screen.getByTestId("admin-billing-tab-free-periods")).toHaveTextContent(/^Free Periods$/);
+  await userEvent.click(screen.getByTestId("admin-billing-tab-free-periods"));
+  const form = await fillGrant();
+  expect(within(form).getByText("Give a Free Period")).toBeInTheDocument();
+  await press(form, "Review");
+  await press(form, "Send");
+  expect(await within(form).findByRole("button", { name: "Send Again" })).toBeInTheDocument();
+  expect(noticeOf(form)).toHaveTextContent("Press Send again");
+  await userEvent.click(screen.getByRole("button", { name: /barn_1/ }));
+  const detail = await screen.findByTestId(tid("detail"));
+  await waitFor(() => expect(detail).toHaveTextContent("In force until"));
+  expect(within(detail).getByText("Move Its End")).toBeInTheDocument();
+  const end = within(detail).getByTestId(tid("end"));
+  expect(within(end).getByText("End It Now")).toBeInTheDocument();
+  await userEvent.type(within(end).getByLabelText("Reason"), "The pilot finished early");
+  await press(end, "Review");
+  expect(within(end).getByRole("button", { name: "End It Now" })).toBeInTheDocument();
 });
