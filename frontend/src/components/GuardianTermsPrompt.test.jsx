@@ -134,7 +134,10 @@ test("a list that can't be read the first time shows nothing", async () => {
   expect(screen.queryByTestId("guardian-terms-prompt")).toBeNull();
 });
 
-test("a failure with no words of its own says to try again, and keeps the boxes", async () => {
+test("a failure with no words of its own says it couldn't confirm the agreement, and keeps the boxes", async () => {
+  // True whether or not the agreement was written: a list read after a recorded agreement can fail too (#1587
+  // comment 7866281758).
+  expect(GUARDIAN_TERMS_FALLBACK).toBe("We couldn't confirm your agreement. Reload the page to see whether it was recorded.");
   api.post.mockRejectedValue({ response: { status: 503 } });
   show();
   fireEvent.click(await screen.findByTestId("guardian-terms-toggle"));
