@@ -1617,6 +1617,20 @@ app.add_middleware(ClientIpMiddleware)
 # ... and outside Starlette's ServerErrorMiddleware too, so an unhandled error's 500 goes out before any send starts.
 hold_outside_error_handler(app)
 
+# The in-app AI assistant's tool rules (FD-2026-12-18-01): with AI_FEATURES naming assistant_chat, start-up fails
+# closed on a tool route, dependency, person-field declaration or middleware the rules do not allow
+# (core/assistant/runner.check_startup). With it off nothing from core/assistant is imported here. It is called at the
+# end of this file, so it checks the app as fully built.
+from core import ai_features as _ai_features  # noqa: E402
+
+
+def _assistant_start_up(env=None) -> bool:
+    if not _ai_features.enabled(_ai_features.ASSISTANT_CHAT, env):
+        return False
+    from core.assistant.runner import check_startup
+    check_startup(app, get_current_user=get_current_user, require_active_facility=require_active_facility)
+    return True
+
 # ---------------- Lifecycle (startup/shutdown + background loops) ----------------
 register_lifecycle(app, send_nudges=_send_nudges, operations_router=operations_router)
 
@@ -1629,3 +1643,7 @@ if _care_w1.switch_on():
             await _care_w1.startup(db)
         except Exception:
             logging.getLogger(__name__).exception("Care W1 activation failed; it stays held")
+
+
+# Last, once the app is fully built: the assistant's tool rules (_assistant_start_up, above).
+_assistant_start_up()

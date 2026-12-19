@@ -274,6 +274,9 @@ class _Probe:
                                # #1587 PR 4: one agreement per guardian, child and pair of versions.
                                guardian_terms=SimpleNamespace(
                                    ensure_indexes=ensure("guardian_terms")),
+                               # FF-43-R004 PR 2: a retried correction writes one record (core/corrections).
+                               corrections=SimpleNamespace(
+                                   ensure_indexes=ensure("corrections")),
                                # FF-14-R002: the allowance-use indexes' own startup step (core/lesson_allowance).
                                lesson_allowance=SimpleNamespace(
                                    at_startup=ensure("lesson_allowance")),
@@ -356,6 +359,7 @@ class _Probe:
         assert "emergency_care_clause" in self.dependency_calls  # #1597: startup makes the clause's indexes (stubbed here)
         assert "comped_plans" in self.dependency_calls  # PR D: startup makes the comp transactions' collections
         assert "barn_ids" in self.dependency_calls  # startup builds the barns.id unique index
+        assert "corrections" in self.dependency_calls  # FF-43-R004 PR 2: the correction records' indexes
         assert ("database", "ping") in self.db.operations
 
     def install_memory_store(self):
