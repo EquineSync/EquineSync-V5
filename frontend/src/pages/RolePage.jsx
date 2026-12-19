@@ -7,7 +7,7 @@ import React, { useEffect, useLayoutEffect } from "react";
 import { Link, Navigate, useParams } from "react-router-dom";
 import { ArrowRight, Check } from "lucide-react";
 import { Logo } from "../components/Logo";
-import { ROLES, ROLE_ORDER, ROLE_SAMPLE_NOTE, roleById } from "../lib/roleShowcaseContent";
+import { ROLES, ROLE_ORDER, roleById } from "../lib/roleShowcaseContent";
 import { RoleCapture, RoleRow, SyncLine } from "../components/landing/RoleShowcase";
 
 const EYEBROW_DARK = "text-sm tracking-[0.06em] uppercase text-equine-lavenderSoft font-medium mb-4";
@@ -135,7 +135,7 @@ export default function RolePage() {
                 </div>
               </div>
               <div className="lg:col-span-6">
-                <RoleCapture captureKey={page.capture} frame={page.captureFrame || "browser"} caption={page.captureCaption || "Sample barn."} eager />
+                <RoleCapture captureKey={page.capture} frame={page.captureFrame || "browser"} caption={page.captureCaption} eager />
               </div>
             </div>
           </div>
@@ -145,7 +145,6 @@ export default function RolePage() {
           <div className="max-w-7xl mx-auto px-6 md:px-12 pb-20 md:pb-24">
             <div className="flex items-center gap-4 mb-14">
               <SyncLine className="max-w-[160px]" />
-              <p className="text-sm tracking-wide text-white/65 shrink-0 max-w-[80%]">{ROLE_SAMPLE_NOTE}</p>
             </div>
             <div className="space-y-20 md:space-y-24">
               {page.rows.map((row) => <RoleRow key={row.id} row={row} />)}

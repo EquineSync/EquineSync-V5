@@ -181,7 +181,7 @@ function RolePanel({ role, hidden }) {
         </div>
         {capture && (
           <div className="lg:col-span-7">
-            <RoleCapture captureKey={switcher.capture} frame={phone ? "phone" : "browser"} caption="Sample barn." tone="light" />
+            <RoleCapture captureKey={switcher.capture} frame={phone ? "phone" : "browser"} tone="light" />
           </div>
         )}
       </div>
