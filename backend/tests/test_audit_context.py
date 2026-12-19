@@ -96,13 +96,20 @@ def test_with_the_switch_off_a_row_is_as_before_and_its_context_is_not_read(off,
 def test_with_the_switch_off_an_invalid_context_is_neither_flagged_nor_refused(off, in_request, caplog):
     async def go():
         bad = {"authority": {"kind": "system", "ref": "x"}}
-        db = _Db()
+        db, refused = _Db(), []
         await audit.record(action="x.done", user=SUPPORT, context=bad, _db=db)
-        await audit.record_required(action="x.read", user=SUPPORT, context=bad, _db=db)
-        async with audit.required_action(action="x.act", user=SUPPORT, context=bad, _db=db):
-            pass
-        return db.audit_log.rows
-    rows = asyncio.run(go())
+        try:
+            await audit.record_required(action="x.read", user=SUPPORT, context=bad, _db=db)
+        except audit.AuditUnavailable as exc:
+            refused.append(("record_required", exc.detail))
+        try:
+            async with audit.required_action(action="x.act", user=SUPPORT, context=bad, _db=db):
+                pass
+        except audit.AuditUnavailable as exc:
+            refused.append(("required_action", exc.detail))
+        return db.audit_log.rows, refused
+    rows, refused = asyncio.run(go())
+    assert refused == []
     assert [set(row) for row in rows] == [TODAY_KEYS] * 4
     assert "audit context" not in caplog.text
 
@@ -234,7 +241,9 @@ def test_the_fail_open_writer_drops_a_context_that_does_not_validate_flags_it_an
         with caplog.at_level(logging.WARNING, logger="core.audit"):
             await audit.record(action="x.done", user=user, context=context, metadata={"kept": True}, _db=db)
         return db.audit_log.rows
-    [row] = asyncio.run(go())
+    rows = asyncio.run(go())
+    assert len(rows) == 1, "the row was lost: the fail-open writer must still write it"
+    row = rows[0]
     assert row["context_invalid"] == why
     assert row["context"] == {"correlation_id": "corr-1"}   # the request's id is kept
     assert row["metadata"] == {"kept": True}
