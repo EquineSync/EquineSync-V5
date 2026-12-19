@@ -137,16 +137,43 @@ def test_a_value_kind_keeps_a_value_before_and_after_for_exactly_its_fields(kind
     assert corrections.problem(**{**parts, "before": dict.fromkeys(parts["fields"])}) is None
 
 
-def test_a_value_is_plain_data():
-    nested = {"a": [1, 2.5, None, True, "x", {"b": []}], "c": -(2 ** 63)}
-    assert corrections.problem(**_parts(after={"dose_amount": nested})) is None
-    deep = []
-    for _ in range(corrections.MAX_DEPTH + 1):
-        deep = [deep]
-    for bad in ({1, 2}, object(), b"5 ml", math.nan, math.inf, 2 ** 63, {"$set": 1}, {3: "x"},
-                datetime(2026, 12, 19, tzinfo=timezone.utc), deep, (1, 2)):
-        assert corrections.problem(**_parts(after={"dose_amount": bad})) == "after: a value is not plain data", bad
-        assert corrections.problem(**_parts(before={"dose_amount": bad})) == "before: a value is not plain data", bad
+def test_a_value_is_anything_the_store_can_hold():
+    """``before`` is copied from the kind's own stored record, so whatever that store holds must be accepted, or the
+    correction that would repair an odd value is the one refused (the review): NaN, a date, bytes."""
+    for kept in ({"a": [1, 2.5, None, True, "x", {"b": []}], "c": -(2 ** 63)}, math.nan, math.inf, b"5 ml",
+                 datetime(2026, 12, 19, tzinfo=timezone.utc), [1, 2]):
+        assert corrections.problem(**_parts(before={"dose_amount": kept})) is None, kept
+        assert corrections.problem(**_parts(after={"dose_amount": kept})) is None, kept
+    # What the store can't hold is refused before anything is written, never raised by the store as it encodes.
+    for bad in ({1, 2}, object(), 2 ** 63, {"a\x00b": 1}, "\ud800", {3: "x"}):
+        assert corrections.problem(**_parts(after={"dose_amount": bad})) == "after: a value can't be stored", bad
+        assert corrections.problem(**_parts(before={"dose_amount": bad})) == "before: a value can't be stored", bad
+
+
+def test_text_the_store_cant_hold_is_refused_wherever_it_is():
+    lone = "\ud800"
+    for part, value, why in (
+            ("reason", {"text": "why " + lone}, "reason: a value can't be stored"),
+            ("target", {"resource_type": "expense", "id": "exp_" + lone}, "target: a value can't be stored"),
+            ("fields", ["birthdate" + lone], "fields: a value can't be stored"),
+            ("authority", {"kind": "barn_role", "ref": "barn_manager" + lone}, "authority: a value can't be stored"),
+            ("on_behalf_of", {"kind": "user", "id": "owner" + lone}, "on_behalf_of: a value can't be stored"),
+            ("retry_key", "k" + lone, "retry_key: a value can't be stored"),
+            ("audit_action_id", "act" + lone, "audit_action_id: a value can't be stored"),
+            ("user", {**MANAGER, "role": "barn_manager" + lone}, "operator: a value can't be stored")):
+        kind = "barn_age" if part == "fields" else "dose"
+        assert corrections.problem(**_parts(kind, **{part: value})) == why, part
+        with pytest.raises(corrections.CorrectionRecordInvalid):
+            corrections.build(**_parts(kind, **{part: value}))
+
+
+def test_a_record_too_large_to_store_is_refused():
+    huge = "x" * corrections.MAX_RECORD_BYTES
+    assert corrections.problem(**_parts(after={"dose_amount": huge})) == "the record is too large to store"
+    assert corrections.problem(**_parts(after={"dose_amount": "x" * (corrections.MAX_RECORD_BYTES // 2 - 4096)},
+                                        before={"dose_amount": "y" * (corrections.MAX_RECORD_BYTES // 2 - 4096)})) \
+        is None
+    assert corrections.MAX_RECORD_BYTES == 16 * 1024 * 1024
 
 
 def test_a_message_records_version_numbers_not_the_body():
@@ -226,6 +253,14 @@ def test_a_retry_key_and_an_audit_action_id_are_text_when_given():
 def test_a_refusal_names_the_part_never_the_value():
     why = corrections.problem(**_parts(authority={"kind": "kind-from-the-caller", "ref": "ref-from-the-caller"}))
     assert why == "authority: unknown kind"
+    marker = "value-from-the-caller"
+    for over in ({"kind": marker}, {"target": {"resource_type": marker, "id": marker, "horse": marker}},
+                 {"fields": [marker, marker]}, {"before": {marker: marker}}, {"after": {"dose_amount": {marker}}},
+                 {"reason": {"text": marker * 200}}, {"reason": {marker: marker}},
+                 {"authority": {"kind": marker, "ref": marker}}, {"on_behalf_of": {"kind": marker}},
+                 {"retry_key": marker * 100}, {"audit_action_id": marker * 100}):
+        found = corrections.problem(**_parts(**over))
+        assert found and marker not in found, (over, found)
     refused = corrections.CorrectionRecordInvalid(why)
     assert refused.status_code == 503 and refused.why == why
     assert refused.detail == {"code": "correction_record_invalid", "why": why,
@@ -383,29 +418,37 @@ def test_a_record_is_written_inside_the_given_transaction(monkeypatch):
     run_db(check)
 
 
-def test_a_store_that_fails_is_refused_as_unavailable(monkeypatch):
+class _Rows:
+    """A collection whose insert fails with ``error``; its read-back returns ``existing`` or fails with
+    ``read_error``."""
+
+    def __init__(self, error, existing=None, read_error=None):
+        self.error, self.existing, self.read_error = error, existing, read_error
+        self.sessions = []
+
+    async def insert_one(self, row, session=None):
+        self.sessions.append(session)
+        raise self.error
+
+    async def find_one(self, query, projection=None, session=None):
+        self.sessions.append(session)
+        if self.read_error is not None:
+            raise self.read_error
+        return self.existing
+
+
+class _Store:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def __getitem__(self, name):
+        assert name == corrections.COLLECTION
+        return self.rows
+
+
+def test_a_store_that_fails_is_refused_as_unavailable(monkeypatch, caplog):
     _on(monkeypatch)
-
-    class Rows:
-        def __init__(self, error, existing=None, read_error=None):
-            self.error, self.existing, self.read_error = error, existing, read_error
-
-        async def insert_one(self, row, session=None):
-            raise self.error
-
-        async def find_one(self, query, projection=None):
-            if self.read_error is not None:
-                raise self.read_error
-            return self.existing
-
-    class Store:
-        def __init__(self, rows):
-            self.rows = rows
-
-        def __getitem__(self, name):
-            assert name == corrections.COLLECTION
-            return self.rows
-
+    Rows, Store = _Rows, _Store
     for rows, parts in ((Rows(PyMongoError("synthetic store failure")), _parts()),
                         # A repeated key whose first row isn't there to read back, or can't be read.
                         (Rows(DuplicateKeyError("synthetic duplicate")), _parts(retry_key="k1")),
@@ -415,11 +458,96 @@ def test_a_store_that_fails_is_refused_as_unavailable(monkeypatch):
                         # another row says.
                         (Rows(DuplicateKeyError("synthetic duplicate"), existing={"id": "another correction"}),
                          _parts())):
+        caplog.clear()
         with pytest.raises(corrections.CorrectionRecordUnavailable) as caught:
             asyncio.run(corrections.record(Store(rows), **parts))
         assert caught.value.status_code == 503
         assert caught.value.detail == {"code": "correction_record_unavailable",
                                        "message": "The record of this correction could not be stored."}
+        # The store's own error is kept as the cause, and the failure is logged with the kind, never a value.
+        assert isinstance(caught.value.__cause__, PyMongoError)
+        logged = [r for r in caplog.records if r.name == "core.corrections" and r.levelname == "ERROR"]
+        assert len(logged) == 1 and "dose" in logged[0].getMessage()
+        assert REASON["text"] not in logged[0].getMessage()
+
+
+class _Session:
+    def __init__(self, in_transaction):
+        self.in_transaction = in_transaction
+
+
+def test_inside_a_transaction_the_stores_error_is_raised_unchanged(monkeypatch):
+    """The review: wrapping it would drop its labels, and with_transaction retries only an error labelled
+    TransientTransactionError (a primary stepping down, say). barn_age already corrects inside with_transaction."""
+    _on(monkeypatch)
+    transient = PyMongoError("synthetic step-down")
+    transient._add_error_label("TransientTransactionError")
+    with pytest.raises(PyMongoError) as caught:
+        asyncio.run(corrections.record(_Store(_Rows(transient)), **_parts(), session=_Session(True)))
+    assert caught.value is transient and caught.value.has_error_label("TransientTransactionError")
+    # A session with no transaction open has nothing for the server to have ended: it is refused as without one, and a
+    # repeated key is read back through that session.
+    with pytest.raises(corrections.CorrectionRecordUnavailable):
+        asyncio.run(corrections.record(_Store(_Rows(PyMongoError("synthetic"))), **_parts(), session=_Session(False)))
+    plain = _Session(False)
+    first = corrections.build(**_parts(retry_key="k1"))
+    rows = _Rows(DuplicateKeyError("synthetic duplicate"), existing=dict(first))
+    assert asyncio.run(corrections.record(_Store(rows), **_parts(retry_key="k1"), session=plain)) == first
+    assert rows.sessions == [plain, plain]
+
+
+def test_a_refusal_is_logged_with_the_part_never_a_value(monkeypatch, caplog):
+    _on(monkeypatch)
+    with pytest.raises(corrections.CorrectionRecordInvalid):
+        asyncio.run(corrections.record(_Untouched(), **_parts(reason={"text": "x" * 2000})))
+    [logged] = [r for r in caplog.records if r.name == "core.corrections" and r.levelname == "ERROR"]
+    assert "reason: at most 1000 characters" in logged.getMessage() and "x" * 50 not in logged.getMessage()
+
+
+def test_a_reused_retry_key_on_another_correction_is_refused_and_writes_nothing(monkeypatch):
+    """The review: both kinds with retry keys refuse a key reused for different content (409), so the record does too,
+    rather than hand back another correction's row for this one's audit row to name."""
+    _on(monkeypatch)
+    other = {"id": "staff_2", "role": "barn_staff", "platform_role": None}
+
+    async def check(db):
+        await corrections.ensure_indexes(db)
+        first = await corrections.record(db, **_parts("care_task_outcome", retry_key="cc_123456",
+                                                      audit_action_id="act_1"))
+        # The same correction again, from a retried request: its own first row, whatever the new request's ids.
+        assert await corrections.record(db, **_parts("care_task_outcome", retry_key="cc_123456",
+                                                     audit_action_id="act_2")) == first
+        target = TARGETS["care_task_outcome"][0]
+        for over in ({"user": other}, {"after": {"outcome": "skipped", "progress": False}},
+                     {"reason": {"text": "Another reason"}}, {"authority": {"kind": "barn_role", "ref": "trainer"}},
+                     {"target": {**target, "resource_type": "task"}}, {"target": {**target, "barn_id": "barn_2"}},
+                     {"on_behalf_of": {"kind": "user", "id": "owner_9"}}):
+            with pytest.raises(corrections.CorrectionRetryKeyReused) as caught:
+                await corrections.record(db, **_parts("care_task_outcome", retry_key="cc_123456", **over))
+            assert caught.value.status_code == 409, over
+            assert caught.value.detail == {
+                "code": "correction_retry_key_reused",
+                "message": "This retry key was already used for a different correction, so nothing was stored."}
+        assert await db[corrections.COLLECTION].find({}, {"_id": 0}).to_list(None) == [first]
+    run_db(check)
+
+
+def test_a_retry_of_a_value_the_store_changes_on_the_way_in_is_still_the_same_correction(monkeypatch):
+    """What comes back from the store isn't always what went in: a NaN is never equal to itself, a time loses its
+    microseconds and its zone, a pair comes back as a list. None of that makes a retry another correction."""
+    _on(monkeypatch)
+    odd = {"dose_amount": math.nan, "given_at": datetime(2026, 12, 19, 8, 30, 0, 123456, tzinfo=timezone.utc),
+           "pair": (1, 2)}
+    parts = _parts(before=dict(odd, dose_amount=1.5), after=odd, fields=["dose_amount", "given_at", "pair"],
+                   retry_key="dose-retry-1")
+
+    async def check(db):
+        await corrections.ensure_indexes(db)
+        await corrections.record(db, **parts)
+        again = await corrections.record(db, **parts)
+        assert again["retry_key"] == "dose-retry-1" and math.isnan(again["after"]["dose_amount"])
+        assert await db[corrections.COLLECTION].count_documents({}) == 1
+    run_db(check)
 
 
 # ---------------------------------------------------------------------------

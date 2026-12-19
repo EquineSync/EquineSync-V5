@@ -225,7 +225,7 @@ def test_correction_records_are_not_part_of_the_export(client, barn, isolated_ap
     """FF-43-R004 PR 2 (the lead, #1672): the common correction record (core/corrections.py) follows each kind's own
     history, and the export holds none of those today: a dose's, an expense's and a care task's corrections stay with
     the horse's and the barn's records, a message's versions with the message, and a date of birth's or a barn age's in
-    the audit rows' metadata. What the person did is in their own activity log, as before. With the switch on too."""
+    the audit rows' metadata. The person's activity log is as it was. With the switch on too."""
     monkeypatch.setenv("IDENTITY_FEATURES", "audit_context")
     o = barn["owner"]["id"]
     as_owner = {"user_id": o, "role": "horse_owner", "platform_role": None}

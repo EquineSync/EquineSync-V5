@@ -240,12 +240,14 @@ def test_kept_is_what_deletion_leaves(deleted):
         "internet address and browser you used; billing set-up records; and your rider health consent choices: kept "
         "for at least seven years.")
     assert db.audit_log.find_one({"id": "a_1"})["actor_email"] == email
-    # FF-43-R004 PR 2 (the lead, #1672): a correction record stays as each kind's own history does. A dose's is a
-    # horse's history ("Horse records, including care you logged"), a message's goes with the message ("Messages you
-    # sent"), and one about the person's own date of birth with the audit trail above ("The record of who did what and
-    # when"), as that kind's audit rows do today. Pat's id stays where Pat made a correction, as on the audit rows.
-    _line("kept", "Horse records, including care you logged")
+    # FF-43-R004 PR 2 (the lead, #1672): deletion keeps a correction record as it keeps that kind's own history, and
+    # the kept line that says so for the kind says so for its record. A dose's is a horse's history, a message's goes
+    # with the message, and one about the person's own date of birth with the audit trail, where that kind's audit rows
+    # are. Pat's id stays where Pat made a correction, as on the audit rows.
+    kept_by = {"dose": "Horse records, including care you logged", "message": "Messages you sent and reports you filed",
+               "birthdate": "The record of who did what and when"}
     for row in _correction_rows(uid):
+        _line("kept", kept_by[row["kind"]])
         assert db[corrections.COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) == row, row["id"]
     own = db.audit_log.find_one({"actor_user_id": uid, "action": "account.deletion_completed"})
     assert own["actor_email"] == email and own["ip"] and own["user_agent"]
