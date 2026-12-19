@@ -233,7 +233,7 @@ PLAN_CATALOG = [
     {
         "tier_code": "free",
         "name": "Invited Client",
-        "description": "Included in the subscription of the barn, trainer, or facility that invited you.",
+        "description": "Included in the subscription your barn or trainer pays.",
         "monthly_price_cents": 0,
         "annual_price_cents": 0,
         "feature_limits": {
