@@ -287,7 +287,9 @@ async def _build_facility_cards(
     )
     from core.onboarding_progress import find_progress  # FF-05-R001: this barn's setup, not another's
     progress = await find_progress(db, user.get("id"), barn_id, {"_id": 0, "completed": 1, "steps": 1})
-    usage = await _find_one(db.account_usage_limits, {"account_id": barn_id}, {"_id": 0})
+    # Asked at read time: a free period's stored limits lapse with its end (PR C, entitlements.limits_in_force).
+    from core.entitlements import limits_in_force
+    usage = limits_in_force(await _find_one(db.account_usage_limits, {"account_id": barn_id}, {"_id": 0}))
     horse_limit = None if not usage else usage.get("horse_limit")
     # The plan card is the barn's plan, not a horse record: its limit counts every horse in the barn, a fenced one
     # included, as the summary left billing unfenced (#1762; FD-27: payments made or due are retained).

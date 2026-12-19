@@ -37,6 +37,9 @@ def account_subscription_shape(subscription: Mapping[str, Any]) -> dict[str, Any
         "amount_cents": subscription.get("amount_cents"),
         "current_period_start": subscription.get("current_period_start"),
         "current_period_end": subscription.get("current_period_end"),
+        # A free period's end (core/free_periods.FIELD), so the account records lapse with it (PR C); always a key, so a
+        # row without an end clears an end stored earlier.
+        "free_period_ends_at": subscription.get("free_period_ends_at"),
         "trial_end": subscription.get("trial_end"),
         "cancel_at_period_end": subscription.get("cancel_at_period_end"),
         "stripe_customer_id": subscription.get("stripe_customer_id"),
