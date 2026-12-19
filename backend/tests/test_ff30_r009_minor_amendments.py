@@ -610,6 +610,9 @@ def test_the_signed_agreement_follows_the_copy_that_counts_when_an_earlier_one_i
         v1 = record["versions"][0]
         assert (v1["decided_by"], v1["decided_at"], v1["effective_from"]) == ("mom", mom_at, mom_at[:10]), v1
         assert v1["terms"] == first["versions"][0]["terms"]
+        # Its hash covers its day, so it is made again for the day it has now (CodeRabbit 4986753177 on #2117).
+        from core import agreement_lifecycle as al
+        assert v1["terms_hash"] == al.terms_hash(v1) != first["versions"][0]["terms_hash"], v1
         assert record["versions"][1] == first["versions"][1]   # the proposal's terms and dates are untouched
         # Read again from the same copy, nothing more is written.
         assert (await (await as_("mgr")).get(STAFF)).status_code == 200

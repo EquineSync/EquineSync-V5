@@ -515,15 +515,17 @@ async def _settle(db, request: Dict[str, Any], record: Dict[str, Any]):
 
     A minor's signed agreement (version 1) follows the copy that counts: settle moves the consent to an earlier
     completion heard later (guardian_envelopes.settle), so the guardian and day it was first recorded with may not be the
-    ones that count (CodeRabbit 4971749756 on #2095). Only who signed, when and its day are written again: every copy
-    carried the same text, and no other version is touched.
+    ones that count (CodeRabbit 4971749756 on #2095). Only who signed, when and its day are written again, with the
+    hash that covers that day: every copy carried the same text, and no other version is touched.
 
     Returns the record, and whether any approval still waits to be signed."""
     changes, waiting = {}, False
     signed_copy = _consent(request).get("row_id") if by_guardians(request) else None
     first = next((v for v in record.get("versions") or [] if v.get("number") == 1), None)
     if signed_copy and first and first.get("counted_copy") != signed_copy:
-        changes[1] = _signed_by(request)
+        by = _signed_by(request)
+        # Its hash covers its day, so it is made again for the day it has now (CodeRabbit 4986753177 on #2117).
+        changes[1] = {**by, "terms_hash": al.terms_hash({**first, **by})}
     for version in record.get("versions") or []:
         if version.get("status") != al.ACCEPTED or version.get("number", 1) <= 1:
             continue
