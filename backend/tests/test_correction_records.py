@@ -322,15 +322,18 @@ def test_a_retried_correction_writes_one_row_and_returns_the_first(monkeypatch):
 
     async def check(db):
         await corrections.ensure_indexes(db)
+        # The same key on another record, or for another kind, is another correction: written first here, so a retry
+        # that read back by the key alone would find one of these.
+        other_target = {"resource_type": "task_completion", "id": "comp_2", "barn_id": "barn_1"}
+        on_other_record = await corrections.record(db, **_parts("care_task_outcome", retry_key="cc_123456",
+                                                                target=other_target))
+        of_other_kind = await corrections.record(db, **_parts("message", retry_key="cc_123456",
+                                                              target={"resource_type": "message", "id": "comp_1"}))
+        assert await db[corrections.COLLECTION].count_documents({}) == 2
         first = await corrections.record(db, **_parts("care_task_outcome", retry_key="cc_123456"))
         again = await corrections.record(db, **_parts("care_task_outcome", retry_key="cc_123456"))
         assert again == first
-        assert await db[corrections.COLLECTION].count_documents({}) == 1
-        # The same key on another record, or for another kind, is another correction.
-        other_target = {"resource_type": "task_completion", "id": "comp_2", "barn_id": "barn_1"}
-        await corrections.record(db, **_parts("care_task_outcome", retry_key="cc_123456", target=other_target))
-        await corrections.record(db, **_parts("message", retry_key="cc_123456",
-                                              target={"resource_type": "message", "id": "comp_1"}))
+        assert again["id"] not in (on_other_record["id"], of_other_kind["id"])
         assert await db[corrections.COLLECTION].count_documents({}) == 3
     run_db(check)
 
@@ -384,13 +387,15 @@ def test_a_store_that_fails_is_refused_as_unavailable(monkeypatch):
     _on(monkeypatch)
 
     class Rows:
-        def __init__(self, error, existing=None):
-            self.error, self.existing = error, existing
+        def __init__(self, error, existing=None, read_error=None):
+            self.error, self.existing, self.read_error = error, existing, read_error
 
         async def insert_one(self, row, session=None):
             raise self.error
 
         async def find_one(self, query, projection=None):
+            if self.read_error is not None:
+                raise self.read_error
             return self.existing
 
     class Store:
@@ -402,10 +407,14 @@ def test_a_store_that_fails_is_refused_as_unavailable(monkeypatch):
             return self.rows
 
     for rows, parts in ((Rows(PyMongoError("synthetic store failure")), _parts()),
-                        # A repeated key whose first row can't be read back.
+                        # A repeated key whose first row isn't there to read back, or can't be read.
                         (Rows(DuplicateKeyError("synthetic duplicate")), _parts(retry_key="k1")),
-                        # A duplicate with no retry key to read the first row by.
-                        (Rows(DuplicateKeyError("synthetic duplicate")), _parts())):
+                        (Rows(DuplicateKeyError("synthetic duplicate"), read_error=PyMongoError("synthetic read")),
+                         _parts(retry_key="k1")),
+                        # A duplicate with no retry key: there is no first row of this correction to return, whatever
+                        # another row says.
+                        (Rows(DuplicateKeyError("synthetic duplicate"), existing={"id": "another correction"}),
+                         _parts())):
         with pytest.raises(corrections.CorrectionRecordUnavailable) as caught:
             asyncio.run(corrections.record(Store(rows), **parts))
         assert caught.value.status_code == 503
