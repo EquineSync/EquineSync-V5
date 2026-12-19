@@ -181,10 +181,10 @@ def problem(*, kind: Any, target: Any, fields: Any, before: Any, after: Any, rea
                         ("audit_action_id", audit_action_id), ("operator", operator)):
         if not _storable(value):
             return f"{part}: a value can't be stored"
-    # The id and the time are as long here as in the row build() makes.
+    # The id and the time are as long here as in the row build() makes, and the store adds an _id as it inserts.
     candidate = _row(kind, target, fields, before, after, reason, operator, authority, retry_key, audit_action_id,
                      row_id="0" * 32, at="0" * 32)
-    if len(bson.encode(candidate)) > MAX_RECORD_BYTES:
+    if len(bson.encode({"_id": bson.ObjectId(), **candidate})) > MAX_RECORD_BYTES:
         return "the record is too large to store"
     return None
 
@@ -264,6 +264,12 @@ def build(*, kind: str, target: Dict[str, Any], fields: List[str], before: Any, 
 _SAME_CORRECTION = ("kind", "target", "fields", "before", "after", "reason", "operator", "authority")
 
 
+def _error_name(error: Exception) -> str:
+    """The store error's class and code, never its message: a duplicate key's message carries the key's values."""
+    code = getattr(error, "code", None)
+    return type(error).__name__ + (f" code={code}" if code is not None else "")
+
+
 def _as_stored(value: Any, options) -> Any:
     """``value`` as the store would give it back: a time to the millisecond, a pair as a list."""
     return bson.decode(bson.encode({"value": value}, codec_options=options), codec_options=options)["value"]
@@ -291,7 +297,8 @@ async def _first_of_retry(rows, row: Dict[str, Any], session: Any, error: Duplic
         first = await rows.find_one({"kind": kind, "target.id": row["target"]["id"], "retry_key": row["retry_key"]},
                                     {"_id": 0}, session=session)
     except PyMongoError as read_error:
-        logger.exception("correction record not stored kind=%s: its retry key's first row could not be read", kind)
+        logger.error("correction record not stored kind=%s: its retry key's first row could not be read (%s)", kind,
+                     _error_name(read_error))
         raise CorrectionRecordUnavailable() from read_error
     if first is None:
         logger.error("correction record not stored kind=%s: its retry key's first row is not there", kind)
@@ -312,9 +319,9 @@ async def record(db, *, kind: str, target: Dict[str, Any], fields: List[str], be
 
     A record that doesn't validate raises :class:`CorrectionRecordInvalid` before the store is touched; a store that
     doesn't take it raises :class:`CorrectionRecordUnavailable`, with the store's error as its cause. Both are logged,
-    naming the part or the kind, never a value. A retry of the same correction (the same ``retry_key``, kind and
-    record, and the same content) writes nothing and returns the first row; the key reused for another correction
-    raises :class:`CorrectionRetryKeyReused`.
+    naming the part, or the kind and the error's class: never a value, and no traceback. A retry of the same
+    correction (the same ``retry_key``, kind and record, and the same content) writes nothing and returns the first
+    row; the key reused for another correction raises :class:`CorrectionRetryKeyReused`.
 
     With ``session`` inside a transaction, the row is written in it, and any error of the store's is raised unchanged:
     with_transaction retries by the error's labels, and for a repeated retry key the server has already ended the
@@ -337,10 +344,10 @@ async def record(db, *, kind: str, target: Dict[str, Any], fields: List[str], be
         if in_transaction:
             raise
         return await _first_of_retry(rows, row, session, error)
-    except PyMongoError as error:
+    except (PyMongoError, bson.errors.InvalidDocument) as error:
         if in_transaction:
             raise
-        logger.exception("correction record not stored kind=%s", kind)
+        logger.error("correction record not stored kind=%s (%s)", kind, _error_name(error))
         raise CorrectionRecordUnavailable() from error
 
 
