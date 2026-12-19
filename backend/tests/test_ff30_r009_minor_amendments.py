@@ -1548,3 +1548,29 @@ def test_copies_found_signed_count_the_first_signed_not_the_first_found(minor, d
         consent = (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})).get(fanout.CONSENT_FIELD) or {}
         assert (consent.get("guardian_user_id"), consent.get("completed_at")) == (first, at[first]), consent
     minor(scenario)
+
+
+@pytest.mark.parametrize("status", ["completed", "declined"])
+def test_a_copy_a_send_finds_already_ended_is_settled_and_its_guardian_isnt_told_it_was_sent(minor, ds,  # noqa: F811
+                                                                                            status):
+    # Found in triage of CodeRabbit's review 6422230838 on #2117 (older than #2117): a verified guardian's unconfirmed
+    # copy, found by the send that posts the other copies, was recorded with DocuSign's status, but only a copy looked
+    # up was settled. One found signed never counted (no webhook comes for it again: it had no envelope id when one
+    # came), and its guardian was told it was sent to sign.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        found_at_docusign(ds, copies["dad"], "env-dad", status=status, changed_at="2026-12-16T10:00:00Z")
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert r.status_code == 200, r.text
+        assert created_for(ds, created) == [copies["mom"]["id"]]
+        dad = await db[REQUESTS].find_one({"id": copies["dad"]["id"]}, {"_id": 0})
+        assert dad["provider_envelope_id"] == "env-dad" and dad["local_status"] == status, dad
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        if status == "completed":
+            assert (draft.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "dad", draft
+            assert dad[fanout.ROLE_FIELD] == fanout.COUNTED, dad
+        else:
+            assert fanout.CONSENT_FIELD not in draft and dad[fanout.ROLE_FIELD] == fanout.VOIDED, dad
+        assert await told_sent(db, new_id) == ["mom"]
+    minor(scenario)

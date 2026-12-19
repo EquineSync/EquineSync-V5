@@ -203,6 +203,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     if refusal:
         raise refusal
     rows, sent, new, raced, refused, errors, missing, went_ended = [], [], [], [], {}, {}, [], []
+    adopted = []   # copies the send found at DocuSign from an earlier attempt, not posted just now
     for gid in guardians:
         # A guardian whose copy already went counts as sent, however their account has changed since: their copy
         # is never sent again, so checking them again could only miscount it as not sent.
@@ -336,12 +337,14 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             # With no text to send (a send refused before any copy goes, while a copy's earlier attempt may have
             # reached DocuSign), a copy is only looked up: found, it is recorded; none there, its attempt is settled
             # and the refusal stands (docusign_envelopes.send, ``refused``; CodeRabbit on #2095).
-            await envelopes.send(db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
-                                 send_mode=send_mode, extra_update={}, env=env, new_envelope_refused=new_envelope_refused,
-                                 refused=conflict or (new_envelope_refused if text_row is None else None),
-                                 fence=still_open)
+            written = await envelopes.send(
+                db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
+                send_mode=send_mode, extra_update={}, env=env, new_envelope_refused=new_envelope_refused,
+                refused=conflict or (new_envelope_refused if text_row is None else None), fence=still_open)
             sent.append(gid)
             new.append(gid)
+            if written.get(f"{envelopes.SEND_FIELD}.adopted_earlier_envelope"):
+                adopted.append(gid)
         except Stopped:
             raise
         except envelopes.SendRefused as refusal:
@@ -381,8 +384,10 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         # request is settled from it below.
         found_ended = []
         for gid in new:
-            if new_envelope_refused is None and gid not in looked_up:
-                continue   # a copy sent just now, not one found
+            if new_envelope_refused is None and gid not in looked_up and gid not in adopted:
+                # A copy sent just now, not one found. One the send found from an earlier attempt is settled too: it
+                # may have ended already (found in triage of CodeRabbit's review 6422230838 on #2117).
+                continue
             found = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
                                                   {"_id": 0})
             if (found or {}).get("local_status") in TERMINAL:
