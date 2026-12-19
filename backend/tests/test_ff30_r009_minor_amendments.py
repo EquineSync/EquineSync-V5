@@ -1439,3 +1439,28 @@ def test_a_draft_staff_ended_stays_ended_whatever_its_copies_report_afterwards(m
         again = await propose(as_, db)
         assert again.status_code == 200, again.text
     minor(scenario)
+
+
+@pytest.mark.parametrize("field", ["linked_user_id", "rider_user_id", "minor_user_id", "student_user_id"])
+def test_a_copy_signed_by_an_account_the_profile_now_names_as_the_students_never_counts(minor, ds, field):  # noqa: F811
+    # CodeRabbit's architecture finding 1 on #2117: the student's own accounts are never sent a copy, but the check a
+    # completed copy must pass to count never left them out. A copy sent to an account before the profile named it as
+    # the student's (or before sends left those accounts out) counted as a guardian's consent once signed, whether the
+    # webhook or a retry's lookup brought it in.
+    async def scenario(db, as_):
+        await db.users.insert_one(user("teen2"))
+        await link(db, "teen2")
+        send = await second_request(db)
+        r = await (await as_("mgr")).post(send, json={})
+        assert r.status_code == 200, r.text
+        assert await db[REQUESTS].count_documents({"id": fanout.child_id("req-2", "teen2")}) == 1
+        await db.student_profiles.update_one({"id": "sp-teen"}, {"$set": {field: "teen2"}})
+        await sign_copy(db, "req-2", "teen2", "2026-12-01T10:00:00+00:00")
+        parent = await db[REQUESTS].find_one({"id": "req-2"}, {"_id": 0})
+        assert fanout.CONSENT_FIELD not in parent, parent[fanout.CONSENT_FIELD]
+        teen2 = await db[REQUESTS].find_one({"id": fanout.child_id("req-2", "teen2")}, {"_id": 0})
+        assert teen2[fanout.ROLE_FIELD] == fanout.NOT_COUNTED, teen2
+        await sign_copy(db, "req-2", "mom", "2026-12-02T10:00:00+00:00")
+        parent = await db[REQUESTS].find_one({"id": "req-2"}, {"_id": 0})
+        assert parent[fanout.CONSENT_FIELD]["guardian_user_id"] == "mom", parent
+    minor(scenario)

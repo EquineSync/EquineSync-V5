@@ -472,6 +472,11 @@ async def _still_verified(db, parent: Dict[str, Any], guardian_user_id: Optional
     student = await db.student_profiles.find_one({"id": student_id, "barn_id": parent.get("barn_id")}, {"_id": 0})
     if not student:
         return False
+    # An account the profile names as the student's is never their guardian, as at send (verified_guardians), whoever
+    # its copy went to before the profile named it (CodeRabbit's architecture finding 1 on #2117).
+    from routes.document_signatures import _student_account_ids
+    if str(guardian_user_id) in _student_account_ids(student) | {str(parent.get("subject_user_id") or "")}:
+        return False
     workflow = parent.get("guardian_guard_workflow") or "document_signature"
     links, consents = await load_guardian_minor_authority_rows(db, barn_id=parent["barn_id"], student_profile_ids=[student_id],
                                                                workflow=workflow)
