@@ -193,8 +193,9 @@ def test_stead_scan_admits_only_the_assistants_own_files(tmp_path):
     a near-miss directory, the drafts route, the menu list, a payment page."""
     assistant = ["backend/core/assistant/tools.py", "backend/routes/assistant_chat.py",
                  "backend/tests/test_assistant_chat.py", "frontend/src/components/assistant/AssistantPanel.jsx",
-                 "frontend/src/pages/AskStead.jsx"]
+                 "frontend/src/pages/AskStead.jsx", "frontend/src/pages/AskStead.test.jsx"]
     others = ["backend/routes/ai_assistant.py", "backend/tests/test_assistant_chat/helpers.py",
+              "backend/tests/test_assistant_notes.md",
               "frontend/src/components/assistants/Panel.jsx", "frontend/src/lib/roleNavigation.js",
               "frontend/src/pages/AskSteadAdmin.jsx", "frontend/src/pages/Billing.jsx"]
     for rel in assistant + others:

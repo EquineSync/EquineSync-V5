@@ -117,7 +117,7 @@ Founder decision A20 (27 Oct 2026, FF-38-R011): "The AI group drafts use-case pa
 
 ## Rules every use case follows
 
-These rules are already enforced for the six admitted lanes (`backend/core/ai_lanes.py`, `docs/AI_LANES_AND_DEVICES.md`). The packages add no exceptions.
+These rules are already enforced for the six admitted lanes (`backend/core/ai_lanes.py`, `docs/AI_LANES_AND_DEVICES.md`). The packages add no exceptions. The in-app AI assistant has one, under "No tools" below.
 
 - **Reads only what the person can already read.**
   - The model is given records fetched through the person's existing route and its checks: role, barn, facility, horse grants, and the minor and guardian rules.

@@ -46,7 +46,9 @@ The record, and the artifact bytes themselves, are committed under `docs/stead/`
 
 ## 5. The AI assistant (FD-2026-12-18-01, 18 Dec 2026)
 
-FD-2026-12-18-01 (`docs/FOUNDER_DECISIONS_2026-12-18.md`) makes Stead the face of the in-app AI assistant: on the chat button and at the top of the chat. For the assistant it retires FD-2026-09-20-29's "decorative only" and "Nothing beyond this scope is authorized". The badge's other rules stand: one reveal per session, still under reduced motion, no durable cross-session state, never on a denied route or in a denied state (`frontend/src/lib/steadPolicy.js`), and a per-environment switch.
+FD-2026-12-18-01 (`docs/FOUNDER_DECISIONS_2026-12-18.md`) makes Stead the face of the in-app AI assistant: on the chat button and at the top of the chat. For the assistant it retires FD-2026-09-20-29's "decorative only" and "Nothing beyond this scope is authorized". The badge's other rules stand: one reveal per session, the reveal suppressed under reduced motion (the still badge shows), no durable cross-session state, never on a denied route or in a denied state (`frontend/src/lib/steadPolicy.js`), and a per-environment switch.
+
+- The Stead image itself stays hidden from assistive technology, unfocusable, and with no name or handler of its own (`frontend/src/components/Stead.test.jsx`); the button around it carries the label and the action. Where `steadPolicy.js` refuses the badge, the image is left out and the button shows its label alone. Today `steadAllowed` admits only the two existing surfaces, so the step that builds the button adds its surface to `steadPolicy.js`, with tests.
 
 - The assistant uses the accessioned artwork. A new pose, crop or size for the chat button is a new accession version under section 3, recorded in section 4 before it ships.
 - The assistant's files are the only new places that may name Stead. `test_repository_holds_no_stead_component` (`backend/tests/test_service_register_and_stead.py`) names them, and still fails for any other file.
