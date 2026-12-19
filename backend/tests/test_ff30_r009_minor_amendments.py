@@ -1083,11 +1083,11 @@ async def unconfirmed_draft(as_, db, ds):  # noqa: F811
     return new_id, copies
 
 
-def found_at_docusign(ds, copy, envelope_id):  # noqa: F811
-    """DocuSign has this copy's earlier attempt (and only this copy's)."""
-    ds.existing.append({"envelope_id": envelope_id, "status": "sent", "request_id": copy["id"],
+def found_at_docusign(ds, copy, envelope_id, *, status="sent", changed_at=None):  # noqa: F811
+    """DocuSign has this copy's earlier attempt (and only this copy's), in ``status`` since ``changed_at``."""
+    ds.existing.append({"envelope_id": envelope_id, "status": status, "request_id": copy["id"],
                         "attempt_id": copy["docusign_send"]["uncertain"][0]["attempt_id"],
-                        "created": "2026-12-15T09:00:00Z"})
+                        "status_changed_at": changed_at, "created": "2026-12-15T09:00:00Z"})
 
 
 def created_for(ds, since):  # noqa: F811
@@ -1525,4 +1525,26 @@ def test_a_copy_found_on_an_earlier_text_keeps_the_rest_from_going_on_a_newer_on
         again = await (await as_("mgr")).post(send, json={})
         assert again.status_code == 409 and again.json()["detail"]["code"] == "agreement_text_changed", again.text
         assert created_for(ds, created) == []
+    minor(scenario)
+
+
+@pytest.mark.parametrize("first", ["mom", "dad"], ids=["mom_signed_first", "dad_signed_first"])
+def test_copies_found_signed_count_the_first_signed_not_the_first_found(minor, ds, first):  # noqa: F811
+    # CodeRabbit 4986753196 on #2117: a copy found at DocuSign kept no time of DocuSign's, only when it was recorded, so
+    # of two copies found signed on one retry the first recorded counted, not the first signed, and the consent had no
+    # completion time (version 1's day became the day it was read). Mom's copy is always recorded first here: her
+    # account can't sign, so it is looked up before dad's.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        await db.users.update_one({"id": "mom"}, {"$set": {"account_status": "suspended"}})
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER + "3. New.\n", created_by="mgr",
+                                expected_latest_version=2)
+        at = {first: "2026-12-16T10:00:00Z", ({"mom", "dad"} - {first}).pop(): "2026-12-16T11:00:00Z"}
+        for gid in ("mom", "dad"):
+            found_at_docusign(ds, copies[gid], f"env-{gid}", status="completed", changed_at=at[gid])
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert r.status_code == 200, r.text
+        consent = (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})).get(fanout.CONSENT_FIELD) or {}
+        assert (consent.get("guardian_user_id"), consent.get("completed_at")) == (first, at[first]), consent
     minor(scenario)

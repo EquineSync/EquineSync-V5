@@ -1148,6 +1148,15 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     }
     if local_status == "provider_attention":
         update["provider_attention"] = True
+    if not dated_boarding and doc.get("guardian_envelope_of") and found.get("attempt_id") != attempt_id:
+        # A guardian's copy found at DocuSign keeps DocuSign's time for its status, as a webhook would record it: the
+        # copies are settled by when each completed, and a found one has no other (CodeRabbit 4986753196 on #2117).
+        # With no valid time from DocuSign, settlement falls back to when it was recorded, as before.
+        from core import signature_webhook_gate as gate
+        changed = found.get("status_changed_at")
+        if isinstance(changed, str) and gate._instant(changed):
+            update.update(provider_status_changed_at=changed.strip(),
+                          provider_status_changed_basis=gate.CHANGED_AT_BASIS)
     recover_completion = dated_boarding and local_status in {"draft", "sent", "viewed", "completed"}
     observed = None
     if recover_completion:
