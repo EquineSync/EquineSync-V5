@@ -164,11 +164,12 @@ server-selection timeout with no backoff, so each new independent block adds
 about 30s. Measured on 17 Dec 2026 with one test and MongoDB stopped: 254s of
 pytest time on `main` at `719c78940`, and 280s once the `barn_ids` block
 (the unique index on `barns.id`) was added; seven timeouts and ~215s were
-observed earlier. Measured again on 19 Dec 2026 at `77db2f1f`, which also has
-#2102's own `guardian_terms` index step: 282s of pytest time (286s wall) for
-`MONGO_URL=mongodb://localhost:27999 python -m pytest
-"backend/tests/test_guardian_terms.py::test_startup_builds_the_index" -q`,
-with nothing listening on that port. This is documented as not fixed in
+observed earlier. Measured again on 19 Dec 2026 at `77db2f1f`: 282s of pytest
+time (286s wall) for `MONGO_URL=mongodb://localhost:27999 python -m pytest
+"backend/tests/test_guardian_terms.py::test_startup_builds_the_index" -q`, with
+nothing listening on that port. A step nested inside another block adds
+nothing: #2102's `guardian_terms` index step sits inside the Task Engine block,
+whose first index call times out and skips the rest of it. This is documented as not fixed in
 `backend/tests/README.md`. With a reachable MongoDB the same calls finish in
 milliseconds and the cost does not appear.
 

@@ -5,9 +5,9 @@ import { useAuth } from "../context/AuthContext";
 import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 
 // #1587 PR 4 (IDENTITY_FEATURES=guardian_terms, which /auth/me reports as guardian_terms): a guardian who counts for a
-// child (the rule that lets staff issue the child's login) agrees to the Terms of Service and Privacy Policy for each
-// child with their own login, in every barn. One row per child, each with its own boxes. It is a reminder: the child's
-// login keeps working, and nobody is held. The list comes from GET /me/guardian-terms; an agreement is
+// child (the rule that lets staff issue the child's login, and not a known minor) agrees to the Terms of Service and
+// Privacy Policy for each child with their own login, in every barn. One row per child, each with its own boxes. It is
+// a reminder: nothing about the child's login changes, and nobody is held. The list comes from GET /me/guardian-terms; an agreement is
 // POST /me/guardian-terms/{student_profile_id}, which checks the versions shown and both yeses, as the guardian's own
 // agreement does (routes/guardian_terms.py).
 const HIDE_KEY = "guardian-terms-prompt-hidden";
