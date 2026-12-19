@@ -30,9 +30,8 @@ and display ads. Nothing here is laid out yet; the builder reads this file once 
   - `[Barn or client name]`, `[Prepared by]`, `[Presentation title]`, `[Date]`, `[Your words]`;
   - `[Customer quote]` and `[Customer name, role]`, used only for a real, approved quote;
   - `[Number]` and `[What it counts]`, used only for a real figure.
-- **Sample screens** in app-store frames come from the staging sample barn. The frames say
-  so in their small print. App stores also require a screenshot to
-  show the app as it is: a caption is used only with a real sample-barn screen of that
+- **Sample screens** in app-store frames come from the staging sample barn. App stores
+  also require a screenshot to show the app as it is: a caption is used only with a real sample-barn screen of that
   feature behind it, and dropped otherwise.
 - **Character limits** are counted, and the tagline counts too.
 
@@ -193,8 +192,7 @@ under it):
 5. **Lessons, shows and training** — Booking, packages, entries and ride times.
 6. **AI proposes. You decide.** — You review it before anything is saved.
 
-Small print on every frame: Sample barn for illustration. (The founder, 17 Dec 2026. It replaces
-"Sample barn. The people and horses are not real.", which is not true of every sample person and horse.)
+No small print on the frames (the founder, 18 Dec 2026).
 
 **Google Play feature graphic (1024×500):** the horizontal lockup and the tagline
 **Every Horse. Every Task. In Sync.** No other words.
