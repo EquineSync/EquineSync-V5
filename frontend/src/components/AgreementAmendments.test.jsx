@@ -540,3 +540,23 @@ test("a minor's amendment draft says a guardian approved it, and a guardian's de
   expect(screen.getByText("Change 1 to a signed agreement. Lapsed: a guardian declined its draft. The signed agreement stands."))
     .toBeInTheDocument();
 });
+
+// A minor's trainer agreement names no guardian among its signers, yet its guardians decide its changes: the draft
+// reads who decided from the amendment it records (CodeRabbit 4971749839).
+test("a draft its guardians decided says so, whatever roles the request stored", () => {
+  const draft = { id: "doc_req_2", display_name: "Trainer agreement", local_status: "draft", amends_request_id: "req-1",
+    signer_roles: ["subject", "facility_countersigner"],
+    amendment: { number: 2, effective_from: "2026-12-24", decided_by: "guardians" } };
+  render(<AgreementAmendments enabled request={draft} />);
+  expect(screen.getByText("Change 1 to a signed agreement, approved by a guardian. Once signed, it takes effect Dec 24, 2026, or the day it's signed if that's later."))
+    .toBeInTheDocument();
+  cleanup();
+  render(<AgreementAmendments enabled request={{ ...draft, local_status: "declined" }} />);
+  expect(screen.getByText("Change 1 to a signed agreement. Lapsed: a guardian declined its draft. The signed agreement stands."))
+    .toBeInTheDocument();
+  cleanup();
+  // An adult's draft records its signer as the decider, even had its request stored a guardian role.
+  render(<AgreementAmendments enabled request={{ ...draft, signer_roles: ["guardian", "subject"],
+    amendment: { ...draft.amendment, decided_by: "signer" } }} />);
+  expect(screen.getByText(/approved by its signer/)).toBeInTheDocument();
+});
