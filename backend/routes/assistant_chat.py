@@ -1,21 +1,22 @@
 """POST /api/assistant/chat: one question to the in-app AI assistant (FD-2026-12-18-01, step 1b).
 
-Behind ``AI_FEATURES=assistant_chat``. With it off the route answers 404 before sign-in is read, and nothing from
-``core/assistant`` (or the SDK) is imported: this module imports it inside the handlers.
+Behind ``AI_FEATURES=assistant_chat``. With it off a POST whose body is valid JSON answers 404 before sign-in is
+read, and nothing from ``core/assistant`` (or the SDK) is imported: this module imports it inside the handlers.
 
 In order, before anything is sent:
 
 1. ``switch_on``, then the facility guard (``PRODUCT_FACILITY_DEPS``, given where server.py mounts the router). The
    route is not one of the reads a read-only barn may still POST (``core.tenancy.ALLOWED_WHILE_READ_ONLY``): every
-   question spends against one shared monthly provider limit, so a barn read-only for nonpayment or after its free
-   period gets the guard's usual refusal, before any count or call.
+   question spends against one shared monthly provider limit, so whoever the guard holds to a read-only barn (for
+   nonpayment, or after a free period that ended unpaid) gets its usual refusal, before any count or call.
 2. Who may ask (``core.assistant.access``): 403 with the AI Assistant page's notice.
-3. The body's shape: the question (at most ``MAX_QUESTION_CHARS``) and earlier turns as plain text only, roles user
+3. ``payer``: a horse owner, whom the guard lets past a barn's nonpayment states, is refused in one too.
+4. The body's shape: the question (at most ``MAX_QUESTION_CHARS``) and earlier turns as plain text only, roles user
    or assistant, at most ``MAX_EARLIER_TURNS`` and ``MAX_EARLIER_CHARS`` in all, starting with the person's own turn.
    Anything else is a 422. The client never sends tool calls or tool results, so it cannot write a record into the
    conversation.
-4. A key (``core.assistant.provider``): 503 without one.
-5. The young riders' names for the person's barn, then one question reserved against the person's and the barn's day
+5. A key (``core.assistant.provider``): 503 without one.
+6. The young riders' names for the person's barn, then one question reserved against the person's and the barn's day
    (``core.assistant.counters``): 429 when either is full, with the reset time.
 
 The person is the one ``get_current_user`` resolved, with the barn their X-Active-Barn named; the tool requests carry
@@ -87,8 +88,10 @@ def build_router(*, db, get_current_user):
         """The facility guard lets a horse owner past their barn's nonpayment states, so their records stay theirs to
         read and export (core/tenancy). A question spends against the barn's day and the one shared provider limit,
         so in a barn read-only for nonpayment (with FINANCE_FEATURES=nonpayment_read_only) or restricted at day 60,
-        a horse owner is refused here, with the guard's read-only words. Every other role that may ask has had the
-        guard's own refusal before this runs (platform staff, whom the guard lets past, may not ask)."""
+        a horse owner is refused here, with the guard's read-only words. In those two states the guard has already
+        refused every other role that may ask (platform staff, whom it lets past, may not ask). The payment gate's
+        barn rule (core/paywall_gate: a sign-up barn that never paid, or whose free period ended unpaid) reads only
+        the barn's management accounts, and this does not widen it."""
         from core.dunning import read_only_enabled
         from core.tenancy import READ_ONLY_DETAIL, resolve_barn_id
         barn_id = user.get("barn_id") or resolve_barn_id(user)
