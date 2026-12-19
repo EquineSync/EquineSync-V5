@@ -26,6 +26,7 @@ from core import horse_ledger_grants
 from core import identity_duplicates
 from core import agreement_texts
 from core import guardian_terms
+from core import corrections
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
@@ -356,6 +357,12 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 await guardian_terms.ensure_indexes(db)
             except Exception:
                 logger.exception("guardian_terms indexes failed; a double press can write a second agreement row")
+            # FF-43-R004 PR 2: a retried correction writes one record (core/corrections.py). Its own step, like the one
+            # above: nothing writes the store yet, so a failure here is logged and skips nothing else.
+            try:
+                await corrections.ensure_indexes(db)
+            except Exception:
+                logger.exception("correction_records indexes failed; a retried correction can write a second record")
             # Retained compatibility hook; production no longer creates templates automatically.
             admin_user = await db.users.find_one({"role": "admin"}, {"_id": 0, "id": 1})
             admin_id = admin_user.get("id") if admin_user else None
