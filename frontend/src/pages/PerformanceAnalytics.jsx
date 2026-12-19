@@ -132,7 +132,7 @@ export default function PerformanceAnalytics() {
             <Metric label="Avg rating" value={analytics.averageRating ? analytics.averageRating.toFixed(1) : "—"} />
             <Metric label="Active goals" value={analytics.activePlans} />
             <Metric label="Accepted shows" value={analytics.acceptedShows} />
-            <Metric label="Miles ridden" value={analytics.rideMiles.toFixed(1)} />
+            <Metric label="Miles Ridden" value={analytics.rideMiles.toFixed(1)} />
           </div>
 
           <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">

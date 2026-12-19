@@ -132,7 +132,7 @@ export default function RideGps() {
                 <div className="hairline mt-4 pt-3 flex items-center justify-between gap-3">
                   {data.track_url ? (
                     <a href={data.track_url} target="_blank" rel="noreferrer" className="text-sm text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1">
-                      Open ride link <ExternalLink className="w-3 h-3" />
+                      Open Ride Link <ExternalLink className="w-3 h-3" />
                     </a>
                   ) : <span className="text-sm text-equine-inkMuted">No ride link</span>}
                   <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink">
@@ -148,7 +148,7 @@ export default function RideGps() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add ride"
+        title="Add Ride"
         eyebrow="Training"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/ride-gps/records"
