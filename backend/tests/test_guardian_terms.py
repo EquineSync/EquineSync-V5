@@ -463,6 +463,66 @@ def test_when_the_agreeing_guardian_stops_counting_the_others_are_asked_and_the_
     assert isolated_app_database[guardian_terms.COLLECTION].count_documents({"guardian_user_id": "parent_pat"}) == 1
 
 
+# ------------------------------------------------------------------ a guardian who is a known minor
+
+TEEN_AGE = {"birthdate": TEEN, "minor_status": "minor_13_to_17"}
+
+
+def _known_minor_guardian(db, uid="sibling_sam", sid="sp_ava"):
+    """A 16-year-old holding a link that would otherwise count for the child (the review of #2102, point 1)."""
+    headers = _person(db, uid, **TEEN_AGE)
+    _link(db, uid, sid)
+    return headers
+
+
+def test_a_guardian_who_is_a_known_minor_is_not_listed_and_cannot_agree(client, isolated_app_database, monkeypatch):
+    """A known minor acts for nobody, a guardian link included (leasee_grants._known_minor; founder #1191 option C)."""
+    _on(monkeypatch)
+    _family(isolated_app_database)
+    teen = _known_minor_guardian(isolated_app_database)
+    assert _listed(client, teen) == []
+    r = _agree(client, teen, "sp_ava")
+    assert (r.status_code, r.json()["detail"]) == (404, NOT_LISTED)
+    assert isolated_app_database[guardian_terms.COLLECTION].count_documents({}) == 0
+
+
+def test_a_known_minors_record_covers_nothing_and_the_adult_is_still_asked(client, isolated_app_database, monkeypatch):
+    _on(monkeypatch)
+    pat, child = _family(isolated_app_database)
+    _known_minor_guardian(isolated_app_database)
+    isolated_app_database[guardian_terms.COLLECTION].insert_one({
+        "id": "gta_sibling", "guardian_user_id": "sibling_sam", "student_profile_id": "sp_ava", "child_user_id": child,
+        "barn_id": BARN, **CURRENT, "terms_accepted_at": "2026-12-10T00:00:00+00:00",
+        "privacy_accepted_at": "2026-12-10T00:00:00+00:00", "source": "guardian_prompt", "prior_state": "none"})
+    assert _listed(client, pat) == [{"student_profile_id": "sp_ava", "name": "Ava", "state": "none"}]
+
+
+def test_a_guardian_whose_age_is_unknown_counts(client, isolated_app_database, monkeypatch):
+    """Someone of unknown age may be an adult, as leasee_grants reads it: treating them as a minor would drop adults
+    whose age simply isn't recorded (the lead, #1587 comment 7866281758)."""
+    _on(monkeypatch)
+    _child(isolated_app_database, "sp_ava", "Ava")
+    headers = _person(isolated_app_database, "parent_unrecorded", birthdate=None, minor_status="unknown")
+    _link(isolated_app_database, "parent_unrecorded", "sp_ava")
+    assert [item["name"] for item in _listed(client, headers)] == ["Ava"]
+    assert _agree(client, headers, "sp_ava").status_code == 200
+
+
+def test_a_guardian_who_becomes_a_known_minor_after_agreeing_stops_covering_the_child(client, isolated_app_database,
+                                                                                    monkeypatch):
+    _on(monkeypatch)
+    pat, _ = _family(isolated_app_database)
+    quinn = _person(isolated_app_database, "parent_quinn")
+    _link(isolated_app_database, "parent_quinn", "sp_ava")
+    assert _agree(client, pat, "sp_ava").status_code == 200
+    assert _listed(client, quinn) == []
+    # Support corrects Pat's date of birth to a 16-year-old's: Pat's record stays, and covers nothing now.
+    isolated_app_database.users.update_one({"id": "parent_pat"}, {"$set": TEEN_AGE})
+    assert _listed(client, quinn) == [{"student_profile_id": "sp_ava", "name": "Ava", "state": "none"}]
+    assert _listed(client, pat) == []
+    assert isolated_app_database[guardian_terms.COLLECTION].count_documents({"guardian_user_id": "parent_pat"}) == 1
+
+
 def test_a_record_from_a_guardian_of_the_same_name_elsewhere_does_not_cover_the_child(client, isolated_app_database,
                                                                                     monkeypatch):
     """Only a row for this child's profile counts, by a guardian whose link to this profile still counts."""
