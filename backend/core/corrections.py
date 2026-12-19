@@ -78,9 +78,10 @@ def _text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-# What BSON raises for a value it can't encode: an object it doesn't know, a key with a NUL or that isn't text, a
-# whole number past 64 bits, text that isn't valid UTF-8 (a lone surrogate), nesting deeper than Python goes.
-_UNSTORABLE = (bson.errors.InvalidDocument, OverflowError, UnicodeEncodeError, RecursionError, TypeError, ValueError)
+# What BSON raises for a value it can't encode: an object it doesn't know or a key with a NUL or that isn't text
+# (InvalidDocument), a whole number past 64 bits (OverflowError), text that isn't valid UTF-8, such as a lone
+# surrogate (UnicodeEncodeError, a ValueError), nesting deeper than Python goes (RecursionError).
+_UNSTORABLE = (bson.errors.InvalidDocument, OverflowError, RecursionError, TypeError, ValueError)
 
 
 def _storable(value: Any) -> bool:
