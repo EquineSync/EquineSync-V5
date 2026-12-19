@@ -2937,6 +2937,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return replay(current)
         return {"attachment": {**{k: row[k] for k in ("id", "filename", "mime_type", "byte_size")}, "status": "uploaded"}}
 
+    # FF-31-R002 PR C: the uploader or barn management withholds a sent file (dormant, attachment_read_recheck).
+    from core import attachment_withholding
+    attachment_withholding.register_routes(router, db, get_current_user)
+
     @router.get("/messages/{message_id}/attachments/{attachment_id}/download")
     async def message_attachment_download(message_id: str, attachment_id: str, request: Request, user=Depends(get_current_user)):
         """A short-lived signed read for anyone who can read the message."""
@@ -2946,9 +2950,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not message or not barn_scope.message_visible_to(await with_minor_reader(db, user), message) or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])):
             raise HTTPException(404, "Attachment not found")
         from core import attachment_scan
-        row = await db.message_attachments.find_one({"id": attachment_id, "message_id": message_id, "status": "uploaded",
-                                                     **attachment_scan.clean_clause()}, {"_id": 0})
-        if not row:
+        row = await attachment_scan.readable_file(db, {"id": attachment_id, "message_id": message_id, "status": "uploaded"})
+        from core import attachment_scan_evidence
+        if not row or not await attachment_scan_evidence.still_bound(db, row):   # B34: the object scanned, still
             raise HTTPException(404, "Attachment not found")
         if message.get("participant_reply_v1"):
             from core.participant_replies import authorize_asset_read
@@ -2958,10 +2962,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             from fastapi.responses import Response
             from urllib.parse import quote
             metadata, content = await raw_file(db, row["private_draft_id"], row["private_attachment_id"])
+            if not await attachment_scan_evidence.served_bytes_hold(db, row, content):   # B34: the bytes scanned
+                raise HTTPException(404, "Attachment not found")
             if message.get("participant_reply_v1"):
                 await authorize_asset_read(db, user, message, row)
             return Response(content, media_type=metadata["type"], headers={"Cache-Control": "no-store, private", "Content-Disposition": "attachment; filename*=UTF-8''" + quote(metadata["name"])})
-        url = get_provider().prepare_read(key=row["storage_key"], ttl_minutes=15)
+        # B34: pinned to the version scanned where the store keeps versions; where it keeps none, the link can't be.
+        url = get_provider().prepare_read(key=row["storage_key"], ttl_minutes=15, **attachment_scan_evidence.pinned(row))
         await audit.record(action="message.attachment.read", user=user, request=request, resource_type="message", resource_id=message_id,
                            outcome="success", status_code=200, metadata={"attachment_id": attachment_id, "mime_type": row["mime_type"]}, _db=db)
         return {"url": url, "ttl_minutes": 15, "mime_type": row["mime_type"], "filename": row["filename"]}

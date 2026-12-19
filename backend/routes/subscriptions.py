@@ -1080,7 +1080,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ent = None
         plan_tier = "free"
         limits_source = "free_plan_fallback"
-        account_limits = await db.account_usage_limits.find_one({"account_id": barn["id"]}, {"_id": 0})
+        # Asked at read time: a free period's stored limits lapse with its end (PR C, entitlements.limits_in_force).
+        from core.entitlements import limits_in_force
+        account_limits = limits_in_force(
+            await db.account_usage_limits.find_one({"account_id": barn["id"]}, {"_id": 0}))
         if account_limits:
             plan_tier = account_limits.get("plan_code", "free")
             plan_doc = await db.plans.find_one({"tier_code": plan_tier}, {"_id": 0})

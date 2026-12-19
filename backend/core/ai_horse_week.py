@@ -62,13 +62,14 @@ async def _owner_plan(db, user):
 
 async def _barn_plan(db, user):
     """The paid barn or trainer plan at the reader's active barn, which holds every horse they may ask about (_owned)."""
-    from core.entitlements import is_entitlement_active_status, normalize_plan_code
+    from core.entitlements import is_entitlement_active_row, normalize_plan_code
     from core.store_subscriptions import current_subscription_for_barn
     from core.tenancy import resolve_barn_id
     barn = await db.barns.find_one({"id": resolve_barn_id(user)}, {"_id": 0, "subscription_id": 1})
     sub = await current_subscription_for_barn(db, barn)
     plan = normalize_plan_code((sub or {}).get("plan_tier_code"))
-    if plan in HOST_TIERS and is_entitlement_active_status(sub.get("status")):
+    # A barn or trainer plan can be a free period: the row is asked, its end included (PR C).
+    if plan in HOST_TIERS and is_entitlement_active_row(sub):
         return plan
     return None
 

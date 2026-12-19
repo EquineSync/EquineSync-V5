@@ -210,10 +210,28 @@ async def project(db, user, context, row, *, include_replies=True, scan_filter=T
     if isinstance(refs, list):
         requested = [item['id'] for item in refs[:50] if isinstance(item, dict) and isinstance(item.get('id'), str)]
         from core import attachment_scan
-        assets = await db.message_attachments.find({'id': {'$in': requested}, 'message_id': row['id'], 'barn_id': context['barn_id'], 'status': 'uploaded', **(attachment_scan.clean_clause() if scan_filter else {})}, {'_id': 0, 'id': 1, 'filename': 1, 'mime_type': 1, 'byte_size': 1}).to_list(50)
-        attachments = [{key: asset.get(key) for key in ('id', 'filename', 'mime_type', 'byte_size')} for asset in assets
-                       if isinstance(asset.get('filename'), str) and isinstance(asset.get('mime_type'), str)
-                       and type(asset.get('byte_size')) is int and asset['byte_size'] >= 0]
+        # FF-31-R002 PR C (attachment_read_recheck): every file as it stands now. A withheld one shows as a placeholder
+        # with no filename; a file that isn't readable yet is left out, as PR B leaves it.
+        recheck = scan_filter and attachment_scan.recheck_enabled()
+        scan = attachment_scan.clean_clause() if scan_filter and not recheck else {}
+        assets = await db.message_attachments.find({'id': {'$in': requested}, 'message_id': row['id'], 'barn_id': context['barn_id'], 'status': 'uploaded', **scan}, {'_id': 0, 'id': 1, 'filename': 1, 'mime_type': 1, 'byte_size': 1, 'scan_state': 1, 'scan_legacy': 1, 'withheld': 1, 'scan_result.evidence.bound': 1}).to_list(None if recheck else 50)
+        # A file is judged once, by id, whatever copies it has (review 1): any withheld copy withholds it. With the
+        # recheck every copy is read first (4972799303: at most 50 ids on one message, but legacy duplicates of one id
+        # must not push another file out), and the files shown are one per id, so never more than the 50 asked for.
+        held = await attachment_scan.withheld_ids(db, requested) if recheck else set()
+        attachments, shown = [], set()
+        for asset in assets:
+            ident = asset.get('id')
+            if recheck and (not isinstance(ident, str) or ident in shown):
+                continue
+            if recheck and (ident in held or attachment_scan.withheld(asset)):
+                attachments.append(attachment_scan.placeholder(asset))
+                shown.add(ident)
+            elif ((not recheck or attachment_scan.readable(asset))
+                  and isinstance(asset.get('filename'), str) and isinstance(asset.get('mime_type'), str)
+                  and type(asset.get('byte_size')) is int and asset['byte_size'] >= 0):
+                attachments.append({key: asset.get(key) for key in ('id', 'filename', 'mime_type', 'byte_size')})
+                shown.add(ident)
     # Labels/assets and guardian checks await other source reads. Re-read the
     # persisted message before releasing content; a stale local row cannot
     # preserve an audience or ordinary classification that has since changed.
