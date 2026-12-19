@@ -164,7 +164,7 @@ const buildLandingLimitBullet = (plan) => {
       ? `${priced.map((c) => `${formatCents(priceCentsForCycle(plan, c))} ${CYCLE_SUFFIX[c]}`).join(" or ")} (USD)`
       : null;
   }
-  // A plan that adds no horses of its own (the free horse owner account
+  // A plan that adds no horses of its own (the Invited Client plan
   // carries a limit of 0) says nothing here rather than "Up to 0 horses".
   if (limits.horses > 0) {
     parts.push(`Up to ${limits.horses} horse${limits.horses === 1 ? "" : "s"}`);

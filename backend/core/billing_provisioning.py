@@ -232,8 +232,8 @@ ADDON_PRICE_CATALOG = {
 PLAN_CATALOG = [
     {
         "tier_code": "free",
-        "name": "Free Horse Owner Account",
-        "description": "A free account for horse owners invited by a subscribed barn, trainer, or facility.",
+        "name": "Invited Client",
+        "description": "Included in the subscription of the barn, trainer, or facility that invited you.",
         "monthly_price_cents": 0,
         "annual_price_cents": 0,
         "feature_limits": {
