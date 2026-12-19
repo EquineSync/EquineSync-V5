@@ -351,6 +351,74 @@ def test_a_private_account_asks_in_a_barn_it_belongs_to_and_spends_that_barns_da
     assert len(model.requests) == 1
 
 
+@pytest.mark.parametrize("membership", [None, "ended"], ids=["no-membership", "membership-ended"])
+def test_a_private_account_naming_a_barn_it_does_not_belong_to_is_refused(client, barn, model, membership):
+    """X-Active-Barn names a barn only a current membership opens: with none, or one that has ended
+    (core/account_memberships.MEMBERSHIP_STATUS_ENDED, as core/barn_staff_end writes it), the active-barn step answers
+    its 403 and nothing is counted or sent."""
+    from core.account_memberships import MEMBERSHIP_STATUS_ENDED
+    from core.active_barn import NOT_A_MEMBER
+    person = _private_account(barn, "solo_visitor", "trainer")
+    if membership:
+        barn.account_memberships.insert_one({"id": "m_solo_ended", "user_id": "solo_visitor", "barn_id": OTHER_BARN,
+                                             "role": "trainer", "role_status": "active",
+                                             "membership_status": MEMBERSHIP_STATUS_ENDED, "account_type": "facility"})
+    refused = ask(client, uid="solo_visitor", role="trainer", barn_id=person["barn_id"],
+                  headers={"X-Active-Barn": OTHER_BARN})
+    assert (refused.status_code, refused.json()["detail"]) == (403, NOT_A_MEMBER), refused.text
+    assert counts(barn) == {} and model.requests == []
+
+
+@pytest.mark.parametrize("stored", [None, "member-elsewhere", "invited-into-primary", "primary"],
+                         ids=["legacy-standalone-owner", "legacy-owner-a-member-elsewhere",
+                              "legacy-owner-invited-into-primary", "a-barn-member-stamped-primary"])
+def test_a_stored_barn_of_none_is_refused_and_never_counted_on_primary(client, barn, model, stored):
+    """Sign-in gives an account whose stored barn_id is null (a legacy standalone owner, kept null by the start-up
+    backfill, core/lifespan) the "primary" default (core/auth.get_current_user, core/tenancy.resolve_barn_id). That
+    is not a barn they hold, so it must not pay for their questions: refused, with a "primary" barn record present,
+    and nothing counted on its day. A barn member the backfill stamped "primary" asks there, and so does the same
+    legacy owner once invited into it: accepting leaves their barn_id null and writes a facility membership
+    (routes/invites, core/account_memberships.invite_membership_from_user). A membership in another barn does not
+    open "primary"."""
+    from core.account_memberships import invite_membership_from_user
+    from core.assistant.access import NOT_AVAILABLE
+    barn.barns.insert_one({"id": "primary", "name": "Primary barn"})
+    role = "horse_owner" if stored != "primary" else "barn_manager"
+    barn.users.insert_one(_person("legacy_person", role, None if stored != "primary" else "primary",
+                                  birthdate="1980-01-01"))
+    if stored in ("invited-into-primary", "member-elsewhere"):
+        barn.account_memberships.insert_one(invite_membership_from_user(
+            {"id": "legacy_person"}, invite={"id": "inv_legacy", "role": "horse_owner", "invited_by_id": "manager"},
+            barn_id="primary" if stored == "invited-into-primary" else OTHER_BARN))
+    if stored in (None, "member-elsewhere"):
+        refused = ask(client, uid="legacy_person", role=role, barn_id="primary")
+        assert (refused.status_code, refused.json()["detail"]) == (403, NOT_AVAILABLE), refused.text
+        assert counts(barn) == {} and model.requests == []
+        return
+    model.script(reply(words("Two flakes.")))
+    answered = ask(client, uid="legacy_person", role=role, barn_id="primary")
+    assert answered.status_code == 200, answered.text
+    assert set(counts(barn)) == {counters.person_key("legacy_person", DAY), counters.barn_key("primary", DAY)}
+
+
+def test_a_membership_read_that_fails_is_a_server_error_before_anything_is_reserved(client, barn, model,
+                                                                                        monkeypatch):
+    """A legacy standalone owner at home is admitted only by a membership in the barn; a read of them that fails
+    raises (strictly, as core/active_barn's strict read does), and is not answered as if there were none."""
+    from core import active_barn
+    barn.barns.insert_one({"id": "primary", "name": "Primary barn"})
+    barn.users.insert_one(_person("legacy_flaky", "horse_owner", None, birthdate="1980-01-01"))
+
+    async def flaky(_db, _user, *, strict=False):
+        if strict:
+            raise RuntimeError("the memberships read failed")
+        return []
+    monkeypatch.setattr(active_barn, "_other_memberships", flaky)
+    with pytest.raises(RuntimeError, match="memberships read failed"):
+        ask(client, uid="legacy_flaky", role="horse_owner", barn_id="primary")
+    assert counts(barn) == {} and model.requests == []
+
+
 def test_a_barn_read_that_fails_is_a_server_error_before_anything_is_reserved(client, barn, model, monkeypatch):
     """A barn read that fails says nothing about the account, so it is not answered as if it did: it reaches the
     app's own server-error handling (500), and nothing is reserved, counted or sent."""

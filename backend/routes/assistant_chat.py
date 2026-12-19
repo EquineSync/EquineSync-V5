@@ -10,8 +10,9 @@ In order, before anything is sent:
    question spends against one shared monthly provider limit, so whoever the guard holds to a read-only barn (for
    nonpayment, or after a free period that ended unpaid) gets its usual refusal, before any count or call.
 2. Who may ask (``core.assistant.access``): 403 with the assistant's own notice, ``access.NOT_AVAILABLE``.
-3. ``payer``: the barn must be one that may spend a question. Refused: an account in its own private workspace, a
-   barn with no record, a barn read-only or restricted for nonpayment, and a sign-up barn that never paid or whose
+3. ``payer``: the barn must be one that may spend a question. Refused: an account in its own private workspace, an
+   account whose stored barn is none and who holds no active membership in the barn (never the sign-in's "primary"
+   default alone), a barn with no record, a barn read-only or restricted for nonpayment, and a sign-up barn that never paid or whose
    free period ended unpaid, whatever the role. A barn read that fails raises, before anything is reserved.
 4. The body's shape: the question (at most ``MAX_QUESTION_CHARS``) and earlier turns as plain text only, roles user
    or assistant, at most ``MAX_EARLIER_TURNS`` and ``MAX_EARLIER_CHARS`` in all, starting with the person's own turn.
@@ -44,6 +45,15 @@ UNPAID_BARN = "Ask the account owner to choose a plan."
 # Its own code, in the header the free period's refusal uses (core/paywall_gate.REFUSAL_CODE_HEADER), so a screen can
 # tell a barn that never paid from one whose free period ended.
 UNPAID_BARN_CODE = "unpaid_barn"
+
+
+async def _holds_membership(db, user, barn_id) -> bool:
+    """An active facility membership in the barn, read as core/active_barn reads one for X-Active-Barn (its own
+    filter: active, a facility, a current role, not the users-row mirror), with no barn excluded as home (the
+    ``barn_id`` of None). A failed read raises."""
+    from core.active_barn import _other_memberships
+    held = await _other_memberships(db, {**user, "barn_id": None}, strict=True)
+    return any(m["barn_id"] == barn_id for m in held)
 # The numbers are core.assistant.counters.PERSON_DAILY and BARN_DAILY (a test holds them equal); that module is not
 # imported here, so with the switch off nothing from core/assistant is.
 DAILY_LIMIT = {
@@ -99,8 +109,15 @@ def build_router(*, db, get_current_user):
         - an account in its own private workspace (core/barn_joining.in_private_workspace, the field sign-up sets):
           NOT_AVAILABLE before any barn is read, whether or not billing has since written a barn record for it.
           Whether a private workspace may ask is decided with the chat screen (step 1d).
-        - no barn id, or no barn record: NOT_AVAILABLE. Unlike the facility guard, which lets a ghost barn past so
-          its records stay reachable. A barn read that fails is not answered here: it raises to the app's own
+        - no barn the account holds: NOT_AVAILABLE. The barn is the one the request is in after the active-barn step
+          (core/active_barn: the home barn, or one the person holds an active membership in). At home it must be the
+          barn_id the account has stored, or one it holds an active facility membership in, never resolve_barn_id's
+          "primary" default alone, which core/auth.get_current_user puts on a legacy standalone owner (a stored barn_id
+          of null, kept by the start-up backfill): a barn they are not a member of must not pay for their questions.
+          One later invited into that barn holds a membership there (core/account_memberships, an invite on an
+          account that is not in a private workspace leaves its barn_id as it was), and asks. A request the
+          active-barn step did not move is always checked. And no barn record: unlike the facility guard, which lets a
+          ghost barn past so its records stay reachable. A barn read that fails is not answered here: it raises to the app's own
           server-error handling, before anything is reserved, so nothing is counted or sent.
         - nonpayment (the guard's dunning states): in a barn read-only for it (FINANCE_FEATURES=nonpayment_read_only)
           or restricted at day 60, the guard's read-only words. The guard has refused every other role that may ask
@@ -115,12 +132,17 @@ def build_router(*, db, get_current_user):
         from core.assistant.access import NOT_AVAILABLE
         from core.barn_joining import in_private_workspace
         from core.dunning import read_only_enabled
-        from core.tenancy import READ_ONLY_DETAIL, resolve_barn_id
+        from core.tenancy import READ_ONLY_DETAIL
         if in_private_workspace(user):
             raise HTTPException(403, NOT_AVAILABLE)
-        barn_id = user.get("barn_id") or resolve_barn_id(user)
-        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "dunning_read_only": 1,
-                                                         "dunning_restricted": 1}) if barn_id else None
+        barn_id = user.get("barn_id")
+        if not barn_id:
+            raise HTTPException(403, NOT_AVAILABLE)
+        if not ("home_barn_id" in user and barn_id != user["home_barn_id"]):   # not moved by the active-barn step
+            stored = await db.users.find_one({"id": user["id"]}, {"_id": 0, "barn_id": 1})
+            if (stored or {}).get("barn_id") != barn_id and not await _holds_membership(db, user, barn_id):
+                raise HTTPException(403, NOT_AVAILABLE)
+        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "dunning_read_only": 1, "dunning_restricted": 1})
         # with this projection a barn holding neither flag reads as {}: tested against None, not for truth
         if barn is None:
             raise HTTPException(403, NOT_AVAILABLE)
@@ -137,14 +159,13 @@ def build_router(*, db, get_current_user):
     async def chat(body: Question, request: Request, response: Response, user=Depends(payer)):
         from core.ai_minor_names import barn_minor_names, redactor
         from core.assistant import chat as conversation, counters, provider
-        from core.tenancy import resolve_barn_id
 
         response.headers["Cache-Control"] = "no-store, private"
         if not provider.configured():
             raise HTTPException(503, NOT_SET_UP)
         clean = redactor(await barn_minor_names(db, user))
         try:
-            reservation = await counters.reserve(db, user_id=user["id"], barn_id=resolve_barn_id(user))
+            reservation = await counters.reserve(db, user_id=user["id"], barn_id=user["barn_id"])   # payer's barn
         except counters.DailyLimit as full:
             raise HTTPException(429, {"code": "daily_limit", "whose": full.whose, "message": DAILY_LIMIT[full.whose],
                                       "resets_at": full.resets_at}) from None
