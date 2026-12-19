@@ -357,8 +357,10 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                 found_ended.append(found)
         ended_ids = {str(found.get("guardian_user_id")) for found in found_ended}
         untold = ended_ids | set(quiet)   # a copy only looked up is never announced to its guardian
+        # A send refused before any copy went reads no title, so the request names itself, as its other notices do.
+        heading = title or str(parent.get("display_name") or "An agreement")
         await _notify(db, user_ids=[g for g in sent if str(g) not in untold], parent=parent, event="guardian_copies_sent",
-                      title=f"{title}: sent to each guardian",
+                      title=f"{heading}: sent to each guardian",
                       summary="Each of the child's guardians has been sent this agreement to sign. "
                               "The first signature completes it and the other copies are cancelled.")
         for found in found_ended:

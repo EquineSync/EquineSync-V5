@@ -773,6 +773,12 @@ def test_a_refused_send_of_a_guardian_draft_looks_for_its_unconfirmed_copies_fir
             assert r.status_code == 200, r.text
             assert after[copies[0]["id"]]["provider_envelope_id"] == "env-first-attempt", after
             assert after[copies[0]["id"]]["docusign_send"]["uncertain"] == [], after
+            # Its guardian hears of it under the draft's name: refused before any copy went, no title was read for
+            # the send, and the notice read "None: sent to each guardian".
+            draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0, "display_name": 1})
+            told = await db.notifications.find({"event_type": "document_request.guardian_copies_sent",
+                                                "event_id": new_id}, {"_id": 0, "title": 1}).to_list(None)
+            assert told and {n["title"] for n in told} == {f"{draft['display_name']}: sent to each guardian"}, told
         else:
             # Answered as it was raised, with what it carries (REFUSED_BEFORE_SEND in the amendments tests).
             detail = r.json()["detail"]
