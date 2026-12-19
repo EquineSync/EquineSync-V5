@@ -572,11 +572,21 @@ def test_a_guardian_whose_account_isnt_current_neither_decides_nor_is_told(minor
     minor(scenario)
 
 
-def test_the_baseline_day_is_the_utc_day_of_the_counted_copys_completion(minor):
+@pytest.mark.parametrize("today", [None, "2026-12-10"], ids=["today", "on_2026_12_10"])
+def test_the_baseline_day_is_the_utc_day_of_the_counted_copys_completion(minor, monkeypatch, today):
+    # The change is dated after both the signed agreement's day (Dec 25) and today, whatever day this runs: dated ten
+    # days on (LATER), a run on or before Dec 15 proposed a change replacing the signed agreement before it took effect,
+    # which is refused (CodeRabbit 4971749835 on #2095). So it is run as if on Dec 10 too.
     async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        if today:
+            monkeypatch.setattr(amendments.al, "_today", lambda given: given or today)
+        start = date.fromisoformat(today) if today else date.today()
         await db[REQUESTS].update_one({"id": "req-1"},
                                       {"$set": {"guardian_consent.completed_at": "2026-12-24T23:30:00-07:00"}})
-        assert (await propose(as_, db)).status_code == 200
+        when = max(start + timedelta(days=10), date(2026, 12, 26)).isoformat()
+        r = await propose(as_, db, effective_from=when)
+        assert r.status_code == 200, r.text
         record = await db[AMENDMENTS].find_one({}, {"_id": 0})
         assert record["versions"][0]["effective_from"] == "2026-12-25"
     minor(scenario)
