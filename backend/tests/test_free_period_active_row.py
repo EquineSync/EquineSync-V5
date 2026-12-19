@@ -207,15 +207,17 @@ def test_a_free_period_end_an_older_worker_moved_lapses_at_the_end_it_was_moved_
     assert (lapsed["account_id"], lapsed["billing_provider"]) == (BARN, comped_plans.PROVIDER)
 
 
-def test_a_period_end_that_cannot_be_read_counts_as_passed_and_is_logged(clock, caplog):
-    """The damage rule free_periods.in_force uses for the end itself: only the routes write these, so an unreadable one
-    is damage, and damage never reads as a plan that has not ended."""
-    stored = {**_free_period_limits(), "current_period_end": "not an instant"}
+@pytest.mark.parametrize("raw", ["not an instant", "", END + timedelta(days=30)], ids=["text", "empty", "a datetime"])
+def test_a_period_end_that_cannot_be_read_counts_as_passed_and_is_logged(clock, caplog, raw):
+    """The damage rule free_periods.in_force uses for the end itself: only the routes write these, as
+    free_periods.stored writes them, so anything else set there (text, an empty string, a stored datetime) is damage,
+    and damage never reads as a plan that has not ended."""
+    stored = {**_free_period_limits(), "current_period_end": raw}
     clock.at = END - timedelta(days=1)               # before the end the row carries
     with caplog.at_level(logging.ERROR, logger="core.entitlements"):
         lapsed = entitlements.limits_in_force(stored)
     assert _limits(lapsed) == _limits(_free_limits())
-    assert any("cannot be read" in r.getMessage() and "not an instant" in r.getMessage() for r in caplog.records), \
+    assert any("cannot be read" in r.getMessage() and repr(raw) in r.getMessage() for r in caplog.records), \
         [r.getMessage() for r in caplog.records]
 
 

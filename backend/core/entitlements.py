@@ -87,8 +87,9 @@ def is_entitlement_active_row(row: Mapping[str, Any] | None) -> bool:
 
 def limits_in_force(stored: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
     """A stored ``account_usage_limits`` row as it stands now. It is written when its subscription row changes, never
-    when the clock passes a free period's end, so a reader asks the end at read time: once passed, the free plan's
-    limits are read in its place. Any other row is as stored.
+    when the clock passes a free period's end, so a reader asks at read time whether the free period has ended (its
+    ``current_period_end``, below): once it has, the free plan's limits are read in its place. Any other row is as
+    stored.
 
     The row is one per account, written with ``$set``, and a worker from before the account shapes carried
     ``free_period_ends_at`` writes a shape without that key. While old and new workers overlap, such a worker can set
@@ -100,8 +101,11 @@ def limits_in_force(stored: Mapping[str, Any] | None) -> Mapping[str, Any] | Non
       the end it was moved to, later or earlier than the old one, and an open-ended comp set over the row
       (comped_plans.comp_row: ``current_period_end`` none) never lapses.
     - One that is set but cannot be read counts as passed, and is logged: free_periods.in_force's rule for the end.
+      Only the routes write it, as free_periods.stored writes it, so any other value (text, an empty string, a stored
+      datetime) is damage.
     - Once lapsed, the row is the free plan's, without asking ``free_period_ends_at`` again: moved earlier, the old end
-      on the row is still ahead."""
+      on the row is still ahead. The answer keeps that old end as stored, so it is read, never fed back into
+      subscription_to_account_limits_shape without ``granted=False``."""
     if not stored or not stored.get(FREE_PERIOD_END):
         return stored
     from core import free_periods
