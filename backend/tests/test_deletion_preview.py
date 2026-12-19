@@ -14,7 +14,7 @@ import pytest
 from _signup_fixtures import signup_fields
 from test_care_editor_recovery import run_db
 from core import account_lifecycle as al
-from core import background_jobs, barn_grants, retention, terms_prompt, trainer_billing_authority
+from core import background_jobs, barn_grants, corrections, retention, terms_prompt, trainer_billing_authority
 from core.account_lifecycle import DELETION_PREVIEW
 from core.signup_requirements import PRIVACY_VERSION, TERMS_VERSION
 
@@ -47,6 +47,27 @@ BARN_RECORDS = {
     "training_plans": {"trainer_name": "Pat Preview"},
     "digital_forms": {"signed_by_name": "Pat Preview"},
 }
+
+
+def _correction_rows(uid):
+    """FF-43-R004 PR 2 (core/corrections.py): a dose Pat corrected, a message Pat corrected, and Pat's date of birth as
+    support corrected it. Nothing writes the store yet (PR 3 does); these say what deletion does with its rows."""
+    common = {"at": "2026-12-19T00:00:00Z", "correlation_id": None, "retry_key": None, "audit_action_id": None}
+    as_pat = {"user_id": uid, "role": "horse_owner", "platform_role": None}
+    return [
+        {"id": "cr_dose", "kind": "dose", "target": {"resource_type": "medication_administration_log", "id": "dose_1",
+                                                     "barn_id": "barn_other"},
+         "fields": ["dose_amount"], "before": {"dose_amount": "5 ml"}, "after": {"dose_amount": "2.5 ml"},
+         "reason": {"text": "Wrong syringe"}, "operator": as_pat,
+         "authority": {"kind": "barn_role", "ref": "horse_owner"}, **common},
+        {"id": "cr_message", "kind": "message", "target": {"resource_type": "message", "id": "msg_1", "barn_id": None},
+         "fields": ["body"], "before": {"version": 1}, "after": {"version": 2}, "reason": None, "operator": as_pat,
+         "authority": {"kind": "self", "ref": uid}, **common},
+        {"id": "cr_birthdate", "kind": "birthdate", "target": {"resource_type": "user", "id": uid, "barn_id": None},
+         "fields": ["birthdate"], "before": None, "after": None, "reason": {"text": "Passport checked"},
+         "operator": {"user_id": "support_1", "role": "admin", "platform_role": "support"},
+         "authority": {"kind": "platform_role", "ref": "support"}, **common},
+    ]
 
 
 @pytest.fixture
@@ -107,6 +128,7 @@ def deleted(client, isolated_app_database, monkeypatch):
     db.incidents.insert_one({"id": "inc_1", "barn_id": barn, "reported_by_user_id": uid, "reported_by": "Pat Preview"})
     db.audit_log.insert_one({"id": "a_1", "actor_user_id": uid, "actor_email": email, "action": "horse.updated",
                              "barn_id": barn})
+    db[corrections.COLLECTION].insert_many(_correction_rows(uid))
     for name, data in BARN_RECORDS.items():
         record = {"id": f"rec_{name}", "barn_id": "barn_other", "data": dict(data)}
         db[name].insert_one(dict(record))
@@ -218,6 +240,13 @@ def test_kept_is_what_deletion_leaves(deleted):
         "internet address and browser you used; billing set-up records; and your rider health consent choices: kept "
         "for at least seven years.")
     assert db.audit_log.find_one({"id": "a_1"})["actor_email"] == email
+    # FF-43-R004 PR 2 (the lead, #1672): a correction record stays as each kind's own history does. A dose's is a
+    # horse's history ("Horse records, including care you logged"), a message's goes with the message ("Messages you
+    # sent"), and one about the person's own date of birth with the audit trail above ("The record of who did what and
+    # when"), as that kind's audit rows do today. Pat's id stays where Pat made a correction, as on the audit rows.
+    _line("kept", "Horse records, including care you logged")
+    for row in _correction_rows(uid):
+        assert db[corrections.COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) == row, row["id"]
     own = db.audit_log.find_one({"actor_user_id": uid, "action": "account.deletion_completed"})
     assert own["actor_email"] == email and own["ip"] and own["user_agent"]
     # The barn's own records, and the log routes/backlog.py keeps of changes to them.
