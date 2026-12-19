@@ -1464,3 +1464,30 @@ def test_a_copy_signed_by_an_account_the_profile_now_names_as_the_students_never
         parent = await db[REQUESTS].find_one({"id": "req-2"}, {"_id": 0})
         assert parent[fanout.CONSENT_FIELD]["guardian_user_id"] == "mom", parent
     minor(scenario)
+
+
+@pytest.mark.parametrize("suspended", [("mom", "dad"), ("mom",)], ids=["both", "mom_only"])
+def test_an_unconfirmed_copy_of_a_guardian_who_cant_sign_found_absent_keeps_their_refusal(minor, ds,  # noqa: F811
+                                                                                         suspended):
+    # CodeRabbit 4986753190 on #2117: a guardian whose account can't sign is only looked up while their copy has an
+    # attempt DocuSign never confirmed. When the lookup found nothing, their refusal was lost: the send answered
+    # "not_sent, try again" (or counted one copy fewer not sent), and the next send answered "signer_unavailable".
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        for gid in suspended:
+            await db.users.update_one({"id": gid}, {"$set": {"account_status": "suspended"}})
+        send = f"/api/document-signatures/requests/{new_id}/docusign-send"
+        r = await (await as_("mgr")).post(send, json={})
+        for gid in suspended:
+            after = await db[REQUESTS].find_one({"id": copies[gid]["id"]}, {"_id": 0})
+            assert not after["provider_envelope_id"] and after["docusign_send"]["uncertain"] == [], after
+        again = await (await as_("mgr")).post(send, json={})
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "signer_unavailable", again.text
+        if suspended == ("mom", "dad"):
+            assert r.status_code == 409 and r.json()["detail"]["code"] == "signer_unavailable", r.text
+            assert r.json() == again.json()
+        else:   # dad's copy went
+            assert r.status_code == 200, r.text
+            assert (r.json()["docusign_send"]["guardian_copies_sent"],
+                    r.json()["docusign_send"]["guardian_copies_not_sent"]) == (1, 1), r.json()["docusign_send"]
+    minor(scenario)

@@ -251,6 +251,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                                         "can't be sent from this request. A new request sends the current text to "
                                         "every verified guardian, so those who already received a copy get it again.")
     quiet = [g for g in dict.fromkeys(lookup_only) if g and g not in guardians]
+    held = {}   # a guardian here whose account can't sign: their refusal stands if DocuSign has no copy of theirs
     for gid in missing:
         plan = ([countersigner] if countersigner else []) + [{"role": "guardian", "user_id": gid}]
         try:
@@ -261,6 +262,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                 {"_id": 0, f"{envelopes.SEND_FIELD}.uncertain": 1})
             if ((earlier or {}).get(envelopes.SEND_FIELD) or {}).get("uncertain"):
                 quiet.append(gid)   # this account can't sign now, but its copy may have gone: looked up only
+                held[gid] = refusal
                 continue
             refused[gid] = refusal.code
             errors[gid] = refusal
@@ -273,9 +275,13 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                                                "provider_envelope_id": None}, {"_id": 0})
         if not ((child or {}).get(envelopes.SEND_FIELD) or {}).get("uncertain"):
             continue
+        # None there, a guardian here whose account can't sign is refused as without the lookup (CodeRabbit
+        # 4986753190 on #2117): the answer is the same on this send and the next. With new copies refused, that refusal
+        # is the answer, as for everyone else.
+        own = held.get(gid) if new_envelope_refused is None else None
         try:
             await envelopes.send(db, collection=collection, doc=child, send_mode=send_mode, extra_update={}, env=env,
-                                 new_envelope_refused=new_envelope_refused, refused=not_again)
+                                 new_envelope_refused=new_envelope_refused, refused=own or not_again)
         except envelopes.SendRefused as refusal:
             if refusal is not not_again:   # none there is settled; anything else (DocuSign not reached) is said
                 refused[gid] = refusal.code
