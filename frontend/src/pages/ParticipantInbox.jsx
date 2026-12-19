@@ -193,8 +193,6 @@ function DiscardStuckReply({ copies, onScreen, saved, request, onDiscarded, onRe
     </>}
   </div>;
 }
-// FF-28-R001 Unread: opened from Unread (`listView`), it goes back to Unread, and `onOpened` reads Unread again once an open
-// is recorded.
 // FF-28-R008 (COMMS_FEATURES=contact_blocks): block the author of a message you received, from the thread. Offered only
 // when the thread says so (capabilities.block: the switch is on and this is an adult's account). The server decides who
 // can be blocked (POST /contact-blocks), and its words say why not.
@@ -244,6 +242,8 @@ function BlockAuthor({ message, root, request, onBlocked, onUnconfirmed }) {
   </div>;
 }
 
+// FF-28-R001 Unread: opened from Unread (`listView`), it goes back to Unread, and `onOpened` reads Unread again once an open
+// is recorded.
 function Conversation({ root, barn, request, listView, onOpened }) {
   const opened = useRef(onOpened);   // the latest, without making the read below depend on it
   opened.current = onOpened;
@@ -351,7 +351,7 @@ function Conversation({ root, barn, request, listView, onOpened }) {
         {m.correction && !m.author.is_self && (dto.capabilities.acknowledge === true || m.correction.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} />}
         {!m.correction && m.acknowledgment?.requested === true && !m.author.is_self && (dto.capabilities.acknowledge === true || m.acknowledgment.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} acknowledged={m.acknowledgment.acknowledged} version={1} words={ASKED_WORDS} />}
         {dto.capabilities.block === true && !m.author.is_self && <BlockAuthor message={m} root={root} request={request} onBlocked={who => blockSaid(`You blocked ${who}.`, true)} onUnconfirmed={words => blockSaid(words, false)} />}
-        {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.filename).join(", ")}. Downloads are not available in this view.</div>}
+        {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.withheld ? "File withheld" : a.filename).join(", ")}. Downloads are not available in this view.</div>}
       </li>)}</ol>
       {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button>{mayDiscard && <DiscardStuckReply key={stuck.map(copy => `${copy.draft_id}:${copy.revision}`).join()} copies={stuck} onScreen={wordsInBox} saved={drafts.length > 0} request={request} onDiscarded={discarded} onRefused={acknowledgmentRefused} />}</>}
       {!binding && drafts.length > 1 && <div><p>Choose the saved reply you want to review. No new reply will be sent.</p>{drafts.map((row, i) => <button key={row.draft_id} className="btn-secondary min-h-11 mr-2 mt-2" onClick={() => setBinding(row)}>Continue saved reply {i + 1}</button>)}</div>}

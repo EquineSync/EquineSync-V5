@@ -678,8 +678,14 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
         # FF-31-R002 PR B: any file not found clean (pending, unavailable, infected or unscanned), and only when the
         # claim could take every file but for its scan. With a file a correction request holds among them, the send
         # can't happen whatever the scans say, so the claim refuses it as not claimable, as with the switch off.
-        if (not any(r.get("correction_request_id") for r in rows)
-                and not all(attachment_scan.is_clean(r) for r in rows)):
+        held_elsewhere = any(r.get("correction_request_id") for r in rows)
+        if not held_elsewhere and not all(attachment_scan.is_clean(r) for r in rows):
+            raise HTTPException(422, attachment_scan.NOT_CLEAN)
+        # FF-31-R002 PR C (B34, review 5): with both switches on, each clean file's object is checked at the send too
+        # (one stat each), so an object replaced since its verdict, and not yet scanned again, goes stale here and is
+        # never published to new readers.
+        from core import attachment_scan_evidence
+        if not held_elsewhere and not await attachment_scan_evidence.still_hold(db, rows):
             raise HTTPException(422, attachment_scan.NOT_CLEAN)
         doc["attachments"] = [{"id": r["id"], "filename": r["filename"], "mime_type": r["mime_type"], "byte_size": r["byte_size"]} for r in rows]
     recipient_ids = set(doc.get("participant_user_ids") or [])
