@@ -50,6 +50,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "or support for a change the barn may not make).")
         change = corrections.plan(target, birthdate=body.birthdate, reason=body.reason, evidence_note=body.evidence_note)
         guardians_before = None
+        # FF-43-R004 (IDENTITY_FEATURES=audit_context): who acted comes from the signed-in user; the authority is their
+        # platform role; before and after name the account and the fields this changes, whose values are in metadata.
+        changed = {"resource_type": "user", "id": user_id, "fields": corrections.changed_fields(target, change)}
+        context = {"authority": {"kind": "platform_role", "ref": user.get("platform_role")},
+                   "reason": {"text": change["reason"]}, "before": changed, "after": dict(changed)}
         # The intent row (old and new date, who, why, any evidence) is required before anything changes; the
         # outcome row follows (refused if the account changed meanwhile).
         async with audit.required_action(
@@ -58,7 +63,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           "old_effective_minor_status": change["old_effective_status"],
                           "new_birthdate": change["birthdate"], "new_minor_status": change["minor_status"],
                           "reason": change["reason"], "evidence_note": change["evidence_note"],
-                          "to_adult": change["to_adult"]}) as act:
+                          "to_adult": change["to_adult"]}, context=context) as act:
             act.effect_started()   # R-420-02: the write can commit even if its acknowledgement is lost
             if not await corrections.apply(db, target, change):
                 act.external_started_at = None   # matched nothing, so nothing was written: a plain refusal
