@@ -12,6 +12,7 @@ import pytest
 from fastapi import HTTPException
 
 from core.assistant import access
+from core.permissions import PLATFORM_ROLES
 
 STAFF = ["admin", "barn_owner", "barn_manager", "trainer", "service_provider", "veterinarian", "farrier"]
 REFUSED = ["rider", "working_student", "groom", "parent", "super_admin", "platform_admin", "support_admin",
@@ -27,6 +28,19 @@ def _born(years_ago: int) -> str:
 def test_the_allow_list_is_exactly_the_plans_roles():
     """A role joins only by an edit here: a provider role added elsewhere fails this test until it is reviewed."""
     assert access.ROLES == frozenset(STAFF) | {"horse_owner"}
+
+
+@pytest.mark.parametrize("platform", sorted(PLATFORM_ROLES) + ["Super_Admin ", "a_platform_role_added_later"])
+def test_platform_staff_are_refused_whatever_role_their_account_carries(platform):
+    """A seeded staff account carries role "admin", a barn management role, with its platform_role beside it
+    (scripts/seed_initial_admins.py). The platform role refuses it, a known one or not, beside any allowed role."""
+    assert access.may_ask({"role": "admin", "minor_status": "adult"})
+    assert access.may_ask({"role": "admin", "minor_status": "adult", "platform_role": "  "})   # blank is none
+    for role in STAFF:
+        assert not access.may_ask({"role": role, "minor_status": "adult", "platform_role": platform})
+    with pytest.raises(HTTPException) as refused:
+        access.require_may_ask({"role": "admin", "minor_status": "adult", "platform_role": platform})
+    assert (refused.value.status_code, refused.value.detail) == (403, access.NOT_AVAILABLE)
 
 
 @pytest.mark.parametrize("role", STAFF)

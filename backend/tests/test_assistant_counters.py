@@ -11,6 +11,7 @@ import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from pymongo.errors import DuplicateKeyError
 
 from core.assistant import counters
 from core.assistant.counters import Spent
@@ -89,7 +90,8 @@ def test_two_questions_at_29_of_30_exactly_one_is_reserved(client, counts, monke
 
 
 def test_the_first_two_questions_of_a_day_together_are_both_reserved(client, counts, monkeypatch):
-    """No document yet: one upsert inserts, the other is refused by the index and the plain update then counts it."""
+    """No document yet, two questions at once: both are counted, whether or not their upserts meet. The next test
+    makes them meet every time."""
     _pin(monkeypatch, BEFORE)
 
     async def both(db):
@@ -98,6 +100,36 @@ def test_the_first_two_questions_of_a_day_together_are_both_reserved(client, cou
     outcomes = _on_app_loop(client, both)
     assert sorted(o.questions_left for o in outcomes) == [28, 29]
     assert _questions(counts) == {counters.person_key("p", "2026-12-20"): 2, counters.barn_key("b", "2026-12-20"): 2}
+
+
+class _Beaten:
+    """A collection whose first upsert is beaten by another request's: that request's insert lands first, then this
+    one gets the DuplicateKeyError the unique index raises, as when the first two questions of a day meet."""
+
+    def __init__(self, real):
+        self.real, self.beaten = real, False
+
+    async def find_one_and_update(self, filter, update, upsert=False, **options):
+        if upsert and not self.beaten:
+            self.beaten = True
+            await self.real.insert_one({"id": filter["id"], "questions": 1})
+            raise DuplicateKeyError("E11000 duplicate key error: the other request inserted first")
+        return await self.real.find_one_and_update(filter, update, upsert=upsert, **options)
+
+
+def test_an_upsert_beaten_by_another_first_question_is_counted_by_the_plain_update(client, counts):
+    """Every time, not only when two requests happen to meet: the refused upsert is followed by the plain update,
+    which counts this question on the other request's document."""
+    key = counters.person_key("p", "2026-12-20")
+
+    async def beaten(db):
+        await counters.ensure_index(db)
+        collection = _Beaten(db[counters.COLLECTION])
+        doc = await counters.take({counters.COLLECTION: collection}, key, counters.PERSON_DAILY, {"person": "p"})
+        return collection.beaten, doc
+    was_beaten, doc = _on_app_loop(client, beaten)
+    assert was_beaten and doc == {"questions": 2}
+    assert _questions(counts) == {key: 2}
 
 
 def test_a_full_barn_gives_the_persons_question_back(client, counts, monkeypatch):

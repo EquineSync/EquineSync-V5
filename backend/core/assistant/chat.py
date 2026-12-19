@@ -11,7 +11,8 @@ The loop: ``stop_reason`` is read before any content. ``tool_use`` runs every ca
 runner's ``Turn`` (at most ``runner.MAX_TOOL_CALLS_PER_TURN`` calls), appends the response's content unchanged (its
 thinking blocks too) and sends all the results back in one user message, a refused call as ``is_error``. The messages
 only grow within a question. ``end_turn`` is the answer; ``refusal``, a stop at the token limit and anything else get
-one fixed sentence each. The whole question, tools and the SDK's retries included, runs under one deadline.
+one fixed sentence each, as does each typed provider error (the SDK does not retry: core/assistant/provider). The
+whole question, tools included, runs under one deadline.
 
 ``sources`` and ``withheld`` come from the calls that ran, never from the model's words. Nothing here logs chat text:
 a provider failure is logged by its type name alone.
@@ -135,7 +136,8 @@ async def _call(turn: runner.Turn, block, clean: Callable):
     except runner.ToolInputError:
         return refused(runner.NOT_ACCEPTED), None, 0
     if not result.ok:
-        return refused(result.message or runner.COULD_NOT_READ), None, result.withheld
+        # A tool route's refusal words go through the name filter too: today's are fixed, a later tool's may not be.
+        return refused(clean(result.message or runner.COULD_NOT_READ, None)), None, result.withheld
     payload: dict[str, Any] = {"data": result.data}
     if result.withheld:
         payload["rows_withheld"] = result.withheld

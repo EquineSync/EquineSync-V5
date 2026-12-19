@@ -27,10 +27,12 @@ import anthropic
 KEY_ENV = "ANTHROPIC_API_KEY"
 BASE_URL = "https://api.anthropic.com"
 SDK_LOGGERS = ("anthropic", "httpx2", "httpcore2")
-# One retry, each attempt bounded, all of it inside the question's deadline (core/assistant/chat, which also runs the
-# whole question under asyncio.timeout).
-MAX_RETRIES = 1
-TIMEOUT_SECONDS = 20.0
+# No retries. An attempt that times out may still be generating, and billed, so a retry can pay for the answer twice;
+# and the SDK waits as long as a 429's or 529's retry-after asks (_base_client._calculate_retry_timeout), which could
+# outlast the question. So a failure answers its fixed sentence at once and the person may ask again. One attempt is
+# bounded by the question's deadline (core/assistant/chat, which runs the whole question under asyncio.timeout).
+MAX_RETRIES = 0
+TIMEOUT_SECONDS = 45.0
 NO_TELEMETRY = {"traces": False, "propagation": False}
 
 

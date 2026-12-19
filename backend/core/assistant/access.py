@@ -9,7 +9,9 @@ An allow-list, so a role this file does not name, a platform role or one added l
   (governed legacy access); a horse owner needs the birthdate itself, as the plan's owner rule says.
 
 Every one of them must also not be a minor account. Riders, working students, grooms, guardians and platform staff
-are refused with the one notice the AI Assistant page shows them.
+are refused with the one notice the AI Assistant page shows them. Platform staff are told apart by ``platform_role``,
+not ``role``: a seeded staff account carries ``role: "admin"`` (scripts/seed_initial_admins.py), a barn management
+role, so any account with a platform role is refused whatever its ``role`` says.
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from fastapi import HTTPException
 from core.barn_scope import BARN_MANAGEMENT_ROLES
 from core.billing_access import is_minor_account
 from core.minor_safety import minor_status_from_birthdate
+from core.permissions import platform_role
 from core.provider_access import PROVIDER_ROLES
 
 NOT_AVAILABLE = "The AI assistant isn't available on this account yet."
@@ -33,6 +36,8 @@ def may_ask(user: Mapping[str, Any] | None) -> bool:
     user = dict(user or {})
     role = user.get("role")
     if not isinstance(role, str) or role not in ROLES or is_minor_account(user):
+        return False
+    if platform_role(user):   # any platform role, a known one or not: refusing is the safe side here
         return False
     if role == HORSE_OWNER:
         return minor_status_from_birthdate(user.get("birthdate")) == "adult"

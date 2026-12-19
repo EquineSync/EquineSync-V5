@@ -50,8 +50,8 @@ class Provider:
             answer = await answer()
         if isinstance(answer, BaseException):
             raise answer
-        status, body = answer
-        return httpx2.Response(status, json=body)
+        status, body, *headers = answer
+        return httpx2.Response(status, json=body, headers=headers[0] if headers else None)
 
 
 def reply(*content, stop="end_turn", details=None, usage=USAGE):
@@ -71,8 +71,8 @@ def call(name, n=1, **arguments):
     return {"type": "tool_use", "id": f"toolu_{n}", "name": name, "input": arguments}
 
 
-def failure(status, kind):
-    return status, {"type": "error", "error": {"type": kind, "message": "a provider error"}}
+def failure(status, kind, headers=None):
+    return status, {"type": "error", "error": {"type": kind, "message": "a provider error"}}, headers or {}
 
 
 @pytest.fixture
@@ -166,6 +166,36 @@ def test_a_barn_whose_free_period_ended_unpaid_is_refused_before_any_count_or_ca
     refused = client.post(URL, json={"question": QUESTION}, headers=headers)
     assert _written_read_only(refused), refused.text
     assert counts(db) == {} and model.requests == []
+
+
+@pytest.mark.parametrize("finance,state", [("nonpayment_read_only", "dunning_read_only"), ("", "dunning_restricted")],
+                         ids=["read-only", "restricted-at-day-60"])
+def test_a_horse_owner_the_guard_lets_past_a_nonpayment_barn_is_refused_before_any_count_or_call(
+        client, barn, model, monkeypatch, finance, state):
+    """The guard keeps a horse owner's records readable in a barn that has not paid, but a question spends the barn's
+    day and the one shared provider limit: refused with the guard's read-only words, nothing counted or sent. The
+    same owner asks once the barn is in good standing."""
+    from core.tenancy import READ_ONLY_DETAIL
+    monkeypatch.setenv("FINANCE_FEATURES", finance)
+    barn.users.insert_one(_person("adult_owner", "horse_owner", birthdate="1980-01-01"))
+    barn.barns.update_one({"id": BARN}, {"$set": {state: True}})
+    refused = ask(client, uid="adult_owner", role="horse_owner")
+    assert (refused.status_code, refused.json()["detail"]) == (403, READ_ONLY_DETAIL), refused.text
+    assert counts(barn) == {} and model.requests == []
+    barn.barns.update_one({"id": BARN}, {"$unset": {state: ""}})
+    model.script(reply(words("Two flakes.")))
+    answered = ask(client, uid="adult_owner", role="horse_owner")
+    assert answered.status_code == 200, answered.text
+
+
+def test_platform_staff_are_refused_though_their_account_says_admin(client, barn, model):
+    """A seeded staff account carries role "admin" with its platform role beside it: 403 with the page's notice,
+    nothing counted or sent."""
+    from core.assistant.access import NOT_AVAILABLE
+    barn.users.insert_one(_person("staff", "admin", platform_role="super_admin"))
+    refused = ask(client, uid="staff", role="admin")
+    assert (refused.status_code, refused.json()["detail"]) == (403, NOT_AVAILABLE), refused.text
+    assert counts(barn) == {} and model.requests == []
 
 
 def test_a_role_that_may_not_ask_is_refused_before_its_body_is_read(client, barn, model):
@@ -273,6 +303,18 @@ def test_no_young_riders_name_reaches_the_provider(client, barn, model):
     assert "Soak the beet pulp before the rider arrives" in json.dumps(result["content"]["data"]["meals"])
 
 
+def test_a_tools_refusal_words_go_through_the_name_filter(client, barn, model, monkeypatch):
+    """Today's tools refuse with fixed words, but a later tool's may hold a name: they are filtered as results are."""
+    async def refusing(self, name, arguments):
+        return runner.ToolResult(ok=False, status=404, message="No feed plan names Mia Minor yet")
+    monkeypatch.setattr(runner.Turn, "call", refusing)
+    model.script(reply(call("horse_feed", horse_id="h1"), stop="tool_use"), reply(words("None yet.")))
+    answered = ask(client)
+    assert answered.status_code == 200, answered.text
+    [result] = results(model.requests[1])
+    assert result["is_error"] is True and result["content"] == "No feed plan names the rider yet"
+
+
 def test_every_call_of_a_round_comes_back_in_one_message(client, barn, model):
     """Parallel calls: their results in one user message, in order; a refused one as is_error; only calls that ran
     are sources."""
@@ -334,21 +376,22 @@ def _slow(seconds):
 
 
 @pytest.mark.parametrize("answers,expected", [
-    ([failure(529, "overloaded_error"), failure(529, "overloaded_error")], chat.BUSY),
-    ([failure(429, "rate_limit_error"), failure(429, "rate_limit_error")], chat.BUSY),
-    ([failure(500, "api_error"), failure(500, "api_error")], chat.UNAVAILABLE),
+    ([failure(529, "overloaded_error")], chat.BUSY),
+    ([failure(429, "rate_limit_error", {"retry-after": "3600"})], chat.BUSY),
+    ([failure(500, "api_error")], chat.UNAVAILABLE),
     ([failure(401, "authentication_error")], chat.UNAVAILABLE),
-    ([httpx2.ConnectError("refused"), httpx2.ConnectError("refused")], chat.UNAVAILABLE),
-    ([httpx2.ReadTimeout("slow"), httpx2.ReadTimeout("slow")], chat.TOO_SLOW),
-], ids=["overloaded", "rate-limited", "server-error", "bad-key", "no-connection", "read-timeout"])
+    ([httpx2.ConnectError("refused")], chat.UNAVAILABLE),
+    ([httpx2.ReadTimeout("slow")], chat.TOO_SLOW),
+], ids=["overloaded", "rate-limited-wait-an-hour", "server-error", "bad-key", "no-connection", "read-timeout"])
 def test_a_provider_failure_with_nothing_spent_gives_the_question_back(client, barn, model, monkeypatch, caplog,
                                                                        answers, expected):
-    """Each typed failure: 503 with its fixed sentence, both reservations released, and only the type name logged."""
-    monkeypatch.setattr("anthropic._base_client.AsyncAPIClient._calculate_retry_timeout", lambda *a, **k: 0.0)
-    model.script(*answers)
+    """Each typed failure: 503 with its fixed sentence at once, after one attempt (a 429 asking for an hour's wait is
+    not waited for), both reservations released, and only the type name logged."""
+    model.script(*answers, reply(words("a retry would have read this")))
     with caplog.at_level(logging.WARNING, logger="equinesync.assistant"):
         failed = ask(client, "A question the log must not hold")
     assert (failed.status_code, failed.json()["detail"]) == (503, expected), failed.text
+    assert len(model.requests) == 1
     assert {doc["questions"] for doc in counts(barn).values()} == {0}
     assert all("provider_responses" not in doc for doc in counts(barn).values())
     logged = [r.getMessage() for r in caplog.records if r.name == "equinesync.assistant"]
@@ -366,9 +409,7 @@ def test_the_deadline_covers_the_whole_question(client, barn, model, monkeypatch
 
 def test_a_failure_after_a_response_keeps_the_question_and_its_tokens(client, barn, model, monkeypatch):
     """Tokens were spent: the question stays counted and the first response's tokens are added."""
-    monkeypatch.setattr("anthropic._base_client.AsyncAPIClient._calculate_retry_timeout", lambda *a, **k: 0.0)
-    model.script(reply(call("horse_feed", horse_id="h1"), stop="tool_use"), failure(500, "api_error"),
-                 failure(500, "api_error"))
+    model.script(reply(call("horse_feed", horse_id="h1"), stop="tool_use"), failure(500, "api_error"))
     failed = ask(client)
     assert (failed.status_code, failed.json()["detail"]) == (503, chat.UNAVAILABLE), failed.text
     for doc in counts(barn).values():
@@ -503,8 +544,8 @@ def test_the_client_ignores_the_environment_for_address_telemetry_and_credential
     assert str(built.base_url).rstrip("/") == provider.BASE_URL
     assert built._open_telemetry["traces"]["enabled"] is False and built._open_telemetry["propagation"] is False
     assert (built.api_key, built.auth_token) == (KEY, None)
-    assert built.max_retries == provider.MAX_RETRIES
-    assert provider.TIMEOUT_SECONDS * (provider.MAX_RETRIES + 1) < chat.QUESTION_DEADLINE_SECONDS
+    assert built.max_retries == provider.MAX_RETRIES == 0   # one attempt: a retry can pay for an answer twice
+    assert built.timeout == provider.TIMEOUT_SECONDS <= chat.QUESTION_DEADLINE_SECONDS
 
 
 def test_only_the_seam_builds_a_client_or_imports_the_sdk():

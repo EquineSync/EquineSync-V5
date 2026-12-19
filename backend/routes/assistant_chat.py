@@ -83,8 +83,23 @@ def build_router(*, db, get_current_user):
         require_may_ask(user)
         return user
 
+    async def payer(user=Depends(asker)):
+        """The facility guard lets a horse owner past their barn's nonpayment states, so their records stay theirs to
+        read and export (core/tenancy). A question spends against the barn's day and the one shared provider limit,
+        so in a barn read-only for nonpayment (with FINANCE_FEATURES=nonpayment_read_only) or restricted at day 60,
+        a horse owner is refused here, with the guard's read-only words. Every other role that may ask has had the
+        guard's own refusal before this runs (platform staff, whom the guard lets past, may not ask)."""
+        from core.dunning import read_only_enabled
+        from core.tenancy import READ_ONLY_DETAIL, resolve_barn_id
+        barn_id = user.get("barn_id") or resolve_barn_id(user)
+        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "dunning_read_only": 1,
+                                                         "dunning_restricted": 1}) if barn_id else None
+        if barn and (barn.get("dunning_restricted") or (read_only_enabled() and barn.get("dunning_read_only"))):
+            raise HTTPException(403, READ_ONLY_DETAIL)
+        return user
+
     @router.post("/chat")
-    async def chat(body: Question, request: Request, response: Response, user=Depends(asker)):
+    async def chat(body: Question, request: Request, response: Response, user=Depends(payer)):
         from core.ai_minor_names import barn_minor_names, redactor
         from core.assistant import chat as conversation, counters, provider
         from core.tenancy import resolve_barn_id
