@@ -466,7 +466,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             from core import agreement_amendments  # call time: harnesses stub core modules
             if not agreement_amendments.enabled():
                 raise HTTPException(status_code=403, detail="Permission denied")
-            return await _guardian_changes_only(user)
+            return await _guardian_changes_only(user, document)
 
         request_clauses = _owner_document_access_clauses(user)
         form_clauses = _owner_form_access_clauses(user)
@@ -476,6 +476,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                 "live_signing_enabled": False,
                 "provider_live_activation": "disabled",
             }
+
+        supplemental = set()   # listed only for a change waiting for this person as a guardian
 
         async def rows_in(barn_id: str):
             # A guardian's own DocuSign copy (core/guardian_envelopes.py) is shown through its request.
@@ -501,8 +503,13 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             if request_clauses and agreement_amendments.enabled() and barn_id == resolve_barn_id(user):
                 # FF-30-R009 PR C2b: a minor's agreement with a change waiting for this person as one of its deciding
                 # guardians now, though the request doesn't name them (a guardian only linked to the student).
-                requests += await agreement_amendments.guardian_waiting_requests(
-                    database, user=user, barn_id=barn_id, listed_ids=[row.get("id") for row in requests])
+                # Each is kept only once the last check below finds the change waiting for them (CodeRabbit
+                # 4971749783 on #2095), as _guardian_changes_only keeps its own.
+                found = await agreement_amendments.guardian_waiting_requests(
+                    database, user=user, barn_id=barn_id, listed_ids=[row.get("id") for row in requests],
+                    document=document)
+                supplemental.update(row["id"] for row in found)
+                requests += found
             forms = await database.digital_forms.find(
                 form_query,
                 {"_id": 0},
@@ -563,6 +570,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             for doc in documents:
                 if doc["kind"] == "document_request" and doc["id"] in waiting:
                     doc["amendment_waiting"] = waiting[doc["id"]]
+            documents = [doc for doc in documents
+                         if doc["kind"] != "document_request" or doc["id"] not in supplemental or doc["id"] in waiting]
         documents.sort(
             key=lambda row: str(row.get("updated_at") or row.get("created_at") or ""),
             reverse=True,
@@ -585,14 +594,14 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             "provider_live_activation": "disabled",
         }
 
-    async def _guardian_changes_only(user: Dict[str, Any]) -> Dict[str, Any]:
+    async def _guardian_changes_only(user: Dict[str, Any], document: Optional[str] = None) -> Dict[str, Any]:
         """FF-30-R009 PR C2b, the owner's answer to Q2 on #1701 (7804555541): "Guardians and parents should be one in
         the same". A verified guardian decides a change to their child's agreement as its parent, whatever else their
         role in this barn, so an account whose role My Documents doesn't otherwise open for (a manager, a groom) finds
         here the changes waiting for them as a guardian in the active barn, and nothing else."""
         from core import agreement_amendments  # call time: harnesses stub core modules
         rows = await agreement_amendments.guardian_waiting_requests(
-            database, user=user, barn_id=resolve_barn_id(user), listed_ids=[])
+            database, user=user, barn_id=resolve_barn_id(user), listed_ids=[], document=document)
         waiting = await agreement_amendments.waiting_for(database, user=user, requests=rows)
         documents = []
         for row in rows:

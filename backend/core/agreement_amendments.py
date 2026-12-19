@@ -1120,22 +1120,38 @@ async def waiting_for(db, *, user: Dict[str, Any], requests: List[Dict[str, Any]
 GUARDIAN_WAITING_MAX = 100   # as many as My Documents lists of its own
 
 
-async def guardian_waiting_requests(db, *, user: Dict[str, Any], barn_id: str,
-                                    listed_ids: List[str]) -> List[Dict[str, Any]]:
+async def guardian_waiting_requests(db, *, user: Dict[str, Any], barn_id: str, listed_ids: List[str],
+                                    document: Optional[str] = None) -> List[Dict[str, Any]]:
     """For My Documents: this barn's minor's agreements with a change waiting for this person as one of its deciding
     guardians now, which their list doesn't hold already, since the request doesn't name them (a guardian only linked to
-    the student; Q1 on #1701). Listed only while the change waits for them: the notice's link then opens it."""
+    the student; Q1 on #1701). Listed only while the change waits for them: the notice's link then opens it.
+
+    ``document``, the one a notice's link names (?document=), is read first, with the same checks, so the cap never
+    leaves it out (CodeRabbit 4971749790 on #2095)."""
     if not user.get("id"):
         return []
-    out = []
+    out, skip = [], [i for i in listed_ids if i]
+
+    async def waits_for_them(record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        request = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+            {"id": record["subject_id"], "barn_id": barn_id, "guardian_envelope_of": {"$exists": False}}, {"_id": 0})
+        return request if request and by_guardians(request) and await _decides(db, request, record, user) else None
+    if document and document not in skip:
+        named = await db[COLLECTION].find_one({"barn_id": barn_id, "versions.status": al.PROPOSED,
+                                               "subject_id": document}, {"_id": 0})
+        request = await waits_for_them(named) if named else None
+        if request:
+            out.append(request)
+        skip.append(document)
+    if len(out) >= GUARDIAN_WAITING_MAX:
+        return out
     pending = db[COLLECTION].find({"barn_id": barn_id, "versions.status": al.PROPOSED,
-                                   "subject_id": {"$nin": [i for i in listed_ids if i]}}, {"_id": 0})
+                                   "subject_id": {"$nin": skip}}, {"_id": 0})
     # The cap counts what is found for this person, never the records read: other proposals waiting in the barn
     # (an adult's, another student's) never hide theirs (CodeRabbit on #2095).
     async for record in pending:
-        request = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
-            {"id": record["subject_id"], "barn_id": barn_id, "guardian_envelope_of": {"$exists": False}}, {"_id": 0})
-        if request and by_guardians(request) and await _decides(db, request, record, user):
+        request = await waits_for_them(record)
+        if request:
             out.append(request)
             if len(out) >= GUARDIAN_WAITING_MAX:
                 break

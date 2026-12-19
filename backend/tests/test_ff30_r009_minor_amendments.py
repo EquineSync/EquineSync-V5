@@ -717,6 +717,54 @@ def test_a_guardian_finds_their_change_however_many_others_wait_in_the_barn(mino
     minor(scenario)
 
 
+def test_the_agreement_a_notice_names_is_found_however_many_of_their_own_changes_wait(minor, monkeypatch):
+    # CodeRabbit 4971749790 on #2095: the changes waiting for a guardian the request doesn't name were read up to the
+    # cap in no set order, so the one a notice's link names could be left out. It is read first, with the same checks.
+    async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        monkeypatch.setattr(amendments, "GUARDIAN_WAITING_MAX", 1)
+        agreement = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        await db[REQUESTS].insert_one({**agreement, "id": "req-0"})
+        await db[AMENDMENTS].insert_one({"id": "amd-0", "barn_id": BARN, "subject_id": "req-0", "versions": [
+            {"number": 1, "status": "accepted"}, {"number": 2, "status": "proposed"}]})
+        await link(db, "aunt")
+        assert (await propose(as_, db)).status_code == 200
+        aunt = await as_("aunt")
+        docs = (await aunt.get("/api/owner-portal/documents?document=req-1")).json()["documents"]
+        row = next((d for d in docs if d["id"] == "req-1"), None)
+        assert row is not None and row["amendment_waiting"] == {"number": 2}, docs
+        docs = (await aunt.get("/api/owner-portal/documents?document=req-0")).json()["documents"]
+        assert [d["id"] for d in docs if d.get("amendment_waiting")] == ["req-0"], docs
+        # The same for a staff account deciding as a guardian (My Documents' guardian-only answer).
+        await link(db, "mgr2")
+        docs = (await (await as_("mgr2")).get("/api/owner-portal/documents?document=req-1")).json()["documents"]
+        assert [d["id"] for d in docs] == ["req-1"], docs
+    minor(scenario)
+
+
+def test_an_agreement_the_last_check_finds_not_waiting_for_a_guardian_isnt_listed_for_them(minor, monkeypatch):
+    # CodeRabbit 4971749783 on #2095: an agreement listed only because a change waits for this guardian was kept on My
+    # Documents even when the last check, which marks what waits, found it no longer did (their standing changed
+    # meanwhile, or that read failed). It is listed only once that check finds it; their own agreements stay listed.
+    async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        await link(db, "aunt")
+        assert (await propose(as_, db)).status_code == 200
+
+        async def listed(who):
+            docs = (await (await as_(who)).get("/api/owner-portal/documents?document=req-1")).json()["documents"]
+            return [d for d in docs if d["id"] == "req-1"]
+        assert [d.get("amendment_waiting") for d in await listed("aunt")] == [{"number": 2}]
+
+        async def nothing_waits(db, *, user, requests):
+            return {}
+        monkeypatch.setattr(amendments, "waiting_for", nothing_waits)
+        assert await listed("aunt") == []
+        mom = await listed("mom")   # named on the request: listed as before, with nothing marked waiting
+        assert len(mom) == 1 and "amendment_waiting" not in mom[0], mom
+    minor(scenario)
+
+
 def test_a_change_its_guardians_decided_goes_to_them_whatever_roles_the_request_stored(minor, ds):  # noqa: F811
     # A minor's agreement sent through its guardians, whose stored signer roles don't name a guardian: its change was
     # decided by a guardian, so its draft goes to the guardians, never refused as if its adult signer had approved it.
