@@ -13,7 +13,8 @@ import { PRIVACY_VERSION, TERMS_VERSION } from "../lib/legalVersions";
 const HIDE_KEY = "guardian-terms-prompt-hidden";
 export const GUARDIAN_TERMS_INTRO = "As their parent or guardian, you agree for each child under 18 who has their own "
   + "login. One parent or guardian's agreement covers a child. Nothing about their login changes while you decide.";
-export const GUARDIAN_TERMS_FALLBACK = "We couldn't record your agreement. Please try again.";
+// True whether or not the agreement was written: the list read after a recorded agreement can fail too.
+export const GUARDIAN_TERMS_FALLBACK = "We couldn't confirm your agreement. Reload the page to see whether it was recorded.";
 const STATE_WORDS = { none: "Not agreed yet", older: "Agreed to an earlier version" };
 
 function hiddenThisSession() {
