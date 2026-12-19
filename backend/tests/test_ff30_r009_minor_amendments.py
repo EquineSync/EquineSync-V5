@@ -1604,3 +1604,23 @@ def test_a_guardian_withheld_for_the_student_gets_no_routed_copy_of_a_notice_to_
                                              {"_id": 0, "user_id": 1}).to_list(None)
         assert sorted(n["user_id"] for n in routed) == ["gramps"]   # routed as before, only never to gran
     minor(scenario)
+
+
+def test_an_older_read_of_the_agreement_never_puts_back_the_copy_that_counted_before(minor):
+    # CodeRabbit's architecture finding 3 on #2117: version 1 follows the copy that counts, rewritten when a read finds
+    # it differs. A read holding the request from before the consent moved to an earlier copy, which read the record
+    # after a newer read had rewritten version 1, found a difference and wrote the superseded signer and day back.
+    async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        dad_at, mom_at = "2026-11-05T10:00:00+00:00", "2026-11-02T10:00:00+00:00"
+        await sign_copy(db, "req-1", "dad", dad_at)
+        assert (await propose(as_, db)).status_code == 200
+        stale = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})   # read before mom's copy is heard
+        await sign_copy(db, "req-1", "mom", mom_at)
+        assert (await (await as_("mgr")).get(STAFF)).status_code == 200   # a newer read: version 1 is mom's
+        v1 = (await db[AMENDMENTS].find_one({}, {"_id": 0}))["versions"][0]
+        assert (v1["decided_by"], v1["effective_from"]) == ("mom", mom_at[:10]), v1
+        await amendments._settle(db, stale, await amendments.record_for(db, stale))   # the older read goes on
+        v1 = (await db[AMENDMENTS].find_one({}, {"_id": 0}))["versions"][0]
+        assert (v1["decided_by"], v1["decided_at"], v1["effective_from"]) == ("mom", mom_at, mom_at[:10]), v1
+    minor(scenario, counted=False)

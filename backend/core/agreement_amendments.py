@@ -523,9 +523,17 @@ async def _settle(db, request: Dict[str, Any], record: Dict[str, Any]):
     signed_copy = _consent(request).get("row_id") if by_guardians(request) else None
     first = next((v for v in record.get("versions") or [] if v.get("number") == 1), None)
     if signed_copy and first and first.get("counted_copy") != signed_copy:
-        by = _signed_by(request)
-        # Its hash covers its day, so it is made again for the day it has now (CodeRabbit 4986753177 on #2117).
-        changes[1] = {**by, "terms_hash": al.terms_hash({**first, **by})}
+        # The caller read the request before the record, so a newer read may have written version 1 from a consent
+        # newer than this one: the request is read again, after the record, and version 1 follows the consent it holds
+        # now, never an older one (CodeRabbit's architecture finding 3 on #2117). A record saved since this one was
+        # read is refused by its revision.
+        current = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+            {"id": request["id"], "barn_id": request["barn_id"]}, {"_id": 0}) or request
+        signed_copy = _consent(current).get("row_id") if by_guardians(current) else None
+        if signed_copy and first.get("counted_copy") != signed_copy:
+            by = _signed_by(current)
+            # Its hash covers its day, so it is made again for the day it has now (CodeRabbit 4986753177 on #2117).
+            changes[1] = {**by, "terms_hash": al.terms_hash({**first, **by})}
     for version in record.get("versions") or []:
         if version.get("status") != al.ACCEPTED or version.get("number", 1) <= 1:
             continue
