@@ -166,6 +166,15 @@ def plan(target: Dict[str, Any], *, birthdate: str, reason: str, evidence_note: 
             "evidence_note": evidence or None, "to_adult": to_adult}
 
 
+def changed_fields(target: Dict[str, Any], change: Dict[str, Any]) -> List[str]:
+    """The names of the account's fields this correction changes, for the audit row's before and after references
+    (FF-43-R004); the values themselves stay in its metadata. The fields are those ``apply`` writes: the date, the
+    band, and the age basis, set from the date for under 13 and removed otherwise."""
+    basis = AGE_BASIS_BIRTHDATE if change["minor_status"] == MINOR_STATUS_UNDER_13 else None
+    after = {"birthdate": change["birthdate"], "minor_status": change["minor_status"], AGE_BASIS_FIELD: basis}
+    return [field for field, value in after.items() if target.get(field) != value]
+
+
 async def apply(db, target: Dict[str, Any], change: Dict[str, Any]) -> bool:
     """Write the new date only if the account still holds the date and band that were read (no lost update)."""
     update: Dict[str, Any] = {"birthdate": change["birthdate"], "minor_status": change["minor_status"]}

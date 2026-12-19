@@ -76,22 +76,22 @@ async function searchAIWithRejectedEntities(role) {
   expect(searchRequests()).toEqual(reads.map((path) => [path]));
 }
 
-test.each(["groom", "working_student"])("%s reaches AI Drafts from the actual sidebar and page search", async (role) => {
+test.each(["groom", "working_student"])("%s reaches AI Assistant from the actual sidebar and page search", async (role) => {
   open(role);
-  const link = screen.getByRole("link", { name: "AI Drafts" });
+  const link = screen.getByRole("link", { name: "AI Assistant" });
   expect(link).toHaveAttribute("href", "/ai-automation");
   fireEvent.click(link);
   expect(screen.getByTestId("location")).toHaveTextContent("/ai-automation");
   await searchAIWithRejectedEntities(role);
-  fireEvent.click(screen.getByRole("button", { name: /AI Drafts/ }));
+  fireEvent.click(screen.getByRole("button", { name: /AI Assistant/ }));
   expect(screen.getByTestId("location")).toHaveTextContent("/ai-automation");
   expect(screen.queryByRole("link", { name: "Manage invoices" })).not.toBeInTheDocument();
 });
 
 test.each(["parent", "rider", "veterinarian", "farrier", "service_provider", "unknown"])("%s does not gain AI discovery", async (role) => {
   open(role);
-  expect(screen.queryByRole("link", { name: "AI Drafts" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "AI Assistant" })).not.toBeInTheDocument();
   await searchAIWithRejectedEntities(role);
-  expect(screen.queryByRole("button", { name: /AI Drafts/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /AI Assistant/ })).not.toBeInTheDocument();
   expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/staff");
 });

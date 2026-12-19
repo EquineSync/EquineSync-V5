@@ -915,7 +915,7 @@ def test_with_the_switch_off_the_photo_observations_read_as_before(monkeypatch):
 
 def test_with_the_switch_on_the_photo_is_shown_by_reference_only(monkeypatch):
     """The photo's observations were written by the photo extraction's model. They are sent to this one, and shown in
-    AI Review where they were reviewed, not here."""
+    AI Assistant where they were reviewed, not here."""
     monkeypatch.setenv(care.SOURCE_GAPS_ENV, 'true')
     db, user, extractor, c = pointing_setup(WELL_FORMED)
     job, view, _ = prepare(c, **photo_rows(db, user))

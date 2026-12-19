@@ -3,7 +3,7 @@
 // (see backend/routes/subscriptions.py::list_plans).
 
 // Display order — mirrors backend PLAN_CATALOG in core/billing_provisioning.py.
-// "free" is the invited owner portal/local finalize tier; public paid tiers
+// "free" is the Invited Client/local finalize tier; public paid tiers
 // use Stripe Checkout; custom-contract plans route to Contact Sales.
 export const PLAN_ORDER = [
   "free",

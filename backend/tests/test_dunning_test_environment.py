@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 import importlib.util
 import logging
@@ -175,6 +176,10 @@ class _Probe:
         logging = SimpleNamespace(getLogger=lambda name: logger)
         self.audit = _private_module("_dunning_test_audit", BACKEND / "core/audit.py", {
             "logging": logging,
+            # FF-43-R004: the switch (IDENTITY_FEATURES=audit_context) and the request's server-made correlation id.
+            "os": SimpleNamespace(environ=self.env),
+            "core.logging_config": SimpleNamespace(
+                audit_correlation_var=ContextVar("_dunning_test_audit_correlation", default=None)),
             "core.db": SimpleNamespace(db=self.original_store),
             "core.tenancy": SimpleNamespace(PRIMARY_BARN_ID="synthetic-primary",
                                              resolve_barn_id=lambda user: user.get("barn_id")),

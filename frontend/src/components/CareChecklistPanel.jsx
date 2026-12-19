@@ -159,7 +159,7 @@ function Workspace({ horseId }) {
       <RecoveryStatus recovery={recovery} />
       <p role="status">{message}</p>
       <button type="button" className="btn-secondary" disabled={busy} onClick={refresh}>Load current care sources</button>
-      <p>Optional photo: first choose “Care photo evidence — observations only” in <a className="underline" href="/ai-automation">AI Review</a>, upload the photo and extract it once. Return here and load sources to select that retained extraction. A photo does not identify this horse automatically.</p>
+      <p>Optional photo: first choose “Care photo evidence — observations only” in <a className="underline" href="/ai-automation">AI Assistant</a>, upload the photo and extract it once. Return here and load sources to select that retained extraction. A photo does not identify this horse automatically.</p>
       {sources && <><h4>{sources.horse_name}: separate recorded instructions</h4>
         {!sources.configured && <p role="status">AI extraction is not configured. Ordinary Care remains available.</p>}
         <fieldset disabled={disabled}>
