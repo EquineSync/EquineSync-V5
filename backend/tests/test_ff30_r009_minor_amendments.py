@@ -1574,3 +1574,30 @@ def test_a_copy_a_send_finds_already_ended_is_settled_and_its_guardian_isnt_told
             assert fanout.CONSENT_FIELD not in draft and dad[fanout.ROLE_FIELD] == fanout.VOIDED, dad
         assert await told_sent(db, new_id) == ["mom"]
     minor(scenario)
+
+
+def test_a_guardian_withheld_for_the_student_gets_no_routed_copy_of_a_notice_to_a_minor_guardian(  # noqa: F811
+        minor, ds, monkeypatch):
+    # CodeRabbit's review 6422230838 on #2117 (guardian_envelopes.py:137-139): a guardian of the student who is a minor
+    # themselves has their notices routed to their own guardians, and that routing reads the withholding for their own
+    # profile only. So a guardian withheld for this student, who also stands for that minor guardian, was sent a copy
+    # of a notice about this student's agreement.
+    async def scenario(db, as_):
+        monkeypatch.setenv("COMMS_FEATURES", ON + ",minor_sender_policy")
+        await db.users.insert_many([user("teenmom", minor_status="minor_13_to_17"), user("gran"), user("gramps")])
+        await link(db, "teenmom")
+        await db.student_profiles.insert_one({"id": "sp-teenmom", "barn_id": BARN, "user_id": "teenmom",
+                                              "linked_user_id": "teenmom", "minor_status": "minor_13_to_17"})
+        for gid in ("gran", "gramps"):   # teenmom's own guardians
+            await db.guardian_links.insert_one({"id": f"gl-{gid}", "barn_id": BARN, "student_profile_id": "sp-teenmom",
+                                                "guardian_user_id": gid, "status": "active", "version": 1,
+                                                "authority_scopes": ["DOCUMENT_SIGNATURE"]})
+        await withhold(db, "gran")   # withheld from notices about sp-teen, not about sp-teenmom
+        send = await second_request(db)
+        r = await (await as_("mgr")).post(send, json={})
+        assert r.status_code == 200, r.text
+        assert await db[REQUESTS].count_documents({"id": fanout.child_id("req-2", "teenmom")}) == 1
+        routed = await db.notifications.find({"guardian_copy_for": "teenmom", "event_id": "req-2"},
+                                             {"_id": 0, "user_id": 1}).to_list(None)
+        assert sorted(n["user_id"] for n in routed) == ["gramps"]   # routed as before, only never to gran
+    minor(scenario)

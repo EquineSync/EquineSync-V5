@@ -134,15 +134,19 @@ async def _notify(db, *, user_ids: List[str], parent: Dict[str, Any], event: str
                     "(%s)", parent.get("id"), type(error).__name__, event)
         return
     now = _now()
-    for uid in wanted:
-        if str(uid) in withheld:
-            continue
-        notice_id = "ntf_" + hashlib.sha256(f"{parent['id']}|{event}|{uid}".encode()).hexdigest()[:32]
-        from core import in_app_notices  # C47: the one in-app notice writer (call time)
-        await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
-            "id": notice_id, "user_id": uid, "event_id": parent["id"], "event_type": f"document_request.{event}",
-            "category": NOTICE_CATEGORY, "title": title[:200], "summary": summary[:300], "link": NOTICE_LINK,
-            "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    # Nor a routed copy: a recipient who is a minor has copies routed to their own guardians, and routing reads the
+    # withholding for that minor's profile only, never this student's (CodeRabbit's review 6422230838 on #2117).
+    with in_app_notices.excluding_guardians(withheld):
+        for uid in wanted:
+            if str(uid) in withheld:
+                continue
+            notice_id = "ntf_" + hashlib.sha256(f"{parent['id']}|{event}|{uid}".encode()).hexdigest()[:32]
+            await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
+                "id": notice_id, "user_id": uid, "event_id": parent["id"], "event_type": f"document_request.{event}",
+                "category": NOTICE_CATEGORY, "title": title[:200], "summary": summary[:300], "link": NOTICE_LINK,
+                "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}},
+                upsert=True)
 
 
 class Stopped(envelopes.SendRefused):
