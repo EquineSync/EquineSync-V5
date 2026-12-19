@@ -246,8 +246,11 @@ async def call_tool(app, db, reader: Mapping[str, Any], outer: Mapping[str, Any]
         from core.logging_config import request_id_var
         request_id = request_id_var.get()   # the chat request's own, read here, before the empty context
     scope = tool_scope(outer, request_id, path, query)
-    # An empty context: the tool request inherits nothing. A value the tool request must carry (the audit correlation
-    # id, once the server mints one) is set inside this context with context.run(var.set, value), never as a header.
+    # An empty context: the tool request inherits nothing. RequestContextMiddleware runs on the tool request too and
+    # mints its own audit correlation id (core/logging_config.audit_correlation_var, FF-43-R004), so a tool request's
+    # audit rows get an id of their own, and a value set in this context before the call would be overwritten. Step
+    # 1's tools are reads that write no audit rows; whether a writing tool's rows share the chat request's id is decided
+    # with the first such tool, by the server (never a header).
     context = contextvars.Context()
     try:
         async with asyncio.timeout(TOOL_TIMEOUT_SECONDS):   # one deadline: the request and the shaping of its answer
@@ -321,7 +324,11 @@ def _qualified(cls) -> str:
 def built_stack(app) -> list[str]:
     """The layers of the stack the app builds, outermost first, down to its router. A layer that does not keep the
     next one as ``.app`` cannot be read past, and fails closed; so does a stack that ends at a router other than
-    ``app.router``, whose routes ``answering_route`` reads."""
+    ``app.router``, whose routes ``answering_route`` reads.
+
+    ``build_middleware_stack()`` builds a spare stack: every middleware's ``__init__`` runs again and the new instances
+    are dropped once read. The stack the app serves with (``app.middleware_stack``) is not touched, but a middleware
+    whose ``__init__`` has effects would repeat them here."""
     from starlette.routing import Router
     layer, names = app.build_middleware_stack(), []
     while not isinstance(layer, Router):
