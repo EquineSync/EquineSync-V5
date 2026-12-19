@@ -3,7 +3,8 @@
 Behind IDENTITY_FEATURES=guardian_terms, with terms_prompt (which asks the guardian for themselves first). The lead's
 answers (#1587, comment 7797977793):
 - The guardian agrees, signed in to their own account. Staff can't agree for them.
-- A guardian counts by the rule that lets staff issue the login (minor_safety.guardian_counts_for_login).
+- A guardian counts by the rule that lets staff issue the login (minor_safety.guardian_counts_for_login), unless they
+  are a known minor (core.leasee_grants._known_minor; the lead, #1587 comment 7866281758).
 - One row per guardian, child and pair of versions, in its own collection, held by a unique index made at startup, so a
   double press writes one. Never on the child's row: the child's own status stays "not asked" (core.terms_prompt).
 - An agreement covers the child while the guardian who gave it still counts. If they stop counting, the record stays as
@@ -76,16 +77,34 @@ async def _is_child(db, login: Dict[str, Any]) -> bool:
         return False
 
 
-async def _counting_guardians(db, profile: Dict[str, Any], now: datetime) -> Dict[str, str]:
-    """Each guardian who counts for this profile now, with the link that makes them count."""
+async def _counting_guardians(db, profile: Dict[str, Any], now: datetime,
+                              known_minors: Optional[Dict[tuple, bool]] = None) -> Dict[str, str]:
+    """Each guardian who counts for this profile now, with the link that makes them count. A guardian who is a known
+    minor doesn't: a known minor acts for nobody, a guardian link included (founder #1191 option C; the lead, #1587
+    comment 7866281758). That is the app's own reading, core.leasee_grants._known_minor, with the child's profile's
+    barn: any live age record of theirs says under 18. Someone whose age isn't recorded counts, as there: treating them
+    as a minor would drop adults whose age simply isn't on file. ``known_minors`` keeps each answer for one request,
+    so a guardian of several children is read once."""
+    from core.leasee_grants import _known_minor
+    known_minors = {} if known_minors is None else known_minors
     # Every status is read, as issue-login reads them: the rule decides, not the query.
     links = await db[GUARDIAN_LINK_COLLECTION].find(
         {"student_profile_id": profile["id"]}, {"_id": 0}).to_list(LINK_LIMIT)
+    barn_id = str(profile.get("barn_id") or "")
     out: Dict[str, str] = {}
+    minors: set = set()
     for link in links:
         guardian = str(link.get("guardian_user_id") or "").strip()
-        if guardian and guardian not in out and guardian_counts_for_login(link, student=profile, as_of=now):
-            out[guardian] = link.get("id")
+        if not guardian or guardian in out or guardian in minors:
+            continue
+        if not guardian_counts_for_login(link, student=profile, as_of=now):
+            continue
+        if (guardian, barn_id) not in known_minors:
+            known_minors[(guardian, barn_id)] = await _known_minor(db, guardian, barn_id)
+        if known_minors[(guardian, barn_id)]:
+            minors.add(guardian)
+            continue
+        out[guardian] = link.get("id")
     return out
 
 
@@ -106,9 +125,10 @@ async def _standing(db, profile: Dict[str, Any], counting: Dict[str, str]) -> Di
             "agreed_privacy_version": newest.get("privacy_version")}
 
 
-async def _asked_about(db, guardian_id: str, profile: Dict[str, Any], now: datetime):
+async def _asked_about(db, guardian_id: str, profile: Dict[str, Any], now: datetime,
+                       known_minors: Optional[Dict[tuple, bool]] = None):
     """(login, link id, standing) when this guardian counts for this profile and its login is a child's, else None."""
-    counting = await _counting_guardians(db, profile, now)
+    counting = await _counting_guardians(db, profile, now, known_minors)
     if guardian_id not in counting:
         return None
     login = await _child_login(db, profile)
@@ -127,10 +147,10 @@ async def children_to_agree_for(db, guardian: Dict[str, Any]) -> List[Dict[str, 
     links = await db[GUARDIAN_LINK_COLLECTION].find(
         {"guardian_user_id": guardian_id}, {"_id": 0, "student_profile_id": 1}).to_list(LINK_LIMIT)
     profile_ids = sorted({str(link.get("student_profile_id") or "").strip() for link in links} - {""})
-    items = []
+    items, known_minors = [], {}
     for profile in await db[STUDENT_PROFILE_COLLECTION].find({"id": {"$in": profile_ids}}, {"_id": 0}).to_list(
             LINK_LIMIT) if profile_ids else []:
-        asked = await _asked_about(db, guardian_id, profile, now)
+        asked = await _asked_about(db, guardian_id, profile, now, known_minors)
         if asked and asked[2]["state"] != "current":
             items.append({"student_profile_id": profile["id"], "name": profile.get("display_name"), **asked[2]})
     return sorted(items, key=lambda item: (str(item["name"] or "").casefold(), item["student_profile_id"]))
