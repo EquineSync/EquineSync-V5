@@ -202,6 +202,7 @@ from routes.manager_intake import build_router as build_manager_intake_router
 from routes.staff_intake import build_router as build_staff_intake_router
 from routes.support import build_router as build_support_router
 from routes.ai_assistant import build_router as build_ai_assistant_router
+from routes import assistant_chat as _assistant_chat  # imports nothing from core/assistant until a question
 from routes.input_recovery import build_router as build_input_recovery_router
 from routes.recovery_custody_operations import build_router as build_recovery_custody_operations_router
 
@@ -1426,6 +1427,11 @@ api_router.include_router(build_ai_assistant_router(
     get_current_user=get_current_user,
     create_invoice=billing_router.create_ai_invoice_draft,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# The in-app AI assistant's chat route (FD-2026-12-18-01, step 1b; routes/assistant_chat.py): its switch first, so
+# with AI_FEATURES not naming assistant_chat it answers 404 before sign-in, then the facility guard.
+api_router.include_router(_assistant_chat.build_router(db=db, get_current_user=get_current_user),
+                          dependencies=[_assistant_chat.SWITCH, *PRODUCT_FACILITY_DEPS])
 
 # Protected unfinished inputs remain private and have no domain side effects.
 api_router.include_router(build_recovery_custody_operations_router(db=db, get_current_user=get_current_user))
