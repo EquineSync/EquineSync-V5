@@ -491,6 +491,13 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     await _ensure_index_on_keys(coll, keys)
                 except Exception:
                     logger.exception("transfer-history index creation failed; owner reads stay correct, only slower")
+            # #1597: a barn's or trainer's emergency care clause versions and their approvals
+            # (core/emergency_care_clause_records.ensure_indexes).
+            try:
+                from core import emergency_care_clause_records as care_clause
+                await care_clause.ensure_indexes(db)
+            except Exception:
+                logger.exception("emergency care clause index creation failed")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt

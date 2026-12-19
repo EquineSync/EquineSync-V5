@@ -173,6 +173,7 @@ from routes.restock_requests import build_router as build_restock_requests_route
 from routes.arena_resources import build_router as build_arena_resources_router
 from routes.facility_locations import build_router as build_facility_locations_router
 from routes.safeguarding import build_router as build_safeguarding_router
+from routes.emergency_care_clause import build_router as build_emergency_care_clause_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
 from routes.provider_service_menu import build_router as build_provider_service_menu_router
@@ -348,6 +349,12 @@ api_router.include_router(build_horse_documents_router(
 
 # G1 WS-E safeguarding: protected reports and emergency vet authorization (routes/safeguarding.py).
 api_router.include_router(build_safeguarding_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# #1597: a barn's or trainer's emergency veterinary care clause and its clients' approvals (routes/emergency_care_clause.py).
+api_router.include_router(build_emergency_care_clause_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

@@ -268,6 +268,9 @@ class _Probe:
                                    ensure_indexes=ensure("identity_duplicates")),
                                agreement_texts=SimpleNamespace(
                                    ensure_indexes=ensure("agreement_texts")),
+                               # #1597: the emergency care clause's indexes (core/emergency_care_clause_records).
+                               emergency_care_clause_records=SimpleNamespace(
+                                   ensure_indexes=ensure("emergency_care_clause")),
                                # #1587 PR 4: one agreement per guardian, child and pair of versions.
                                guardian_terms=SimpleNamespace(
                                    ensure_indexes=ensure("guardian_terms")),
@@ -350,6 +353,7 @@ class _Probe:
         assert self.index_results and all(ok for _, ok in self.index_results)
         assert "runtime.started" in self.dependency_calls
         assert "lesson_allowance" in self.dependency_calls  # FF-14-R002: startup runs the allowance step (stubbed here)
+        assert "emergency_care_clause" in self.dependency_calls  # #1597: startup makes the clause's indexes (stubbed here)
         assert "comped_plans" in self.dependency_calls  # PR D: startup makes the comp transactions' collections
         assert "barn_ids" in self.dependency_calls  # startup builds the barns.id unique index
         assert ("database", "ping") in self.db.operations

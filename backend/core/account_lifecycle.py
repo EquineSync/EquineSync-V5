@@ -563,7 +563,7 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     cut_off["subscription_history"] = any(len(out["subscription_history"].get(k) or []) >= 2000
                                           for k in ("subscriptions", "store_billing_events"))
     cut_off["owner_tack"] = cut_off["recurring_orders"] = cut_off["report_settings"] = False
-    cut_off["provider_credentials"] = False
+    cut_off["provider_credentials"] = cut_off["emergency_care_clause_approvals"] = False
     if uid:
         # FF-48-R005: present only when the person has rider-health records.
         from core.rider_health import export_for_account
@@ -605,6 +605,14 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         if checks:
             checks = sorted(checks[:EXPORT_CAP], key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")))
             out["provider_credentials"] = [provider_credentials.export_view(r) for r in checks]
+        # #1597: the person's approvals of a barn's or trainer's emergency care clause, wherever the barn is: which version,
+        # the hash of its words, when, and the internet address they approved from. Present only when they have any.
+        approvals = await db.emergency_care_clause_approvals.find({"user_id": uid}, {"_id": 0}).to_list(EXPORT_CAP + 1)
+        cut_off["emergency_care_clause_approvals"] = len(approvals) > EXPORT_CAP
+        if approvals:
+            approvals = sorted(approvals[:EXPORT_CAP], key=lambda r: (str(r.get("approved_at") or ""), str(r.get("id") or "")))
+            out["emergency_care_clause_approvals"] = [
+                _only(r, ("party", "party_id", "version", "sha256", "approved_at", "ip")) for r in approvals]
     # #1587 PR 4: the agreements a guardian gave for a child are named only when the file has their sections.
     agreements = (", agreements to the Terms you gave for a child or that a guardian gave for you"
                   if "guardian_terms_agreements_given" in out else "")
@@ -1372,6 +1380,11 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "If you agreed to the Terms of Service and the Privacy Policy, for yourself or for a child, or a parent or "
         "guardian agreed for you, the record of it: which versions, the dates, and the internet address it was agreed "
         "from. It is the evidence of the agreement: kept for at least seven years.",
+        # #1597: core/emergency_care_clause_records keeps each approval (name and internet address) and each saved version
+        # (the name of who saved it) as written: they are the evidence of what a barn and its client agreed.
+        "If you approved a barn's or a trainer's emergency veterinary care clause, the record of it: which version, the "
+        "date, your name and the internet address you approved from. If you filled one in for a barn or as a trainer, "
+        "your name stays on each version you saved.",
         "The rest of the profile you filled in for your role, such as goals and notes.",
         "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
         "that name, written the same way, in its own records. This covers your own rider profile and a child's name "
