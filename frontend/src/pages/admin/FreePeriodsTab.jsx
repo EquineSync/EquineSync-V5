@@ -122,7 +122,8 @@ const reasonProblem = (reason) => {
 };
 
 // The buttons under a write: Review, then Send (or Send again, once an answer was lost or step-up was asked), and
-// Discard for a request whose answer was lost. A press swaps its button for the next one, so focus that went with it
+// Discard for a request whose answer was lost. Change goes back to the fields; Review drops a request kept from before
+// (each form's review sets body: null), so what is sent is what was reviewed. A press swaps its button for the next one, so focus that went with it
 // is put on the first of the new ones.
 function Actions({ write, review, sendLabel, onSend, words }) {
   const { kept, locked } = write;
@@ -143,7 +144,7 @@ function Actions({ write, review, sendLabel, onSend, words }) {
           <button type="button" className={button} disabled={kept.busy} onClick={onSend}>
             {kept.busy ? "Sending…" : again ? "Send again" : sendLabel}
           </button>
-          {!locked && <button type="button" className={button} onClick={() => write.set({ reviewing: false, notice: null, body: null })}>Change</button>}
+          {!locked && <button type="button" className={button} onClick={() => write.set({ reviewing: false, notice: null })}>Change</button>}
           {kept.unknown && !kept.busy && <button type="button" className={button} onClick={() => write.discard(words)}>Discard</button>}
         </>
       )}
