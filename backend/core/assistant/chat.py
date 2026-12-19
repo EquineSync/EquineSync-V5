@@ -41,6 +41,12 @@ EFFORT = "low"
 MAX_TOKENS = 8000   # adaptive thinking counts against it; still safe without streaming
 QUESTION_DEADLINE_SECONDS = 45.0
 MAX_ROUNDS = runner.MAX_TOOL_CALLS_PER_TURN + 1
+# Status errors that are timeouts by another name (408, 499, 504): the request may have been worked on, so its usage
+# is unknown and the question counts, as for a timeout the SDK raises itself.
+UNKNOWN_USAGE_STATUS = (anthropic.RequestTimeoutError, anthropic.ClientClosedRequestError, anthropic.GatewayTimeoutError)
+# A ceiling on what the API adds to a request of its own (role markers, the tool-use prompt), in tokens.
+FRAMING_ALLOWANCE_TOKENS = 1024
+PER_MESSAGE_ALLOWANCE_TOKENS = 16
 
 NO_ANSWER = "I couldn't find an answer to that. Try asking another way."
 DECLINED = "I can't help with that question."
@@ -149,6 +155,31 @@ async def _call(turn: runner.Turn, block, clean: Callable):
     return {"type": "tool_result", "tool_use_id": block.id, "content": content}, source, result.withheld
 
 
+def _plain(value):
+    dump = getattr(value, "model_dump", None)
+    return dump(mode="json") if callable(dump) else str(value)
+
+
+def input_ceiling(system: list, messages: list, definitions: list, spent: Spent) -> int:
+    """A ceiling on one request's input tokens, for when its usage is never known: a token per byte of the request
+    as JSON (a text token is at least one byte), the output tokens of every response so far (their thinking, sent
+    back unchanged, is counted as input and is at most what they produced), and the API's own framing."""
+    body = json.dumps({"system": system, "messages": messages, "tools": definitions}, ensure_ascii=False,
+                      separators=(",", ":"), default=_plain)
+    return (len(body.encode("utf-8")) + spent.output_tokens + FRAMING_ALLOWANCE_TOKENS
+            + PER_MESSAGE_ALLOWANCE_TOKENS * len(messages))
+
+
+def billed_nothing(error: BaseException) -> bool:
+    """Whether a failed request cannot have been billed: the API answered with an error status (no message, so no
+    usage) that is not a timeout by another name, or the request never went out (``provider.never_sent``). Any
+    other failure (a read or write timeout, a connection lost once in use, an SDK error with no cause or another one)
+    leaves its usage unknown."""
+    if isinstance(error, anthropic.APIStatusError):
+        return not isinstance(error, UNKNOWN_USAGE_STATUS)
+    return provider.never_sent(error)
+
+
 def _text(content) -> str:
     return "\n\n".join(block.text for block in content if getattr(block, "type", None) == "text").strip()
 
@@ -157,10 +188,16 @@ async def _loop(client, turn: runner.Turn, messages: list, system: list, clean: 
     answer = Answer(text=NO_ANSWER)
     definitions = tool_definitions()
     for _ in range(MAX_ROUNDS):
-        response = await client.messages.create(
-            model=MODEL, max_tokens=MAX_TOKENS, system=system, messages=messages, tools=definitions,
-            tool_choice={"type": "auto"}, thinking={"type": "adaptive"}, output_config={"effort": EFFORT},
-            cache_control={"type": "ephemeral"})
+        spent.sending(input_ceiling(system, messages, definitions, spent), MAX_TOKENS)
+        try:
+            response = await client.messages.create(
+                model=MODEL, max_tokens=MAX_TOKENS, system=system, messages=messages, tools=definitions,
+                tool_choice={"type": "auto"}, thinking={"type": "adaptive"}, output_config={"effort": EFFORT},
+                cache_control={"type": "ephemeral"})
+        except anthropic.APIError as error:
+            if billed_nothing(error):
+                spent.no_usage()
+            raise
         spent.add(response.usage)
         reason = response.stop_reason
         if reason == "tool_use":
@@ -190,7 +227,8 @@ async def _loop(client, turn: runner.Turn, messages: list, system: list, clean: 
 async def ask(app, db, reader: Mapping[str, Any], outer: Mapping[str, Any], *, question: str,
               earlier: Sequence[Mapping[str, str]], clean: Callable, spent: Spent) -> Answer:
     """Ask one question as ``reader`` (their chat request's ASGI scope is ``outer``). ``spent`` is filled in as
-    responses come back, so the caller can tell a failure that spent nothing from one that did."""
+    responses come back, and keeps the request in flight, so the caller can tell a failure that nothing can have been
+    billed for from one whose usage is unknown (counters.Spent.nothing_billed)."""
     turn = runner.Turn(app, db, reader, outer)
     messages = opening_messages(earlier, question, clean)
     system = [{"type": "text", "text": SYSTEM}, {"type": "text", "text": await barn_today(db, reader.get("barn_id"))}]

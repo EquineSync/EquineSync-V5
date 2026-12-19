@@ -23,6 +23,7 @@ import os
 from typing import Optional
 
 import anthropic
+import httpx2
 
 KEY_ENV = "ANTHROPIC_API_KEY"
 BASE_URL = "https://api.anthropic.com"
@@ -33,6 +34,10 @@ SDK_LOGGERS = ("anthropic", "httpx2", "httpcore2")
 # bounded by the question's deadline (core/assistant/chat, which runs the whole question under asyncio.timeout).
 MAX_RETRIES = 0
 TIMEOUT_SECONDS = 45.0
+# Connecting gets the SDK's own default, 5 s (anthropic/_constants.DEFAULT_TIMEOUT), and not the whole 45: a bare
+# number would set every phase, connect included, and the question's deadline (which starts earlier) would always
+# fire first, so a connect that never answers would be counted as a request whose usage is unknown.
+CONNECT_TIMEOUT_SECONDS = 5.0
 NO_TELEMETRY = {"traces": False, "propagation": False}
 
 
@@ -57,6 +62,19 @@ def quiet_sdk_loggers() -> None:
         logging.getLogger(name).setLevel(logging.WARNING)
 
 
+# Transport failures that come before any byte of a request goes out: no connection was made (ConnectError,
+# ConnectTimeout) or none was free to use (PoolTimeout). The SDK raises its own error from them (``__cause__``). This
+# depends on how the pinned SDK wraps them (anthropic 2.23.0, _base_client.py around line 2420: ``raise ... from err``).
+# A cause that is missing, or anything else, counts as sent: a later SDK that wraps differently fails toward counting.
+NEVER_SENT = (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout)
+
+
+def never_sent(error: BaseException) -> bool:
+    """Whether a provider error came before any of the request went out, so nothing can have been billed for it.
+    A failure once a connection is in use (a read or write error, a read timeout) may follow a request received."""
+    return isinstance(error, anthropic.APIConnectionError) and isinstance(error.__cause__, NEVER_SENT)
+
+
 def _http_client():
     """None: the SDK builds its own. Tests put a client on a mock transport here."""
     return None
@@ -69,4 +87,5 @@ def client() -> "anthropic.AsyncAnthropic":
         raise NotConfigured(f"{KEY_ENV} is not set.")
     quiet_sdk_loggers()
     return anthropic.AsyncAnthropic(api_key=api_key, base_url=BASE_URL, max_retries=MAX_RETRIES,
-                                    timeout=TIMEOUT_SECONDS, open_telemetry=NO_TELEMETRY, http_client=_http_client())
+                                    timeout=httpx2.Timeout(TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
+                                    open_telemetry=NO_TELEMETRY, http_client=_http_client())

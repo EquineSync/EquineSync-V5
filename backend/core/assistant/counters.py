@@ -4,15 +4,22 @@ Every question is reserved before anything is sent: one against the person's 30 
 a day, both counted by the UTC day. A reservation is one conditional upsert by a fixed id, ``{"id": key, "questions":
 {"$lt": cap}}`` with ``$inc``. When the count is already at the cap the filter matches nothing and the upsert tries to
 insert a second document with the same id, which the unique index on ``id`` refuses. That refusal is how a full day
-is seen, so every reservation first makes sure of the index (``ensure_index``), and nothing is reserved without it.
+is seen, so the index is made sure of before the process's first reservation (``ensure_index``), and nothing is
+reserved without it.
 A refused upsert can also be the first two questions of a day arriving together; the same update without upsert then
 decides, now that the document exists.
 
 The person is reserved first and released if the barn is full. A reservation keeps the day it was made on, so a
 question asked before midnight UTC and answered after it is counted, released or costed on the day it was asked.
-Both are released when the provider call fails before anything was spent (no response came back). A refusal or a
-stop at the token limit counts: tokens were spent. Tokens and their cost are added to both documents after the call,
-with the refusal's category (never its text) when the model declined.
+Both are released only when nothing can have been billed: no response came back and no request was left without
+an answer, because the API answered each with an error status (no message, so no usage) or the failure came before a
+request was sent (core/assistant/chat.billed_nothing). A request that timed out once sent (a read or write timeout),
+or lost its connection once in use, or met a status that is a timeout by another name (408, 499, 504), has usage
+nobody knows,
+so the question counts, and a ceiling on that request's cost is recorded beside the measured cost
+(``unknown_usage_requests``, ``unknown_usage_ceiling_microdollars``): the day's spend is at most the two together.
+A refusal or a stop at the token limit counts: tokens were spent. Tokens and their cost are added to both documents
+after the call, with the refusal's category (never its text) when the model declined.
 """
 from __future__ import annotations
 
@@ -20,6 +27,7 @@ import re
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from decimal import ROUND_CEILING, Decimal
+from typing import Optional, Tuple
 
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
@@ -55,14 +63,30 @@ class Reservation:
 
 @dataclass
 class Spent:
-    """What one question spent, summed over its provider calls. ``responses`` counts the calls that came back."""
+    """What one question spent, summed over its provider calls. ``responses`` counts the calls that came back.
+    ``in_flight`` is the request sent and not yet answered, as ceilings on its (input, output) tokens: it is cleared
+    when a response comes back, or when its failure cannot have been billed (core/assistant/chat.billed_nothing).
+    Left set after a failure, that request's usage is unknown and the question counts (``nothing_billed``)."""
     responses: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
+    in_flight: Optional[Tuple[int, int]] = None
+
+    def sending(self, input_ceiling: int, output_ceiling: int) -> None:
+        self.in_flight = (int(input_ceiling), int(output_ceiling))
+
+    def no_usage(self) -> None:
+        """The request in flight failed in a way nothing can have been billed for."""
+        self.in_flight = None
+
+    @property
+    def nothing_billed(self) -> bool:
+        return self.responses == 0 and self.in_flight is None
 
     def add(self, usage) -> None:
+        self.in_flight = None
         self.responses += 1
         self.input_tokens += int(getattr(usage, "input_tokens", 0) or 0)
         self.output_tokens += int(getattr(usage, "output_tokens", 0) or 0)
@@ -100,14 +124,29 @@ def cost_microdollars(spent: Spent) -> int:
     return int(total.to_integral_value(rounding=ROUND_CEILING))
 
 
+def ceiling_microdollars(input_tokens: int, output_tokens: int) -> int:
+    """A ceiling on one request's cost when its usage is unknown: every input token at the dearest input price (a
+    cache write) and every output token the request allowed."""
+    total = PRICE_PER_MILLION["cache_write"] * input_tokens + PRICE_PER_MILLION["output"] * output_tokens
+    return int(total.to_integral_value(rounding=ROUND_CEILING))
+
+
 def refusal_category(value) -> str:
     return value if isinstance(value, str) and _CATEGORY.fullmatch(value) else "unspecified"
 
 
+_INDEXED: set = set()   # the databases (by name) whose index this process has made sure of
+
+
 async def ensure_index(db) -> None:
-    """The unique index a reservation depends on. Asked for before every reservation, never remembered: on an index that
-    exists it changes nothing, and a database that was replaced or restored gets it back before its first question."""
+    """The unique index a reservation depends on, made sure of once per process and database, after which it is
+    remembered, so a busy barn pays no create_index round trip a question. A failure is not remembered: the next
+    reservation asks again. A collection dropped under a running process gets its index back at the first
+    reservation after that process restarts (start-up does not make it)."""
+    if db.name in _INDEXED:
+        return
     await db[COLLECTION].create_index("id", unique=True, name=INDEX_NAME)
+    _INDEXED.add(db.name)
 
 
 async def take(db, key: str, cap: int, fields: dict):
@@ -158,6 +197,9 @@ async def record(db, reservation: Reservation, spent: Spent, *, refusal=None) ->
     added = {"provider_responses": spent.responses, "input_tokens": spent.input_tokens,
              "output_tokens": spent.output_tokens, "cache_read_tokens": spent.cache_read_tokens,
              "cache_write_tokens": spent.cache_write_tokens, "cost_microdollars": cost_microdollars(spent)}
+    if spent.in_flight is not None:
+        added["unknown_usage_requests"] = 1
+        added["unknown_usage_ceiling_microdollars"] = ceiling_microdollars(*spent.in_flight)
     if refusal is not None:
         added[f"refusals.{refusal_category(refusal)}"] = 1
     for key in (reservation.person, reservation.barn):

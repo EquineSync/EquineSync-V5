@@ -2,7 +2,7 @@
 
 core/assistant/access is an allow-list: barn owners, managers and facility admins, trainers and service providers,
 each on an account that is not a minor's, and horse owners only with a recorded adult date of birth. Every other role
-is refused with the one notice the AI Assistant page shows. None of these tests needs a database.
+is refused with the assistant's own notice. None of these tests needs a database.
 """
 from __future__ import annotations
 

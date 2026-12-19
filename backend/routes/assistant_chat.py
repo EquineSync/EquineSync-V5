@@ -9,8 +9,10 @@ In order, before anything is sent:
    route is not one of the reads a read-only barn may still POST (``core.tenancy.ALLOWED_WHILE_READ_ONLY``): every
    question spends against one shared monthly provider limit, so whoever the guard holds to a read-only barn (for
    nonpayment, or after a free period that ended unpaid) gets its usual refusal, before any count or call.
-2. Who may ask (``core.assistant.access``): 403 with the AI Assistant page's notice.
-3. ``payer``: a horse owner, whom the guard lets past a barn's nonpayment states, is refused in one too.
+2. Who may ask (``core.assistant.access``): 403 with the assistant's own notice, ``access.NOT_AVAILABLE``.
+3. ``payer``: the barn must be one that may spend a question. Refused: an account in its own private workspace, a
+   barn with no record, a barn read-only or restricted for nonpayment, and a sign-up barn that never paid or whose
+   free period ended unpaid, whatever the role. A barn read that fails raises, before anything is reserved.
 4. The body's shape: the question (at most ``MAX_QUESTION_CHARS``) and earlier turns as plain text only, roles user
    or assistant, at most ``MAX_EARLIER_TURNS`` and ``MAX_EARLIER_CHARS`` in all, starting with the person's own turn.
    Anything else is a 422. The client never sends tool calls or tool results, so it cannot write a record into the
@@ -36,6 +38,12 @@ MAX_QUESTION_CHARS = 2000
 MAX_EARLIER_TURNS = 10
 MAX_EARLIER_CHARS = 16000
 NOT_SET_UP = "The AI assistant isn't set up yet."
+# A barn that never paid (core/paywall_gate's barn rule), to someone in it who is not its management: the sentence the
+# app's free-period banner shows anyone who cannot choose the plan themselves (components/AppShell.jsx).
+UNPAID_BARN = "Ask the account owner to choose a plan."
+# Its own code, in the header the free period's refusal uses (core/paywall_gate.REFUSAL_CODE_HEADER), so a screen can
+# tell a barn that never paid from one whose free period ended.
+UNPAID_BARN_CODE = "unpaid_barn"
 # The numbers are core.assistant.counters.PERSON_DAILY and BARN_DAILY (a test holds them equal); that module is not
 # imported here, so with the switch off nothing from core/assistant is.
 DAILY_LIMIT = {
@@ -85,20 +93,44 @@ def build_router(*, db, get_current_user):
         return user
 
     async def payer(user=Depends(asker)):
-        """The facility guard lets a horse owner past their barn's nonpayment states, so their records stay theirs to
-        read and export (core/tenancy). A question spends against the barn's day and the one shared provider limit,
-        so in a barn read-only for nonpayment (with FINANCE_FEATURES=nonpayment_read_only) or restricted at day 60,
-        a horse owner is refused here, with the guard's read-only words. In those two states the guard has already
-        refused every other role that may ask (platform staff, whom it lets past, may not ask). The payment gate's
-        barn rule (core/paywall_gate: a sign-up barn that never paid, or whose free period ended unpaid) reads only
-        the barn's management accounts, and this does not widen it."""
+        """A question spends the barn's day and the one shared provider limit, so the barn must be one that may spend.
+        Refused, in this order:
+
+        - an account in its own private workspace (core/barn_joining.in_private_workspace, the field sign-up sets):
+          NOT_AVAILABLE before any barn is read, whether or not billing has since written a barn record for it.
+          Whether a private workspace may ask is decided with the chat screen (step 1d).
+        - no barn id, or no barn record: NOT_AVAILABLE. Unlike the facility guard, which lets a ghost barn past so
+          its records stay reachable. A barn read that fails is not answered here: it raises to the app's own
+          server-error handling, before anything is reserved, so nothing is counted or sent.
+        - nonpayment (the guard's dunning states): in a barn read-only for it (FINANCE_FEATURES=nonpayment_read_only)
+          or restricted at day 60, the guard's read-only words. The guard has refused every other role that may ask
+          already; it lets a horse owner past, so their records stay theirs to read and export.
+        - the payment gate's barn rule (core/paywall_gate.barn_refusal, the gate's own code, read for the barn whoever
+          asks; the gate itself reads only its management, at barn_rule_may_apply): a sign-up barn that never paid,
+          or whose free period ended unpaid. The free period's own refusal, or UNPAID_BARN with its own refusal code
+          for a barn that never paid, whose management the gate answers 402 (which the app takes to billing, a page
+          its members cannot use).
+        """
+        from core import paywall_gate
+        from core.assistant.access import NOT_AVAILABLE
+        from core.barn_joining import in_private_workspace
         from core.dunning import read_only_enabled
         from core.tenancy import READ_ONLY_DETAIL, resolve_barn_id
+        if in_private_workspace(user):
+            raise HTTPException(403, NOT_AVAILABLE)
         barn_id = user.get("barn_id") or resolve_barn_id(user)
         barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "dunning_read_only": 1,
                                                          "dunning_restricted": 1}) if barn_id else None
-        if barn and (barn.get("dunning_restricted") or (read_only_enabled() and barn.get("dunning_read_only"))):
+        # with this projection a barn holding neither flag reads as {}: tested against None, not for truth
+        if barn is None:
+            raise HTTPException(403, NOT_AVAILABLE)
+        if barn.get("dunning_restricted") or (read_only_enabled() and barn.get("dunning_read_only")):
             raise HTTPException(403, READ_ONLY_DETAIL)
+        refused = await paywall_gate.barn_refusal(db, barn_id, reader=user)
+        if refused == paywall_gate.FREE_PERIOD_READ_ONLY:
+            raise paywall_gate.free_period_read_only_refusal()
+        if refused:
+            raise HTTPException(403, UNPAID_BARN, headers={paywall_gate.REFUSAL_CODE_HEADER: UNPAID_BARN_CODE})
         return user
 
     @router.post("/chat")
@@ -134,11 +166,12 @@ def build_router(*, db, get_current_user):
 
 
 async def _settle(counters, db, reservation, spent, *, refusal=None) -> None:
-    """Nothing came back: both reservations are given back. Something did: its tokens and cost are added. A failure
-    here is logged by type and does not replace the answer or the error being raised."""
+    """Nothing can have been billed (core/assistant/counters, ``Spent.nothing_billed``): both reservations are given
+    back. Otherwise the question counts and what is known of its cost is added, with a ceiling for a request whose
+    usage is unknown. A failure here is logged by type and does not replace the answer or the error being raised."""
     import logging
     try:
-        if spent.responses == 0:
+        if spent.nothing_billed:
             await counters.release(db, reservation)
         else:
             await counters.record(db, reservation, spent, refusal=refusal)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from pymongo.errors import DuplicateKeyError
@@ -24,6 +25,13 @@ BEFORE, AFTER = MIDNIGHT - timedelta(seconds=1), MIDNIGHT + timedelta(seconds=1)
 def counts(client, isolated_app_database):
     """The sync handle on the app's database, its counts collection emptied (the conftest keeps its indexes)."""
     return isolated_app_database[counters.COLLECTION]
+
+
+@pytest.fixture(autouse=True)
+def _no_index_remembered(monkeypatch):
+    """Each test starts with no database remembered as indexed (``counters.ensure_index``), since some drop the
+    index; the process's own memory is put back afterwards."""
+    monkeypatch.setattr(counters, "_INDEXED", set())
 
 
 def _on_app_loop(client, make):
@@ -48,7 +56,7 @@ def _questions(counts):
 def test_the_raw_conditional_write_stops_at_the_cap_with_the_unique_index(client, counts):
     """With the index (made here): thirty reservations, then None; one document."""
     counts.drop_indexes()
-    counts.create_index("id", unique=True)
+    counts.create_index("id", unique=True, name=counters.INDEX_NAME)   # its own name, so a later ensure_index is a no-op
     taken = [_on_app_loop(client, lambda db: counters.take(db, "person:p:2026-12-20", 30, {"kind": "person"}))
              for _ in range(31)]
     assert [t and t["questions"] for t in taken] == list(range(1, 31)) + [None]
@@ -188,3 +196,56 @@ def test_a_refusal_category_is_kept_only_as_a_plain_name():
     assert counters.refusal_category("cyber") == "cyber"
     for odd in (None, "", "$where", "a.b", "Cyber", "x" * 41, 7):
         assert counters.refusal_category(odd) == "unspecified"
+
+
+def test_the_index_is_made_sure_of_once_per_database_and_a_failure_is_not_remembered():
+    """Once per process and database, so a busy barn pays no create_index round trip a question; a create that
+    fails is asked for again by the next reservation."""
+    made = []
+
+    class Collection:
+        def __init__(self, db):
+            self.db = db
+
+        async def create_index(self, keys, **options):
+            assert (keys, options) == ("id", {"unique": True, "name": counters.INDEX_NAME})
+            made.append(self.db.name)
+            if self.db.name == "flaky" and made.count("flaky") == 1:
+                raise ConnectionError("not reachable yet")
+
+    class Database:
+        def __init__(self, name):
+            self.name = name
+
+        def __getitem__(self, collection):
+            assert collection == counters.COLLECTION
+            return Collection(self)
+
+    async def run():
+        for name in ("one", "one", "two", "one"):
+            await counters.ensure_index(Database(name))
+        with pytest.raises(ConnectionError):
+            await counters.ensure_index(Database("flaky"))
+        for _ in range(2):
+            await counters.ensure_index(Database("flaky"))
+    asyncio.run(run())
+    assert made == ["one", "two", "flaky", "flaky"]
+
+
+def test_nothing_is_billed_only_with_no_response_and_no_request_left_unanswered():
+    """``nothing_billed`` decides a release: a request in flight (sent, unanswered) leaves its usage unknown, until a
+    response comes back or the API answers with an error status."""
+    spent = Spent()
+    assert spent.nothing_billed and spent.in_flight is None
+    spent.sending(1000, 8000)
+    assert not spent.nothing_billed and spent.in_flight == (1000, 8000)
+    spent.no_usage()
+    assert spent.nothing_billed
+    spent.sending(1000, 8000)
+    spent.add(SimpleNamespace(input_tokens=10, output_tokens=5))
+    assert spent.in_flight is None and spent.responses == 1 and not spent.nothing_billed
+
+
+def test_the_ceiling_prices_every_input_token_as_a_cache_write_and_every_allowed_output_token():
+    assert counters.ceiling_microdollars(1000, 8000) == 5 * 1000 + 20 * 8000
+    assert counters.ceiling_microdollars(1, 0) == 5 and counters.ceiling_microdollars(0, 1) == 20
