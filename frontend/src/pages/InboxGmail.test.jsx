@@ -41,7 +41,7 @@ test("off or unknown: says why, offers the upload path and makes no other reques
   renderAt(<InboxGmail />);
   expect(await screen.findByText(/not switched on/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /connect gmail/i })).not.toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "AI drafts" })).toHaveAttribute("href", "/ai-automation");
+  expect(screen.getByRole("link", { name: "AI Assistant" })).toHaveAttribute("href", "/ai-automation");
   expect(api.get).toHaveBeenCalledTimes(1); expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -496,7 +496,7 @@ test.each([
   } else if (outcome === "removed") {
     expect(await screen.findByText("The earlier draft output was removed.")).toBeVisible();
     expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
-    expect(screen.queryByRole("link", { name: /Review it in AI drafts/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Review it in AI Assistant/ })).toBeNull();
   } else {
     fireEvent.click(await screen.findByText("Check earlier draft receipt"));
     expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();

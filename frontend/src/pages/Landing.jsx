@@ -97,7 +97,7 @@ const LANDING_BULLETS_BY_TIER = {
   starter_barn: [
     null,
     "Feed, turnout, owner updates and billing",
-    "Client owner portal accounts included",
+    "Client horse owner accounts included",
   ],
   advanced_barn: [
     null,
@@ -164,7 +164,7 @@ const buildLandingLimitBullet = (plan) => {
       ? `${priced.map((c) => `${formatCents(priceCentsForCycle(plan, c))} ${CYCLE_SUFFIX[c]}`).join(" or ")} (USD)`
       : null;
   }
-  // A plan that adds no horses of its own (the invited owner portal
+  // A plan that adds no horses of its own (the Invited Client plan
   // carries a limit of 0) says nothing here rather than "Up to 0 horses".
   if (limits.horses > 0) {
     parts.push(`Up to ${limits.horses} horse${limits.horses === 1 ? "" : "s"}`);
@@ -765,7 +765,7 @@ export default function Landing() {
                 {...HERO_CAPTURE}
                 label="an owner's view of the day"
                 eager
-                alt="The EquineSync owner portal on a phone, scrolling to today's updates from the barn about two horses, Juniper and Atlas."
+                alt="EquineSync on a horse owner's phone, scrolling to today's updates from the barn about two horses, Juniper and Atlas."
               />
               <figcaption className="mt-4 text-center text-sm text-equine-charcoal">
                 An owner's view of the day. Sample barn.

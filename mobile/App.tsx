@@ -776,7 +776,7 @@ export default function App() {
           {session ? (
             <View style={styles.panel} testID="ai-draft-review-panel">
               <View style={styles.statusHeader}>
-                <Text style={styles.panelLabel}>AI Draft Review</Text>
+                <Text style={styles.panelLabel}>AI Assistant</Text>
                 {aiDraftBusy ? <ActivityIndicator /> : <View style={[styles.statusDot, { backgroundColor: aiDraftCount !== null ? '#1f8a5b' : '#9aa3a0' }]} />}
               </View>
               <Text style={styles.healthMessage}>Mobile-Safe Review Path</Text>
