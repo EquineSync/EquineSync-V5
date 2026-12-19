@@ -9,10 +9,11 @@
  *   - Every route is switched (FINANCE_FEATURES=free_period). Switched off, each answers 404, and the tab says so.
  *   - The writes take no idempotency key: a request sent again is matched by what it says (the same plan, end and
  *     workspace; the same end; an end already made), and answers "nothing changed". So a write whose answer was lost is
- *     sent again exactly as it was, and its fields cannot change until an answer comes.
+ *     sent again exactly as it was, and its fields cannot change until an answer settles it or the admin discards it. A
+ *     refusal of the request sent again says nothing about the first one, which may still have been written.
  *   - Ends are instants. They are typed and shown in UTC, as the routes take them.
  */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { api, parseDate } from "../../lib/api";
 import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
@@ -20,7 +21,7 @@ import { useAuth } from "../../context/AuthContext";
 import { hasPlatformRole } from "../../lib/permissions";
 import AdminTableScroll from "./AdminTableScroll";
 import AdminRowOpen from "./AdminRowOpen";
-import useAdminPanelFocus from "./useAdminPanelFocus";
+import useAdminPanelFocus, { focusIsNowhere } from "./useAdminPanelFocus";
 
 const LIST = "/admin/billing/free-periods";
 const PAGE = 50;
@@ -46,17 +47,24 @@ const utc = (iso) => {
   if (Number.isNaN(at.getTime())) return String(iso);
   return `${at.toLocaleString("en-US", { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" })} UTC`;
 };
-// The field gives a date and a time with no zone. Its label says UTC, and the route takes an instant with a zone.
-const instant = (local) => `${local}:00Z`;
+// The field gives a date and a time with no zone, to the minute (step 60, though a browser may still give seconds).
+// Its label says UTC, and the route takes an instant with a zone.
+const MINUTE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/;
+const instant = (local) => `${local.slice(0, 16)}:00Z`;
+const endProblem = (local, missing) => (!local ? missing : MINUTE.test(local) ? null : "Type the end as a date and a time.");
 const holderOf = (period) => period.barn_id || period.owner_user_id || period.id;
 const ended = (period) => period.status !== "active";
 const said = (period) => (ended(period)
   ? `Ended by ${period.comp_ended_by || "an administrator"} on ${utc(period.canceled_at)}`
   : period.state === "in_force" ? `In force until ${utc(period.ends_at)}` : `Past its end, ${utc(period.ends_at)}`);
-const stateLabel = (period) => (period.state === "in_force" ? "In force" : "Ended");
+// The server's state is in_force or ended; an active one whose end has passed is ended there, and can still be
+// reopened or ended, so it is labelled apart.
+const stateLabel = (period) => (ended(period) ? "Ended" : period.state === "in_force" ? "In force" : "Past its end");
 
-// What an answer that is not a 200 means for a write matched by its content.
+// What an answer that is not a 200 means for a write matched by its content. A request lib/api stopped before sending
+// (notSent) wrote nothing, and says why.
 function outcomeOf(error) {
+  if (error?.notSent) return "not_sent";
   if (privilegedSessionCode(error) === "step_up_required") return "step_up";
   const status = error?.response?.status;
   return !status || status >= 500 ? "unknown" : "refused";
@@ -64,12 +72,15 @@ function outcomeOf(error) {
 
 // One write's form: its fields, its review, and what was said about its last answer. What it keeps is the page's
 // (AdminBilling), so an answer that comes after the tab or the record was left is still shown when they are opened
-// again, and a request whose answer was lost keeps its body.
-function useWrite(key, entry, onWrite, onChanged) {
+// again, and a request whose answer was lost keeps its body. Once a request may have been written, it stays so until an
+// answer settles it: a refusal of it sent again, or a step-up, says nothing about the first.
+function formWrite(key, entry, onWrite, onChanged) {
   const kept = entry || {};
   const set = (patch) => onWrite(key, patch);
   const send = async (url, body, words) => {
     if (kept.busy) return;
+    const before = Boolean(kept.unknown);
+    const still = before ? ` ${words.still}` : "";
     set({ busy: true, body, notice: null });
     try {
       const r = await api.post(url, body);
@@ -77,16 +88,23 @@ function useWrite(key, entry, onWrite, onChanged) {
       onChanged();
     } catch (error) {
       const outcome = outcomeOf(error);
-      if (outcome === "step_up") {
-        set({ busy: false, notice: "Enter your authenticator code in the box that opened, then press Send again. Nothing was sent yet." });
+      if (outcome === "not_sent") {
+        set(before ? { busy: false, notice: `${error.message}${still}` }
+          : { busy: false, reviewing: false, body: null, notice: error.message });
+      } else if (outcome === "step_up") {
+        set({ busy: false, notice: `Enter your authenticator code in the box that opened, then press Send again.${before ? still : " Nothing was sent yet."}` });
       } else if (outcome === "unknown") {
         set({ busy: false, unknown: true, notice: words.lost });
+        onChanged();
       } else {
-        set({ busy: false, unknown: false, reviewing: false, body: null, notice: adminErrorText(error, words.refused) });
+        const refused = adminErrorText(error, words.refused);
+        set(before ? { busy: false, notice: `${refused}${still}` } : { busy: false, reviewing: false, body: null, notice: refused });
+        onChanged();
       }
     }
   };
-  return { kept, set, send, locked: Boolean(kept.busy || kept.unknown), fields: kept.fields || {} };
+  const discard = (words) => set({ unknown: false, reviewing: false, body: null, notice: words.discarded });
+  return { kept, set, send, discard, locked: Boolean(kept.busy || kept.unknown), fields: kept.fields || {} };
 }
 
 function Notice({ text }) {
@@ -103,37 +121,49 @@ const reasonProblem = (reason) => {
   return length < 10 || length > 500 ? "The reason needs 10 to 500 characters." : null;
 };
 
-// The buttons under a write: Review, then Send (or Send again, once an answer was lost or step-up was asked).
-function Actions({ write, review, sendLabel, onSend }) {
+// The buttons under a write: Review, then Send (or Send again, once an answer was lost or step-up was asked), and
+// Discard for a request whose answer was lost. A press swaps its button for the next one, so focus that went with it
+// is put on the first of the new ones.
+function Actions({ write, review, sendLabel, onSend, words }) {
   const { kept, locked } = write;
-  if (!kept.reviewing) {
-    return <button type="button" className={button} onClick={review}>Review</button>;
-  }
+  const box = useRef(null);
+  const was = useRef(null);
+  useEffect(() => {
+    const now = `${Boolean(kept.reviewing)}|${Boolean(kept.busy)}|${Boolean(kept.unknown)}`;
+    if (was.current !== null && was.current !== now && focusIsNowhere()) {
+      box.current?.querySelector("button:not([disabled])")?.focus({ preventScroll: true });
+    }
+    was.current = now;
+  });
   const again = kept.unknown || (kept.body && kept.notice && !kept.busy);
   return (
-    <div className="flex gap-2">
-      <button type="button" className={button} disabled={kept.busy} onClick={onSend}>
-        {kept.busy ? "Sending…" : again ? "Send again" : sendLabel}
-      </button>
-      {!locked && <button type="button" className={button} onClick={() => write.set({ reviewing: false, notice: null })}>Change</button>}
+    <div className="flex gap-2" ref={box}>
+      {!kept.reviewing ? <button type="button" className={button} onClick={review}>Review</button> : (
+        <>
+          <button type="button" className={button} disabled={kept.busy} onClick={onSend}>
+            {kept.busy ? "Sending…" : again ? "Send again" : sendLabel}
+          </button>
+          {!locked && <button type="button" className={button} onClick={() => write.set({ reviewing: false, notice: null, body: null })}>Change</button>}
+          {kept.unknown && !kept.busy && <button type="button" className={button} onClick={() => write.discard(words)}>Discard</button>}
+        </>
+      )}
     </div>
   );
 }
 
 function GrantForm({ entry, onWrite, onChanged }) {
-  const write = useWrite("grant", entry, onWrite, onChanged);
+  const write = formWrite("grant", entry, onWrite, onChanged);
   const { fields, locked, kept } = write;
   const plan = fields.plan || BARN_PLANS[0];
   const trainer = TRAINER_PLANS.includes(plan);
   const to = trainer ? "user" : fields.to || "barn";
   const field = (name) => (event) => write.set({ fields: { ...fields, [name]: event.target.value }, problem: null });
   const target = (fields.target || "").trim();
-  const holder = `${to === "barn" ? "barn" : "user"} ${target}`;
 
   const review = () => {
     const problem = !target ? `Enter the ${to === "barn" ? "barn" : "user"} id.`
-      : !fields.ends ? "Choose when it ends." : reasonProblem(fields.reason);
-    write.set(problem ? { problem } : { problem: null, reviewing: true, notice: null });
+      : endProblem(fields.ends, "Choose when it ends.") || reasonProblem(fields.reason);
+    write.set(problem ? { problem } : { problem: null, reviewing: true, notice: null, body: null });
   };
   const body = kept.body || {
     plan_tier_code: plan, [to === "barn" ? "barn_id" : "user_id"]: target,
@@ -144,6 +174,8 @@ function GrantForm({ entry, onWrite, onChanged }) {
       : `Given: ${planLabel(data.free_period?.plan_tier_code)} for ${body.user_id ? `user ${data.free_period?.owner_user_id || body.user_id}`
         : `barn ${data.free_period?.barn_id || body.barn_id}`}, ending ${utc(data.free_period?.ends_at)}.`),
     lost: "The answer was lost, so it may or may not have been given. Press Send again: it sends the same request, and if it was given nothing changes.",
+    still: "The request before may still have been given: check the list below.",
+    discarded: "Not sent again. It may have been given: check the list below before giving it again.",
     refused: "The free period was not given.",
   };
 
@@ -181,7 +213,7 @@ function GrantForm({ entry, onWrite, onChanged }) {
         </div>
         <div>
           <label className={label} htmlFor="free-period-ends">Ends (UTC)</label>
-          <input id="free-period-ends" type="datetime-local" className={input} value={fields.ends || ""}
+          <input id="free-period-ends" type="datetime-local" step={60} className={input} value={fields.ends || ""}
                  disabled={locked || kept.reviewing} onChange={field("ends")} />
         </div>
         <div className="sm:col-span-2">
@@ -195,7 +227,7 @@ function GrantForm({ entry, onWrite, onChanged }) {
           {planLabel(body.plan_tier_code)} for {body.user_id ? `user ${body.user_id}` : `barn ${body.barn_id}`}, ending {utc(body.ends_at)}.
         </div>
       )}
-      <div className="mt-3"><Actions write={write} review={review} sendLabel="Send" onSend={() => write.send(LIST, body, words)} /></div>
+      <div className="mt-3"><Actions write={write} review={review} sendLabel="Send" words={words} onSend={() => write.send(LIST, body, words)} /></div>
       <Problem text={kept.problem} />
       <Notice text={kept.notice} />
     </form>
@@ -203,18 +235,20 @@ function GrantForm({ entry, onWrite, onChanged }) {
 }
 
 function EndDateForm({ period, entry, onWrite, onChanged }) {
-  const write = useWrite(`${period.id}|end-date`, entry, onWrite, onChanged);
+  const write = formWrite(`${period.id}|end-date`, entry, onWrite, onChanged);
   const { fields, locked, kept } = write;
   const field = (name) => (event) => write.set({ fields: { ...fields, [name]: event.target.value }, problem: null });
   const review = () => {
-    const problem = !fields.ends ? "Choose the new end." : reasonProblem(fields.reason);
-    write.set(problem ? { problem } : { problem: null, reviewing: true, notice: null });
+    const problem = endProblem(fields.ends, "Choose the new end.") || reasonProblem(fields.reason);
+    write.set(problem ? { problem } : { problem: null, reviewing: true, notice: null, body: null });
   };
   const body = kept.body || { ends_at: fields.ends ? instant(fields.ends) : "", reason: (fields.reason || "").trim() };
   const words = {
     done: (data) => (data.noop ? `Nothing changed: it already ends ${utc(data.free_period?.ends_at)}.`
       : `${MOVED[data.change] || "The end moved, to"} ${utc(data.free_period?.ends_at)}.`),
     lost: "The answer was lost, so the end may or may not have moved. Press Send again: it sends the same request, and if it moved nothing changes.",
+    still: "The request before may still have moved the end: check the record.",
+    discarded: "Not sent again. The end may have moved: check the record before moving it again.",
     refused: "The end was not moved.",
   };
   return (
@@ -224,7 +258,7 @@ function EndDateForm({ period, entry, onWrite, onChanged }) {
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <label className={label} htmlFor={`free-period-new-end-${period.id}`}>New end (UTC)</label>
-          <input id={`free-period-new-end-${period.id}`} type="datetime-local" className={input} value={fields.ends || ""}
+          <input id={`free-period-new-end-${period.id}`} type="datetime-local" step={60} className={input} value={fields.ends || ""}
                  disabled={locked || kept.reviewing} onChange={field("ends")} />
         </div>
         <div>
@@ -234,10 +268,13 @@ function EndDateForm({ period, entry, onWrite, onChanged }) {
         </div>
       </div>
       {kept.reviewing && (
-        <div className="mt-3 text-[13px] text-equinesync-graphite/85">From {utc(period.ends_at)} to {utc(body.ends_at)}.</div>
+        <div className="mt-3 text-[13px] text-equinesync-graphite/85">
+          {period.state === "in_force" ? `From ${utc(period.ends_at)} to ${utc(body.ends_at)}.`
+            : `It reopens: its end, ${utc(period.ends_at)}, has passed. The new end is ${utc(body.ends_at)}.`}
+        </div>
       )}
       <div className="mt-3">
-        <Actions write={write} review={review} sendLabel="Send"
+        <Actions write={write} review={review} sendLabel="Send" words={words}
                  onSend={() => write.send(`${LIST}/${encodeURIComponent(period.id)}/end-date`, body, words)} />
       </div>
       <Problem text={kept.problem} />
@@ -247,17 +284,19 @@ function EndDateForm({ period, entry, onWrite, onChanged }) {
 }
 
 function EndForm({ period, entry, onWrite, onChanged }) {
-  const write = useWrite(`${period.id}|end`, entry, onWrite, onChanged);
+  const write = formWrite(`${period.id}|end`, entry, onWrite, onChanged);
   const { fields, locked, kept } = write;
   const review = () => {
     const problem = reasonProblem(fields.reason);
-    write.set(problem ? { problem } : { problem: null, reviewing: true, notice: null });
+    write.set(problem ? { problem } : { problem: null, reviewing: true, notice: null, body: null });
   };
   const body = kept.body || { reason: (fields.reason || "").trim() };
   const words = {
     done: (data) => (data.noop ? "Nothing changed: it had already ended."
       : "Ended now. If it was still the workspace's plan, the workspace is on the free plan."),
     lost: "The answer was lost, so it may or may not have ended. Press Send again: it sends the same request, and if it ended nothing changes.",
+    still: "The request before may still have ended it: check the record.",
+    discarded: "Not sent again. It may have ended: check the record.",
     refused: "The free period was not ended.",
   };
   return (
@@ -268,9 +307,14 @@ function EndForm({ period, entry, onWrite, onChanged }) {
       <input id={`free-period-end-reason-${period.id}`} className={input} value={fields.reason || ""} maxLength={500}
              disabled={locked || kept.reviewing}
              onChange={(event) => write.set({ fields: { ...fields, reason: event.target.value }, problem: null })} />
-      {kept.reviewing && <div className="mt-3 text-[13px] text-equinesync-graphite/85">It ends now, not at {utc(period.ends_at)}.</div>}
+      {kept.reviewing && (
+        <div className="mt-3 text-[13px] text-equinesync-graphite/85">
+          {period.state === "in_force" ? `It ends now, not at ${utc(period.ends_at)}.`
+            : `Its end, ${utc(period.ends_at)}, has already passed. This records it as ended now.`}
+        </div>
+      )}
       <div className="mt-3">
-        <Actions write={write} review={review} sendLabel="End it now"
+        <Actions write={write} review={review} sendLabel="End it now" words={words}
                  onSend={() => write.send(`${LIST}/${encodeURIComponent(period.id)}/end`, body, words)} />
       </div>
       <Problem text={kept.problem} />
@@ -350,6 +394,9 @@ function Record({ id, writer, writes, onWrite, changes, onChanged, onClose }) {
           {shown.data.history_complete === false && (
             <div className="mt-2 text-[12.5px] text-equinesync-graphite/70">Only the first 500 entries are shown.</div>
           )}
+          {writer && ended(period) && writes[`${period.id}|end`]?.notice && (
+            <div className="mt-3"><Notice text={writes[`${period.id}|end`].notice} /></div>
+          )}
           {writer && !ended(period) && (
             <>
               <EndDateForm key={`${period.id}|end-date`} period={period} entry={writes[`${period.id}|end-date`]}
@@ -416,7 +463,11 @@ export default function FreePeriodsTab({ writes, onWrite, changes, onChanged }) 
         </div>
       </div>
 
-      {writer && list && !list.error && <GrantForm entry={writes.grant} onWrite={onWrite} onChanged={onChanged} />}
+      {/* Shown once the list has answered without saying the switch is off, and kept when a later read fails, so a
+          write's answer or its lost-answer state is not hidden by a list read. */}
+      {writer && !list?.off && (list || writes.grant?.busy || writes.grant?.unknown || writes.grant?.notice) && (
+        <GrantForm entry={writes.grant} onWrite={onWrite} onChanged={onChanged} />
+      )}
       {!writer && (
         <div className="mb-4 text-[12.5px] text-equinesync-graphite/70" data-testid="admin-billing-free-periods-read-only">
           Only a super admin can give, change or end a free period.
