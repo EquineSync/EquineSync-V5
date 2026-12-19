@@ -123,6 +123,8 @@ These rules are already enforced for the six admitted lanes (`backend/core/ai_la
   - The model is given records fetched through the person's existing route and its checks: role, barn, facility, horse grants, and the minor and guardian rules.
   - There is no wider "AI view" of data.
 - **No tools.** The model cannot call routes, search or send. The server collects the inputs, and the model returns text in a fixed shape.
+  - The AI drafts keep this rule as built.
+  - The in-app AI assistant is the one exception (FD-2026-12-18-01, 18 Dec 2026, `docs/FOUNDER_DECISIONS_2026-12-18.md`). Its model may call only tools on a fixed list. Each tool is an existing route run as the signed-in person, with that route's own checks. A tool that would change anything only proposes; the change happens when the person confirms on a card the server writes, inside `audit.required_action`. Every other rule in this section still applies to it.
 - **Output is a draft.**
   - Every effect goes through a person pressing an existing button on an existing route, with that route's own checks.
   - The AI saves nothing official by itself.

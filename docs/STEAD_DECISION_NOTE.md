@@ -44,6 +44,14 @@ The record, and the artifact bytes themselves, are committed under `docs/stead/`
 | 1.0.0 (V5) | `docs/stead/STEAD_V5_1.0.0_ACCESSION.json` | `c1b3799906c49c0cec8818abfc5962ce480f916cf51a97b6330fe32ffaca4eb0` | accessioned 20 Sep 2026 over `frontend/src/components/stead/` (Stead.jsx, stead-default.png, stead.css); the badge is the V0.3.1 default pose with the campaign yellow removed; founder approval is the merge of the accession PR (FD-2026-09-20-29, answer 6) |
 | 1.1.0 (V5) | `docs/stead/STEAD_V5_1.1.0_ACCESSION.json` | `364758ea106c684db37fa388b32a0d9e2e72aca933a329247f7878b34a910081` | accessioned 8 Nov 2026 over `frontend/src/components/stead/` (Stead.jsx, SteadLaunchWave.jsx, stead-default.png, stead-launch-wave.css, stead-wave-lift.png, stead-wave-reach.png, stead-wave-rest.png, stead.css); adds the launch wave, three V0.3.1 wave poses with the campaign yellow removed by `backend/scripts/stead_wave_frames.py`, behind `REACT_APP_ENABLE_STEAD_LAUNCH_WAVE`; founder answer 8 Nov 2026 "Yes, once a day" (`docs/stead/STEAD_LAUNCH_WAVE_2026-11-08.md`); the 1.0.0 files are unchanged |
 
+## 5. The AI assistant (FD-2026-12-18-01, 18 Dec 2026)
+
+FD-2026-12-18-01 (`docs/FOUNDER_DECISIONS_2026-12-18.md`) makes Stead the face of the in-app AI assistant: on the chat button and at the top of the chat. For the assistant it retires FD-2026-09-20-29's "decorative only" and "Nothing beyond this scope is authorized". The badge's other rules stand: one reveal per session, still under reduced motion, no durable cross-session state, never on a denied route or in a denied state (`frontend/src/lib/steadPolicy.js`), and a per-environment switch.
+
+- The assistant uses the accessioned artwork. A new pose, crop or size for the chat button is a new accession version under section 3, recorded in section 4 before it ships.
+- The assistant's files are the only new places that may name Stead. `test_repository_holds_no_stead_component` (`backend/tests/test_service_register_and_stead.py`) names them, and still fails for any other file.
+- No assistant code exists yet. Each step is its own pull request behind its own switch, off by default.
+
 ## What this note does not do
 
 - It does not import, vendor, or reference Stead code: none is in the repository.
