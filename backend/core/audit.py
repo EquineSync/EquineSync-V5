@@ -222,7 +222,7 @@ def context_problem(context: Any, user: Optional[Dict[str, Any]]) -> Optional[st
         return "authority: missing"
     if not isinstance(authority, dict) or set(authority) != {"kind", "ref"}:
         return "authority: needs exactly kind and ref"
-    if authority["kind"] not in AUTHORITY_KINDS:
+    if not isinstance(authority["kind"], str) or authority["kind"] not in AUTHORITY_KINDS:
         return "authority: unknown kind"
     if not _text(authority["ref"]):
         return "authority: ref must be text"
@@ -258,7 +258,6 @@ def _typed_context(context: Any, user: Optional[Dict[str, Any]], action: str) ->
     typed = {"operator": operator, **{part: context[part] for part in ("authority", "reason", "before", "after")
                                       if part in context}}
     return {"context": _redact({**typed, **correlation})}
-
 
 
 def build_entry(
