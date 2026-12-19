@@ -124,11 +124,18 @@ def test_the_stored_limits_are_asked_at_read_time(clock):
     assert entitlements.limits_in_force(plain) == plain
 
 
+PAID_PERIOD_END = END + timedelta(days=10)
+AFTER_BOTH = END + timedelta(days=30)
+
+
 def _paid(provider):
+    """A paid plan's row, with its own billing period's end, as the Stripe and store writers store it (an ISO
+    instant). Once that has passed too, only the provider says the row is not the free period's."""
     ids = ({"stripe_subscription_id": "sub_paid_1", "stripe_customer_id": "cus_paid_1"} if provider == "stripe"
            else {"store": provider, "store_product_id": "advanced_barn_monthly"})
     return {"id": f"{provider}_paid_{BARN}", "barn_id": BARN, "owner_user_id": "mgr", "plan_tier_code": "advanced_barn",
-            "status": "active", "billing_provider": provider, **ids}
+            "status": "active", "billing_provider": provider, "current_period_end": PAID_PERIOD_END.isoformat(),
+            **ids}
 
 
 def _set_by_an_older_writer(row):
@@ -213,7 +220,7 @@ def test_billing_usage_keeps_a_paid_plan_an_older_worker_set_over_a_free_periods
         {"account_id": BARN}, {"$set": _set_by_an_older_writer(_paid("stripe"))})
     stored = isolated_app_database.account_usage_limits.find_one({"account_id": BARN})
     assert stored[free_periods.FIELD] == free_periods.stored(END), "the older worker's $set leaves the end in place"
-    clock.at = END
+    clock.at = AFTER_BOTH                              # past the free period's end and the paid period's
     answer = client.get("/api/billing/usage", headers=headers)
     assert answer.status_code == 200, answer.text
     assert answer.json()["plan_tier_code"] == "advanced_barn"
