@@ -9,6 +9,7 @@ import ast
 import builtins
 import copy
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import importlib.util
 import json
@@ -112,6 +113,10 @@ def private_sources():
         "core.schedule_conflict": SimpleNamespace(classify_schedule_conflict=unavailable),
         "core.provider_access": SimpleNamespace(is_provider_user=unavailable),
         "core.helpers": SimpleNamespace(iso=lambda d:d.isoformat(), new_id=lambda:str(uuid.uuid4()), now_utc=lambda:datetime.now(timezone.utc)),
+        # FF-43-R004: the audit factory reads IDENTITY_FEATURES and the request's correlation id. An empty environment
+        # keeps audit_context off here, so the factory builds exactly the row it built before.
+        "os": SimpleNamespace(environ={}),
+        "core.logging_config": SimpleNamespace(audit_correlation_var=ContextVar("_w1_audit_correlation", default=None)),
     }
     files = {"core."+n: "core/"+n+".py" for n in (
         "care_instruction_versions", "care_editor_commands", "feed_schedule",
@@ -139,8 +144,11 @@ def private_sources():
             # Exclude core.db, background tasks, record/required_action and every later body.
             tree = ast.parse(source, filename=str(path)); kept = []
             boundary = next(n.end_lineno for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="build_entry")
-            funcs = {"_collapse_key", "_is_sensitive_key", "_redact", "_client_meta", "build_entry"}
-            constants = {"_SENSITIVE_FRAGMENTS", "_SENSITIVE_EXACT", "_MAX_STR", "_MAX_LIST", "_MAX_DEPTH", "PLATFORM_AUDIT_BARN_ID"}
+            funcs = {"_collapse_key", "_is_sensitive_key", "_redact", "_client_meta", "build_entry",
+                     # FF-43-R004: the typed context's pure helpers, which build_entry reads with audit_context on.
+                     "context_enabled", "_text", "_reference_problem", "context_problem", "_typed_context"}
+            constants = {"_SENSITIVE_FRAGMENTS", "_SENSITIVE_EXACT", "_MAX_STR", "_MAX_LIST", "_MAX_DEPTH", "PLATFORM_AUDIT_BARN_ID",
+                         "CONTEXT_ENV_VAR", "CONTEXT_FEATURE", "AUTHORITY_KINDS", "_GIVEN_PARTS", "_REFERENCE_KEYS", "logger"}
             for node in tree.body:
                 if node.lineno > boundary: continue
                 if isinstance(node, (ast.Import, ast.ImportFrom)) and not (isinstance(node,ast.ImportFrom) and node.module=="core.db"):

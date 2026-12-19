@@ -137,15 +137,16 @@ def test_the_middleware_makes_a_fresh_correlation_id_and_ignores_the_callers_req
             first = await client.get("/probe", headers={"X-Request-ID": "chosen-by-the-caller"})
             second = await client.get("/probe", headers={"X-Request-ID": "chosen-by-the-caller"})
             third = await client.get("/probe")
-        return first, second, third
-    first, second, third = asyncio.run(go())
+            after = audit_correlation_var.get()   # the app ran in this task: the middleware must have reset it
+        return first, second, third, after
+    first, second, third, after = asyncio.run(go())
     # X-Request-ID and the log id are as before: the caller's, when it sent a usable one.
     assert first.headers["x-request-id"] == first.json()["request_id"] == "chosen-by-the-caller"
     ids = [r.json()["correlation_id"] for r in (first, second, third)]
     assert all(isinstance(i, str) and len(i) == 32 and int(i, 16) >= 0 for i in ids)
     assert len(set(ids)) == 3 and "chosen-by-the-caller" not in ids
     assert third.headers["x-request-id"] != ids[2]
-    assert audit_correlation_var.get() is None   # reset when the request ends
+    assert after is None   # reset when the request ends
 
 
 def test_the_correlation_id_alone_never_makes_a_row_invalid(on, in_request):
@@ -311,7 +312,8 @@ def test_a_barn_reader_is_shown_neither_field_and_a_platform_reader_both(on, in_
 
 
 BARN = "barn-ctx"
-READERS = {"ctx-admin": ("admin", None), "ctx-manager": ("barn_manager", None), "ctx-support": ("admin", "support_admin")}
+READERS = {"ctx-admin": ("admin", None), "ctx-manager": ("barn_manager", None),
+           "ctx-support": ("admin", "support_admin")}
 
 
 def _seed_readers(db):
