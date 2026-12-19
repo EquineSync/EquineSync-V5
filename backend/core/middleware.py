@@ -8,6 +8,7 @@ which BaseHTTPMiddleware's task-hopping would lose.
 
 Strictly additive:
   * adds an `X-Request-ID` response header (never overwrites an existing one)
+  * gives each request a fresh, server-made audit correlation id (FF-43-R004), never read from a header
   * logs one INFO completion line (or ERROR on unhandled exception) per request
   * never reads/logs request bodies, headers, or the query string
   * re-raises exceptions unchanged (response body/status are untouched)
@@ -17,8 +18,10 @@ from __future__ import annotations
 
 import logging
 import time
+import uuid
 
 from core.logging_config import (
+    audit_correlation_var,
     request_id_var,
     user_id_var,
     user_role_var,
@@ -52,6 +55,7 @@ class RequestContextMiddleware:
         rid = sanitize_request_id(incoming)
 
         t_rid = request_id_var.set(rid)
+        t_corr = audit_correlation_var.set(uuid.uuid4().hex)   # the server's own, whatever the caller sent
         t_uid = user_id_var.set(None)
         t_bid = barn_id_var.set(None)
         t_role = user_role_var.set(None)
@@ -91,6 +95,7 @@ class RequestContextMiddleware:
             )
         finally:
             request_id_var.reset(t_rid)
+            audit_correlation_var.reset(t_corr)
             user_id_var.reset(t_uid)
             barn_id_var.reset(t_bid)
             user_role_var.reset(t_role)

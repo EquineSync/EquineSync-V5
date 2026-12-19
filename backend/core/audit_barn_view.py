@@ -92,10 +92,21 @@ def _shown(value: Any) -> Any:
     return value
 
 
+# FF-43-R004 (IDENTITY_FEATURES=audit_context): who acted, on what authority, why, and which record changed. A barn
+# reader is shown neither field until the audit drawer decides what it may see (the lead, #1672, 19 Dec 2026).
+# tests/test_audit_context.py pins the exact top-level keys a barn reader receives, so the next new field cannot reach
+# barn readers unnoticed.
+TOP_LEVEL_HIDDEN_FROM_BARN = ("context", "context_invalid")
+
+
 def shown(item: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
-    """An audit row as this reader may see it: whole for a platform reader; for a barn reader, its metadata with the
-    minor-id keys and the action's hidden keys dropped. A copy: the stored row is unchanged."""
-    if is_platform_admin(user) or not isinstance(item.get("metadata"), (dict, list)):
+    """An audit row as this reader may see it: whole for a platform reader; for a barn reader, without
+    ``TOP_LEVEL_HIDDEN_FROM_BARN`` and with its metadata's minor-id keys and the action's hidden keys dropped. A copy:
+    the stored row is unchanged."""
+    if is_platform_admin(user):
+        return item
+    item = {k: v for k, v in item.items() if k not in TOP_LEVEL_HIDDEN_FROM_BARN}
+    if not isinstance(item.get("metadata"), (dict, list)):
         return item
     metadata = _shown(item["metadata"])
     hidden = HIDDEN_BY_ACTION.get(item.get("action"))
