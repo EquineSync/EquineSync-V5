@@ -13,12 +13,14 @@ The lead's answers (#1587, comment 7797977793, on the proposal in 7797868362):
 - The child's export says that a guardian agreed, when and to which versions, without the guardian's address, email or
   account id. The guardian's own export has their full record.
 
-Real app over a real MongoDB. The clock is pinned (minor_safety._today_utc).
+Real app over a real MongoDB. Both clocks the rule reads are pinned to 15 Dec 2026: the day ages are read on
+(minor_safety._today_utc) and the time links' dates are read against (guardian_terms._now), so a dated link here
+counts or not whatever day the tests run.
 """
 from __future__ import annotations
 
 import logging
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -47,6 +49,7 @@ def _switches_off_and_a_fixed_day(monkeypatch):
     monkeypatch.delenv("IDENTITY_FEATURES", raising=False)
     monkeypatch.setattr(terms_prompt, "_LOGGED", set())
     monkeypatch.setattr(minor_safety, "_today_utc", lambda: date(2026, 12, 15))
+    monkeypatch.setattr(guardian_terms, "_now", lambda: datetime(2026, 12, 15, 12, 0, tzinfo=timezone.utc))
 
 
 @pytest.fixture
