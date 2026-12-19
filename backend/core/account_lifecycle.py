@@ -558,7 +558,7 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     # FF-43-R004 PR 2: the common correction record (core/corrections.py, correction_records) has no section. It follows
     # each kind's own history, and none of those is exported: a dose's, an expense's and a care task's corrections stay
     # with the horse's and the barn's records, a message's versions with the message, a date of birth's or a barn age's
-    # in the audit rows' metadata. A person's own correction is in their activity log below, as before.
+    # in the audit rows' metadata.
     from core.audit import PLATFORM_AUDIT_BARN_ID
     audit_query: Dict[str, Any] = {"actor_user_id": uid, "barn_id": {"$in": [barn_id, PLATFORM_AUDIT_BARN_ID]}}
     await section("audit_log_about_me", "audit_log", audit_query, shape=lambda r: _only(r, _AUDIT_FIELDS))
@@ -1363,10 +1363,11 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "Guardian links where you are the guardian, and your barn memberships.",
     ]},
     {"kind": "kept", "title": "Kept", "items": [
-        # FF-43-R004 PR 2: a correction's common record (core/corrections.py, correction_records) is kept as its
-        # kind's own history is: a dose's or a care task's with the horse's records (this line), an expense's with the
-        # barn's own records, a message's with the message, and a date of birth's or a barn age's with the audit
-        # trail. Neither deletion nor any clean-up touches the collection.
+        # FF-43-R004 PR 2: deleting an account keeps a correction's common record (core/corrections.py,
+        # correction_records) as it keeps that kind's own history: a dose's or a care task's with the horse's records
+        # (this line), an expense's with the barn's own records, a message's with the message, and a date of birth's or
+        # a barn age's with the audit trail. No clean-up removes one yet, though some of those histories go in time:
+        # retention is settled before a kind writes there.
         "Horse records, including care you logged: a horse's history stays with the horse, including horses you "
         "owned.",
         "Your account record without the details removed above: your date of birth, location and sign-up profile "

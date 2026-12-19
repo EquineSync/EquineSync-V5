@@ -19,24 +19,32 @@ A reason is required, except for a message, whose author may leave it out today.
 signed-in user, and the authority and the person acted for are checked as an audit context is (core.audit,
 FF-43-R004 PR 1). A record that doesn't validate is refused before anything is written.
 
-Where the rows go: each kind's own history decides, and today none of those is in the account export and none is
-changed by an account's deletion or any clean-up (the lead, point 2; tests/test_correction_records.py,
-test_account_export_scope.py and test_deletion_preview.py). So no export section reads this collection, and no
-deletion or retention pass names it.
+Where the rows go (the lead, point 2): as each kind's own history does. None of those is in the account export, and
+an account's deletion changes none of them, so no export section reads this collection and no deletion pass names it
+(tests/test_correction_records.py, test_account_export_scope.py and test_deletion_preview.py). Retention isn't settled:
+no pass removes a record here, while some kinds' own histories go in time. An expense and the audit rows go after
+seven years, an archived dose record on the clinical schedule, and a horse's medication logs at its old barn when a
+move's retained records are deleted (core/retention.py, core/horse_moves.delete_retained). Nothing writes here yet;
+that is settled before a kind does.
 """
 from __future__ import annotations
 
 import copy
+import logging
 import math
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
+import bson
+from bson.codec_options import DEFAULT_CODEC_OPTIONS
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from core import audit
 from core.logging_config import audit_correlation_var
+
+logger = logging.getLogger(__name__)
 
 COLLECTION = "correction_records"
 
@@ -48,8 +56,8 @@ NAME_ONLY_KINDS = frozenset({"birthdate", "barn_age"})
 REASON_OPTIONAL_KINDS = frozenset({"message"})
 # The longest reason any kind accepts today (a care-task outcome's, core/care_task_outcomes.CorrectionIn).
 MAX_REASON = 1000
-# How deeply a copied value may nest.
-MAX_DEPTH = 10
+# MongoDB's largest document: a record over it is refused before anything is written.
+MAX_RECORD_BYTES = 16 * 1024 * 1024
 # The same limits an audit context's references keep (core.audit), so an audit row can always name a record.
 _MAX_TEXT = audit._MAX_STR
 _MAX_FIELDS = audit._MAX_LIST
@@ -70,23 +78,19 @@ def _text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
-def _plain(value: Any, depth: int = 0) -> bool:
-    """Data a record can store and an API can send back unchanged: JSON's types, whole numbers that fit in 64 bits,
-    finite numbers, and keys that are text not starting with ``$``."""
-    if depth > MAX_DEPTH:
+# What BSON raises for a value it can't encode: an object it doesn't know, a key with a NUL or that isn't text, a
+# whole number past 64 bits, text that isn't valid UTF-8 (a lone surrogate), nesting deeper than Python goes.
+_UNSTORABLE = (bson.errors.InvalidDocument, OverflowError, UnicodeEncodeError, RecursionError, TypeError, ValueError)
+
+
+def _storable(value: Any) -> bool:
+    """Whether the store can hold ``value``. ``before`` is copied from a kind's own stored record, so anything that
+    store can hold is accepted (NaN, a date, bytes): refusing it would refuse the very correction that repairs it."""
+    try:
+        bson.encode({"value": value})
+    except _UNSTORABLE:
         return False
-    if value is None or isinstance(value, (bool, str)):
-        return True
-    if isinstance(value, int):
-        return value in _WHOLE_NUMBERS
-    if isinstance(value, float):
-        return math.isfinite(value)
-    if isinstance(value, list):
-        return all(_plain(item, depth + 1) for item in value)
-    if isinstance(value, dict):
-        return all(isinstance(key, str) and not key.startswith("$") and _plain(item, depth + 1)
-                   for key, item in value.items())
-    return False
+    return True
 
 
 def _version(side: Any) -> Optional[int]:
@@ -120,8 +124,8 @@ def _values_problem(kind: str, fields: List[str], before: Any, after: Any) -> Op
         for side, values in (("before", before), ("after", after)):
             if not isinstance(values, dict) or set(values) != set(fields):
                 return f"{side}: needs a value for exactly each field"
-            if not _plain(values):
-                return f"{side}: a value is not plain data"
+            if not _storable(values):
+                return f"{side}: a value can't be stored"
         return None
     if kind in VERSION_KINDS:
         number = _version(before)
@@ -166,8 +170,48 @@ def problem(*, kind: Any, target: Any, fields: Any, before: Any, after: Any, rea
     if found:
         return found
     given = {"authority": authority, **({"on_behalf_of": on_behalf_of} if on_behalf_of is not None else {})}
-    return (audit.context_problem(given, user) or _optional_text_problem("retry_key", retry_key)
-            or _optional_text_problem("audit_action_id", audit_action_id))
+    found = (audit.context_problem(given, user) or _optional_text_problem("retry_key", retry_key)
+             or _optional_text_problem("audit_action_id", audit_action_id))
+    if found:
+        return found
+    operator = _operator(user, on_behalf_of)
+    for part, value in (("target", target), ("fields", fields), ("reason", reason), ("authority", authority),
+                        ("on_behalf_of", on_behalf_of), ("retry_key", retry_key),
+                        ("audit_action_id", audit_action_id), ("operator", operator)):
+        if not _storable(value):
+            return f"{part}: a value can't be stored"
+    # The id and the time are as long here as in the row build() makes.
+    candidate = _row(kind, target, fields, before, after, reason, operator, authority, retry_key, audit_action_id,
+                     row_id="0" * 32, at="0" * 32)
+    if len(bson.encode(candidate)) > MAX_RECORD_BYTES:
+        return "the record is too large to store"
+    return None
+
+
+def _operator(user: Dict[str, Any], on_behalf_of: Optional[Dict[str, str]]) -> Dict[str, Any]:
+    operator = {"user_id": user["id"], "role": user.get("role"), "platform_role": user.get("platform_role")}
+    if on_behalf_of is not None:
+        operator["on_behalf_of"] = dict(on_behalf_of)
+    return operator
+
+
+def _row(kind, target, fields, before, after, reason, operator, authority, retry_key, audit_action_id, *,
+         row_id: str, at: str) -> Dict[str, Any]:
+    return {
+        "id": row_id,
+        "kind": kind,
+        "target": {"resource_type": target["resource_type"], "id": target["id"], "barn_id": target.get("barn_id")},
+        "fields": list(fields),
+        "before": before,
+        "after": after,
+        "reason": dict(reason) if reason is not None else None,
+        "operator": operator,
+        "authority": dict(authority),
+        "at": at,
+        "correlation_id": audit_correlation_var.get() or None,
+        "retry_key": retry_key,
+        "audit_action_id": audit_action_id,
+    }
 
 
 class CorrectionRecordInvalid(HTTPException):
@@ -189,6 +233,16 @@ class CorrectionRecordUnavailable(HTTPException):
             "message": "The record of this correction could not be stored."})
 
 
+class CorrectionRetryKeyReused(HTTPException):
+    """A retry key already names another correction of this kind and record: refused, as the kinds with retry keys
+    refuse a reused key today (core/care_task_outcomes.py, core/message_corrections.py)."""
+
+    def __init__(self):
+        super().__init__(status_code=409, detail={
+            "code": "correction_retry_key_reused",
+            "message": "This retry key was already used for a different correction, so nothing was stored."})
+
+
 def build(*, kind: str, target: Dict[str, Any], fields: List[str], before: Any, after: Any,
           reason: Optional[Dict[str, str]], user: Dict[str, Any], authority: Dict[str, str],
           on_behalf_of: Optional[Dict[str, str]] = None, retry_key: Optional[str] = None,
@@ -200,24 +254,52 @@ def build(*, kind: str, target: Dict[str, Any], fields: List[str], before: Any, 
                   audit_action_id=audit_action_id)
     if why:
         raise CorrectionRecordInvalid(why)
-    operator = {"user_id": user["id"], "role": user.get("role"), "platform_role": user.get("platform_role")}
-    if on_behalf_of is not None:
-        operator["on_behalf_of"] = dict(on_behalf_of)
-    return {
-        "id": uuid.uuid4().hex,
-        "kind": kind,
-        "target": {"resource_type": target["resource_type"], "id": target["id"], "barn_id": target.get("barn_id")},
-        "fields": list(fields),
-        "before": copy.deepcopy(before),
-        "after": copy.deepcopy(after),
-        "reason": dict(reason) if reason is not None else None,
-        "operator": operator,
-        "authority": dict(authority),
-        "at": _now().isoformat(),
-        "correlation_id": audit_correlation_var.get() or None,
-        "retry_key": retry_key,
-        "audit_action_id": audit_action_id,
-    }
+    return _row(kind, target, fields, copy.deepcopy(before), copy.deepcopy(after), reason,
+                _operator(user, on_behalf_of), authority, retry_key, audit_action_id, row_id=uuid.uuid4().hex,
+                at=_now().isoformat())
+
+
+# What makes a retry the same correction: everything but the row's own id, time and request ids.
+_SAME_CORRECTION = ("kind", "target", "fields", "before", "after", "reason", "operator", "authority")
+
+
+def _as_stored(value: Any, options) -> Any:
+    """``value`` as the store would give it back: a time to the millisecond, a pair as a list."""
+    return bson.decode(bson.encode({"value": value}, codec_options=options), codec_options=options)["value"]
+
+
+def _same(a: Any, b: Any) -> bool:
+    if isinstance(a, float) and isinstance(b, float) and math.isnan(a) and math.isnan(b):
+        return True
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same(a[key], b[key]) for key in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_same(x, y) for x, y in zip(a, b))
+    return a == b
+
+
+async def _first_of_retry(rows, row: Dict[str, Any], session: Any, error: DuplicateKeyError) -> Dict[str, Any]:
+    """The first row of a retried correction, read back after the store refused its retry key a second time."""
+    kind = row["kind"]
+    if row["retry_key"] is None:
+        logger.error("correction record not stored kind=%s: a duplicate with no retry key", kind)
+        raise CorrectionRecordUnavailable() from error
+    try:
+        first = await rows.find_one({"kind": kind, "target.id": row["target"]["id"], "retry_key": row["retry_key"]},
+                                    {"_id": 0}, session=session)
+    except PyMongoError as read_error:
+        logger.exception("correction record not stored kind=%s: its retry key's first row could not be read", kind)
+        raise CorrectionRecordUnavailable() from read_error
+    if first is None:
+        logger.error("correction record not stored kind=%s: its retry key's first row is not there", kind)
+        raise CorrectionRecordUnavailable() from error
+    options = getattr(rows, "codec_options", DEFAULT_CODEC_OPTIONS)
+    if not all(_same(first.get(key), _as_stored(row[key], options)) for key in _SAME_CORRECTION):
+        logger.error("correction record refused kind=%s: its retry key names another correction", kind)
+        raise CorrectionRetryKeyReused()
+    return first
 
 
 async def record(db, *, kind: str, target: Dict[str, Any], fields: List[str], before: Any, after: Any,
@@ -228,32 +310,37 @@ async def record(db, *, kind: str, target: Dict[str, Any], fields: List[str], be
     ``audit_context`` is off.
 
     A record that doesn't validate raises :class:`CorrectionRecordInvalid` before the store is touched; a store that
-    doesn't take it raises :class:`CorrectionRecordUnavailable`. A retry with the same ``retry_key`` for the same kind
-    and record writes nothing and returns the first row. With ``session``, the row is written in that transaction, and
-    a repeated retry key is raised as the store's ``DuplicateKeyError``: the server has already ended the transaction,
-    so the caller settles it."""
+    doesn't take it raises :class:`CorrectionRecordUnavailable`, with the store's error as its cause. Both are logged,
+    naming the part or the kind, never a value. A retry of the same correction (the same ``retry_key``, kind and
+    record, and the same content) writes nothing and returns the first row; the key reused for another correction
+    raises :class:`CorrectionRetryKeyReused`.
+
+    With ``session`` inside a transaction, the row is written in it, and any error of the store's is raised unchanged:
+    with_transaction retries by the error's labels, and for a repeated retry key the server has already ended the
+    transaction, so the caller settles it. A session with no transaction open is treated as none."""
     if not enabled():
         return None
-    row = build(kind=kind, target=target, fields=fields, before=before, after=after, reason=reason, user=user,
-                authority=authority, on_behalf_of=on_behalf_of, retry_key=retry_key, audit_action_id=audit_action_id)
+    try:
+        row = build(kind=kind, target=target, fields=fields, before=before, after=after, reason=reason, user=user,
+                    authority=authority, on_behalf_of=on_behalf_of, retry_key=retry_key,
+                    audit_action_id=audit_action_id)
+    except CorrectionRecordInvalid as refused:
+        logger.error("correction record refused (%s)", refused.why)
+        raise
     rows = db[COLLECTION]
+    in_transaction = bool(getattr(session, "in_transaction", False))
     try:
         await rows.insert_one(dict(row), session=session)
         return row
-    except DuplicateKeyError:
-        if session is not None:
+    except DuplicateKeyError as error:
+        if in_transaction:
             raise
-        if retry_key is None:
-            raise CorrectionRecordUnavailable() from None
-        try:
-            first = await rows.find_one({"kind": kind, "target.id": target["id"], "retry_key": retry_key}, {"_id": 0})
-        except PyMongoError:
-            raise CorrectionRecordUnavailable() from None
-        if first is None:
-            raise CorrectionRecordUnavailable() from None
-        return first
-    except PyMongoError:
-        raise CorrectionRecordUnavailable() from None
+        return await _first_of_retry(rows, row, session, error)
+    except PyMongoError as error:
+        if in_transaction:
+            raise
+        logger.exception("correction record not stored kind=%s", kind)
+        raise CorrectionRecordUnavailable() from error
 
 
 def audit_reference(row: Dict[str, Any]) -> Dict[str, Any]:
