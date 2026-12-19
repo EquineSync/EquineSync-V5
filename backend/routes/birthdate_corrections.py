@@ -22,7 +22,7 @@ from core import audit
 from core import birthdate_corrections as corrections
 from core import privileged_session
 from core import signup_birthdate
-from core.permissions import require_platform_role
+from core.permissions import platform_role, require_platform_role
 
 BASE = "/admin/identity/birthdate-corrections"
 
@@ -51,9 +51,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         change = corrections.plan(target, birthdate=body.birthdate, reason=body.reason, evidence_note=body.evidence_note)
         guardians_before = None
         # FF-43-R004 (IDENTITY_FEATURES=audit_context): who acted comes from the signed-in user; the authority is their
-        # platform role; before and after name the account and the fields this changes, whose values are in metadata.
+        # platform role, as the gate read it; before and after name the account and the fields this changes, whose
+        # values are in metadata.
         changed = {"resource_type": "user", "id": user_id, "fields": corrections.changed_fields(target, change)}
-        context = {"authority": {"kind": "platform_role", "ref": user.get("platform_role")},
+        context = {"authority": {"kind": "platform_role", "ref": platform_role(user)},
                    "reason": {"text": change["reason"]}, "before": changed, "after": dict(changed)}
         # The intent row (old and new date, who, why, any evidence) is required before anything changes; the
         # outcome row follows (refused if the account changed meanwhile).
