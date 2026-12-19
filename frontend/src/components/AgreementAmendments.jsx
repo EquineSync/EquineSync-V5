@@ -61,7 +61,9 @@ function when(v, today, onlyWithdraw = false) {
 function draftWords(request) {
   const { number, effective_from: startsOn } = request.amendment;
   const shown = shownNumber(number);
-  const guardians = (request.signer_roles || []).includes("guardian");
+  // Who decided, as the draft records it; an older draft without that reads its signer roles.
+  const decidedBy = request.amendment.decided_by;
+  const guardians = decidedBy ? decidedBy === "guardians" : (request.signer_roles || []).includes("guardian");
   const lapsed = lapsedWords(guardians);
   if (request.local_status === "completed") return `Change ${shown} to an earlier signed agreement.`;
   if (lapsed[request.local_status]) {

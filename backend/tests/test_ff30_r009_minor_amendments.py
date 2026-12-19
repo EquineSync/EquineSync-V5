@@ -454,6 +454,35 @@ def test_a_draft_whose_copies_all_ended_with_none_counted_is_ended_by_staff(mino
     minor(scenario)
 
 
+def test_a_draft_left_completed_by_a_signed_copy_that_failed_its_check_is_ended_by_staff(minor, monkeypatch):
+    # CodeRabbit 4971749768 on #2095: with signed copies checked, a draft reads "completed" as soon as a guardian signs.
+    # If that copy then fails its check and every other copy has ended, none counts (guardian_attention), and the
+    # draft stays "completed". The void refused it as ended already, so the change could never be proposed again.
+    async def scenario(db, as_):
+        from core import docusign_signed_copies as signed_copies
+        monkeypatch.setattr(signed_copies, "enabled", lambda env=None: True)
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                json={})).status_code == 200
+        mom_copy, dad_copy = fanout.child_id(new_id, "mom"), fanout.child_id(new_id, "dad")
+        await db[REQUESTS].update_one({"id": mom_copy}, {"$set": {signed_copies.FIELD: {"state": signed_copies.FAILED}}})
+        await sign_copy(db, new_id, "mom", "2026-12-16T09:00:00+00:00")
+        await db[REQUESTS].update_one({"id": dad_copy}, {"$set": {"status": "declined", "local_status": "declined"}})
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "completed" and draft.get("guardian_attention") \
+            and not draft.get("guardian_consent"), draft
+        r = await (await as_("mgr")).post(f"{STAFF}/2/void-draft")
+        assert r.status_code == 200, r.text
+        assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"]
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+        audit = await db.audit_log.find_one({"action": "agreement_amendment.draft_voided"}, {"_id": 0})
+        assert audit["metadata"]["docusign"] == "copies_ended"
+        assert (await propose(as_, db)).status_code == 200
+    minor(scenario)
+
+
 # ------------------------------------------------------------------ notices
 
 def test_each_deciding_guardian_is_told_once_directly_and_the_minor_never(minor):
@@ -543,14 +572,49 @@ def test_a_guardian_whose_account_isnt_current_neither_decides_nor_is_told(minor
     minor(scenario)
 
 
-def test_the_baseline_day_is_the_utc_day_of_the_counted_copys_completion(minor):
+@pytest.mark.parametrize("today", [None, "2026-12-10"], ids=["today", "on_2026_12_10"])
+def test_the_baseline_day_is_the_utc_day_of_the_counted_copys_completion(minor, monkeypatch, today):
+    # The change is dated after both the signed agreement's day (Dec 25) and today, whatever day this runs: dated ten
+    # days on (LATER), a run on or before Dec 15 proposed a change replacing the signed agreement before it took effect,
+    # which is refused (CodeRabbit 4971749835 on #2095). So it is run as if on Dec 10 too.
     async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        if today:
+            monkeypatch.setattr(amendments.al, "_today", lambda given: given or today)
+        start = date.fromisoformat(today) if today else date.today()
         await db[REQUESTS].update_one({"id": "req-1"},
                                       {"$set": {"guardian_consent.completed_at": "2026-12-24T23:30:00-07:00"}})
-        assert (await propose(as_, db)).status_code == 200
+        when = max(start + timedelta(days=10), date(2026, 12, 26)).isoformat()
+        r = await propose(as_, db, effective_from=when)
+        assert r.status_code == 200, r.text
         record = await db[AMENDMENTS].find_one({}, {"_id": 0})
         assert record["versions"][0]["effective_from"] == "2026-12-25"
     minor(scenario)
+
+
+def test_the_signed_agreement_follows_the_copy_that_counts_when_an_earlier_one_is_heard_later(minor):
+    # CodeRabbit 4971749756 on #2095: dad's copy is heard first and counts, and a change is proposed; mom's, which
+    # completed earlier, is heard after and counts instead. Version 1 (the signed agreement) then says mom signed it,
+    # on her day, as the draft's cover does; the change proposed meanwhile is left exactly as it was.
+    async def scenario(db, as_):
+        dad_at, mom_at = "2026-11-05T10:00:00+00:00", "2026-11-02T10:00:00+00:00"
+        await sign_copy(db, "req-1", "dad", dad_at)
+        assert (await propose(as_, db)).status_code == 200
+        first = await db[AMENDMENTS].find_one({}, {"_id": 0})
+        assert (first["versions"][0]["decided_by"], first["versions"][0]["effective_from"]) == ("dad", dad_at[:10])
+        await sign_copy(db, "req-1", "mom", mom_at)
+        assert (await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0}))["guardian_consent"]["guardian_user_id"] == "mom"
+        staff = (await (await as_("mgr")).get(STAFF)).json()
+        assert staff["versions"][0]["effective_from"] == mom_at[:10], staff["versions"][0]
+        record = await db[AMENDMENTS].find_one({}, {"_id": 0})
+        v1 = record["versions"][0]
+        assert (v1["decided_by"], v1["decided_at"], v1["effective_from"]) == ("mom", mom_at, mom_at[:10]), v1
+        assert v1["terms"] == first["versions"][0]["terms"]
+        assert record["versions"][1] == first["versions"][1]   # the proposal's terms and dates are untouched
+        # Read again from the same copy, nothing more is written.
+        assert (await (await as_("mgr")).get(STAFF)).status_code == 200
+        assert (await db[AMENDMENTS].find_one({}, {"_id": 0}))["revision"] == record["revision"]
+    minor(scenario, counted=False)
 
 
 def test_the_effective_date_follows_the_copy_that_counts_when_an_earlier_one_is_heard_later(minor):
@@ -576,10 +640,11 @@ def test_the_effective_date_follows_the_copy_that_counts_when_an_earlier_one_is_
 
 
 def test_a_guardian_drafts_end_is_written_once(minor, monkeypatch):
-    # A void that ended the draft but couldn't save the lapse, tried again: the draft is already ended, so the retry
-    # changes nothing (no second actor, time or audit entry), and the next read lapses the approval.
+    # A void that ended the draft but couldn't save the lapse is answered as done and audited once; tried again, the
+    # draft is already ended, so the retry changes nothing (no second actor, time or audit entry), and the next read
+    # lapses the approval. Through the route, so the audit is what is checked (CodeRabbit on #2095, outside the diff:
+    # this stubbed a failure the settle never raises and called the core directly).
     async def scenario(db, as_):
-        from fastapi import HTTPException
         from pymongo.errors import PyMongoError
         from core import agreement_amendments as amendments
         assert (await propose(as_, db)).status_code == 200
@@ -593,22 +658,25 @@ def test_a_guardian_drafts_end_is_written_once(minor, monkeypatch):
         await db[REQUESTS].update_one({"id": dad_copy}, {"$set": {"status": "declined", "local_status": "declined"}})
         await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
         assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})).get("guardian_attention")
-        request = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-        settle = amendments._settle_after_void
+        save = amendments.al.save
 
         async def lapse_not_saved(*args, **kwargs):
             raise PyMongoError("the lapse wasn't saved")
-        monkeypatch.setattr(amendments, "_settle_after_void", lapse_not_saved)
-        with pytest.raises(PyMongoError):
-            await amendments.void_draft(db, request=request, user={"id": "mgr"}, number=2)
+        monkeypatch.setattr(amendments.al, "save", lapse_not_saved)
+        r = await answered((await as_("mgr")).post(f"{STAFF}/2/void-draft"))
+        assert r.status_code == 200, r.text
+
+        async def audits():
+            return await db.audit_log.count_documents({"action": "agreement_amendment.draft_voided"})
+        assert await audits() == 1
         ended = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
         assert ended["local_status"] == "voided" and ended["voided_by_user_id"] == "mgr"
-        monkeypatch.setattr(amendments, "_settle_after_void", settle)
-        with pytest.raises(HTTPException) as again:
-            await amendments.void_draft(db, request=request, user={"id": "mgr2"}, number=2)
-        assert again.value.status_code == 409, again.value.detail
+        again = await answered((await as_("mgr2")).post(f"{STAFF}/2/void-draft"))
+        assert again.status_code == 409, again.text
+        assert await audits() == 1
         after = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
         assert (after["voided_by_user_id"], after["voided_at"]) == ("mgr", ended["voided_at"])
+        monkeypatch.setattr(amendments.al, "save", save)
         staff = (await (await as_("mgr")).get(STAFF)).json()
         assert [v["status"] for v in staff["versions"]] == ["accepted", "lapsed"]
     minor(scenario)
@@ -656,6 +724,54 @@ def test_a_guardian_finds_their_change_however_many_others_wait_in_the_barn(mino
         docs = (await (await as_("aunt")).get("/api/owner-portal/documents?document=req-1")).json()["documents"]
         row = next((d for d in docs if d["id"] == "req-1"), None)
         assert row is not None and row["amendment_waiting"] == {"number": 2}, docs
+    minor(scenario)
+
+
+def test_the_agreement_a_notice_names_is_found_however_many_of_their_own_changes_wait(minor, monkeypatch):
+    # CodeRabbit 4971749790 on #2095: the changes waiting for a guardian the request doesn't name were read up to the
+    # cap in no set order, so the one a notice's link names could be left out. It is read first, with the same checks.
+    async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        monkeypatch.setattr(amendments, "GUARDIAN_WAITING_MAX", 1)
+        agreement = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        await db[REQUESTS].insert_one({**agreement, "id": "req-0"})
+        await db[AMENDMENTS].insert_one({"id": "amd-0", "barn_id": BARN, "subject_id": "req-0", "versions": [
+            {"number": 1, "status": "accepted"}, {"number": 2, "status": "proposed"}]})
+        await link(db, "aunt")
+        assert (await propose(as_, db)).status_code == 200
+        aunt = await as_("aunt")
+        docs = (await aunt.get("/api/owner-portal/documents?document=req-1")).json()["documents"]
+        row = next((d for d in docs if d["id"] == "req-1"), None)
+        assert row is not None and row["amendment_waiting"] == {"number": 2}, docs
+        docs = (await aunt.get("/api/owner-portal/documents?document=req-0")).json()["documents"]
+        assert [d["id"] for d in docs if d.get("amendment_waiting")] == ["req-0"], docs
+        # The same for a staff account deciding as a guardian (My Documents' guardian-only answer).
+        await link(db, "mgr2")
+        docs = (await (await as_("mgr2")).get("/api/owner-portal/documents?document=req-1")).json()["documents"]
+        assert [d["id"] for d in docs] == ["req-1"], docs
+    minor(scenario)
+
+
+def test_an_agreement_the_last_check_finds_not_waiting_for_a_guardian_isnt_listed_for_them(minor, monkeypatch):
+    # CodeRabbit 4971749783 on #2095: an agreement listed only because a change waits for this guardian was kept on My
+    # Documents even when the last check, which marks what waits, found it no longer did (their standing changed
+    # meanwhile, or that read failed). It is listed only once that check finds it; their own agreements stay listed.
+    async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        await link(db, "aunt")
+        assert (await propose(as_, db)).status_code == 200
+
+        async def listed(who):
+            docs = (await (await as_(who)).get("/api/owner-portal/documents?document=req-1")).json()["documents"]
+            return [d for d in docs if d["id"] == "req-1"]
+        assert [d.get("amendment_waiting") for d in await listed("aunt")] == [{"number": 2}]
+
+        async def nothing_waits(db, *, user, requests):
+            return {}
+        monkeypatch.setattr(amendments, "waiting_for", nothing_waits)
+        assert await listed("aunt") == []
+        mom = await listed("mom")   # named on the request: listed as before, with nothing marked waiting
+        assert len(mom) == 1 and "amendment_waiting" not in mom[0], mom
     minor(scenario)
 
 
@@ -736,7 +852,16 @@ def test_a_refused_send_of_a_guardian_draft_looks_for_its_unconfirmed_copies_fir
         assert len(ds.created) == created   # nothing new was posted
         after = {c["id"]: c for c in await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0}).to_list(None)}
         if found:
+            # Answered as recorded (CodeRabbit 4971749827 on #2095): a copy recorded and then an error would fail here.
+            assert r.status_code == 200, r.text
             assert after[copies[0]["id"]]["provider_envelope_id"] == "env-first-attempt", after
+            assert after[copies[0]["id"]]["docusign_send"]["uncertain"] == [], after
+            # Its guardian hears of it under the draft's name: refused before any copy went, no title was read for
+            # the send, and the notice read "None: sent to each guardian".
+            draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0, "display_name": 1})
+            told = await db.notifications.find({"event_type": "document_request.guardian_copies_sent",
+                                                "event_id": new_id}, {"_id": 0, "title": 1}).to_list(None)
+            assert told and {n["title"] for n in told} == {f"{draft['display_name']}: sent to each guardian"}, told
         else:
             # Answered as it was raised, with what it carries (REFUSED_BEFORE_SEND in the amendments tests).
             detail = r.json()["detail"]
@@ -744,6 +869,36 @@ def test_a_refused_send_of_a_guardian_draft_looks_for_its_unconfirmed_copies_fir
                                               "current_version": 3}.items() <= detail.items(), r.text
             assert all(not c["docusign_send"]["uncertain"] and not c["provider_envelope_id"] for c in after.values())
             assert (await (await as_("mgr")).post(f"{STAFF}/2/void-draft")).status_code == 200
+    minor(scenario)
+
+
+def test_a_guardian_withheld_since_the_first_attempt_isnt_told_when_their_copy_is_found(minor, ds):  # noqa: F811
+    # CodeRabbit 4971749814 on #2095: looking up an earlier attempt took its guardians from the stored copies, so a
+    # guardian withheld since then was told the copy was sent when it was found. The copy is recorded either way.
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        ds.create_result = RuntimeError("timed out")
+        sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert sent.status_code == 502, sent.text
+        copies = await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0}).to_list(None)
+        ds.create_result = None
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+        await db[REQUESTS].update_many({fanout.PARENT_FIELD: new_id}, {"$set": {"docusign_send.claimed_at": stale}})
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER + "3. New.\n", created_by="mgr",
+                                expected_latest_version=2)
+        attempt = copies[0]["docusign_send"]["uncertain"][0]["attempt_id"]
+        ds.existing = [{"envelope_id": "env-first-attempt", "status": "sent", "attempt_id": attempt,
+                        "created": "2026-12-15T09:00:00Z"}]
+        gone = copies[0]["guardian_user_id"]
+        await withhold(db, gone)
+        await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        found = await db[REQUESTS].find_one({"id": copies[0]["id"]}, {"_id": 0})
+        assert found["provider_envelope_id"] == "env-first-attempt", found
+        told = sorted(n["user_id"] for n in await db.notifications.find(
+            {"event_type": "document_request.guardian_copies_sent", "event_id": new_id}, {"_id": 0}).to_list(None))
+        assert told == sorted({"mom", "dad"} - {gone}), told   # the other guardian is still told
     minor(scenario)
 
 
@@ -906,4 +1061,332 @@ def test_with_amendments_switched_off_a_guardian_draft_isnt_sent(minor, ds, monk
         r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
         assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_amendments_off", r.text
         assert len(ds.created) == created and await db[REQUESTS].count_documents({fanout.PARENT_FIELD: new_id}) == 0
+    minor(scenario)
+
+
+# ------------------------------------------------------------------ CodeRabbit on #2095: copies a send never confirmed
+
+async def unconfirmed_draft(as_, db, ds):  # noqa: F811
+    """An approved guardian draft whose send timed out for both copies: each copy keeps an attempt DocuSign never
+    confirmed, and its claim is stale, so a retry may look it up. Returns the draft's id and its copies by guardian."""
+    assert (await propose(as_, db)).status_code == 200
+    new_id = (await decide(as_, "mom")).json()["new_request_id"]
+    ds.create_result = RuntimeError("timed out")
+    sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+    assert sent.status_code == 502, sent.text
+    ds.create_result = None
+    stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+    await db[REQUESTS].update_many({fanout.PARENT_FIELD: new_id}, {"$set": {"docusign_send.claimed_at": stale}})
+    copies = {c["guardian_user_id"]: c for c in await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0})
+              .to_list(None)}
+    assert set(copies) == {"mom", "dad"} and all(c["docusign_send"]["uncertain"] for c in copies.values()), copies
+    return new_id, copies
+
+
+def found_at_docusign(ds, copy, envelope_id):  # noqa: F811
+    """DocuSign has this copy's earlier attempt (and only this copy's)."""
+    ds.existing.append({"envelope_id": envelope_id, "status": "sent", "request_id": copy["id"],
+                        "attempt_id": copy["docusign_send"]["uncertain"][0]["attempt_id"],
+                        "created": "2026-12-15T09:00:00Z"})
+
+
+def created_for(ds, since):  # noqa: F811
+    """The request ids of the envelopes created since ``since`` (an index into ds.created)."""
+    return [f["value"] for body in ds.created[since:] for f in body["customFields"]["textCustomFields"]
+            if f["name"] == envelopes.REQUEST_ID_FIELD]
+
+
+async def told_sent(db, new_id):
+    return sorted(n["user_id"] for n in await db.notifications.find(
+        {"event_type": "document_request.guardian_copies_sent", "event_id": new_id}, {"_id": 0}).to_list(None))
+
+
+@pytest.mark.parametrize("text", ["same_text", "new_text"])
+def test_an_unconfirmed_copy_of_a_guardian_whose_account_isnt_current_is_still_looked_up(minor, ds, text):  # noqa: F811
+    # CodeRabbit 4971749794 on #2095: a retry read each guardian's account before looking up their copy, so a guardian
+    # suspended since the copy's send timed out never had it looked up, and the attempt held the draft for good.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        mom = copies["mom"]
+        await db.users.update_one({"id": "mom"}, {"$set": {"account_status": "suspended"}})
+        found_at_docusign(ds, mom, "env-mom")
+        if text == "new_text":
+            template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+            await texts.add_version(db, template=template, text=NEWER + "3. New.\n", created_by="mgr",
+                                    expected_latest_version=2)
+        lookups, created = len(ds.lookups), len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert mom["id"] in ds.lookups[lookups:], ds.lookups
+        assert r.status_code == 200, r.text
+        after = await db[REQUESTS].find_one({"id": mom["id"]}, {"_id": 0})
+        assert after["provider_envelope_id"] == "env-mom" and after["docusign_send"]["uncertain"] == [], after
+        assert mom["id"] not in created_for(ds, created)   # looked up, never sent again
+        assert "mom" not in await told_sent(db, new_id)
+    minor(scenario)
+
+
+@pytest.mark.parametrize("found", [True, False], ids=["found", "none-there"])
+@pytest.mark.parametrize("amendments_on", [True, False], ids=["amendments_on", "amendments_off"])
+def test_a_withheld_guardians_unconfirmed_copy_is_looked_up_and_never_sent_again(minor, ds, monkeypatch,  # noqa: F811
+                                                                                 amendments_on, found):
+    # CodeRabbit 4971749796 on #2095 (and review 6403331752's finding on retry eligibility): a retry looked up only the
+    # copies of guardians verified now, so the copy of a guardian withheld since its send timed out was never looked
+    # up, with amendments on or off, and its attempt held the draft. It is looked up now: found, it is recorded; none
+    # there, its attempt is settled. Either way it is never sent again, and its guardian never told.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        mom, dad = copies["mom"], copies["dad"]
+        await withhold(db, "mom")
+        if found:
+            found_at_docusign(ds, mom, "env-mom")
+        if not amendments_on:
+            monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        lookups, created = len(ds.lookups), len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert mom["id"] in ds.lookups[lookups:], ds.lookups
+        after = await db[REQUESTS].find_one({"id": mom["id"]}, {"_id": 0})
+        assert after["provider_envelope_id"] == ("env-mom" if found else None), after
+        assert after["docusign_send"]["uncertain"] == [], after
+        # Dad, verified, is sent his copy with amendments on; off, nothing new goes to anyone.
+        assert created_for(ds, created) == ([dad["id"]] if amendments_on else [])
+        if amendments_on or found:
+            assert r.status_code == 200, r.text
+        else:
+            assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_amendments_off", r.text
+        assert "mom" not in await told_sent(db, new_id)
+    minor(scenario)
+
+
+def test_with_every_guardian_withheld_the_unconfirmed_copies_are_looked_up_first(minor, ds):  # noqa: F811
+    # CodeRabbit 4971749796 on #2095: with nobody verified now, a retry was refused before any copy was looked up.
+    # Each is looked up first; none there, its attempt is settled, the refusal stands as it reads without them, and the
+    # draft can be voided.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        for gid in ("mom", "dad"):
+            await withhold(db, gid)
+        send = f"/api/document-signatures/requests/{new_id}/docusign-send"
+        lookups, created = len(ds.lookups), len(ds.created)
+        r = await (await as_("mgr")).post(send, json={})
+        assert sorted(ds.lookups[lookups:]) == sorted(c["id"] for c in copies.values()), ds.lookups
+        assert len(ds.created) == created
+        after = await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0}).to_list(None)
+        assert all(not c["provider_envelope_id"] and c["docusign_send"]["uncertain"] == [] for c in after), after
+        again = await (await as_("mgr")).post(send, json={})   # nothing left to look up
+        assert r.status_code == again.status_code == 403 and r.json() == again.json(), r.text
+        assert await db.audit_log.count_documents({"action": "document_request.guardian_minor_blocked"}) == 2
+        assert fanout.SEND_CLAIM not in await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert await told_sent(db, new_id) == []
+        assert (await (await as_("mgr")).post(f"{STAFF}/2/void-draft")).status_code == 200
+    minor(scenario)
+
+
+def test_with_the_student_profile_gone_an_unconfirmed_copy_is_still_looked_up(minor, ds):  # noqa: F811
+    # CodeRabbit 4971749807 on #2095: the lookup of an earlier attempt read the student's profile again, so with the
+    # profile gone the retry answered 404 and never asked DocuSign. The copies are looked up without it; nobody can be
+    # checked as a guardian now, so nobody is told.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        found_at_docusign(ds, copies["mom"], "env-mom")
+        await db.student_profiles.delete_one({"id": "sp-teen"})
+        lookups, created = len(ds.lookups), len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert sorted(ds.lookups[lookups:]) == sorted(c["id"] for c in copies.values()), (r.text, ds.lookups)
+        assert r.status_code == 200, r.text
+        assert len(ds.created) == created
+        mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
+        assert mom["provider_envelope_id"] == "env-mom" and mom["docusign_send"]["uncertain"] == [], mom
+        dad = await db[REQUESTS].find_one({"id": copies["dad"]["id"]}, {"_id": 0})
+        assert not dad["provider_envelope_id"] and dad["docusign_send"]["uncertain"] == [], dad
+        assert await told_sent(db, new_id) == []
+    minor(scenario)
+
+
+# ------------------------------------------------------------------ CodeRabbit on #2095: a send and a void of a draft
+
+def test_a_send_stalled_past_its_claim_sends_nothing_once_the_draft_is_voided(minor, ds, monkeypatch):  # noqa: F811
+    # CodeRabbit's review 6403331752 on #2095, its finding on parent-level cancellation: a send of a draft's copies
+    # stalled before any copy's attempt was written, its claim went stale, and staff voided the draft as not sent, so
+    # its approval lapsed. The stalled send then went on: it sent the copies and wrote the draft back to "sent".
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        real, voided = envelopes.load_signers, []
+
+        async def stalls(*args, **kwargs):
+            if not voided:
+                stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+                await db[REQUESTS].update_one({"id": new_id}, {"$set": {f"{fanout.SEND_CLAIM}.at": stale}})
+                voided.append(await (await as_("mgr2")).post(f"{STAFF}/2/void-draft"))
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(envelopes, "load_signers", stalls)
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert voided and voided[0].status_code == 200, voided and voided[0].text
+        assert len(ds.created) == created, r.text
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "request_voided", r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "voided" and fanout.FANOUT_FIELD not in draft, draft
+        assert await db[REQUESTS].count_documents({fanout.PARENT_FIELD: new_id}) == 0
+        staff = (await (await as_("mgr")).get(STAFF)).json()
+        assert [v["status"] for v in staff["versions"]] == ["accepted", "lapsed"]
+    minor(scenario)
+
+
+def test_a_copy_whose_draft_is_voided_before_its_attempt_is_written_is_not_sent(minor, ds, monkeypatch):  # noqa: F811
+    # The same point, narrowly: the draft is voided after the send checked it and before a copy's attempt is written.
+    # The copy checks the draft again once its attempt is written and before anything is posted, so nothing goes and
+    # the attempt is taken back. (A void that reads the copies after that attempt refuses instead.)
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        real, meanwhile = AsyncIOMotorCollection.find_one_and_update, []
+
+        async def find_one_and_update(self, filter, *args, **kwargs):
+            if not meanwhile and str(filter.get("id", "")).startswith(f"{new_id}-g-"):   # a copy's claim
+                meanwhile.append(True)
+                await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "voided", "local_status": "voided"}})
+            return await real(self, filter, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one_and_update", find_one_and_update)
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert meanwhile == [True]
+        assert len(ds.created) == created, r.text
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "request_voided", r.text
+        copies = await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0}).to_list(None)
+        assert all(not c["provider_envelope_id"] and not c["docusign_send"].get("uncertain") for c in copies), copies
+        assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
+    minor(scenario)
+
+
+# ------------------------------------------------------------------ CodeRabbit on #2095: the student's own account
+
+@pytest.mark.parametrize("field", ["linked_user_id", "rider_user_id", "minor_user_id", "student_user_id"])
+def test_an_account_the_profile_names_as_the_students_is_never_one_of_their_guardians(minor, ds, field):  # noqa: F811
+    # CodeRabbit's review 6403331752 on #2095 (its additional comment on guardian_envelopes.py:342): the guardians left
+    # out the request's subject and the profile's user_id only, while request create reads every account field of the
+    # profile as the student's. A guardian link to one of the others made the student their own guardian: told,
+    # deciding, and sent a copy.
+    async def scenario(db, as_):
+        await db.users.insert_one(user("teen2"))
+        await db.student_profiles.update_one({"id": "sp-teen"}, {"$set": {field: "teen2"}})
+        await link(db, "teen2")
+        send = await second_request(db)
+        assert (await propose(as_, db)).status_code == 200
+        told = sorted(n["user_id"] for n in await db.notifications.find(
+            {"event_type": "document_request.amendment_proposed"}, {"_id": 0}).to_list(None))
+        assert told == ["dad", "mom"]
+        assert (await (await as_("teen2")).get(SIGNER)).status_code == 404
+        r = await (await as_("mgr")).post(send, json={})
+        assert r.status_code == 200, r.text
+        copies = await db[REQUESTS].find({fanout.PARENT_FIELD: "req-2"}, {"_id": 0}).to_list(None)
+        assert sorted(c["guardian_user_id"] for c in copies) == ["dad", "mom"]
+    minor(scenario)
+
+
+# ------------------------------------------------------------------ CodeRabbit on #2095: letting go of a claim
+
+def release_fails(monkeypatch, field):
+    """Letting go of the claim held in ``field`` fails; every other write goes ahead. Returns the filters it failed."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import PyMongoError
+    real, failed = AsyncIOMotorCollection.update_one, []
+
+    async def update_one(self, filter, update, *args, **kwargs):
+        if update == {"$unset": {field: ""}}:
+            failed.append(filter)
+            raise PyMongoError("the claim couldn't be let go")
+        return await real(self, filter, update, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", update_one)
+    return failed
+
+
+@pytest.mark.parametrize("how", ["not_sent", "copies_ended", "refused"])
+def test_a_guardian_drafts_void_answers_as_it_ended_whatever_letting_go_of_its_claim_meets(minor, monkeypatch, how):
+    # CodeRabbit 4971749775 on #2095: the void let go of its claim once more after it was committed, and a failure of
+    # that write replaced its answer: staff saw an error, no audit entry was written, and a retry was refused as ended.
+    # A refusal met the same and answered 500. Committed, the void's own write let the claim go; refused, it is let go,
+    # and a failure to is only logged (the claim is taken over once stale).
+    async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        if how != "not_sent":
+            assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                    json={})).status_code == 200
+        if how == "copies_ended":   # as test_a_draft_whose_copies_all_ended_with_none_counted_is_ended_by_staff
+            await revoke(db, "mom")
+            await sign_copy(db, new_id, "mom", "2026-12-16T09:00:00+00:00")
+            dad = fanout.child_id(new_id, "dad")
+            await db[REQUESTS].update_one({"id": dad}, {"$set": {"status": "declined", "local_status": "declined"}})
+            await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad}, {"_id": 0}))
+        failed = release_fails(monkeypatch, amendments.VOID_CLAIM)
+        r = await answered((await as_("mgr")).post(f"{STAFF}/2/void-draft"))
+        audits = await db.audit_log.count_documents({"action": "agreement_amendment.draft_voided"})
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        if how == "refused":
+            assert r.status_code == 409 and r.json()["detail"] == amendments.COPY_OUT, r.text
+            assert audits == 0 and failed and draft["local_status"] == "sent", draft
+        else:
+            assert r.status_code == 200, r.text
+            assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"]
+            assert audits == 1 and failed == [], failed   # committed, nothing is let go again
+            assert draft["local_status"] == "voided" and amendments.VOID_CLAIM not in draft, draft
+    minor(scenario)
+
+
+@pytest.mark.parametrize("how", ["sent", "refused"])
+def test_a_guardian_send_answers_as_it_went_whatever_letting_go_of_its_claim_meets(minor, ds, monkeypatch,  # noqa: F811
+                                                                                 how):
+    # CodeRabbit 4971749821 on #2095: the send let go of its claim in a finally, and a failure of that write replaced
+    # the send's answer: staff saw an error for copies that went, and the send's audit entry was never written. A
+    # failure to let it go is only logged now (the claim is taken over once stale).
+    async def scenario(db, as_):
+        send = await second_request(db) if how == "sent" else "/api/document-signatures/requests/req-1/docusign-send"
+        failed = release_fails(monkeypatch, fanout.SEND_CLAIM)
+        r = await answered((await as_("mgr")).post(send, json={}))
+        assert failed
+        if how == "sent":
+            assert r.status_code == 200 and r.json()["docusign_send"]["state"] == "sent_to_guardians", r.text
+            assert await db.audit_log.count_documents({"action": "document_request.docusign_sent_to_guardians",
+                                                       "resource_id": "req-2"}) == 1
+        else:   # req-1 is signed already
+            assert r.status_code == 409 and r.json()["detail"]["code"] == "already_signed", r.text
+    minor(scenario)
+
+
+# ------------------------------------------------------------------ CodeRabbit 4971749745 on #2095
+
+@pytest.mark.parametrize("failure", ["read_failed", "profile_gone"])
+def test_a_failed_second_read_of_the_student_tells_nobody_the_student_is_an_adult(minor, monkeypatch, failure):
+    # CodeRabbit 4971749745 on #2095: when the student now reads as an adult, whether the person deciding is one of
+    # their guardians is read again, and that read of the student failed open: a database error answered 500, and a
+    # profile gone meanwhile answered its own 404. It fails closed now, as the rest of the check does: nothing waits.
+    async def scenario(db, as_):
+        import sys
+        from fastapi import HTTPException
+        from pymongo.errors import PyMongoError
+        from core import agreement_amendments as amendments
+        assert (await propose(as_, db)).status_code == 200
+        terms_hash = (await (await as_("mom")).get(SIGNER)).json()["terms_hash"]
+        await db.student_profiles.update_one({"id": "sp-teen"}, {"$set": {"minor_status": "adult"}})
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"minor_status": "adult"}})
+        real, failed = amendments._student_today, []
+
+        async def student_today(*args, **kwargs):
+            if sys._getframe(1).f_code.co_name == "_guardian_of":   # the second read, whether they are a guardian
+                failed.append(failure)
+                if failure == "read_failed":
+                    raise PyMongoError("the student couldn't be read")
+                raise HTTPException(404, "Student profile not found")
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(amendments, "_student_today", student_today)
+        before = await snapshot(db)
+        r = await answered((await as_("mom")).post(f"{SIGNER}/2/decision",
+                                                   json={"accept": True, "terms_hash": terms_hash}))
+        assert failed == [failure]
+        assert r.status_code == 404 and r.json()["detail"] == amendments.NOTHING_WAITING, r.text
+        assert await snapshot(db) == before
     minor(scenario)

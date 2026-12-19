@@ -51,7 +51,9 @@ import hashlib
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Mapping, Optional, Sequence
+
+from pymongo.errors import PyMongoError
 
 from core import docusign_envelopes as envelopes
 
@@ -115,15 +117,53 @@ def copy_summary(parent: Dict[str, Any]) -> Optional[Dict[str, int]]:
 
 
 async def _notify(db, *, user_ids: List[str], parent: Dict[str, Any], event: str, title: str, summary: str) -> None:
-    """In-app notices, once per person and event (deterministic ids)."""
+    """In-app notices, once per person and event (deterministic ids). Never to a guardian withheld from notices about
+    this student by a protected report (HLF-115, C48: safeguarding.guardian_notice_exceptions), whatever writes the
+    notice: a send, the lookup of an earlier attempt, or settlement, which reads the copy holders from the stored copies
+    (CodeRabbit on #2095: 4971749814, and its review of b5f13014). When those reports can't be read, nobody is told,
+    and that is logged: a notice can be read later elsewhere, one sent to a withheld guardian can't be taken back."""
+    wanted = list(dict.fromkeys(u for u in user_ids if u))
+    if not wanted:
+        return
+    from core import safeguarding
+    try:
+        withheld = {str(g) for g in await safeguarding.guardian_notice_exceptions(
+            db, parent.get("subject_student_profile_id")) if g}
+    except PyMongoError as error:
+        log.warning("guardian copies of request %s: who is withheld from notices wasn't read (%s), so nobody is told "
+                    "(%s)", parent.get("id"), type(error).__name__, event)
+        return
     now = _now()
-    for uid in dict.fromkeys(u for u in user_ids if u):
+    for uid in wanted:
+        if str(uid) in withheld:
+            continue
         notice_id = "ntf_" + hashlib.sha256(f"{parent['id']}|{event}|{uid}".encode()).hexdigest()[:32]
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
         await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
             "id": notice_id, "user_id": uid, "event_id": parent["id"], "event_type": f"document_request.{event}",
             "category": NOTICE_CATEGORY, "title": title[:200], "summary": summary[:300], "link": NOTICE_LINK,
             "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
+
+
+class Stopped(envelopes.SendRefused):
+    """The request itself may not be sent now, so no copy goes, not only this one."""
+
+
+async def _open_for_copies(db, collection: str, parent: Dict[str, Any]) -> None:
+    """A copy goes only while its request may be sent: never once it is voided, nor while a void of it is under way
+    (an amendment draft's void holds it, core/agreement_amendments._void_guardian_draft; a claim older than
+    VOID_CLAIM_SECONDS is one that never finished, as routes/docusign_sending._claim_for_copies reads it). Raises
+    Stopped otherwise."""
+    from datetime import timedelta
+    from core import agreement_amendments as amendments
+    current = await db[collection].find_one({"id": parent["id"], "barn_id": parent["barn_id"]},
+                                            {"_id": 0, "local_status": 1, amendments.VOID_CLAIM: 1}) or {}
+    if current.get("local_status") == "voided":
+        raise Stopped(409, "request_voided", "This agreement was voided, so it can't be sent.")
+    stale = (datetime.now(timezone.utc) - timedelta(seconds=amendments.VOID_CLAIM_SECONDS)).isoformat()
+    if str((current.get(amendments.VOID_CLAIM) or {}).get("at") or "") >= stale:
+        raise Stopped(409, "send_in_progress",
+                      "This agreement is being sent or voided just now. Check again in a few minutes.")
 
 
 async def ended(db, *, collection: str, parent: Dict[str, Any]) -> Optional[envelopes.SendRefused]:
@@ -145,13 +185,20 @@ async def ended(db, *, collection: str, parent: Dict[str, Any]) -> Optional[enve
 async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: List[str], countersigner: Optional[Dict[str, str]],
                   title: str, text_row: Dict[str, Any], send_mode: str, extra_update: Dict[str, Any],
                   env: Optional[Mapping[str, str]] = None,
-                  new_envelope_refused: Optional[envelopes.SendRefused] = None) -> Dict[str, Any]:
+                  new_envelope_refused: Optional[envelopes.SendRefused] = None,
+                  lookup_only: Sequence[str] = ()) -> Dict[str, Any]:
     """Send one envelope per guardian (each idempotent through
     docusign_envelopes.send). Returns {"sent": [...], "refused": {gid: code}}.
 
     With ``new_envelope_refused`` (FF-30-R001 PR A) no new copy is made: only a guardian whose copy an earlier attempt
     may already have sent is looked for (docusign_envelopes.send), and nobody else is given a copy row. A copy that
-    went and has since ended is then neither sent again nor counted as sent: nothing is caught up from it."""
+    went and has since ended is then neither sent again nor counted as sent: nothing is caught up from it.
+
+    A stored copy with an attempt that may have reached DocuSign and no envelope recorded is looked up whatever its
+    guardian's standing now (CodeRabbit on #2095: 4971749794, 4971749796, 4971749807): the copies of ``lookup_only``,
+    guardians not verified now (withheld, refused by the guard, or not checkable), and of a guardian here whose account
+    can't sign now. Found, it is recorded; none there, its attempt is settled. It is never sent anew and its guardian
+    is never told: only ``guardians`` whose account can sign are."""
     refusal = await ended(db, collection=collection, parent=parent)
     if refusal:
         raise refusal
@@ -203,14 +250,50 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                                         "This agreement's text has changed since its copies were sent, so the rest "
                                         "can't be sent from this request. A new request sends the current text to "
                                         "every verified guardian, so those who already received a copy get it again.")
+    quiet = [g for g in dict.fromkeys(lookup_only) if g and g not in guardians]
     for gid in missing:
         plan = ([countersigner] if countersigner else []) + [{"role": "guardian", "user_id": gid}]
         try:
             rows.append((gid, await envelopes.load_signers(db, plan, barn_id=parent["barn_id"])))
         except envelopes.SendRefused as refusal:   # one guardian's account never holds back the others
+            earlier = await db[collection].find_one(
+                {"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"], "provider_envelope_id": None},
+                {"_id": 0, f"{envelopes.SEND_FIELD}.uncertain": 1})
+            if ((earlier or {}).get(envelopes.SEND_FIELD) or {}).get("uncertain"):
+                quiet.append(gid)   # this account can't sign now, but its copy may have gone: looked up only
+                continue
             refused[gid] = refusal.code
             errors[gid] = refusal
+    # Looked up only: the copy's own earlier attempt is all that is asked of DocuSign (docusign_envelopes.send, with a
+    # refusal of its own, which none there raises back once the attempt is settled), so nothing is posted.
+    looked_up, not_again = [], envelopes.SendRefused(409, "copy_looked_up_only",
+                                                     "This guardian's copy is only looked up, never sent again.")
+    for gid in quiet:
+        child = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"],
+                                               "provider_envelope_id": None}, {"_id": 0})
+        if not ((child or {}).get(envelopes.SEND_FIELD) or {}).get("uncertain"):
+            continue
+        try:
+            await envelopes.send(db, collection=collection, doc=child, send_mode=send_mode, extra_update={}, env=env,
+                                 new_envelope_refused=new_envelope_refused, refused=not_again)
+        except envelopes.SendRefused as refusal:
+            if refusal is not not_again:   # none there is settled; anything else (DocuSign not reached) is said
+                refused[gid] = refusal.code
+                errors[gid] = refusal
+            continue
+        sent.append(gid)
+        new.append(gid)
+        looked_up.append(gid)
+    # A send that stalled past its claim may find its request voided since (an amendment's draft, as not sent:
+    # CodeRabbit's review 6403331752 on #2095, its finding on parent-level cancellation). Before each copy, and again by
+    # docusign_envelopes.send once the copy's attempt is written and before anything is posted, the request is read:
+    # voided, or a void under way, and no copy goes (Stopped). A void takes its claim before it reads the copies, so
+    # it sees that attempt, or the send sees the void.
+
+    async def still_open() -> None:
+        await _open_for_copies(db, collection, parent)
     for gid, signers in rows:
+        await still_open()
         row = child_row(parent, gid, [s["user_id"] for s in signers])
         await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]}, {"$setOnInsert": row}, upsert=True)
         child = await db[collection].find_one({"id": row["id"], "barn_id": row["barn_id"]}, {"_id": 0})
@@ -224,9 +307,11 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             # and the refusal stands (docusign_envelopes.send, ``refused``; CodeRabbit on #2095).
             await envelopes.send(db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
                                  send_mode=send_mode, extra_update={}, env=env, new_envelope_refused=new_envelope_refused,
-                                 refused=new_envelope_refused if text_row is None else None)
+                                 refused=new_envelope_refused if text_row is None else None, fence=still_open)
             sent.append(gid)
             new.append(gid)
+        except Stopped:
+            raise
         except envelopes.SendRefused as refusal:
             refused[gid] = refusal.code
             errors[gid] = refusal
@@ -243,9 +328,11 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     # live), even one that found nothing missing.
     mode = agreement_mode or send_mode
     if sent and not sent_nothing_new:
+        # Never to a request voided meanwhile (see still_open above).
         await db[collection].update_one(
-            {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False}},
-            {"$set": {f"{FANOUT_FIELD}.guardian_user_ids": guardians,
+            {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False},
+             "local_status": {"$ne": "voided"}},
+            {"$set": {f"{FANOUT_FIELD}.guardian_user_ids": list(dict.fromkeys(list(guardians) + looked_up)),
                       f"{FANOUT_FIELD}.mode": mode, f"{FANOUT_FIELD}.updated_at": now, "updated_at": now,
                       **extra_update},
              # Added to, never replaced: a concurrent send that saw a copy still being sent must not undo it.
@@ -255,21 +342,25 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         # completed only with its consent, which the filter above already excludes.
         await db[collection].update_one(
             {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False},
-             "local_status": {"$ne": "completed"}},
+             "local_status": {"$nin": ["completed", "voided"]}},
             {"$set": {"status": "sent", "local_status": "sent", "provider_status": "sent"}})
         # A copy found has the status DocuSign reports for it, which may already be signed or ended, and no webhook for
         # it will come again (it had no envelope id when one came). Its guardian isn't told it was sent to sign, and the
         # request is settled from it below.
         found_ended = []
-        if new_envelope_refused is not None:
-            for gid in new:
-                found = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
-                                                      {"_id": 0})
-                if (found or {}).get("local_status") in TERMINAL:
-                    found_ended.append(found)
+        for gid in new:
+            if new_envelope_refused is None and gid not in looked_up:
+                continue   # a copy sent just now, not one found
+            found = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
+                                                  {"_id": 0})
+            if (found or {}).get("local_status") in TERMINAL:
+                found_ended.append(found)
         ended_ids = {str(found.get("guardian_user_id")) for found in found_ended}
-        await _notify(db, user_ids=[g for g in sent if str(g) not in ended_ids], parent=parent, event="guardian_copies_sent",
-                      title=f"{title}: sent to each guardian",
+        untold = ended_ids | set(quiet)   # a copy only looked up is never announced to its guardian
+        # A send refused before any copy went reads no title, so the request names itself, as its other notices do.
+        heading = title or str(parent.get("display_name") or "An agreement")
+        await _notify(db, user_ids=[g for g in sent if str(g) not in untold], parent=parent, event="guardian_copies_sent",
+                      title=f"{heading}: sent to each guardian",
                       summary="Each of the child's guardians has been sent this agreement to sign. "
                               "The first signature completes it and the other copies are cancelled.")
         for found in found_ended:
@@ -332,14 +423,16 @@ async def verified_guardians(db, *, doc: Dict[str, Any], student: Dict[str, Any]
     fails raises (PyMongoError), so send and propose refuse, and reads treat it as nobody deciding."""
     from core.minor_safety import DECISION_ALLOW, guardian_minor_workflow_gate, load_guardian_minor_authority_rows
     from core.safeguarding import guardian_notice_exceptions
-    from routes.document_signatures import _document_guard_workflow
+    from routes.document_signatures import _document_guard_workflow, _student_account_ids
     workflow = doc.get("guardian_guard_workflow") or _document_guard_workflow(doc.get("document_type"))
     links, consents = await load_guardian_minor_authority_rows(
         db, barn_id=doc["barn_id"], student_profile_ids=[student.get("id")], workflow=workflow)
     linked = [str(link.get("guardian_user_id")) for link in links
               if link.get("status") == "active" and link.get("guardian_user_id")]
     named = [str(u) for u in doc.get("required_signer_user_ids") or []]
-    minor_ids = {str(doc.get("subject_user_id") or ""), str(student.get("user_id") or "")}
+    # Every account field of the profile is the student's, as request create reads it (CodeRabbit's review 6403331752
+    # on #2095, its additional comment on this line): a guardian link to one of them never makes the student a guardian.
+    minor_ids = _student_account_ids(student) | {str(doc.get("subject_user_id") or "")}
     everyone = [g for g in dict.fromkeys(linked + named) if g and g not in minor_ids]
     withheld = {str(g) for g in await guardian_notice_exceptions(db, student.get("id")) if g}
     candidates = [g for g in everyone if g not in withheld]

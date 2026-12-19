@@ -631,3 +631,45 @@ def test_the_guardian_who_counts_is_never_told_their_signature_did_not(on_mongo,
         assert await db.notifications.count_documents({"event_type": "document_request.guardian_signature_not_counted"}) == 0
         assert (await db[REQUESTS].find_one({"id": "req-1"}))[fanout.CONSENT_FIELD]["guardian_user_id"] == "mom"
     on_mongo(scenario)
+
+
+# ------------------------------------------------------------------ withheld guardians (C48)
+
+async def withhold(db, gid):
+    """A protected report about this guardian, naming the student, that withholds them from notices (HLF-115, C48)."""
+    await db.safeguarding_reports.insert_one({"id": f"sg-{gid}", "barn_id": BARN, "student_profile_id": "sp-teen",
+                                              "about_user_id": gid, "guardian_notice_exception": True, "status": "open"})
+
+
+def test_a_guardian_withheld_after_the_send_isnt_told_another_guardian_signed(on_mongo, ds, voids):
+    # CodeRabbit's review of b5f13014 on #2095: settlement told every other copy holder from the stored rows, so a
+    # guardian withheld since their copy went was still told that the agreement was signed.
+    async def scenario(db, api):
+        await minor_setup(db)
+        await send(api)
+        dad, mom = await children(db)
+        await withhold(db, "dad")
+        consent = await fanout.settle(db, collection=REQUESTS, child=await complete(db, mom, "2026-10-28T10:00:00Z"))
+        assert consent["guardian_user_id"] == "mom"
+        assert voids.calls == [dad["provider_envelope_id"]]   # their copy is still voided
+        assert await db.notifications.count_documents({"event_type": "document_request.guardian_signed"}) == 0
+    on_mongo(scenario)
+
+
+def test_when_withheld_guardians_cant_be_read_no_guardian_is_told_and_the_signature_still_counts(on_mongo, ds, voids,
+                                                                                                monkeypatch, caplog):
+    async def scenario(db, api):
+        from pymongo.errors import PyMongoError
+        from core import safeguarding
+        await minor_setup(db)
+        await send(api)
+        dad, mom = await children(db)
+
+        async def unreadable(*args, **kwargs):
+            raise PyMongoError("the reports couldn't be read")
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable)
+        consent = await fanout.settle(db, collection=REQUESTS, child=await complete(db, mom, "2026-10-28T10:00:00Z"))
+        assert consent["guardian_user_id"] == "mom"
+        assert await db.notifications.count_documents({"event_type": "document_request.guardian_signed"}) == 0
+        assert "nobody is told" in caplog.text
+    on_mongo(scenario)
