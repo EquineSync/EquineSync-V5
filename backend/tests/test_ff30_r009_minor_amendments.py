@@ -582,6 +582,31 @@ def test_the_baseline_day_is_the_utc_day_of_the_counted_copys_completion(minor):
     minor(scenario)
 
 
+def test_the_signed_agreement_follows_the_copy_that_counts_when_an_earlier_one_is_heard_later(minor):
+    # CodeRabbit 4971749756 on #2095: dad's copy is heard first and counts, and a change is proposed; mom's, which
+    # completed earlier, is heard after and counts instead. Version 1 (the signed agreement) then says mom signed it,
+    # on her day, as the draft's cover does; the change proposed meanwhile is left exactly as it was.
+    async def scenario(db, as_):
+        dad_at, mom_at = "2026-11-05T10:00:00+00:00", "2026-11-02T10:00:00+00:00"
+        await sign_copy(db, "req-1", "dad", dad_at)
+        assert (await propose(as_, db)).status_code == 200
+        first = await db[AMENDMENTS].find_one({}, {"_id": 0})
+        assert (first["versions"][0]["decided_by"], first["versions"][0]["effective_from"]) == ("dad", dad_at[:10])
+        await sign_copy(db, "req-1", "mom", mom_at)
+        assert (await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0}))["guardian_consent"]["guardian_user_id"] == "mom"
+        staff = (await (await as_("mgr")).get(STAFF)).json()
+        assert staff["versions"][0]["effective_from"] == mom_at[:10], staff["versions"][0]
+        record = await db[AMENDMENTS].find_one({}, {"_id": 0})
+        v1 = record["versions"][0]
+        assert (v1["decided_by"], v1["decided_at"], v1["effective_from"]) == ("mom", mom_at, mom_at[:10]), v1
+        assert v1["terms"] == first["versions"][0]["terms"]
+        assert record["versions"][1] == first["versions"][1]   # the proposal's terms and dates are untouched
+        # Read again from the same copy, nothing more is written.
+        assert (await (await as_("mgr")).get(STAFF)).status_code == 200
+        assert (await db[AMENDMENTS].find_one({}, {"_id": 0}))["revision"] == record["revision"]
+    minor(scenario, counted=False)
+
+
 def test_the_effective_date_follows_the_copy_that_counts_when_an_earlier_one_is_heard_later(minor):
     # Dad's copy is heard first and counts; mom's, which completed earlier, is heard after and counts instead
     # (guardian_envelopes.settle moves the consent only towards an earlier completion). The amendment takes effect

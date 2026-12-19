@@ -458,22 +458,32 @@ async def record_for(db, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return await db[COLLECTION].find_one({"barn_id": request["barn_id"], "subject_id": request["id"]}, {"_id": 0})
 
 
-def _baseline(request: Dict[str, Any], signed: Dict[str, Any], acceptors: List[str]) -> Dict[str, Any]:
-    """The signed agreement as version 1. A minor's was agreed by the guardian whose signature counted, on the day their
-    copy completed (guardian_consent.completed_at; the lead's point 2): settle never writes a time on the request."""
+def _signed_by(request: Dict[str, Any]) -> Dict[str, Any]:
+    """Who signed the agreement and when, and the day it took effect, as version 1 records them. A minor's was agreed
+    by the guardian whose signature counted, on the day their copy completed (guardian_consent.completed_at; the lead's
+    point 2): settle never writes a time on the request. A minor's also records which copy that was (counted_copy)."""
     consent = _consent(request) if by_guardians(request) else {}
     if consent:
         when = str(consent.get("completed_at") or _now())
     else:
         when = str(request.get("provider_event_at") or request.get("updated_at") or request.get("created_at") or _now())
     day = _utc_day(when) or _now()[:10]   # the UTC day, as the cover and settle read it (CodeRabbit on #2095)
+    return {"decided_by": str(consent.get("guardian_user_id") or "") if consent else request["subject_user_id"],
+            "decided_at": when, "effective_from": day, **({"counted_copy": consent["row_id"]} if consent else {})}
+
+
+def _baseline(request: Dict[str, Any], signed: Dict[str, Any], acceptors: List[str]) -> Dict[str, Any]:
+    """The signed agreement as version 1 (see _signed_by)."""
+    by = _signed_by(request)
     record = al.agreed_baseline(
         SUBJECT, subject_id=request["id"], offeror_id=barn_side(request["barn_id"]),
-        acceptor_ids=acceptors, effective_from=day,
-        agreed_by=str(consent.get("guardian_user_id") or "") if consent else request["subject_user_id"],
-        agreed_at=when, terms={"before_text_version_id": signed["version_id"], "before_text_sha256": signed["sha256"],
-                               "text_version_id": signed["version_id"], "text_version": signed["version"],
-                               "text_sha256": signed["sha256"], "effects": "As signed."})
+        acceptor_ids=acceptors, effective_from=by["effective_from"], agreed_by=by["decided_by"],
+        agreed_at=by["decided_at"],
+        terms={"before_text_version_id": signed["version_id"], "before_text_sha256": signed["sha256"],
+               "text_version_id": signed["version_id"], "text_version": signed["version"],
+               "text_sha256": signed["sha256"], "effects": "As signed."})
+    if by.get("counted_copy"):
+        record["versions"][0]["counted_copy"] = by["counted_copy"]
     return {**record, "barn_id": request["barn_id"], "template_id": request.get("template_id")}
 
 
@@ -503,8 +513,17 @@ async def _settle(db, request: Dict[str, Any], record: Dict[str, Any]):
       date and the day it was signed (UTC), so an amendment never takes effect before its signature (lead, #1701
       comment 7708779271). A signature with no recorded time counts from the day it is seen, never earlier.
 
+    A minor's signed agreement (version 1) follows the copy that counts: settle moves the consent to an earlier
+    completion heard later (guardian_envelopes.settle), so the guardian and day it was first recorded with may not be the
+    ones that count (CodeRabbit 4971749756 on #2095). Only who signed, when and its day are written again: every copy
+    carried the same text, and no other version is touched.
+
     Returns the record, and whether any approval still waits to be signed."""
     changes, waiting = {}, False
+    signed_copy = _consent(request).get("row_id") if by_guardians(request) else None
+    first = next((v for v in record.get("versions") or [] if v.get("number") == 1), None)
+    if signed_copy and first and first.get("counted_copy") != signed_copy:
+        changes[1] = _signed_by(request)
     for version in record.get("versions") or []:
         if version.get("status") != al.ACCEPTED or version.get("number", 1) <= 1:
             continue
