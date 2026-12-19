@@ -4,7 +4,8 @@ IDENTITY_FEATURES=guardian_terms (with terms_prompt, which asks the guardian for
 The lead's answers (#1587, comment 7797977793, on the proposal in 7797868362):
 - The guardian agrees, signed in to their own account. Staff can't agree for them.
 - A guardian counts by the rule that lets staff issue the child's login: an active link holding ACCOUNT_CREATION, not
-  restricted, suspended or disputed for it (minor_safety.guardian_counts_for_login).
+  restricted, suspended or disputed for it (minor_safety.guardian_counts_for_login), unless they are a known minor
+  (leasee_grants._known_minor; the lead, #1587 comment 7866281758).
 - One row per guardian, child and pair of versions, held by a unique index, so a double press writes one.
 - One agreement covers the child while the guardian who gave it still counts. If their link ends, the record stays as
   history and the child's remaining guardians who count are asked.
@@ -495,6 +496,47 @@ def test_a_known_minors_record_covers_nothing_and_the_adult_is_still_asked(clien
         "barn_id": BARN, **CURRENT, "terms_accepted_at": "2026-12-10T00:00:00+00:00",
         "privacy_accepted_at": "2026-12-10T00:00:00+00:00", "source": "guardian_prompt", "prior_state": "none"})
     assert _listed(client, pat) == [{"student_profile_id": "sp_ava", "name": "Ava", "state": "none"}]
+
+
+def test_a_guardian_known_as_a_minor_only_by_a_profile_of_their_own_doesnt_count(client, isolated_app_database,
+                                                                                monkeypatch):
+    """The app's reading, not the account's alone: a guardian whose account records no age, with a live profile of
+    their own (its linked_user_id) recording a 16-year-old, is a known minor (leasee_grants._known_minor). Not listed,
+    refused, and their row covers nothing (the review of the follow-up, point 2)."""
+    _on(monkeypatch)
+    pat, child = _family(isolated_app_database)
+    teen = _person(isolated_app_database, "sibling_sam", birthdate=None, minor_status=None)
+    isolated_app_database.student_profiles.insert_one({"id": "sp_sam", "barn_id": BARN, "display_name": "Sam",
+                                                       "status": "lesson_ready", "linked_user_id": "sibling_sam",
+                                                       "birthdate": TEEN})
+    _link(isolated_app_database, "sibling_sam", "sp_ava")
+    assert _listed(client, teen) == []
+    r = _agree(client, teen, "sp_ava")
+    assert (r.status_code, r.json()["detail"]) == (404, NOT_LISTED)
+    isolated_app_database[guardian_terms.COLLECTION].insert_one({
+        "id": "gta_sibling", "guardian_user_id": "sibling_sam", "student_profile_id": "sp_ava", "child_user_id": child,
+        "barn_id": BARN, **CURRENT, "terms_accepted_at": "2026-12-10T00:00:00+00:00",
+        "privacy_accepted_at": "2026-12-10T00:00:00+00:00", "source": "guardian_prompt", "prior_state": "none"})
+    assert _listed(client, pat) == [{"student_profile_id": "sp_ava", "name": "Ava", "state": "none"}]
+
+
+def test_each_guardians_age_is_read_once_per_request_not_once_per_child(client, isolated_app_database, monkeypatch):
+    """The list reads every co-guardian of every child; a guardian of two children is one person, read once."""
+    from core import leasee_grants
+    _on(monkeypatch)
+    pat, _ = _family(isolated_app_database)
+    _person(isolated_app_database, "parent_quinn")
+    _child(isolated_app_database, "sp_ben", "Ben")
+    for guardian, sid in (("parent_quinn", "sp_ava"), ("parent_pat", "sp_ben"), ("parent_quinn", "sp_ben")):
+        _link(isolated_app_database, guardian, sid)
+    read, real = [], leasee_grants._known_minor
+
+    async def counted(db, uid, barn_id):
+        read.append(uid)
+        return await real(db, uid, barn_id)
+    monkeypatch.setattr(leasee_grants, "_known_minor", counted)
+    assert [item["name"] for item in _listed(client, pat)] == ["Ava", "Ben"]
+    assert sorted(read) == ["parent_pat", "parent_quinn"]
 
 
 def test_a_guardian_whose_age_is_unknown_counts(client, isolated_app_database, monkeypatch):
