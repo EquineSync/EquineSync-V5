@@ -18,6 +18,7 @@ The lead's three things to cover:
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -139,11 +140,21 @@ def _paid(provider):
 
 
 def _set_by_an_older_writer(row):
-    """A row's stored limits as a worker from before the account shapes carried the free period's end writes them: its
-    shape has no such key, so its ``$set`` leaves an end already on the account's row in place."""
-    shape = entitlements.subscription_to_account_limits_shape(subscription=account_subscription_shape(row))
+    """A row's stored limits as a worker from before the account shapes carried the free period's end writes them. That
+    worker never reads the end, so its shape is the row's plan whatever the clock says, and it has no key for the end:
+    its ``$set`` leaves an end already on the account's row in place."""
+    without_the_end = {k: v for k, v in row.items() if k != free_periods.FIELD}
+    shape = entitlements.subscription_to_account_limits_shape(subscription=account_subscription_shape(without_the_end))
     shape.pop(entitlements.FREE_PERIOD_END)
     return shape
+
+
+def _free_period_limits():
+    return entitlements.subscription_to_account_limits_shape(subscription=account_subscription_shape(_free_period()))
+
+
+def _limits(row):
+    return {key: row[key] for key in ("plan_code", "horse_limit", "staff_limit", "owner_manager_limit")}
 
 
 @pytest.mark.parametrize("provider", ["stripe", "apple", "google"])
@@ -163,28 +174,51 @@ def test_an_end_left_on_a_paid_plans_stored_limits_takes_nothing_away(clock, pro
     assert entitlements.limits_in_force(comp)["plan_code"] == "free"
 
 
-def test_a_comp_an_older_worker_set_over_a_free_periods_stored_limits_keeps_its_own(clock):
-    """Two comp writes an older worker can make over a free period's stored limits, leaving the end behind: an
-    open-ended comp (comped_plans.comp_row: no current_period_end), and the same free period's end moved. Every
-    free-period write sets current_period_end with the end, and the older shape carries current_period_end, so a comp's
-    row lapses only once both have passed."""
-    free_period = entitlements.subscription_to_account_limits_shape(
-        subscription=account_subscription_shape(_free_period()))
-    open_ended = {k: v for k, v in _free_period(current_period_end=None).items() if k != free_periods.FIELD}
-    stored = {**free_period, **_set_by_an_older_writer(open_ended)}
-    assert stored[free_periods.FIELD] == free_periods.stored(END)
+def test_an_open_ended_comp_an_older_worker_set_over_a_free_periods_stored_limits_never_lapses(clock):
+    """comped_plans.comp_row writes no current_period_end, so an open-ended comp set over a free period's stored limits
+    by an older worker, which leaves the end behind, keeps the comp's limits at any instant."""
+    stored = {**_free_period_limits(), **_set_by_an_older_writer(_free_period(current_period_end=None))}
+    assert stored[free_periods.FIELD] == free_periods.stored(END) and stored["current_period_end"] is None
     assert stored["billing_provider"] == comped_plans.PROVIDER
-    clock.at = END + timedelta(days=400)
-    assert entitlements.limits_in_force(stored) == stored                  # the open-ended comp's limits
+    for at in (END, END + timedelta(days=400)):
+        clock.at = at
+        assert entitlements.limits_in_force(stored) == stored
 
-    later = free_periods.stored(END + timedelta(days=30))
-    stored = {**free_period, **_set_by_an_older_writer(
-        _free_period(current_period_end=later, **{free_periods.FIELD: later}))}
-    assert (stored[free_periods.FIELD], stored["current_period_end"]) == (free_periods.stored(END), later)
-    clock.at = END
-    assert entitlements.limits_in_force(stored) == stored                  # not at the end it had
-    clock.at = END + timedelta(days=30)
-    assert entitlements.limits_in_force(stored)["plan_code"] == "free"     # at the one it was moved to
+
+@pytest.mark.parametrize("days", [30, -10], ids=["moved later", "moved earlier"])
+def test_a_free_period_end_an_older_worker_moved_lapses_at_the_end_it_was_moved_to(clock, days):
+    """Moving a free period's end writes current_period_end with it (routes/admin_billing_actions.py), and an older
+    worker's shape leaves the old end on the stored limits. They lapse at the end it was moved to, later or earlier
+    than the old one, and once lapsed they are the free plan's, without asking the old end again: moved earlier, it is
+    still ahead."""
+    moved = END + timedelta(days=days)
+    comp = _free_period_limits()
+    clock.at = END + timedelta(days=400)     # past both ends: an older worker's shape does not depend on the clock
+    moved_end = free_periods.stored(moved)
+    moved_row = _free_period(current_period_end=moved_end, **{free_periods.FIELD: moved_end})
+    stored = {**comp, **_set_by_an_older_writer(moved_row)}
+    assert (stored[free_periods.FIELD], stored["current_period_end"]) == (free_periods.stored(END), moved_end)
+    clock.at = moved - SECOND
+    read = entitlements.limits_in_force(stored)
+    assert read == stored and _limits(read) == _limits(comp), "the comp's limits, just before the end it was moved to"
+    clock.at = moved
+    lapsed = entitlements.limits_in_force(stored)
+    assert _limits(lapsed) == _limits(_free_limits()), "the free plan's, at the end it was moved to"
+    assert (lapsed["account_id"], lapsed["billing_provider"]) == (BARN, comped_plans.PROVIDER)
+
+
+@pytest.mark.parametrize("raw", ["not an instant", "", END + timedelta(days=30)], ids=["text", "empty", "a datetime"])
+def test_a_period_end_that_cannot_be_read_counts_as_passed_and_is_logged(clock, caplog, raw):
+    """The damage rule free_periods.in_force uses for the end itself: only the routes write these, as
+    free_periods.stored writes them, so anything else set there (text, an empty string, a stored datetime) is damage,
+    and damage never reads as a plan that has not ended."""
+    stored = {**_free_period_limits(), "current_period_end": raw}
+    clock.at = END - timedelta(days=1)               # before the end the row carries
+    with caplog.at_level(logging.ERROR, logger="core.entitlements"):
+        lapsed = entitlements.limits_in_force(stored)
+    assert _limits(lapsed) == _limits(_free_limits())
+    assert any("cannot be read" in r.getMessage() and repr(raw) in r.getMessage() for r in caplog.records), \
+        [r.getMessage() for r in caplog.records]
 
 
 def _manager(db):

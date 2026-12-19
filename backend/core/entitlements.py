@@ -7,11 +7,14 @@ adapters can plug into without changing app-facing entitlement shapes.
 """
 from __future__ import annotations
 
+import logging
 from copy import deepcopy
 from typing import Any, Mapping
 
 from core.billing_provisioning import PLAN_CATALOG, PLAN_ORDER, plan_billing_cycles, plan_store_billing_cycles
 
+
+logger = logging.getLogger(__name__)
 
 CANONICAL_PLAN_CODES = tuple(tier["tier_code"] for tier in PLAN_CATALOG)
 
@@ -84,29 +87,41 @@ def is_entitlement_active_row(row: Mapping[str, Any] | None) -> bool:
 
 def limits_in_force(stored: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
     """A stored ``account_usage_limits`` row as it stands now. It is written when its subscription row changes, never
-    when the clock passes a free period's end, so a reader asks its end at read time: once passed, the free plan's
-    limits are read in its place (subscription_to_account_limits_shape, which asks the row). Any other row is as
+    when the clock passes a free period's end, so a reader asks at read time whether the free period has ended (its
+    ``current_period_end``, below): once it has, the free plan's limits are read in its place. Any other row is as
     stored.
 
-    The row is one per account, written with ``$set``, and a worker from before the account shapes carried the end
-    writes a shape without its key. While old and new workers overlap, such a worker can set another plan over a free
-    period's row and leave the end behind; read as the free period's, it would show the free plan's limits for that
-    plan once it passed. So the row lapses only when it is still the free period's:
-    - a comp's (a free period is a comp row, core/free_periods.py), not a paid plan's;
-    - and its ``current_period_end`` has passed too. Every free-period write sets it with the end, and the older shape
-      carries it, so an open-ended comp set over the row (comped_plans.comp_row: none) does not lapse, and an end moved
-      by an older worker lapses at the end it was moved to."""
+    The row is one per account, written with ``$set``, and a worker from before the account shapes carried
+    ``free_period_ends_at`` writes a shape without that key. While old and new workers overlap, such a worker can set
+    another plan over a free period's row, or move the free period's end, and leave the old end behind. So the end is
+    read where every writer keeps it current:
+    - Only a comp's row lapses (a free period is a comp row, core/free_periods.py); a paid plan's is as stored.
+    - It lapses at its ``current_period_end``. Every free-period write sets it with the end (the grant and the move,
+      routes/admin_billing_actions.py), and the older shape carries it. So an end moved by an older worker lapses at
+      the end it was moved to, later or earlier than the old one, and an open-ended comp set over the row
+      (comped_plans.comp_row: ``current_period_end`` none) never lapses.
+    - One that is set but cannot be read counts as passed, and is logged: free_periods.in_force's rule for the end.
+      Only the routes write it, as free_periods.stored writes it, so any other value (text, an empty string, a stored
+      datetime) is damage.
+    - Once lapsed, the row is the free plan's, without asking ``free_period_ends_at`` again: moved earlier, the old end
+      on the row is still ahead. The answer keeps that old end as stored, so it is read, never fed back into
+      subscription_to_account_limits_shape without ``granted=False``."""
     if not stored or not stored.get(FREE_PERIOD_END):
         return stored
     from core import free_periods
     from core.comped_plans import PROVIDER as COMPED
-    at = free_periods.now()
-    if stored.get("billing_provider") != COMPED or free_periods.in_force(stored, at):
+    if stored.get("billing_provider") != COMPED:
         return stored
-    period_end = free_periods.parse_end(stored.get("current_period_end"))
-    if period_end is None or at < period_end:
+    raw = stored.get("current_period_end")
+    if raw is None:
         return stored
-    return subscription_to_account_limits_shape(subscription=stored, account_id=stored.get("account_id"))
+    end = free_periods.parse_end(raw)
+    if end is None:
+        logger.error("entitlements: the current_period_end on %s's stored limits cannot be read (%r); read as passed",
+                     stored.get("account_id"), raw)
+    elif free_periods.now() < end:
+        return stored
+    return subscription_to_account_limits_shape(subscription=stored, account_id=stored.get("account_id"), granted=False)
 
 
 def is_user_row_status_active(value: str | None) -> bool:
@@ -283,17 +298,22 @@ def subscription_to_account_limits_shape(
     subscription: Mapping[str, Any] | None,
     plan: Mapping[str, Any] | None = None,
     account_id: str | None = None,
+    granted: bool | None = None,
 ) -> dict[str, Any]:
     """Return the future account_subscription_limits response shape.
 
     This is a pure projection. It accepts today's Phase 15 subscription rows
     (`plan_tier_code`) and emits the future provider-neutral fields.
+
+    ``granted``, when given, decides whether the row's plan is granted in place of asking the row: limits_in_force
+    passes False for a free period's stored limits it has judged lapsed.
     """
     sub = subscription or {}
     original_code = normalize_plan_code(sub.get("plan_code") or sub.get("plan_tier_code") or "free")
     status = normalize_subscription_status(sub.get("subscription_status") or sub.get("status"))
     # The row, not its status alone: a free period whose end has passed falls back to the free plan's limits (PR C).
-    granted = is_entitlement_active_row({**sub, "subscription_status": status})
+    if granted is None:
+        granted = is_entitlement_active_row({**sub, "subscription_status": status})
     effective_code = (
         original_code
         if granted
