@@ -60,11 +60,15 @@ def _specs():
 SPECS=_specs()
 
 # R-487-D07: the aliases whose canonical handler runs under core.admin_action_claims, and the
-# action and resource type it names there; its resource is the target record's own id. The facility and
-# user aliases join as their routes do. A command whose handler can raise claims.NoEffect, or answer
-# _noop, cannot join before that has its own claim state: its claim would read as refused.
-ALIAS_MAP={('admin_support_editor',alias):('admin.portal.support.'+name,'support_ticket')
-           for alias,name in (('status','status_change'),('assign','assign'),('notes','add_note'))}
+# action and resource type it names there; its resource is the target record's own id. The support
+# aliases joined with G4 and the facility aliases with G5; the user aliases join as their routes do. A
+# command whose handler can raise claims.NoEffect, or answer _noop, cannot join before that has its own
+# claim state: its claim would read as refused. No facility handler does either.
+ALIAS_MAP={**{('admin_support_editor',alias):('admin.portal.support.'+name,'support_ticket')
+              for alias,name in (('status','status_change'),('assign','assign'),('notes','add_note'))},
+           ('admin_facility_editor','edit'):('admin.facility.updated','facility'),
+           ('admin_facility_status_editor','disable'):('admin.facility.disabled','facility'),
+           ('admin_facility_status_editor','reenable'):('admin.facility.reenabled','facility')}
 
 
 # Stored on each new receipt of a mapped command. Without it, "no claim" proves nothing: the receipt may be
