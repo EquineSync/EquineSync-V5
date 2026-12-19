@@ -142,3 +142,20 @@ def test_two_corrections_are_two_requests_with_two_ids(monkeypatch):
         ids = {r["context"]["correlation_id"] for r in intents}
         assert len(intents) == 2 and len(ids) == 2
     run_db(check)
+
+
+def test_the_authority_names_the_platform_role_the_gate_checked(monkeypatch):
+    """A role stored as " Support_Admin " passes the gate, which reads it trimmed and lower-cased
+    (core.permissions.platform_role); the authority records the role as the gate read it. The operator is the account as
+    stored."""
+    monkeypatch.setenv("IDENTITY_FEATURES", "birthdate_required,audit_context")
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, monkeypatch, {"birthdate": "2018-08-15", "reason": REASON},
+                           user={**SUPPORT, "platform_role": " Support_Admin "})
+        assert resp.status_code == 200, resp.text
+        intent = next(r for r in await _rows(db) if r["action"] == "account.birthdate_corrected.intent")
+        assert intent["context"]["authority"] == {"kind": "platform_role", "ref": "support_admin"}
+        assert intent["context"]["operator"]["platform_role"] == " Support_Admin "
+    run_db(check)

@@ -94,6 +94,8 @@ def test_with_the_switch_off_a_row_is_as_before_and_its_context_is_not_read(off,
 
 
 def test_with_the_switch_off_an_invalid_context_is_neither_flagged_nor_refused(off, in_request, caplog):
+    caplog.set_level(logging.WARNING, logger="core.audit")   # where a dropped or refused context is logged
+
     async def go():
         bad = {"authority": {"kind": "system", "ref": "x"}}
         db, refused = _Db(), []
@@ -195,6 +197,12 @@ def test_the_list_of_authority_kinds_is_closed():
                                      "assist_case", "provider_grant", "self"}
 
 
+def test_a_reference_at_the_caps_is_kept_whole(on, in_request):
+    ref = {"resource_type": "user", "id": "k" * 500, "version": 2 ** 63 - 1, "fields": [f"f{i}" for i in range(50)]}
+    context = _entry(context={**GIVEN, "before": ref, "after": ref})["context"]
+    assert context["before"] == context["after"] == ref
+
+
 def test_the_reason_is_capped_as_metadata_strings_are(on, in_request):
     long = "x" * 600
     reason = _entry(context={**GIVEN, "reason": {"text": long}})["context"]["reason"]["text"]
@@ -230,6 +238,19 @@ INVALID = [
      "after: fields must be a non-empty list of names"),
     ("on behalf of with no id", {**GIVEN, "on_behalf_of": {"kind": "student_profile"}}, SUPPORT,
      "on_behalf_of: needs exactly kind and id, as text"),
+    # Identifiers are checked against the caps the redaction pass applies, so none is stored cut short or unstorable.
+    ("an id too long to keep whole", {**GIVEN, "before": {**GIVEN["before"], "id": "k" * 501}}, SUPPORT,
+     "before: resource_type and id must be at most 500 characters"),
+    ("a field name too long to keep whole", {**GIVEN, "after": {**GIVEN["after"], "fields": ["f" * 501]}}, SUPPORT,
+     "after: a field name must be at most 500 characters"),
+    ("more fields than are kept", {**GIVEN, "after": {**GIVEN["after"], "fields": [f"f{i}" for i in range(51)]}},
+     SUPPORT, "after: at most 50 fields"),
+    ("a version MongoDB can't store", {**GIVEN, "before": {**GIVEN["before"], "version": 2 ** 63}}, SUPPORT,
+     "before: version must be a whole number"),
+    ("a ref too long to keep whole", {"authority": {"kind": "self", "ref": "r" * 501}}, SUPPORT,
+     "authority: ref must be at most 500 characters"),
+    ("on behalf of too long to keep whole", {**GIVEN, "on_behalf_of": {"kind": "student_profile", "id": "s" * 501}},
+     SUPPORT, "on_behalf_of: kind and id must be at most 500 characters"),
 ]
 
 
@@ -350,8 +371,8 @@ def _served_keys(client, uid):
 @pytest.mark.parametrize("switch", ["off", "on"])
 def test_the_exact_top_level_keys_a_barn_reader_receives(client, isolated_app_database, monkeypatch, switch):
     """``shown`` filters only ``metadata`` and these two fields: a new top-level field fails this test until the reader
-    it may reach is decided."""
-    monkeypatch.setenv("IDENTITY_FEATURES", "audit_context" if switch == "on" else "")
+    it may reach is decided. The rows are written with the switch on and read with it on, or off again (a rollback)."""
+    monkeypatch.setenv("IDENTITY_FEATURES", "audit_context")
     _seed_readers(isolated_app_database)
     token = audit_correlation_var.set("corr-seeded")
     try:
@@ -361,6 +382,7 @@ def test_the_exact_top_level_keys_a_barn_reader_receives(client, isolated_app_da
                 context=context)))
     finally:
         audit_correlation_var.reset(token)
+    monkeypatch.setenv("IDENTITY_FEATURES", "audit_context" if switch == "on" else "")
     for reader in ("ctx-admin", "ctx-manager"):
         served = _served_keys(client, reader)
         assert {"x.plain", "x.typed", "x.invalid"} <= set(served), reader
@@ -371,7 +393,15 @@ def test_the_exact_top_level_keys_a_barn_reader_receives(client, isolated_app_da
     platform = _served_keys(client, "ctx-support")
     extra = {"x.plain": {"context"}, "x.typed": {"context"}, "x.invalid": {"context", "context_invalid"}}
     for action, added in extra.items():
-        assert platform[action] == TODAY_KEYS | (added if switch == "on" else set()), action
+        assert platform[action] == TODAY_KEYS | added, action   # a platform reader of this route: the stored row
+
+
+def test_the_portals_audit_views_project_neither_field_until_the_drawer_decides():
+    """GET /api/admin/portal/audit-logs and its detail serve a fixed projection (admin refs in place of ids, scrubbed
+    metadata), not whole rows. Neither field is in it: showing them, shaped for the portal, is the drawer PR's
+    (FF-43-R004 PR 4)."""
+    from routes.admin_portal import audit_logs as portal
+    assert not {"context", "context_invalid"} & set(portal._AUDIT_SAFE_FIELDS)
 
 
 # ------------------------------------------------------------------ callers
@@ -381,13 +411,26 @@ WRITERS = {"record", "record_required", "required_action", "build_entry"}
 # with its own test, so no context reaches the store unchecked.
 CALLERS = {("routes/birthdate_corrections.py", "correct_birthdate"):
            "tests/test_birthdate_correction_audit_context.py"}
+# The writer calls whose arguments come from a ``**`` mapping, which a scan for ``context=`` can't see into. None of
+# them builds a context today; a new one is added here only once it is known not to, or is listed in CALLERS.
+KWARGS_CALLERS = {
+    ("core/invoice_checkout_lookup.py", "apply"), ("core/lesson_client_cancel.py", "_apply_cancel"),
+    ("core/lesson_client_cancel.py", "_counted_cancel"), ("core/provider_client_decision_policy.py", "required_audit"),
+    ("core/rider_assessments.py", "_account_release_receipts"), ("core/rider_assessments.py", "_notify"),
+    ("core/rider_assessments.py", "_recheck_held"), ("core/rider_assessments.py", "_record_notice_skips"),
+    ("core/staff_offboarding_apply.py", "apply"), ("routes/ai_assistant.py", "_default_audit_record"),
+    ("routes/billing.py", "create_document"), ("routes/invites.py", "agreement_gate"),
+    ("routes/provider_booking_requests.py", "_record_once"),
+}
 
 
 class _Callers(ast.NodeVisitor):
     """Each call to an audit writer with ``context=``, under the innermost function that makes it."""
 
-    def __init__(self, rel, found):
+    def __init__(self, rel, found, spread=None, aliased=None):
         self.rel, self.found, self.stack = rel, found, []
+        self.spread = spread if spread is not None else set()
+        self.aliased = aliased if aliased is not None else set()
 
     def _function(self, node):
         self.stack.append(node.name)
@@ -398,23 +441,35 @@ class _Callers(ast.NodeVisitor):
 
     def visit_Call(self, node):
         name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+        where = (self.rel, self.stack[-1] if self.stack else "<module>")
         if name in WRITERS and any(k.arg == "context" for k in node.keywords):
-            self.found.add((self.rel, self.stack[-1] if self.stack else "<module>"))
+            self.found.add(where)
+        if name in WRITERS and any(k.arg is None for k in node.keywords):
+            self.spread.add(where)
+        self.generic_visit(node)
+
+    def visit_ImportFrom(self, node):
+        if node.module == "core.audit":
+            self.aliased.update((self.rel, a.name) for a in node.names if a.asname and a.name in WRITERS)
         self.generic_visit(node)
 
 
 def _context_callers():
-    found = set()
+    found, spread, aliased = set(), set(), set()
     for path in sorted(BACKEND.rglob("*.py")):
         rel = path.relative_to(BACKEND).as_posix()
-        if rel.startswith(("tests/", ".venv/")) or "/node_modules/" in rel:
+        if rel.startswith(("tests/", ".venv/")) or "/node_modules/" in rel or rel == "core/audit.py":
             continue
-        _Callers(rel, found).visit(ast.parse(path.read_text(encoding="utf-8")))
-    return found
+        _Callers(rel, found, spread, aliased).visit(ast.parse(path.read_text(encoding="utf-8")))
+    return found, spread, aliased
 
 
 def test_every_caller_that_passes_a_context_has_a_test_with_the_switch_on():
-    found = {(rel, fn) for rel, fn in _context_callers() if rel != "core/audit.py"}
+    found, spread, aliased = _context_callers()
     assert found == set(CALLERS)
-    for test_file in CALLERS.values():
-        assert (BACKEND / test_file).is_file(), test_file
+    assert spread - set(CALLERS) == KWARGS_CALLERS   # a new ``**`` call is looked at before it is listed
+    assert aliased == set()                          # a writer renamed on import would escape the scan
+    for (rel, _fn), test_file in CALLERS.items():
+        text = (BACKEND / test_file).read_text(encoding="utf-8")
+        module = rel[:-3].replace("/", ".")
+        assert "audit_context" in text and module.split(".")[-1] in text, (test_file, rel)
