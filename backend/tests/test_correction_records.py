@@ -13,8 +13,9 @@ import os
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import bson
 import pytest
-from pymongo.errors import DuplicateKeyError, PyMongoError
+from pymongo.errors import DocumentTooLarge, DuplicateKeyError, PyMongoError
 
 from core import account_lifecycle, audit, corrections, retention
 from core.logging_config import audit_correlation_var
@@ -174,6 +175,21 @@ def test_a_record_too_large_to_store_is_refused():
                                         before={"dose_amount": "y" * (corrections.MAX_RECORD_BYTES // 2 - 4096)})) \
         is None
     assert corrections.MAX_RECORD_BYTES == 16 * 1024 * 1024
+
+
+def test_the_size_check_counts_the_id_the_store_adds(monkeypatch):
+    """The store adds an ``_id`` (17 bytes) as it inserts, so a record is refused when the stored document would pass
+    MongoDB's limit, and kept when it fits exactly."""
+    monkeypatch.setattr(corrections, "_now", lambda: datetime(2026, 12, 19, 12, 0, 0, 123456, tzinfo=timezone.utc))
+
+    def stored_size(length):
+        row = corrections.build(**_parts(after={"dose_amount": "x" * length}))
+        return len(bson.encode({"_id": bson.ObjectId(), **row}))
+    fits = corrections.MAX_RECORD_BYTES - stored_size(0)
+    assert stored_size(fits) == corrections.MAX_RECORD_BYTES
+    assert corrections.problem(**_parts(after={"dose_amount": "x" * fits})) is None
+    assert corrections.problem(**_parts(after={"dose_amount": "x" * (fits + 1)})) == \
+        "the record is too large to store"
 
 
 def test_a_message_records_version_numbers_not_the_body():
@@ -418,6 +434,10 @@ def test_a_record_is_written_inside_the_given_transaction(monkeypatch):
     run_db(check)
 
 
+SECRET = "value-from-the-store"
+DUPLICATE = 'E11000 duplicate key error dup key: { kind: "dose", target.id: "dose_1", retry_key: "%s" }' % SECRET
+
+
 class _Rows:
     """A collection whose insert fails with ``error``; its read-back returns ``existing`` or fails with
     ``read_error``."""
@@ -450,13 +470,15 @@ def test_a_store_that_fails_is_refused_as_unavailable(monkeypatch, caplog):
     _on(monkeypatch)
     Rows, Store = _Rows, _Store
     for rows, parts in ((Rows(PyMongoError("synthetic store failure")), _parts()),
+                        # Not a PyMongoError: the driver refuses a document past the limit before sending it.
+                        (Rows(DocumentTooLarge("synthetic document too large")), _parts()),
                         # A repeated key whose first row isn't there to read back, or can't be read.
-                        (Rows(DuplicateKeyError("synthetic duplicate")), _parts(retry_key="k1")),
-                        (Rows(DuplicateKeyError("synthetic duplicate"), read_error=PyMongoError("synthetic read")),
+                        (Rows(DuplicateKeyError(DUPLICATE)), _parts(retry_key="k1")),
+                        (Rows(DuplicateKeyError(DUPLICATE), read_error=PyMongoError("synthetic read of " + SECRET)),
                          _parts(retry_key="k1")),
                         # A duplicate with no retry key: there is no first row of this correction to return, whatever
                         # another row says.
-                        (Rows(DuplicateKeyError("synthetic duplicate"), existing={"id": "another correction"}),
+                        (Rows(DuplicateKeyError(DUPLICATE), existing={"id": "another correction"}),
                          _parts())):
         caplog.clear()
         with pytest.raises(corrections.CorrectionRecordUnavailable) as caught:
@@ -464,11 +486,13 @@ def test_a_store_that_fails_is_refused_as_unavailable(monkeypatch, caplog):
         assert caught.value.status_code == 503
         assert caught.value.detail == {"code": "correction_record_unavailable",
                                        "message": "The record of this correction could not be stored."}
-        # The store's own error is kept as the cause, and the failure is logged with the kind, never a value.
-        assert isinstance(caught.value.__cause__, PyMongoError)
+        # The store's own error is kept as the cause. The failure is logged with the kind and the error's class,
+        # never a value: no traceback, whose messages can carry a duplicate key's values.
+        assert isinstance(caught.value.__cause__, (PyMongoError, DocumentTooLarge))
         logged = [r for r in caplog.records if r.name == "core.corrections" and r.levelname == "ERROR"]
-        assert len(logged) == 1 and "dose" in logged[0].getMessage()
-        assert REASON["text"] not in logged[0].getMessage()
+        assert len(logged) == 1 and "kind=dose" in logged[0].getMessage()
+        assert logged[0].exc_info is None and not logged[0].exc_text
+        assert REASON["text"] not in logged[0].getMessage() and SECRET not in logged[0].getMessage()
 
 
 class _Session:
