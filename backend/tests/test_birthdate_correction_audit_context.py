@@ -61,6 +61,14 @@ def _context(fields):
 
 def test_a_correction_to_adult_is_audited_with_its_context_and_its_requests_rows_share_one_id(monkeypatch):
     monkeypatch.setenv("IDENTITY_FEATURES", "birthdate_required,audit_context")
+    # The same request writes a third row: with the minor-sender policy in effect and the guardian withholding
+    # unreadable, the notice is held and a notice_held row says so (core/birthdate_corrections.tell).
+    from core import birthdate_corrections as corrections, minor_sender_policy
+    monkeypatch.setattr(minor_sender_policy, "in_effect", lambda: True)
+
+    async def unreadable(*args, **kwargs):
+        raise RuntimeError("synthetic withholding read failure")
+    monkeypatch.setattr(corrections, "withheld_guardians", unreadable)
 
     async def check(db):
         await _seed(db)
@@ -80,7 +88,7 @@ def test_a_correction_to_adult_is_audited_with_its_context_and_its_requests_rows
         assert (intent["metadata"]["old_birthdate"], intent["metadata"]["new_birthdate"]) == ("2019-08-15",
                                                                                             "1979-08-15")
         # Every row this request wrote carries its id; only the correction's own rows carry more.
-        assert len(rows) > 2
+        assert [r["action"] for r in rows if r not in (intent, outcome)] == ["account.birthdate_corrected.notice_held"]
         for row in rows:
             assert row["context"]["correlation_id"] == correlation, row["action"]
             assert "context_invalid" not in row
