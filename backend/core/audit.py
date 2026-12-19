@@ -189,8 +189,17 @@ def context_enabled(env: Optional[Dict[str, str]] = None) -> bool:
     return CONTEXT_FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
 
 
+# A version is stored as a BSON integer, so it must fit in 64 bits.
+_VERSION_RANGE = range(-(2 ** 63), 2 ** 63)
+
+
 def _text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
+
+
+def _too_long(*values: str) -> bool:
+    """An identifier the redaction pass would cut short (``_MAX_STR``): refused, so none is stored changed."""
+    return any(len(value) > _MAX_STR for value in values)
 
 
 def _reference_problem(part: str, ref: Any) -> Optional[str]:
@@ -198,12 +207,19 @@ def _reference_problem(part: str, ref: Any) -> Optional[str]:
         return f"{part}: unknown key"
     if not (_text(ref.get("resource_type")) and _text(ref.get("id"))):
         return f"{part}: needs resource_type and id as text"
+    if _too_long(ref["resource_type"], ref["id"]):
+        return f"{part}: resource_type and id must be at most {_MAX_STR} characters"
     version = ref.get("version")
-    if "version" in ref and (isinstance(version, bool) or not isinstance(version, int)):
+    if "version" in ref and (isinstance(version, bool) or not isinstance(version, int)
+                             or version not in _VERSION_RANGE):
         return f"{part}: version must be a whole number"
     fields = ref.get("fields")
     if not isinstance(fields, list) or not fields or not all(_text(f) for f in fields):
         return f"{part}: fields must be a non-empty list of names"
+    if len(fields) > _MAX_LIST:
+        return f"{part}: at most {_MAX_LIST} fields"
+    if _too_long(*fields):
+        return f"{part}: a field name must be at most {_MAX_STR} characters"
     return None
 
 
@@ -226,6 +242,8 @@ def context_problem(context: Any, user: Optional[Dict[str, Any]]) -> Optional[st
         return "authority: unknown kind"
     if not _text(authority["ref"]):
         return "authority: ref must be text"
+    if _too_long(authority["ref"]):
+        return f"authority: ref must be at most {_MAX_STR} characters"
     if "reason" in context:
         reason = context["reason"]
         if not isinstance(reason, dict) or set(reason) != {"text"} or not _text(reason["text"]):
@@ -239,6 +257,8 @@ def context_problem(context: Any, user: Optional[Dict[str, Any]]) -> Optional[st
         whom = context["on_behalf_of"]
         if not isinstance(whom, dict) or set(whom) != {"kind", "id"} or not all(_text(v) for v in whom.values()):
             return "on_behalf_of: needs exactly kind and id, as text"
+        if _too_long(*whom.values()):
+            return f"on_behalf_of: kind and id must be at most {_MAX_STR} characters"
     return None
 
 
@@ -294,8 +314,9 @@ def build_entry(
         # platform operations. It belongs to no barn.
         barn_id = PLATFORM_AUDIT_BARN_ID
     # Voice actions say where they came from (core.voice_features.origin_of,
-    # same rule). Inline on purpose: this pure factory imports no other
-    # application module and calls only the helpers above it.
+    # same rule). Inline on purpose: this pure factory calls only the helpers
+    # above it, and reads no application module but the module's own imports
+    # (core.tenancy, and core.logging_config for the correlation id).
     headers = getattr(request, "headers", None) if request is not None else None
     origin = ((headers.get("x-client-origin") if headers is not None else None) or "").strip().lower()
     metadata = {**(metadata or {}), "client_origin": "siri"} if origin == "siri" else (metadata or {})
