@@ -1390,3 +1390,52 @@ def test_a_failed_second_read_of_the_student_tells_nobody_the_student_is_an_adul
         assert r.status_code == 404 and r.json()["detail"] == amendments.NOTHING_WAITING, r.text
         assert await snapshot(db) == before
     minor(scenario)
+
+
+# ------------------------------------------------------------------ CodeRabbit's review of 4b20fafd on #2117 (6422230838)
+
+@pytest.mark.parametrize("how", ["check_failed", "not_counted_again", "link_restored", "link_restored_gated"])
+def test_a_draft_staff_ended_stays_ended_whatever_its_copies_report_afterwards(minor, monkeypatch, how):
+    # CodeRabbit 4986753182 on #2117, and its architecture finding 2: staff end a draft whose copies all ended with none
+    # counted (Q3 on #1701). A later delivery for either copy settles it again: a repeated or late DocuSign event, or
+    # the signed-copy check finishing. That settle wrote "completed" over "voided" (a copy that failed its check), set
+    # "Needs attention" again (a copy still not counted), or counted a copy whose guardian has standing again. The
+    # draft read completed with its approval lapsed, so the agreement could never be changed again.
+    async def scenario(db, as_):
+        from core import docusign_signed_copies as signed_copies
+        if how in ("check_failed", "link_restored_gated"):
+            monkeypatch.setattr(signed_copies, "enabled", lambda env=None: True)
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                json={})).status_code == 200
+        mom_copy, dad_copy = fanout.child_id(new_id, "mom"), fanout.child_id(new_id, "dad")
+        if how == "check_failed":   # as test_a_draft_left_completed_by_a_signed_copy_that_failed_its_check_is_ended_by_staff
+            await db[REQUESTS].update_one({"id": mom_copy}, {"$set": {signed_copies.FIELD: {"state": signed_copies.FAILED}}})
+            await sign_copy(db, new_id, "mom", "2026-12-16T09:00:00+00:00")
+        elif how == "link_restored_gated":   # mom signs as a verified guardian, then loses standing while it is checked
+            await sign_copy(db, new_id, "mom", "2026-12-16T09:00:00+00:00")
+            await revoke(db, "mom")
+        else:   # as test_a_draft_whose_copies_all_ended_with_none_counted_is_ended_by_staff
+            await revoke(db, "mom")
+            await sign_copy(db, new_id, "mom", "2026-12-16T09:00:00+00:00")
+        await db[REQUESTS].update_one({"id": dad_copy}, {"$set": {"status": "declined", "local_status": "declined"}})
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft.get("guardian_attention") and not draft.get("guardian_consent"), draft
+        r = await (await as_("mgr")).post(f"{STAFF}/2/void-draft")
+        assert r.status_code == 200, r.text
+        assert [v["status"] for v in r.json()["versions"]] == ["accepted", "lapsed"]
+        if how.startswith("link_restored"):   # mom is a verified guardian again, and her copy is checked
+            await db.guardian_links.update_one({"guardian_user_id": "mom"}, {"$set": {"status": "active"}})
+            if how == "link_restored_gated":
+                await db[REQUESTS].update_one({"id": mom_copy},
+                                              {"$set": {signed_copies.FIELD: {"state": signed_copies.VERIFIED}}})
+        for copy in ((mom_copy, dad_copy) if how == "check_failed" else (mom_copy,)):
+            await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": copy}, {"_id": 0}))
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert (draft["status"], draft["local_status"]) == ("voided", "voided"), draft
+        assert fanout.CONSENT_FIELD not in draft and draft["provider_attention"] is False, draft
+        again = await propose(as_, db)
+        assert again.status_code == 200, again.text
+    minor(scenario)

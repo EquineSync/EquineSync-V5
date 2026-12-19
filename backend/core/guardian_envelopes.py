@@ -566,9 +566,11 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
         awaiting = awaiting and not completed
         if (awaiting or unverifiable) and parent.get("local_status") != "completed":
             # Lead FQ-1 (22 Nov 2026): "the status still reads completed at once". A guardian signed; only the consent
-            # (and the lease it starts) waits for a verified copy.
+            # (and the lease it starts) waits for a verified copy. Never over a request voided here: staff ended it
+            # (an amendment draft whose copies all ended with none counted), and a later event for a copy doesn't
+            # bring it back (CodeRabbit 4986753182 on #2117). No parent write below does either.
             await db[collection].update_one(
-                {"id": parent_id, "barn_id": barn_id, "local_status": {"$ne": "completed"}},
+                {"id": parent_id, "barn_id": barn_id, "local_status": {"$nin": ["completed", "voided"]}},
                 {"$set": {"status": "completed", "local_status": "completed", "provider_status": "completed",
                           # As an adult's completed request reads until its copy is verified, so paperwork review
                           # shows the uncertainty (review at 60bcb20d); the counted consent replaces it.
@@ -585,7 +587,7 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
             update[receipts.ENVELOPE_FIELD] = first[receipts.ENVELOPE_FIELD]
         # Only ever towards an earlier completion: concurrent settles agree.
         await db[collection].update_one(
-            {"id": parent_id, "barn_id": barn_id,
+            {"id": parent_id, "barn_id": barn_id, "local_status": {"$ne": "voided"},
              "$or": [{CONSENT_FIELD: {"$exists": False}}, {f"{CONSENT_FIELD}.order_key": {"$gt": key}}]},
             {"$set": update})
         parent = await db[collection].find_one({"id": parent_id, "barn_id": barn_id}, {"_id": 0}) or {}
@@ -629,8 +631,8 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
                 statuses = {r.get("local_status") for r in rows}
                 outcome = "declined" if "declined" in statuses else "expired" if "expired" in statuses else "voided"
                 update = {"status": outcome, "local_status": outcome, "updated_at": _now()}
-            await db[collection].update_one({"id": parent_id, "barn_id": barn_id, CONSENT_FIELD: {"$exists": False}},
-                                            {"$set": update})
+            await db[collection].update_one({"id": parent_id, "barn_id": barn_id, CONSENT_FIELD: {"$exists": False},
+                                             "local_status": {"$ne": "voided"}}, {"$set": update})
         return None
     e = env if env is not None else os.environ
     # Durable before any DocuSign call: every open copy owes a void, so a
