@@ -34,11 +34,16 @@ tier beside the fail-open ``record``:
   Which routes are fail-closed, routine (fail-open) or still unresolved is
   declared in ``core/audit_policy.py``; ``core/audit_route.py`` records the
   403 denials those routers raise (F-06-4).
+
+FF-43-R004 (IDENTITY_FEATURES=audit_context, the lead's answers on #1672, 19 Dec
+2026) adds an optional typed ``context`` to a row; see ``context_enabled``. With
+the switch off every row is exactly as before.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import re
 import uuid
 from collections import deque
@@ -50,6 +55,7 @@ from typing import Any, AsyncIterator, Deque, Dict, Optional, Tuple
 from fastapi import HTTPException, Request
 
 from core.db import db
+from core.logging_config import audit_correlation_var
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
 
 logger = logging.getLogger(__name__)
@@ -154,6 +160,107 @@ def not_a_served_read(*, keep_assist_reads: bool = False) -> dict:
                     {"outcome": {"$ne": "success"}}]}
 
 
+# ---------------------------------------------------------------------------
+# FF-43-R004: typed audit context (IDENTITY_FEATURES=audit_context)
+# ---------------------------------------------------------------------------
+#
+# With the switch on, every row written during a request carries ``context.correlation_id``: the id
+# RequestContextMiddleware makes for that request (core.logging_config.audit_correlation_var), never the caller's
+# X-Request-ID. A row written outside a request has none. A caller may also give a ``context``: exactly what allowed
+# the action, why, and references to the record before and after. The operator is taken from the signed-in user, never
+# from the caller. Values stay in ``metadata``, where each domain already decides what it may keep: ``before`` and
+# ``after`` name the record and the fields that changed. A context that doesn't validate is dropped and flagged
+# (``context_invalid``) by the fail-open writer and refused by the two fail-closed ones. With the switch off a given
+# context is neither read nor checked. A barn reader is shown neither field (core.audit_barn_view).
+
+CONTEXT_ENV_VAR = "IDENTITY_FEATURES"
+CONTEXT_FEATURE = "audit_context"
+# Exactly what allowed an action; ``ref`` names it: the role, the delegation, the guardian link, the break-glass
+# grant, the Assist case, the provider grant, or (``self``) the person's own record. There is no kind for a
+# scheduled job yet: no job passes a context, so the kind is added when one first needs it (the lead).
+AUTHORITY_KINDS = frozenset({"barn_role", "platform_role", "delegation", "guardian_link", "break_glass",
+                             "assist_case", "provider_grant", "self"})
+_GIVEN_PARTS = ("authority", "reason", "before", "after", "on_behalf_of")
+_REFERENCE_KEYS = frozenset({"resource_type", "id", "version", "fields"})
+
+
+def context_enabled(env: Optional[Dict[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(CONTEXT_ENV_VAR) or ""
+    return CONTEXT_FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _reference_problem(part: str, ref: Any) -> Optional[str]:
+    if not isinstance(ref, dict) or set(ref) - _REFERENCE_KEYS:
+        return f"{part}: unknown key"
+    if not (_text(ref.get("resource_type")) and _text(ref.get("id"))):
+        return f"{part}: needs resource_type and id as text"
+    version = ref.get("version")
+    if "version" in ref and (isinstance(version, bool) or not isinstance(version, int)):
+        return f"{part}: version must be a whole number"
+    fields = ref.get("fields")
+    if not isinstance(fields, list) or not fields or not all(_text(f) for f in fields):
+        return f"{part}: fields must be a non-empty list of names"
+    return None
+
+
+def context_problem(context: Any, user: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Why a caller's ``context`` can't be recorded, or None. Only what the caller gives is checked; the request's
+    correlation id never makes a row invalid. The words name the part, never a value."""
+    if not isinstance(context, dict):
+        return "the context is not an object"
+    for key in context:
+        if key not in _GIVEN_PARTS:
+            return f"unknown part: {key}"
+    if not isinstance(user, dict) or not _text(user.get("id")):
+        return "no signed-in operator"
+    authority = context.get("authority")
+    if authority is None:
+        return "authority: missing"
+    if not isinstance(authority, dict) or set(authority) != {"kind", "ref"}:
+        return "authority: needs exactly kind and ref"
+    if authority["kind"] not in AUTHORITY_KINDS:
+        return "authority: unknown kind"
+    if not _text(authority["ref"]):
+        return "authority: ref must be text"
+    if "reason" in context:
+        reason = context["reason"]
+        if not isinstance(reason, dict) or set(reason) != {"text"} or not _text(reason["text"]):
+            return "reason: needs exactly text, as text"
+    for part in ("before", "after"):
+        if part in context:
+            problem = _reference_problem(part, context[part])
+            if problem:
+                return problem
+    if "on_behalf_of" in context:
+        whom = context["on_behalf_of"]
+        if not isinstance(whom, dict) or set(whom) != {"kind", "id"} or not all(_text(v) for v in whom.values()):
+            return "on_behalf_of: needs exactly kind and id, as text"
+    return None
+
+
+def _typed_context(context: Any, user: Optional[Dict[str, Any]], action: str) -> Dict[str, Any]:
+    """The fields a row gains with the switch on: ``context`` (when there is anything to put in it) and, for a given
+    context that doesn't validate, ``context_invalid``."""
+    correlation = {"correlation_id": cid} if (cid := audit_correlation_var.get()) else {}
+    if context is None:
+        return {"context": correlation} if correlation else {}
+    problem = context_problem(context, user)
+    if problem:
+        logger.warning("audit context not recorded (%s) action=%s", problem, action)
+        return {**({"context": correlation} if correlation else {}), "context_invalid": problem}
+    operator = {"user_id": user["id"], "role": user.get("role"), "platform_role": user.get("platform_role")}
+    if "on_behalf_of" in context:
+        operator["on_behalf_of"] = dict(context["on_behalf_of"])
+    typed = {"operator": operator, **{part: context[part] for part in ("authority", "reason", "before", "after")
+                                      if part in context}}
+    return {"context": _redact({**typed, **correlation})}
+
+
+
 def build_entry(
     *,
     action: str,
@@ -167,8 +274,10 @@ def build_entry(
     outcome: str = "success",
     status_code: Optional[int] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    context: Any = None,
 ) -> Dict[str, Any]:
-    """Build a single immutable audit entry (pure — no DB I/O)."""
+    """Build a single immutable audit entry (pure — no DB I/O). ``context``: see FF-43-R004 above; read only with
+    IDENTITY_FEATURES=audit_context."""
     ua, ip = _client_meta(request)
     actor_user_id = None
     if user is not None:
@@ -206,6 +315,7 @@ def build_entry(
         "ip": ip,
         "user_agent": ua,
         "metadata": _redact(metadata),
+        **(_typed_context(context, user, action) if context_enabled() else {}),
     }
 
 
@@ -222,9 +332,11 @@ async def record(
     outcome: str = "success",
     status_code: Optional[int] = None,
     metadata: Optional[Dict[str, Any]] = None,
+    context: Any = None,
     _db: Any = None,
 ) -> None:
-    """Append one audit entry. **Fail-open** — never raises to the caller.
+    """Append one audit entry. **Fail-open** — never raises to the caller. A ``context`` that doesn't validate is
+    dropped and the row flagged ``context_invalid`` (FF-43-R004).
 
     Only the routes in ``core.audit_policy.ROUTINE_READS`` (and the
     unresolved ones, until classified) may rely on this; a lost row is
@@ -235,7 +347,7 @@ async def record(
             action=action, user=user, actor_email=actor_email,
             actor_role=actor_role, barn_id=barn_id, request=request,
             resource_type=resource_type, resource_id=resource_id,
-            outcome=outcome, status_code=status_code, metadata=metadata,
+            outcome=outcome, status_code=status_code, metadata=metadata, context=context,
         )
         await (_db if _db is not None else db).audit_log.insert_one(entry)
         _note_success()
@@ -327,6 +439,27 @@ class AuditUnavailable(HTTPException):
         self.before_effect = False  # set by required_action when its intent row is refused
 
 
+class AuditContextInvalid(AuditUnavailable):
+    """A fail-closed row's ``context`` didn't validate (FF-43-R004): it is refused like a store failure, before
+    anything is disclosed or started, and says why."""
+
+    def __init__(self, action: str, why: str, action_id: Optional[str] = None):
+        super().__init__(action, action_id=action_id)
+        self.detail = {**self.detail, "code": "audit_context_invalid", "why": why,
+                       "message": "This action's audit record was incomplete, so it was not performed. Nothing was "
+                                  "disclosed, charged or sent."}
+        self.why = why
+
+
+def _refuse_invalid_context(action: str, context: Any, user: Optional[Dict[str, Any]],
+                            action_id: Optional[str] = None) -> None:
+    if context is not None and context_enabled():
+        problem = context_problem(context, user)
+        if problem:
+            logger.error("audit context refused (%s) action=%s", problem, action)
+            raise AuditContextInvalid(action, problem, action_id=action_id)
+
+
 async def record_required(
     *,
     action: str,
@@ -341,6 +474,7 @@ async def record_required(
     status_code: Optional[int] = None,
     metadata: Optional[Dict[str, Any]] = None,
     entry_id: Optional[str] = None,
+    context: Any = None,
     _db: Any = None,
 ) -> Dict[str, Any]:
     """Append one entry and **require** the store's acknowledgement.
@@ -352,14 +486,18 @@ async def record_required(
     ``entry_id`` (P01-E2, R-487-01) gives the row a deterministic ``_id``: a
     retry of the same action writes the same row, and a duplicate-key answer
     means the row is already stored, which is the acknowledgement.
+
+    A ``context`` that doesn't validate raises ``AuditContextInvalid`` (FF-43-R004)
+    before anything is written.
     """
     from pymongo.errors import DuplicateKeyError
 
+    _refuse_invalid_context(action, context, user, action_id=(metadata or {}).get("action_id"))
     entry = build_entry(
         action=action, user=user, actor_email=actor_email,
         actor_role=actor_role, barn_id=barn_id, request=request,
         resource_type=resource_type, resource_id=resource_id,
-        outcome=outcome, status_code=status_code, metadata=metadata,
+        outcome=outcome, status_code=status_code, metadata=metadata, context=context,
     )
     if entry_id:
         entry["_id"] = entry_id
@@ -434,7 +572,7 @@ class ActionHandle:
 
 
 async def _record_outcome(handle: ActionHandle, *, outcome: str, status_code: Optional[int],
-                          user, request, resource_type, resource_id, _db) -> None:
+                          user, request, resource_type, resource_id, _db, context: Any = None) -> None:
     """The linked outcome row, written through ``record_required`` so it leaves
     by the same seam as the intent row. Its loss is reported on the handle and
     counted; it is never raised, because the action has already happened."""
@@ -447,7 +585,7 @@ async def _record_outcome(handle: ActionHandle, *, outcome: str, status_code: Op
             metadata={**handle.outcome_metadata, "action_id": handle.action_id, "phase": "outcome",
                       "external_started_at": handle.external_started_at,
                       **({"operation_id": handle.operation_id} if handle.operation_id else {})},
-            _db=_db,
+            context=context, _db=_db,
         )
         handle.outcome_recorded = True
     except AuditUnavailable:
@@ -467,6 +605,7 @@ async def required_action(
     metadata: Optional[Dict[str, Any]] = None,
     operation_id: Optional[str] = None,
     action_id: Optional[str] = None,
+    context: Any = None,
     _db: Any = None,
 ) -> AsyncIterator[ActionHandle]:
     """Fail-closed intent, then a linked outcome, for money / messaging / critical actions.
@@ -482,6 +621,8 @@ async def required_action(
     * ``action_id`` (P01-E2, R-487-01): a caller that holds a durable action
       identity (``core.admin_action_claims``) passes it, so a retry runs under
       the same id and its intent row is the same row (deterministic ``_id``).
+    * ``context`` (FF-43-R004) goes on the intent and the outcome row; one that
+      doesn't validate refuses the action before the block runs.
     """
     stable = action_id is not None
     action_id = action_id or uuid.uuid4().hex
@@ -493,7 +634,7 @@ async def required_action(
             metadata={**(metadata or {}), "action_id": action_id, "phase": "intent",
                       **({"operation_id": operation_id} if operation_id else {})},
             **({"entry_id": f"{action_id}:intent"} if stable else {}),
-            _db=_db,
+            context=context, _db=_db,
         )
     except AuditUnavailable as refused:
         # R-487-D07: the refusal precedes any effect, so a caller holding a durable
@@ -507,17 +648,19 @@ async def required_action(
     except HTTPException as exc:
         outcome = "uncertain" if handle.external_started_at else "refused"
         await _record_outcome(handle, outcome=outcome, status_code=exc.status_code, user=user,
-                              request=request, resource_type=resource_type, resource_id=resource_id, _db=_db)
+                              request=request, resource_type=resource_type, resource_id=resource_id, _db=_db,
+                              context=context)
         raise
     except BaseException:
         outcome = "uncertain" if handle.external_started_at else "failed"
         await _record_outcome(handle, outcome=outcome, status_code=None, user=user, request=request,
-                              resource_type=resource_type, resource_id=resource_id, _db=_db)
+                              resource_type=resource_type, resource_id=resource_id, _db=_db, context=context)
         raise
     else:
         await _record_outcome(handle, outcome=handle.outcome_override or "success",
                               status_code=handle.status_override or 200, user=user,
-                              request=request, resource_type=resource_type, resource_id=resource_id, _db=_db)
+                              request=request, resource_type=resource_type, resource_id=resource_id, _db=_db,
+                              context=context)
     finally:
         current_action_id.reset(token)
 
