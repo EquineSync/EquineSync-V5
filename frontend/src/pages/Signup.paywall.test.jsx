@@ -12,7 +12,7 @@ let mockNativeShell = false;
 jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => mockNativeShell }));
 
 const PLANS = [
-  { tier_code: "free", name: "Invited Horse Owner Portal", monthly_price_cents: 0 },
+  { tier_code: "free", name: "Invited Client", monthly_price_cents: 0 },
   { tier_code: "individual_owner", name: "Individual Owner", monthly_price_cents: 1500, stripe_provisioned: true },
 ];
 
@@ -76,7 +76,7 @@ test("the plan step offers a horse owner no free card", async () => {
 // Founder's 21m: payment before access for barn owners and trainers. The server says so on the account sign-up just
 // made (payment_required); the plan step then offers that role's own paid plans and says a card is asked for.
 const ALL_PLANS = [
-  { tier_code: "free", name: "Invited Horse Owner Portal", monthly_price_cents: 0 },
+  { tier_code: "free", name: "Invited Client", monthly_price_cents: 0 },
   { tier_code: "service_provider_free", name: "Provider invited access", monthly_price_cents: 0 },
   { tier_code: "individual_owner", name: "Individual Owner", monthly_price_cents: 1499 },
   { tier_code: "trainer_no_lesson", name: "Trainer", monthly_price_cents: 5999 },

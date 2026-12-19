@@ -19,7 +19,7 @@ jest.mock("./Sidebar", () => () => <aside>Sidebar</aside>);
 jest.mock("./ProfileMenu", () => () => <button>Profile menu</button>);
 jest.mock("./NotificationsBell", () => () => <button>Notifications</button>);
 jest.mock("./MissingAgesPrompt", () => () => null);
-jest.mock("../lib/roleNavigation", () => ({ getRoleNavigation: user => [{ items: user?.role === "trainer" ? [{ label: "AI Drafts", to: "/ai-automation" }] : [] }] }));
+jest.mock("../lib/roleNavigation", () => ({ getRoleNavigation: user => [{ items: user?.role === "trainer" ? [{ label: "AI Assistant", to: "/ai-automation" }] : [] }] }));
 jest.mock("../lib/edgeSwipe", () => ({ attachEdgeSwipe: () => () => {} }));
 jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
 
@@ -200,7 +200,7 @@ test.each(["loading", "missing identity", "missing token", "different actor", "c
   expect(api.get).not.toHaveBeenCalled();
   expect(screen.getByTestId("global-search-unavailable")).toBeInTheDocument();
   expect(screen.queryByTestId("global-search-empty")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: /AI Drafts/ }));
+  fireEvent.click(screen.getByRole("button", { name: /AI Assistant/ }));
   expect(screen.getByTestId("location")).toHaveTextContent("/ai-automation");
 });
 
@@ -257,9 +257,9 @@ test("A2-U15 nested transition after the consumer listener cannot restore the ou
 
 test("A2-U16 same-object role change updates page search authorization", () => {
   const view = render(shell()); query("AI");
-  expect(screen.getByRole("button", { name: /AI Drafts/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /AI Assistant/ })).toBeInTheDocument();
   mockAuth.user.role = "rider"; view.rerender(shell());
-  expect(screen.queryByRole("button", { name: /AI Drafts/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /AI Assistant/ })).not.toBeInTheDocument();
 });
 
 test("A2-U17 getter failure during notification hides prior data and can recover on confirmed observation", async () => {

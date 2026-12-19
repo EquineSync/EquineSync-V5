@@ -66,7 +66,7 @@ def test_canonical_catalog_contains_founder_plan_set_once():
 def test_invited_owner_portal_is_free_manual_access_not_paid_stripe_product():
     free = plan_to_subscription_plan_shape(plan_by_code("free"))
     assert free["plan_code"] == "free"
-    assert free["display_name"] == "Invited Horse Owner Portal"
+    assert free["display_name"] == "Invited Client"
     assert free["customer_type"] == "invited_owner_portal"
     assert free["billing_channels"] == ["manual"]
     assert free["stripe_product_id"] is None

@@ -122,7 +122,7 @@ function PartRow({ messageId, subject, part, onImported }) {
             {state.priorRequest && !state.drafted && <button className={button} disabled={busy} onClick={() => runOnce(() => readPriorDraft(state, state.priorRequest))}>Check earlier draft receipt</button>}
             {state.removed && <p>The earlier draft output was removed.</p>}
             {!state.drafted && !state.priorRequest && !state.removed && (!state.reviewRequired || state.confirmed) && <button className={button} disabled={busy} onClick={createDraft} aria-label={`Create AI draft from ${named}`}>Create AI draft</button>}
-            {state.drafted && <p>{state.replayed ? "A draft for this file was already started." : "Draft started."} <Link className="underline" to="/ai-automation">Review it in AI drafts</Link>.</p>}
+            {state.drafted && <p>{state.replayed ? "A draft for this file was already started." : "Draft started."} <Link className="underline" to="/ai-automation">Review it in AI Assistant</Link>.</p>}
           </div>
         )}
       {error && <p role="alert" className="text-sm mt-2">{error}</p>}
@@ -260,7 +260,7 @@ export default function InboxGmail() {
   if (!caps || !caps.available) {
     return <div>{header}{messages}<Card className="mt-4" hover={false}>
       <p>{caps?.reason || "Gmail import is unavailable here."}</p>
-      <p className="mt-2">You can still upload a file or paste email text on the <Link className="underline" to="/ai-automation">AI drafts</Link> page.</p>
+      <p className="mt-2">You can still upload a file or paste email text on the <Link className="underline" to="/ai-automation">AI Assistant</Link> page.</p>
       {/* A connection made earlier can always be removed, even while the feature is unavailable. */}
       {conn && <p className="mt-2">Gmail ({conn.account_email}) is still connected.{" "}
         <button className={button} disabled={busy} onClick={disconnect}>Disconnect Gmail</button></p>}

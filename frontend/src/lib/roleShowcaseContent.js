@@ -148,7 +148,7 @@ export const ROLES = {
             title: "Seeing how it is going",
             points: [
               "Reports where every number says where it came from", // /reports
-              "AI drafts you review before anything is saved", // /ai-automation ("AI Drafts")
+              "AI drafts you review before anything is saved", // /ai-automation ("AI Assistant")
               "Messages that keep their context", // /messaging
             ],
           },

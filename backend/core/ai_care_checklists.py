@@ -46,7 +46,7 @@ NOT_A_SOURCE_NOTE = "This checklist doesn't read these and chose nothing for the
 NOT_SOURCES = (('medication', 'Medication orders and doses'), ('supplements', 'Supplements'),
                ('rehabilitation', 'Rehabilitation and exercise restrictions'))
 PHOTO_NOTE = ('Its observations, written by the photo extraction, were sent with this selection but are not shown here. '
-              'Review them in AI Review.')
+              'Review them in AI Assistant.')
 POINT_PROMPT = ('Point only, at the separately identified sources. Group the selected source IDs into preparation '
                 'checklist items, and mark any source that may conflict with another, may be unclear, or may be missing '
                 'a detail: give the kind, the source IDs and, if you can, the character offsets of the part of one '
@@ -539,7 +539,7 @@ async def photo_evidence(db, actor, job_id, expected=None):
     if (not source or source.get('source_type') != 'care_evidence' or source.get('status') != 'uploaded' or source.get('deleted_at')
             or source.get('mime_type') not in {'image/jpeg', 'image/png', 'image/webp'}
             or source.get('sha256') != job.get('source_sha256')):
-        fail('Select a retained photo extraction from AI Review.', 404)
+        fail('Select a retained photo extraction from AI Assistant.', 404)
     version = _output_version(job)
     if expected and expected != version:
         fail('The photo extraction changed. Review its current version.')
