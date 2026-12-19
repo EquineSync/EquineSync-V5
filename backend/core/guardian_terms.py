@@ -3,7 +3,8 @@
 Behind IDENTITY_FEATURES=guardian_terms, with terms_prompt (which asks the guardian for themselves first). The lead's
 answers (#1587, comment 7797977793):
 - The guardian agrees, signed in to their own account. Staff can't agree for them.
-- A guardian counts by the rule that lets staff issue the login (minor_safety.guardian_counts_for_login).
+- A guardian counts by the rule that lets staff issue the login (minor_safety.guardian_counts_for_login), unless they
+  are a known minor (core.leasee_grants._known_minor; the lead, #1587 comment 7866281758).
 - One row per guardian, child and pair of versions, in its own collection, held by a unique index made at startup, so a
   double press writes one. Never on the child's row: the child's own status stays "not asked" (core.terms_prompt).
 - An agreement covers the child while the guardian who gave it still counts. If they stop counting, the record stays as
@@ -77,15 +78,28 @@ async def _is_child(db, login: Dict[str, Any]) -> bool:
 
 
 async def _counting_guardians(db, profile: Dict[str, Any], now: datetime) -> Dict[str, str]:
-    """Each guardian who counts for this profile now, with the link that makes them count."""
+    """Each guardian who counts for this profile now, with the link that makes them count. A guardian who is a known
+    minor doesn't: a known minor acts for nobody, a guardian link included (founder #1191 option C; the lead, #1587
+    comment 7866281758). That is the app's own reading, core.leasee_grants._known_minor, with the child's profile's
+    barn: any live age record of theirs says under 18. Someone whose age isn't recorded counts, as there: treating them
+    as a minor would drop adults whose age simply isn't on file."""
+    from core.leasee_grants import _known_minor
     # Every status is read, as issue-login reads them: the rule decides, not the query.
     links = await db[GUARDIAN_LINK_COLLECTION].find(
         {"student_profile_id": profile["id"]}, {"_id": 0}).to_list(LINK_LIMIT)
+    barn_id = str(profile.get("barn_id") or "")
     out: Dict[str, str] = {}
+    minors: set = set()
     for link in links:
         guardian = str(link.get("guardian_user_id") or "").strip()
-        if guardian and guardian not in out and guardian_counts_for_login(link, student=profile, as_of=now):
-            out[guardian] = link.get("id")
+        if not guardian or guardian in out or guardian in minors:
+            continue
+        if not guardian_counts_for_login(link, student=profile, as_of=now):
+            continue
+        if await _known_minor(db, guardian, barn_id):
+            minors.add(guardian)
+            continue
+        out[guardian] = link.get("id")
     return out
 
 
