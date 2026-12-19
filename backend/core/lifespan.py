@@ -191,6 +191,24 @@ async def ensure_notification_ids(db) -> None:
     runtime_state.mark_index_block("notification_ids", True)
 
 
+async def ensure_barn_ids(db) -> None:
+    """The unique index on barns.id, reported as the "barn_ids" startup block (core/tenancy.ensure_barn_id_index).
+    Rows that already share an id fail it: logged, reported as a failed block (so /api/health/ready answers 503), and
+    nothing else stops; scripts/barn_id_duplicate_inventory.py lists them, read-only."""
+    from core import tenancy
+    try:
+        await tenancy.ensure_barn_id_index(db)
+    except Exception as error:
+        # Rows sharing an id (code 11000), or an index on barns.id under another name or with other options (85, 86):
+        # the inventory lists both (the second independent review of this change).
+        logger.exception("Could not build the unique index on barns.id (code %s): rows may already share an id, or "
+                         "another index on barns.id conflicts with it; scripts/barn_id_duplicate_inventory.py lists "
+                         "both", getattr(error, "code", None))
+        runtime_state.mark_index_block("barn_ids", False)
+        return
+    runtime_state.mark_index_block("barn_ids", True)
+
+
 async def ensure_comp_collections(db) -> None:
     """PR D (the lead, 7693571225 on #1981): every collection a comp's or a free period's transaction writes exists
     before the first one runs. Skipped when the billing block before it ("stripe_id_uniqueness", which writes two of
@@ -371,6 +389,10 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         # notifications.id is unique (FF-30-R009 follow-up, lead 7736942171). A block of its own: rows already
         # sharing an id fail this build, which is reported as a failed block and stops no other index or the app.
         await ensure_notification_ids(db)
+
+        # barns.id is unique (approved on #1670, 7807512970). A block of its own, as notifications.id's: rows already
+        # sharing an id fail this build, reported as a failed block, and stop no other index or the app.
+        await ensure_barn_ids(db)
 
         # Phase 9B-2 — partial unique index preventing duplicate recurring
         # invoices. Isolated from the Task Engine bootstrap above (matching

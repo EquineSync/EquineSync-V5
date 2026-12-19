@@ -104,6 +104,10 @@ def on_mongo(mongo_url, _require_mongo, monkeypatch):
             db = client["es_free_periods_test_" + uuid.uuid4().hex]
             monkeypatch.setattr(audit, "db", db)
             try:
+                # barns.id is unique, as startup makes it on the app's database (core/tenancy): this test's own
+                # database gets it here (the lead's fourth point on #2101, 7807824714).
+                from core import tenancy
+                await tenancy.ensure_barn_id_index(db)
                 await db.users.insert_many([dict(p) for p in (
                     TRAINER, BARN_OWNER, BARN_OWNER_IN_A_BARN, BARN_OWNER_IN_A_BARN_STILL_PRIVATE,
                     BARN_OWNER_NOT_IN_THEIR_WORKSPACE, OWNER, MINOR_TRAINER)])

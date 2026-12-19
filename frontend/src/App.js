@@ -594,7 +594,7 @@ function App() {
               <Route path="/reports" element={permit(<Reports />, ROLE_GROUPS.admin)} />
               <Route path="/owner-portal" element={permit(<OwnerPortal />, ROLE_GROUPS.ownerPortal)} />
               <Route path="/lesson-packages" element={permit(<LessonPackages />, ROLE_GROUPS.lessonPackageBuyers)} />
-              <Route path="/owner-documents" element={permit(<OwnerDocuments />, ["horse_owner", "parent", "rider"])} />
+              <Route path="/owner-documents" element={permit(<OwnerDocuments />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/profile" element={permit(<MyProfile />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/account" element={permit(<Account />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/account/private-drafts" element={permit(<PrivateDrafts />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
