@@ -4,7 +4,7 @@
 import React from "react";
 import { BookOpen, Check, Eye, HeartHandshake, WifiOff, X } from "lucide-react";
 import {
-  DIFFERENCES, FEATURE_GROUPS, PRINCIPLES, SHOWCASE_NOTE,
+  DIFFERENCES, FEATURE_GROUPS, PRINCIPLES,
 } from "../../lib/landingContent";
 import { BrowserFrame, PhoneFrame } from "./DeviceFrame";
 import heroJpg from "../../assets/landing/hero.jpg";
@@ -116,7 +116,6 @@ export function LandingShowcase() {
           <h2 className="es-hero text-4xl md:text-5xl text-equine-charcoal">
             Written once in the barn. <em className="es-hero-accent">Read by everyone</em> who should know.
           </h2>
-          <p className="mt-5 text-base leading-relaxed text-equine-charcoal max-w-2xl">{SHOWCASE_NOTE}</p>
         </div>
 
         <div className="space-y-20 md:space-y-24">
