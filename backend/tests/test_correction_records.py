@@ -521,7 +521,9 @@ def test_a_reused_retry_key_on_another_correction_is_refused_and_writes_nothing(
         for over in ({"user": other}, {"after": {"outcome": "skipped", "progress": False}},
                      {"reason": {"text": "Another reason"}}, {"authority": {"kind": "barn_role", "ref": "trainer"}},
                      {"target": {**target, "resource_type": "task"}}, {"target": {**target, "barn_id": "barn_2"}},
-                     {"on_behalf_of": {"kind": "user", "id": "owner_9"}}):
+                     {"on_behalf_of": {"kind": "user", "id": "owner_9"}},
+                     # Equal in Python, but not the same value: true is not 1.
+                     {"after": {"outcome": "partial", "progress": 1}}):
             with pytest.raises(corrections.CorrectionRetryKeyReused) as caught:
                 await corrections.record(db, **_parts("care_task_outcome", retry_key="cc_123456", **over))
             assert caught.value.status_code == 409, over
@@ -529,6 +531,12 @@ def test_a_reused_retry_key_on_another_correction_is_refused_and_writes_nothing(
                 "code": "correction_retry_key_reused",
                 "message": "This retry key was already used for a different correction, so nothing was stored."}
         assert await db[corrections.COLLECTION].find({}, {"_id": 0}).to_list(None) == [first]
+        # Names only: a date of birth's record with one more field is another correction.
+        age = await corrections.record(db, **_parts("barn_age", retry_key="ba_1"))
+        with pytest.raises(corrections.CorrectionRetryKeyReused):
+            await corrections.record(db, **_parts("barn_age", retry_key="ba_1", fields=["birthdate", "minor_status"]))
+        assert await db[corrections.COLLECTION].count_documents({"kind": "barn_age"}) == 1
+        assert await corrections.record(db, **_parts("barn_age", retry_key="ba_1")) == age
     run_db(check)
 
 
