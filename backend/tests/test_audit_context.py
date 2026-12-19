@@ -203,6 +203,8 @@ INVALID = [
     ("authority with more", {"authority": {"kind": "self", "ref": "a", "extra": 1}}, SUPPORT,
      "authority: needs exactly kind and ref"),
     ("unknown kind", {"authority": {"kind": "system", "ref": "job"}}, SUPPORT, "authority: unknown kind"),
+    ("kind as a list", {"authority": {"kind": ["self"], "ref": "a"}}, SUPPORT, "authority: unknown kind"),
+    ("kind as an object", {"authority": {"kind": {"self": 1}, "ref": "a"}}, SUPPORT, "authority: unknown kind"),
     ("empty ref", {"authority": {"kind": "self", "ref": ""}}, SUPPORT, "authority: ref must be text"),
     ("reason not text", {**GIVEN, "reason": {"text": 5}}, SUPPORT, "reason: needs exactly text, as text"),
     ("reason as a bare string", {**GIVEN, "reason": "why"}, SUPPORT, "reason: needs exactly text, as text"),
