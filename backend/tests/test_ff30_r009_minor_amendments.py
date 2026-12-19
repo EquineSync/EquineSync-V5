@@ -1491,3 +1491,38 @@ def test_an_unconfirmed_copy_of_a_guardian_who_cant_sign_found_absent_keeps_thei
             assert (r.json()["docusign_send"]["guardian_copies_sent"],
                     r.json()["docusign_send"]["guardian_copies_not_sent"]) == (1, 1), r.json()["docusign_send"]
     minor(scenario)
+
+
+def test_a_copy_found_on_an_earlier_text_keeps_the_rest_from_going_on_a_newer_one(minor, ds):  # noqa: F811
+    # CodeRabbit 4986753193 on #2117: the copies of one agreement never go on different texts or modes, but that was
+    # checked before an unconfirmed copy only looked up (its guardian withheld since) was recorded. The send then
+    # posted the other guardian's copy on the template's newer text. The copy found is still recorded, and nothing
+    # new goes.
+    async def scenario(db, as_):
+        send = await second_request(db)
+        ds.create_result = RuntimeError("timed out")
+        assert (await (await as_("mgr")).post(send, json={})).status_code == 502
+        ds.create_result = None
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+        await db[REQUESTS].update_many({fanout.PARENT_FIELD: "req-2"}, {"$set": {"docusign_send.claimed_at": stale}})
+        copies = {c["guardian_user_id"]: c for c in await db[REQUESTS].find({fanout.PARENT_FIELD: "req-2"}, {"_id": 0})
+                  .to_list(None)}
+        assert set(copies) == {"mom", "dad"} and all(c["docusign_send"]["uncertain"] for c in copies.values()), copies
+        await withhold(db, "mom")
+        found_at_docusign(ds, copies["mom"], "env-mom")
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER + "3. New.\n", created_by="mgr",
+                                expected_latest_version=2)
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(send, json={})
+        assert created_for(ds, created) == []   # nothing went on the newer text
+        mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
+        assert mom["provider_envelope_id"] == "env-mom" and mom["docusign_send"]["uncertain"] == [], mom
+        dad = await db[REQUESTS].find_one({"id": copies["dad"]["id"]}, {"_id": 0})
+        assert not dad["provider_envelope_id"] and dad["docusign_send"]["uncertain"] == [], dad
+        assert r.status_code == 200, r.text
+        assert r.json()["docusign_send"]["guardian_copies_not_sent"] == 1, r.json()["docusign_send"]
+        again = await (await as_("mgr")).post(send, json={})
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "agreement_text_changed", again.text
+        assert created_for(ds, created) == []
+    minor(scenario)

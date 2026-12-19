@@ -229,27 +229,36 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     # even when the request's own record never got written (a send that stopped before recording itself), and
     # whoever they went to, including a guardian who no longer passes the guardian check.
     from core import agreement_text_receipts as receipts
-    went = await db[collection].find({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
-                                      "provider_envelope_id": {"$ne": None}},
-                                     {"_id": 0, receipts.ENVELOPE_FIELD: 1, envelopes.SEND_FIELD: 1}).to_list(None)
-    went_modes = {((row.get(envelopes.SEND_FIELD) or {}).get("sent") or {}).get("mode") for row in went} - {None}
-    agreement_mode = (parent.get(FANOUT_FIELD) or {}).get("mode") or (sorted(went_modes)[0] if went_modes else None)
-    if missing and went and new_envelope_refused is None:
+
+    async def copies_that_went():
+        went = await db[collection].find({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
+                                          "provider_envelope_id": {"$ne": None}},
+                                         {"_id": 0, receipts.ENVELOPE_FIELD: 1, envelopes.SEND_FIELD: 1}).to_list(None)
+        modes = {((row.get(envelopes.SEND_FIELD) or {}).get("sent") or {}).get("mode") for row in went} - {None}
+        return went, modes, (parent.get(FANOUT_FIELD) or {}).get("mode") or (sorted(modes)[0] if modes else None)
+
+    def disagreement(went, went_modes, mode) -> Optional[envelopes.SendRefused]:
         # Sending the rest of one agreement's copies keeps to what the first ones were: never test and live copies
         # of one agreement, and never a different text from the one the other guardians were sent. (With new copies
         # refused, nothing new is sent: a copy found is recorded with what its own attempt sent.)
-        if (went_modes | ({agreement_mode} if agreement_mode else set())) - {send_mode}:
-            raise envelopes.SendRefused(409, "send_mode_changed",
-                                        "This agreement's copies were sent in another mode (test or live), so the "
-                                        "rest can't be sent from it now. A new request sends it to every verified "
-                                        "guardian in the current mode.")
+        if (went_modes | ({mode} if mode else set())) - {send_mode}:
+            return envelopes.SendRefused(409, "send_mode_changed",
+                                         "This agreement's copies were sent in another mode (test or live), so the "
+                                         "rest can't be sent from it now. A new request sends it to every verified "
+                                         "guardian in the current mode.")
         versions = {str((row.get(receipts.ENVELOPE_FIELD) or {}).get("version_id")) for row in went
                     if (row.get(receipts.ENVELOPE_FIELD) or {}).get("version_id")}
         if versions and versions != {str(text_row["id"])}:
-            raise envelopes.SendRefused(409, "agreement_text_changed",
-                                        "This agreement's text has changed since its copies were sent, so the rest "
-                                        "can't be sent from this request. A new request sends the current text to "
-                                        "every verified guardian, so those who already received a copy get it again.")
+            return envelopes.SendRefused(409, "agreement_text_changed",
+                                         "This agreement's text has changed since its copies were sent, so the rest "
+                                         "can't be sent from this request. A new request sends the current text to "
+                                         "every verified guardian, so those who already received a copy get it again.")
+        return None
+    went, went_modes, agreement_mode = await copies_that_went()
+    if missing and went and new_envelope_refused is None:
+        conflict = disagreement(went, went_modes, agreement_mode)
+        if conflict is not None:
+            raise conflict
     quiet = [g for g in dict.fromkeys(lookup_only) if g and g not in guardians]
     held = {}   # a guardian here whose account can't sign: their refusal stands if DocuSign has no copy of theirs
     for gid in missing:
@@ -290,6 +299,22 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         sent.append(gid)
         new.append(gid)
         looked_up.append(gid)
+    # A copy recorded just now went too: the rest keep to its mode and text, checked again before any is posted
+    # (CodeRabbit 4986753193 on #2117). They disagree, and no new copy goes: each is only looked up, as with new copies
+    # refused. Raising instead would leave the request unwritten and a copy found ended never settled.
+    conflict = None
+    if looked_up:
+        went, went_modes, agreement_mode = await copies_that_went()
+        if rows and new_envelope_refused is None:
+            conflict = disagreement(went, went_modes, agreement_mode)
+    if conflict is not None:
+        for gid, signers in list(rows):
+            earlier = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
+                                                    {"_id": 0, f"{envelopes.SEND_FIELD}.uncertain": 1})
+            if not ((earlier or {}).get(envelopes.SEND_FIELD) or {}).get("uncertain"):
+                rows.remove((gid, signers))
+                refused[gid] = conflict.code
+                errors[gid] = conflict
     # A send that stalled past its claim may find its request voided since (an amendment's draft, as not sent:
     # CodeRabbit's review 6403331752 on #2095, its finding on parent-level cancellation). Before each copy, and again by
     # docusign_envelopes.send once the copy's attempt is written and before anything is posted, the request is read:
@@ -313,7 +338,8 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             # and the refusal stands (docusign_envelopes.send, ``refused``; CodeRabbit on #2095).
             await envelopes.send(db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
                                  send_mode=send_mode, extra_update={}, env=env, new_envelope_refused=new_envelope_refused,
-                                 refused=new_envelope_refused if text_row is None else None, fence=still_open)
+                                 refused=conflict or (new_envelope_refused if text_row is None else None),
+                                 fence=still_open)
             sent.append(gid)
             new.append(gid)
         except Stopped:
