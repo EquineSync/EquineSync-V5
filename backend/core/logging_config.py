@@ -27,6 +27,11 @@ from core.config import is_production
 
 # ---------------------------------------------------------------- context vars
 request_id_var: contextvars.ContextVar = contextvars.ContextVar("request_id", default=None)
+# FF-43-R004 (the lead, 19 Dec 2026): the id that ties one request's audit rows together (context.correlation_id with
+# IDENTITY_FEATURES=audit_context). RequestContextMiddleware makes a fresh one on every request and never takes it from
+# a header: X-Request-ID is chosen by the caller, which is fine for logs, but in an audit row it would let a caller
+# link its own rows to someone else's request.
+audit_correlation_var: contextvars.ContextVar = contextvars.ContextVar("audit_correlation_id", default=None)
 user_id_var: contextvars.ContextVar = contextvars.ContextVar("user_id", default=None)
 barn_id_var: contextvars.ContextVar = contextvars.ContextVar("barn_id", default=None)
 # F-28-2: the caller's role, so a log read can answer "which role called this route".

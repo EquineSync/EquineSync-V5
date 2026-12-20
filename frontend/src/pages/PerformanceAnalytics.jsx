@@ -123,7 +123,7 @@ export default function PerformanceAnalytics() {
         <Empty>
           <BarChart3 strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No performance data yet</div>
-          <div className="text-sm text-equine-inkMuted">Log rides, plans, shows, or GPS tracks to populate analytics.</div>
+          <div className="text-sm text-equine-inkMuted">Log rides, plans, or shows to populate analytics.</div>
         </Empty>
       ) : (
         <>
@@ -132,7 +132,7 @@ export default function PerformanceAnalytics() {
             <Metric label="Avg rating" value={analytics.averageRating ? analytics.averageRating.toFixed(1) : "—"} />
             <Metric label="Active goals" value={analytics.activePlans} />
             <Metric label="Accepted shows" value={analytics.acceptedShows} />
-            <Metric label="GPS miles" value={analytics.rideMiles.toFixed(1)} />
+            <Metric label="Miles Ridden" value={analytics.rideMiles.toFixed(1)} />
           </div>
 
           <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">
@@ -178,7 +178,7 @@ export default function PerformanceAnalytics() {
                         <div className="min-w-0">
                           <div className="font-display text-2xl text-equine-ink truncate">{row.horse}</div>
                           <div className="text-sm text-equine-inkMuted">
-                            {row.sessions} sessions - {row.competitions} shows - {row.miles.toFixed(1)} GPS miles
+                            {row.sessions} sessions - {row.competitions} shows - {row.miles.toFixed(1)} miles
                           </div>
                         </div>
                         <StatusPill tone="neutral">{row.averageRating ? `${row.averageRating.toFixed(1)}/10` : "unrated"}</StatusPill>
