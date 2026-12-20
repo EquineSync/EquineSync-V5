@@ -108,14 +108,14 @@ function formWrite(key, entry, onWrite, onChanged) {
 }
 
 function Notice({ text }) {
-  return <div className="mt-2 text-[12.5px] text-equinesync-graphite/85" role="status">{text || ""}</div>;
+  return <div className="mt-2 text-[14px] text-equinesync-graphite/85" role="status">{text || ""}</div>;
 }
 function Problem({ text }) {
-  return text ? <div className="mt-2 text-[12.5px] font-medium text-equinesync-graphite" role="alert">{text}</div> : null;
+  return text ? <div className="mt-2 text-[14px] font-medium text-equinesync-graphite" role="alert">{text}</div> : null;
 }
-const input = "w-full border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[13px] disabled:opacity-60";
-const button = "px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px] disabled:opacity-50";
-const label = "block text-[12px] text-equinesync-graphite/75 mb-1";
+const input = "w-full border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[14px] disabled:opacity-60";
+const button = "px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[14px] disabled:opacity-50";
+const label = "block text-[14px] text-equinesync-graphite/75 mb-1";
 const reasonProblem = (reason) => {
   const length = (reason || "").trim().length;
   return length < 10 || length > 500 ? "The reason needs 10 to 500 characters." : null;
@@ -183,8 +183,8 @@ function GrantForm({ entry, onWrite, onChanged }) {
   return (
     <form className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-free-periods-grant"
           onSubmit={(event) => event.preventDefault()}>
-      <div className="text-[13.5px] text-equinesync-graphite mb-1">Give a Free Period</div>
-      <div className="text-[12px] text-equinesync-graphite/65 mb-3">
+      <div className="text-[14px] text-equinesync-graphite mb-1">Give a Free Period</div>
+      <div className="text-[14px] text-equinesync-graphite/70 mb-3">
         A barn plan or a trainer plan, free until the end you choose. The reason is kept in the billing log.
       </div>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -197,12 +197,12 @@ function GrantForm({ entry, onWrite, onChanged }) {
         <fieldset disabled={locked || kept.reviewing}>
           <legend className={label}>Give it to</legend>
           {!trainer && (
-            <label className="block text-[13px] text-equinesync-graphite/85">
+            <label className="block text-[14px] text-equinesync-graphite/85">
               <input type="radio" name="free-period-to" value="barn" checked={to === "barn"} onChange={field("to")} className="mr-2" />
               A barn (its id)
             </label>
           )}
-          <label className="block text-[13px] text-equinesync-graphite/85">
+          <label className="block text-[14px] text-equinesync-graphite/85">
             <input type="radio" name="free-period-to" value="user" checked={to === "user"} onChange={field("to")} className="mr-2" />
             {trainer ? "A trainer (their user id)" : "A barn owner with no barn yet (their user id)"}
           </label>
@@ -224,7 +224,7 @@ function GrantForm({ entry, onWrite, onChanged }) {
         </div>
       </div>
       {kept.reviewing && (
-        <div className="mt-3 text-[13px] text-equinesync-graphite/85">
+        <div className="mt-3 text-[14px] text-equinesync-graphite/85">
           {planLabel(body.plan_tier_code)} for {body.user_id ? `user ${body.user_id}` : `barn ${body.barn_id}`}, ending {utc(body.ends_at)}.
         </div>
       )}
@@ -255,7 +255,7 @@ function EndDateForm({ period, entry, onWrite, onChanged }) {
   return (
     <form className="mt-4 border-t border-equinesync-graphite/10 pt-3" data-testid="admin-billing-free-periods-end-date"
           onSubmit={(event) => event.preventDefault()}>
-      <div className="text-[13px] text-equinesync-graphite mb-2">Move Its End</div>
+      <div className="text-[14px] text-equinesync-graphite mb-2">Move Its End</div>
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <label className={label} htmlFor={`free-period-new-end-${period.id}`}>New end (UTC)</label>
@@ -269,7 +269,7 @@ function EndDateForm({ period, entry, onWrite, onChanged }) {
         </div>
       </div>
       {kept.reviewing && (
-        <div className="mt-3 text-[13px] text-equinesync-graphite/85">
+        <div className="mt-3 text-[14px] text-equinesync-graphite/85">
           {period.state === "in_force" ? `From ${utc(period.ends_at)} to ${utc(body.ends_at)}.`
             : `It reopens: its end, ${utc(period.ends_at)}, has passed. The new end is ${utc(body.ends_at)}.`}
         </div>
@@ -303,13 +303,13 @@ function EndForm({ period, entry, onWrite, onChanged }) {
   return (
     <form className="mt-4 border-t border-equinesync-graphite/10 pt-3" data-testid="admin-billing-free-periods-end"
           onSubmit={(event) => event.preventDefault()}>
-      <div className="text-[13px] text-equinesync-graphite mb-2">End It Now</div>
+      <div className="text-[14px] text-equinesync-graphite mb-2">End It Now</div>
       <label className={label} htmlFor={`free-period-end-reason-${period.id}`}>Reason</label>
       <input id={`free-period-end-reason-${period.id}`} className={input} value={fields.reason || ""} maxLength={500}
              disabled={locked || kept.reviewing}
              onChange={(event) => write.set({ fields: { ...fields, reason: event.target.value }, problem: null })} />
       {kept.reviewing && (
-        <div className="mt-3 text-[13px] text-equinesync-graphite/85">
+        <div className="mt-3 text-[14px] text-equinesync-graphite/85">
           {period.state === "in_force" ? `It ends now, not at ${utc(period.ends_at)}.`
             : `Its end, ${utc(period.ends_at)}, has already passed. This records it as ended now.`}
         </div>
@@ -337,18 +337,18 @@ function Record({ id, writer, writes, onWrite, changes, onChanged, onClose }) {
   }, [id, reloads, changes]);
   const shown = read && read.id === id ? read : null;
   const period = shown?.data?.free_period;
-  const th = "text-left text-[11px] uppercase tracking-wider text-equinesync-graphite/55 font-medium px-3 py-2";
-  const td = "px-3 py-2 text-[13px] text-equinesync-graphite/85 align-top";
+  const th = "text-left text-[14px] uppercase tracking-wider text-equinesync-graphite/70 font-medium px-3 py-2";
+  const td = "px-3 py-2 text-[14px] text-equinesync-graphite/85 align-top";
 
   return (
     <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-free-periods-detail">
       <div className="flex items-center justify-between mb-2">
-        <h2 ref={title} tabIndex={-1} className="text-[13.5px] font-medium text-equinesync-graphite outline-none">
+        <h2 ref={title} tabIndex={-1} className="text-[14px] font-medium text-equinesync-graphite outline-none">
           {period ? `${planLabel(period.plan_tier_code)} · ${holderOf(period)}` : id}
         </h2>
-        <button type="button" className="text-[12px] underline" onClick={onClose}>Close</button>
+        <button type="button" className="text-[14px] underline" onClick={onClose}>Close</button>
       </div>
-      {!shown && <div className="text-[13px] text-equinesync-graphite/60">Loading…</div>}
+      {!shown && <div className="text-[14px] text-equinesync-graphite/70">Loading…</div>}
       {shown?.error && (
         <div>
           <Problem text={shown.error} />
@@ -357,23 +357,23 @@ function Record({ id, writer, writes, onWrite, changes, onChanged, onClose }) {
       )}
       {period && (
         <>
-          <div className="text-[13px] text-equinesync-graphite/85">{said(period)}</div>
+          <div className="text-[14px] text-equinesync-graphite/85">{said(period)}</div>
           {ended(period) && period.comp_end_reason && (
-            <div className="text-[12.5px] text-equinesync-graphite/70">Why it was ended: {period.comp_end_reason}</div>
+            <div className="text-[14px] text-equinesync-graphite/70">Why it was ended: {period.comp_end_reason}</div>
           )}
-          <div className="mt-1 text-[13px] text-equinesync-graphite/85">
+          <div className="mt-1 text-[14px] text-equinesync-graphite/85">
             Given by {period.comped_by || "an administrator"} on {utc(period.comped_at)}
             {period.owner_user_id && period.owner_user_id !== period.barn_id ? ` · held by user ${period.owner_user_id}` : ""}
           </div>
-          {period.comp_reason && <div className="text-[12.5px] text-equinesync-graphite/70">Why: {period.comp_reason}</div>}
+          {period.comp_reason && <div className="text-[14px] text-equinesync-graphite/70">Why: {period.comp_reason}</div>}
           {period.payment_gate_note && (
-            <div className="mt-3 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost px-3 py-2 text-[13px] text-equinesync-graphite"
+            <div className="mt-3 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost px-3 py-2 text-[14px] text-equinesync-graphite"
                  data-testid="admin-billing-free-periods-gate-note">{period.payment_gate_note}</div>
           )}
           {period.payment_gate_covers === null && (
-            <div className="mt-3 text-[12.5px] text-equinesync-graphite/70">Whether the payment gate covers this account could not be read.</div>
+            <div className="mt-3 text-[14px] text-equinesync-graphite/70">Whether the payment gate covers this account could not be read.</div>
           )}
-          <div className="mt-4 text-[12.5px] text-equinesync-graphite/70 mb-1">History</div>
+          <div className="mt-4 text-[14px] text-equinesync-graphite/70 mb-1">History</div>
           <AdminTableScroll label="Free period history">
             <table className="w-full">
               <thead><tr><th className={th}>When</th><th className={th}>What</th><th className={th}>End</th><th className={th}>By</th><th className={th}>Reason</th></tr></thead>
@@ -393,7 +393,7 @@ function Record({ id, writer, writes, onWrite, changes, onChanged, onClose }) {
             </table>
           </AdminTableScroll>
           {shown.data.history_complete === false && (
-            <div className="mt-2 text-[12.5px] text-equinesync-graphite/70">Only the first 500 entries are shown.</div>
+            <div className="mt-2 text-[14px] text-equinesync-graphite/70">Only the first 500 entries are shown.</div>
           )}
           {writer && ended(period) && writes[`${period.id}|end`]?.notice && (
             <div className="mt-3"><Notice text={writes[`${period.id}|end`].notice} /></div>
@@ -439,27 +439,27 @@ export default function FreePeriodsTab({ writes, onWrite, changes, onChanged }) 
 
   if (list?.off) {
     return (
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 text-[13px] text-equinesync-graphite/85"
+      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 text-[14px] text-equinesync-graphite/85"
            data-testid="admin-billing-free-periods-off">
         Free periods are switched off on this server (FINANCE_FEATURES=free_period). Nothing here can be read or given.
       </div>
     );
   }
   const items = list?.items || [];
-  const th = "text-left text-[11px] uppercase tracking-wider text-equinesync-graphite/55 font-medium px-4 py-3";
-  const td = "px-4 py-3 text-[13px] text-equinesync-graphite/85 align-top";
+  const th = "text-left text-[14px] uppercase tracking-wider text-equinesync-graphite/70 font-medium px-4 py-3";
+  const td = "px-4 py-3 text-[14px] text-equinesync-graphite/85 align-top";
 
   return (
     <div data-testid="admin-billing-free-periods">
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3">
         <div className="min-w-[180px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1" htmlFor="free-period-state">State</label>
-          <select id="free-period-state" value={state} className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1" htmlFor="free-period-state">State</label>
+          <select id="free-period-state" value={state} className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
                   onChange={(event) => { setPages([null]); setState(event.target.value); }}>
             {STATES.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
           </select>
         </div>
-        <div className="text-[12px] text-equinesync-graphite/65 ml-auto max-w-md">
+        <div className="text-[14px] text-equinesync-graphite/70 ml-auto max-w-md">
           Newest end first. Ends are shown in UTC.
         </div>
       </div>
@@ -470,7 +470,7 @@ export default function FreePeriodsTab({ writes, onWrite, changes, onChanged }) 
         <GrantForm entry={writes.grant} onWrite={onWrite} onChanged={onChanged} />
       )}
       {!writer && (
-        <div className="mb-4 text-[12.5px] text-equinesync-graphite/70" data-testid="admin-billing-free-periods-read-only">
+        <div className="mb-4 text-[14px] text-equinesync-graphite/70" data-testid="admin-billing-free-periods-read-only">
           Only a super admin can give, change or end a free period.
         </div>
       )}
@@ -481,12 +481,12 @@ export default function FreePeriodsTab({ writes, onWrite, changes, onChanged }) 
           <button type="button" className={`${button} mt-2`} onClick={() => { setList(null); setReloads((n) => n + 1); }}>Try again</button>
         </div>
       )}
-      {!list && <div className="text-[13px] text-equinesync-graphite/60 mb-4">Loading…</div>}
+      {!list && <div className="text-[14px] text-equinesync-graphite/70 mb-4">Loading…</div>}
 
       {list && !list.error && (
         <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden mb-4">
           {items.length === 0 ? (
-            <div className="p-10 text-center text-[13px] text-equinesync-graphite/60">No free periods match.</div>
+            <div className="p-10 text-center text-[14px] text-equinesync-graphite/70">No free periods match.</div>
           ) : (
             <AdminTableScroll label="Free periods table">
               <table className="w-full">
@@ -501,19 +501,19 @@ export default function FreePeriodsTab({ writes, onWrite, changes, onChanged }) 
                                       label={`${holderOf(period)}, ${planLabel(period.plan_tier_code)}, ${stateLabel(period)}`}>
                           <span className="underline">{holderOf(period)}</span>
                         </AdminRowOpen>
-                        <div className="text-[11.5px] text-equinesync-graphite/55 font-mono">{period.id}</div>
+                        <div className="text-[14px] text-equinesync-graphite/70 font-mono">{period.id}</div>
                       </td>
                       <td className={td}>{planLabel(period.plan_tier_code)}</td>
                       <td className={`${td} whitespace-nowrap`}>{utc(period.ends_at)}</td>
                       <td className={td}>{stateLabel(period)}</td>
-                      <td className={td}>{utc(period.comped_at)}<div className="text-[11.5px] text-equinesync-graphite/55">{period.comped_by || ""}</div></td>
+                      <td className={td}>{utc(period.comped_at)}<div className="text-[14px] text-equinesync-graphite/70">{period.comped_by || ""}</div></td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </AdminTableScroll>
           )}
-          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-end gap-2 text-[11.5px]">
+          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-end gap-2 text-[14px]">
             <button type="button" className={button} disabled={pages.length === 1}
                     onClick={() => setPages((all) => all.slice(0, -1))}>Previous</button>
             <button type="button" className={button} disabled={!list.next}

@@ -56,7 +56,7 @@ const Tile = ({ label, value, testid }) => (
     data-testid={testid}
     className="rounded-lg border border-equinesync-graphite/10 bg-equinesync-frost px-3 py-2.5"
   >
-    <div className="text-[9.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55">{label}</div>
+    <div className="text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70">{label}</div>
     <div className="mt-1 font-display text-lg text-equinesync-graphite font-medium leading-tight">
       {value ?? "—"}
     </div>
@@ -66,7 +66,7 @@ const Tile = ({ label, value, testid }) => (
 const DisabledBadge = () => (
   <span
     data-testid="facility-disabled-badge"
-    className="inline-flex items-center gap-1.5 rounded-full bg-equinesync-lilac/30 px-2.5 py-0.5 text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/80 border border-equinesync-lilac/40"
+    className="inline-flex items-center gap-1.5 rounded-full bg-equinesync-lilac/30 px-2.5 py-0.5 text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/80 border border-equinesync-lilac/40"
   >
     <span className="w-1.5 h-1.5 rounded-full bg-equinesync-lilac" />
     Disabled
@@ -114,8 +114,8 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
     }
   };
 
-  const labelCls = "block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1";
-  const inputCls = "w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px] focus:outline-none focus:border-equinesync-slate";
+  const labelCls = "block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1";
+  const inputCls = "w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px] focus:outline-none focus:border-equinesync-slate";
 
   return (
     <div className="space-y-3" data-testid="facility-edit-drawer">
@@ -153,7 +153,7 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
                   rows={3} className={`${inputCls} resize-y`} value={form.notes} onChange={change("notes")} />
       </div>
       {localErr && (
-        <div className="text-[12.5px] text-equinesync-graphite/75 bg-equinesync-frost border border-equinesync-graphite/15 rounded-lg p-2.5"
+        <div className="text-[14px] text-equinesync-graphite/75 bg-equinesync-frost border border-equinesync-graphite/15 rounded-lg p-2.5"
              data-testid="facility-edit-error">{localErr}</div>
       )}
       <div className="flex gap-2 pt-1">
@@ -161,14 +161,14 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
                 data-testid="facility-edit-save-btn"
                 disabled={saving || editor.disabled}
                 onClick={submit}
-                className="px-4 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[12.5px] tracking-[0.18em] uppercase disabled:opacity-50">
+                className="px-4 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[14px] tracking-[0.18em] uppercase disabled:opacity-50">
           {saving ? "Saving…" : "Save changes"}
         </button>
         <button type="button"
                 data-testid="facility-edit-cancel-btn"
                 onClick={()=>editor.guardLeave(onCancel)}
                 disabled={saving || editor.disabled}
-                className="px-4 py-2 rounded-lg border border-equinesync-graphite/15 text-equinesync-graphite text-[12.5px] tracking-[0.18em] uppercase">
+                className="px-4 py-2 rounded-lg border border-equinesync-graphite/15 text-equinesync-graphite text-[14px] tracking-[0.18em] uppercase">
           Cancel
         </button>
       </div>
@@ -205,11 +205,11 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
     <div className="fixed inset-0 z-50 bg-equinesync-graphite/50 flex items-center justify-center p-6"
          data-testid="facility-disable-dialog">
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 w-full max-w-md p-5">
-        <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">Confirm soft-disable</div>
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">Confirm soft-disable</div>
         <h3 className="font-display text-xl text-equinesync-graphite font-medium mt-1.5">
           Disable this facility?
         </h3>
-        <p className="mt-2 text-[12.5px] text-equinesync-graphite/70">
+        <p className="mt-2 text-[14px] text-equinesync-graphite/70">
           Members of this facility will lose access to product routes immediately.
           Subscription, billing, and invoice records are not deleted; this is
           a reversible soft-disable.
@@ -217,14 +217,14 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
         <CareEditorStatus editor={editor} />
         <div className="mt-4 space-y-3">
           <div>
-            <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">
+            <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">
               Reason category
             </label>
             <select disabled={editor.disabled}
               data-testid="facility-disable-reason-category"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+              className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
             >
               <option value="">Select a reason…</option>
               {REASON_CATEGORIES.map((r) => (
@@ -233,8 +233,8 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
             </select>
           </div>
           <div>
-            <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">
-              Details <span className="text-equinesync-graphite/40">(optional, internal-only, max 200)</span>
+            <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">
+              Details <span className="text-equinesync-graphite/70">(optional, internal-only, max 200)</span>
             </label>
             <textarea disabled={editor.disabled}
               data-testid="facility-disable-reason-details"
@@ -242,12 +242,12 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
               maxLength={200}
               value={details}
               onChange={(e) => setDetails(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px] resize-y"
+              className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px] resize-y"
             />
           </div>
         </div>
         {localErr && (
-          <div className="mt-3 text-[12.5px] text-equinesync-graphite/75 bg-equinesync-frost border border-equinesync-graphite/15 rounded-lg p-2.5"
+          <div className="mt-3 text-[14px] text-equinesync-graphite/75 bg-equinesync-frost border border-equinesync-graphite/15 rounded-lg p-2.5"
                data-testid="facility-disable-error">{localErr}</div>
         )}
         <div className="mt-5 flex gap-2 justify-end">
@@ -255,14 +255,14 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
                   data-testid="facility-disable-cancel-btn"
                   disabled={busy || editor.disabled}
                   onClick={()=>editor.guardLeave(onCancel)}
-                  className="px-4 py-2 rounded-lg border border-equinesync-graphite/15 text-equinesync-graphite text-[12.5px] tracking-[0.18em] uppercase">
+                  className="px-4 py-2 rounded-lg border border-equinesync-graphite/15 text-equinesync-graphite text-[14px] tracking-[0.18em] uppercase">
             Cancel
           </button>
           <button type="button"
                   data-testid="facility-disable-confirm-btn"
                   disabled={busy || editor.disabled}
                   onClick={submit}
-                  className="px-4 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[12.5px] tracking-[0.18em] uppercase disabled:opacity-50">
+                  className="px-4 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[14px] tracking-[0.18em] uppercase disabled:opacity-50">
             {busy ? "Disabling…" : "Disable facility"}
           </button>
         </div>
@@ -291,17 +291,17 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
     <div className="fixed inset-0 z-50 bg-equinesync-graphite/50 flex items-center justify-center p-6"
          data-testid="facility-reenable-dialog">
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 w-full max-w-md p-5">
-        <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">Confirm re-enable</div>
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">Confirm re-enable</div>
         <h3 className="font-display text-xl text-equinesync-graphite font-medium mt-1.5">
           Re-enable this facility?
         </h3>
-        <p className="mt-2 text-[12.5px] text-equinesync-graphite/70">
+        <p className="mt-2 text-[14px] text-equinesync-graphite/70">
           Members will regain access to all product routes immediately.
           Historical disabled-at / disabled-by records are preserved for audit.
         </p>
         <CareEditorStatus editor={editor} />
         {localErr && (
-          <div className="mt-3 text-[12.5px] text-equinesync-graphite/75 bg-equinesync-frost border border-equinesync-graphite/15 rounded-lg p-2.5"
+          <div className="mt-3 text-[14px] text-equinesync-graphite/75 bg-equinesync-frost border border-equinesync-graphite/15 rounded-lg p-2.5"
                data-testid="facility-reenable-error">{localErr}</div>
         )}
         <div className="mt-5 flex gap-2 justify-end">
@@ -309,14 +309,14 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
                   data-testid="facility-reenable-cancel-btn"
                   disabled={busy || editor.disabled}
                   onClick={()=>editor.guardLeave(onCancel)}
-                  className="px-4 py-2 rounded-lg border border-equinesync-graphite/15 text-equinesync-graphite text-[12.5px] tracking-[0.18em] uppercase">
+                  className="px-4 py-2 rounded-lg border border-equinesync-graphite/15 text-equinesync-graphite text-[14px] tracking-[0.18em] uppercase">
             Cancel
           </button>
           <button type="button"
                   data-testid="facility-reenable-confirm-btn"
                   disabled={busy || editor.disabled}
                   onClick={submit}
-                  className="px-4 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[12.5px] tracking-[0.18em] uppercase disabled:opacity-50">
+                  className="px-4 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[14px] tracking-[0.18em] uppercase disabled:opacity-50">
             {busy ? "Re-enabling…" : "Re-enable facility"}
           </button>
         </div>
@@ -389,7 +389,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
       <aside className="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto">
         <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
-            <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
+            <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               Facility detail
             </div>
             <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate flex items-center gap-2">
@@ -400,7 +400,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
           <button
             type="button"
             onClick={()=>requestRecoveryLeave(onClose)}
-            className="text-equinesync-graphite/40 hover:text-equinesync-graphite"
+            className="text-equinesync-graphite/70 hover:text-equinesync-graphite"
             data-testid="admin-facility-drawer-close"
             aria-label="Close"
           >
@@ -414,14 +414,14 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
               {[0,1,2].map((i) => <div key={i} className="h-16 bg-equinesync-graphite/5 rounded animate-pulse" />)}
             </div>
           )}
-          {err && <div className="text-[13px] text-equinesync-graphite/70" data-testid="admin-facility-drawer-error">{err}</div>}
+          {err && <div className="text-[14px] text-equinesync-graphite/70" data-testid="admin-facility-drawer-error">{err}</div>}
 
           {b && (
             <>
               {/* Profile / edit */}
               <section data-testid="admin-facility-drawer-profile">
                 <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55">
+                  <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70">
                     <Building2 className="w-3 h-3" />Profile
                   </div>
                   {canWrite && !editMode && (
@@ -429,7 +429,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
                       type="button"
                       onClick={() => setEditMode(true)}
                       data-testid="facility-edit-btn"
-                      className="inline-flex items-center gap-1 text-[11.5px] tracking-[0.16em] uppercase text-equinesync-graphite/70 hover:text-equinesync-graphite border border-equinesync-graphite/15 rounded-lg px-2.5 py-1"
+                      className="inline-flex items-center gap-1 text-[14px] tracking-[0.16em] uppercase text-equinesync-graphite/70 hover:text-equinesync-graphite border border-equinesync-graphite/15 rounded-lg px-2.5 py-1"
                     >
                       <Pencil className="w-3 h-3" /> Edit
                     </button>
@@ -437,14 +437,14 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
                 </div>
 
                 {!editMode ? (
-                  <div className="rounded-lg bg-equinesync-frost p-3 text-[13px] text-equinesync-graphite space-y-1">
-                    <div><span className="text-equinesync-graphite/55">ID:</span> {b.id}</div>
-                    {b.contact_email && <div><span className="text-equinesync-graphite/55">Contact:</span> {b.contact_email}</div>}
-                    {b.phone && <div><span className="text-equinesync-graphite/55">Phone:</span> {b.phone}</div>}
-                    {b.address && <div><span className="text-equinesync-graphite/55">Address:</span> {b.address}</div>}
-                    {b.timezone && <div><span className="text-equinesync-graphite/55">Timezone:</span> {b.timezone}</div>}
-                    {b.notes && <div><span className="text-equinesync-graphite/55">Notes:</span> {b.notes}</div>}
-                    <div className="text-[11.5px] text-equinesync-graphite/55 pt-1">
+                  <div className="rounded-lg bg-equinesync-frost p-3 text-[14px] text-equinesync-graphite space-y-1">
+                    <div><span className="text-equinesync-graphite/70">ID:</span> {b.id}</div>
+                    {b.contact_email && <div><span className="text-equinesync-graphite/70">Contact:</span> {b.contact_email}</div>}
+                    {b.phone && <div><span className="text-equinesync-graphite/70">Phone:</span> {b.phone}</div>}
+                    {b.address && <div><span className="text-equinesync-graphite/70">Address:</span> {b.address}</div>}
+                    {b.timezone && <div><span className="text-equinesync-graphite/70">Timezone:</span> {b.timezone}</div>}
+                    {b.notes && <div><span className="text-equinesync-graphite/70">Notes:</span> {b.notes}</div>}
+                    <div className="text-[14px] text-equinesync-graphite/70 pt-1">
                       Created {formatTs(b.created_at)}
                     </div>
                   </div>
@@ -464,7 +464,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
                   data-testid="facility-status-banner"
                   className="rounded-lg border border-equinesync-graphite/10 bg-white p-3 flex items-center justify-between gap-3"
                 >
-                  <div className="text-[12.5px] text-equinesync-graphite/75">
+                  <div className="text-[14px] text-equinesync-graphite/75">
                     {isDisabled
                       ? "This facility is currently disabled. Members cannot access product routes."
                       : "This facility is active. Members can access product routes."}
@@ -474,7 +474,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
                       type="button"
                       onClick={() => setShowReenable(true)}
                       data-testid="facility-reenable-btn"
-                      className="inline-flex items-center gap-1 text-[11.5px] tracking-[0.16em] uppercase text-equinesync-graphite border border-equinesync-graphite/15 rounded-lg px-3 py-1.5"
+                      className="inline-flex items-center gap-1 text-[14px] tracking-[0.16em] uppercase text-equinesync-graphite border border-equinesync-graphite/15 rounded-lg px-3 py-1.5"
                     >
                       <RotateCcw className="w-3 h-3" /> Re-enable
                     </button>
@@ -483,7 +483,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
                       type="button"
                       onClick={() => setShowDisable(true)}
                       data-testid="facility-disable-btn"
-                      className="inline-flex items-center gap-1 text-[11.5px] tracking-[0.16em] uppercase text-equinesync-graphite border border-equinesync-graphite/15 rounded-lg px-3 py-1.5"
+                      className="inline-flex items-center gap-1 text-[14px] tracking-[0.16em] uppercase text-equinesync-graphite border border-equinesync-graphite/15 rounded-lg px-3 py-1.5"
                     >
                       <Power className="w-3 h-3" /> Disable
                     </button>
@@ -492,7 +492,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
               )}
 
               <section data-testid="admin-facility-drawer-subscription">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <CreditCard className="w-3 h-3" />Subscription summary
                 </div>
                 {sub ? (
@@ -505,12 +505,12 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
                     <Tile label="Trial ends" value={sub.trial_end ? formatTs(sub.trial_end) : "—"} testid="admin-facility-sub-trial" />
                   </div>
                 ) : (
-                  <div className="text-[12.5px] text-equinesync-graphite/50">No subscription on file.</div>
+                  <div className="text-[14px] text-equinesync-graphite/70">No subscription on file.</div>
                 )}
               </section>
 
               <section data-testid="admin-facility-drawer-usage">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <Heart className="w-3 h-3" />Usage
                 </div>
                 <div className="grid grid-cols-2 gap-2.5">
@@ -528,20 +528,20 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
               </section>
 
               <section data-testid="admin-facility-drawer-audit">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <History className="w-3 h-3" />Recent admin activity
                 </div>
                 {data?.recent_activity?.length ? (
                   <ul className="space-y-1.5">
                     {data.recent_activity.map((a, i) => (
-                      <li key={a.id || `${a.action}-${i}`} className="text-[12px] text-equinesync-graphite/75">
+                      <li key={a.id || `${a.action}-${i}`} className="text-[14px] text-equinesync-graphite/75">
                         <span className="text-equinesync-graphite font-medium">{a.action}</span>{" "}
                         · {formatTs(a.ts)} <AuditOutcomePill outcome={a.outcome} />
                       </li>
                     ))}
                   </ul>
                 ) : (
-                  <div className="text-[12.5px] text-equinesync-graphite/50">No recent admin activity for this facility.</div>
+                  <div className="text-[14px] text-equinesync-graphite/70">No recent admin activity for this facility.</div>
                 )}
               </section>
             </>

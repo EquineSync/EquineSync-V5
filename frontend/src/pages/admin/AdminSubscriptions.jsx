@@ -90,11 +90,11 @@ export default function AdminSubscriptions() {
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-subscriptions-page">
       <div className="mb-6">
-        <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           Admin Portal · Subscriptions
         </div>
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Subscription roster</h1>
-        <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
+        <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
           Read-only Phase 15 subscriptions. Stripe IDs are omitted by design.
           Mutations (cancel / refund / comp) are deferred to a separately-gated phase.
         </p>
@@ -103,54 +103,54 @@ export default function AdminSubscriptions() {
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
            data-testid="admin-subscriptions-filters">
         <div className="flex-1 min-w-[220px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Search</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Search</label>
           <input
             type="text"
             value={q}
             onChange={(e) => { setCursor(0); setQ(e.target.value); }}
             placeholder="Facility name"
             data-testid="admin-subscriptions-search"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost text-[13px] focus:outline-none focus:border-equinesync-slate"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost text-[14px] focus:outline-none focus:border-equinesync-slate"
           />
         </div>
         <div className="min-w-[140px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Status</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Status</label>
           <select
             value={status}
             onChange={(e) => { setCursor(0); setStatus(e.target.value); }}
             data-testid="admin-subscriptions-status-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
           >
             {STATUS_OPTIONS.map((o) => (<option key={o} value={o}>{o || "Any status"}</option>))}
           </select>
         </div>
         <div className="min-w-[140px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Plan</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Plan</label>
           <select
             value={tier}
             onChange={(e) => { setCursor(0); setTier(e.target.value); }}
             data-testid="admin-subscriptions-tier-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
           >
             {TIER_OPTIONS.map((o) => (<option key={o} value={o}>{o ? planLabel(o) : "Any plan"}</option>))}
           </select>
         </div>
         <div className="min-w-[120px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Cycle</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Cycle</label>
           <select
             value={cycle}
             onChange={(e) => { setCursor(0); setCycle(e.target.value); }}
             data-testid="admin-subscriptions-cycle-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
           >
             {CYCLE_OPTIONS.map((o) => (<option key={o} value={o}>{o || "Any cycle"}</option>))}
           </select>
         </div>
-        <div className="text-[11.5px] text-equinesync-graphite/55 ml-auto">{total.toLocaleString()} total</div>
+        <div className="text-[14px] text-equinesync-graphite/70 ml-auto">{total.toLocaleString()} total</div>
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-subscriptions-error">{err}</div>
       )}
 
@@ -161,15 +161,15 @@ export default function AdminSubscriptions() {
           </div>
         )}
         {!loading && items && items.length === 0 && (
-          <div className="p-10 text-center text-[13px] text-equinesync-graphite/50" data-testid="admin-subscriptions-empty">
+          <div className="p-10 text-center text-[14px] text-equinesync-graphite/70" data-testid="admin-subscriptions-empty">
             No subscriptions match the current filters.
           </div>
         )}
         {items && items.length > 0 && (
           <AdminTableScroll label="Subscriptions table">
-          <table className="w-full text-[13px]" data-testid="admin-subscriptions-table">
+          <table className="w-full text-[14px]" data-testid="admin-subscriptions-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
-              <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
+              <tr className="text-left text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">
                 <th className="px-4 py-3 font-medium">Facility</th>
                 <th className="px-4 py-3 font-medium">Plan</th>
                 <th className="px-4 py-3 font-medium">Status</th>
@@ -191,20 +191,20 @@ export default function AdminSubscriptions() {
                   <td className="px-4 py-3">
                     <AdminRowOpen record={s.admin_ref} onOpen={() => setOpenRef(s.admin_ref)}>
                       <span className="block text-equinesync-graphite font-medium">{s.facility_name || s.barn_id || "—"}</span>{" "}
-                      <span className="block text-equinesync-graphite/55 text-[11.5px] font-mono">{s.admin_ref}</span>
+                      <span className="block text-equinesync-graphite/70 text-[14px] font-mono">{s.admin_ref}</span>
                     </AdminRowOpen>
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{s.plan_tier_code || "—"}</td>
                   <td className="px-4 py-3">
-                    {s.status ? <UserStatusBadge value={s.status} /> : <span className="text-equinesync-graphite/35">—</span>}
+                    {s.status ? <UserStatusBadge value={s.status} /> : <span className="text-equinesync-graphite/70">—</span>}
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell" data-testid={`admin-subscriptions-source-${s.admin_ref}`}>
                     {sourceLabel(s)}
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">{s.billing_cycle || "—"}</td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{formatMoney(s.amount_cents)}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden lg:table-cell">{formatTs(s.current_period_end)}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden lg:table-cell">{formatTs(s.trial_end)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/70 hidden lg:table-cell">{formatTs(s.current_period_end)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/70 hidden lg:table-cell">{formatTs(s.trial_end)}</td>
                 </tr>
               ))}
             </tbody>
@@ -212,7 +212,7 @@ export default function AdminSubscriptions() {
           </AdminTableScroll>
         )}
         {items && items.length > 0 && (
-          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
+          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[14px] text-equinesync-graphite/70"
                data-testid="admin-subscriptions-pagination">
             <div>Showing {cursor + 1}–{cursor + items.length} of {total.toLocaleString()}</div>
             <div className="flex gap-2">

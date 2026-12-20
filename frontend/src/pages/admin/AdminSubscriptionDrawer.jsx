@@ -38,7 +38,7 @@ const Tile = ({ label, value, testid }) => (
     data-testid={testid}
     className="rounded-lg border border-equinesync-graphite/10 bg-equinesync-frost px-3 py-2.5"
   >
-    <div className="text-[9.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55">{label}</div>
+    <div className="text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70">{label}</div>
     <div className="mt-1 font-display text-lg text-equinesync-graphite font-medium leading-tight">
       {value ?? "—"}
     </div>
@@ -77,7 +77,7 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
       <aside className="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto">
         <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
-            <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
+            <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               Subscription detail · read-only
             </div>
             <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
@@ -87,7 +87,7 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
           <button
             type="button"
             onClick={onClose}
-            className="text-equinesync-graphite/40 hover:text-equinesync-graphite"
+            className="text-equinesync-graphite/70 hover:text-equinesync-graphite"
             data-testid="admin-subscription-drawer-close"
             aria-label="Close"
           >
@@ -101,27 +101,27 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
               {[0,1,2].map((i) => <div key={i} className="h-16 bg-equinesync-graphite/5 rounded animate-pulse" />)}
             </div>
           )}
-          {err && <div className="text-[13px] text-equinesync-graphite/70" data-testid="admin-subscription-drawer-error">{err}</div>}
+          {err && <div className="text-[14px] text-equinesync-graphite/70" data-testid="admin-subscription-drawer-error">{err}</div>}
 
           {sub && (
             <>
               <section data-testid="admin-subscription-drawer-facility">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <Building2 className="w-3 h-3" />Facility
                 </div>
-                <div className="rounded-lg bg-equinesync-frost p-3 text-[13px] text-equinesync-graphite space-y-1">
-                  <div><span className="text-equinesync-graphite/55">ID:</span> {facility?.id || sub.barn_id || "—"}</div>
-                  {facility?.name && <div><span className="text-equinesync-graphite/55">Name:</span> {facility.name}</div>}
-                  {facility?.contact_email && <div><span className="text-equinesync-graphite/55">Contact:</span> {facility.contact_email}</div>}
-                  {facility?.subscription_tier_code && <div><span className="text-equinesync-graphite/55">Tier:</span> {facility.subscription_tier_code}</div>}
+                <div className="rounded-lg bg-equinesync-frost p-3 text-[14px] text-equinesync-graphite space-y-1">
+                  <div><span className="text-equinesync-graphite/70">ID:</span> {facility?.id || sub.barn_id || "—"}</div>
+                  {facility?.name && <div><span className="text-equinesync-graphite/70">Name:</span> {facility.name}</div>}
+                  {facility?.contact_email && <div><span className="text-equinesync-graphite/70">Contact:</span> {facility.contact_email}</div>}
+                  {facility?.subscription_tier_code && <div><span className="text-equinesync-graphite/70">Tier:</span> {facility.subscription_tier_code}</div>}
                 </div>
               </section>
 
               <section data-testid="admin-subscription-drawer-summary">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <CreditCard className="w-3 h-3" />Subscription
                 </div>
-                <div className="mb-2 text-[13px] text-equinesync-graphite"><span className="text-equinesync-graphite/55">Reference:</span> <span className="font-mono text-[11.5px] break-all">{adminRef}</span></div>
+                <div className="mb-2 text-[14px] text-equinesync-graphite"><span className="text-equinesync-graphite/70">Reference:</span> <span className="font-mono text-[14px] break-all">{adminRef}</span></div>
                 <div className="grid grid-cols-2 gap-2.5">
                   <Tile label="Plan" value={sub.plan_tier_code} testid="admin-sub-detail-plan" />
                   <Tile label="Status" value={sub.status} testid="admin-sub-detail-status" />
@@ -137,7 +137,7 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
                 {/* FD-2026-09-11-03: the store that sold it manages it; no Stripe action applies. */}
                 {isStoreManaged(sub) && (
                   <div
-                    className="mt-2.5 rounded-lg bg-equinesync-frost p-3 text-[12.5px] text-equinesync-graphite/75"
+                    className="mt-2.5 rounded-lg bg-equinesync-frost p-3 text-[14px] text-equinesync-graphite/75"
                     data-testid="admin-sub-detail-store-note"
                   >
                     {storeManagedAdminNote(sub)}
@@ -151,53 +151,53 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
               </section>
 
               <section data-testid="admin-subscription-drawer-entitlements">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <ListChecks className="w-3 h-3" />Entitlements snapshot
                 </div>
                 {Object.keys(entitlements).length ? (
-                  <div className="rounded-lg bg-equinesync-frost p-3 text-[13px] grid grid-cols-2 gap-1.5">
+                  <div className="rounded-lg bg-equinesync-frost p-3 text-[14px] grid grid-cols-2 gap-1.5">
                     {Object.entries(entitlements).map(([k, v]) => (
                       <div key={k}>
-                        <span className="text-equinesync-graphite/55">{String(k).replace(/_/g, " ")}:</span>{" "}
+                        <span className="text-equinesync-graphite/70">{String(k).replace(/_/g, " ")}:</span>{" "}
                         <span className="text-equinesync-graphite">{v == null ? "∞" : String(v)}</span>
                       </div>
                     ))}
                   </div>
                 ) : (
-                  <div className="text-[12.5px] text-equinesync-graphite/50">No entitlements snapshot on file.</div>
+                  <div className="text-[14px] text-equinesync-graphite/70">No entitlements snapshot on file.</div>
                 )}
               </section>
 
               <section data-testid="admin-subscription-drawer-pending-emails">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <Mail className="w-3 h-3" />Pending email flags
                 </div>
                 {sub.pending_emails && sub.pending_emails.length ? (
-                  <ul className="rounded-lg bg-equinesync-frost p-3 text-[12.5px] text-equinesync-graphite/80 space-y-1">
+                  <ul className="rounded-lg bg-equinesync-frost p-3 text-[14px] text-equinesync-graphite/80 space-y-1">
                     {sub.pending_emails.map((e, i) => (
                       <li key={`${e}-${i}`}>· {e}</li>
                     ))}
                   </ul>
                 ) : (
-                  <div className="text-[12.5px] text-equinesync-graphite/50">No queued subscription emails.</div>
+                  <div className="text-[14px] text-equinesync-graphite/70">No queued subscription emails.</div>
                 )}
               </section>
 
               <section data-testid="admin-subscription-drawer-audit">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <History className="w-3 h-3" />Recent admin activity
                 </div>
                 {data?.recent_activity?.length ? (
                   <ul className="space-y-1.5">
                     {data.recent_activity.map((a, i) => (
-                      <li key={a.id || `${a.action}-${i}`} className="text-[12px] text-equinesync-graphite/75">
+                      <li key={a.id || `${a.action}-${i}`} className="text-[14px] text-equinesync-graphite/75">
                         <span className="text-equinesync-graphite font-medium">{a.action}</span>{" "}
                         · {formatTs(a.ts)} <AuditOutcomePill outcome={a.outcome} />
                       </li>
                     ))}
                   </ul>
                 ) : (
-                  <div className="text-[12.5px] text-equinesync-graphite/50">No recent admin activity for this subscription.</div>
+                  <div className="text-[14px] text-equinesync-graphite/70">No recent admin activity for this subscription.</div>
                 )}
               </section>
             </>
