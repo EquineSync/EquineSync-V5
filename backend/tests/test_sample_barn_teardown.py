@@ -782,6 +782,32 @@ def test_the_teardown_names_the_correction_records_as_the_app_does():
     assert {corrections.KEPT_WITH[name] for name in teardown.TAGGED_TARGETS.values()} == set(teardown.TAGGED_TARGETS)
 
 
+class _Recording:
+    """The test's database, recording each delete_many (collection, selector) in ``order`` and calling ``after`` once
+    it is done."""
+
+    def __init__(self, database, order, after=None):
+        self._database, self._order, self._after = database, order, after
+
+    def __getitem__(self, name):
+        database, order, after = self._database, self._order, self._after
+
+        class Recorded:
+            def delete_many(self, selector, *args, **kwargs):
+                order.append((name, selector))
+                result = database[name].delete_many(selector, *args, **kwargs)
+                if after:
+                    after(name, selector)
+                return result
+
+            def __getattr__(self, attribute):
+                return getattr(database[name], attribute)
+        return Recorded()
+
+    def __getattr__(self, attribute):
+        return getattr(self._database, attribute)
+
+
 def _name_only_records(database):
     """A tagged rider and a tagged account of the sample's, an untagged rider in its barn, and correction records of
     each, of the barn maker's account, and of a rider elsewhere (FF-43-R004 PR 3e)."""
@@ -825,26 +851,30 @@ def test_the_records_of_the_tagged_riders_and_accounts_go_before_those_rows(mong
     _made_barn(mongo_db)
     _name_only_records(mongo_db)
     order = []
+    teardown.teardown(_Recording(mongo_db, order), delete_file=lambda key: None)
+    by_id = [index for index, (name, selector) in enumerate(order)
+             if name == teardown.CORRECTIONS and "target.id" in repr(selector)]
+    rows = [index for index, (name, _selector) in enumerate(order) if name in ("riders", "users")]
+    assert by_id and rows and by_id[0] < min(rows)
+    assert sorted(row["id"] for row in mongo_db[teardown.CORRECTIONS].find({})) == [
+        "cr_maker", "cr_rider_elsewhere", "cr_untagged_rider"]
 
-    class Recorded:
-        def __init__(self, collection, name):
-            self._collection, self._name = collection, name
 
-        def delete_many(self, selector, *args, **kwargs):
-            order.append(self._name)
-            return self._collection.delete_many(selector, *args, **kwargs)
+def test_a_record_saved_while_the_teardown_runs_still_goes_with_its_row(mongo_db):
+    """A running server may save a correction of a sample rider after its records were taken and before the rider
+    goes: it is taken after the rows too, by the ids read before, so none outlives its row."""
+    _made_barn(mongo_db)
+    _name_only_records(mongo_db)
+    order = []
 
-        def __getattr__(self, attribute):
-            return getattr(self._collection, attribute)
-
-    class Database:
-        def __getitem__(self, name):
-            return Recorded(mongo_db[name], name)
-
-        def __getattr__(self, attribute):
-            return getattr(mongo_db, attribute)
-    teardown.teardown(Database(), delete_file=lambda key: None)
-    assert order.index(teardown.CORRECTIONS) < min(order.index("riders"), order.index("users"))
+    def saved_meanwhile(name, selector):
+        if name == teardown.CORRECTIONS and "target.id" in repr(selector) and not mongo_db.late.find_one({}):
+            mongo_db.late.insert_one({"done": True})
+            mongo_db[teardown.CORRECTIONS].insert_one(
+                {"id": "cr_saved_meanwhile", "kind": "barn_age",
+                 "target": {"resource_type": "rider", "id": "rider_sample", "barn_id": BARN}})
+    removed = teardown.teardown(_Recording(mongo_db, order, after=saved_meanwhile), delete_file=lambda key: None)
+    assert removed["swept"].get(teardown.CORRECTIONS) == 3
     assert sorted(row["id"] for row in mongo_db[teardown.CORRECTIONS].find({})) == [
         "cr_maker", "cr_rider_elsewhere", "cr_untagged_rider"]
 
