@@ -57,7 +57,12 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
       if (versionFirst) await refreshSource();
       await onSuccess?.(result, action);
       if (!versionFirst) await refreshSource();
-    }, retainOnSuccess });
+    }, retainOnSuccess: (result, action) => {
+      const keep = retainOnSuccess(result, action);
+      // A copy that is not kept takes its fingerprints with it, so the next copy carries nothing of what was sent.
+      if (!keep) { metadata.current.acknowledged = null; metadata.current.submittedAction = null; }
+      return keep;
+    } });
   const editorRef = useRef(editor); editorRef.current = editor;
   const baseRef = useRef(baseVersion); baseRef.current = baseVersion;
   const read = useCallback(async (path, config = {}) => {

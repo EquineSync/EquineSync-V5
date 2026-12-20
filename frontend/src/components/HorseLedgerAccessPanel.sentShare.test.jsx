@@ -43,7 +43,7 @@ beforeEach(() => {
 });
 const commands = () => api.post.mock.calls.filter(([path]) => path.startsWith("/editor-commands/"));
 
-test("a recorded share completes the saved copy and leaves the share form empty", async () => {
+test("a recorded share completes the saved copy, so nothing of it is kept to refill the form", async () => {
   render(<HorseLedgerAccessPanel horseId="h1" />);
   await userEvent.click(await screen.findByTestId("ledger-grant-open"));
   await userEvent.type(screen.getByTestId("ledger-grant-target"), "vet-1");
@@ -54,9 +54,14 @@ test("a recorded share completes the saved copy and leaves the share form empty"
   await waitFor(() => expect(commands()).toHaveLength(1));
   expect(commands()[0][0]).toBe("/editor-commands/care_editor_access_ledger/create");
   await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
-  // Only the copy held while the share was being sent was ever saved; none is kept after it was recorded.
-  expect(preserve.mock.calls.every(([saved]) => saved.pendingCreate)).toBe(true);
+  // The only copy saved is the one held while the share was sent, and it is completed after that: a later visit has
+  // no copy to refill the form from.
+  expect(preserve).toHaveBeenCalledTimes(1);
+  expect(preserve.mock.calls[0][0].pendingCreate).toEqual(expect.objectContaining({ action: "create" }));
+  expect(complete.mock.invocationCallOrder[0]).toBeGreaterThan(preserve.mock.invocationCallOrder[0]);
   expect(options.dirty).toBe(false);   // nothing is left to keep when the person leaves
+  expect(options.value.submittedAction).toBeNull();
+  // The panel clears its own share form after a share as before, and the editor's empty form agrees with it.
   await waitFor(() => expect(screen.queryByTestId("ledger-grant-target")).toBeNull());
   await userEvent.click(screen.getByTestId("ledger-grant-open"));
   expect(screen.getByTestId("ledger-grant-target")).toHaveValue("");

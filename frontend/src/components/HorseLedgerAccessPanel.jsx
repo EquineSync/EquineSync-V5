@@ -150,7 +150,8 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setExtendFor(saved.extendFor || null); setExtendTo(saved.extendTo || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
     emptyForm: EMPTY_EDITOR_FORM,
     // FF-07-R009 (h): a share that was recorded is not kept as a draft, so nothing refills the form and no kept copy can
-    // send it again. Every other action here keeps its copy, as every care editor does.
+    // send it again. The panel has one copy for all its forms, so a recorded share also clears anything typed meanwhile
+    // in another of them. Every other action's own send keeps the copy, as every care editor does.
     retainOnSuccess: (result, action) => action !== "create",
     label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
   const read = editor.read;

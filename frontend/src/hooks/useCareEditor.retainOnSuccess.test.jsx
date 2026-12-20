@@ -52,9 +52,20 @@ test("an editor that opts out of an action completes its copy and opens empty on
   await send("Create", "sent words");
   await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
   expect(screen.getByLabelText("note")).toHaveValue("");
-  expect(preserve.mock.calls.every(([saved]) => saved.pendingCreate)).toBe(true);   // only the copy held while it was sent
+  // The only copy saved is the one held while the action was sent, and it is completed after that.
+  expect(preserve).toHaveBeenCalledTimes(1);
+  expect(preserve.mock.calls[0][0].pendingCreate).toEqual(expect.objectContaining({ action: "create" }));
+  expect(complete.mock.invocationCallOrder[0]).toBeGreaterThan(preserve.mock.invocationCallOrder[0]);
   expect(options.dirty).toBe(false);                                                 // nothing is left to keep on leave
   expect(screen.getByTestId("error")).toHaveTextContent("");
+});
+
+test("a copy that is not kept takes its fingerprints with it, so the next copy carries nothing of what was sent", async () => {
+  render(<Harness retainOnSuccess={(result, action) => action !== "create"} />);
+  await send("Create", "sent words");
+  await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+  fireEvent.change(screen.getByLabelText("note"), { target: { value: "new words" } });
+  expect(options.value).toEqual(expect.objectContaining({ form: { note: "new words" }, acknowledged: null, submittedAction: null }));
 });
 
 test("the same editor keeps its copy for an action it does not opt out of", async () => {
