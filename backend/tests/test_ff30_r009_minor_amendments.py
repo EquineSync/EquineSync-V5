@@ -2425,3 +2425,33 @@ def test_an_abandoned_void_always_flags_staff_even_as_a_consent_lands(minor, ds,
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
         assert draft.get("provider_attention") is True, draft   # staff are told, whichever came first
     minor(scenario)
+
+
+def test_a_copy_whose_settle_fails_never_stops_the_sweep_for_the_rest(minor, monkeypatch, caplog):  # noqa: F811
+    # The independent review of round 5 on #2117, finding 7: the guardian copies' sweep settled its rows one after
+    # another with nothing around each, so one whose settle raised ended every pass there, and was first again on the
+    # next (an unread mark with no void sorts first). Each row is settled on its own now; a failure is logged by id.
+    async def scenario(db, as_):
+        await second_request(db)
+        assert (await (await as_("mgr")).post("/api/document-signatures/requests/req-2/docusign-send",
+                                                json={})).status_code == 200
+        earlier = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        first, then = fanout.child_id("req-1", "dad"), fanout.child_id("req-2", "dad")
+        for copy, at in ((first, earlier), (then, datetime.now(timezone.utc) - timedelta(minutes=2))):
+            await db[REQUESTS].update_one({"id": copy}, {"$set": {
+                fanout.WITHHELD_CHECK: {"state": "unread", "at": at if isinstance(at, str) else at.isoformat()}}})
+        real, settled = fanout.settle, []
+
+        async def settle(db_, *, collection, child, **kwargs):
+            settled.append(child["id"])
+            if child["id"] == first:
+                raise RuntimeError("this one can't be settled")
+            return await real(db_, collection=collection, child=child, **kwargs)
+        monkeypatch.setattr(fanout, "settle", settle)
+        try:
+            await fanout.sweep_pending_voids(db, collection=REQUESTS)
+        except RuntimeError:
+            pass   # escaping here is the fault; what matters is whether the next row was settled
+        assert settled[:2] == [first, then], settled
+        assert first in caplog.text and "can't be settled" not in caplog.text   # logged by id, never its message
+    minor(scenario, counted=False)

@@ -946,7 +946,13 @@ async def sweep_pending_voids(db, *, collection: str, limit: int = 10) -> int:
                  "$or": [{"subject_student_profile_id": sid, "guardian_user_id": gid} for sid, gid in sorted(pairs)]},
                 {"_id": 0}).limit(limit - len(rows)).to_list(limit - len(rows))
     for row in rows:
-        await settle(db, collection=collection, child=row)
+        # Each on its own: one copy whose settle fails never stops the rest, and is tried again on the next pass (the
+        # independent review of round 5 on #2117, finding 7). Logged by id only.
+        try:
+            await settle(db, collection=collection, child=row)
+        except Exception as error:  # noqa: BLE001
+            log.warning("guardian copies' sweep: copy %s of request %s wasn't settled (%s); tried again on the next "
+                        "pass", row.get("id"), row.get(PARENT_FIELD), type(error).__name__)
     return len(rows)
 
 
