@@ -116,9 +116,11 @@ export default function SubscriptionSuccess() {
                 <>You&apos;re subscribed</>
               )}
             </div>
+            {/* Says only what PLAN_IN_FORCE_NOTE (lib/subscriptionBilling.js) says is true: cancelling is in Manage in
+                Stripe on My Membership, which a Checkout buyer is shown; a change of cycle or plan is not promised. */}
             <p className="text-[15px] text-equine-inkMuted leading-relaxed">
               {sub
-                ? "Your plan is active. Manage payment methods, cycle, and cancellation any time from the My Membership page."
+                ? "Your plan is active. To cancel it, use Manage in Stripe on the My Membership page."
                 : "We\u2019re still confirming the final details with Stripe \u2014 this usually takes a few seconds. You can keep using the app meanwhile."}
             </p>
             {status && (
