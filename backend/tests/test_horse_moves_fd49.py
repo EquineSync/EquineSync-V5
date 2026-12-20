@@ -232,6 +232,24 @@ def test_deleting_what_the_old_barn_kept_takes_the_correction_records_of_its_med
     assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-2", "cr-3"]
 
 
+def test_the_logs_wait_for_their_correction_records(monkeypatch):
+    """The records go first: if removing them fails, the old barn's logs are still there for the next try."""
+    from core import corrections
+    db = _db()
+    db[corrections.COLLECTION].rows.append(
+        {"id": "cr-1", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-1", "barn_id": "barn-a"}})
+
+    async def failing(db_, collection, ids):
+        raise RuntimeError("synthetic store failure")
+    monkeypatch.setattr(corrections, "forget", failing)
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
+    with pytest.raises(RuntimeError):
+        _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained")
+    assert [r["id"] for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"] == ["log-1"]
+    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-1"]
+
+
 def test_a_new_trainer_in_the_same_barn_four_ways_to_start_it():
     body = {"horse_id": "h-1", "new_trainer_user_id": "tr-a2"}
     # management, the owner, or the current trainer names the new trainer: the new trainer accepts

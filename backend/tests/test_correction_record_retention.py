@@ -102,6 +102,12 @@ def test_a_record_built_first_is_written_as_built_and_its_audit_row_can_name_it(
                  id="an operator's email"),
     pytest.param(lambda row: {**row, "operator": {**row["operator"], "user_id": ""}}, id="no operator"),
     pytest.param(lambda row: {**row, "operator": "mgr_1"}, id="an operator that isn't a record"),
+    pytest.param(lambda row: {**row, "operator": {k: v for k, v in row["operator"].items() if k != "platform_role"}},
+                 id="an operator missing a part"),
+    pytest.param(lambda row: {**row, "operator": {**row["operator"], "on_behalf_of": None}},
+                 id="an operator acting for no one"),
+    pytest.param(lambda row: {**row, "target": {k: v for k, v in row["target"].items() if k != "barn_id"}},
+                 id="a target without its barn"),
     pytest.param(lambda row: {**row, "reason": None}, id="no reason for a dose"),
     pytest.param(lambda row: {**row, "target": {**row["target"], "resource_type": "expense"}},
                  id="another kind's record"),
@@ -199,6 +205,8 @@ def test_a_purged_expense_takes_its_correction_records_and_nothing_else(monkeypa
     async def check(db):
         await db.expenses.insert_many([{"id": "exp_old", "barn_id": "b1", "created_at": LONG_AGO},
                                        {"id": "exp_new", "barn_id": "b1", "created_at": RECENT}])
+        # A legal record no kind corrects: its purge's audit row is as before.
+        await db.billing_actions.insert_one({"id": "ba_old", "barn_id": "b1", "created_at": LONG_AGO})
         await db[corrections.COLLECTION].insert_many([
             _record("cr_1", "expense", "expense", "exp_old"), _record("cr_2", "expense", "expense", "exp_old"),
             _record("cr_3", "expense", "expense", "exp_new"),
@@ -210,6 +218,9 @@ def test_a_purged_expense_takes_its_correction_records_and_nothing_else(monkeypa
         assert left == ["cr_3", "cr_4"]
         [purged] = [a for a in audited if a.get("action") == "retention.purged" and a.get("resource_id") == "expenses"]
         assert purged["metadata"]["correction_records"] == 2
+        [other] = [a for a in audited if a.get("action") == "retention.purged"
+                   and a.get("resource_id") == "billing_actions"]
+        assert "correction_records" not in other["metadata"]
     run_db(check)
 
 
