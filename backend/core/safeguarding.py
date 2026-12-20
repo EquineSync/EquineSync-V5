@@ -24,7 +24,7 @@ import math
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 from fastapi import HTTPException
 
@@ -426,17 +426,6 @@ async def guardian_notice_exceptions(db, student_profile_id: Optional[str]) -> S
         {"_id": 0, "about_user_id": 1},
     ).to_list(None)   # no cap: closed withholding reports stay until restored (C48), and a cap would fail open
     return {r["about_user_id"] for r in rows if r.get("about_user_id")}
-
-
-async def guardians_withheld_now(db) -> Set[Tuple[str, str]]:
-    """Every (student profile, guardian) pair a report withholds now, across every student: as
-    guardian_notice_exceptions reads one student's (FF-30-R009: the guardian copies' sweep voids each such guardian's
-    open copies at DocuSign, the lead on #2117). A failed read raises."""
-    rows = await db[REPORTS_COLLECTION].find(
-        {"guardian_notice_exception": True, "about_user_id": {"$ne": None}, "student_profile_id": {"$ne": None},
-         **_active_case_filter()}, {"_id": 0, "student_profile_id": 1, "about_user_id": 1}).to_list(None)
-    return {(str(r["student_profile_id"]), str(r["about_user_id"])) for r in rows
-            if r.get("student_profile_id") and r.get("about_user_id")}
 
 
 async def guardian_notice_exception_periods(db, student_profile_id: Optional[str]) -> Dict[str, List[Dict[str, Any]]]:

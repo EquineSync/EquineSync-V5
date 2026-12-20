@@ -78,13 +78,6 @@ FINAL_VOID_STATES = ("voided", "not_voidable", "not_needed", "abandoned")
 WITHHELD_CHECK = "guardian_withheld_check"
 WITHHELD_VOID = "guardian_withheld"   # guardian_void.why: a withheld guardian's copy a retry found still open
 WITHHELD_VOID_REASON = "This copy is no longer needed."   # DocuSign shows it to the recipient: it says nothing more
-# When a withheld guardian's copy still open is voided (the lead's Q4 on #2117, 7890014571, built as option (b)): only at
-# an event that has nothing to do with the report withholding them: another guardian's consent counting, a send finding
-# the copy open (the lead's change 1), or staff. Never by the sweep or a settle just because its guardian is withheld
-# now: DocuSign emails the void, and the request would change with it, at about the time the report was made (the
-# independent review of round 6, finding 1). Until then the copy stays open, and a signature on it never counts.
-# True is option (a): any settle, and the sweep, void it as soon as its guardian is withheld.
-VOID_WITHHELD_COPIES_AT_ONCE = False
 # A withheld guardian's copy voided as such: it never ends the request by itself (the independent review of round 6 on
 # #2117, finding 2). The request stays open, so the copies still to go to the other guardians go, as for an abandoned
 # void of that copy (round 5, finding 4); it reads as staff ended it only when they did.
@@ -831,12 +824,13 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     # show its guardian withheld now (the independent review of 5dcc52bf..67f07952, finding 3); until then it waits.
     found_open = [r for r in rows if (r.get(WITHHELD_CHECK) or {}).get("state") == "unread"
                   and r.get("local_status") not in TERMINAL]
-    # Which open copies of a guardian withheld now owe a void with the neutral reason, whoever counts: only one a retry
-    # found open (option (b), VOID_WITHHELD_COPIES_AT_ONCE off), or every one, sent before its guardian was withheld
-    # too (option (a); the independent review of round 5, finding 2).
-    owing = [r for r in rows if r.get("local_status") not in TERMINAL and r.get("provider_envelope_id")] \
-        if VOID_WITHHELD_COPIES_AT_ONCE else found_open
-    periods = await _withholding_periods(db, parent) if completed_rows or owing else {}
+    # A withheld guardian's copy still open is voided only at an event that has nothing to do with the report
+    # withholding them (the owner's decision on #2117, Q4: "only on unrelated events"): another guardian's consent
+    # counting, a send finding the copy open (the lead's change 1; here, one found while the reports couldn't be read),
+    # or staff. Never by a settle or the sweep just because its guardian is withheld now: DocuSign emails the void, and
+    # the request would change with it, at about the time the report was made (the independent review of round 6,
+    # finding 1). Until then the copy stays open, and a signature on it never counts.
+    periods = await _withholding_periods(db, parent) if completed_rows or found_open else {}
     # While the reports can't be read no signature counts, and nobody is told one doesn't: each is checked again once
     # they can be (the independent review of round 6, finding 4).
     unread = {r["id"] for r in completed_rows + found_open} if periods is None else set()
@@ -855,7 +849,7 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
         if not _outside_withholding(when, periods[gid], made):
             not_counted.add(r["id"])   # signed while withheld, or not known to have been outside every withholding
     withheld_now = {gid for gid, held in (periods or {}).items() if any(not p.get("ended") for p in held)}
-    withheld_open = [r for r in owing if str(r.get("guardian_user_id") or "") in withheld_now]
+    withheld_open = [r for r in found_open if str(r.get("guardian_user_id") or "") in withheld_now]
     for r in withheld_open:
         await _mark_withheld_void(db, collection, r["id"], barn_id)
     # FF-30-R006 F1b (lead FQ-1): with the signed-copies switch on, a copy counts only once its own signed copy is
@@ -995,24 +989,15 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     return parent.get(CONSENT_FIELD)
 
 
-async def ensure_indexes(db) -> None:
-    """The sweep's read of withheld guardians' open copies (option (a), VOID_WITHHELD_COPIES_AT_ONCE) is by student and
-    guardian, over guardian copies only (the independent review of round 6 on #2117, finding 8)."""
-    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
-    await db[DOCUMENT_REQUESTS_COLLECTION].create_index(
-        [("subject_student_profile_id", 1), ("guardian_user_id", 1)], name="guardian_copies_by_student_and_guardian",
-        partialFilterExpression={PARENT_FIELD: {"$exists": True}})
-
-
 async def sweep_pending_voids(db, *, collection: str, limit: int = 10, failed: Optional[List[str]] = None) -> int:
     """Settle requests with a copy whose void did not finish (DocuSign was
     unreachable, or the process stopped mid-void), or whose signature was
     checked while who is withheld couldn't be read (settle), oldest first,
-    each no sooner than VOID_BACKOFF_SECONDS after its last try; then, only
-    with VOID_WITHHELD_COPIES_AT_ONCE (option (a)), copies still open whose
-    guardian is withheld now. A copy whose settle fails is logged by id,
-    added to ``failed`` (the hourly job counts it as a failure of its run),
-    and tried again on the next pass. Returns how many ran."""
+    each no sooner than VOID_BACKOFF_SECONDS after its last try. Never a copy
+    only because its guardian is withheld now (settle). A copy whose settle
+    fails is logged by id, added to ``failed`` (the hourly job counts it as a
+    failure of its run), and tried again on the next pass. Returns how many
+    ran."""
     from datetime import timedelta
     now = datetime.now(timezone.utc)
     due = (now - timedelta(seconds=VOID_BACKOFF_SECONDS)).isoformat()
@@ -1025,28 +1010,6 @@ async def sweep_pending_voids(db, *, collection: str, limit: int = 10, failed: O
                  # a signature checked while who is withheld couldn't be read (settle): checked again
                  {f"{WITHHELD_CHECK}.state": "unread", f"{WITHHELD_CHECK}.at": {"$lt": due}}]},
         {"_id": 0}).sort(f"{VOID_FIELD}.at", 1).limit(limit).to_list(limit)
-    if VOID_WITHHELD_COPIES_AT_ONCE and len(rows) < limit:
-        # Option (a) only: an open copy whose guardian is withheld now, sent before the withholding, is settled, which
-        # voids it with the neutral reason (the independent review of round 5 on #2117, finding 2). Under option (b) it
-        # stays open: a void at the next sweep would date the report (the independent review of round 6, finding 1).
-        from core import safeguarding
-        try:
-            pairs = await safeguarding.guardians_withheld_now(db)
-        except PyMongoError as error:
-            log.warning("guardian copies' sweep: who is withheld wasn't read (%s); their open copies wait",
-                        type(error).__name__)
-            pairs = set()
-        if pairs:
-            try:
-                rows += await db[collection].find(
-                {PARENT_FIELD: {"$exists": True}, "id": {"$nin": [r["id"] for r in rows]},
-                 "provider_envelope_id": {"$nin": [None, ""]}, "local_status": {"$nin": sorted(TERMINAL)},
-                     f"{VOID_FIELD}.state": {"$exists": False},
-                     "$or": [{"subject_student_profile_id": sid, "guardian_user_id": gid} for sid, gid in sorted(pairs)]},
-                    {"_id": 0}).limit(limit - len(rows)).to_list(limit - len(rows))
-            except PyMongoError as error:   # the rows already read are still settled (round 6 review, finding 8)
-                log.warning("guardian copies' sweep: withheld guardians' open copies weren't read (%s); they wait",
-                            type(error).__name__)
     for row in rows:
         # Each on its own: one copy whose settle fails never stops the rest, and is tried again on the next pass (the
         # independent review of round 5 on #2117, finding 7). Logged by id only.

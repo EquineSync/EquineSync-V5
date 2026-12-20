@@ -1917,7 +1917,7 @@ def test_a_withheld_guardians_copy_found_still_open_is_voided_at_docusign(minor,
         assert minor.void_reasons.get("env-mom") == fanout.WITHHELD_VOID_REASON, minor.void_reasons
         assert "mom" not in await told_sent(db, new_id)
         # A send's finding it open is an event of its own, so this void (and its email) never dates the report (the
-        # lead's Q4, option (b)), and it never ends the request: dad's copy went on this send, and stays open.
+        # owner's decision on Q4), and it never ends the request: dad's copy went on this send, and stays open.
         await voided_at_docusign(db, mom["id"])
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
         assert draft["local_status"] == "sent" and await fanout.ended(db, collection=REQUESTS, parent=draft) is None
@@ -2232,14 +2232,12 @@ def test_a_copy_found_open_while_the_reports_cant_be_read_is_settled_once_they_c
 
         async def unreadable(*args, **kwargs):
             raise PyMongoError("the reports couldn't be read")
-        real_periods, real_now = safeguarding.guardian_notice_exception_periods, safeguarding.guardians_withheld_now
+        real_periods = safeguarding.guardian_notice_exception_periods
         monkeypatch.setattr(safeguarding, "guardian_notice_exception_periods", unreadable)
-        monkeypatch.setattr(safeguarding, "guardians_withheld_now", unreadable)
         earlier, mom = await sweep_later()   # still unreadable: it keeps its mark, checked again later
         assert mom[fanout.WITHHELD_CHECK]["state"] == "unread" and mom[fanout.WITHHELD_CHECK]["at"] > earlier, mom
         assert fanout.VOID_FIELD not in mom and "env-mom" not in minor.voided, mom
         monkeypatch.setattr(safeguarding, "guardian_notice_exception_periods", real_periods)
-        monkeypatch.setattr(safeguarding, "guardians_withheld_now", real_now)
         _, mom = await sweep_later()
         assert fanout.WITHHELD_CHECK not in mom, mom
         if guardian == "withheld_is_voided":
@@ -2416,24 +2414,17 @@ def test_a_withheld_copy_voided_as_another_guardian_counts_is_voided_with_the_ne
     minor(scenario)
 
 
-@pytest.mark.parametrize("then", ["the_sweep_runs_under_option_a", "another_guardian_signs"])
-def test_a_copy_sent_before_its_guardian_was_withheld_is_voided_neutrally(minor, monkeypatch, then):
+def test_a_copy_sent_before_its_guardian_was_withheld_is_voided_neutrally_once_another_guardian_signs(minor):
     # The independent review of round 5 on #2117, finding 2: a copy sent before the guardian was withheld stayed open,
     # and once another guardian signed it was voided with "Another guardian signed this agreement.", which DocuSign shows
-    # its recipient. Another guardian's signature voids it with the neutral reason. Under the lead's option (a) on Q4
-    # (VOID_WITHHELD_COPIES_AT_ONCE; option (b) is built) the sweep voids it too, at once. Either way the void never ends
-    # the request itself, nor changes it (the independent review of round 6, finding 2).
+    # its recipient. Another guardian's signature, an event of its own, voids it with the neutral reason (the owner's
+    # decision on Q4: only unrelated events void it), and the void changes nothing on the request it completed.
     async def scenario(db, as_):
         mom = await db[REQUESTS].find_one({"id": fanout.child_id("req-1", "mom")}, {"_id": 0})
         await withhold(db, "mom", since=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat())
-        if then == "the_sweep_runs_under_option_a":
-            monkeypatch.setattr(fanout, "VOID_WITHHELD_COPIES_AT_ONCE", True)
-            before = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-            assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 1
-        else:
-            await sign_copy(db, "req-1", "dad", datetime.now(timezone.utc).isoformat())
-            before = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-            assert (before.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "dad", before
+        await sign_copy(db, "req-1", "dad", datetime.now(timezone.utc).isoformat())
+        before = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert (before.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "dad", before
         after = await db[REQUESTS].find_one({"id": mom["id"]}, {"_id": 0})
         assert (after.get(fanout.VOID_FIELD) or {}).get("state") == "voided", after
         assert minor.void_reasons.get(mom["provider_envelope_id"]) == fanout.WITHHELD_VOID_REASON, minor.void_reasons
@@ -2446,7 +2437,8 @@ def test_a_copy_sent_before_its_guardian_was_withheld_is_voided_neutrally(minor,
 
 @pytest.mark.parametrize("dad", ["declined_before", "still_open"])
 def test_a_report_alone_never_voids_a_copy_or_changes_what_the_guardians_see(minor, dad):
-    # The independent review of round 6 on #2117, finding 1 (the lead's Q4, built as option (b)): the sweep voided a
+    # The independent review of round 6 on #2117, finding 1 (the owner's decision on Q4, "only on unrelated events"):
+    # the sweep voided a
     # withheld guardian's open copy at its next pass, minutes after the report, and DocuSign emails the void. With dad's
     # copy declined, the request then turned declined on both guardians' My Documents at that moment too. Her copy now
     # stays open, whatever runs after the report (the sweep, hourly or after any webhook; a settle of another copy).
@@ -2744,53 +2736,6 @@ def test_a_withheld_guardians_void_never_ends_the_request_so_the_other_guardian_
         assert created_for(ds, created) == [fanout.child_id("req-2", "dad")]
     minor(scenario)
 
-
-
-def test_a_failed_read_of_withheld_guardians_open_copies_never_stops_the_rest_of_the_sweep(minor, monkeypatch):
-    # The independent review of round 6 on #2117, finding 8: under option (a), the sweep's read of withheld guardians'
-    # open copies wasn't caught, so when it failed the sweep settled none of the copies it had already read (a void to
-    # finish, a copy to check again).
-    from motor.motor_asyncio import AsyncIOMotorCollection
-    from pymongo.errors import PyMongoError
-
-    async def scenario(db, as_):
-        monkeypatch.setattr(fanout, "VOID_WITHHELD_COPIES_AT_ONCE", True)
-        dad = fanout.child_id("req-1", "dad")
-        await db[REQUESTS].update_one({"id": dad}, {"$set": {fanout.WITHHELD_CHECK: {"state": "unread", "at": _ago(5)}}})
-        await withhold(db, "mom", since=_ago(2))   # so the sweep reads the open copies of a guardian withheld now
-        real = AsyncIOMotorCollection.find
-
-        def find(self, filter=None, *args, **kwargs):
-            if "subject_student_profile_id" in str((filter or {}).get("$or")):
-                raise PyMongoError("the open copies couldn't be read")
-            return real(self, filter, *args, **kwargs)
-        monkeypatch.setattr(AsyncIOMotorCollection, "find", find)
-        try:
-            ran = await fanout.sweep_pending_voids(db, collection=REQUESTS)
-        except PyMongoError as error:
-            pytest.fail(f"a failed read of the open copies stopped the sweep: {error}")
-        finally:
-            monkeypatch.setattr(AsyncIOMotorCollection, "find", real)
-        assert ran == 1
-        assert fanout.WITHHELD_CHECK not in await db[REQUESTS].find_one({"id": dad}, {"_id": 0})   # dad's was settled
-    minor(scenario, counted=False)
-
-
-def test_the_sweeps_read_of_open_copies_by_student_and_guardian_is_indexed(minor):
-    # The independent review of round 6 on #2117, finding 8: every DocuSign webhook ran that read unindexed. Declared
-    # where the startup steps declare indexes (core/lifespan), in a step of its own.
-    import inspect
-    from core import lifespan
-
-    async def scenario(db, as_):
-        await fanout.ensure_indexes(db)
-        index = (await db[REQUESTS].index_information())["guardian_copies_by_student_and_guardian"]
-        assert index["key"] == [("subject_student_profile_id", 1), ("guardian_user_id", 1)], index
-        assert index["partialFilterExpression"] == {fanout.PARENT_FIELD: {"$exists": True}}, index
-    minor(scenario)
-    source = inspect.getsource(lifespan.register_lifecycle)
-    step = source[source.index("await guardian_envelopes.ensure_indexes(db)") - 200:]
-    assert "try:" in step[:200] and "except Exception:" in step[:400], step[:400]   # a step of its own
 
 
 def test_a_notice_is_never_written_for_a_guardian_withheld_now_whoever_asks_for_it(minor):
