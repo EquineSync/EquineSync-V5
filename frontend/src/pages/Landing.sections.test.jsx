@@ -2,10 +2,10 @@ import React from "react";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import {
-  LandingDifferences, LandingFeatures, LandingPrinciples, LandingShowcase,
+  LandingDifferences, LandingFeatures, LandingPillars, LandingShowcase,
 } from "../components/landing/LandingSections";
 import { PhoneFrame } from "../components/landing/DeviceFrame";
-import { DIFFERENCES, FEATURE_GROUPS, PRINCIPLES } from "../lib/landingContent";
+import { DIFFERENCES, FEATURE_GROUPS, PILLARS } from "../lib/landingContent";
 
 jest.mock("../components/Logo", () => ({ Logo: () => <span>EquineSync</span> }));
 
@@ -18,16 +18,24 @@ const page = (node) => render(<MemoryRouter>{node}</MemoryRouter>);
 
 beforeEach(() => { motion(false); window.scrollTo = jest.fn(); });
 
-test("the four principles are stated in the page's order", () => {
-  page(<LandingPrinciples />);
-  const titles = within(screen.getByTestId("landing-principles")).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+test("the six pillars are stated in the approved order, each under its name", () => {
+  page(<LandingPillars />);
+  const section = screen.getByTestId("landing-pillars");
+  const titles = within(section).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
   expect(titles).toEqual([
-    "The horse comes first.",
-    "Owners and barns read the same record.",
     "The horse's story stays intact.",
+    "Everyone knows what matters today.",
+    "Owners and barns read the same record.",
     "Built for real barn life.",
+    "The horse comes first, and so do the people.",
+    "From one horse to a whole business.",
   ]);
-  expect(PRINCIPLES).toHaveLength(4);
+  expect(PILLARS.map((p) => p.name)).toEqual(["Continuity", "Clarity", "Trust", "Built for the Barn", "Respect", "Growth"]);
+  PILLARS.forEach((pillar) => {
+    const card = screen.getByTestId(`landing-pillar-${pillar.id}`);
+    expect(card).toHaveTextContent(pillar.name);
+    expect(card).toHaveTextContent(pillar.body);
+  });
 });
 
 test("every difference sets what usually happens beside what EquineSync does", () => {

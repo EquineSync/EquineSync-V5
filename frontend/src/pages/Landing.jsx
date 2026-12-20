@@ -15,7 +15,7 @@ import { PUBLIC_CAPABILITY_MATRIX } from "../lib/businessWorkflow";
 import { FOUNDER_STORY, HERO_FEATURES, SIGN_IN_PANEL } from "../lib/landingContent";
 import { PhoneFrame } from "../components/landing/DeviceFrame";
 import {
-  EYEBROW, HERO_CAPTURE, LandingDifferences, LandingPrinciples, LandingShowcase,
+  EYEBROW, HERO_CAPTURE, LandingDifferences, LandingPillars, LandingShowcase,
 } from "../components/landing/LandingSections";
 import { RoleSwitcher } from "../components/landing/RoleShowcase";
 import ownerJpg from "../assets/landing/owner.jpg";
@@ -726,6 +726,11 @@ export default function Landing() {
               Everyone who cares for your horse,{" "}
               <span className="inline-block"><em className="es-hero-accent">on the same page</em>.</span>
             </h1>
+            {/* The positioning, approved by the founder on 20 Dec 2026
+                (docs/brand/marketing/copy/positioning-outline.md). */}
+            <p className="mt-5 font-display italic text-2xl md:text-3xl text-equine-charcoal" data-testid="landing-positioning">
+              The operating system for the life of a horse.
+            </p>
             <div className="mt-8 flex flex-wrap items-center justify-center gap-4">
               <Link to="/join" className={`${BUTTON_PRIMARY} px-8 py-4 text-[16px]`} data-testid="hero-join-cta">
                 Join EquineSync
@@ -753,11 +758,12 @@ export default function Landing() {
                 {SIGN_IN_PANEL.welcome}
               </p>
               <p className="mt-7 text-lg md:text-xl text-equine-charcoal leading-relaxed max-w-2xl">
-                EquineSync puts the horse first. Owners, riders, boarding barns, trainers, vets, farriers and
-                bodyworkers work from one shared record of what was planned, what was done and what changed,
-                so nobody is left guessing. The horse ledger and horse passport keep that story
-                whole when a horse moves barns or changes hands, and the app keeps working in a
-                barn aisle with no signal.
+                EquineSync puts the horse first. It brings the horse's care, training, health records,
+                barn operations, billing and history into one place, shared by everyone in the horse's
+                circle: owners, riders, boarding barns, trainers, vets, farriers and bodyworkers. Each
+                person sees what they need, the barn's work is recorded once, and the horse ledger and
+                horse passport keep the horse's story whole from barn to barn and owner to owner. It
+                keeps working in a barn aisle with no signal.
               </p>
             </div>
             <figure className="lg:col-span-5">
@@ -791,7 +797,7 @@ export default function Landing() {
         </div>
       </section>
 
-      <LandingPrinciples />
+      <LandingPillars />
       <LandingShowcase />
       <RoleSwitcher />
       <LandingDifferences />
