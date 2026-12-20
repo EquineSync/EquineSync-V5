@@ -1,0 +1,27 @@
+// The in-app AI assistant's names and button words, in one place. Every one is a proposal until it is approved, and
+// changing one here changes it everywhere. Titles and buttons are in Title Case: a capital on each word, and the small
+// words (a, an, the, and, but, or, nor, for, so, yet, as, at, by, in, of, on, per, to) lowercase unless first or
+// last (assistantNames.test.js checks each one).
+
+export const ASSISTANT_NAME = "Stead";
+
+// The chat button's accessible name, and its words when the face is not shown (lib/steadPolicy.js refuses it).
+export const OPEN_CHAT_LABEL = "Ask Stead";
+
+// The chat's own title, on the page and at the top of the side panel.
+export const CHAT_TITLE = "Ask Stead";
+
+export const REPORT_ANSWER_LABEL = "Report This Answer";
+
+// Moving the button without dragging it (WCAG 2.2, 2.5.7), from the open chat.
+export const MOVE_TO_LEFT_LABEL = "Move to Left Side";
+export const MOVE_TO_RIGHT_LABEL = "Move to Right Side";
+
+// What a screen reader hears after the button moves, from either control or a drag.
+export const MOVED_TO_LEFT = "The chat button is now on the left side.";
+export const MOVED_TO_RIGHT = "The chat button is now on the right side.";
+
+// Each title and button label above, for the Title Case check. Sentences are not titles.
+export const TITLES = Object.freeze([
+  OPEN_CHAT_LABEL, CHAT_TITLE, REPORT_ANSWER_LABEL, MOVE_TO_LEFT_LABEL, MOVE_TO_RIGHT_LABEL,
+]);
