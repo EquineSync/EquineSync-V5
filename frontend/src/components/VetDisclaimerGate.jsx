@@ -3,9 +3,9 @@
 // backend/core/vet_authorization_disclaimer.py). While a text is due it opens over the page with every word of it; the
 // box must be ticked before Agree, which records the agreement and closes it. It can't be dismissed: the other way out
 // is to leave the page, and the record stays hidden until the person agrees.
-// With `auto` off (an incident, where people look for a number to ring) nothing opens by itself: the record's place
-// shows that it is hidden, with a button that opens the same pop-up, and that pop-up has Close instead of Leave, which
-// keeps the record hidden and the rest of the page in use.
+// With `auto` off (the owner's card and an incident, where the rest of the page must stay in use) nothing opens by
+// itself: the record's place shows that it is hidden, with a button that opens the same pop-up, and that pop-up has
+// Close instead of Leave, which keeps the record hidden and the rest of the page in use.
 // The status is read each time a page with the record opens. A read that fails, or a reply that can't be read, keeps
 // the record hidden and says so, with a way to try again.
 import React, { useCallback, useEffect, useState } from "react";
