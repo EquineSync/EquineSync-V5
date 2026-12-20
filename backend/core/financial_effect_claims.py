@@ -37,7 +37,7 @@ async def claim(collection, row, *, user, kind, request_id=None, release_on_fail
         async def release_hold():
             await collection.update_one({'id': row['id'], 'financial_effect.id': key},
                                         {'$set': {'financial_effect': None}})
-        raise await payment_not_recorded.released([release_hold], bill_id=row['id'], attempt_id=key) from exc
+        raise await payment_not_recorded.released([release_hold], bill_id=row['id'], attempt_id=key, error=exc) from exc
     if result.matched_count != 1: raise HTTPException(409, 'The financial source changed. Review the current record.')
     return event
 

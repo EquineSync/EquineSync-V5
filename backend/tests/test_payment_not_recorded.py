@@ -19,7 +19,6 @@ small in-memory store, as test_trainer_checkout_observation.py does. Stripe is a
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -44,10 +43,12 @@ def refused(response, *, held):
 
 class Faults:
     """Which of a checkout's writes fail, and how: "before" raises without writing, "lost" writes and then raises (the
-    write landed, its answer was lost)."""
+    write landed, its answer was lost), "late" raises without writing and keeps the write in ``late`` for the test to
+    apply afterwards (it reached the server and lands after the release), and "taken" lets another attempt hold the
+    bill first."""
 
     def __init__(self, **faults):
-        self.faults, self.seen = dict(faults), []
+        self.faults, self.seen, self.late = dict(faults), [], []
 
     def take(self, name):
         how = self.faults.pop(name, None)
@@ -62,7 +63,8 @@ def _is_hold(update, field, state, kind="checkout"):
 
 
 def _is_release(query, update, field):
-    return f"{field}.id" in query and (update.get("$set") or {}).get(field, "unset") is None
+    named = f"{field}.id" in query or any(f"{field}.id" in branch for branch in query.get("$or") or [])
+    return named and (update.get("$set") or {}).get(field, "unset") is None
 
 
 def patch_motor(monkeypatch, db, faults, *, hold_collection, hold_field, hold_state, hold_kind="checkout"):
@@ -80,6 +82,14 @@ def patch_motor(monkeypatch, db, faults, *, hold_collection, hold_field, hold_st
             how = faults.take("receipt_mark")
         else:
             how = None
+        if how == "taken":
+            # Another attempt holds the bill by the time this one's write fails: its hold, not ours, is on the bill.
+            other = {**(update.get("$set") or {})[hold_field], "id": "another-attempt"}
+            await update_one(collection, {"id": query["id"]}, {"$set": {hold_field: other}})
+            raise AutoReconnect("connection closed")
+        if how == "late":
+            faults.late.append(lambda: update_one(collection, query, update))
+            raise AutoReconnect("connection closed")
         if how == "before":
             raise AutoReconnect("connection closed")
         result = await update_one(collection, query, update, *args, **kwargs)
@@ -89,6 +99,9 @@ def patch_motor(monkeypatch, db, faults, *, hold_collection, hold_field, hold_st
 
     async def failing_insert(collection, document, *args, **kwargs):
         how = faults.take("receipt") if collection.name == "invoice_financial_commands" else None
+        if how == "late":
+            faults.late.append(lambda: insert_one(collection, dict(document)))
+            raise AutoReconnect("connection closed")
         if how == "before":
             raise AutoReconnect("connection closed")
         result = await insert_one(collection, document, *args, **kwargs)
@@ -114,8 +127,8 @@ def barn(check, monkeypatch):
 
 
 async def barn_checkout(c, row):
-    return await c.post(f"/api/invoices/{row['id']}/checkout", json={"payer_assignment_version": 1,
-                                                                      "payment_rail": "card"})
+    body = {"payer_assignment_version": 1, "payment_rail": "card"}
+    return await c.post(f"/api/invoices/{row['id']}/checkout", json=body)
 
 
 NOT_STARTED_CASES = {
@@ -128,6 +141,15 @@ HELD_CASES = {
     "the release fails": {"receipt": "before", "release": "before"},
     "the release lands but its answer is lost": {"receipt": "before", "release": "lost"},
     "the landed receipt can't be marked": {"receipt": "lost", "receipt_mark": "before"},
+    "the landed receipt is marked and then the release fails": {"receipt": "lost", "release": "before"},
+}
+# A bill left on hold keeps a receipt the checkout lookup and the release step accept: still "processing" beside its
+# hold. The mark and the release are one transaction, so a mark never stands without its release.
+HELD_RECEIPT = {
+    "the release fails": [],
+    "the release lands but its answer is lost": [],      # inside the transaction a lost answer aborts it
+    "the landed receipt can't be marked": ["processing"],
+    "the landed receipt is marked and then the release fails": ["processing"],
 }
 
 
@@ -143,7 +165,8 @@ def test_a_barn_payment_whose_record_cant_be_saved_didnt_start_and_the_next_atte
         stored = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
         assert stored.get("financial_command") is None
         receipts = await db.invoice_financial_commands.find({"invoice_id": row["id"]}).to_list(5)
-        assert [r["state"] for r in receipts] == (["not_started"] if case.startswith("the receipt lands") else [])
+        # After a receipt's failed write its id holds a not_started marker, so a late copy of it can never land.
+        assert [r["state"] for r in receipts] == (["not_started"] if "receipt" in case else [])
         again = await barn_checkout(c, row)
         assert again.status_code == 200, again.text
         assert len(fake.created) == 1 and again.json()["url"]
@@ -160,13 +183,52 @@ def test_a_barn_payment_whose_hold_cant_be_released_stays_held_and_says_so(monke
         assert faults.faults == {}, f"not every fault was reached: {faults.faults}"
         assert fake.created == [], "Stripe was called"
         stored = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
-        if case == "the release lands but its answer is lost":
-            assert stored.get("financial_command") is None    # it was released; its answer is what was lost
+        assert stored["financial_command"]["kind"] == "checkout"
+        receipts = await db.invoice_financial_commands.find({"invoice_id": row["id"]}).to_list(5)
+        assert [r["state"] for r in receipts] == HELD_RECEIPT[case]
+        again = await barn_checkout(c, row)
+        assert again.status_code == 409, again.text   # still on hold, as the words say
+        assert fake.created == []
+    barn(check, monkeypatch)
+
+
+@pytest.mark.parametrize("late", ["hold", "receipt"])
+def test_a_barn_write_that_lands_after_its_release_matches_nothing(monkeypatch, late):
+    """The payer was told the payment didn't start, so this attempt's hold or receipt must never land afterwards: the
+    release fences the invoice (its revision moves on) and the receipt's id (a not_started marker takes it)."""
+    async def check(c, db, row, fake):
+        from pymongo.errors import DuplicateKeyError
+        faults = Faults(**{late: "late"})
+        patch_motor(monkeypatch, db, faults, hold_collection="invoices", hold_field="financial_command",
+                    hold_state="processing")
+        refused(await barn_checkout(c, row), held=False)
+        [land] = faults.late
+        if late == "hold":
+            assert (await land()).matched_count == 0
         else:
-            assert stored["financial_command"]["kind"] == "checkout"
-            again = await barn_checkout(c, row)
-            assert again.status_code == 409, again.text   # still on hold, as the words say
-            assert fake.created == []
+            with pytest.raises(DuplicateKeyError):
+                await land()
+            [marker] = await db.invoice_financial_commands.find({"invoice_id": row["id"]}).to_list(5)
+            assert marker["state"] == "not_started"
+        stored = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+        assert stored.get("financial_command") is None
+        again = await barn_checkout(c, row)
+        assert again.status_code == 200, again.text
+    barn(check, monkeypatch)
+
+
+def test_a_barn_release_never_touches_another_attempts_hold(monkeypatch):
+    """The release matches this attempt's id alone: a hold another attempt took meanwhile stays, and the next attempt
+    is refused by it as any second payment is."""
+    async def check(c, db, row, fake):
+        faults = Faults(hold="taken")
+        patch_motor(monkeypatch, db, faults, hold_collection="invoices", hold_field="financial_command",
+                    hold_state="processing")
+        refused(await barn_checkout(c, row), held=False)
+        stored = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+        assert stored["financial_command"]["id"] == "another-attempt"
+        assert (await barn_checkout(c, row)).status_code == 409
+        assert fake.created == []
     barn(check, monkeypatch)
 
 
@@ -251,6 +313,19 @@ def test_a_provider_payment_whose_hold_cant_be_released_stays_held_and_says_so(m
         assert faults.faults == {} and world.fake.created == []
         stored = await world.db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
         assert stored["financial_effect"]["kind"] == "checkout"
+        assert (await provider_checkout(c, row)).status_code == 409
+        assert world.fake.created == []
+    provider(check, monkeypatch)
+
+
+def test_a_provider_release_never_touches_another_attempts_hold(monkeypatch):
+    async def check(c, world, row):
+        faults = Faults(hold="taken")
+        patch_motor(monkeypatch, world.db, faults, hold_collection="provider_invoices", hold_field="financial_effect",
+                    hold_state="pending")
+        refused(await provider_checkout(c, row), held=False)
+        stored = await world.db.provider_invoices.find_one({"id": row["id"]}, {"_id": 0})
+        assert stored["financial_effect"]["id"] == "another-attempt"
         assert (await provider_checkout(c, row)).status_code == 409
         assert world.fake.created == []
     provider(check, monkeypatch)
@@ -353,6 +428,11 @@ class _Collection:
         else:
             how = None
         row = next((r for r in self.rows if _matches(r, query)), None)
+        matched = row is not None
+        if row is None and kwargs.get("upsert"):
+            row = {k: v for k, v in query.items() if not k.startswith("$") and not isinstance(v, dict)}
+            row.update(deepcopy(update.get("$setOnInsert") or {}))
+            self.rows.append(row)
         if row is not None:
             row.update(deepcopy(sets))
             for key, step in (update.get("$inc") or {}).items():
@@ -360,25 +440,59 @@ class _Collection:
         self.store.writes.append((self.name, deepcopy(query), deepcopy(update)))
         if how == "lost":
             raise AutoReconnect("connection closed after the write")
-        return SimpleNamespace(matched_count=1 if row is not None else 0, acknowledged=True)
+        return SimpleNamespace(matched_count=1 if matched else 0, acknowledged=True)
 
     async def insert_one(self, document, **kwargs):
         how = self._fault("receipt") if self.name == "invoice_financial_commands" else None
+        if any(r.get("_id") == document.get("_id") for r in self.rows if "_id" in document):
+            from pymongo.errors import DuplicateKeyError
+            raise DuplicateKeyError("duplicate _id")
         self.rows.append(deepcopy(document))
         if how == "lost":
             raise AutoReconnect("connection closed after the write")
         return SimpleNamespace(inserted_id=document.get("_id"), acknowledged=True)
 
 
+class _Session:
+    """A transaction on the store: the rows as they were are put back when the callback raises."""
+
+    def __init__(self, store):
+        self.store = store
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def with_transaction(self, apply, **kwargs):
+        before = deepcopy(self.store.rows)
+        try:
+            return await apply(self)
+        except BaseException:
+            self.store.rows.clear()
+            self.store.rows.update(before)
+            raise
+
+
+class _Client:
+    def __init__(self, store):
+        self.store = store
+
+    async def start_session(self):
+        return _Session(self.store)
+
+
 class _Store:
     def __init__(self, rows, faults):
         self.rows, self.faults, self.writes = rows, faults, []
+        self.client = _Client(self)
 
     def __getitem__(self, name):
         return _Collection(self, name)
 
     def __getattr__(self, name):
-        if name.startswith("__"):
+        if name.startswith("__") or name == "client":
             raise AttributeError(name)
         return self[name]
 
@@ -405,7 +519,10 @@ def trainer(faults, monkeypatch, *, stripe_create=None):
         app = FastAPI()
         app.include_router(build_router(db=db, get_current_user=current, payment_guard=AsyncMock()), prefix="/api")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
-            first = await http.post(URL + "/checkout", json={"payment_rail": "card"})
+            try:
+                first = await http.post(URL + "/checkout", json={"payment_rail": "card"})
+            except Exception as error:      # an exception the route lets out, as the test client raises it
+                return error, None
             again = await http.post(URL + "/checkout", json={"payment_rail": "card"})
         return first, again
     first, again = asyncio.run(go())
@@ -421,8 +538,7 @@ def test_a_trainer_payment_whose_record_cant_be_saved_didnt_start_and_the_next_a
     assert run.again.status_code == 200, run.again.text
     assert run.create.call_count == 1      # only the next attempt asked Stripe for a session
     states = [r["state"] for r in run.db.rows.get("invoice_financial_commands", [])]
-    assert states == (["not_started", "provider_pending"] if case.startswith("the receipt lands")
-                      else ["provider_pending"])
+    assert states == (["not_started", "provider_pending"] if "receipt" in case else ["provider_pending"])
     # The program lock was released after the refusal (the next attempt took it), and after the next attempt too.
     from core import trainer_billing_authority as tba
     [program] = run.db.rows[tba.PROGRAMS]
@@ -433,19 +549,32 @@ def test_a_trainer_payment_whose_record_cant_be_saved_didnt_start_and_the_next_a
 
 @pytest.mark.parametrize("case", list(HELD_CASES))
 def test_a_trainer_payment_whose_hold_cant_be_released_stays_held_and_says_so(monkeypatch, case):
+    from core import trainer_billing_authority as tba
     faults = Faults(**HELD_CASES[case])
     run = trainer(faults, monkeypatch)
     refused(run.first, held=True)
     assert faults.faults == {}, f"not every fault was reached: {faults.faults}"
-    if case != "the release lands but its answer is lost":
-        assert run.again.status_code == 409, run.again.text
-    assert run.create.call_count == 0 or case == "the release lands but its answer is lost"
+    # Stripe was never called, so the refusal releases the program lock as any domain refusal does
+    # (core/trainer_program_commands.authority_lock); the invoice's own hold is what stays.
+    [program] = run.db.rows[tba.PROGRAMS]
+    assert not program.get("authority_command")
+    assert run.again.status_code == 409, run.again.text
+    assert run.create.call_count == 0
+    receipts = [r["state"] for r in run.db.rows.get("invoice_financial_commands", [])]
+    assert receipts == HELD_RECEIPT[case]
 
 
 def test_a_trainer_payment_whose_stripe_reply_is_lost_keeps_its_hold_and_says_nothing_about_a_charge(monkeypatch):
+    from core import trainer_billing_authority as tba
     lost = Mock(side_effect=RuntimeError("Lost provider response"))
-    with pytest.raises(RuntimeError, match="Lost provider"):
-        trainer(Faults(), monkeypatch, stripe_create=lost)
+    run = trainer(Faults(), monkeypatch, stripe_create=lost)
+    assert isinstance(run.first, RuntimeError) and "Lost provider" in str(run.first)
+    assert lost.call_count == 1
+    [invoice] = run.db.rows["invoices"]
+    assert invoice["financial_command"]["state"] == "processing"
+    assert [r["state"] for r in run.db.rows["invoice_financial_commands"]] == ["processing"]
+    [program] = run.db.rows[tba.PROGRAMS]
+    assert program["authority_command"]        # an unknown outcome keeps the program lock, as before
 
 
 # --- the words ------------------------------------------------------------------------------------------------------
