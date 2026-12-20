@@ -20,6 +20,10 @@ One act is recorded under one kind, but two kinds may name one type of record: a
 (``task_completion``) can carry an outcome correction (``care_task_outcome``, core/care_task_outcomes.py) and its void
 (``dose``, dose C). A reader of what corrected a completion goes by the target, not the kind (the lead, #2165).
 
+``audit_action_id`` names the audit row of the correction: for a kind with one audit row, that row's own id (a
+message, a care-task outcome); for a kind written under ``core.audit.required_action`` (a barn age), the action id its
+intent and outcome rows both carry (``metadata.action_id``).
+
 A reason is required, except for a message, whose author may leave it out today. The operator comes from the
 signed-in user, and the authority and the person acted for are checked as an audit context is (core.audit,
 FF-43-R004 PR 1). A record that doesn't validate is refused before anything is written.

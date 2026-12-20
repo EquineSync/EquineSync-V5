@@ -132,8 +132,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         record = context = None
         if rider_ages.records_on():
             record, context = rider_ages.record_plan(user, rider, change["update"], change["reason"],
-                                                     {"kind": "platform_role", "ref": platform_role(user)},
-                                                     first_recording=change["first_recording"])
+                                                     {"kind": "platform_role", "ref": platform_role(user)})
         async with rider_ages.answered_if_not_stored(), audit.required_action(
                 action=rider_ages.SUPPORT_AUDIT_ACTION, user=user, request=request, resource_type="rider",
                 resource_id=rider_id,
@@ -155,7 +154,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             act.effect_started()   # R-420-02: the write can commit even if its acknowledgement is lost
             from pymongo.errors import PyMongoError
             try:
-                applied = await rider_ages.apply_support(db, rider, change, record=record)
+                if record is None:
+                    applied = await rider_ages.apply_support(db, rider, change)   # as before
+                else:
+                    applied = await rider_ages.apply_support(db, rider, change, record=record)
             except adulthood.CaseCompleting:
                 act.external_started_at = None   # the transaction wrote nothing: a plain refusal
                 raise HTTPException(409, "This rider's move to 18 or over is being completed right now. Try again in a "

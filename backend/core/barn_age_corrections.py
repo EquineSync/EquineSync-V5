@@ -352,8 +352,10 @@ async def _trainer_link(db, trainer_id: str, rider: Dict[str, Any]) -> Optional[
 async def barn_authority(db, user: Dict[str, Any], rider: Dict[str, Any]) -> Dict[str, Any]:
     """What allowed a barn role's correction, as refuse_if_not_theirs checks it (the owner's answer 5, #1672): a trainer
     named on the rider (``trainer_id``) by their barn role, ``trainer``; a trainer who reaches the rider through an
-    active trainer-client link by that link's id; any other staff role by its role. A trainer with neither when the
-    record is made (the link ended after the check) is refused, as the check would refuse them now."""
+    active trainer-client link by that link's id; any other staff role by its role. Read once, before the intent row:
+    a trainer with neither by then (the link ended after the check) is refused 403. A link that ends after this read,
+    before the commit, isn't caught, as the check itself doesn't catch it (routes/care.py), and the record names the
+    link that allowed the correction when it was checked."""
     from core import barn_scope
     role = barn_scope.role_of(user)
     uid = str(user.get("id") or "")
@@ -366,15 +368,16 @@ async def barn_authority(db, user: Dict[str, Any], rider: Dict[str, Any]) -> Dic
 
 
 def record_plan(user: Dict[str, Any], rider: Dict[str, Any], update: Dict[str, Any], reason: str,
-                authority: Dict[str, Any], *, first_recording: bool = False) -> Tuple[Optional[Dict[str, Any]],
-                                                                                      Dict[str, Any]]:
+                authority: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
     """With the switches on (the caller checks records_on): the record of this correction, built and checked before
-    anything is written, and the audit context naming it. No record for a first recording, or for a correction that
-    changes none of the age fields (the same age saved again, or support's retry of a move to 18 or over that waits):
-    nothing is corrected, and the context names who acted alone. A record that can't be completed raises
-    core.corrections.CorrectionRecordInvalid (503), with nothing written."""
+    anything is written, and the audit context naming it. A record names the rider row's age fields whose value
+    changes (support's route included, for a row with no age of its own: the route is a correction). When none does
+    (the same age saved again, support's retry of a move to 18 or over that waits, or a support correction of the
+    rider's student profile alone), there is no record, since a barn_age record names a rider row; the context then
+    names who acted alone, and the profile's change stays in the audit rows' metadata. A record that can't be
+    completed raises core.corrections.CorrectionRecordInvalid (503), with nothing written."""
     from core import corrections as records
-    fields = [] if first_recording else changed_fields(rider, update)
+    fields = changed_fields(rider, update)
     if not fields:
         return None, {"authority": dict(authority)}
     record = records.build(kind=RECORD_KIND, target={"resource_type": "rider", "id": rider["id"],
