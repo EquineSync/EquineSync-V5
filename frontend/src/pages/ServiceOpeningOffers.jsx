@@ -29,9 +29,10 @@ const stepLabels = new Map([["agreement", "Agreement to sign"], ["guardian", "Gu
 // Live while the server said so, counted down from the moment the read was sent. Two clocks count: the page's own
 // timer, which a device clock set wrong does not move but which can stop while the device sleeps, and the device clock,
 // which keeps counting through sleep and is only compared with itself. Whichever has run further decides, so a wrong
-// clock or a sleep can only end an offer early here, never late; the server checks the deadline again on every write.
+// clock alone, or a sleep alone, can only end an offer early here. Only a sleep during which the device clock is also
+// set back can end one late, and the server checks the deadline again on every write, so that write is refused.
 // secondsLeft is null for an offer with no deadline; an older server sends none, and the deadline is then read
-// against this device's clock.
+// against this device's clock, which can be wrong either way.
 function isLiveOffer(row, read) {
   if (row.state !== "offered") return false;
   if (row.secondsLeft === null) return true;
@@ -65,7 +66,9 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   const writing = useRef(false);
   const generation = useRef(0);
   const readAt = useRef({ timer: 0, clock: 0 });
-  // One question at a time: its Confirm takes focus, and Cancel gives it back to the button that asked.
+  // One question at a time across the panel: asking closes any other question, and the offer-out-of-order or
+  // offer-again form, and opening that form closes a question. A question's Confirm takes focus, and Cancel gives it
+  // back to the button that asked; a lapsed offer's message sends focus to the panel's title.
   const questionId = useId();
   const confirmButton = useRef(null);
   const askers = useRef(new Map());
@@ -164,13 +167,22 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   function ask(row, question) {
     setAnswering(null);
     setWithdrawalId(null);
+    setException(null);
     if (!isLiveOffer(row, readAt.current)) {
       setMessage(lapsedWords[question === "withdraw" ? "withdraw" : "answer"]);
+      title.current?.focus();
       return;
     }
     setMessage("");
     if (question === "withdraw") setWithdrawalId(row.id);
     else setAnswering({ id: row.id, accepted: question === "accept" });
+  }
+
+  function openException(row, again) {
+    setAnswering(null);
+    setWithdrawalId(null);
+    setException({ id: row.id, name: row.name, reason: "", ...(again ? { again: true } : {}) });
+    setMessage("");
   }
 
   function cancel(key) {
@@ -185,6 +197,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     if (!isLiveOffer(row, readAt.current) || (accepted && !detail?.open)) {
       setAnswering(null);
       setMessage(lapsedWords.answer);
+      title.current?.focus();
       return;
     }
     return record(row.id, "answer", { accepted }, accepted ? "accepted_pending_steps" : "declined");
@@ -195,6 +208,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     if (!isLiveOffer(row, readAt.current)) {
       setWithdrawalId(null);
       setMessage(lapsedWords.withdraw);
+      title.current?.focus();
       return;
     }
     return record(row.id, "withdraw-offer", {}, "waiting");
@@ -280,7 +294,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
                   )}
                   {canOffer && row.state === "expired" && !exception && (
                     <button type="button" className="btn-secondary" aria-label={`Offer again to ${row.name}`}
-                      onClick={() => { setException({ id: row.id, name: row.name, reason: "", again: true }); setMessage(""); }}>
+                      onClick={() => openException(row, true)}>
                       Offer again
                     </button>
                   )}
@@ -333,7 +347,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
                   {next && index > 0 && !exception && (
                     <button type="button" className="btn-secondary ml-2"
                       aria-label={`Offer out of order to ${row.name}`}
-                      onClick={() => { setException({ id: row.id, name: row.name, reason: "" }); setMessage(""); }}>
+                      onClick={() => openException(row, false)}>
                       Offer out of order
                     </button>
                   )}
