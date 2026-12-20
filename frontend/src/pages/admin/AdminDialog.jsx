@@ -78,8 +78,8 @@ export default function AdminDialog({
   // input" dialog is drawn inside the top window, so its buttons stay inside that window's focus trap.
   const self = useRef(null);
   useLayoutEffect(() => {
-    const me = { order: ++opened, opener: pressed || document.activeElement, node: content.current, focusInto: () => focusInto(), leaveSpot,
-      release: null };
+    // Development's StrictMode runs this twice at opening; focus has not moved into the window yet either time.
+    const me = { order: ++opened, opener: pressed || document.activeElement, node: content.current, focusInto: () => focusInto(), leaveSpot, release: null };
     self.current = me;
     openWindows.push(me);
     if (register && leaveSpot.current) me.release = register(leaveSpot.current);
@@ -102,8 +102,10 @@ export default function AdminDialog({
     if (me.node?.isConnected) return;
     if ([...closing].some((other) => other.order < me.order)) return;
     if (!focusIsNowhere()) return;
-    if (take(me.opener)) return;
-    if (openWindows[openWindows.length - 1]?.focusInto()) return;
+    // With a window still open, focus belongs in it: the opener counts only if it is inside that window.
+    const below = openWindows[openWindows.length - 1];
+    if ((!below || below.node?.contains(me.opener)) && take(me.opener)) return;
+    if (below?.focusInto()) return;
     if (latest.current.returnFocus?.()) return;
     focusPageHeading();
   }, []);

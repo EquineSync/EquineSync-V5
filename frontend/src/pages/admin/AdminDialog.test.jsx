@@ -137,9 +137,15 @@ describe("an admin window", () => {
     expect(screen.getByRole("button", { name: "Open Casey" })).toHaveFocus();
   });
 
+  // jsdom does no hit-testing, so this proves the close paths, not the CSS that lets a toast take its own clicks
+  // while a window has turned pointer events off on the page (index.css): that was seen in a browser.
   it("closes on a click on its own backdrop, and not on a click on a toast or on a window below it", async () => {
-    // jsdom has no pointer capture, which a toast uses as it is pressed.
+    // jsdom has no pointer capture, which a toast uses as it is pressed; put back after this test.
+    const saved = ["setPointerCapture", "releasePointerCapture", "hasPointerCapture"].map((k) => [k, Element.prototype[k]]);
     Object.assign(Element.prototype, { setPointerCapture() {}, releasePointerCapture() {}, hasPointerCapture: () => false });
+    try { await toastAndBackdrop(); } finally { saved.forEach(([k, v]) => { Element.prototype[k] = v; }); }
+  });
+  const toastAndBackdrop = async () => {
     render(<Toaster />);
     await mount();
     const u = userEvent.setup({ pointerEventsCheck: PointerEventsCheckLevel.Never });
@@ -154,7 +160,7 @@ describe("an admin window", () => {
     await u.click(screen.getByTestId("win-Confirm").querySelector("[data-admin-backdrop]"));
     expect(screen.queryByRole("dialog", { name: "Confirm" })).toBeNull();
     expect(top("Panel")).toBeInTheDocument();
-  });
+  };
 });
 
 describe("focus after a window closes", () => {
@@ -205,6 +211,41 @@ describe("focus after a window closes", () => {
     expect(heading).toHaveFocus();
     expect(heading).toHaveAttribute("tabindex", "-1");
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+  });
+
+  it("goes back to what opened it in development's StrictMode too, when no click opened it", async () => {
+    let show;
+    function Later() {
+      const [open, setOpen] = useState(false);
+      show = setOpen;
+      return <div><h1>Page</h1><button type="button">Before</button>{open && <Win name="Later" onClose={() => setOpen(false)} />}</div>;
+    }
+    await act(async () => { render(<React.StrictMode><InputRecoveryProvider><Later /></InputRecoveryProvider></React.StrictMode>); });
+    screen.getByRole("button", { name: "Before" }).focus();
+    await act(async () => { show(true); });
+    expect(screen.getByText("Later")).toHaveFocus();
+    await user().keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "Before" })).toHaveFocus();
+  });
+
+  it("stays in the window still open when what opened the closing one is outside it", async () => {
+    function Outside() {
+      const [upper, setUpper] = useState(false);
+      return (
+        <div>
+          <button type="button" onClick={() => setUpper(true)}>Page control</button>
+          <Win name="Lower" onClose={() => {}} />
+          {upper && <Win name="Upper" onClose={() => setUpper(false)} />}
+        </div>
+      );
+    }
+    await act(async () => { render(<InputRecoveryProvider><Outside /></InputRecoveryProvider>); });
+    // A control outside the lower window opens the upper one (pressed from a script: the trap stops a person).
+    fireEvent.click(screen.getByText("Page control"));
+    expect(top("Upper")).toBeInTheDocument();
+    await user().keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Upper" })).toBeNull();
+    expect(screen.getByText("Lower")).toHaveFocus();
   });
 
   it("is left where it is when it is in a window that stays open as the one under it goes", async () => {

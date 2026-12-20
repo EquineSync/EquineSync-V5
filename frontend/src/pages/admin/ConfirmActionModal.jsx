@@ -44,7 +44,8 @@ function ActionBody({
 
   return (
     // Opens on the reason box when there is one, otherwise on Cancel: never on the action itself.
-    <AdminDialog testId={testId || "admin-confirm-modal"} onClose={()=>editor.guardLeave(onCancel)}
+    // While the action is being sent, nothing closes the window: not Cancel, the X, Escape or the backdrop.
+    <AdminDialog testId={testId || "admin-confirm-modal"} onClose={()=>editor.guardLeave(onCancel)} closeDisabled={busy}
       className="fixed inset-0 z-50 flex items-center justify-center px-4"
       backdropClassName="absolute inset-0 bg-equinesync-graphite/60"
       panelClassName="relative w-full max-w-md bg-white rounded-xl border border-equinesync-graphite/10 shadow-2xl"
@@ -62,7 +63,8 @@ function ActionBody({
           <button
             type="button"
             onClick={()=>editor.guardLeave(onCancel)}
-            className={`${CLOSE_TARGET} text-equinesync-graphite/40 hover:text-equinesync-graphite`}
+            disabled={busy}
+            className={`${CLOSE_TARGET} text-equinesync-graphite/40 hover:text-equinesync-graphite disabled:opacity-50`}
             data-testid="admin-confirm-close"
             aria-label="Close"
           >
