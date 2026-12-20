@@ -1,5 +1,5 @@
 // FD-2026-09-18-02 (F-2): the trainer's "Share with owner" control on the
-// Training Log calls the share route and the page reflects the new state.
+// Training Sessions calls the share route and the page reflects the new state.
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

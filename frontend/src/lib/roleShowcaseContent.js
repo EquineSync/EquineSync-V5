@@ -133,7 +133,7 @@ export const ROLES = {
             points: [
               "Arrivals and departures as a managed process", // /horse-stays ("Arrivals & Departures")
               "Moving a horse between barns, with its history", // /horse-moves, /horse-transfers
-              "Vet and farrier visits for several horses at once", // /care/group-visits ("Group provider visits")
+              "Vet and farrier visits for several horses at once", // /care/group-visits ("Professional Visits")
             ],
           },
           {

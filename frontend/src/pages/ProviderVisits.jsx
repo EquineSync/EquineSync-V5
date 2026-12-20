@@ -276,7 +276,7 @@ export default function ProviderVisits() {
 
   const back = (
     <Link to="/dashboard/service-provider" className="inline-flex items-center gap-1.5 text-sm text-equine-inkMuted mb-4" data-testid="provider-visits-back">
-      <ArrowLeft className="w-3.5 h-3.5" /> Service Provider Center
+      <ArrowLeft className="w-3.5 h-3.5" /> Home
     </Link>
   );
   const header = <PageHeader eyebrow="Service Provider" title="Visits and requests" subtitle="Answer requests from your clients and follow the visits you've planned." />;

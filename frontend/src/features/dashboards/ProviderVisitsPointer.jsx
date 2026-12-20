@@ -4,7 +4,7 @@ import { api } from "../../lib/api";
 import { Card } from "../../components/Primitives";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 
-// The way in to /service-provider/visits from the Service Provider Center. It shows only after the request list
+// The way in to /service-provider/visits from the provider's Home page. It shows only after the request list
 // has answered, so a switch that is off never leaves a link to an empty page. It reads that list alone: the visit
 // list is a Premium capability, and each refusal writes an audit row, so a free-plan provider would log a denial
 // on every look at their dashboard.

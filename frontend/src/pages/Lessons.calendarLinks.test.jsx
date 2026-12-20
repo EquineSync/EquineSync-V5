@@ -741,7 +741,7 @@ test("a completed private confirmation with only a skipped row gives neutral fee
   const acknowledgment = await within(region).findByText(/(?:request|confirmation|import) (?:has |is )?(?:completed|finished|complete)/i);
   expect(acknowledgment).toHaveAttribute("role", "status");
   expect(acknowledgment).toHaveTextContent("Lessons");
-  expect(acknowledgment).toHaveTextContent("Training Log");
+  expect(acknowledgment).toHaveTextContent("Training Sessions");
   expect(acknowledgment).not.toHaveTextContent(/\b(?:created|imported|saved)\b/i);
   expect(region).not.toHaveTextContent(/Lesson with Avery|2026-11-23|Tess Manager|connection-1|\b\d+ (?:not )?(?:imported|skipped|created|saved|rows?|events?)/i);
   expect(region).not.toHaveTextContent(partialGuidance);
@@ -767,7 +767,7 @@ test.each([
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === path)).toHaveLength(3));
   const guidance = await screen.findByText(partialGuidance);
   expect(guidance).toHaveTextContent("Lessons");
-  expect(guidance).toHaveTextContent("Training Log");
+  expect(guidance).toHaveTextContent("Training Sessions");
   expect(screen.queryByText(/Lesson with Avery|\d+ imported/)).toBeNull();
   expect(screen.queryByRole("list", { name: "Import results" })).toBeNull();
   await waitFor(() => expect(button("File")).toBeEnabled());

@@ -57,7 +57,7 @@ function ProviderWorkspace() {
       setData(response.data);
       setLastSyncedAt(new Date());
     } catch (err) {
-      if(current())setError(err?.response?.data?.detail || "Could not load service provider center.");
+      if(current())setError(err?.response?.data?.detail || "Could not load Home.");
     } finally {
       if(current())setRefreshing(false);
     }
@@ -70,14 +70,14 @@ function ProviderWorkspace() {
       <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="dashboard-service-provider">
         <PageHeader
           eyebrow="Provider Home"
-          title="Service Provider Center"
+          title="Home"
           subtitle="Shared horses and visit context appear only after explicit facility grants."
           action={<RefreshButton onClick={load} refreshing={refreshing} />}
         />
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
-            <div className="text-equine-ink mb-2">Service provider center unavailable</div>
+            <div className="text-equine-ink mb-2">Home unavailable</div>
             <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
@@ -107,7 +107,7 @@ function ProviderWorkspace() {
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="dashboard-service-provider">
       <PageHeader
         eyebrow={`Provider, ${providerName}`}
-        title="Service Provider Center"
+        title="Home"
         subtitle="Grant-scoped horses, care records, and visit-note context for this provider account, limited to facility-approved access."
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">

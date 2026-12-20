@@ -1,4 +1,4 @@
-// FF-13-R003–R005 through the Training Log, with the server's day and role-scoped reads.
+// FF-13-R003–R005 through Training Sessions, with the server's day and role-scoped reads.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
