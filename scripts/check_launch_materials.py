@@ -21,8 +21,9 @@ STORE_NEVER = ("best", "top", "free", "cheapest", "#1", "number one", "discount"
 # US English: British spellings that have crept into older copy.
 BRITISH = ("programme", "authoris", "organis", "colour", "favour", "centre", "licence", "cancelled")
 
-# A heading line, then any notes (lines that do not open a box or a heading), then the box.
-FIELD = re.compile(r"^### (?P<name>[^\n]+?) \((?P<limit>[\d,]+) characters[^)\n]*\)\n+(?:(?!```|#)[^\n]*\n+)*```text\n(?P<body>.*?)\n```", re.M | re.S)
+# A heading line, then any notes (lines with text that do not open a box or a heading), then the box. Each note line
+# needs a character, so blank lines can be matched one way only (no backtracking on runs of newlines).
+FIELD = re.compile(r"^### (?P<name>[^\n]+?) \((?P<limit>[\d,]+) characters[^)\n]*\)\n+(?:(?!```|#)[^\n]+\n+)*```text\n(?P<body>.*?)\n```", re.M | re.S)
 BOX = re.compile(r"```text\n(.*?)\n```", re.S)
 EMOJI = re.compile("[\U0001F300-\U0001FAFF☀-➿]")
 CAPITALS = re.compile(r"\b[A-Z]{3,}\b")
