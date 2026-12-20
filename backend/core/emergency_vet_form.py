@@ -1,0 +1,86 @@
+"""The DocuSign emergency veterinary care authorization covers one horse in one ownership period (#1588).
+
+A request for this form names the horse (``authorization_horse_id``) and the horse's ownership period when it was made
+(``owner_period``), the same pair the Authorization Record's own PUT stores (routes/safeguarding.py). A completed
+form counts for that horse only while that period is still the horse's current one, as core/emergency_vet_record
+reads it for the record. An accepted sale to new owners begins a new period, so the form stops counting with no write
+to the form. A form made before this rule names no horse and counts for no horse.
+
+The horse is kept under its own key, never ``horse_id``: core/signed_copy_readers and core/signed_copy_footing read
+``horse_id`` to let a horse's trainers open a signed copy, and this form opens to no new reader.
+"""
+from typing import Any, Dict, Iterable, List, Optional
+
+from fastapi import HTTPException
+
+DOCUMENT_TYPE = "emergency_vet_authorization"
+HORSE_FIELD = "authorization_horse_id"
+PERIOD_FIELD = "owner_period"
+
+HORSE_REQUIRED = {"code": "authorization_horse_required", "message": "Choose the horse this authorization is for."}
+NOT_THIS_FORM = {"code": "authorization_horse_not_for_this_form",
+                 "message": "Only the emergency veterinary care authorization names a horse."}
+HORSE_NOT_HERE = {"code": "authorization_horse_not_found", "message": "That horse isn't a current horse at this barn."}
+NOT_AN_OWNER = {"code": "authorization_subject_not_owner",
+                "message": "The person this form is for doesn't own that horse."}
+
+# The paperwork review's reasons for a horse with no form that counts (core/paperwork_review).
+FROM_AN_EARLIER_OWNERSHIP = "form_from_an_earlier_ownership"
+NAMES_NO_HORSE = "form_names_no_horse"
+OWNS_NO_HORSE_HERE = "owns_no_horse_here"
+
+
+def _live(barn_id: str) -> Dict[str, Any]:
+    """A current horse of this barn: not a merged-away profile, not archived."""
+    from core.horse_scope import NOT_MERGED
+    return {"barn_id": barn_id, **NOT_MERGED, "archived_at": {"$exists": False}}
+
+
+def period_of(horse: Dict[str, Any]) -> List[Optional[str]]:
+    from core.emergency_vet_record import ownership_period
+    period = ownership_period(horse)
+    return [period.get("transfer_id"), period.get("at")]
+
+
+async def bind(db, *, barn_id: str, document_type: str, horse_id: Optional[str],
+               owner_ids: Iterable[Optional[str]]) -> Dict[str, Any]:
+    """The fields a new request stores, or a 422 that writes nothing. ``owner_ids``: the accounts the request is for
+    (its subject, or the accounts its student profile names); one of them must own the horse."""
+    if document_type != DOCUMENT_TYPE:
+        if horse_id:
+            raise HTTPException(status_code=422, detail=NOT_THIS_FORM)
+        return {}
+    if not horse_id:
+        raise HTTPException(status_code=422, detail=HORSE_REQUIRED)
+    horse = await db.horses.find_one({"id": horse_id, **_live(barn_id)}, {"_id": 0})
+    if not horse:
+        raise HTTPException(status_code=422, detail=HORSE_NOT_HERE)
+    from core.leasee_grants import is_owner_of
+    if not any(is_owner_of({"id": uid}, horse) for uid in owner_ids if uid):
+        raise HTTPException(status_code=422, detail=NOT_AN_OWNER)
+    return {HORSE_FIELD: horse["id"], PERIOD_FIELD: period_of(horse)}
+
+
+async def owned_horses(db, *, barn_id: str, user_id: str) -> List[Dict[str, Any]]:
+    """The current horses of this barn the member owns, in name order."""
+    from core.emergency_vet_record import CHANGE
+    from core.leasee_grants import owner_clause
+    rows = await db.horses.find(
+        {**_live(barn_id), **owner_clause(user_id)},
+        {"_id": 0, "id": 1, "name": 1, "ownership_transfer_last_id": 1, "ownership_transfer_last_at": 1, CHANGE: 1},
+    ).to_list(None)
+    return sorted(rows, key=lambda h: (str(h.get("name") or ""), str(h.get("id") or "")))
+
+
+def counts_for(row: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Whether a request is this horse's, in the horse's current ownership period."""
+    return row.get(HORSE_FIELD) == horse.get("id") and row.get(PERIOD_FIELD) == period_of(horse)
+
+
+def why_none_counts(completed: List[Dict[str, Any]], horse: Dict[str, Any]) -> Optional[str]:
+    """Why the member's completed forms don't count for this horse, when that is all that is on file."""
+    if any(row.get(HORSE_FIELD) == horse.get("id") for row in completed):
+        return FROM_AN_EARLIER_OWNERSHIP
+    if any(not row.get(HORSE_FIELD) for row in completed):
+        return NAMES_NO_HORSE
+    return None
