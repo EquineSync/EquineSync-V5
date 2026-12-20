@@ -550,7 +550,9 @@ export default function AppShell() {
       )}
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="glass sticky top-0 z-20 px-5 lg:px-10 py-4 flex items-center gap-2 sm:gap-4" style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}>
+        {/* z-40: above a page's own menus and bars (z-20, z-30) so its search and bell panels stay on top, and under a
+            page's drawers (z-50 and above). */}
+        <header className="glass sticky top-0 z-40 px-5 lg:px-10 py-4 flex items-center gap-2 sm:gap-4" style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}>
           {!desktop && <SheetTrigger asChild><button
             type="button"
             className="size-11 shrink-0 flex items-center justify-center -ml-2 rounded-lg hover:bg-equine-soft"
@@ -662,7 +664,9 @@ export default function AppShell() {
         {user?.choose_look && !user.payment_required && !holdsLookChoice(location.pathname) && <LookFirstChoice key={user.id} onTry={setTrying} />}
         <ConnectionBanner />
 
-        <main className="flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
+        {/* relative: an absolutely placed element inside a page (a screen-reader label, a hidden radio) stays in this
+            scrolled area; the fade leaves no transform behind to hold it (see the fade-in rules in src/index.css). */}
+        <main className="relative flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
           <Outlet />
         </main>
         {!desktop && (
