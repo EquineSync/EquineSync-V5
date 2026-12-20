@@ -30,7 +30,7 @@ from core.schedule_conflict import classify_schedule_conflict
 from core.authorship import AUTHOR_FIELDS, SNAPSHOT_FIELDS, author_snapshot, strip_snapshot, without_snapshot  # FF-06-R008, 14d
 from core.authorship import authors_for_the_owner_side
 from core.horse_scope import care_read_filter, fenced_horse_ids, horse_read_filter
-from core import clinical_correction_requests, clinical_corrections, dose_corrections, medication_orders
+from core import clinical_correction_requests, clinical_corrections, dose_corrections, medication_orders, vet_records
 from core.medication_orders import MedicationIn  # moved to the one order path; kept importable here
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core import audit, barn_scope, billing_access, care_task_outcomes, health_module_fence, rider_access
@@ -138,6 +138,13 @@ class VetRecordIn(BaseModel):
     notes: Optional[str] = None
     document_url: Optional[str] = None
     cost: Optional[FiniteFloat] = 0
+
+
+class VetRecordCreateIn(VetRecordIn):
+    """A vet record create (FF-10-R010, G-007): ``request_id``, read only while CARE_ORDER_OPERATIONS_ENABLED is on
+    (core/vet_records.py). A subclass, so VetRecordIn, which also validates clinical corrections, is unchanged. ``Any``,
+    so a bad value reaches the module's own 422, and is still ignored with the switch off."""
+    request_id: Optional[Any] = None
 
 
 class InjuryIn(BaseModel):
@@ -943,14 +950,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return await _clinical_for_readers(user, rows)
 
     @router.post("/vet-records")
-    async def create_vet(body: VetRecordIn, user=Depends(get_current_user)):
+    async def create_vet(body: VetRecordCreateIn, user=Depends(get_current_user)):
         _reject_provider_care_write(user)
         horse = await _require_horse(user, body.horse_id)
-        doc = body.model_dump()
+        doc = body.model_dump(exclude={"request_id"})
         doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         doc["barn_id"] = horse.get("barn_id") if is_provider_user(user) else stamp_barn(user, doc)["barn_id"]
         doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))
-        await db.vet_records.insert_one(doc)
+        # FF-10-R010: once per request, after the role and the horse are decided again (core/vet_records.py).
+        doc = await vet_records.create_vet_record(db, user, doc, request_id=body.request_id)
         return strip_snapshot(clean(doc))   # 14d: stored for the owner's history, not returned
 
     # ---------------- Farrier history (engine-projected) ----------------
