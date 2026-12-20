@@ -140,7 +140,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     from core import care_editor_commands as editors
     editors.register_source(router, db, get_current_user, "emergency")
-    async def validate_emergency(body, user, context): sg.validate_authorization(body)
+    async def validate_emergency(body, user, context):
+        clean = sg.validate_authorization(body)
+        # #1588: the whole record is checked here too, against the lists the save keeps, so a refusal comes before the
+        # command is claimed and the editor shows and releases it (care_editor_commands.validate_registered).
+        horse = await db.horses.find_one({"id": context.get("subject_id")}, {"_id": 0})
+        if horse:
+            from core.emergency_vet_record import current_record, end_by_recorded_changes
+            vet_lists.keep_stored(clean, current_record(await end_by_recorded_changes(db, horse))[0])
     editors.bind(router, db, get_current_user, "emergency", "save", write_emergency_authorization, arguments={"horse_id": "subject_id"}, validator=validate_emergency,
                  project_result=lambda row: {"ok": True, "horse_id": row["horse_id"]})
 

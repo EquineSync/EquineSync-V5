@@ -21,6 +21,7 @@ from test_horse_documents_minor_owner import guardian, minor  # noqa: E402
 
 from core import emergency_vet_lists as vet_lists  # noqa: E402
 from core import recovery_care_editors  # noqa: E402
+from core.editor_commands import COLLECTION as COMMAND_RECEIPTS  # noqa: E402
 
 BODY = {"authorized": True, "max_amount": 500, "call_owner_first": True, "preferred_vet": "Dr Cy Lane"}
 ADA = {"name": "Dr Ada Hart", "phone": "555-0101", "practice": "Hart Equine"}
@@ -230,6 +231,36 @@ def test_a_save_is_checked_against_the_list_it_leaves_as_stored(client, world, o
     preferred = _put(client, world, {**BODY, "preferred_vet": "dr bo crane"})
     assert preferred.status_code == 422 and preferred.json()["detail"] == "Your preferred vet is listed as excluded. Change one of them."
     assert _stored(world)["preferred_vet"] == "Dr Cy Lane" and {k: _stored(world)[k] for k in STORED} == STORED
+
+
+def _command(client, world, data, request_id):
+    """A save as the card makes it: through the care editor's command, whose checks run before it is claimed."""
+    source = client.get("/api/editor-sources/care_editor_emergency", headers=world["owner"], params={"subject_id": world["hid"]})
+    assert source.status_code == 200, source.text
+    return client.post("/api/editor-commands/care_editor_emergency/save", headers=world["owner"], json={
+        "request_id": request_id, "base_version": source.json()["source_version"], "data": data,
+        "context": {"subject_id": world["hid"], "record_id": None, "source_version": recovery_care_editors.SOURCE_VERSION}})
+
+
+@pytest.mark.parametrize("switch, words", [("on", "Your preferred vet is listed as excluded. Change one of them."),
+                                           ("off", "Dr Bo Crane is on your Excluded Vets list. Choose another preferred vet.")])
+def test_the_cards_save_is_refused_before_its_claim_when_its_preferred_vet_is_a_stored_excluded_one(client, world, monkeypatch, on,
+                                                                                                    switch, words):
+    _saved(client, world)                                           # Dr Bo Crane is excluded
+    if switch == "off":
+        monkeypatch.delenv(vet_lists.ENV)
+    receipts = world["db"][COMMAND_RECEIPTS].count_documents({})
+    refused = _command(client, world, {**BODY, "preferred_vet": "Dr Bo Crane"}, f"vet-lists-preferred-{switch}")  # holds no lists
+    assert refused.status_code == 422, refused.text
+    assert words in str(refused.json()["detail"])
+    assert world["db"][COMMAND_RECEIPTS].count_documents({}) == receipts   # nothing claimed: the editor shows and releases it
+    assert _stored(world)["preferred_vet"] == "Dr Cy Lane" and {k: _stored(world)[k] for k in STORED} == STORED
+
+
+def test_the_cards_save_through_its_editor_command_stores_the_lists(client, world, on):
+    saved = _command(client, world, {**BODY, **LISTS}, "vet-lists-save")
+    assert saved.status_code == 200, saved.text
+    assert {k: _stored(world)[k] for k in STORED} == STORED
 
 
 def test_off_the_preferred_vet_cannot_be_one_the_stored_lists_exclude(client, world, monkeypatch, on):
