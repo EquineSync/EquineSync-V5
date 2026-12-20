@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { api } from "../lib/api";
 import { refusalWords } from "../lib/refusalWords";
@@ -21,13 +21,34 @@ const writeCopy = {
   "withdraw-offer": { pending: "Withdrawing offer…", success: "Offer withdrawn.", noun: "withdrawal" },
 };
 
-function isLiveOffer(row) {
-  return row.state === "offered" && (!row.deadline || Date.parse(row.deadline) > Date.now());
+// The steps an accepted place still waits on (core/service_openings._required_steps), in words.
+// The guardian step stays until someone confirms it isn't needed, as for a rider whose adulthood isn't recorded.
+const stepLabels = new Map([["agreement", "Agreement to sign"], ["guardian", "Guardian or adult age to confirm"],
+  ["payer", "Payer to set up"]]);
+
+// Live while the server said so, counted down from the moment the read was sent. Two clocks count: the page's own
+// timer, which a device clock set wrong does not move but which can stop while the device sleeps, and the device clock,
+// which keeps counting through sleep and is only compared with itself. Whichever has run further decides, so a wrong
+// clock alone, or a sleep alone, can only end an offer early here. Only a sleep together with the device clock set
+// back since the read can end one late, and the server checks the deadline again on every write, so that write is
+// refused.
+// secondsLeft is null for an offer with no deadline; an older server sends none, and the deadline is then read
+// against this device's clock, which can be wrong either way.
+function isLiveOffer(row, read) {
+  if (row.state !== "offered") return false;
+  if (row.secondsLeft === null) return true;
+  if (typeof row.secondsLeft === "number") {
+    return Math.max(performance.now() - read.timer, Date.now() - read.clock) < row.secondsLeft * 1000;
+  }
+  return !row.deadline || Date.parse(row.deadline) > Date.now();
 }
 
 const deadlineFormat = new Intl.DateTimeFormat(undefined, {
   year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 });
+
+const lapsedWords = { answer: "Refresh offers to check whether this offer can still be answered.",
+  withdraw: "Refresh offers to check whether this offer is still live." };
 
 export default function ServiceOpeningOffers({ opening, onWritingChange, onAvailability }) {
   const { barnId, requestConfig, capture, locked } = useOperationalContext();
@@ -38,12 +59,29 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   const [message, setMessage] = useState("");
   const [exception, setException] = useState(null);
   const [withdrawalId, setWithdrawalId] = useState(null);
+  const [answering, setAnswering] = useState(null);   // { id, accepted }: the answer waiting for its confirmation
   const [writeStatus, setWriteStatus] = useState("");
   const [deadline, setDeadline] = useState("");
   const deadlineInput = useRef(null);
   const title = useRef(null);
   const writing = useRef(false);
   const generation = useRef(0);
+  const readAt = useRef({ timer: 0, clock: 0 });
+  // One question at a time across the panel: asking about a live offer closes any other question, and the
+  // offer-out-of-order or offer-again form, and opening that form closes a question. A question's Confirm takes focus,
+  // and Cancel gives it back to the button that asked, or to the panel's title once that button is gone (its offer
+  // lapsed); a lapsed offer's message sends focus to the title too.
+  const questionId = useId();
+  const confirmButton = useRef(null);
+  const askers = useRef(new Map());
+  const returnTo = useRef(null);
+  const asker = key => node => { if (node) askers.current.set(key, node); else askers.current.delete(key); };
+  useEffect(() => {
+    if (answering || withdrawalId) { confirmButton.current?.focus(); return; }
+    const back = returnTo.current;
+    returnTo.current = null;
+    if (back) (askers.current.get(back) ?? title.current)?.focus();
+  }, [answering, withdrawalId]);
 
   const load = useCallback(async () => {
     const current = capture();
@@ -52,12 +90,14 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     const accepts = () => current() && generation.current === attempt;
     setException(null);
     setWithdrawalId(null);
+    setAnswering(null);
     setWriteStatus("");
     setDeadline("");
     setPhase("loading");
     setMessage("");
     setDetail(null);
     try {
+      const sent = { timer: performance.now(), clock: Date.now() };
       const { data } = await api.get(path, requestConfig);
       if (!accepts()) return;
       if (data?.id !== id || data.barn_id !== barnId || data.service !== service ||
@@ -66,6 +106,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
           !Array.isArray(data.queue) || !Array.isArray(data.others)) {
         throw new Error("Unexpected opening detail");
       }
+      readAt.current = sent;
       setDetail({
         open: data.status === "open", held: data.places_held, free: data.places_free,
         waiting: data.queue.map(row => contact(row, id, "waiting")),
@@ -76,6 +117,8 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
             steps: row.state === "accepted_pending_steps" ? row.acceptance?.pending_steps : null,
             exceptionReason: row.offer?.exception_reason,
             deadline: row.offer?.deadline ? new Date(row.offer.deadline).toISOString() : null,
+            secondsLeft: row.offer_seconds_left === null ? null
+              : Number.isFinite(row.offer_seconds_left) ? row.offer_seconds_left : undefined,
           })),
       });
       onAvailability(id, data.places_free);
@@ -121,9 +164,42 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     return record(target.id, "offer", body, "offered");
   }
 
-  function answer(row, accepted) {
-    if (!isLiveOffer(row) || (accepted && !detail?.open)) {
-      setMessage("Refresh offers to check whether this offer can still be answered.");
+  // Asking checks the offer is still live, as confirming does: the panel has no timer, so an offer that lapsed while
+  // it was open still shows its buttons until one is used.
+  function ask(row, question) {
+    setAnswering(null);
+    setWithdrawalId(null);
+    if (!isLiveOffer(row, readAt.current)) {   // nothing opens, so a reason typed into the offer form stays
+      setMessage(lapsedWords[question === "withdraw" ? "withdraw" : "answer"]);
+      title.current?.focus();
+      return;
+    }
+    setException(null);
+    setMessage("");
+    if (question === "withdraw") setWithdrawalId(row.id);
+    else setAnswering({ id: row.id, accepted: question === "accept" });
+  }
+
+  function openException(row, again) {
+    setAnswering(null);
+    setWithdrawalId(null);
+    setException({ id: row.id, name: row.name, reason: "", ...(again ? { again: true } : {}) });
+    setMessage("");
+  }
+
+  function cancel(key) {
+    returnTo.current = key;
+    setAnswering(null);
+    setWithdrawalId(null);
+  }
+
+  function answer(row) {
+    if (answering?.id !== row.id) return;
+    const { accepted } = answering;
+    if (!isLiveOffer(row, readAt.current) || (accepted && !detail?.open)) {
+      setAnswering(null);
+      setMessage(lapsedWords.answer);
+      title.current?.focus();
       return;
     }
     return record(row.id, "answer", { accepted }, accepted ? "accepted_pending_steps" : "declined");
@@ -131,9 +207,10 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
 
   function withdraw(row) {
     if (withdrawalId !== row.id) return;
-    if (!isLiveOffer(row)) {
+    if (!isLiveOffer(row, readAt.current)) {
       setWithdrawalId(null);
-      setMessage("Refresh offers to check whether this offer is still live.");
+      setMessage(lapsedWords.withdraw);
+      title.current?.focus();
       return;
     }
     return record(row.id, "withdraw-offer", {}, "waiting");
@@ -149,6 +226,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     const before = { detail, exception };
     setException(null);
     setWithdrawalId(null);
+    setAnswering(null);
     setPhase("saving");
     setWriteStatus(copy.pending);
     setDetail(null);
@@ -212,32 +290,49 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
                     <>
                       <p>Pending steps</p>
                       <ul aria-label="Pending steps" className="list-inside list-disc">
-                        {row.steps.map(step => <li key={step}>{step}</li>)}
+                        {row.steps.map(step => <li key={step}>{stepLabels.get(step) || "Another step"}</li>)}
                       </ul>
                     </>
                   )}
                   {canOffer && row.state === "expired" && !exception && (
                     <button type="button" className="btn-secondary" aria-label={`Offer again to ${row.name}`}
-                      onClick={() => { setException({ id: row.id, name: row.name, reason: "", again: true }); setMessage(""); }}>
+                      onClick={() => openException(row, true)}>
                       Offer again
                     </button>
                   )}
-                  {isLiveOffer(row) && (
+                  {isLiveOffer(row, readAt.current) && (
                     <div className="flex flex-wrap gap-2">
-                      {detail.open && (
-                        <button type="button" className="btn-secondary" onClick={() => answer(row, true)}
-                          aria-label={`Record acceptance for ${row.name}`}>Record acceptance</button>
-                      )}
-                      <button type="button" className="btn-secondary" onClick={() => answer(row, false)}
-                        aria-label={`Record decline for ${row.name}`}>Record decline</button>
-                      {withdrawalId === row.id ? (
+                      {answering?.id === row.id ? (
                         <>
-                          <p>Withdraw the offer for {row.name} and return this contact to the waiting queue?</p>
-                          <button type="button" className="btn-primary" onClick={() => withdraw(row)}>Confirm withdrawal</button>
-                          <button type="button" className="btn-secondary" onClick={() => setWithdrawalId(null)}>Cancel</button>
+                          <p id={questionId}>{answering.accepted
+                            ? `Record that ${row.name} accepted this place?`
+                            : `Record that ${row.name} declined this place? The place is released, and a decline can't be undone.`}</p>
+                          <button type="button" className="btn-primary" ref={confirmButton} aria-describedby={questionId}
+                            onClick={() => answer(row)}>
+                            {answering.accepted ? "Confirm Acceptance" : "Confirm Decline"}
+                          </button>
+                          <button type="button" className="btn-secondary"
+                            onClick={() => cancel((answering.accepted ? "accept:" : "decline:") + row.id)}>Cancel</button>
+                        </>
+                      ) : withdrawalId !== row.id && (
+                        <>
+                          {detail.open && (
+                            <button type="button" className="btn-secondary" ref={asker("accept:" + row.id)} onClick={() => ask(row, "accept")}
+                              aria-label={`Record acceptance for ${row.name}`}>Record acceptance</button>
+                          )}
+                          <button type="button" className="btn-secondary" ref={asker("decline:" + row.id)} onClick={() => ask(row, "decline")}
+                            aria-label={`Record decline for ${row.name}`}>Record decline</button>
+                        </>
+                      )}
+                      {answering?.id === row.id ? null : withdrawalId === row.id ? (
+                        <>
+                          <p id={questionId}>Withdraw the offer for {row.name} and return this contact to the waiting queue?</p>
+                          <button type="button" className="btn-primary" ref={confirmButton} aria-describedby={questionId}
+                            onClick={() => withdraw(row)}>Confirm withdrawal</button>
+                          <button type="button" className="btn-secondary" onClick={() => cancel("withdraw:" + row.id)}>Cancel</button>
                         </>
                       ) : (
-                        <button type="button" className="btn-secondary" onClick={() => setWithdrawalId(row.id)}
+                        <button type="button" className="btn-secondary" ref={asker("withdraw:" + row.id)} onClick={() => ask(row, "withdraw")}
                           aria-label={`Withdraw offer for ${row.name}`}>Withdraw offer</button>
                       )}
                     </div>
@@ -254,7 +349,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
                   {next && index > 0 && !exception && (
                     <button type="button" className="btn-secondary ml-2"
                       aria-label={`Offer out of order to ${row.name}`}
-                      onClick={() => { setException({ id: row.id, name: row.name, reason: "" }); setMessage(""); }}>
+                      onClick={() => openException(row, false)}>
                       Offer out of order
                     </button>
                   )}

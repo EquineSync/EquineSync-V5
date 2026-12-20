@@ -477,7 +477,7 @@ async def _check_experience(db, user, horse_id, kind):
             fail(403, "recovery_denied", "This recovery context is unavailable.")
 
 
-async def authorize(db, user, context, *, allow_historical_ai=False):
+async def authorize(db, user, context, *, allow_historical_ai=False, allow_changed_source=False):
     """Rechecked before every key release, snapshot read/write and discard."""
     adapter = context["adapter"]
     if adapter not in FIELDS:
@@ -613,8 +613,11 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             from core.barn_scope import is_barn_management
             if not check or not (is_barn_management(user) or check.get("checked_by_user_id") == user["id"]):
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
-            if (check.get("amended_at") or "original") != context.get("source_version"):
-                fail(409, "recovery_source_changed", "This check changed. Review the current record before restoring edits.")
+            # The held-save exit asks by the context its drawer opened, the check as it was then: an amendment it holds
+            # changes the check once it applies (RecoveryStore._held_check), so it may ask after the check changed.
+            if not allow_changed_source and (check.get("amended_at") or "original") != context.get("source_version"):
+                fail(409, "recovery_source_changed",
+                     "This check changed. Review the current record before restoring edits.")
             await _check_experience(db, user, subject, check.get("check_type"))
         elif role not in _daily_check_roles():
             fail(403, "recovery_denied", "This recovery context is unavailable.")
@@ -627,6 +630,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
 
 
 CARE_PLAN_CHANGE = "care_editor_plan_change"
+CARE_DAILY_CHECK = "care_daily_check"
 # The held-save exit's answers (the lead's ruling on 6c169ce1, #1888, comment 7635444671; RecoveryStore._held_change).
 HELD_CHANGES = ("saved", "not_saved", "not_confirmed")
 
@@ -1063,11 +1067,12 @@ class RecoveryStore:
         window), and restoring it makes it the held save again (core/recovery_custody.restore_draft). A clear is
         answered again, as it was, while it is the newest discard of the form's context (its answer may be lost).
         Refused (409) to someone who may still tell the owner (their way is Check saved action) and for a held save
-        that tells no owner (the form opens)."""
+        that tells no owner (the form opens). The daily check's drawer asks it too, for the queued command its draft
+        holds (``_held_check``, #1700): the same three answers, and the same clear."""
         _, keys, _ = configuration()
-        if context.get("adapter") != CARE_PLAN_CHANGE:
+        if context.get("adapter") not in (CARE_PLAN_CHANGE, CARE_DAILY_CHECK):
             fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
-        await authorize(self.db, user, context)
+        await authorize(self.db, user, context, allow_changed_source=context["adapter"] == CARE_DAILY_CHECK)
         _, scope_key = self._scope(user, context)
         row = await self.rows.find_one({"scope_key": scope_key, "state": "active"})
         if row is None:
@@ -1084,21 +1089,11 @@ class RecoveryStore:
             return {"change": _held_change_recorded(done["held_save_cleared"]), "cleared": True}
         from core.recovery_disposition import require_current_policy
         require_current_policy(row)
-        held = held_tell(self._decrypt_snapshot(row, _unwrap(row, keys)))
-        # A held save always carries its request id: the draft refuses one without (recovery_care_editors.validate_payload,
-        # 422 "Invalid command identity"), so the form's open and this exit judge the same saves.
-        if held is None or not isinstance(held.get("request_id"), str) or not held["request_id"]:
-            fail(409, "held_save_not_told", "This form holds no save that tells the owner. Open the form to continue.")
-        from core import owner_update_publication as publication
-        try:
-            await publication.confirm_publisher(self.db, user, row.get("subject_id"), may=publication.may_tell_the_owner,
-                                                hold=False)
-        except HTTPException as refused:
-            if refused.status_code != 403:
-                raise
+        snapshot = self._decrypt_snapshot(row, _unwrap(row, keys))
+        if context["adapter"] == CARE_DAILY_CHECK:
+            change = await self._held_check(user, snapshot)
         else:
-            fail(409, "held_save_still_yours", "You may still tell the owner. Open the form and use Check saved action.")
-        change = await self._held_change(user, row, held)
+            change = await self._held_tell_change(user, row, snapshot)
         if clear:
             updated = await self.rows.find_one_and_update(
                 {"_id": row["_id"], "state": "active", "revision": row["revision"]},
@@ -1118,6 +1113,59 @@ class RecoveryStore:
                     return {"change": _held_change_recorded(done), "cleared": True}
                 fail(409, "recovery_conflict", "This draft changed before it could be cleared.")
         return {"change": change, "cleared": bool(clear)}
+
+    async def _held_tell_change(self, user, row, snapshot):
+        """The care-plan form's held save (#1888): only a save that tells the owner, held by someone who may no longer
+        tell the owner, and what is known of its change (``_held_change``)."""
+        held = held_tell(snapshot)
+        # A held save always carries its request id: the draft refuses one without
+        # (recovery_care_editors.validate_payload, 422 "Invalid command identity"), so the form's open and this exit
+        # judge the same saves.
+        if held is None or not isinstance(held.get("request_id"), str) or not held["request_id"]:
+            fail(409, "held_save_not_told", "This form holds no save that tells the owner. Open the form to continue.")
+        from core import owner_update_publication as publication
+        try:
+            await publication.confirm_publisher(self.db, user, row.get("subject_id"),
+                                                may=publication.may_tell_the_owner, hold=False)
+        except HTTPException as refused:
+            if refused.status_code != 403:
+                raise
+        else:
+            fail(409, "held_save_still_yours",
+                 "You may still tell the owner. Open the form and use Check saved action.")
+        return await self._held_change(user, row, held)
+
+    async def _held_check(self, user, snapshot):
+        """The daily check's held command (#1700, the lead's word 7883259487): its drawer saves the draft holding the
+        queued command, hands it to the device's write queue, then completes the draft. A tab closed in between leaves
+        the draft holding a command the queue may already have sent and retired, so Record check is refused and the
+        draft cannot be deleted. What is known of it, from this barn's records and this person's own: ``saved`` where
+        their check with the command's id is on the ledger (staff writing it from the duplicate review records it so,
+        routes/sync_conflicts._write_held_daily_check) or its amendment is recorded on the check; ``not_confirmed``
+        where it went to that review and is not on the ledger (still held, the existing record kept, or the check it
+        wrote is not here); otherwise ``not_saved``: not on the ledger now. It reads only; nothing is recorded."""
+        command = snapshot.get("submission") if isinstance(snapshot, dict) else None
+        if not isinstance(command, dict) or not isinstance(command.get("id"), str) or not command["id"]:
+            fail(409, "held_check_not_held", "This check holds no sent action. Open the form to continue.")
+        barn, command_id = resolve_barn_id(user), command["id"]
+        checks = self.db.horse_daily_check_logs
+        if command.get("kind") == "daily_check_amend":
+            # The drawer's draft is bound to the check it amends (validate_subject_fields: its kind and path), so the
+            # check is the one named in the command's path.
+            check_id = command.get("path", "").rsplit("/", 1)[-1]
+            check = await checks.find_one({"id": check_id, "barn_id": barn}, {
+                "_id": 0, "last_amend_client_write_id": 1, "applied_amend_client_write_ids": 1})
+            applied = (check or {}).get("applied_amend_client_write_ids") or []
+            recorded = bool(check) and (check.get("last_amend_client_write_id") == command_id or command_id in applied)
+            return "saved" if recorded else "not_saved"
+        if await checks.find_one({"barn_id": barn, "client_write_id": command_id, "checked_by_user_id": user["id"]},
+                                 {"_id": 1}):
+            return "saved"
+        from core import field_reliability as fr
+        review = await self.db[fr.SYNC_CONFLICTS].find_one(
+            {"barn_id": barn, "kind": "daily_check", "incoming_client_write_id": command_id,
+             "queued_by_user_id": user["id"]}, {"_id": 1})
+        return "not_saved" if review is None else "not_confirmed"
 
     async def _held_change(self, user, row, held):
         """What is known of the held save's change (the lead's ruling on 6c169ce1, #1888, comment 7635444671).

@@ -597,7 +597,22 @@ def _held_for_review(user: dict) -> bool:
     return pending_account_blocked({**user, "role": user.get("home_role") or user.get("role")}, None)
 
 
-async def _own_account_view(db, user: dict, row: dict, subscription: Optional[dict]) -> dict:
+async def _own_free_period_over(db, user: dict, row: dict) -> bool:
+    """Whether the gate refuses this person over their own workspace, ``row``, read-only because its free period
+    ended unpaid (core/paywall_gate.own_free_period_read_only, one reading). A read that fails answers False, so the
+    Billing page is never refused over it. Behind FINANCE_FEATURES=free_period: off, False, with nothing read."""
+    from core import paywall_gate
+    if row.get("id") != billing_workspace.personal_workspace_id(user):
+        return False
+    try:
+        return await paywall_gate.own_free_period_read_only(db, user)
+    except Exception:
+        logger.warning("subscriptions: whether a free period ended could not be read", exc_info=True)
+        return False
+
+
+async def _own_account_view(db, user: dict, row: dict, subscription: Optional[dict], *,
+                            free_period_over: Optional[bool] = None) -> dict:
     """What the My Membership page needs to word a person's own account truthfully when there is no plan to show."""
     # barn_id is never empty on a signed-in user (a legacy account with none reads "primary"), so being in a barn
     # means that barn exists, not merely that the id differs from their own account's. find_barn_doc is the one
@@ -607,12 +622,19 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
     in_barn = bool(barn_id) and barn_id != row["id"] and bool(await find_barn_doc(db, barn_id, {"_id": 0, "id": 1}))
     awaiting = None
     chosen = normalize_plan_code(user.get("subscription_plan_code") or "")
-    if (not subscription and (user.get("subscription_status") or "").strip().lower() == "pending_payment"
+    # PR F (the lead on #2136, 20 Dec 2026): once the gate says this person's own workspace is read-only because its
+    # free period ended unpaid, the plan they chose is offered again, though the free period's row is still shown.
+    over = free_period_over if free_period_over is not None else await _own_free_period_over(db, user, row)
+    prior = 0
+    if ((not subscription or over) and (user.get("subscription_status") or "").strip().lower() == "pending_payment"
             and chosen in SUBSCRIBABLE_TIERS
-            and await plans_ever_had(db, row["id"]) == 0):
+            and (over or await plans_ever_had(db, row["id"]) == 0)):
         # Chosen at sign-up and never paid for: no subscription has ever existed on this account, and none it paid
-        # for has moved to a barn its owner created (the user row still reads "pending_payment" after that).
+        # for has moved to a barn its owner created (the user row still reads "pending_payment" after that). Or its
+        # free period is over and nothing was ever paid: the free period still counts for the trial, as checkout
+        # counts it (plans_ever_had), so the pay button says what checkout will charge.
         awaiting = chosen
+        prior = await plans_ever_had(db, row["id"]) if over else 0
     view = {"scope": OWN_SCOPE, "in_barn": in_barn, "plan_awaiting_payment": awaiting}
     if awaiting and _held_for_review(user):
         # Checkout refuses this account (below), so the page offers no pay button and says why.
@@ -623,7 +645,7 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
         # cannot be read it is None, and the page then promises nothing about a trial.
         try:
             invited = await provider_was_invited(db, user) if awaiting == "service_provider_premium" else False
-            view["awaiting_trial_days"] = trial_days_for(user, awaiting, 0, invited=invited) or 0
+            view["awaiting_trial_days"] = trial_days_for(user, awaiting, prior, invited=invited) or 0
         except TrialEligibilityUnavailable:
             view["awaiting_trial_days"] = None
         # The two things checkout changes on a live session, by its own predicates: a founder proof carries no
@@ -1647,7 +1669,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # from the default response. The UI only needs plan tier, status,
         # period, trial info, and entitlements snapshot.
         barn, sub, own = await _billing_account(db, user, scope)
-        account = await _own_account_view(db, user, barn, sub) if own else {"scope": "barn"}
+        # PR F: the gate's answer for a person's own account, read once for the plan offered and the page's words.
+        over = await _own_free_period_over(db, user, barn) if own else None
+        account = await _own_account_view(db, user, barn, sub, free_period_over=over) if own else {"scope": "barn"}
         # 21g-a: the barn's plan was set up by someone whose account has since been deleted. Said to the barn's
         # management only (``own`` is False only for management reading the barn they manage), with no name.
         if not own and await plan_buyer_is_deleted(db, sub):
@@ -1672,6 +1696,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                              "fee_billed_elsewhere": debt["fee_billed_elsewhere"],
                              **({"fee_billed_elsewhere_words": debt["fee_billed_elsewhere_words"]}
                                 if debt["fee_billed_elsewhere"] else {})}
+        # PR F: what the page says about a free period, from the gate's answer and the notice rules
+        # (core/free_period_notices.billing_page_notice). Nothing is added when there is nothing to say, or with
+        # FINANCE_FEATURES lacking free_period.
+        from core.free_period_notices import billing_page_notice
+        notice = await billing_page_notice(db, user, sub, ended=over)
+        if notice:
+            extra["free_period_notice"] = notice
         if not sub:
             return {"barn_id": barn["id"], "subscription": None, "account": account, **extra}
         # An allowlist, not a list of what to strip: the row's own id IS the raw Stripe subscription id, and rows

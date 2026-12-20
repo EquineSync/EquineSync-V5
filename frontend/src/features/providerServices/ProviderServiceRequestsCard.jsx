@@ -84,7 +84,7 @@ export default function ProviderServiceRequestsCard() {
         <h2 className="font-display text-2xl text-equine-ink">Service requests</h2>
       </div>
       <p className="text-sm text-equine-inkMuted mb-5">
-        Requests from horse owners for a service on your menu, or a custom request. Accept or decline each one: the client reads your note, and a decline needs one. Accepting doesn&apos;t book a visit or charge anything.
+        Requests from horse owners, or a minor owner&apos;s guardian, for a service on your menu, or a custom request. Accept or decline each one: the client reads your note, and a decline needs one. Accepting doesn&apos;t book a visit or charge anything.
       </p>
       {failed && (
         <p className="text-sm text-equine-clay mb-4" data-testid="provider-service-requests-failed">

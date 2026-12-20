@@ -12,6 +12,7 @@ export default function StaffTemporaryRequests({ horses }) {
   const generation = useRef(0);
   const [decisionId, setDecisionId] = useState(null);
   const [careOpen, setCareOpen] = useState(false);
+  const [deciding, setDeciding] = useState(false);   // a decision is sending or being read back for the chosen horse
   const { user, barnId, locked, capture, requestConfig } = useOperationalContext();
   const available = horses.filter(horse => horse.barn_id === barnId);
   const selected = available.find(horse => horse.id === horseId);
@@ -66,7 +67,7 @@ export default function StaffTemporaryRequests({ horses }) {
       <h2 id="staff-service-requests-title" ref={title} tabIndex={-1} className="font-display text-2xl">Temporary requests</h2>
       <div className="flex flex-wrap items-end gap-3">
         <label className="grid gap-1">Horse
-          <select value={selected?.id || ""} onChange={event => select(event.target.value)} className="input">
+          <select value={selected?.id || ""} onChange={event => select(event.target.value)} disabled={deciding} className="input">
             <option value="">Choose a horse</option>
             {available.map(horse => <option key={horse.id} value={horse.id}>{horse.name || "Horse"}</option>)}
           </select>
@@ -117,7 +118,7 @@ export default function StaffTemporaryRequests({ horses }) {
           </div>}
           {decisionId && <StaffTemporaryRequestDecision key={JSON.stringify([selected.id, decisionId])}
             horse={selected} requestId={decisionId} row={result.rows?.find(row => row.id === decisionId)}
-            readState={result.state} refresh={load} close={closeDecision} />}
+            readState={result.state} refresh={load} close={closeDecision} onSendingChange={setDeciding} />}
         </>
       )}
     </section>

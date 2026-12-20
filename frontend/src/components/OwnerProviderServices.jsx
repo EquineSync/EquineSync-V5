@@ -9,10 +9,10 @@ import { CLIENT_STATUS, LOCATION_LABEL, WAITING, priceLabel, requestTitle, uncle
 // FF-46-R002: on the owner horse page, beside the horse's provider visits, the owner side opens a provider's service
 // menu, asks for one of its services or makes a custom request (always available), and follows its own requests for
 // this horse. The providers offered are those on the horse's visits (`providers`, from the visits read; an id is
-// never shown). Only a horse's adult owner or co-owner may send one: "Request a Service" shows only where the
-// eligibility read, which runs the request route's own checks, says so for this horse, and there is a provider to
-// ask. A guardian, lessee, staff member or minor owner sees no form. A person's own requests list, with Withdraw,
-// whether or not there is a provider to ask. A request never books or charges anything. Every route is 404 while
+// never shown). A horse's adult owner or co-owner may send one, or a minor owner's verified guardian: "Request a
+// Service" shows only where the eligibility read, which runs the request route's own checks, says so for this horse,
+// and there is a provider to ask. A lessee, staff member or minor owner sees no form. A person's own requests list,
+// with Withdraw, whether or not there is a provider to ask. A request never books or charges anything. Every route is 404 while
 // PROVIDER_FEATURES omits `service_menu`, so nothing shows until the requester's own list has answered.
 const MINE = "/me/provider-service-requests";
 const ELIGIBILITY = `${MINE}/eligibility`;
@@ -151,14 +151,14 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
       answered();
       if (data?.status && data.status !== WAITING) {
         // The server returned the request this id already made (core.provider_service_menu._replay) and it is no longer
-        // waiting: it was withdrawn or answered since. Nothing new was made; the id is dropped, so sending again makes one.
+        // waiting: it was answered, or it ended, since. Nothing new was made; the id is dropped, so sending again makes one.
         const label = (CLIENT_STATUS[data.status]?.[1] || String(data.status)).toLowerCase();
         if (data.status === "accepted") {
           // Nothing more to send: the form closes, as after a send, so the same work isn't asked for twice.
           setChoice(null); setForm(EMPTY_FORM);
           setFormNotice("That request was already sent, and it is now accepted. See it below.");
         } else {
-          setFormNotice(`That request was already sent, and it is now ${label}. Send it again to make a new request.`);
+          setFormNotice(`That request was already sent, and it is ${data.status === "withdrawn" ? label : `now ${label}`}. Send it again to make a new request.`);
         }
         await loadRequests();
         return;
@@ -214,7 +214,10 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   if (requests === null) return null;
   const mine = requests.filter((row) => row.horse_id === horseId);
   const asking = eligible && providers.length > 0;
-  if (!asking && mine.length === 0 && !failed) return null;
+  // A refused withdrawal of a request the list read after it no longer shows (a guardian's that is no longer theirs):
+  // its words stay, below the list, so the request doesn't go without a word.
+  const gone = rowNotice && !mine.some((row) => row.id === rowNotice.id) ? rowNotice : null;
+  if (!asking && mine.length === 0 && !failed && !gone) return null;
   const busy = sending || withdrawing !== null;
   // Only while a provider is open: a refused send can read a menu after the section was hidden and listed again.
   const shown = open ? menu : null;
@@ -229,7 +232,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
         <>
         <div className="label-eyebrow mb-2" data-testid="owner-provider-services-ask">Request a Service</div>
         <p className="text-sm text-equine-inkMuted">
-          Ask a provider with a visit for this horse for a service on their menu, or describe what you need. A request doesn&apos;t book a visit or charge anything: the provider accepts or declines it, and gives a reason for a decline. Only the horse&apos;s adult owner or co-owner can send one.
+          Ask a provider with a visit for this horse for a service on their menu, or describe what you need. A request doesn&apos;t book a visit or charge anything: the provider accepts or declines it, and gives a reason for a decline. The horse&apos;s adult owner or co-owner can send one, and so can a minor owner&apos;s guardian.
         </p>
         {providers.length > 0 && (
           <div className="flex gap-2 flex-wrap mt-2">
@@ -352,6 +355,11 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
             })}
           </ul>
         </div>
+      )}
+      {gone && (
+        <p className={`${asking || mine.length > 0 || failed ? "mt-4 " : ""}text-sm text-equine-clay break-words`} role="status" data-testid="owner-provider-request-gone-notice">
+          {gone.text} That request is no longer listed here.
+        </p>
       )}
     </section>
   );
