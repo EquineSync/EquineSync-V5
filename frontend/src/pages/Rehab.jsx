@@ -108,7 +108,7 @@ export default function Rehab() {
             data-testid="rehab-open-today"
             className="hidden lg:inline-flex items-center gap-1 text-sm text-equine-inkMuted hover:text-equine-ink"
           >
-            Open Today <ChevronRight className="w-3.5 h-3.5" />
+            Open Today's Tasks <ChevronRight className="w-3.5 h-3.5" />
           </Link>
         }
       />

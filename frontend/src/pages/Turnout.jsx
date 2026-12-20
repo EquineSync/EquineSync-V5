@@ -101,7 +101,7 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
     <p className="text-sm mt-1">This record applies to this occurrence. Standing turnout instructions stay in place.</p>
     {!isException && <>
       <p className="text-sm mt-2">Confirm every horse and its required gear. If any horse did not make this move, record an exception instead.</p>
-      {ids.length === 0 && <p role="status" className="mt-2">This task has no named horses. Open Today and review the task before confirming a move.</p>}
+      {ids.length === 0 && <p role="status" className="mt-2">This task has no named horses. Open Today's Tasks and review the task before confirming a move.</p>}
       {ids.map(id => <fieldset key={id} className="mt-3 border rounded-lg p-3">
         <legend>{horses[id]?.name || id}</legend>
         <label><input type="checkbox" checked={Boolean(results[id]?.moved)} disabled={frozen} onChange={event => update(id, "moved", event.target.checked)} /> {horses[id]?.name || id} made this move</label>

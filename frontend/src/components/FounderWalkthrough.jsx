@@ -29,9 +29,9 @@ const STEPS = [
     id: "today",
     icon: Sunrise,
     eyebrow: "Step 1 of 6 · Morning",
-    title: "Open Today",
-    body: "The day always begins here. Today consolidates feeding, medications, turnout, rehab and lessons into one urgency-ordered stream — overdue first, due-now next, then a calm look ahead.",
-    cta: { to: "/today", label: "Glance at Today" },
+    title: "Open Today's Tasks",
+    body: "The day always begins here. Today's Tasks consolidates feeding, medications, turnout, rehab and lessons into one urgency-ordered stream — overdue first, due-now next, then a calm look ahead.",
+    cta: { to: "/today", label: "See Today's Tasks" },
     fetch: async () => {
       const r = await api.get("/tasks/today");
       const groups = r.data?.groups || {};

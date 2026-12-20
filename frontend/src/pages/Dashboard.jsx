@@ -292,7 +292,7 @@ function DashboardWorkspace({ actorId, barnId }) {
             to="/today"
             className="shrink-0 text-sm uppercase tracking-[0.06em] text-equine-inkMuted hover:text-equine-ink inline-flex items-center gap-1.5"
           >
-            Open Today <ArrowRight className="w-3 h-3" />
+            Open Today's Tasks <ArrowRight className="w-3 h-3" />
           </Link>
         }
       >
@@ -398,12 +398,12 @@ function DashboardWorkspace({ actorId, barnId }) {
         {billing.visible && <Stat testid="stat-revenue" label="Outstanding service balance" value={billing.value} accent="lilac" caption={billing.caption} icon={Receipt} />}
       </div>
 
-      {/* Mobile FAB → Today */}
+      {/* Mobile FAB → Today's Tasks */}
       <button
         onClick={() => navigate("/today")}
         className="fab lg:hidden"
         data-testid="dashboard-fab"
-        aria-label="Open today's operational pulse"
+        aria-label="Open Today's Tasks"
       >
         <Sunrise strokeWidth={1.6} className="w-7 h-7" />
       </button>
