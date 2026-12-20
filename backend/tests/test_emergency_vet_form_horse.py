@@ -285,3 +285,24 @@ def test_a_request_draft_keeps_the_horse_and_checks_it_like_any_horse_a_form_nam
         "submission": None})
     # Restored, the draft's horse must still be a horse here (input_recovery.require_horse_here).
     assert recovery.NEW_NAME_REFERENCES["quick_add_document_request"]["authorization_horse_id"] is recovery._horse_here
+
+
+def test_an_unsigned_form_that_names_no_horse_is_not_called_signed(on_mongo):
+    async def scenario(db):
+        await db.horses.insert_one(horse("h1", "Comet"))
+        await db.document_requests.insert_one(form("r-sent", status="sent"))
+        item = await vet_item(db)
+        assert (item["finding"], item["reason"]) == ("gap", "no_request")
+    on_mongo(scenario)
+
+
+def test_a_subject_named_only_by_their_profile_is_checked_through_its_own_account(client, isolated_app_database):
+    """A request may name the student profile instead of the login: the profile's own account must own the horse."""
+    db = isolated_app_database
+    _seed(db)
+    db.student_profiles.insert_one({"id": "stu_ef", "barn_id": BARN, "user_id": "ef_owner", "display_name": "ef_owner",
+                                    "birthdate": "1985-01-01", "minor_status": "adult", "status": "lesson_ready"})
+    made = _create(client, subject_user_id=None, subject_student_profile_id="stu_ef", authorization_horse_id="h_ef")
+    assert made.status_code == 200, made.text
+    row = db.document_requests.find_one({"id": made.json()["id"]}, {"_id": 0})
+    assert row["authorization_horse_id"] == "h_ef" and row["subject_student_profile_id"] == "stu_ef"
