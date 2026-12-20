@@ -508,7 +508,7 @@ def test_a_drawer_edit_that_a_later_save_overtook_says_the_facility_changed_and_
     assert late.status_code == 200, late.text
     stored = fac.db[RECEIPTS].find_one({"request_id": request_id})
     assert stored["no_effect_proof"]["reason"] == "refused_before_write"  # the guard refuses it first
-    assert stored["not_applied_cause"] == "record_changed"
+    assert stored.get("not_applied_cause") == "record_changed"
     assert {k: late.json()[k] for k in ("state", "rejection_code", "retry_with_new_request", "message")} == {
         "state": "rejected", "rejection_code": "command_not_applied", "retry_with_new_request": True, "message": LATE_EDIT}
     assert _row(fac)["name"] == "G5 newer"
