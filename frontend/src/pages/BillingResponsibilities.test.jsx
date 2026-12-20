@@ -17,7 +17,7 @@ beforeEach(() => {
   useProtectedDraft.mockReturnValue(recovery); api.post.mockReset(); api.get.mockReset();
   api.get.mockImplementation((url) => Promise.resolve({ data: url === "/billing/responsibility-candidates" ? [{ id: "payer", full_name: "Adult Rider", role: "rider" }] : [] }));
 });
-const load = async () => { render(<MemoryRouter><BillingResponsibilities /></MemoryRouter>); await screen.findByText("New responsibility"); };
+const load = async () => { render(<MemoryRouter><BillingResponsibilities /></MemoryRouter>); await screen.findByText("New Responsibility"); };
 const fill = async () => {
   await userEvent.selectOptions(screen.getByLabelText("Adult payer"), "payer");
   await userEvent.type(screen.getByLabelText("Source agreement or evidence reference"), "agreement-1");
@@ -56,10 +56,10 @@ test("an unknown response keeps a frozen request and checks its receipt without 
 
 test("a late save from the old account cannot clear the new account's private editor",async()=>{
  let resolve;api.post.mockImplementation(()=>new Promise(r=>{resolve=r;}));
- const {rerender}=render(<MemoryRouter><BillingResponsibilities/></MemoryRouter>);await screen.findByText("New responsibility");await fill();
+ const {rerender}=render(<MemoryRouter><BillingResponsibilities/></MemoryRouter>);await screen.findByText("New Responsibility");await fill();
  await userEvent.click(screen.getByRole("button",{name:"Record for payer review"}));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
  mockUser={id:"different",barn_id:"other",role:"barn_manager"};rerender(<MemoryRouter><BillingResponsibilities/></MemoryRouter>);
- await screen.findByText("New responsibility");fireEvent.change(screen.getByLabelText("Source version"),{target:{value:"new-account-input"}});
+ await screen.findByText("New Responsibility");fireEvent.change(screen.getByLabelText("Source version"),{target:{value:"new-account-input"}});
  await act(async()=>resolve({data:{id:"saved-old"}}));
  expect(recovery.complete).not.toHaveBeenCalled();expect(screen.getByLabelText("Source version")).toHaveValue("new-account-input");
  expect(api.post.mock.calls[0][2]).toEqual(expect.objectContaining({_expectedUser:"manager",_expectedBarn:"barn"}));

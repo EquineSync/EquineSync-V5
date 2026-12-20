@@ -138,11 +138,11 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
             )}
             {unconfirmed && paid && (
               <div className="text-sm text-equine-inkMuted" data-testid="invoice-payment-pending">
-                {tries < 5 ? "Checking for a completed payment. Return to My bills to check the current status before retrying payment." : "No completed payment has been confirmed. Return to My bills to check the current status before retrying payment."}
+                {tries < 5 ? "Checking for a completed payment. Return to My Bills to check the current status before retrying payment." : "No completed payment has been confirmed. Return to My Bills to check the current status before retrying payment."}
               </div>
             )}
             {unconfirmed && !paid && (
-              <div className="text-sm text-equine-inkMuted" data-testid="invoice-payment-not-completed">No completed payment is confirmed for this invoice. A payment may still be in progress; return to My bills to check its current status before retrying payment.</div>
+              <div className="text-sm text-equine-inkMuted" data-testid="invoice-payment-not-completed">No completed payment is confirmed for this invoice. A payment may still be in progress; return to My Bills to check its current status before retrying payment.</div>
             )}
             {kind === "provider" && brand?.footer && (
               <div className="text-sm text-equine-inkMuted mt-3 whitespace-pre-line" data-testid="invoice-payment-footer">{brand.footer}</div>
@@ -151,7 +151,7 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
         )}
         {row && <button className="btn-secondary mt-4 mr-4" onClick={() => setTries((n) => n + 1)}>Refresh status</button>}
         <Link to="/my-bills" className="inline-flex items-center gap-2 mt-4 text-sm text-equine-navy" data-testid="invoice-payment-back">
-          Back to My bills <ArrowRight className="w-4 h-4" />
+          Back to My Bills <ArrowRight className="w-4 h-4" />
         </Link>
       </Card>
     </div>

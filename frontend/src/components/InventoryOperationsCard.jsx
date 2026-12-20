@@ -74,7 +74,7 @@ function Purchasers() {
   return (
     <div className="mb-4" data-testid="inventory-purchasers">
       <div className="label-eyebrow-muted mb-1">Purchasers</div>
-      <p className="text-sm text-equine-inkMuted mb-2">The owner and managers can always approve orders. Anyone you tick here can too, on their Purchase orders page.</p>
+      <p className="text-sm text-equine-inkMuted mb-2">The owner and managers can always approve orders. Anyone you tick here can too, on their Purchase Orders page.</p>
       {!(list.people || []).length ? <p className="text-sm text-equine-inkMuted" data-testid="inventory-purchasers-none">There are no trainers or grooms to choose yet.</p>
         : <>
           <ul className="space-y-1 mb-2">{list.people.map((p) => (

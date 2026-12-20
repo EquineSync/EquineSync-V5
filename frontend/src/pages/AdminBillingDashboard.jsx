@@ -95,7 +95,7 @@ export default function AdminBillingDashboard() {
   return (
     <div data-testid="admin-billing-page" className="pb-20 lg:pb-8">
       <PageHeader
-        eyebrow="Platform admin"
+        eyebrow="Platform Admin"
         title="Billing"
         subtitle="Subscription estate, MRR, stuck webhook events, and email-dispatch failures. Read-only."
         action={
@@ -158,7 +158,7 @@ export default function AdminBillingDashboard() {
       {/* ============ STUCK QUEUES ============ */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 mb-10" data-testid="admin-billing-stuck">
         <StuckPanel
-          title="Stuck billing events"
+          title="Stuck Billing Events"
           subtitle={`Webhook rows in retry state, older than ${overview?.stuck?.threshold_minutes ?? 10} min`}
           loadPath="/admin/billing/stuck-events"
           count={overview?.stuck?.billing_events ?? 0}
@@ -168,7 +168,7 @@ export default function AdminBillingDashboard() {
           testid="stuck-events"
         />
         <StuckPanel
-          title="Stuck subscription emails"
+          title="Stuck Subscription Emails"
           subtitle="permanent_failure rows from the dispatcher log"
           loadPath="/admin/billing/stuck-emails"
           count={overview?.stuck?.subscription_emails ?? 0}
@@ -501,7 +501,7 @@ function SubscriptionDetailDrawer({ subscriptionId, onClose }) {
               </div>
             )}
 
-            <DetailList title="Recent invoices" items={data.invoices} testid="drawer-invoices" emptyText="No invoices yet." render={(i) => (
+            <DetailList title="Recent Invoices" items={data.invoices} testid="drawer-invoices" emptyText="No invoices yet." render={(i) => (
               <RowKey
                 label={i.stripe_invoice_id}
                 subLabel={`${i.status} · ${formatCents(i.amount_cents)}`}
@@ -509,7 +509,7 @@ function SubscriptionDetailDrawer({ subscriptionId, onClose }) {
               />
             )} />
 
-            <DetailList title="Recent webhook events" items={data.billing_events} testid="drawer-events" emptyText="No billing events yet." render={(e) => (
+            <DetailList title="Recent Webhook Events" items={data.billing_events} testid="drawer-events" emptyText="No billing events yet." render={(e) => (
               <RowKey
                 label={e.stripe_event_id}
                 subLabel={`${e.processing_status} · ${e.event_type || "—"}`}
@@ -517,7 +517,7 @@ function SubscriptionDetailDrawer({ subscriptionId, onClose }) {
               />
             )} />
 
-            <DetailList title="Recent emails" items={data.email_log} testid="drawer-emails" emptyText="No emails dispatched yet." render={(e) => (
+            <DetailList title="Recent Emails" items={data.email_log} testid="drawer-emails" emptyText="No emails dispatched yet." render={(e) => (
               <RowKey
                 label={e.event_key}
                 subLabel={`${e.status} · attempt ${e.attempt}`}
