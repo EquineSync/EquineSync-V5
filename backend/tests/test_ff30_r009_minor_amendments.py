@@ -1919,3 +1919,43 @@ def test_a_withheld_guardians_copy_found_still_open_is_voided_at_docusign(minor,
         assert "env-mom" in minor.voided
         assert "mom" not in await told_sent(db, new_id)
     minor(scenario)
+
+
+@pytest.mark.parametrize("dad", ["found_signed", "none_there"])
+def test_an_unconfirmed_copy_is_looked_up_before_a_send_is_refused_for_its_text(minor, ds, dad):  # noqa: F811
+    # The lead on #2117 (7882430142, change 2; the independent review's item 3): mom's copy went on version 2; dad's
+    # send timed out, with an attempt that may have reached DocuSign; the text then moved to version 3. Every retry was
+    # refused for the changed text before dad's copy was looked up, and no webhook ever finds a copy with no envelope
+    # id, so dad's signature never counted. It is looked up first now, and nothing is posted on version 3 either way.
+    async def scenario(db, as_):
+        send = await second_request(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        assert (await (await as_("mgr")).post(send, json={})).status_code == 200   # mom's copy went
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        ds.create_result = RuntimeError("timed out")
+        assert (await (await as_("mgr")).post(send, json={})).status_code == 502   # dad's: outcome unknown
+        ds.create_result = None
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+        await db[REQUESTS].update_many({fanout.PARENT_FIELD: "req-2"}, {"$set": {"docusign_send.claimed_at": stale}})
+        dad_copy = await db[REQUESTS].find_one({"id": fanout.child_id("req-2", "dad")}, {"_id": 0})
+        assert dad_copy["docusign_send"]["uncertain"] and not dad_copy["provider_envelope_id"], dad_copy
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER + "3. New.\n", created_by="mgr",
+                                expected_latest_version=2)
+        if dad == "found_signed":
+            found_at_docusign(ds, dad_copy, "env-dad", status="completed", changed_at="2026-12-16T10:00:00Z")
+        lookups, created = len(ds.lookups), len(ds.created)
+        r = await (await as_("mgr")).post(send, json={})
+        assert dad_copy["id"] in ds.lookups[lookups:], ds.lookups
+        assert created_for(ds, created) == []   # nothing on version 3
+        after = await db[REQUESTS].find_one({"id": dad_copy["id"]}, {"_id": 0})
+        assert after["docusign_send"]["uncertain"] == [], after
+        if dad == "found_signed":
+            assert after["provider_envelope_id"] == "env-dad", after
+            assert r.status_code == 200, r.text
+            parent = await db[REQUESTS].find_one({"id": "req-2"}, {"_id": 0})
+            assert (parent.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "dad", parent
+        else:
+            assert not after["provider_envelope_id"], after
+            assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_text_changed", r.text
+    minor(scenario)

@@ -275,10 +275,11 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                                          "every verified guardian, so those who already received a copy get it again.")
         return None
     went, went_modes, agreement_mode = await copies_that_went()
-    if missing and went and new_envelope_refused is None:
-        conflict = disagreement(went, went_modes, agreement_mode)
-        if conflict is not None:
-            raise conflict
+    # Copies that disagree with what went are refused only once every unconfirmed copy is looked up below: refused
+    # here, a copy that may have reached DocuSign was never looked up, and no webhook ever finds a copy with no
+    # envelope id, so its signature never counted (the lead on #2117, 7882430142, change 2).
+    early = disagreement(went, went_modes, agreement_mode) \
+        if missing and went and new_envelope_refused is None else None
     quiet = [g for g in dict.fromkeys(lookup_only) if g and g not in guardians]
     held = {}   # a guardian here whose account can't sign: their refusal stands if DocuSign has no copy of theirs
     for gid in missing:
@@ -360,10 +361,10 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     # A copy recorded just now went too: the rest keep to its mode and text, checked again before any is posted
     # (CodeRabbit 4986753193 on #2117). They disagree, and no new copy goes: each is only looked up, as with new copies
     # refused. Raising instead would leave the request unwritten and a copy found ended never settled.
-    conflict = None
+    conflict = early
     if looked_up:
         went, went_modes, agreement_mode = await copies_that_went()
-        if rows and new_envelope_refused is None:
+        if conflict is None and rows and new_envelope_refused is None:
             conflict = disagreement(went, went_modes, agreement_mode)
     if conflict is not None:
         for gid, signers in list(rows):
@@ -405,6 +406,8 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         except envelopes.SendRefused as refusal:
             refused[gid] = refusal.code
             errors[gid] = refusal
+    if early is not None and not new and not raced:
+        raise early   # every unconfirmed copy was looked up and none was there: refused, as before the lookups
     now = _now()
     # A retry that sent none of the missing copies (and found none sent meanwhile) changes nothing on the request:
     # the route refuses it, so it must not refresh the guard's state token or anything else as a send would. Unless
