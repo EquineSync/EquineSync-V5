@@ -29,8 +29,9 @@ if (typeof document !== "undefined") {
   }, true);
 }
 
+// A disabled control, or one not drawn, does not take focus; the check after focus() covers both.
 const take = (el) => {
-  if (!el?.isConnected || el === document.body || el.disabled) return false;
+  if (!el?.isConnected || el === document.body) return false;
   el.focus({ preventScroll: true });
   return document.activeElement === el;
 };
@@ -98,9 +99,9 @@ export default function AdminDialog({
   useEffect(() => () => {
     const me = self.current;
     closing.delete(me);
-    // Still on the page: not a closing (development's StrictMode runs this once at opening, to check it).
-    if (me.node?.isConnected) return;
     if ([...closing].some((other) => other.order < me.order)) return;
+    // Focus somewhere is left there. That includes development's StrictMode, which runs this once at opening to
+    // check it: focus is already inside the window by then.
     if (!focusIsNowhere()) return;
     // With a window still open, focus belongs in it: the opener counts only if it is inside that window.
     const below = openWindows[openWindows.length - 1];

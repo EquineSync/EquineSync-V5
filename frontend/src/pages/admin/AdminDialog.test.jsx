@@ -6,7 +6,7 @@ import AdminDialog, { AdminDialogTitle, AdminLiveName, CLOSE_TARGET } from "./Ad
 import { focusRecordOpener } from "./useAdminPanelFocus";
 import StepUpDialog from "./StepUpDialog";
 import useProtectedDraft from "../../hooks/useProtectedDraft";
-import { InputRecoveryProvider } from "../../context/InputRecoveryContext";
+import { InputRecoveryProvider, useInputRecovery } from "../../context/InputRecoveryContext";
 import { api } from "../../lib/api";
 
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "admin", role: "admin", barn_id: "barn" } }) }));
@@ -251,21 +251,66 @@ describe("focus after a window closes", () => {
   it("is left where it is when it is in a window that stays open as the one under it goes", async () => {
     function Two() {
       const [lower, setLower] = useState(true);
+      const [upper, setUpper] = useState(false);
       return (
         <div>
-          <Win name="Upper" onClose={() => {}}><button type="button" onClick={() => setLower(false)}>Close the lower one</button></Win>
-          {lower && <Win name="Lower" onClose={() => setLower(false)} />}
+          {lower && <Win name="Lower" onClose={() => setLower(false)}><button type="button" onClick={() => setUpper(true)}>Open upper</button></Win>}
+          {upper && <Win name="Upper" onClose={() => {}}><button type="button" onClick={() => setLower(false)}>Close the lower one</button></Win>}
         </div>
       );
     }
     await act(async () => { render(<InputRecoveryProvider><h1>Page</h1><Two /></InputRecoveryProvider>); });
-    // "Lower" opened last, so it is on top; Escape is its own, then the upper takes focus.
     const u = user();
-    await u.keyboard("{Escape}");
-    expect(screen.queryByRole("dialog", { name: "Lower" })).toBeNull();
+    await u.click(screen.getByRole("button", { name: "Open upper" }));
+    // "Upper" is on top. Its button takes focus as it is pressed, and the window under it goes.
     const button = screen.getByRole("button", { name: "Close the lower one" });
-    button.focus();
+    await u.click(button);
+    expect(screen.queryByRole("dialog", { name: "Lower" })).toBeNull();
     expect(button).toHaveFocus();
+  });
+
+  it("puts focus back once, from the lowest, when a confirmation and the panel under it go together", async () => {
+    function Both() {
+      const [panel, setPanel] = useState(false);
+      const [confirm, setConfirm] = useState(false);
+      return (
+        <div>
+          <h1>Page</h1>
+          <button type="button" onClick={() => setPanel(true)}>Open the panel</button>
+          {/* Drawn before the panel, so its cleanup runs first. */}
+          {confirm && (
+            <Win name="Confirm" onClose={() => setConfirm(false)}>
+              <button type="button" onClick={() => { setConfirm(false); setPanel(false); }}>Done, close both</button>
+            </Win>
+          )}
+          {panel && <Win name="Panel" onClose={() => setPanel(false)}><button type="button" onClick={() => setConfirm(true)}>Ask</button></Win>}
+        </div>
+      );
+    }
+    await act(async () => { render(<InputRecoveryProvider><Both /></InputRecoveryProvider>); });
+    const u = user();
+    await u.click(screen.getByRole("button", { name: "Open the panel" }));
+    await u.click(screen.getByRole("button", { name: "Ask" }));
+    await u.click(screen.getByRole("button", { name: "Done, close both" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    // The confirmation's opener went with the panel; what opened the panel is still there.
+    expect(screen.getByRole("button", { name: "Open the panel" })).toHaveFocus();
+  });
+
+  it("goes to the page's heading when nothing had focus as it opened (a link straight to a record)", async () => {
+    let show;
+    function Linked() {
+      const [open, setOpen] = useState(false);
+      show = setOpen;
+      return <div><h1>Page</h1>{open && <Win name="Linked" onClose={() => setOpen(false)} />}</div>;
+    }
+    await act(async () => { render(<InputRecoveryProvider><Linked /></InputRecoveryProvider>); });
+    document.activeElement?.blur();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => { show(true); });
+    expect(screen.getByText("Linked")).toHaveFocus();
+    await user().keyboard("{Escape}");
+    expect(screen.getByRole("heading", { level: 1, name: "Page" })).toHaveFocus();
   });
 });
 
@@ -289,6 +334,37 @@ describe("typed text in a window", () => {
     await u.click(screen.getByRole("button", { name: "Delete draft" }));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Confirm" })).toBeNull());
     expect(top("Panel")).toBeInTheDocument();
+  });
+
+  it("stays open on Escape and on its backdrop while a question raised by leaving the page is showing in it", async () => {
+    let leave;
+    function Grab() { leave = useInputRecovery().requestLeave; return null; }
+    function Stack() {
+      const [upper, setUpper] = useState(false);
+      return (
+        <div>
+          <Win name="Lower" guarded onClose={() => {}}><button type="button" onClick={() => setUpper(true)}>Open upper</button></Win>
+          {/* No typed text of its own, so its close does not ask first. */}
+          {upper && <Win name="Upper" onClose={() => setUpper(false)} />}
+        </div>
+      );
+    }
+    await act(async () => { render(<InputRecoveryProvider><Grab /><Stack /></InputRecoveryProvider>); });
+    const u = user();
+    await u.type(screen.getByLabelText("Note for Lower"), "x");
+    await u.click(screen.getByRole("button", { name: "Open upper" }));
+    const left = jest.fn();
+    // Browser Back, with typed text in the lower window: the question is drawn in the window on top.
+    act(() => { leave(left); });
+    expect(top("Upper")).toContainElement(await screen.findByRole("alertdialog", { name: "Keep your input" }));
+    await u.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+    expect(top("Upper")).toBeInTheDocument();
+    act(() => { leave(left); });
+    await screen.findByRole("alertdialog", { name: "Keep your input" });
+    fireEvent.click(screen.getByTestId("win-Upper").querySelector("[data-admin-backdrop]"));
+    expect(top("Upper")).toBeInTheDocument();
+    expect(left).not.toHaveBeenCalled();
   });
 
   it("puts the question in the window on top, and in the window below once the top one has gone", async () => {
