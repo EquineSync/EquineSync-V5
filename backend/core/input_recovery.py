@@ -212,7 +212,8 @@ FORM_FIELDS.update({
     "quick_add_document_template": {"document_type", "provider_template_id", "version", "status"},
     "quick_add_document_request": {"template_id", "subject_user_id", "subject_student_profile_id", "minor_status",
                                    "guardian_user_ids", "facility_countersigner_user_id", "expires_at", "note",
-                                   "boarding_effective_from", "boarding_effective_through", "purpose", "due_at"},
+                                   "boarding_effective_from", "boarding_effective_through", "purpose", "due_at",
+                                   "authorization_horse_id"},   # #1588: the emergency vet authorization's horse
 })
 for _adapter in FORM_FIELDS:
     if _adapter.startswith("quick_add_"):
@@ -748,7 +749,8 @@ NEW_NAME_REFERENCES.update({
         "subject_student_profile_id": _document_person("student_profiles", "subject_student_profile_id"),
         "subject_user_id": _document_person("users", "subject_user_id"),
         "facility_countersigner_user_id": _document_person("users", "facility_countersigner_user_id"),
-        "guardian_user_ids": _guardian_here},
+        "guardian_user_ids": _guardian_here,
+        "authorization_horse_id": _horse_here},
 })
 NEW_NAME_REFERENCES["quick_add_lesson"]["rider_id"] = _rider_here
 NEW_NAME_REFERENCES["quick_add_training_plans"]["trainer_user_id"] = _plan_trainer

@@ -274,3 +274,14 @@ def test_a_member_who_owns_no_current_horse_here_is_unsettled(on_mongo, elsewher
         item = await vet_item(db)
         assert (item["finding"], item["reason"], item["horses"]) == ("unsettled", "owns_no_horse_here", [])
     on_mongo(scenario)
+
+
+# --- the request form's saved draft keeps the horse ---------------------------------------------------------------
+
+def test_a_request_draft_keeps_the_horse_and_checks_it_like_any_horse_a_form_names():
+    from core import input_recovery as recovery
+    recovery.validate_payload("quick_add_document_request", {
+        "form": {"template_id": VET, "subject_user_id": "ef_owner", "authorization_horse_id": "h_ef"},
+        "submission": None})
+    # Restored, the draft's horse must still be a horse here (input_recovery.require_horse_here).
+    assert recovery.NEW_NAME_REFERENCES["quick_add_document_request"]["authorization_horse_id"] is recovery._horse_here
