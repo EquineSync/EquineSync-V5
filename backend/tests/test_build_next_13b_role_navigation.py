@@ -212,9 +212,9 @@ def test_owner_navigation_is_horse_first_with_current_purpose_paths():
 
     # A barn-affiliated owner sees the barn's "Billing" (invoices); a
     # standalone individual owner pays EquineSync directly, so their item is
-    # "Membership" at the subscription page (Phase 15.C).
+    # "My Membership" at the subscription page (Phase 15.C).
     assert '"Billing"' in owner
-    assert 'item("/billing/subscription", "Membership"' in individual_owner
+    assert 'item("/billing/subscription", "My Membership"' in individual_owner
     for section in [owner, individual_owner]:
         assert section.index('"My Horse"') < section.index('"Daily Care"')
         assert '"Requests"' in section

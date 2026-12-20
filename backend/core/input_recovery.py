@@ -661,8 +661,73 @@ async def require_horse_here(db, user, barn, horse_id):
         fail(404, "recovery_denied", "This recovery context is unavailable.")
 
 
-async def _horse_here(db, user, row, horse_id):
+async def _horse_here(db, user, row, horse_id, payload=None):
     await require_horse_here(db, user, row["barn_id"], horse_id)
+
+
+def _unavailable():
+    fail(404, "recovery_denied", "This recovery context is unavailable.")
+
+
+async def _staff_here(db, user, row, user_id, payload=None):
+    """A staff member a form names: a user of this barn who holds a staff role."""
+    from core.permissions import STAFF_ROLES
+    target = await db.users.find_one({"id": user_id, "barn_id": row["barn_id"]})
+    if not target or target.get("role") not in STAFF_ROLES:
+        _unavailable()
+
+
+async def _rider_here(db, user, row, rider_id, payload=None):
+    if not await db.riders.find_one({"id": rider_id, "barn_id": row["barn_id"]}):
+        _unavailable()
+
+
+async def _plan_trainer(db, user, row, trainer_id, payload=None):
+    """A training plan's trainer: a trainer names only themselves; anyone named is a trainer of this barn."""
+    if user.get("role") == "trainer" and trainer_id != user["id"]:
+        fail(403, "recovery_denied", "This recovery context is unavailable.")
+    from core.barn_members import members
+    barn = row["barn_id"]
+    # A home trainer who has since left still passes: the save decides, and a plan outlives its trainer.
+    if not isinstance(trainer_id, str) or (trainer_id not in await members(db, barn, {"trainer"}, only=[trainer_id])
+                                           and not await db.users.find_one({"id": trainer_id, "barn_id": barn,
+                                                                            "role": "trainer"})):
+        _unavailable()
+
+
+async def _document_template(db, user, row, template_id, payload=None):
+    from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
+    if not await db[DOCUMENT_TEMPLATES_COLLECTION].find_one({"id": template_id, "barn_id": row["barn_id"]}):
+        _unavailable()
+
+
+def _document_person(collection, key):
+    """A document request's subject, profile or countersigner: someone of this barn, or, for a boarding agreement's
+    subject, an eligible guest; a proposed edit of a boarding (or template-less) request is answered as bad input."""
+    async def check(db, user, row, value, payload=None):
+        from core import boarding_agreement_terms
+        from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
+        barn = row["barn_id"]
+        if await db[collection].find_one({"id": value, "barn_id": barn}):
+            return
+        form = (payload or {}).get("form") or {}
+        template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one(
+            {"id": form["template_id"], "barn_id": barn}) if form.get("template_id") else None
+        if form.get("template_id") and template is None:
+            _unavailable()   # as before: a template no longer here was answered first
+        boarding = (template or {}).get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
+        if boarding and key == "subject_user_id" and await boarding_agreement_terms.eligible_guest_draft_owner(
+                db, barn, form, template):
+            return
+        if (payload or {}).get("submission") is None and (boarding or template is None):
+            fail(422, "boarding_draft_input_invalid", "Check the boarding request input and try again.")
+        _unavailable()
+    return check
+
+
+async def _guardian_here(db, user, row, guardian_id, payload=None):
+    if not await db.users.find_one({"id": guardian_id, "barn_id": row["barn_id"]}):
+        _unavailable()
 
 
 # Add forms (the lead on #1700, 18 Dec 2026, 7825164368, item 2): a reference a barn-wide form's draft names is asked
@@ -672,11 +737,43 @@ async def _horse_here(db, user, row, horse_id):
 NEW_NAME_REFERENCES = {adapter: {"horse_id": _horse_here} for adapter in (
     "quick_add_incident", "quick_add_lesson", "quick_add_training", "quick_add_training_plans",
     "invoice_composer", "message_composer")}
+# People (PR 3): staff, the training plan's trainer, the lesson's rider, and the document request's template and people,
+# asked in the order they were before (template first, then subject, countersigner and guardians).
+NEW_NAME_REFERENCES.update({
+    "quick_add_staff_scheduling": {"staff_user_id": _staff_here},
+    "quick_add_time_clock": {"staff_user_id": _staff_here},
+    "quick_add_handoff_reports": {"outgoing_staff_user_id": _staff_here, "incoming_staff_user_id": _staff_here},
+    "quick_add_document_request": {
+        "template_id": _document_template,
+        "subject_student_profile_id": _document_person("student_profiles", "subject_student_profile_id"),
+        "subject_user_id": _document_person("users", "subject_user_id"),
+        "facility_countersigner_user_id": _document_person("users", "facility_countersigner_user_id"),
+        "guardian_user_ids": _guardian_here},
+})
+NEW_NAME_REFERENCES["quick_add_lesson"]["rider_id"] = _rider_here
+NEW_NAME_REFERENCES["quick_add_training_plans"]["trainer_user_id"] = _plan_trainer
+
+
+# A name whose check reads other fields is asked again when they change: a document request's subject may be an eligible
+# guest only for a boarding template and an adult profile (boarding_agreement_terms.eligible_guest_draft_owner).
+ASKED_AGAIN_WITH = {"quick_add_document_request": {"subject_user_id": ("template_id", "subject_student_profile_id")}}
 
 
 def _named(snapshot, field):
     form = (snapshot or {}).get("form")
     return form.get(field) if isinstance(form, dict) else None
+
+
+def _names(value, field):
+    """The names a field holds: one id (none for an empty value, or a horse's "__none__"), or each of a guardian list,
+    kept as a list or typed as comma-separated ids."""
+    if field == "guardian_user_ids":
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        if isinstance(value, (list, tuple, dict)):
+            return list(value)
+        return [value] if value else []
+    return [] if not value or (field == "horse_id" and value == "__none__") else [value]
 
 
 def _money(value):
@@ -736,12 +833,11 @@ BARN_SUPPLIED = {"invoice_composer": _withhold_quick_items}
 async def a_reference_is_lost(db, user, row, payload):
     """Whether a reference this draft names is one its person may no longer name (the check a new save would make)."""
     for field, check in NEW_NAME_REFERENCES.get(row["adapter"], {}).items():
-        value = _named(payload, field)
-        if value and value != "__none__":
+        for value in _names(_named(payload, field), field):
             try:
-                await check(db, user, row, value)
+                await check(db, user, row, value, payload)
             except HTTPException as exc:
-                if exc.status_code in (403, 404):
+                if exc.status_code in (403, 404, 422):
                     return True
                 raise
     return False
@@ -767,10 +863,14 @@ async def refuse_a_new_name(db, user, row, previous, payload):
     refuses the request itself. The barn-wide forms in ``NEW_NAME_REFERENCES`` are asked the same way."""
     def named(snapshot, field="target_id"):
         return _named(snapshot, field)
+    again = ASKED_AGAIN_WITH.get(row["adapter"], {})
     for field, check in NEW_NAME_REFERENCES.get(row["adapter"], {}).items():
-        value = named(payload, field)
-        if value and value != "__none__" and value != named(previous, field):
-            await check(db, user, row, value)
+        before = _names(named(previous, field), field)
+        if any(named(payload, other) != named(previous, other) for other in again.get(field, ())):
+            before = []
+        for value in _names(named(payload, field), field):
+            if value not in before:
+                await check(db, user, row, value, payload)
     if row["adapter"] == SERVICE_REQUEST_EDITOR:
         horse_id = named(payload, "horse_id")
         if not horse_id or horse_id == "__none__" or horse_id == named(previous, "horse_id"):
@@ -836,54 +936,8 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
         for invoice_id in payload.get("attempts", {}):
             if not await db.invoices.find_one({"id": invoice_id, "barn_id": barn}):
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
-    if adapter in QUICK_MODULE_ADAPTERS:
-        from core.permissions import STAFF_ROLES
-        module = QUICK_MODULE_ADAPTERS[adapter]
-        staff_fields = {
-            "staff-scheduling": ("staff_user_id",), "handoff-reports": ("outgoing_staff_user_id", "incoming_staff_user_id"),
-            "time-clock": ("staff_user_id",),
-        }
-        for field in staff_fields.get(module, ()):
-            if form.get(field):
-                target = await db.users.find_one({"id": form[field], "barn_id": barn})
-                if not target or target.get("role") not in STAFF_ROLES:
-                    fail(404, "recovery_denied", "This recovery context is unavailable.")
-        if module == "training-plans" and form.get("trainer_user_id"):
-            trainer_id = form["trainer_user_id"]
-            if user.get("role") == "trainer" and trainer_id != user["id"]:
-                fail(403, "recovery_denied", "This recovery context is unavailable.")
-            from core.barn_members import members
-            # A home trainer who has since left still passes: the save decides, and a plan outlives its trainer.
-            if not isinstance(trainer_id, str) or (trainer_id not in await members(db, barn, {"trainer"}, only=[trainer_id])
-                                                   and not await db.users.find_one({"id": trainer_id, "barn_id": barn, "role": "trainer"})):
-                fail(404, "recovery_denied", "This recovery context is unavailable.")
-    if adapter == "quick_add_lesson" and form.get("rider_id"):
-        if not await db.riders.find_one({"id": form["rider_id"], "barn_id": barn}):
-            fail(404, "recovery_denied", "This recovery context is unavailable.")
-    if adapter == "quick_add_document_request":
-        from core import boarding_agreement_terms
-        from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
-        template = None
-        if form.get("template_id"):
-            template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one({"id": form["template_id"], "barn_id": barn})
-            if not template:
-                fail(404, "recovery_denied", "This recovery context is unavailable.")
-        boarding = (template or {}).get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
-        for key, collection in (("subject_student_profile_id", "student_profiles"), ("subject_user_id", "users"),
-                                ("facility_countersigner_user_id", "users")):
-            if form.get(key) and not await db[collection].find_one({"id": form[key], "barn_id": barn}):
-                if boarding and key == "subject_user_id" and await boarding_agreement_terms.eligible_guest_draft_owner(
-                        db, barn, form, template):
-                    continue
-                if proposed_edit and (boarding or template is None):
-                    fail(422, "boarding_draft_input_invalid", "Check the boarding request input and try again.")
-                fail(404, "recovery_denied", "This recovery context is unavailable.")
-        guardians = form.get("guardian_user_ids") or []
-        if isinstance(guardians, str):
-            guardians = [value.strip() for value in guardians.split(",") if value.strip()]
-        for guardian in guardians:
-            if not await db.users.find_one({"id": guardian, "barn_id": barn}):
-                fail(404, "recovery_denied", "This recovery context is unavailable.")
+    # Staff, the training plan's trainer, the lesson's rider and the document request's template and people are asked
+    # only of a new name (NEW_NAME_REFERENCES, refuse_a_new_name), never on opening.
     if adapter == "care_daily_check" and payload.get("submission"):
         command = payload["submission"]
         expected_kind = "daily_check_amend" if row.get("record_id") else "daily_check"
