@@ -580,6 +580,19 @@ async def free_period_read_only(db, user: Optional[Dict[str, Any]]) -> bool:
     return await refusal(db, user) == FREE_PERIOD_READ_ONLY
 
 
+async def own_free_period_read_only(db, user: Optional[Dict[str, Any]]) -> bool:
+    """Whether this gate refuses the person over their OWN workspace, read-only because its free period ended unpaid:
+    ``refusal``'s first branch (covered by ``applies_to`` and never paid) with the free-period answer, in one reading
+    (PR F: the Billing page and the plan it offers ask this once). A refusal over a barn they manage is not this.
+    With FINANCE_FEATURES lacking free_period it is never so, and nothing is read."""
+    from core import finance_features
+    if not finance_features.enabled(finance_features.FREE_PERIOD) or not applies_to(user):
+        return False
+    if await has_paid(db, user):
+        return False
+    return await _last_plan_is_an_ended_free_period(db, personal_workspace_id(user))
+
+
 async def payment_required_and_free_period_read_only(db, user: Optional[Dict[str, Any]]):
     """Both answers from one reading of ``refusal`` (independent review of slice 1b: asking each on its own read the
     refusal twice). With FINANCE_FEATURES lacking free_period: ``payment_required`` as today, and False, nothing more
