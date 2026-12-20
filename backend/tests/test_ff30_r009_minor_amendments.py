@@ -2246,3 +2246,22 @@ def test_an_abandoned_void_of_a_withheld_copy_never_stops_the_other_guardians_co
         assert again.status_code == 200, again.text
         assert created_for(ds, created) == [copies["dad"]["id"]]
     minor(scenario)
+
+
+def test_the_hourly_signed_copy_retry_also_runs_the_guardian_copy_sweep():
+    # The independent review of 5dcc52bf..67f07952 on #2117, finding 2: a signature checked while who is withheld
+    # couldn't be read (and a void that didn't finish) was settled again only by the sweep after some later DocuSign
+    # webhook, which may not come for days. The hourly signed-copy retry runs that sweep too, after its own pass and
+    # whatever that pass meets, so nothing waits on another webhook. (sweep_pending_voids settling a marked copy is
+    # checked by test_a_withheld_guardians_signature_counts_only_if_made_before_the_withholding_began.)
+    from pathlib import Path
+    from core import background_jobs
+    lifespan = (Path(__file__).resolve().parents[1] / "core" / "lifespan.py").read_text()
+    start = lifespan.index("async def _docusign_signed_copy_retry_loop():")
+    loop = lifespan[start:lifespan.index("asyncio.create_task(_docusign_signed_copy_retry_loop())", start)]
+    swept = loop.find("guardian_envelopes.sweep_pending_voids(db, collection=DOCUMENT_REQUESTS_COLLECTION)")
+    assert swept > loop.index("docusign_signed_copies.retry_due(db)"), loop
+    assert loop.rfind("try:", 0, swept) > loop.index("docusign_signed_copies.retry_due(db)"), loop   # its own try
+    assert swept < loop.index("await asyncio.sleep(60 * 60)"), loop
+    spec = next(j for j in background_jobs.JOBS if j.name == "docusign_signed_copy_retry")
+    assert "guardian" in spec.purpose and "webhook" in spec.purpose, spec.purpose

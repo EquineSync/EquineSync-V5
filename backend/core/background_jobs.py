@@ -158,7 +158,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Checks a completed DocuSign agreement against DocuSign and keeps its signed copy and certificate when the "
             "first check after completion could not finish; at most 50 a pass, five tries each, then staff are "
             "flagged (FF-30-R006). No-op unless COMMS_FEATURES names docusign_signed_copies and "
-            "signature_webhook_gate.", "Communications owner", (DATA_WRITE, PROVIDER_CALL),
+            "signature_webhook_gate. Each pass also settles again the guardian copies the DocuSign webhook's sweep "
+            "would (a void left unfinished, a signature checked while who is withheld couldn't be read), so they never "
+            "wait on another webhook (FF-30-R009); a no-op with none waiting.", "Communications owner",
+            (DATA_WRITE, PROVIDER_CALL),
             "hourly after a 13 min warm-up"),
     JobSpec("deletion_removal_retry", "_deletion_removal_retry_loop", "DISABLE_DELETION_REMOVAL_RETRY", True,
             "Finishes removing a deleted account's tack list, recurring orders and saved report settings, and "

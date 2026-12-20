@@ -1083,6 +1083,18 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 except Exception:
                     logger.exception("DocuSign signed copy retry failed")
                     runtime_state.mark_job_failure("docusign_signed_copy_retry")
+                # FF-30-R009: the guardian copies' sweep also runs here, not only after a DocuSign webhook, so a void
+                # left unfinished, or a signature checked while who is withheld couldn't be read, never waits on
+                # another envelope's event (the independent review of 5dcc52bf..67f07952 on #2117, finding 2).
+                try:
+                    from core import guardian_envelopes
+                    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+                    swept = await guardian_envelopes.sweep_pending_voids(db, collection=DOCUMENT_REQUESTS_COLLECTION)
+                    if swept:
+                        logger.info("Guardian copy sweep: %s settled again", swept)
+                except Exception:
+                    logger.exception("Guardian copy sweep failed")
+                    runtime_state.mark_job_failure("docusign_signed_copy_retry")
                 await asyncio.sleep(60 * 60)
 
         if os.environ.get("DISABLE_DOCUSIGN_SIGNED_COPY_RETRY", "").lower() not in ("1", "true", "yes"):
