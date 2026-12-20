@@ -362,7 +362,7 @@ test.each([
   [refused(403, "Someone else pays this invoice; they raise a dispute about it."), "Someone else pays this invoice; they raise a dispute about it."],
   [refused(409, "This invoice was voided; nothing on it is owed."), "This invoice was voided; nothing on it is owed."],
   [refused(422, "This invoice has no other party to answer a dispute."), "This invoice has no other party to answer a dispute."],
-  [refused(403, "A minor's dispute is raised by a guardian, which is not built yet."), "A minor's dispute is raised by a guardian, which is not built yet."],
+  [refused(403, "A dispute can't be raised from an account for someone under 18. Ask your guardian or the barn."), "A dispute can't be raised from an account for someone under 18. Ask your guardian or the barn."],
   [refused(422, [{ type: "string_too_long", loc: ["body", "summary"], msg: "String should have at most 2000 characters", input: "x", ctx: { max_length: 2000 } }]),
     "summary: String should have at most 2000 characters"],
   [refused(402, { code: "payment_required", message: "Add a payment method to start using EquineSync." }), "Add a payment method to start using EquineSync."],
