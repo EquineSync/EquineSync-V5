@@ -587,7 +587,7 @@ test("a link sent again whose answer was lost says so, and Send Again sends a ne
   await waitFor(() => expect(noticeOf(form)).toHaveTextContent(
     "The answer was lost, so a link may or may not have been sent. Press Send Again: it sends a new link, and any sent before stops working."));
   await press(form, "Send Again");
-  await waitFor(() => expect(noticeOf(form)).toHaveTextContent("The link was not sent: the mail service did not take it. Try again later."));
+  await waitFor(() => expect(noticeOf(form)).toHaveTextContent("The link was not sent: the mail service did not take it. The link sent before still works. Try again later."));
   expect(sent(1)).toEqual(sent(0));
 });
 

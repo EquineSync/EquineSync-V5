@@ -73,9 +73,10 @@ beforeEach(() => {
 });
 
 // Free-period slice 2 (the design on #1928, R7, and the lead's answers on #1670, 7881200950, point 4): a comped plan
-// with an end reads "Free until <date>", and its Auto-renew reads "No". Display only: comp_row's stored
-// cancel_at_period_end (false) is unchanged, since other readers use it. A paid plan shows its real state as before.
-const END = "2027-03-01T17:00:00.000000+00:00";
+// with an end reads "Free until <date>" while its end is ahead, in UTC as the set-up email writes it, and its
+// Auto-renew reads "No". Display only: comp_row's stored cancel_at_period_end (false) is unchanged, since other readers
+// use it. A paid plan shows its real state as before. The ends are far from today, so the tests do not age.
+const END = "2099-03-01T17:00:00.000000+00:00";
 const comped = (tier, extra = {}) => stripePlan(tier, { billing_provider: "comped", purchase_platform: "admin",
   cancel_at_period_end: false, billing_cycle: null, ...extra });
 
@@ -83,10 +84,25 @@ test("a free period reads Free until its end, and does not renew", async () => {
   mockUser = person("trainer");
   serve({ mine: { barn_id: "acct_owner_x", subscription: comped("trainer_no_lesson", { current_period_end: END }), account: OWN } });
   await show();
-  expect(screen.getByTestId("subscription-free-until").textContent).toBe(`Free until ${END}`);
+  expect(screen.getByTestId("subscription-free-until")).toHaveTextContent(/^Free until Mar 1, 2099, 5:00\sPM UTC$/);
   expect(screen.getByTestId("sub-auto-renew")).toHaveTextContent("No");
   expect(screen.getByTestId("sub-auto-renew")).not.toHaveTextContent("On");
   expect(screen.getByTestId("sub-period-end")).toHaveTextContent(END);
+});
+
+test("an end early in a UTC day is written as that UTC day and time, as the set-up email writes it", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: comped("trainer_no_lesson", { current_period_end: "2099-03-01T03:00:00Z" }), account: OWN } });
+  await show();
+  expect(screen.getByTestId("subscription-free-until")).toHaveTextContent(/^Free until Mar 1, 2099, 3:00\sAM UTC$/);
+});
+
+test("a free period whose end has passed no longer says Free until, and still does not renew", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", subscription: comped("trainer_no_lesson", { current_period_end: "2020-03-01T17:00:00Z" }), account: OWN } });
+  await show();
+  expect(screen.queryByTestId("subscription-free-until")).not.toBeInTheDocument();
+  expect(screen.getByTestId("sub-auto-renew")).toHaveTextContent("No");
 });
 
 test("an open-ended comp has no end to read, and is shown as before", async () => {

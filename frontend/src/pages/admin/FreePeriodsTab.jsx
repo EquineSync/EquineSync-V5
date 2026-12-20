@@ -341,7 +341,7 @@ function SetUpLinkForm({ period, entry, onWrite, onChanged }) {
   const review = () => write.set({ problem: null, reviewing: true, notice: null, body: null });
   const body = kept.body || {};
   const words = {
-    done: (data) => (data.account?.link_sent === false ? "The link was not sent: the mail service did not take it. Try again later."
+    done: (data) => (data.account?.link_sent === false ? "The link was not sent: the mail service did not take it. The link sent before still works. Try again later."
       : `A new link to set a password was sent to ${data.account?.email}.`),
     lost: "The answer was lost, so a link may or may not have been sent. Press Send Again: it sends a new link, and any sent before stops working.",
     still: "The request before may still have sent a link.",

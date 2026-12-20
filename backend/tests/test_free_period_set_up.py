@@ -128,6 +128,13 @@ async def reset_tokens(db, user_id):
     return await db.auth_tokens.find({"user_id": user_id, "purpose": "password_reset"}, {"_id": 0}).to_list(50)
 
 
+async def reset_tokens_unused(db, user_id, raw):
+    """Whether the link carrying ``raw`` still works: its token is unused."""
+    from core.auth_tokens import _hash
+    row = await db.auth_tokens.find_one({"user_id": user_id, "token_hash": _hash(raw)}, {"_id": 0, "used": 1})
+    return bool(row) and row["used"] is False
+
+
 # --- the set-up --------------------------------------------------------------------------------------------------
 
 def test_a_facility_is_set_up_as_a_barn_owner_with_a_free_barn_plan_and_a_link_to_set_its_password(on_mongo):
@@ -198,13 +205,14 @@ def test_the_link_lasts_the_set_ups_own_setting_and_an_ordinary_reset_keeps_its_
     on_mongo(scenario)
 
 
-@pytest.mark.parametrize("kind,plan", [("facility", "trainer_no_lesson"), ("trainer", "advanced_barn"),
-                                       ("facility", "individual_owner"), ("trainer", "free")])
-def test_a_plan_of_the_other_kind_or_no_free_period_plan_is_refused_and_nothing_is_written(on_mongo, kind, plan):
+@pytest.mark.parametrize("kind,plan,refusal", [
+    ("facility", "trainer_no_lesson", "free_period_set_up_plan"), ("trainer", "advanced_barn", "free_period_set_up_plan"),
+    ("facility", "individual_owner", "free_period_plan"), ("trainer", "free", "free_period_plan")])
+def test_a_plan_of_the_other_kind_or_no_free_period_plan_is_refused_and_nothing_is_written(on_mongo, kind, plan, refusal):
     async def scenario(db, api):
         answer = await api.post(SET_UP, json={**FACILITY, "kind": kind, "plan_tier_code": plan})
         assert answer.status_code == 422, answer.text
-        assert code(answer) in ("free_period_plan", "free_period_set_up_plan")
+        assert code(answer) == refusal
         assert await db.users.count_documents({"signup_source": "admin_setup"}) == 0
         assert await db.subscriptions.count_documents({}) == 0 and api.mail == []
     on_mongo(scenario)
@@ -216,6 +224,27 @@ def test_an_address_that_already_has_an_account_is_refused_whatever_its_case(on_
         assert answer.status_code == 409 and code(answer) == "free_period_set_up_account_exists", answer.text
         assert "POST /api/admin/billing/free-periods" in answer.json()["detail"]["message"]
         assert await db.users.count_documents({}) == 1 and api.mail == []
+    on_mongo(scenario)
+
+
+def test_two_set_ups_for_one_address_at_once_make_one_account(on_mongo, monkeypatch):
+    # Both pass the read before the write. Inside the transaction, each writes the address's key, so the second
+    # conflicts with the first and is tried again once the first has committed, when it finds the account.
+    from core import comped_plans
+    grant = comped_plans.apply_grant
+
+    async def slow_grant(*args, **kwargs):
+        await asyncio.sleep(0.5)
+        return await grant(*args, **kwargs)
+    monkeypatch.setattr(comped_plans, "apply_grant", slow_grant)
+
+    async def scenario(db, api):
+        first, second = await asyncio.gather(api.post(SET_UP, json=FACILITY), api.post(SET_UP, json=FACILITY))
+        assert sorted([first.status_code, second.status_code]) == [200, 409], (first.text, second.text)
+        refused = first if first.status_code == 409 else second
+        assert code(refused) == "free_period_set_up_account_exists"
+        assert await db.users.count_documents({"email": "owner@spring-meadow.com"}) == 1
+        assert await db.subscriptions.count_documents({}) == 1 and len(api.mail) == 1
     on_mongo(scenario)
 
 
@@ -265,6 +294,29 @@ def test_the_person_budget_refuses_the_next_set_up_with_429_and_writes_and_sends
     on_mongo(scenario)
 
 
+def test_a_set_up_that_fails_before_its_write_gives_the_budget_back(on_mongo, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("OUTBOUND_INVITE_PERSON_CAP", "1")
+    from core import comped_plans
+    snapshot = comped_plans._plan_snapshot
+    calls = []
+
+    async def failing_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("the plan catalogue could not be read")
+        return await snapshot(*args, **kwargs)
+    monkeypatch.setattr(comped_plans, "_plan_snapshot", failing_once)
+
+    async def scenario(db, api):
+        with pytest.raises(RuntimeError):
+            await api.post(SET_UP, json=FACILITY)
+        assert await db.users.count_documents({"email": "owner@spring-meadow.com"}) == 0 and api.mail == []
+        answer = await api.post(SET_UP, json=FACILITY)
+        assert answer.status_code == 200, answer.text
+    on_mongo(scenario)
+
+
 def test_a_link_the_mail_service_refuses_leaves_the_account_says_so_and_gives_the_budget_back(on_mongo, monkeypatch):
     monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
     monkeypatch.setenv("OUTBOUND_INVITE_PERSON_CAP", "1")
@@ -292,6 +344,8 @@ def test_the_link_is_sent_again_and_the_older_one_stops_working(on_mongo):
         assert answer.status_code == 200, answer.text
         assert answer.json()["account"]["link_sent"] is True
         assert len(api.mail) == 2 and api.mail[1]["template"] == "admin_setup"
+        assert await reset_tokens_unused(db, first["account"]["id"], link_token(api.mail[1]))
+        assert not await reset_tokens_unused(db, first["account"]["id"], link_token(api.mail[0]))
         tokens = await reset_tokens(db, first["account"]["id"])
         assert sorted(t["used"] for t in tokens) == [False, True]
         from core.password_reset_sessions import reset_sessions
@@ -340,6 +394,17 @@ def test_no_link_is_sent_for_a_free_period_not_in_force_whose_end_the_email_woul
     on_mongo(scenario)
 
 
+def test_a_link_sent_again_with_no_page_to_send_it_to_keeps_the_older_link(on_mongo, monkeypatch):
+    async def scenario(db, api):
+        first = (await api.post(SET_UP, json=FACILITY)).json()
+        monkeypatch.delenv("APP_BASE_URL")
+        answer = await api.post(link_route(first["free_period"]["id"]))
+        assert answer.status_code == 200 and answer.json()["account"]["link_sent"] is False, answer.text
+        assert len(api.mail) == 1
+        assert await reset_tokens_unused(db, first["account"]["id"], link_token(api.mail[0]))
+    on_mongo(scenario)
+
+
 def test_the_address_budget_refuses_a_link_sent_again_with_429_and_the_older_link_still_works(on_mongo, monkeypatch):
     monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
     monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "1")
@@ -361,6 +426,11 @@ def test_a_link_sent_again_that_the_mail_service_refuses_says_so_and_gives_the_b
         first = (await api.post(SET_UP, json=FACILITY)).json()
         refused = await api.post(link_route(first["free_period"]["id"]))
         assert refused.status_code == 200 and refused.json()["account"]["link_sent"] is False, refused.text
+        assert refused.json()["audit_outcome"] == "failed" and refused.json()["action"] is None
+        # Nothing new reached the holder, so the link sent before still works, and the history has no new step.
+        assert await reset_tokens_unused(db, first["account"]["id"], link_token(api.mail[0]))
+        steps = await db.billing_actions.find({"subscription_id": first["free_period"]["id"]}, {"_id": 0}).to_list(10)
+        assert [s["action"] for s in steps] == ["free_period.set_up"]
         # Nothing was mailed, so the address's second send is given back: the next one is not refused.
         again = await api.post(link_route(first["free_period"]["id"]))
         assert again.status_code == 200 and again.json()["account"]["link_sent"] is True, again.text
@@ -384,13 +454,18 @@ def test_the_record_says_whether_its_holder_still_has_to_set_a_password(on_mongo
     ({"account_status": "deleted"}, False),
     ({"account_status": " Deleted "}, False),
     ({"deleted_at": "2026-12-15T00:00:00+00:00"}, False),
+    ({"account_status": "suspended"}, False),
+    ({"account_status": "disabled"}, False),
+    ({"disabled": True}, False),
     ({"signup_source": "marketplace"}, False),
     ({"signup_source": None}, False),
     ({"password_hash": "$2b$12$" + "q" * 53}, False),
-], ids=["set_up", "deleted", "deleted_spaced", "deleted_at", "signed_up", "no_source", "password_set"])
+], ids=["set_up", "deleted", "deleted_spaced", "deleted_at", "suspended", "disabled", "disabled_flag", "signed_up",
+        "no_source", "password_set"])
 def test_a_link_is_pending_only_for_a_set_up_account_not_deleted_with_the_marker_in_place(change, pending):
     # Account deletion writes its own hash, so a deleted account loses the marker too; the record's status is
-    # checked as well, and an account that signed up itself never gets a set-up link, whatever its hash says.
+    # checked as well (any login nobody can use: deleted, suspended or disabled), and an account that signed up
+    # itself never gets a set-up link, whatever its hash says.
     person = {"id": "p-1", "signup_source": "admin_setup", "password_hash": setup_module_of().marker_hash(), **change}
     assert setup_module_of().link_pending(person) is pending
     assert setup_module_of().link_pending(None) is False
@@ -449,6 +524,20 @@ def test_forgot_password_mails_a_set_up_account_and_its_link_verifies_the_addres
     row = isolated_app_database.users.find_one({"id": person["id"]})
     assert row["email_verified"] is True
     assert not setup_module_of().is_marked(row["password_hash"])
+
+
+def test_the_first_password_binds_what_was_addressed_to_the_inbox_as_verifying_it_does(
+        client, isolated_app_database, recovery_inbox):
+    from core import provider_client_requests as requests
+    person = _set_up_account(isolated_app_database)
+    isolated_app_database[requests.COLLECTION].insert_one({
+        "id": "pcr-1", "owner_email": person["email"], "owner_user_id": None, "status": requests.STATUS_PENDING,
+        "expires_at": "2099-01-01T00:00:00+00:00"})
+    assert client.post("/api/auth/forgot-password", json={"email": person["email"]}).status_code == 200
+    token = recovery_inbox(person["email"], "/reset-password")
+    answer = client.post("/api/auth/reset-password", json={"token": token, "new_password": "a-new-password-1"})
+    assert answer.status_code == 200, answer.text
+    assert isolated_app_database[requests.COLLECTION].find_one({"id": "pcr-1"})["owner_user_id"] == person["id"]
 
 
 def test_an_ordinary_reset_leaves_an_unverified_account_unverified(client, isolated_app_database, recovery_inbox):

@@ -3837,9 +3837,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         email = body.email.strip().lower()
         if await db.users.find_one({"email": email}, {"_id": 0, "id": 1}):
             _address_taken()
-        # Before anything is written: a refused send writes and sends nothing (the lead, point 6).
-        claim = await outbound_invites.spend(db, actor=user, barn_id=None, address=email,
-                                             kind=admin_setup.INVITE_KIND)
         now = _now_iso()
         person = {
             "id": str(uuid.uuid4()), "email": email, "full_name": body.full_name.strip(),
@@ -3860,6 +3857,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                     snapshot=await comped_plans._plan_snapshot(db, tier), admin=user,
                                     reason=body.reason, now=now)
         row.update({free_periods.FIELD: ends_at, "current_period_end": ends_at})
+        await admin_setup.ensure_address_keys(db)
+        # Before anything is written, and after every read that can fail, so the budget's claim is given back in the
+        # finally below: a refused send writes and sends nothing (the lead, point 6).
+        claim = await outbound_invites.spend(db, actor=user, barn_id=None, address=email,
+                                             kind=admin_setup.INVITE_KIND)
         link_sent = False
         try:
             async with audit.required_action(
@@ -3874,6 +3876,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
                 async def set_up_and_record(session):
                     # One transaction: the account, its free period, the account records and the ledger row, or none.
+                    # The address's key first: a set-up for it at the same moment conflicts here and is tried again,
+                    # and then finds this account.
+                    try:
+                        await admin_setup.claim_address(db, email, person["id"], now, session=session)
+                    except DuplicateKeyError:
+                        raise _AddressTaken() from None
                     if await db.users.find_one({"email": email}, {"_id": 1}, session=session):
                         raise _AddressTaken()
                     await db.users.insert_one(dict(person), session=session)
@@ -3895,7 +3903,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         "code": "comp_pointer_moved",
                         "message": "The new account's workspace changed while it was being set up; check it and "
                                    "try again."}})
-                link_sent = await admin_setup.send_link(db, person, plan_name=plan_by_code(tier)["name"], ends_at=end)
+                link_sent = await admin_setup.send_link(
+                    db, person, plan_name=plan_by_code(tier)["name"], ends_at=end) is not None
                 act.note(plan_tier_code=tier, owner_user_id=person["id"], ends_at=ends_at, link_sent=link_sent)
         finally:
             if not link_sent:
@@ -3929,10 +3938,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             _refuse(409, "free_period_set_up_link_not_in_force",
                     "This free period is not in force, and the set-up email names its end, so no link is sent. The "
                     "holder can choose \"Forgot your password?\" on the sign-in page.")
+        now = _now_iso()
         claim = await outbound_invites.spend(db, actor=user, barn_id=None, address=person["email"],
                                              kind=admin_setup.INVITE_KIND)
-        now = _now_iso()
-        link_sent = False
+        link_sent, entry = False, None
         try:
             async with audit.required_action(
                 action="admin.billing.free_period.set_up_link", user=user, request=request,
@@ -3940,14 +3949,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 metadata={"owner_user_id": person["id"], "barn_id": row.get("barn_id")},
             ) as act:
                 act.effect_started()
-                await admin_setup.void_links(db, person["id"])   # the older link stops working
-                link_sent = await admin_setup.send_link(db, person, plan_name=plan_by_code(row["plan_tier_code"])[
+                kept = await admin_setup.send_link(db, person, plan_name=plan_by_code(row["plan_tier_code"])[
                     "name"], ends_at=end)
-                entry = _ledger("free_period.set_up_link", row, previous=row.get(free_periods.FIELD),
-                                ends_at=row.get(free_periods.FIELD), reason="Set-up link sent again", act=act,
-                                user=user, now=now)
-                await db.billing_actions.insert_one(dict(entry))
+                link_sent = kept is not None
                 act.note(owner_user_id=person["id"], link_sent=link_sent)
+                if link_sent:
+                    # Only now that a new link went out does the older one stop working, and is the step recorded.
+                    await admin_setup.void_links(db, person["id"], keep=kept)
+                    entry = _ledger("free_period.set_up_link", row, previous=row.get(free_periods.FIELD),
+                                    ends_at=row.get(free_periods.FIELD), reason="Set-up link sent again", act=act,
+                                    user=user, now=now)
+                    await db.billing_actions.insert_one(dict(entry))
+                else:
+                    act.outcome_override = "failed"   # nothing reached the holder; the older link still works
         finally:
             if not link_sent:
                 await outbound_invites.release(db, claim)
