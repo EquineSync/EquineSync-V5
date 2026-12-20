@@ -12,7 +12,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "./ui/alert-dialog";
 import { agreeToDisclaimer, readDisclaimer, textChanged } from "../lib/vetDisclaimer";
 
-export const DISCLAIMER_TITLE = "Authorization Record disclaimer";
+export const DISCLAIMER_TITLE = "Authorization Record Disclaimer";
 export const DISCLAIMER_BOX = "I understand and agree to this disclaimer.";
 export const DISCLAIMER_HIDDEN = "Agree to the disclaimer to see this Authorization Record.";
 export const DISCLAIMER_UNLOADED = "The disclaimer for this Authorization Record could not be loaded, so the record is hidden. Check your connection and try again.";
@@ -28,7 +28,7 @@ export const leavePage = () => {
   else window.location.assign("/");
 };
 
-export const DISCLAIMER_OPEN = "Read and agree";
+export const DISCLAIMER_OPEN = "Read and Agree";
 
 export default function VetDisclaimerGate({ children, frame = (inner) => inner, onLeave = leavePage, auto = true, testid = "vet-disclaimer" }) {
   const [shown, setShown] = useState(null);       // the server's answer: { due, version, paragraphs, text_sha256 }
@@ -50,7 +50,7 @@ export default function VetDisclaimerGate({ children, frame = (inner) => inner, 
       <p role="alert" className="text-[15px] text-equine-clay">{DISCLAIMER_UNLOADED}</p>
       <button type="button" disabled={retrying} onClick={async () => { setRetrying(true); try { await load(); } finally { setRetrying(false); } }}
         className="btn-secondary text-sm !py-2 !px-3 mt-3 min-h-[44px] disabled:opacity-50" data-testid={`${testid}-retry`}>
-        {retrying ? "Trying again…" : "Try again"}
+        {retrying ? "Trying Again…" : "Try Again"}
       </button>
     </div>,
   );
@@ -101,7 +101,7 @@ export default function VetDisclaimerGate({ children, frame = (inner) => inner, 
           {error && <p role="alert" className="text-[14px] text-equine-clay" data-testid={`${testid}-error`}>{error}</p>}
           <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
             {auto
-              ? <button type="button" onClick={onLeave} className="btn-secondary" data-testid={`${testid}-leave`}>Leave this page</button>
+              ? <button type="button" onClick={onLeave} className="btn-secondary" data-testid={`${testid}-leave`}>Leave This Page</button>
               : <button type="button" onClick={() => { setOpened(false); setTicked(false); }} className="btn-secondary"
                   data-testid={`${testid}-close`}>Close</button>}
             <button type="button" onClick={agree} disabled={!ticked || sending} className="btn-primary disabled:opacity-50"

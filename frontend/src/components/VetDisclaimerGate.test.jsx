@@ -279,3 +279,27 @@ test("on an incident a failed status read hides the vet instructions and leaves 
   expect(screen.queryByTestId("incident-vet-disclaimer")).toBeNull();
   expect(screen.getByTestId("incident-call-c1")).toHaveAttribute("href", "tel:555-0200");
 });
+
+// Title Case for the dialog's title and buttons (the lead, 7885326279); its sentences and the disclaimer's own texts
+// keep sentence case.
+test("the title and the buttons are in Title Case, the sentences are not", async () => {
+  expect(DISCLAIMER_TITLE).toBe("Authorization Record Disclaimer");
+  expect(DISCLAIMER_OPEN).toBe("Read and Agree");
+  expect(DISCLAIMER_HIDDEN).toBe("Agree to the disclaimer to see this Authorization Record.");
+  serve(FULL);
+  gate({ onLeave: jest.fn() });
+  await screen.findByTestId("vet-disclaimer");
+  expect(screen.getByTestId("vet-disclaimer-leave")).toHaveTextContent(/^Leave This Page$/);
+  expect(screen.getByTestId("vet-disclaimer-agree")).toHaveTextContent(/^Agree$/);
+});
+
+test("the retry button reads Try Again, and Trying Again… while its read is out", async () => {
+  serve(new Error("offline"));
+  gate();
+  const retry = await screen.findByTestId("vet-disclaimer-retry");
+  expect(retry).toHaveTextContent(/^Try Again$/);
+  api.get.mockImplementation(() => new Promise(() => {}));
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.getByTestId("vet-disclaimer-retry")).toHaveTextContent(/^Trying Again…$/));
+  expect(screen.getByTestId("vet-disclaimer-retry")).toBeDisabled();
+});
