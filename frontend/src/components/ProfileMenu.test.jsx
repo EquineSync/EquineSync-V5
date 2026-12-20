@@ -39,7 +39,7 @@ async function openMenu() {
   await interaction.click(screen.getByRole("button", { name: "Open profile menu" }));
   return interaction;
 }
-test("six distinct approved destinations and Dashboard resolved for the active role", async () => {
+test("six distinct approved destinations and Home resolved for the active role", async () => {
   show(); await openMenu();
   expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Home", "My Profile", "Account", "Settings", "Help & Support", "Sign out"]);
   for (const [name, path] of [["Home", "/dashboard/owner"], ["My Profile", "/profile"], ["Account", "/account"], ["Settings", "/settings"], ["Help & Support", "/support"]]) expect(screen.getByRole("menuitem", { name })).toHaveAttribute("href", path);
