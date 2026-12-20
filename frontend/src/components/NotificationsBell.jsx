@@ -160,6 +160,13 @@ function NotificationsWorkspace() {
   const [arenaDecision, setArenaDecision] = useState(null);
   const editor=useWorkspaceEditor({adapter:"service_decision_notice",enabled:canDecide,form:{target_id:declineFor||"",reason:declineReason},setForm:value=>{setDeclineFor(value.target_id||null);setDeclineReason(value.reason||"");},emptyForm:{target_id:"",reason:""},label:"Service request decision",onRestore:()=>setDeclineVisible(true),onSuccess:(result, action)=>{setArenaDecision(result?.notice_operation_id ? {result, action} : null);return refresh();}});
   const guardLeave=editor.guardLeave;
+  // FF-39-R001: the decision editor runs for every decider, so its recovery line shows only when it says something about
+  // their own decision: the decline form open, an action held, a lock, an error, or a draft saved or restored. Preparing
+  // or ready with nothing typed, it said "Private recovery ready" above every notice.
+  const recovery=editor.recovery;
+  const recoveryToSay=Boolean((declineVisible&&declineFor)||editor.pending||editor.locked||editor.error
+    ||(recovery&&(recovery.restored||recovery.error||recovery.retainedCopies||recovery.conflicts
+      ||!["preparing","ready","inactive"].includes(recovery.status))));
   useEffect(() => {
     refresh();
     const id = setInterval(refresh, 30_000);
@@ -291,7 +298,7 @@ function NotificationsWorkspace() {
           </div>
 
           <div className="max-h-[480px] overflow-y-auto scrollbar-luxe">
-            {canDecide&&<><OperationalRecoveryStatus editor={editor}/>{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}</>}{/* Pending service requests — admin / manager / trainer only */}
+            {canDecide&&<>{recoveryToSay&&<OperationalRecoveryStatus editor={editor}/>}{editor.sourceError&&<p role="alert">{editor.sourceError}</p>}</>}{/* Pending service requests — admin / manager / trainer only */}
             {canDecide && view !== "unread" && pending.length > 0 && (
               <div
                 data-testid="pending-requests-section"
