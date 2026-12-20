@@ -74,9 +74,9 @@ COPY = {
                           "trainers and instructors · vets, farriers and other service providers"),
         ("Available On", "the App Store and Google Play [store links: to come], and on the web at "
                          "www.equine-sync.com"),
-        ("Fast Facts", "Website www.equine-sync.com · Founded [Year] · Based in [City, State]"),
+        ("Fast Facts", "Website www.equine-sync.com · Founded 2026 · Based in Kansas City, MO"),
         ("Press Contact", "press@equine-sync.com"),
-        ("Logos and Screenshots", "[Press kit address: to come]"),
+        ("Logos and Screenshots", "www.equine-sync.com/press"),
     ],
     "about": ("About EquineSync",
               "EquineSync is one shared record for everyone who cares for a horse. Barns, owners, riders, trainers, "

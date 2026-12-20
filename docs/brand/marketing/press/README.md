@@ -15,8 +15,8 @@ Built by `scripts/build_brand_press_sheet.py` from section 3 of
 - **Founder credit:** the repository is public, so the master says `[Founder name]`. The copy
   that is sent out is rendered outside the repository with `--founder-name`; the builder
   refuses a name without an outside `--out-dir`.
-- **Placeholders still open:** the store links, the founding year and city, and the press kit
-  address. press@equine-sync.com must be set up before the sheet is sent.
+- **Placeholder still open:** the store links. press@equine-sync.com must be set up, and the
+  Press page (www.equine-sync.com/press) live, before the sheet is sent.
 
 ```bash
 python scripts/build_brand_press_sheet.py build --out-dir /Volumes/EquineSync/Evidence/2026-12-20-press-sheet

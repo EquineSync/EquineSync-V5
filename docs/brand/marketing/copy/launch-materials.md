@@ -284,10 +284,10 @@ checked against this section. Labels are in Title Case.
     until someone reviews it.
 - **Available On:** the App Store and Google Play `[store links: to come]`, and on the web
   at www.equine-sync.com
-- **Fast Facts:** Website www.equine-sync.com · Founded `[Year]` · Based in
-  `[City, State]`
+- **Fast Facts:** Website www.equine-sync.com · Founded 2026 · Based in Kansas City, MO
+  (founder, 20 Dec 2026)
 - **Press Contact:** press@equine-sync.com (decision 4)
-- **Logos and Screenshots:** `[Press kit address: to come]`
+- **Logos and Screenshots:** www.equine-sync.com/press
 - **About EquineSync** (the boilerplate, for the end of a press release):
   EquineSync is one shared record for everyone who cares for a horse. Barns, owners,
   riders, trainers, vets and farriers record and read the same care history, on iPhone,
