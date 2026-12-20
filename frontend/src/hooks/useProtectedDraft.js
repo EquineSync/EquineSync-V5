@@ -205,7 +205,9 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   }, [adapter]);
   const discard = useCallback(async () => {
     if (session.current && !session.current.conflicted && opened.current !== session.current) throw new Error("Private recovery is still preparing. Stay here until retained copies have been checked.");
-    if (holdsUnresolvedAction(callbacks.current.value)) {
+    // Any submission held, as the server refuses (recovery_submission_unresolved): a daily check awaiting its queue
+    // handoff keeps its command as `submission` with no state, which holdsUnresolvedAction does not see.
+    if (holdsUnresolvedAction(callbacks.current.value) || callbacks.current.value?.submission) {
       throw new Error("A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
     }
     restoredCopy.current = null;

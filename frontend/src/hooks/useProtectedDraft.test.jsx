@@ -635,3 +635,31 @@ test("a restored draft whose session stopped writing still asks once a field is 
   expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
   expect(leave).not.toHaveBeenCalled();
 });
+
+// Delete draft in the leave dialog, for a daily check awaiting its queue handoff (CareLedgerTab keeps the queued
+// command as `submission`, with no state). The server refuses to delete any draft holding a submission
+// (recovery_submission_unresolved), so the hook refuses first, in its own words, and sends nothing.
+const AWAITING_HANDOFF = { text: KEPT, submission: { id: "check-1", kind: "daily_check",
+  path: "/horse-ledger/h1/daily-checks", body: { status: "ok", client_write_id: "check-1" } } };
+const UNRESOLVED = "A submitted action has an unresolved outcome. Reconcile it before deleting this draft.";
+test.each([["with a copy on the server", true], ["kept only on this device", false]])(
+  "Delete draft for a daily check awaiting its queue handoff is refused in words, and nothing is deleted (%s)",
+  async (_where, onServer) => {
+    const leave = jest.fn();
+    mockOpen = async () => ({ restored: true, value: AWAITING_HANDOFF });
+    render(<InputRecoveryProvider><ShapedForm leave={leave} /></InputRecoveryProvider>);
+    await screen.findByDisplayValue(KEPT);
+    await act(async () => {});
+    const session = mockSessions[mockSessions.length - 1];
+    if (onServer) session.id = "draft-1";
+    session.discard = jest.fn(async () => {   // what the server answers: a 409 the API client passes through unread
+      throw Object.assign(new Error("Request failed with status code 409"), { response: { status: 409 } });
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Delete draft" }));
+    await act(async () => {}); await act(async () => {});
+    expect(leave).not.toHaveBeenCalled();
+    expect(session.discard).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(UNRESOLVED);
+    expect(screen.getByDisplayValue(KEPT)).toBeInTheDocument();
+  });
