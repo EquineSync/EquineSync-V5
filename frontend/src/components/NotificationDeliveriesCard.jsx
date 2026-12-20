@@ -48,7 +48,8 @@ const EMAIL_STATES = [
   ["accepted", "success", "Accepted by the email service"],
   ["outcome_unknown", "warning", "Outcome not known", () => "Not sent again automatically. Check with the person before sending it again."],
   ["failed", "critical", "Not sent: the email service refused it or an error stopped it", untilFinished],
-  // No key set up (the mailer only logs it), or a pass run without a mailer (the platform's manual drain).
+  // No key set up (the mailer only logs it), or a pass run without a mailer (the platform's manual drain where
+  // DISABLE_NOTIFICATIONS is set).
   ["not_configured", "neutral", "Not sent: email sending wasn't available when this was handled", untilFinished],
   ["sending", "info", "Being sent"],
   ["deferred", "info", "Waiting for quiet hours"],

@@ -397,7 +397,7 @@ test("an expired event link (404) says it is not available, with the way back to
   renderAt("/training-events/tev_gone");
   expect(await screen.findByTestId("event-unavailable")).toBeInTheDocument();
   expect(screen.queryByTestId("event-retry")).not.toBeInTheDocument();
-  expect(screen.getByRole("link", { name: /Training events/ })).toHaveAttribute("href", "/training-events");
+  expect(screen.getByRole("link", { name: /Training Events/ })).toHaveAttribute("href", "/training-events");
 });
 
 test("an event read that fails on the network offers a retry that reads it again", async () => {

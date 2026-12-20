@@ -36,7 +36,7 @@ def test_sidebar_consumes_role_navigation_source_of_truth():
     sidebar = _read(SIDEBAR)
     navigation = _read(SIDEBAR_NAV)
 
-    assert 'import { useSidebarNavigation } from "./useSidebarNavigation"' in sidebar
+    assert 'import { ESTIMATE_REVIEWS_ITEM, useSidebarNavigation } from "./useSidebarNavigation"' in sidebar
     assert "const navigation = useSidebarNavigation(user, pathname)" in sidebar
     assert "<SidebarView navigation={navigation}" in sidebar
     assert 'import { getRoleNavigation } from "../lib/roleNavigation"' in navigation

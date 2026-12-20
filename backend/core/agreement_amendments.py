@@ -76,7 +76,11 @@ DECIDED_BY_GUARDIANS, DECIDED_BY_SIGNER = "guardians", "signer"
 CARRIED = ("barn_id", "template_id", "document_type", "display_name", "workflow_kind", "provider", "subject_user_id",
            "subject_student_profile_id", "minor_status", "signer_roles", "required_signer_user_ids",
            "required_signer_count", "launch_behavior", "guardian_guard_workflow", "guardian_guard_scope_reference",
-           "guardian_guard_policy_version")
+           "guardian_guard_policy_version",
+           # #1588: the emergency vet authorization's horse, and the period its form was requested in (never the
+           # horse's period now), so the signed amendment counts for that horse until its owners change
+           # (core/emergency_vet_form).
+           "authorization_horse_id", "owner_period")
 
 _indexed: set = set()
 

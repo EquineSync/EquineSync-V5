@@ -297,7 +297,7 @@ test.each(["groom", "working_student"])("FF-16-R001 %s opening a typed detail UR
   expect(api.get).not.toHaveBeenCalled();
   expect(screen.queryByRole("status")).toHaveTextContent(/unavailable/i);
   expect(screen.queryByRole("heading", { name: "Casey Rider" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("link", { name: "Rider profiles" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Rider Profiles" })).not.toBeInTheDocument();
 });
 
 test.each([["guardian", "parent"], ["self", "rider"], ["account_holder", "horse_owner"]])(
