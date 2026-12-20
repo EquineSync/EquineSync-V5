@@ -236,7 +236,8 @@ def _record_query(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def _record_of(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The correction record a claim wrote, or None. Its callers read it only with both switches on."""
+    """The correction record a claim wrote, or None. Read only with both switches on (audit_link, and a retry key met
+    in _record_the_claim)."""
     from core import corrections
     return await db[corrections.COLLECTION].find_one(_record_query(row), {"_id": 0})
 
@@ -244,24 +245,15 @@ async def _record_of(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 async def _record_the_claim(db, task: Dict[str, Any], row: Dict[str, Any], user: Dict[str, Any],
                             is_lead: bool) -> None:
     """The claim's correction record, written before the change, so while both switches stay on a correction isn't
-    applied without it. Once: a resume finds it stored, and two attempts at once store one (its retry key is the claim's
-    key; one that meets another attempt's record under that key takes it as its own). A record that can't be made or
-    stored, or a store that can't be read for it, refuses the attempt (503) before the change, and the claim stays
-    applying for a resend. The record can describe a correction still applying until the change is made.
+    applied without it. Once: its retry key is the claim's key, so a resume, or a second attempt at once, meets the
+    stored record under it and takes it as its own (corrections.write answers with the first). A record that can't be
+    made or stored refuses the attempt (503) before the change, and the claim stays applying for a resend. The record
+    can describe a correction still applying until the change is made.
 
     It names what allowed the correction when the claim was made (``RECORD_BASIS``), and is timed as the correction is
     (the claim's ``corrected_at``). A claim made with a switch off has no basis: what allows the author now is named."""
-    from pymongo.errors import PyMongoError
-
     from core import corrections
     if not corrections.kind_enabled(RECORD_KIND):
-        return
-    try:
-        stored = await _record_of(db, row)
-    except PyMongoError as error:
-        _log.error("care: the record of correction %s wasn't read: %s", row["id"], type(error).__name__)
-        raise corrections.CorrectionRecordUnavailable() from error
-    if stored:
         return
     basis = row.get(RECORD_BASIS) or _basis(task, user, is_lead)
     author = {**user, "role": basis["role"], "platform_role": basis["platform_role"]}
