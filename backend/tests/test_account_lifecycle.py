@@ -520,7 +520,8 @@ def test_export_preserves_envelope_records_and_repeated_request_audit(fake_db):
                                                  "guardian_workflow_consents", "incidents", "horses_owned_reference",
                                                  "audit_log_about_me", "subscription_history", "owner_tack",
                                                  "recurring_orders", "report_settings", "provider_credentials",
-                                                 "emergency_care_clause_approvals"], False)
+                                                 "emergency_care_clause_approvals",
+                                                 "emergency_care_clause_approvals_about_me"], False)
         assert body["account"] == user
         assert body["owners"] == [owner]
         assert body["horses_owned_reference"] == [{"id": "horse-1", "name": "Synthetic Horse"}]

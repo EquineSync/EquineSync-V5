@@ -198,7 +198,7 @@ function DeleteCard() {
       {error && (
         <p role="alert" className="mt-4 text-sm text-equine-clay" data-testid="your-data-delete-error">
           {error.message}
-          {error.code === "subscription_cancel_failed" && <> <Link to="/billing/subscription" className="underline">Go to Billing</Link></>}
+          {error.code === "subscription_cancel_failed" && <> <Link to="/billing/subscription" className="underline">Go to My Membership</Link></>}
         </p>
       )}
     </>;

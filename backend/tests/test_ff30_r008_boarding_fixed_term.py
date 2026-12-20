@@ -2023,11 +2023,19 @@ def test_account_backed_boarding_draft_for_an_owner_with_another_home_barn(ordin
         assert row["boarding_term"] == TERM
         assert (row["purpose"], row["due_at"]) == (form["purpose"], form["due_at"])
         if draft_case == "active-issuing-membership":
-            # The stored snapshot still depends on the owner's current membership.
+            # Add forms PR 3: the owner a stored snapshot names is asked only of a save that newly names them.
+            # With their membership suspended the draft still opens and its last write is answered as a replay;
+            # naming them anew (after clearing them) is refused as bad boarding input.
             await db.account_memberships.update_one({"user_id": OWNER, "barn_id": BARN, "role": "horse_owner"},
                                                      {"$set": {"role_status": "suspended"}})
-            assert response_json(await api.get(draft_url), 404)["detail"]["code"] == "recovery_denied"
-            assert response_json(await api.put(draft_url, json=write), 404)["detail"]["code"] == "recovery_denied"
+            assert response_json(await api.get(draft_url))["draft_id"] == opened["draft_id"]
+            assert response_json(await api.put(draft_url, json=write))["replayed"] is True
+            cleared = response_json(await api.put(draft_url, json=encrypted(
+                opened, {"form": {**form, "subject_user_id": ""}, "submission": None}, revision=revision,
+                write_id="fictional-owner-cleared")))
+            anew = await api.put(draft_url, json=encrypted(
+                opened, payload, revision=cleared["revision"], write_id="fictional-owner-anew"))
+            assert response_json(anew, 422)["detail"]["code"] == "boarding_draft_input_invalid"
 
     ordinary_boarding(scenario, terms=True, recover_drafts=True)
 

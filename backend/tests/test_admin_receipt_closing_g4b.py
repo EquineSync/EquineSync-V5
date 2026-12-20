@@ -612,11 +612,15 @@ def test_both_lists_of_reasons_are_the_same_and_each_has_its_message():
 
 
 def test_no_support_handler_answers_that_nothing_needed_to_change():
-    """Such an answer is a success whose claim looks refused: it needs its own state before it is an alias."""
-    from routes.admin_portal import support
-    assert {adapter for adapter, _ in commands.ALIAS_MAP} == {"admin_support_editor"}
-    source = inspect.getsource(support)
-    assert "NoEffect" not in source and "_noop" not in source
+    """Such an answer is a success whose claim looks refused: it needs its own state before it is an alias. Each
+    aliased adapter's handlers (G5 added the facility edit, disable and re-enable) answer no such thing."""
+    from routes.admin_portal import facilities, support
+    handlers = {"admin_support_editor": support, "admin_facility_editor": facilities,
+                "admin_facility_status_editor": facilities}
+    assert {adapter for adapter, _ in commands.ALIAS_MAP} == set(handlers)
+    for module in set(handlers.values()):
+        source = inspect.getsource(module)
+        assert "NoEffect" not in source and "_noop" not in source, module.__name__
 
 
 def test_closing_needs_the_strict_observer():

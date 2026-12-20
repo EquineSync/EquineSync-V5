@@ -163,7 +163,7 @@ test("a custom contract is arranged by contact, so nothing is said about a card 
 // Terms 4.8 (#1594, founder's L15, 19 Nov 2026): the sign-up page says the chosen plan renews and how to cancel,
 // before the trial is started.
 const RENEWS_MONTHLY = "This plan renews automatically every month until you cancel. "
-  + "Cancel any time with Manage in Stripe on the Subscription page. How cancelling works";
+  + "Cancel any time with Manage in Stripe on the My Membership page. How cancelling works";
 
 test("a paid plan chosen at sign-up says that it renews and how to cancel", async () => {
   await toPlanStepAs("trainer", TRAINER_FIELDS, { paymentRequired: true });
