@@ -3,12 +3,14 @@ import { TriangleAlert } from "lucide-react";
 import FeatureHomeTitle from "./FeatureHomeTitle";
 import BackLink from "./BackLink";
 
-export const PageHeader = ({ eyebrow, title, subtitle, action }) => (
+// ``homeLinks`` false: a page that refuses this person, at the refused page's address. Its feature home is not theirs to
+// open, so the title is plain and Back returns only to the page they came from (FF-07-R009 (e)).
+export const PageHeader = ({ eyebrow, title, subtitle, action, homeLinks = true }) => (
   <div className="flex items-end justify-between mb-10 gap-4 flex-wrap">
     <div className="max-w-2xl">
-      <BackLink />
+      <BackLink originOnly={!homeLinks} />
       {eyebrow && <div className="label-eyebrow mb-3">{eyebrow}</div>}
-      <h1 className="font-display text-4xl sm:text-5xl lg:text-[56px] text-equine-ivory leading-[1.05]"><FeatureHomeTitle>{title}</FeatureHomeTitle></h1>
+      <h1 className="font-display text-4xl sm:text-5xl lg:text-[56px] text-equine-ivory leading-[1.05]">{homeLinks ? <FeatureHomeTitle>{title}</FeatureHomeTitle> : title}</h1>
       {subtitle && <p className="mt-4 text-equine-inkMuted text-[15.5px] leading-relaxed">{subtitle}</p>}
     </div>
     {action}
