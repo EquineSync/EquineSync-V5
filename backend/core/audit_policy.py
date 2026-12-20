@@ -220,6 +220,12 @@ _D08A_ACTION_SUBTYPE = {
     ("POST", "/api/editor-commands/admin_support_editor/status"): "administrative_mutation",
     ("POST", "/api/editor-commands/admin_support_editor/assign"): "administrative_mutation",
     ("POST", "/api/editor-commands/admin_support_editor/notes"): "administrative_mutation",
+    # G5: the facility edit and re-enable and their editor commands, which run the same handlers.
+    # The disable and its command were already critical actions (above) and keep that class.
+    ("PATCH", "/api/admin/portal/facilities/{barn_id}"): "administrative_mutation",
+    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"): "access_change",
+    ("POST", "/api/editor-commands/admin_facility_editor/edit"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"): "access_change",
 }
 FAIL_CLOSED_ACTIONS = _P01E_FAIL_CLOSED_ACTIONS | frozenset(_D08A_ACTION_SUBTYPE)
 ACTION_CLASS = {**_P01E_ACTION_CLASS, **_D08A_ACTION_SUBTYPE}
@@ -249,8 +255,6 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/portal/users/{user_id}/reject"),
     ("POST", "/api/admin/portal/users/{user_id}/request-info"),
     ("POST", "/api/admin/portal/users/{user_id}/reactivate"),
-    ("PATCH", "/api/admin/portal/facilities/{barn_id}"),
-    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"),
     # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
     # FF-33-R001: barn invoices (PR 1, FINANCE_FEATURES=checkout_lookup) and provider invoices (PR 3, its own switch,
@@ -281,8 +285,6 @@ UNRESOLVED = frozenset({
     # reads (G1b) and the 11 receipts (G1d) are fail-closed reads now, above; the
     # command aliases below call the same portal handlers, which are themselves
     # unresolved (not money, messaging or critical).
-    ("POST", "/api/editor-commands/admin_facility_editor/edit"),
-    ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"),
     ("POST", "/api/editor-commands/admin_user_action_editor/approve"),
     ("POST", "/api/editor-commands/admin_user_action_editor/reject"),
     ("POST", "/api/editor-commands/admin_user_action_editor/request-info"),
