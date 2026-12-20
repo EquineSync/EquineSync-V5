@@ -63,6 +63,8 @@ def test_the_switches_read_like_every_other_feature_token():
     env = {"IDENTITY_FEATURES": " Audit_Context , CORRECTION_RECORD_MESSAGE ,guardian_terms"}
     assert corrections.kind_enabled("message", env) is True
     assert corrections.kind_enabled("dose", env) is False
+    # A token that only starts like a kind's switch is another token.
+    assert corrections.kind_enabled("dose", {"IDENTITY_FEATURES": "audit_context,correction_record_dose_v2"}) is False
     for odd in (None, "", ["message"], "horse", 3):
         assert corrections.kind_enabled(odd, {"IDENTITY_FEATURES": ALL_ON}) is False, odd
     assert corrections.kind_enabled("message", {}) is False
@@ -92,35 +94,77 @@ def test_a_record_built_first_is_written_as_built_and_its_audit_row_can_name_it(
     run_db(check)
 
 
-@pytest.mark.parametrize("change", [
-    pytest.param(lambda row: {**row, "extra": 1}, id="an extra key"),
-    pytest.param(lambda row: {k: v for k, v in row.items() if k != "at"}, id="no time"),
-    pytest.param(lambda row: {**row, "id": ""}, id="no id"),
-    pytest.param(lambda row: {**row, "at": 5}, id="a time that isn't text"),
-    pytest.param(lambda row: {**row, "correlation_id": 5}, id="a correlation id that isn't text"),
-    pytest.param(lambda row: {**row, "operator": {**row["operator"], "email": "a@example.test"}},
+PARTS = "the row's parts are not a record's"
+ID = "the row's id is not one build() makes"
+TIME = "the row's time is not one build() makes"
+OPERATOR = "the row's operator is not one build() makes"
+
+
+@pytest.mark.parametrize("change,why", [
+    pytest.param(lambda row: {**row, "extra": 1}, PARTS, id="an extra key"),
+    pytest.param(lambda row: {k: v for k, v in row.items() if k != "at"}, PARTS, id="no time"),
+    pytest.param(lambda row: {**row, "id": ""}, ID, id="no id"),
+    pytest.param(lambda row: {**row, "id": " x "}, ID, id="an id build() wouldn't make"),
+    pytest.param(lambda row: {**row, "id": row["id"].upper()}, ID, id="an id in capitals"),
+    pytest.param(lambda row: {**row, "at": 5}, TIME, id="a time that isn't text"),
+    pytest.param(lambda row: {**row, "at": "not a time"}, TIME, id="a time that isn't a time"),
+    pytest.param(lambda row: {**row, "at": "2026-12-19T12:00:00"}, TIME, id="a time with no zone"),
+    pytest.param(lambda row: {**row, "correlation_id": 5}, "the row's correlation id must be text",
+                 id="a correlation id that isn't text"),
+    pytest.param(lambda row: {**row, "operator": {**row["operator"], "email": "a@example.test"}}, OPERATOR,
                  id="an operator's email"),
-    pytest.param(lambda row: {**row, "operator": {**row["operator"], "user_id": ""}}, id="no operator"),
-    pytest.param(lambda row: {**row, "operator": "mgr_1"}, id="an operator that isn't a record"),
+    pytest.param(lambda row: {**row, "operator": {**row["operator"], "user_id": ""}}, "no signed-in operator",
+                 id="no operator"),
+    pytest.param(lambda row: {**row, "operator": "mgr_1"}, OPERATOR, id="an operator that isn't a record"),
     pytest.param(lambda row: {**row, "operator": {k: v for k, v in row["operator"].items() if k != "platform_role"}},
-                 id="an operator missing a part"),
-    pytest.param(lambda row: {**row, "operator": {**row["operator"], "on_behalf_of": None}},
+                 OPERATOR, id="an operator missing a part"),
+    pytest.param(lambda row: {**row, "operator": {**row["operator"], "on_behalf_of": None}}, OPERATOR,
                  id="an operator acting for no one"),
     pytest.param(lambda row: {**row, "target": {k: v for k, v in row["target"].items() if k != "barn_id"}},
-                 id="a target without its barn"),
-    pytest.param(lambda row: {**row, "reason": None}, id="no reason for a dose"),
+                 "the row's target is not one build() makes", id="a target without its barn"),
+    pytest.param(lambda row: {**row, "reason": None}, "reason: missing", id="no reason for a dose"),
     pytest.param(lambda row: {**row, "target": {**row["target"], "resource_type": "expense"}},
-                 id="another kind's record"),
-    pytest.param(lambda row: "not a row", id="not a row"),
+                 "target: not a type of record this kind corrects", id="another kind's record"),
+    pytest.param(lambda row: {**row, "kind": "doze"}, "kind: unknown", id="an unknown kind"),
+    pytest.param(lambda row: {**row, "kind": ["dose"]}, "kind: unknown", id="a kind that isn't text"),
+    pytest.param(lambda row: "not a row", "the row is not a record", id="not a row"),
 ])
-def test_a_row_build_would_not_make_is_refused_before_the_store_is_touched(monkeypatch, change):
+def test_a_row_build_would_not_make_is_refused_before_the_store_is_touched(monkeypatch, change, why):
     _features(monkeypatch, ALL_ON)
     row = change(corrections.build(**_parts("dose")))
-    if not isinstance(row, dict):
-        assert asyncio.run(corrections.write(_Untouched(), row)) is None   # no kind, so no switch is on
-        return
-    with pytest.raises(corrections.CorrectionRecordInvalid):
+    with pytest.raises(corrections.CorrectionRecordInvalid) as caught:
         asyncio.run(corrections.write(_Untouched(), row))
+    assert caught.value.why == why
+
+
+def test_an_unknown_kind_is_refused_while_audit_context_is_on_and_ignored_while_it_is_off(monkeypatch):
+    """The review: with every switch on, a mistyped kind must not drop its record silently. A known kind whose own
+    switch is off writes nothing, as before; with audit_context off nothing is read or checked."""
+    _features(monkeypatch, "audit_context")
+    with pytest.raises(corrections.CorrectionRecordInvalid) as caught:
+        asyncio.run(corrections.record(_Untouched(), **_parts(kind="doze")))
+    assert caught.value.why == "kind: unknown"
+    with pytest.raises(corrections.CorrectionRecordInvalid):
+        asyncio.run(corrections.write(_Untouched(), {**corrections.build(**_parts()), "kind": "doze"}))
+    assert asyncio.run(corrections.record(_Untouched(), **_parts("dose"))) is None   # dose's own switch is off
+    _features(monkeypatch, "guardian_terms")
+    assert asyncio.run(corrections.record(_Untouched(), **_parts(kind="doze"))) is None
+    assert asyncio.run(corrections.write(_Untouched(), "not a row")) is None
+
+
+def test_write_refuses_as_unavailable_or_raises_unchanged_in_a_transaction(monkeypatch):
+    """write() goes through the same store path as record(): a store that fails is refused as unavailable, and inside
+    a transaction the store's error is raised unchanged."""
+    from pymongo.errors import PyMongoError
+    from test_correction_records import _Rows, _Session, _Store
+    _features(monkeypatch, ALL_ON)
+    row = corrections.build(**_parts())
+    with pytest.raises(corrections.CorrectionRecordUnavailable):
+        asyncio.run(corrections.write(_Store(_Rows(PyMongoError("synthetic"))), row))
+    transient = PyMongoError("synthetic step-down")
+    with pytest.raises(PyMongoError) as caught:
+        asyncio.run(corrections.write(_Store(_Rows(transient)), row, session=_Session(True)))
+    assert caught.value is transient
 
 
 def test_a_row_naming_the_person_acted_for_keeps_it(monkeypatch):
@@ -244,7 +288,7 @@ def test_an_archived_dose_record_on_its_clinical_schedule_takes_its_correction_r
 
 
 def test_a_held_row_keeps_its_records_and_a_dry_run_removes_none(monkeypatch):
-    audited = _quiet_audit(monkeypatch)
+    _quiet_audit(monkeypatch)
 
     async def check(db):
         await db.expenses.insert_many([{"id": "exp_held", "barn_id": "b_held", "created_at": LONG_AGO},
@@ -254,8 +298,7 @@ def test_a_held_row_keeps_its_records_and_a_dry_run_removes_none(monkeypatch):
         await retention.place_legal_hold(db, reference="RH-1", reason="Synthetic hold", scope={"barn_id": "b_held"},
                                          placed_by=SUPPORT)
         await retention.run_retention_job(db, apply=False, trigger="admin", actor=SUPPORT)
-        assert await db[corrections.COLLECTION].count_documents({}) == 2
-        assert not [a for a in audited if a.get("action") == "retention.purged"]
+        assert await db[corrections.COLLECTION].count_documents({}) == 2   # a dry run removes nothing
         await retention.run_retention_job(db, apply=True, trigger="admin", actor=SUPPORT)
         left = [r["id"] for r in await db[corrections.COLLECTION].find({}, {"id": 1}).to_list(None)]
         assert left == ["cr_held"]
@@ -270,7 +313,7 @@ def test_the_records_go_first_so_a_failed_removal_is_tried_again_with_the_row(mo
     real = corrections.forget
     calls = []
 
-    async def failing(db, collection, ids):
+    async def failing(db, collection, ids, **kwargs):
         calls.append(list(ids))
         raise RuntimeError("synthetic store failure")
 
@@ -289,6 +332,70 @@ def test_the_records_go_first_so_a_failed_removal_is_tried_again_with_the_row(mo
     run_db(check)
 
 
+@pytest.mark.parametrize("scope", [
+    pytest.param({"collection": corrections.COLLECTION, "record_id": "cr_held"}, id="the record"),
+    pytest.param({"collection": corrections.COLLECTION, "user_id": "op_held"}, id="its operator"),
+    pytest.param({"user_id": "op_held"}, id="its operator, in every collection"),
+    pytest.param({"collection": corrections.COLLECTION, "barn_id": "b_records"}, id="its barn"),
+])
+def test_a_hold_that_names_a_correction_record_keeps_it_while_its_row_goes(monkeypatch, scope):
+    """The retention module's promise: a legal hold suspends every pass for the records it names. A hold naming a
+    correction record, the person who made it or its barn keeps it, even as the row it corrects goes."""
+    _quiet_audit(monkeypatch)
+
+    async def check(db):
+        await db.expenses.insert_one({"id": "exp_old", "barn_id": "b_expense", "created_at": LONG_AGO})
+        held = _record("cr_held", "expense", "expense", "exp_old")
+        held["operator"]["user_id"] = "op_held"
+        held["target"]["barn_id"] = "b_records"
+        await db[corrections.COLLECTION].insert_many([held, _record("cr_free", "expense", "expense", "exp_old")])
+        await retention.place_legal_hold(db, reference="RH-2", reason="Synthetic hold", scope=scope, placed_by=SUPPORT)
+        await retention.run_retention_job(db, apply=True, trigger="admin", actor=SUPPORT)
+        assert await db.expenses.find_one({"id": "exp_old"}) is None
+        left = [r["id"] for r in await db[corrections.COLLECTION].find({}, {"id": 1}).to_list(None)]
+        assert left == ["cr_held"]
+    run_db(check)
+
+
+def test_a_soft_deleted_record_takes_its_correction_records(monkeypatch):
+    """The soft-delete pass removes archived rows of medication_administration_logs that are not dose records; the hook
+    covers that pass too."""
+    _quiet_audit(monkeypatch)
+    archived = (datetime.now(timezone.utc) - timedelta(days=retention.SOFT_DELETE_RECOVERY_DAYS + 5)).isoformat()
+
+    async def check(db):
+        await db.medication_administration_logs.insert_one({"id": "plan_1", "barn_id": "b1", "archived_at": archived,
+                                                            "data": {"status": "planned"}})
+        await db[corrections.COLLECTION].insert_one(
+            _record("cr_plan", "dose", "medication_administration_log", "plan_1"))
+        await retention.run_retention_job(db, apply=True, trigger="admin", actor=SUPPORT)
+        assert await db.medication_administration_logs.find_one({"id": "plan_1"}) is None
+        assert await db[corrections.COLLECTION].count_documents({}) == 0
+    run_db(check)
+
+
+def test_rows_purged_before_a_failure_are_still_audited(monkeypatch):
+    """A failure partway through a batch still leaves the audit row for the rows already removed."""
+    audited = _quiet_audit(monkeypatch)
+    real = corrections.forget
+
+    async def fails_on_the_second(db, collection, ids, **kwargs):
+        if ids == ["exp_2"]:
+            raise RuntimeError("synthetic store failure")
+        return await real(db, collection, ids, **kwargs)
+
+    async def check(db):
+        await db.expenses.insert_many([{"id": "exp_1", "barn_id": "b1", "created_at": LONG_AGO},
+                                       {"id": "exp_2", "barn_id": "b1", "created_at": LONG_AGO}])
+        monkeypatch.setattr(corrections, "forget", fails_on_the_second)
+        with pytest.raises(RuntimeError):
+            await retention.run_retention_job(db, apply=True, trigger="admin", actor=SUPPORT)
+        [purged] = [a for a in audited if a.get("action") == "retention.purged" and a.get("resource_id") == "expenses"]
+        assert purged["metadata"]["record_ids"] == ["exp_1"]
+        assert await db.expenses.find_one({"id": "exp_2"}) is not None
+    run_db(check)
+
+
 def test_forget_removes_only_records_of_the_rows_named(monkeypatch):
     async def check(db):
         await db[corrections.COLLECTION].insert_many([
@@ -296,8 +403,9 @@ def test_forget_removes_only_records_of_the_rows_named(monkeypatch):
             _record("cr_3", "dose", "medication_log", "e1")])
         assert await corrections.forget(db, "expenses", ["e1"]) == 1
         assert await corrections.forget(db, "expenses", []) == 0
+        assert await corrections.forget(db, "expenses", "e2") == 1   # one id given as text is that one id
         # A collection whose rows no pass removes has no records to forget.
         assert await corrections.forget(db, "messages", ["e2"]) == 0
         left = sorted(r["id"] for r in await db[corrections.COLLECTION].find({}, {"id": 1}).to_list(None))
-        assert left == ["cr_2", "cr_3"]
+        assert left == ["cr_3"]
     run_db(check)

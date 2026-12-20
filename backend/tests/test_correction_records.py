@@ -405,7 +405,9 @@ def test_the_indexes():
         assert retry["unique"] is True
         assert retry["partialFilterExpression"] == {"retry_key": {"$type": "string"}}
         assert info["correction_id"]["key"] == [("id", 1)] and info["correction_id"]["unique"] is True
-        assert set(info) == {"_id_", "correction_id", "correction_retry_key"}
+        # FF-43-R004 PR 3a: the records a removed row takes with it are found by its type and id.
+        assert info["correction_target"]["key"] == [("target.resource_type", 1), ("target.id", 1)]
+        assert set(info) == {"_id_", "correction_id", "correction_retry_key", "correction_target"}
     run_db(check)
 
 

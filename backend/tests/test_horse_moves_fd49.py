@@ -227,9 +227,10 @@ def test_deleting_what_the_old_barn_kept_takes_the_correction_records_of_its_med
          "target": {"resource_type": "medication_administration_log", "id": "log-1", "barn_id": "barn-a"}}])
     mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
     _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
-    assert _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").status_code == 200
+    gone = _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").json()
     assert not [r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]
     assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-2", "cr-3"]
+    assert gone["retained_deleted_counts"]["correction_records"] == 1   # counted beside the logs
 
 
 def test_the_logs_wait_for_their_correction_records(monkeypatch):
@@ -239,7 +240,7 @@ def test_the_logs_wait_for_their_correction_records(monkeypatch):
     db[corrections.COLLECTION].rows.append(
         {"id": "cr-1", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-1", "barn_id": "barn-a"}})
 
-    async def failing(db_, collection, ids):
+    async def failing(db_, collection, ids, **kwargs):
         raise RuntimeError("synthetic store failure")
     monkeypatch.setattr(corrections, "forget", failing)
     mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
@@ -248,6 +249,32 @@ def test_the_logs_wait_for_their_correction_records(monkeypatch):
         _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained")
     assert [r["id"] for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"] == ["log-1"]
     assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-1"]
+
+
+def test_through_the_editor_more_logs_than_it_may_remove_are_refused_before_any_record_goes():
+    """The review: the editor's removal refuses more than 5000 rows (core/transition_editor_commands.delete_many). The
+    logs' records must not go first and leave every log behind: the same refusal comes before them. The logs removed
+    are exactly the ones whose records went."""
+    import asyncio
+    from core import corrections
+    from core import transition_editor_commands as te
+    db = _db()
+    db.medication_logs.rows.extend({"id": f"log-x{i}", "barn_id": "barn-a", "medication_id": "med-1", "status": "given"}
+                                   for i in range(5000))
+    db[corrections.COLLECTION].rows.append(
+        {"id": "cr-1", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-1", "barn_id": "barn-a"}})
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
+    manager = dict(_user(db, "mgr-a"))
+    token = te.CURRENT.set({"synthetic": "editor request"})
+    try:
+        with pytest.raises(hm.HTTPException) as caught:
+            asyncio.run(hm.delete_retained(db, manager, mid))
+    finally:
+        te.CURRENT.reset(token)
+    assert caught.value.status_code == 409
+    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-1"]
+    assert len([r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]) == 5001
 
 
 def test_a_new_trainer_in_the_same_barn_four_ways_to_start_it():
