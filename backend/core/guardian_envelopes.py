@@ -386,7 +386,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             await db[collection].update_one(
                 {"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"],
                  "local_status": {"$nin": sorted(TERMINAL)}},
-                {"$set": {WITHHELD_CHECK: {"state": "unread", "at": _now()}}})
+                {"$set": {WITHHELD_CHECK: {"state": "unread", "at": _now(), "found_at": _now()}}})
         elif str(gid) in withheld:
             await _void_withheld_copy(db, collection, child_id(parent["id"], gid), parent["barn_id"], env)
     if new_envelope_refused is None:
@@ -820,6 +820,16 @@ def _withheld_since(when: Optional[datetime], periods: List[Dict[str, Any]],
     return False
 
 
+def _withheld_at(when: Optional[datetime], periods: List[Dict[str, Any]]) -> bool:
+    """Whether one of these periods is known to have withheld its guardian at ``when``: begun by then, and not ended by
+    then. A time not known, either side, isn't known to (so nothing is voided on it)."""
+    for period in periods:
+        start, end = _instant(period.get("start")), _instant(period.get("end")) if period.get("ended") else None
+        if when and start and start <= when and (not period.get("ended") or (end and end > when)):
+            return True
+    return False
+
+
 def _signing_time(counted: Optional[Dict[str, Any]], consent: Dict[str, Any]) -> Optional[datetime]:
     """The earliest known time of the counted signature: DocuSign's completion, else when its consent was recorded."""
     known = [t for t in (_docusign_completed_at(counted) if counted else None, _instant(consent.get("completed_at")),
@@ -883,8 +893,11 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
             held_since_signing.add(r["id"])
         if not _outside_withholding(when, periods[gid], made):
             not_counted.add(r["id"])   # signed while withheld, or not known to have been outside every withholding
-    withheld_now = {gid for gid, held in (periods or {}).items() if any(not p.get("ended") for p in held)}
-    withheld_open = [r for r in found_open if str(r.get("guardian_user_id") or "") in withheld_now]
+    # Judged by when it was found, never by now (the independent review of round 7, finding 3): a report made after the
+    # send that found it never voids it, or the void would follow the report.
+    withheld_open = [r for r in found_open if _withheld_at(
+        _instant((r.get(WITHHELD_CHECK) or {}).get("found_at") or (r.get(WITHHELD_CHECK) or {}).get("at")),
+        (periods or {}).get(str(r.get("guardian_user_id") or "")) or [])]
     for r in withheld_open:
         await _mark_withheld_void(db, collection, r["id"], barn_id)
     # FF-30-R006 F1b (lead FQ-1): with the signed-copies switch on, a copy counts only once its own signed copy is
@@ -952,7 +965,8 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
         if row.get("local_status") in TERMINAL and (row.get(VOID_FIELD) or {}).get("state") not in (None, *FINAL_VOID_STATES):
             fields[f"{VOID_FIELD}.state"] = "not_needed"   # it ended on its own: nothing left to void
         if row["id"] in unread:
-            fields[WITHHELD_CHECK] = {"state": "unread", "at": _now()}   # checked again by the sweep
+            fields[f"{WITHHELD_CHECK}.state"] = "unread"   # checked again by the sweep (when it was found is kept)
+            fields[f"{WITHHELD_CHECK}.at"] = _now()
         write = {"$set": fields} if fields else {}
         if row.get(WITHHELD_CHECK) and row["id"] not in unread:
             write["$unset"] = {WITHHELD_CHECK: ""}

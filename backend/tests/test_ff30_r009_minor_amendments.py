@@ -2884,3 +2884,37 @@ def test_a_draft_whose_only_open_copy_was_a_withheld_guardians_can_be_voided_and
         await ends(db, "closed")
         assert (await propose(as_, db)).status_code == 200
     minor(scenario)
+
+
+def test_a_copy_found_open_while_the_reports_cant_be_read_is_judged_by_when_it_was_found(minor, ds,  # noqa: F811
+                                                                                       monkeypatch):
+    # The independent review of round 7 on #2117, finding 3 (its probe 4): a copy found open while the reports couldn't
+    # be read was judged, once they could, by who is withheld then. So a report made after the lookup had the next
+    # sweep void it, and DocuSign's email followed the report, not the send. It is judged by when it was found: nothing
+    # withheld mom then, so her copy stays open.
+    import sys
+    from pymongo.errors import PyMongoError
+
+    async def scenario(db, as_):
+        from core import safeguarding
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        await revoke(db, "mom")   # only looked up, as not verified now; nothing withholds her
+        found_at_docusign(ds, copies["mom"], "env-mom")
+        real = safeguarding.guardian_notice_exceptions
+
+        async def unreadable_for_the_lookup(*args, **kwargs):
+            if sys._getframe(1).f_code.co_name == "fan_out":
+                raise PyMongoError("the reports couldn't be read")
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable_for_the_lookup)
+        await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", real)
+        mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
+        assert mom[fanout.WITHHELD_CHECK]["state"] == "unread", mom
+        await withhold(db, "mom", since=datetime.now(timezone.utc).isoformat())   # a report, made after the lookup
+        await db[REQUESTS].update_one({"id": copies["mom"]["id"]}, {"$set": {f"{fanout.WITHHELD_CHECK}.at": _ago(2)}})
+        assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 1
+        mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
+        assert "env-mom" not in minor.voided and fanout.VOID_FIELD not in mom, (minor.voided, mom)
+        assert fanout.WITHHELD_CHECK not in mom and mom["local_status"] not in fanout.TERMINAL, mom   # settled, open
+    minor(scenario)
