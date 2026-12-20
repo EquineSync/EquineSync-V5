@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import StaffTemporaryRequests from "./StaffTemporaryRequests";
 import { activeBarn, api, sessionIdentity } from "../lib/api";
 
@@ -148,6 +148,57 @@ test.each(["horse", "barn", "account"])("late acknowledgement after a %s switch 
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
+test("the horse can't be changed while a decision sends or its readback runs, and can again once it is shown", async () => {
+  let finish;
+  let reread;
+  api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  api.get.mockResolvedValueOnce(response(row)).mockImplementationOnce(() => new Promise(resolve => { reread = resolve; }));
+  render(page()); open();
+  const form = await review();
+  const horseChoice = screen.getByLabelText("Horse");
+  expect(horseChoice).toBeEnabled();
+  fill(form, "approve"); send(form);
+  expect(await screen.findByText("Sending decision…")).toBeInTheDocument();
+  expect(horseChoice).toBeDisabled();
+  await act(async () => finish({ status: 200, data: approved }));
+  expect(await screen.findByText("Checking the recorded decision…")).toBeInTheDocument();
+  expect(horseChoice).toBeDisabled();
+  await act(async () => reread(response(approved)));
+  expect(await screen.findByText("Recorded decision: Approved")).toBeInTheDocument();
+  expect(horseChoice).toBeEnabled();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test.each(["the horse leaves the list", "the session is confirmed again"])("the horse choice is free again when %s while a decision sends", async situation => {
+  let finish;
+  api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const view = render(page()); open();
+  const form = await review();
+  fill(form, "approve"); send(form);
+  expect(screen.getByLabelText("Horse")).toBeDisabled();
+  if (situation === "the horse leaves the list") {
+    view.rerender(<StaffTemporaryRequests key={JSON.stringify([mockUser.id, activeBarn.get(), mockUser.role])}
+      horses={[{ id: "rowan", name: "Rowan", barn_id: activeBarn.get() }]} />);
+  } else {
+    act(() => sessionIdentity.set({ ...mockUser }));   // the same person, but a new session: this decision isn't theirs to finish
+    view.rerender(page());
+  }
+  await waitFor(() => expect(screen.getByLabelText("Horse")).toBeEnabled());
+  expect(screen.queryByRole("form", { name: "Decide temporary service request" })).toBeNull();
+  await act(async () => finish({ status: 200, data: approved }));
+  expect(screen.queryByText(/recorded decision/i)).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a decision whose answer can't be confirmed frees the horse choice", async () => {
+  api.post.mockRejectedValue(new Error("offline"));
+  render(page()); open();
+  const form = await review();
+  fill(form, "approve"); send(form);
+  expect(await screen.findByText("The decision response could not be confirmed.")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByLabelText("Horse")).toBeEnabled());
+});
+
 describe("staff care-request decisions", () => {
   const care = { ...row, kind: "care_change", requested: "Synthetic turnout change" };
   const referred = { ...care, status: "care_approval_needed", decision: { by: "staff1" } };
@@ -288,13 +339,14 @@ describe("what the decider sees and keeps", () => {
   test("someone who has moved on by the time a decision is refused stays where they are", async () => {
     let refuse;
     api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
-    render(page()); open(); const form = await review();
+    // Somewhere else on the page: the horse choice itself is held while the decision sends.
+    render(<>{page()}<button type="button">Elsewhere</button></>); open(); const form = await review();
     fill(form, "decline"); send(form);
-    const horse = screen.getByLabelText("Horse");
-    act(() => horse.focus());
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    act(() => elsewhere.focus());
     await act(async () => refuse(refusal(passed)));
     expect(within(form).getByRole("alert")).toHaveTextContent(passed);
-    expect(horse).toHaveFocus();
+    expect(elsewhere).toHaveFocus();
   });
 
   test("a refusal without words says what to do, and a 422 after a horse switch is dropped", async () => {

@@ -44,7 +44,7 @@ function RecordedDecision({ row, kind, userId }) {
   return <p>Decision status is unavailable.</p>;
 }
 
-export default function StaffTemporaryRequestDecision({ horse, requestId, row, readState, refresh, close }) {
+export default function StaffTemporaryRequestDecision({ horse, requestId, row, readState, refresh, close, onSendingChange }) {
   const { user, barnId, capture, locked, requestConfig } = useOperationalContext();
   const [version] = useState(() => sessionIdentity.version());
   const [phase, setPhase] = useState("draft");
@@ -67,6 +67,14 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
     return !locked && identity?.userId === user?.id && user?.id && sessionIdentity.credentialsCurrent()
       && version === sessionIdentity.version() && (activeBarn.get() || identity.barnId) === barnId;
   };
+  // While the decision is on its way and its readback runs, the list keeps this horse chosen: choosing another would
+  // take the answer out of sight. Let go once this account is no longer the sender, and when this closes.
+  const holding = (phase === "sending" || phase === "checking") && currentIssuer();
+  useEffect(() => {
+    if (!onSendingChange) return undefined;
+    onSendingChange(holding);
+    return () => onSendingChange(false);
+  }, [holding, onSendingChange]);
 
   async function check(current) {
     setPhase("checking");
