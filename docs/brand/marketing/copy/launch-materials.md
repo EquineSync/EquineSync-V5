@@ -1,6 +1,6 @@
 # Launch materials: store listings and press sheet
 
-Draft for approval, 20 Dec 2026. Every word the App Store and Google Play listings carry, and a
+Approved by the founder, 20 Dec 2026, with all four recommendations (see Decisions). Every word the App Store and Google Play listings carry, and a
 one-page press and partner sheet. The six screenshot captions and the feature graphic are
 already approved (tier 2 copy, section 6) and are not repeated here.
 
@@ -142,7 +142,7 @@ Welcome to EquineSync: one shared record for everyone who cares for your horse.
 | Support URL | https://www.equine-sync.com/support |
 | Marketing URL | https://www.equine-sync.com |
 | Privacy Policy URL | https://www.equine-sync.com/privacy |
-| Primary category | Business (decision 2) |
+| Primary category | Business |
 | Secondary category | Productivity |
 | Copyright | 2026 `[Company legal name]` |
 
@@ -239,7 +239,7 @@ Welcome to EquineSync: one shared record for everyone who cares for your horse.
 | Website | https://www.equine-sync.com |
 | Contact email | support@equine-sync.com |
 | Privacy policy | https://www.equine-sync.com/privacy |
-| Category | Business (decision 2) |
+| Category | Business |
 | Tags | Up to five from Google's list, chosen in the console on the day: business management, scheduling, productivity |
 
 ---
@@ -268,7 +268,8 @@ builders in the style of the sell sheets.
   > I built EquineSync because the people who care for our horses should be on the same page
   > as the people who love them.
 
-  — `[Founder name, Founder]` (decision 3)
+  — `[Founder name]`, Founder (decision 3: the builder sets the founder's name here on the
+  laid-out sheet; it is not written into this public file)
 - **Who it is for:** barn owners and managers · barn staff · horse owners · riders and
   their families · trainers and instructors · vets, farriers and other service providers
 - **What sets it apart:**
@@ -284,7 +285,7 @@ builders in the style of the sell sheets.
   at www.equine-sync.com
 - **Fast facts:** Website www.equine-sync.com · Founded `[Year]` · Based in
   `[City, State]`
-- **Press contact:** `[Name]` · `[Email]` (decision 4)
+- **Press contact:** press@equine-sync.com (decision 4)
 - **Logos and screenshots:** `[Press kit address: to come]`
 - **About EquineSync** (the boilerplate, for the end of a press release):
   EquineSync is one shared record for everyone who cares for a horse. Barns, owners,
@@ -296,18 +297,15 @@ builders in the style of the sell sheets.
 
 ## Decisions
 
-1. **Subtitle and store names.** *Recommended:* "Horse Care for the Whole Barn" on the App
-   Store and "EquineSync: Barn & Horse Care" on Google Play. They are worded differently
-   because Google has no subtitle, so its app name has to carry the search words. A shorter
-   choice for both is "EquineSync" alone, which loses those search words.
-2. **Store category.** *Recommended:* Business, with Productivity second on the App Store.
-   Barns, trainers and providers are the ones who subscribe, and Business is where people
-   look for tools to run a barn. Lifestyle would reach owners browsing, but it puts the app
-   beside hobby and pet apps.
-3. **Founder credit on the press sheet.** *Recommended:* your name and "Founder" under the
-   three sentences. The public site tells the story without a name, and a press sheet needs
-   one so a journalist can quote it. The other choice is to leave the quote out of the press
-   sheet.
-4. **Press contact.** *Recommended:* a press address such as press@equine-sync.com,
-   forwarding to you, rather than a personal address. Today the site uses
-   support@equine-sync.com, which would mix press with customer help.
+Decided by the founder on 20 Dec 2026: all four as recommended.
+
+1. **Subtitle and store names.** "Horse Care for the Whole Barn" as the App Store subtitle,
+   and "EquineSync: Barn & Horse Care" as the Google Play app name. Google has no subtitle,
+   so its app name carries the search words.
+2. **Store category.** Business, with Productivity second on the App Store. Barns, trainers
+   and providers are the ones who subscribe.
+3. **Founder credit on the press sheet.** The founder's name and "Founder" under the three
+   sentences, so a journalist can quote them. The repository is public, so the name is set
+   only on the laid-out sheet.
+4. **Press contact.** press@equine-sync.com, forwarding to the founder, kept apart from
+   support@equine-sync.com. The address has to be set up before the sheet is sent out.
