@@ -431,9 +431,9 @@ describe("withdrawing a live offer", () => {
   });
 
   test("an offer counted down past the server's seconds left sends no withdrawal, though this device's clock is early", async () => {
-    const panel = await openPanel(fixture({ secondsLeft: 5 }));
+    const panel = await openPanel(fixture({ secondsLeft: 60 }));
     const button = await start(panel);
-    const elapsed = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 6000);
+    const elapsed = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 61_000);
     try { fireEvent.click(button); } finally { elapsed.mockRestore(); }
     expect(panel.getByRole("alert")).toHaveTextContent(/refresh/i);
     expect(api.post).not.toHaveBeenCalled();
@@ -500,9 +500,9 @@ describe("withdrawing a live offer", () => {
     ["Record decline for Synthetic Zoe", "Refresh offers to check whether this offer can still be answered."],
     [withdraw, "Refresh offers to check whether this offer is still live."],
   ])("an offer that lapsed while the panel was open says so when %s is used", async (name, words) => {
-    const panel = await openPanel(fixture({ secondsLeft: 5 }));
+    const panel = await openPanel(fixture({ secondsLeft: 60 }));
     const button = await panel.findByRole("button", { name });
-    after({ timer: 6000, clock: 6000 }, () => fireEvent.click(button));
+    after({ timer: 61_000, clock: 61_000 }, () => fireEvent.click(button));
     expect(panel.getByRole("alert")).toHaveTextContent(words);
     expect(panel.queryByRole("button", { name: /^Confirm/ })).toBeNull();
     expect(panel.queryByRole("button", { name })).toBeNull();
@@ -512,10 +512,10 @@ describe("withdrawing a live offer", () => {
 
   test.each([["Record acceptance for Synthetic Zoe", "Confirm Acceptance"], ["Record decline for Synthetic Zoe", "Confirm Decline"]])(
     "an offer that lapses between %s and its confirmation sends no answer", async (name, confirmName) => {
-      const panel = await openPanel(fixture({ secondsLeft: 5 }));
+      const panel = await openPanel(fixture({ secondsLeft: 60 }));
       fireEvent.click(await panel.findByRole("button", { name }));
       const button = panel.getByRole("button", { name: confirmName });
-      after({ timer: 6000, clock: 6000 }, () => fireEvent.click(button));
+      after({ timer: 61_000, clock: 61_000 }, () => fireEvent.click(button));
       expect(panel.getByRole("alert")).toHaveTextContent("Refresh offers to check whether this offer can still be answered.");
       expect(panel.getByRole("heading", { name: "Place offers" })).toHaveFocus();
       expect(api.post).not.toHaveBeenCalled();
@@ -557,7 +557,7 @@ describe("withdrawing a live offer", () => {
   });
 
   test("asking about a live offer clears another offer's lapse message", async () => {
-    const zoe = { ...first, opening_id: board.id, state: "offered", offer: { deadline }, offer_seconds_left: 5 };
+    const zoe = { ...first, opening_id: board.id, state: "offered", offer: { deadline }, offer_seconds_left: 60 };
     const ari = { ...later, opening_id: board.id, state: "offered", offer: { deadline }, offer_seconds_left: 600 };
     api.get.mockImplementation(async url => {
       if (url === list) return { data: { items: [board] } };
@@ -567,9 +567,9 @@ describe("withdrawing a live offer", () => {
     render(<MemoryRouter><ServiceOpenings /></MemoryRouter>);
     const panel = await openPanel({ opening: board });
     const lapsed = await panel.findByRole("button", { name: "Record decline for Synthetic Zoe" });
-    after({ timer: 6000, clock: 6000 }, () => fireEvent.click(lapsed));
+    after({ timer: 61_000, clock: 61_000 }, () => fireEvent.click(lapsed));
     expect(panel.getByRole("alert")).toHaveTextContent("Refresh offers to check whether this offer can still be answered.");
-    after({ timer: 6000, clock: 6000 }, () => fireEvent.click(panel.getByRole("button", { name: "Record decline for Synthetic Ari" })));
+    after({ timer: 61_000, clock: 61_000 }, () => fireEvent.click(panel.getByRole("button", { name: "Record decline for Synthetic Ari" })));
     expect(panel.queryByRole("alert")).toBeNull();
     expect(panel.getByRole("button", { name: "Confirm Decline" })).toHaveFocus();
   });
@@ -627,10 +627,10 @@ describe("withdrawing a live offer", () => {
   });
 
   test("a lapsed offer's button leaves a typed out-of-order reason in place", async () => {
-    const panel = await queueWithAnOffer(5);
+    const panel = await queueWithAnOffer(60);
     fireEvent.click(await panel.findByRole("button", { name: "Offer out of order to Synthetic Bea" }));
     fireEvent.change(panel.getByLabelText("Exception reason"), { target: { value: "Synthetic approved exception" } });
-    after({ timer: 6000, clock: 6000 }, () => fireEvent.click(panel.getByRole("button", { name: "Record decline for Synthetic Zoe" })));
+    after({ timer: 61_000, clock: 61_000 }, () => fireEvent.click(panel.getByRole("button", { name: "Record decline for Synthetic Zoe" })));
     expect(panel.getByRole("alert")).toHaveTextContent("Refresh offers to check whether this offer can still be answered.");
     expect(panel.getByLabelText("Exception reason")).toHaveValue("Synthetic approved exception");
     expect(panel.getByRole("heading", { name: "Place offers" })).toHaveFocus();
@@ -638,10 +638,10 @@ describe("withdrawing a live offer", () => {
   });
 
   test("Cancel on a question whose offer has lapsed gives focus to the panel's title", async () => {
-    const panel = await openPanel(fixture({ secondsLeft: 5 }));
+    const panel = await openPanel(fixture({ secondsLeft: 60 }));
     fireEvent.click(await panel.findByRole("button", { name: "Record decline for Synthetic Zoe" }));
     expect(panel.getByRole("button", { name: "Confirm Decline" })).toHaveFocus();
-    after({ timer: 6000, clock: 6000 }, () => fireEvent.click(panel.getByRole("button", { name: "Cancel" })));
+    after({ timer: 61_000, clock: 61_000 }, () => fireEvent.click(panel.getByRole("button", { name: "Cancel" })));
     expect(panel.queryByRole("button", { name: "Record decline for Synthetic Zoe" })).toBeNull();
     expect(panel.getByRole("heading", { name: "Place offers" })).toHaveFocus();
     expect(api.post).not.toHaveBeenCalled();
