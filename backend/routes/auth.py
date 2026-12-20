@@ -1559,19 +1559,6 @@ def build_router(db) -> APIRouter:
 
     # ---------------- email verification ----------------
 
-    async def _bind_proven_inbox(user_id):
-        """The inbox is proven now: what was addressed to this email binds to this account (FD-08, FD-27, provider
-        requests). Each is idempotent, so a second verification binds nothing twice. Answers the account read."""
-        u = await db.users.find_one(
-            {"id": user_id},
-            {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1, "barn_id": 1, "email_verified": 1},
-        )
-        if u:
-            await leasee_grants.activate_pending_grants(db, u)
-            await horse_ledger_grants.activate_pending_grants(db, u)
-            await provider_client_requests.attach_pending_requests(db, u)
-        return u
-
     @router.post("/auth/verify-email")
     async def verify_email(body: TokenBody, request: Request):
         rec = await consume_token(db, body.token, PURPOSE_EMAIL_VERIFY)
@@ -1588,6 +1575,21 @@ def build_router(db) -> APIRouter:
             resource_type="user", resource_id=rec["user_id"],
         )
         return {"ok": True, "message": "Email verified."}
+
+    async def _bind_proven_inbox(user_id):
+        """Verify-email's binding, and a first password's set through an administrator's set-up link (reset_password
+        above). Kept with verification: sign-up binds nothing (tests/test_email_grants_wait_for_verification.py).
+        The inbox is proven now: what was addressed to this email binds to this account (FD-08, FD-27, provider
+        requests). Each is idempotent, so a second verification binds nothing twice. Answers the account read."""
+        u = await db.users.find_one(
+            {"id": user_id},
+            {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1, "barn_id": 1, "email_verified": 1},
+        )
+        if u:
+            await leasee_grants.activate_pending_grants(db, u)
+            await horse_ledger_grants.activate_pending_grants(db, u)
+            await provider_client_requests.attach_pending_requests(db, u)
+        return u
 
     @router.post("/auth/resend-verification", dependencies=[Depends(recovery_rate_limiter)])
     async def resend_verification(request: Request, body: ResendVerificationBody, background: BackgroundTasks):
