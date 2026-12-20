@@ -388,6 +388,16 @@ def test_a_transient_error_that_is_not_a_write_conflict_is_not_tried_again(on_mo
     on_mongo(scenario)
 
 
+class _OwnAsyncio:
+    """A stand-in for one module's ``asyncio``: its own ``sleep``, and the real module for everything else."""
+
+    def __init__(self, sleep):
+        self.sleep = sleep
+
+    def __getattr__(self, name):
+        return getattr(asyncio, name)
+
+
 def test_a_write_conflict_on_every_try_is_tried_three_times_with_short_pauses(on_mongo, replica_set, monkeypatch):
     _features(monkeypatch, BOTH)
     tries = _conflicted(monkeypatch, 99)
@@ -398,16 +408,22 @@ def test_a_write_conflict_on_every_try_is_tried_three_times_with_short_pauses(on
         if delay:
             pauses.append(delay)
         return await real_sleep(delay, *args, **kwargs)
-    monkeypatch.setattr(message_corrections.asyncio, "sleep", sleep)
+    # Only this module's own pauses are counted: the stand-in is its asyncio, and the shared module is left alone. The
+    # app this session runs has other sleepers (the notifications dispatcher polls every NOTIFY_POLL_SECONDS).
+    monkeypatch.setattr(message_corrections, "asyncio", _OwnAsyncio(sleep))
 
     async def scenario(db, as_, seed, audits):
         await corrections.ensure_indexes(db)
         mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
         before = await db.messages.find_one({"id": mid}, {"_id": 0})
         pauses.clear()
+        elsewhere = asyncio.ensure_future(asyncio.sleep(0.01))   # another coroutine pausing while the tries run
+        await asyncio.sleep(0)
         r = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        elsewhere.cancel()
         assert r.status_code == 503 and r.json()["detail"]["code"] == "message_correction_not_saved"
         assert len(tries) == 3 and pauses == [0.05, 0.2]
+        assert asyncio.sleep is real_sleep
         assert await db.messages.find_one({"id": mid}, {"_id": 0}) == before
         assert await db[corrections.COLLECTION].count_documents({}) == 0 and not _corrected(audits)
     on_mongo(scenario)
