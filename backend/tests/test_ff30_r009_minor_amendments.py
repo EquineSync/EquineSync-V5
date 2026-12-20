@@ -1718,7 +1718,7 @@ def test_a_guardian_who_lost_standing_whose_copy_is_found_signed_is_told_only_th
         assert await not_counted() == ["mom"]
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
         assert fanout.CONSENT_FIELD not in draft, draft
-        assert draft.get(STAFF_ONLY) == "signature_not_counted" and "provider_attention" not in draft, draft   # staff's
+        assert draft.get(STAFF_ONLY) == ["signature_not_counted"] and "provider_attention" not in draft, draft   # staff's
         if dad == "found_declined":
             assert draft.get("guardian_attention") == "signed_without_current_guardian_link", draft
         else:   # dad's copy is still open
@@ -2273,7 +2273,7 @@ def test_an_abandoned_void_of_a_withheld_copy_never_stops_the_other_guardians_co
         mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
         assert (mom.get(fanout.VOID_FIELD) or {}).get("state") == "abandoned", mom
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
-        assert draft.get(STAFF_ONLY) == "void_abandoned" and "guardian_attention" not in draft, draft   # staff are told
+        assert draft.get(STAFF_ONLY) == ["void_abandoned"] and "guardian_attention" not in draft, draft   # staff are told
         assert "provider_attention" not in draft, draft   # for staff, never the guardians' own page
         await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
         created = len(ds.created)
@@ -2375,7 +2375,7 @@ def test_a_guardian_whose_signature_fell_in_a_withholding_is_never_told_and_staf
         assert parent.get("guardian_attention") == "signed_without_current_guardian_link", parent   # staff decide
         assert await told_not_counted(db, "mom") == 0
         # ... on a screen of their own: neither guardian's page shows it (the independent review of round 6, finding 3)
-        assert parent.get(STAFF_ONLY) == "signature_not_counted" and "provider_attention" not in parent, parent
+        assert parent.get(STAFF_ONLY) == ["signature_not_counted"] and "provider_attention" not in parent, parent
         for guardian in ("mom", "dad"):
             card = (await my_documents(as_, guardian))["req-1"]
             assert card["provider_attention"] is False and STAFF_ONLY not in card, card
@@ -2521,7 +2521,7 @@ def test_an_abandoned_void_always_flags_staff_even_as_a_consent_lands(minor, ds,
         mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
         assert (mom.get(fanout.VOID_FIELD) or {}).get("state") == "abandoned", mom
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
-        assert draft.get(STAFF_ONLY) == "void_abandoned", draft   # staff are told, whichever came first
+        assert draft.get(STAFF_ONLY) == ["void_abandoned"], draft   # staff are told, whichever came first
     minor(scenario)
 
 
@@ -2661,7 +2661,7 @@ def test_an_abandoned_void_after_a_consent_is_shown_to_staff_and_never_on_a_guar
         assert dad[fanout.VOID_FIELD]["state"] == "abandoned", dad
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         assert parent["local_status"] == "completed" and parent["guardian_attention"] == "void_abandoned", parent
-        assert parent.get(STAFF_ONLY) == "void_abandoned" and "provider_attention" not in parent, parent
+        assert parent.get(STAFF_ONLY) == ["void_abandoned"] and "provider_attention" not in parent, parent
         for guardian in ("mom", "dad"):
             card = (await my_documents(as_, guardian))["req-1"]
             assert card["status"] == "completed" and card["provider_attention"] is False, card
@@ -2694,7 +2694,7 @@ def test_paperwork_review_shows_a_guardian_request_staff_must_look_at_whatever_i
     field, reason, code = flag
     row = {**request_row(subject_user_id=None, subject_student_profile_id="sp-teen", minor_status="minor_13_to_17"),
            "status": status, "local_status": status, "guardian_fanout": {"guardian_user_ids": ["mom", "dad"]},
-           field: reason}
+           field: [reason] if field == STAFF_ONLY else reason}
     shown = staff_sees(row)
     assert code in shown and shown[code], shown
     assert "request_status_needs_attention" not in shown, shown   # not the owner-facing provider flag
@@ -2750,3 +2750,50 @@ def test_a_notice_is_never_written_for_a_guardian_withheld_now_whoever_asks_for_
         told = await db.notifications.find({"event_type": SIGNED_EVENT, "event_id": "req-1"}, {"_id": 0}).to_list(None)
         assert sorted(n["user_id"] for n in told) == ["mom"], told
     minor(scenario, counted=False)
+
+
+
+# ------------------------------------------------------------------ the independent review of round 7 (to b813a0b0)
+
+def test_a_staff_flag_that_a_valid_consent_settles_is_cleared(minor):
+    # The independent review of round 7 on #2117, finding 4 (its probe 3): mom, withheld, signed, and staff were
+    # flagged. Dad then signed, and his consent counts, so the request is complete with nothing left to decide, yet the
+    # flag stayed, and paperwork review said "Staff decide what happens next" on the matched agreement for good.
+    async def scenario(db, as_):
+        await withhold(db, "mom", since=_ago(60))
+        await sign_copy(db, "req-1", "mom", _ago(30))
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert parent.get(STAFF_ONLY) == ["signature_not_counted"], parent
+        await sign_copy(db, "req-1", "dad", _ago(10))
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert (parent.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "dad", parent
+        assert not parent.get(STAFF_ONLY), parent   # resolved: nothing left for staff
+        assert not [code for code in staff_sees(parent) if code.startswith("guardian_")], staff_sees(parent)
+    minor(scenario, counted=False)
+
+
+def test_every_reason_staff_are_flagged_for_is_kept_and_each_clears_on_its_own(minor, ds, monkeypatch):  # noqa: F811
+    # The same review, finding 4: the flag held one value, so a void DocuSign never did and a signature that can't
+    # count hid each other while the request was open. It holds each reason now; a void's reason clears once its copy
+    # has ended at DocuSign (staff voided it there), and the other stays.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        await withhold(db, "mom", since="2026-12-16T08:00:00+00:00")
+        found_at_docusign(ds, copies["mom"], "env-mom")   # found open: voided, which keeps failing
+
+        def void_fails(env, envelope_id, *, reason, timeout=15):
+            raise RuntimeError("DocuSign said no")
+        monkeypatch.setattr(envelopes, "void_envelope", void_fails)
+        monkeypatch.setattr(fanout, "VOID_MAX_ATTEMPTS", 1)
+        monkeypatch.setattr(fanout, "VOID_RETRY_DELAYS", (0.01, 0.01))
+        assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                json={})).status_code == 200
+        await revoke(db, "dad")
+        await sign_copy(db, new_id, "dad", datetime.now(timezone.utc).isoformat())   # can't count: dad lost standing
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert sorted(draft.get(STAFF_ONLY) or []) == ["signature_not_counted", "void_abandoned"], draft
+        assert {"guardian_copy_not_voided", "guardian_signature_not_counted"} <= set(staff_sees(draft)), staff_sees(draft)
+        await voided_at_docusign(db, copies["mom"]["id"])   # staff voided it in DocuSign
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft.get(STAFF_ONLY) == ["signature_not_counted"], draft
+    minor(scenario)

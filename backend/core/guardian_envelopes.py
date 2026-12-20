@@ -87,7 +87,12 @@ TERMINAL = frozenset({"completed", "declined", "voided", "expired"})
 # Never on a guardian's own page, which lists its fields (routes/document_signatures._owner_document_projection), and
 # shown in paperwork review whatever the request's state (core/paperwork_review). Unlike guardian_attention it never
 # ends the request. provider_attention, which the guardians' own page shows, is never set here (the independent review
-# of round 6 on #2117, finding 3).
+# of round 6 on #2117, finding 3). It holds every reason staff are asked to look (a set, so none hides another), and
+# each is taken off once it is resolved (the independent review of round 7, finding 4):
+#   signature_not_counted   a signature that can't count, while none counts: off once a consent counts;
+#   void_abandoned          a void DocuSign never did: off once no copy whose void was abandoned is open;
+#   no_copy_open            no copy is open, none counted, and a withheld guardian's was voided as such: off once a
+#                           consent counts or a new copy goes.
 STAFF_FLAG = "guardian_staff_attention"
 NOTICE_CATEGORY = "account"
 NOTICE_LINK = "/owner-portal"
@@ -681,7 +686,7 @@ async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]
         # One write, so a consent landing meanwhile never leaves it unflagged (the independent review of round 5,
         # finding 6): staff are always told, and void_abandoned is added only beside a consent.
         await db[collection].update_one({"id": row.get(PARENT_FIELD), "barn_id": row["barn_id"]}, [{"$set": {
-            STAFF_FLAG: "void_abandoned",
+            STAFF_FLAG: {"$setUnion": [{"$ifNull": [f"${STAFF_FLAG}", []]}, ["void_abandoned"]]},
             "guardian_attention": {"$cond": [{"$eq": [{"$type": f"${CONSENT_FIELD}"}, "missing"]},
                                              "$guardian_attention", "void_abandoned"]}}}])
     await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]},
@@ -895,6 +900,10 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
             {"$set": update})
         parent = await db[collection].find_one({"id": parent_id, "barn_id": barn_id}, {"_id": 0}) or {}
     winner = (parent.get(CONSENT_FIELD) or {}).get("row_id")
+    if winner and set(parent.get(STAFF_FLAG) or []) & {"signature_not_counted", "no_copy_open"}:
+        # A consent that counts settles what staff were asked to decide (the independent review of round 7, finding 4).
+        await db[collection].update_one({"id": parent_id, "barn_id": barn_id, f"{CONSENT_FIELD}.row_id": winner},
+                                        {"$pull": {STAFF_FLAG: {"$in": ["signature_not_counted", "no_copy_open"]}}})
     counted = next((r for r in rows if r["id"] == winner), None)
     if gated and counted and (counted.get(copies.FIELD) or {}).get("state") == copies.VERIFIED \
             and parent.get("provider_completion_evidence") != copies.EVIDENCE:
@@ -919,11 +928,16 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
             write["$unset"] = {WITHHELD_CHECK: ""}
         if write:
             await db[collection].update_one({"id": row["id"], "barn_id": barn_id}, write)
+    if "void_abandoned" in (parent.get(STAFF_FLAG) or []) and not await db[collection].count_documents(
+            {PARENT_FIELD: parent_id, "barn_id": barn_id, f"{VOID_FIELD}.state": "abandoned",
+             "local_status": {"$nin": sorted(TERMINAL)}}):
+        # Every copy whose void DocuSign never did has ended since (staff voided it there): nothing left to void.
+        await db[collection].update_one({"id": parent_id, "barn_id": barn_id}, {"$pull": {STAFF_FLAG: "void_abandoned"}})
     if not_counted and not winner:
         # Staff are told as soon as a signature can't count, while the other copies may still be signed: staff-only,
         # and it doesn't end the request (the independent review of round 6, finding 3).
-        await db[collection].update_one({"id": parent_id, "barn_id": barn_id, STAFF_FLAG: {"$exists": False}},
-                                        {"$set": {STAFF_FLAG: "signature_not_counted"}})
+        await db[collection].update_one({"id": parent_id, "barn_id": barn_id},
+                                        {"$addToSet": {STAFF_FLAG: "signature_not_counted"}})
     told = not_counted - held_since_signing - unread - {(parent.get(CONSENT_FIELD) or {}).get("row_id")}
     if told:
         await _notify(db, user_ids=[r.get("guardian_user_id") for r in rows if r["id"] in told], parent=parent,

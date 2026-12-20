@@ -64,7 +64,8 @@ GUARDIAN_STAFF_MESSAGES = {
 def _guardian_staff(item: Dict[str, Any], requests: List[Dict[str, Any]]) -> None:
     from core.guardian_envelopes import STAFF_FLAG  # call time
     for row in requests:
-        for reason in (row.get(STAFF_FLAG), row.get("guardian_attention")):
+        flagged = row.get(STAFF_FLAG)
+        for reason in [*(flagged if isinstance(flagged, list) else [flagged]), row.get("guardian_attention")]:
             code = GUARDIAN_STAFF_CODES.get(str(reason), "guardian_copy_needs_staff") if reason else None
             if code and code not in item["uncertain"]:
                 item["uncertain"].append(code)
