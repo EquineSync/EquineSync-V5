@@ -228,9 +228,9 @@ async def ensure_comp_collections(db) -> None:
 async def _docusign_signed_copy_retry_pass(db) -> None:
     """One hourly pass of the docusign_signed_copy_retry job: the signed-copy retry (FF-30-R006), then the guardian
     copies' sweep, each in its own try, so a failure of either is logged and marks the job, never stopping the other or
-    the loop (FF-30-R009: the sweep also runs here, not only after a DocuSign webhook, so a void left unfinished, a
-    signature checked while who is withheld couldn't be read, or a withheld guardian's open copy never waits on another
-    envelope's event; the independent reviews of #2117)."""
+    the loop (FF-30-R009: the sweep also runs here, not only after a DocuSign webhook, so a void left unfinished, or a
+    signature or open copy checked while who is withheld couldn't be read, never waits on another envelope's event; the
+    independent reviews of #2117)."""
     try:
         from core import docusign_signed_copies
         counts = await docusign_signed_copies.retry_due(db)

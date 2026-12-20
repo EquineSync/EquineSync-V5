@@ -160,9 +160,9 @@ JOBS: Tuple[JobSpec, ...] = (
             "certificate when the first check after completion could not finish; at most 50 a pass, five tries each, "
             "then staff are flagged (FF-30-R006); that pass is a no-op unless COMMS_FEATURES names "
             "docusign_signed_copies and signature_webhook_gate. Second, whatever those switches, the guardian copies' "
-            "sweep (FF-30-R009): it finishes a void left unfinished, checks again a signature checked while who is "
-            "withheld couldn't be read, and voids a withheld guardian's open copy, so none waits on another webhook; "
-            "a no-op with none waiting. DISABLE_DOCUSIGN_SIGNED_COPY_RETRY switches off both, the hourly guardian "
+            "sweep (FF-30-R009): it finishes a void left unfinished, and checks again a signature or an open copy "
+            "checked while who is withheld couldn't be read, so none waits on another webhook; a no-op with none "
+            "waiting. DISABLE_DOCUSIGN_SIGNED_COPY_RETRY switches off both, the hourly guardian "
             "sweep included (the sweep after each DocuSign webhook still runs).", "Communications owner",
             (DATA_WRITE, PROVIDER_CALL),
             "hourly after a 13 min warm-up"),

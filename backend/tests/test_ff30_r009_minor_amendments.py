@@ -1914,8 +1914,13 @@ def test_a_withheld_guardians_copy_found_still_open_is_voided_at_docusign(minor,
         mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
         assert mom["provider_envelope_id"] == "env-mom", mom
         assert (mom.get(fanout.VOID_FIELD) or {}).get("state") == "voided", mom
-        assert "env-mom" in minor.voided
+        assert minor.void_reasons.get("env-mom") == fanout.WITHHELD_VOID_REASON, minor.void_reasons
         assert "mom" not in await told_sent(db, new_id)
+        # A send's finding it open is an event of its own, so this void (and its email) never dates the report (the
+        # lead's Q4, option (b)), and it never ends the request: dad's copy went on this send, and stays open.
+        await voided_at_docusign(db, mom["id"])
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "sent" and await fanout.ended(db, collection=REQUESTS, parent=draft) is None
     minor(scenario)
 
 
@@ -2408,26 +2413,55 @@ def test_a_withheld_copy_voided_as_another_guardian_counts_is_voided_with_the_ne
     minor(scenario)
 
 
-@pytest.mark.parametrize("then", ["the_sweep_runs", "another_guardian_signs"])
-def test_a_copy_sent_before_its_guardian_was_withheld_is_voided_neutrally(minor, then):
-    # The independent review of round 5 on #2117, finding 2: only a copy a retry's lookup found was voided for its
-    # guardian's withholding. A copy sent before the guardian was withheld stayed open and signable, and once another
-    # guardian signed it was voided with "Another guardian signed this agreement.", which DocuSign shows its recipient.
-    # The sweep (hourly, and after any webhook or settle) voids it, with the neutral reason, as does any void of it.
+@pytest.mark.parametrize("then", ["the_sweep_runs_under_option_a", "another_guardian_signs"])
+def test_a_copy_sent_before_its_guardian_was_withheld_is_voided_neutrally(minor, monkeypatch, then):
+    # The independent review of round 5 on #2117, finding 2: a copy sent before the guardian was withheld stayed open,
+    # and once another guardian signed it was voided with "Another guardian signed this agreement.", which DocuSign shows
+    # its recipient. Another guardian's signature voids it with the neutral reason. Under the lead's option (a) on Q4
+    # (VOID_WITHHELD_COPIES_AT_ONCE; option (b) is built) the sweep voids it too, at once. Either way the void never ends
+    # the request itself, nor changes it (the independent review of round 6, finding 2).
     async def scenario(db, as_):
         mom = await db[REQUESTS].find_one({"id": fanout.child_id("req-1", "mom")}, {"_id": 0})
         await withhold(db, "mom", since=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat())
-        if then == "the_sweep_runs":
+        if then == "the_sweep_runs_under_option_a":
+            monkeypatch.setattr(fanout, "VOID_WITHHELD_COPIES_AT_ONCE", True)
+            before = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
             assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 1
         else:
             await sign_copy(db, "req-1", "dad", datetime.now(timezone.utc).isoformat())
-            parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-            assert (parent.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "dad", parent
+            before = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+            assert (before.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "dad", before
         after = await db[REQUESTS].find_one({"id": mom["id"]}, {"_id": 0})
         assert (after.get(fanout.VOID_FIELD) or {}).get("state") == "voided", after
         assert minor.void_reasons.get(mom["provider_envelope_id"]) == fanout.WITHHELD_VOID_REASON, minor.void_reasons
+        await voided_at_docusign(db, mom["id"])
+        assert await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0}) == before   # the void changed nothing on it
         assert await db.notifications.count_documents({"user_id": "mom", "event_type": {"$in": [
             "document_request.guardian_signed", NOT_COUNTED_EVENT]}}) == 0
+    minor(scenario, counted=False)
+
+
+@pytest.mark.parametrize("dad", ["declined_before", "still_open"])
+def test_a_report_alone_never_voids_a_copy_or_changes_what_the_guardians_see(minor, dad):
+    # The independent review of round 6 on #2117, finding 1 (the lead's Q4, built as option (b)): the sweep voided a
+    # withheld guardian's open copy at its next pass, minutes after the report, and DocuSign emails the void. With dad's
+    # copy declined, the request then turned declined on both guardians' My Documents at that moment too. Her copy now
+    # stays open, whatever runs after the report (the sweep, hourly or after any webhook; a settle of another copy).
+    async def scenario(db, as_):
+        dad_copy, mom_copy = fanout.child_id("req-1", "dad"), fanout.child_id("req-1", "mom")
+        if dad == "declined_before":
+            await db[REQUESTS].update_one({"id": dad_copy}, {"$set": {"status": "declined", "local_status": "declined"}})
+            await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
+        seen = {g: (await my_documents(as_, g))["req-1"] for g in ("mom", "dad")}
+        request = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        envelope = (await db[REQUESTS].find_one({"id": mom_copy}))["provider_envelope_id"]
+        await withhold(db, "mom", since=datetime.now(timezone.utc).isoformat())
+        assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 0
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
+        mom = await db[REQUESTS].find_one({"id": mom_copy}, {"_id": 0})
+        assert envelope not in minor.voided and fanout.VOID_FIELD not in mom and mom["local_status"] == "sent", mom
+        assert await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0}) == request
+        assert {g: (await my_documents(as_, g))["req-1"] for g in ("mom", "dad")} == seen
     minor(scenario, counted=False)
 
 
