@@ -3,7 +3,7 @@
 One append-only row per correction in ``correction_records``, whatever was corrected: the kind, the record, the fields
 that changed, their values before and after where the kind already keeps them, the reason, the signed-in operator and
 exactly what allowed it. Each kind keeps its own history for its own screens; this record is what can be read across
-kinds. Nothing calls it yet: PR 3 moves each kind onto it. A kind writes here only when both its own switch,
+kinds. PR 3 moves each kind onto it, a message first (PR 3b). A kind writes here only when both its own switch,
 ``IDENTITY_FEATURES=correction_record_<kind>``, and ``audit_context`` are on (the owner, 20 Dec, #1672). With either
 off, :func:`record` and :func:`write` read, check and write nothing. A caller can :func:`build` a record first, name it
 in its audit row (:func:`audit_reference`), then :func:`write` it, inside its own transaction where it has one.
@@ -32,8 +32,9 @@ archived dose records on the clinical schedule) and the deletion of a moved hors
 (core/horse_moves.delete_retained). A legal hold that names a record, the person who made it or its barn keeps it in
 the retention job, as a hold keeps every record it names. No pass in the app removes rows of the other types
 (``KEPT_WITH``), so their records are kept with them (tests/test_correction_record_retention.py). The one other remover
-is the sample-barn teardown script (scripts/sample_barn/teardown.py), which takes a whole sample barn and does not yet
-take its records; nothing writes a record yet.
+is the sample-barn teardown script (scripts/sample_barn/teardown.py), which takes a whole sample barn and the records of
+its records with it (by ``target.barn_id``). A message correction writes its record (core/message_corrections.py,
+FF-43-R004 PR 3b); no other kind does yet.
 """
 from __future__ import annotations
 
@@ -79,7 +80,7 @@ KIND_TARGETS = {
 # Collection -> the type of record its rows are. A pass removes rows of these, and their records go with them.
 FOLLOWS = {"expenses": "expense", "medication_administration_logs": "medication_administration_log",
            "medication_logs": "medication_log"}
-# No pass in the app removes rows of these, so their records are kept (the sample-barn teardown script aside).
+# No pass in the app removes rows of these, so their records are kept (the sample-barn teardown takes a sample barn's).
 KEPT_WITH = {"messages": "message", "task_completions": "task_completion", "users": "user", "riders": "rider"}
 # MongoDB's largest document: a record over it is refused before anything is written.
 MAX_RECORD_BYTES = 16 * 1024 * 1024

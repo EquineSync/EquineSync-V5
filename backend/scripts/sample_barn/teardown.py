@@ -21,7 +21,8 @@ A server that runs against the sample barn stores rows of its own for it (a
 task it makes from a schedule, a session when someone signs in at capture).
 Those rows carry no tag. After the tagged rows go, the sweep takes some of
 them: from one fixed list of collections (``SWEPT``), the rows that name a
-barn the seed made, kept or not, and the sessions of the accounts that were
+barn the seed made, kept or not, the correction records of the records in
+such a barn (``CORRECTIONS``), and the sessions of the accounts that were
 removed. The sweep never takes a barn, a plan or a comp, an account or an
 audit row, and never a row the keep set names (a barn maker's own
 membership of a kept barn), with the tag or without. The rest
@@ -75,6 +76,12 @@ AUDIT = kept.AUDIT
 SWEPT = ("account_memberships", "care_misses", "facility_locations", "horses", "invitation_destination_claims",
          "invites", "locations", "message_recipient_outcomes", "messages", "notifications", "onboarding_progress",
          "stall_assignments", "task_completions", "task_events", "tasks")
+
+#: The app's common correction records (``core.corrections.COLLECTION``; FF-43-R004). A record goes when the record it
+#: corrects goes (the owner, 20 Dec 2026, #1672), so the sweep takes the untagged records whose corrected record is in
+#: a barn the seed made (``target.barn_id``), as it takes that barn's messages and task completions. Named here, as
+#: the script imports nothing of the app's; a test pins the name.
+CORRECTIONS = "correction_records"
 
 #: Where the app keeps an account's membership of a barn. A barn maker's own membership of a kept barn is in the keep
 #: set, and never swept, with the tag or without; another account's membership of it is swept.
@@ -159,6 +166,8 @@ def _swept_from(name: str, barns: Collection[str], keep: Mapping[str, Mapping[st
     row the keep set (``keep``) names, with the tag or without."""
     if name == SESSIONS and accounts:
         return {TAG_FIELD: {"$ne": True}, "user_id": {"$in": list(accounts)}}
+    if name == CORRECTIONS and barns:
+        return {TAG_FIELD: {"$ne": True}, "target.barn_id": {"$in": list(barns)}}
     if name not in SWEPT or not barns:
         return None
     selector: Dict[str, Any] = {TAG_FIELD: {"$ne": True}, "barn_id": {"$in": list(barns)}}
@@ -247,7 +256,7 @@ def sweep(database, barns: Collection[str], keep: Mapping[str, Mapping[str, Any]
     """Take from the collections of the sweep the untagged rows that name one of ``barns``, but the rows the keep
     set ``keep`` names, and from the sessions those of ``accounts``. Returns how many, by collection."""
     taken: Dict[str, int] = {}
-    for name in sorted({*SWEPT, SESSIONS}):
+    for name in sorted({*SWEPT, SESSIONS, CORRECTIONS}):
         selector = _swept_from(name, barns, keep, accounts)
         if selector is None:
             continue
