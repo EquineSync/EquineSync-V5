@@ -1,10 +1,12 @@
-import React, { useEffect, useRef, useState } from "react";
-import { activeBarn, api, sessionIdentity } from "../lib/api";
+import React, { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { activeBarn, api, sessionIdentity, subscribeAuthorityChanges } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import focusIfLost from "../lib/focusIfLost";
 import { refusalWords } from "../lib/refusalWords";
 
 const KINDS = ["service", "care_change"];
+// What currentIssuer reads outside React, as one value: it changes whenever the session, the barn or the credentials do.
+const issuerStanding = () => `${sessionIdentity.version()}|${activeBarn.get() || ""}|${sessionIdentity.credentialsCurrent()}`;
 
 function decidesFor(user, barnId, horse) {
   if (!user?.id || !barnId || horse?.barn_id !== barnId) return false;
@@ -44,9 +46,12 @@ function RecordedDecision({ row, kind, userId }) {
   return <p>Decision status is unavailable.</p>;
 }
 
-export default function StaffTemporaryRequestDecision({ horse, requestId, row, readState, refresh, close }) {
+export default function StaffTemporaryRequestDecision({ horse, requestId, row, readState, refresh, close, onSendingChange }) {
   const { user, barnId, capture, locked, requestConfig } = useOperationalContext();
   const [version] = useState(() => sessionIdentity.version());
+  // The session can move on with nothing above this rendering (a re-check that gets no answer keeps the same user
+  // object), so this re-reads who the sender is at each authority change: a held horse choice is let go at once.
+  useSyncExternalStore(subscribeAuthorityChanges, issuerStanding);
   const [phase, setPhase] = useState("draft");
   const [choice, setChoice] = useState("");
   const [notice, setNotice] = useState("");
@@ -67,6 +72,14 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
     return !locked && identity?.userId === user?.id && user?.id && sessionIdentity.credentialsCurrent()
       && version === sessionIdentity.version() && (activeBarn.get() || identity.barnId) === barnId;
   };
+  // While the decision is on its way and its readback runs, the list keeps this horse chosen: choosing another would
+  // take the answer out of sight. Let go once this account is no longer the sender, and when this closes.
+  const holding = (phase === "sending" || phase === "checking") && currentIssuer();
+  useEffect(() => {
+    if (!onSendingChange) return undefined;
+    onSendingChange(holding);
+    return () => onSendingChange(false);
+  }, [holding, onSendingChange]);
 
   async function check(current) {
     setPhase("checking");
