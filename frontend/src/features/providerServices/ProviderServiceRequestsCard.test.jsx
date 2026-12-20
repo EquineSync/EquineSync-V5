@@ -131,6 +131,7 @@ test("a request from someone whose account was deleted reads whole: no title, no
   const waited = await screen.findByTestId("provider-service-request-psr_2");
   expect(waited).toHaveTextContent("Service request (custom request)");
   expect(waited).toHaveTextContent("Bella · from Deleted User · sent date:2026-12-05T09:00:00+00:00");
+  expect(waited).toHaveTextContent("No longer open");
   expect(screen.queryByTestId("provider-service-request-answer-psr_2")).toBeNull();
   const answered = screen.getByTestId("provider-service-request-psr_5");
   expect(answered).toHaveTextContent("Routine trim");
