@@ -105,7 +105,7 @@ test.each([390, 1440])("a named adult reaches estimate reviews from navigation a
   }));
   show();
   if (width < 1024) await open();
-  const link = await screen.findByRole("link", { name: "Estimate reviews" });
+  const link = await screen.findByRole("link", { name: "Estimate Reviews" });
   expect(link).toHaveAttribute("href", "/estimate-reviews");
 });
 
@@ -204,7 +204,7 @@ test("desktop Back follows successive sidebar trips and ignores unrelated trips"
   show("/dashboard/facility");
   const interaction = userEvent.setup();
   const inventory = screen.getByRole("link", { name: "Inventory" });
-  const estimates = await screen.findByRole("link", { name: "Estimate reviews" });
+  const estimates = await screen.findByRole("link", { name: "Estimate Reviews" });
   const back = screen.getByRole("button", { name: "Browser Back" });
   await interaction.click(inventory);
   await interaction.click(back);
@@ -227,7 +227,7 @@ test("the More drawer shares the Estimate reviews capability result with the bot
   await waitFor(() => expect(more).toHaveAttribute("aria-current", "true"));
   await interaction.click(more);
   const drawer = screen.getByRole("dialog", { name: "More" });
-  expect(within(drawer).getByRole("link", { name: "Estimate reviews" })).toHaveAttribute("aria-current", "page");
+  expect(within(drawer).getByRole("link", { name: "Estimate Reviews" })).toHaveAttribute("aria-current", "page");
   expect(api.get.mock.calls.filter(([path]) => path === endpoint)).toHaveLength(1);
 });
 
