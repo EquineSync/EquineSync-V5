@@ -2334,3 +2334,26 @@ def test_a_withheld_copy_voided_as_another_guardian_counts_is_voided_with_the_ne
         assert (parent.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "dad", parent
         assert minor.void_reasons.get("env-mom") == fanout.WITHHELD_VOID_REASON, minor.void_reasons
     minor(scenario)
+
+
+@pytest.mark.parametrize("then", ["the_sweep_runs", "another_guardian_signs"])
+def test_a_copy_sent_before_its_guardian_was_withheld_is_voided_neutrally(minor, then):
+    # The independent review of round 5 on #2117, finding 2: only a copy a retry's lookup found was voided for its
+    # guardian's withholding. A copy sent before the guardian was withheld stayed open and signable, and once another
+    # guardian signed it was voided with "Another guardian signed this agreement.", which DocuSign shows its recipient.
+    # The sweep (hourly, and after any webhook or settle) voids it, with the neutral reason, as does any void of it.
+    async def scenario(db, as_):
+        mom = await db[REQUESTS].find_one({"id": fanout.child_id("req-1", "mom")}, {"_id": 0})
+        await withhold(db, "mom", since=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat())
+        if then == "the_sweep_runs":
+            assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 1
+        else:
+            await sign_copy(db, "req-1", "dad", datetime.now(timezone.utc).isoformat())
+            parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+            assert (parent.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "dad", parent
+        after = await db[REQUESTS].find_one({"id": mom["id"]}, {"_id": 0})
+        assert (after.get(fanout.VOID_FIELD) or {}).get("state") == "voided", after
+        assert minor.void_reasons.get(mom["provider_envelope_id"]) == fanout.WITHHELD_VOID_REASON, minor.void_reasons
+        assert await db.notifications.count_documents({"user_id": "mom", "event_type": {"$in": [
+            "document_request.guardian_signed", NOT_COUNTED_EVENT]}}) == 0
+    minor(scenario, counted=False)
