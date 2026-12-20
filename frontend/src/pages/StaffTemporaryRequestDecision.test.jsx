@@ -56,7 +56,7 @@ test.each(["default", "changed"])("manager explicitly approves once with %s date
   send(form); send(form);
   expect(api.post.mock.calls).toEqual([[path + "/req1/decision", { decision: "approve", approved_arrangement: "Use east aisle",
     ...(dates === "changed" ? { start_date: "2030-12-21" } : {}) },
-  expect.objectContaining({ _expectedUser: "staff1", _expectedBarn: "b1", _expectedSessionVersion: sessionIdentity.version(), _retried: true })]]);
+  expect.objectContaining({ _expectedUser: "staff1", _expectedBarn: "b1", _expectedSessionVersion: sessionIdentity.version(), _renewOnly: true })]]);
   await act(async () => finish({ status: 200, data: returned }));
   expect(await screen.findByText("Recorded decision: Approved")).toBeInTheDocument();
   expect(screen.getByText("Use east aisle")).toBeInTheDocument();
@@ -271,7 +271,7 @@ describe("staff care-request decisions", () => {
     const form = await reviewCare();
     refer(form); send(form);
     expect(api.post.mock.calls).toEqual([[path + "/req1/decision", { decision: "send_to_care_approval" },
-      expect.objectContaining({ _expectedUser: "staff1", _expectedBarn: "b1", _retried: true })]]);
+      expect.objectContaining({ _expectedUser: "staff1", _expectedBarn: "b1", _renewOnly: true })]]);
     await act(async () => finish({ status: 200, data: referred }));
     await screen.findByText(note);
     expect(screen.queryByText(/care item created|instructions updated|task created|notification sent|medication changed/i)).toBeNull();
