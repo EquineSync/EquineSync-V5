@@ -263,6 +263,18 @@ def test_the_cards_save_through_its_editor_command_stores_the_lists(client, worl
     assert {k: _stored(world)[k] for k in STORED} == STORED
 
 
+def test_the_cards_save_keeps_a_list_it_leaves_out_and_clears_an_empty_one(client, world, on):
+    _saved(client, world)
+    for request_id, data in (("vet-lists-absent", {**BODY, "max_amount": 900}),    # an older page sends no lists
+                             ("vet-lists-null", {**BODY, "approved_vets": None})):  # null is left out too
+        kept = _command(client, world, data, request_id)
+        assert kept.status_code == 200, kept.text
+        assert {k: _stored(world)[k] for k in STORED} == STORED, request_id
+    cleared = _command(client, world, {**BODY, "approved_vets": []}, "vet-lists-empty")
+    assert cleared.status_code == 200, cleared.text
+    assert (_stored(world)["approved_vets"], _stored(world)["excluded_vets"]) == ([], STORED["excluded_vets"])
+
+
 def test_off_the_preferred_vet_cannot_be_one_the_stored_lists_exclude(client, world, monkeypatch, on):
     _saved(client, world)                                           # Dr Bo Crane is excluded
     monkeypatch.delenv(vet_lists.ENV)
