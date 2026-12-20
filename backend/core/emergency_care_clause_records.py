@@ -10,7 +10,9 @@ Who fills it in:
 
 Each save that changes a blank is a new version: rows are inserted, never changed, numbered 1, 2, 3 per party, with the
 fixed _id "party:party_id:version", so of two saves made at the same moment only one stores that number. The current
-version is the highest. A save with the same blanks on the same wording as the current version adds nothing.
+version is the highest. A save with the same blanks on the same wording as the current version adds nothing. A save
+names the party and version its page was opened on, and is refused if the person now works in another barn or
+another version is current (save_version).
 
 Who is asked to approve: a horse's owner (named on the horse, or on an owner record the horse names that is linked to
 their account), or the verified guardian of a minor who owns it whose link carries document-signature authority
@@ -58,6 +60,13 @@ TRAINER_ROLE = "trainer"
 CAP = 500
 Party = Tuple[str, str]
 CHANGED = {"code": "clause_changed", "message": "This clause has changed. Reload the page to read the current version."}
+SAVED_SINCE = {"code": "clause_saved_since",
+               "message": "Someone saved a new version since you opened this page. Load it to see its answers, then "
+                          "change what you need and save again."}
+PARTY_CHANGED = {"code": "clause_party_changed",
+                 "message": "You are now working in a different barn from the one this page was opened for. Nothing "
+                            "was saved. Reload the page to fill in the clause for the barn you are in."}
+BASED_ON = "Name the version this save was based on: based_on, with its party, party_id and version (0 for none)"
 
 
 async def ensure_indexes(db) -> None:
@@ -148,13 +157,35 @@ async def _party_name(db, party: str, party_id: str) -> str:
     return (person or {}).get("full_name") or "Your trainer"
 
 
-async def save_version(db, user: Dict[str, Any], blanks: Dict[str, Any], *, request=None) -> Dict[str, Any]:
-    """A new version with these blanks, unless they are the current version's on the current wording."""
+def _based_on(body: Any) -> Tuple[Dict[str, Any], Tuple[str, str, int]]:
+    """The blanks, and the party and version number the page that sends them was opened on (`based_on`)."""
+    if not isinstance(body, dict):
+        return body, ("", "", -1)
+    blanks = {k: v for k, v in body.items() if k != "based_on"}
+    based = body.get("based_on")
+    if not isinstance(based, dict) or not all(isinstance(based.get(k), str) and based.get(k) for k in ("party", "party_id")) \
+            or isinstance(based.get("version"), bool) or not isinstance(based.get("version"), int) or based["version"] < 0:
+        raise HTTPException(422, BASED_ON)
+    return blanks, (based["party"], based["party_id"], based["version"])
+
+
+async def save_version(db, user: Dict[str, Any], body: Dict[str, Any], *, request=None) -> Dict[str, Any]:
+    """A new version with these blanks, unless they are the current version's on the current wording.
+
+    The save names the party and the version its page was opened on (`based_on`). It is refused (409), storing nothing,
+    when the person is now working in a different barn from that page's, or when a version other than the one the page
+    showed is current: a retry of a save whose answer was lost then can't make older answers current again. A retry
+    while the version it made is still current adds nothing, so trying again is safe."""
     party, party_id = await provider_party(db, user)
+    blanks, (base_party, base_party_id, base_version) = _based_on(body)
     clean = clause.validate(party, blanks)
+    if (base_party, base_party_id) != (party, party_id):
+        raise HTTPException(409, PARTY_CHANGED)
     current = await current_version(db, party, party_id)
     if current and current.get("blanks") == clean and current.get("template_version") == clause.TEMPLATE_VERSION:
         return await provider_view(db, user)
+    if (current or {}).get("version", 0) != base_version:
+        raise HTTPException(409, SAVED_SINCE)
     title, paragraphs = clause.render(party, clean)
     version = (current or {}).get("version", 0) + 1
     row = {"_id": f"{party}:{party_id}:{version}", "id": str(uuid.uuid4()), "party": party, "party_id": party_id,

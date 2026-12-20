@@ -5,7 +5,9 @@ Behind CARE_EMERGENCY_CLAUSE_ENABLED (core/emergency_care_clause_records): with 
 - GET  /emergency-care-clause/mine             the barn's (owner or manager) or the trainer's own: the current version,
                                                 who has approved it, and the template's version
 - POST /emergency-care-clause/preview          the words a set of blanks makes, without saving anything
-- POST /emergency-care-clause                  save the blanks as a new version (the same blanks add nothing)
+- POST /emergency-care-clause                  save the blanks as a new version (the same blanks add nothing), naming
+                                                in based_on the party and version the page was opened on (409 if
+                                                either has changed since)
 - GET  /emergency-care-clause/to-approve       the current versions this person is asked to approve and hasn't
 - POST /emergency-care-clause/{id}/approve     approve that version as shown (its hash), with the box ticked
 """

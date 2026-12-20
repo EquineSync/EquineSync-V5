@@ -71,8 +71,19 @@ def world(client, isolated_app_database):
            "stranger": stranger, "stranger_id": stranger_id}
 
 
-def _save(client, headers, blanks=BLANKS):
-    return client.post("/api/emergency-care-clause", headers=headers, json=blanks)
+def _based_on(client, headers):
+    """What a page opened now names as the version a save is based on (nothing, for someone who has no clause)."""
+    mine = client.get("/api/emergency-care-clause/mine", headers=headers)
+    if mine.status_code != 200:
+        return None
+    mine = mine.json()
+    return {"party": mine["party"], "party_id": mine["party_id"], "version": (mine["current"] or {}).get("version", 0)}
+
+
+def _save(client, headers, blanks=BLANKS, based_on=None):
+    based_on = based_on or _based_on(client, headers)
+    body = blanks if based_on is None or not isinstance(blanks, dict) else {**blanks, "based_on": based_on}
+    return client.post("/api/emergency-care-clause", headers=headers, json=body)
 
 
 def _waiting(client, headers):
@@ -160,6 +171,57 @@ def test_a_save_whose_audit_row_cant_be_stored_records_nothing(client, world, mo
     r = _save(client, world["mgr"])
     assert r.status_code == 503 and r.json()["detail"]["code"] == "audit_unavailable"
     assert world["db"][records.VERSIONS].count_documents({}) == 0
+
+
+@pytest.mark.parametrize("based_on", [None, "v1", {"party": "barn", "version": 0}, {"party": "barn", "party_id": 1, "version": 0},
+                                      {"party": "barn", "party_id": "x", "version": -1},
+                                      {"party": "barn", "party_id": "x", "version": True},
+                                      {"party": "barn", "party_id": "x", "version": "0"}],
+                         ids=["missing", "not-an-object", "no-party-id", "party-id-not-text", "negative", "bool", "text"])
+def test_a_save_must_name_the_version_it_was_based_on(client, world, based_on):
+    body = {**BLANKS} if based_on is None else {**BLANKS, "based_on": based_on}
+    r = client.post("/api/emergency-care-clause", headers=world["mgr"], json=body)
+    assert r.status_code == 422 and "the version this save was based on" in r.json()["detail"], r.text
+    assert world["db"][records.VERSIONS].count_documents({}) == 0
+
+
+def test_a_save_based_on_an_older_version_is_refused_and_a_repeat_of_the_same_save_adds_nothing(client, world):
+    """A retry of a save whose answer was lost is safe: the version it made is current, so it adds nothing. Once another
+    manager has saved different answers since, a retry is refused, so the older answers never become current again."""
+    db = world["db"]
+    other, _ = _account(client, db, world["bid"], "barn_owner", "Bea Owner")
+    opened = _based_on(client, world["mgr"])                                   # the page, opened before any save
+    first = _save(client, world["mgr"], based_on=opened).json()["current"]
+    assert first["version"] == 1
+    again = _save(client, world["mgr"], based_on=opened)                       # the retry, the same answers
+    assert again.status_code == 200 and again.json()["current"]["id"] == first["id"]
+    second = _save(client, other, {**BLANKS, "reimbursement_days": 14}).json()["current"]
+    assert second["version"] == 2
+    late = _save(client, world["mgr"], based_on=opened)                        # the same retry, after the other save
+    assert late.status_code == 409 and late.json()["detail"]["code"] == "clause_saved_since", late.text
+    changed = _save(client, world["mgr"], {**BLANKS, "reimbursement_days": 7}, based_on={**opened, "version": 1})
+    assert changed.status_code == 409 and changed.json()["detail"]["code"] == "clause_saved_since"
+    assert db[records.VERSIONS].count_documents({"party_id": world["bid"]}) == 2
+    assert client.get("/api/emergency-care-clause/mine", headers=world["mgr"]).json()["current"]["id"] == second["id"]
+
+
+def test_a_save_goes_to_the_barn_the_page_was_opened_for_or_nowhere(client, world):
+    """The barn is the one the person is working in when the save runs. A page opened for one barn, saved while they
+    work in another (the switcher), stores nothing in either."""
+    db = world["db"]
+    db.account_memberships.insert_one({"id": "m_ecc_two", "user_id": world["mgr_id"], "barn_id": world["other_bid"],
+                                       "account_id": world["other_bid"], "account_type": "facility",
+                                       "role": "barn_manager", "membership_status": "active", TAG: True})
+    opened = _based_on(client, world["mgr"])
+    assert opened["party_id"] == world["bid"]
+    elsewhere = {**world["mgr"], "X-Active-Barn": world["other_bid"]}
+    r = _save(client, elsewhere, based_on=opened)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "clause_party_changed", r.text
+    assert db[records.VERSIONS].count_documents({}) == 0
+    assert _save(client, elsewhere).json()["current"]["party_id"] == world["other_bid"]   # opened there, saved there
+    trainer_page = _based_on(client, world["trainer"])
+    assert trainer_page == {"party": "trainer", "party_id": world["trainer_id"], "version": 0}
+    assert _save(client, world["mgr"], based_on=trainer_page).status_code == 409
 
 
 # ------------------------------------------------------------------ approving it
