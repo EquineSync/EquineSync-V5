@@ -353,6 +353,20 @@ def test_the_address_budget_refuses_a_link_sent_again_with_429_and_the_older_lin
     on_mongo(scenario)
 
 
+def test_a_link_sent_again_that_the_mail_service_refuses_says_so_and_gives_the_budget_back(on_mongo, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "2")
+
+    async def scenario(db, api):
+        first = (await api.post(SET_UP, json=FACILITY)).json()
+        refused = await api.post(link_route(first["free_period"]["id"]))
+        assert refused.status_code == 200 and refused.json()["account"]["link_sent"] is False, refused.text
+        # Nothing was mailed, so the address's second send is given back: the next one is not refused.
+        again = await api.post(link_route(first["free_period"]["id"]))
+        assert again.status_code == 200 and again.json()["account"]["link_sent"] is True, again.text
+    on_mongo(scenario, answer=lambda n: {"status": "error"} if n == 2 else {"status": "sent", "id": f"m{n}"})
+
+
 def test_the_record_says_whether_its_holder_still_has_to_set_a_password(on_mongo):
     async def scenario(db, api):
         first = (await api.post(SET_UP, json=FACILITY)).json()
@@ -362,6 +376,33 @@ def test_the_record_says_whether_its_holder_still_has_to_set_a_password(on_mongo
         await reset_sessions(db, link_token(api.mail[0]), "$2b$12$" + "z" * 53, datetime.now(timezone.utc))
         record = (await api.get(f"/api/admin/billing/free-periods/{first['free_period']['id']}")).json()
         assert record["set_up_link_pending"] is False
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("change,pending", [
+    ({}, True),
+    ({"account_status": "deleted"}, False),
+    ({"account_status": " Deleted "}, False),
+    ({"deleted_at": "2026-12-15T00:00:00+00:00"}, False),
+    ({"signup_source": "marketplace"}, False),
+    ({"signup_source": None}, False),
+    ({"password_hash": "$2b$12$" + "q" * 53}, False),
+], ids=["set_up", "deleted", "deleted_spaced", "deleted_at", "signed_up", "no_source", "password_set"])
+def test_a_link_is_pending_only_for_a_set_up_account_not_deleted_with_the_marker_in_place(change, pending):
+    # Account deletion writes its own hash, so a deleted account loses the marker too; the record's status is
+    # checked as well, and an account that signed up itself never gets a set-up link, whatever its hash says.
+    person = {"id": "p-1", "signup_source": "admin_setup", "password_hash": setup_module_of().marker_hash(), **change}
+    assert setup_module_of().link_pending(person) is pending
+    assert setup_module_of().link_pending(None) is False
+
+
+def test_the_name_an_administrator_typed_is_escaped_in_the_email(on_mongo):
+    async def scenario(db, api):
+        answer = await api.post(SET_UP, json={**FACILITY, "full_name": 'Ann <a href="https://x.test">Smith</a>'})
+        assert answer.status_code == 200, answer.text
+        html = api.mail[0]["html"]
+        assert "Hello Ann &lt;a href=&quot;https://x.test&quot;&gt;Smith&lt;/a&gt;," in html
+        assert "https://x.test" not in html.replace("&quot;https://x.test&quot;", "")
     on_mongo(scenario)
 
 
