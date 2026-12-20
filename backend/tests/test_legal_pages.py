@@ -190,7 +190,8 @@ def test_the_privacy_policy_describes_the_ai_assistant_as_built():
             (2, "Questions to the in-app AI assistant, where it is turned on: what you type in its chat, sent to its AI "
                 "provider with the records it reads to answer you. The conversation itself is not kept (see section 9)."),
             (3, "answers your questions from records your account can already open, read with the same access checks as "
-                "the app's own screens: today, a horse's feed plan and the lessons on a given day."),
+                "the app's own screens: today, a horse's feed plan with the barn's meals, and the lessons on a given "
+                "day."),
             (3, "It does not change, send or delete your records; all it keeps is the daily count of questions and any "
                 "answer you choose to report (section 9)."),
             (3, "Young riders' records are left out, and the names we hold for them replaced, before anything reaches the "
@@ -222,9 +223,16 @@ def test_the_privacy_policy_describes_the_ai_assistant_as_built():
                              ("ASSISTANT_COUNTS_STEP", "assistant_daily_counts")):
         assert f'{step}: "{collection}",' in lifecycle and f'{step}: "user_id"' in lifecycle, step
         assert f"await db.{collection}.delete_many({{\"user_id\": uid}})" in lifecycle, collection
-        assert f"db[{'reports' if 'REPORTS' in step else 'counters'}.COLLECTION].find(" in lifecycle, collection
-    # Reports are read by platform staff, never by a barn's own people.
-    assert not set(reports.STAFF_ROLES) & access.ROLES
+        assert f"await _step({step}, " in lifecycle, step
+    # The export carries the person's own count rows (a barn's rows have no user_id) and the reports they sent.
+    assert 'db[counters.COLLECTION].find({"kind": "person", "user_id": uid}' in lifecycle
+    assert 'out["assistant_daily_counts"] = [counters.export_view(' in lifecycle
+    assert 'db[reports.COLLECTION].find({"user_id": uid}' in lifecycle
+    assert 'out["assistant_answer_reports"] = [reports.export_view(' in lifecycle
+    # Reports are read by platform staff, and platform staff are never offered the assistant (section 3's list).
+    assert access.may_ask({"role": "admin"}) and access.may_ask({"role": "barn_owner"})
+    for staff in reports.STAFF_ROLES:
+        assert not access.may_ask({"role": "admin", "platform_role": staff}), staff
 
     # The windows are the retention job's; that they are not yet applied is the blueprint's RETENTION_JOB_APPLY.
     assert reports.RETENTION_DAYS == retention.ASSISTANT_REPORT_RETENTION_DAYS == 30
