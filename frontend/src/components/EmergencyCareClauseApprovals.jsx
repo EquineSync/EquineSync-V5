@@ -1,5 +1,5 @@
 // #1597: on a horse owner's and a guardian's dashboard, the emergency veterinary care clauses their barn or trainer
-// asks them to approve. Each opens with every word of that version; the box must be ticked before Approve. A version
+// asks them to approve: once for themselves, and a guardian once for each child they answer for. Each opens with every word of that version; the box must be ticked before Approve. A version
 // that changed since it was opened is read again. Renders nothing when switched off, when nothing is waiting, and
 // while the read hasn't answered or failed: it is a request, and the barn or trainer sees who has approved.
 // An answer that comes after its dialog was closed updates the list and says what happened, and leaves any dialog
@@ -8,18 +8,21 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Card } from "./Primitives";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "./ui/alert-dialog";
-import { APPROVAL_UNCONFIRMED, approveClause, clauseChanged, noAnswer, readToApprove, refusalOf } from "../lib/emergencyCareClause";
+import {
+  APPROVAL_UNCONFIRMED, approveClause, childName, clauseChanged, forChild, noAnswer, readToApprove, refusalOf, waitingKey,
+} from "../lib/emergencyCareClause";
 
 export const APPROVE_BOX = "I have read this clause and approve it.";
 export const CLAUSE_CHANGED = "This clause has changed since you opened it. Please read it again.";
 
 const whose = (v) => (v.party === "trainer" ? `${v.party_name || "Your trainer"} (trainer)` : v.party_name || "Your barn");
+const forWhom = (v) => (forChild(v) ? ` for ${childName(v)}` : "");
 
 export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx-auto mb-8" }) {
   const [waiting, setWaiting] = useState(null);
   const [open, setOpenState] = useState(null);
   const [ticked, setTicked] = useState(false);
-  const [sending, setSending] = useState(null);       // the id of the version whose approval is on its way
+  const [sending, setSending] = useState(null);       // the waitingKey of the approval on its way
   const [error, setError] = useState("");
   const shown = useRef(null);                         // the version whose dialog is open now, for answers that come late
   const setOpen = (v) => { shown.current = v; setOpenState(v); };
@@ -32,13 +35,13 @@ export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx
   const close = () => { setOpen(null); setTicked(false); setError(""); };
   const approve = async () => {
     const version = open;
-    if (!version || !ticked || sending === version.id) return;
+    if (!version || !ticked || sending === waitingKey(version)) return;
     const stillOpen = () => shown.current === version;
-    setSending(version.id); setError("");
+    setSending(waitingKey(version)); setError("");
     try {
       const rows = await approveClause(version);
       setWaiting(Array.isArray(rows) ? rows : []);
-      toast.success(`You approved ${whose(version)}'s emergency care clause.`);
+      toast.success(`You approved ${whose(version)}'s emergency care clause${forWhom(version)}.`);
       if (stillOpen()) close();
     } catch (err) {
       if (clauseChanged(err)) {
@@ -46,16 +49,19 @@ export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx
         const rows = await readToApprove().catch(() => null);
         if (Array.isArray(rows)) {
           setWaiting(rows);
-          if (stillOpen()) setOpen(rows.find((v) => v.party === version.party && v.party_id === version.party_id) || null);
+          if (stillOpen()) {
+            setOpen(rows.find((v) => v.party === version.party && v.party_id === version.party_id
+              && (v.for_user_id ?? null) === (version.for_user_id ?? null)) || null);
+          }
         }
       } else if (stillOpen()) {
         setError(noAnswer(err) ? APPROVAL_UNCONFIRMED : refusalOf(err, "Your approval was not recorded."));
       }
     } finally {
-      setSending((id) => (id === version.id ? null : id));
+      setSending((key) => (key === waitingKey(version) ? null : key));
     }
   };
-  const busy = Boolean(open) && sending === open.id;
+  const busy = Boolean(open) && sending === waitingKey(open);
 
   if (!waiting || waiting.length === 0) return null;
   return (
@@ -66,10 +72,10 @@ export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx
       </p>
       <ul className="space-y-2">
         {waiting.map((v) => (
-          <li key={v.id} className="flex items-center justify-between gap-3" data-testid={`emergency-care-clause-waiting-${v.id}`}>
-            <span className="text-[15px] text-equine-ivory">{whose(v)}, version {v.version}</span>
+          <li key={waitingKey(v)} className="flex items-center justify-between gap-3" data-testid={`emergency-care-clause-waiting-${waitingKey(v)}`}>
+            <span className="text-[15px] text-equine-ivory">{whose(v)}, version {v.version}{forChild(v) ? `, for ${childName(v)}` : ""}</span>
             <button type="button" className="btn-secondary text-sm !py-2 !px-3" onClick={() => { setOpen(v); setTicked(false); setError(""); }}
-              data-testid={`emergency-care-clause-read-${v.id}`}>Read and approve</button>
+              data-testid={`emergency-care-clause-read-${waitingKey(v)}`}>Read and approve</button>
           </li>
         ))}
       </ul>
@@ -78,6 +84,9 @@ export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx
           <AlertDialogContent onEscapeKeyDown={(e) => { e.preventDefault(); close(); }} data-testid="emergency-care-clause-dialog"
             className="bg-equine-black border border-equine-hairline text-equine-ivory max-w-2xl max-h-[90vh] flex flex-col rounded-xl">
             <AlertDialogTitle className="font-display text-2xl text-equine-ivory">{whose(open)}: {open.title}</AlertDialogTitle>
+            {forChild(open) && (
+              <p className="text-[15px] text-equine-ivory" data-testid="emergency-care-clause-for">You are approving this for {childName(open)}.</p>
+            )}
             <AlertDialogDescription asChild>
               <div className="overflow-y-auto space-y-3 text-[15px] leading-relaxed text-equine-ivory pr-1" data-testid="emergency-care-clause-text">
                 {open.paragraphs.map((p, i) => <p key={i}>{p}</p>)}

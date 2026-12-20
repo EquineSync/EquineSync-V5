@@ -83,8 +83,13 @@ export const previewClause = (blanks) => call(() => api.post(`${CLAUSE_PAGE}/pre
 export const basedOnOf = (mine) => ({ party: mine?.party, party_id: mine?.party_id, version: mine?.current?.version || 0 });
 export const saveClause = (blanks, basedOn) => call(() => api.post(CLAUSE_PAGE, { ...blanks, based_on: basedOn }));
 export const readToApprove = () => call(() => api.get(`${CLAUSE_PAGE}/to-approve`)).then((data) => data?.to_approve);
+// One entry for each owner a person is asked for: themselves, or each child they answer for as a guardian (for_user_id).
 export const approveClause = (version) => call(() => api.post(`${CLAUSE_PAGE}/${version.id}/approve`,
-  { sha256: version.sha256, agreed: true })).then((data) => data?.to_approve);
+  { sha256: version.sha256, agreed: true, ...(version.for_user_id ? { for_user_id: version.for_user_id } : {}) }))
+  .then((data) => data?.to_approve);
+export const forChild = (v) => v?.for_self === false;
+export const waitingKey = (v) => (forChild(v) ? `${v.id}-for-${v.for_user_id}` : v.id);
+export const childName = (v) => v?.for_name || "your child";
 
 // Switched off (404) or not someone who fills one in or approves one (403): nothing to show.
 export const notHere = (err) => [403, 404].includes(err?.response?.status);

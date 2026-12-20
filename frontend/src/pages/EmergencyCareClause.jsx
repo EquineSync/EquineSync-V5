@@ -105,7 +105,12 @@ export default function EmergencyCareClause() {
             <p className="text-[15px] text-equine-inkMuted" data-testid="emergency-care-clause-approvals-none">No client has approved this version yet.</p>
           ) : (
             <ul className="text-[15px] text-equine-ivory space-y-0.5" data-testid="emergency-care-clause-approvals">
-              {mine.approvals.map((a) => <li key={a.user_id}>{a.user_name || "A client"} approved it {fmtDate(a.approved_at)}</li>)}
+              {mine.approvals.map((a) => (
+                <li key={a.user_id}>
+                  {a.on_behalf ? `${a.approved_by_name || "A guardian"} approved it for ${a.user_name || "their child"}`
+                    : `${a.user_name || "A client"} approved it`} {fmtDate(a.approved_at)}
+                </li>
+              ))}
             </ul>
           )}
         </Card>

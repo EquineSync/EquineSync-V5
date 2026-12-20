@@ -437,3 +437,51 @@ test.each([["changed", refused(409, { code: "clause_changed", message: "changed"
     expect(screen.getByTestId("emergency-care-clause-text")).toHaveTextContent("1. Trainer words.");
     expect(screen.queryByTestId("emergency-care-clause-error")).toBeNull();
   });
+
+
+// ------------------------------------------------------------------ a guardian approves for each child
+
+const FOR_KIDS = [{ ...CURRENT, for_user_id: "k1", for_self: false, for_name: "Kit One" },
+  { ...CURRENT, for_user_id: "k2", for_self: false, for_name: "Kit Two" }];
+
+test("a guardian is asked once for each child, and approves for the child named", async () => {
+  api.get.mockResolvedValue({ data: { to_approve: FOR_KIDS } });
+  api.post.mockResolvedValue({ data: { to_approve: [FOR_KIDS[0]] } });
+  render(<EmergencyCareClauseApprovals />);
+  expect(await screen.findByTestId("emergency-care-clause-waiting-v1-for-k1")).toHaveTextContent("Meadow Barn, version 1, for Kit One");
+  expect(screen.getByTestId("emergency-care-clause-waiting-v1-for-k2")).toHaveTextContent("Meadow Barn, version 1, for Kit Two");
+  fireEvent.click(screen.getByTestId("emergency-care-clause-read-v1-for-k2"));
+  expect(await screen.findByTestId("emergency-care-clause-for")).toHaveTextContent("You are approving this for Kit Two.");
+  fireEvent.click(screen.getByTestId("emergency-care-clause-box"));
+  fireEvent.click(screen.getByTestId("emergency-care-clause-approve"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause/v1/approve",
+    { sha256: CURRENT.sha256, agreed: true, for_user_id: "k2" }));
+  await waitFor(() => expect(screen.queryByTestId("emergency-care-clause-dialog")).toBeNull());
+  expect(toast.success).toHaveBeenCalledWith("You approved Meadow Barn's emergency care clause for Kit Two.");
+  expect(screen.queryByTestId("emergency-care-clause-waiting-v1-for-k2")).toBeNull();
+  expect(screen.getByTestId("emergency-care-clause-waiting-v1-for-k1")).toBeInTheDocument();
+});
+
+test("a clause changed while a guardian approved for one child is opened again for that child", async () => {
+  const changed = { ...FOR_KIDS[1], id: "v2", version: 2, paragraphs: ["1. The new words."], sha256: "c".repeat(64) };
+  api.get.mockResolvedValueOnce({ data: { to_approve: FOR_KIDS } })
+    .mockResolvedValueOnce({ data: { to_approve: [{ ...changed, for_user_id: "k1", for_name: "Kit One" }, changed] } });
+  api.post.mockRejectedValue(refused(409, { code: "clause_changed", message: "changed" }));
+  render(<EmergencyCareClauseApprovals />);
+  fireEvent.click(await screen.findByTestId("emergency-care-clause-read-v1-for-k2"));
+  fireEvent.click(await screen.findByTestId("emergency-care-clause-box"));
+  fireEvent.click(screen.getByTestId("emergency-care-clause-approve"));
+  await waitFor(() => expect(screen.getByTestId("emergency-care-clause-text")).toHaveTextContent("1. The new words."));
+  expect(screen.getByTestId("emergency-care-clause-for")).toHaveTextContent("You are approving this for Kit Two.");
+});
+
+test("the barn sees who approved for a child", async () => {
+  api.get.mockResolvedValue({ data: MINE({ current: CURRENT, approvals: [
+    { user_id: "k1", user_name: "Kit One", approved_by_name: "Gina Guardian", on_behalf: true, approved_at: "2026-12-18" },
+    { user_id: "u1", user_name: "Olive Owner", approved_by_name: "Olive Owner", on_behalf: false, approved_at: "2026-12-19" }] }) });
+  api.post.mockResolvedValue({ data: PREVIEW });
+  render(<EmergencyCareClause />);
+  const list = await screen.findByTestId("emergency-care-clause-approvals");
+  expect([...list.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
+    "Gina Guardian approved it for Kit One 2026-12-18", "Olive Owner approved it 2026-12-19"]);
+});
