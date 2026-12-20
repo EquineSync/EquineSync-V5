@@ -126,7 +126,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         guardians_mid = None
         step_profile_id = profile["id"] if profile else None
         waits_for = None
-        async with audit.required_action(
+        # FF-43-R004 PR 3d (IDENTITY_FEATURES=audit_context and correction_record_barn_age): recorded as barn_age, by
+        # its target (the owner's answer 6, #1672), with support's platform role as the gate read it. The record is
+        # stored in the transaction with the row, and both audit rows name it. Either switch off: as before.
+        record = context = None
+        if rider_ages.records_on():
+            record, context = rider_ages.record_plan(user, rider, change["update"], change["reason"],
+                                                     {"kind": "platform_role", "ref": platform_role(user)},
+                                                     first_recording=change["first_recording"])
+        async with rider_ages.answered_if_not_stored(), audit.required_action(
                 action=rider_ages.SUPPORT_AUDIT_ACTION, user=user, request=request, resource_type="rider",
                 resource_id=rider_id,
                 metadata={"barn_id": rider.get("barn_id"), "old_age": rider.get("age"),
@@ -142,14 +150,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           "loosens": change["loosens"],
                           "account_unlinked": "account_user_id" in change["update"],
                           **({"ends_an_earlier_waiting_move_to_adult": True} if change["ends_wait"] else {}),
-                          **({"profile_link": "not a current profile at this barn: left alone"} if tie_broken else {})}) as act:
+                          **({"profile_link": "not a current profile at this barn: left alone"} if tie_broken else {})},
+                action_id=record["audit_action_id"] if record else None, context=context) as act:
             act.effect_started()   # R-420-02: the write can commit even if its acknowledgement is lost
+            from pymongo.errors import PyMongoError
             try:
-                applied = await rider_ages.apply_support(db, rider, change)
+                applied = await rider_ages.apply_support(db, rider, change, record=record)
             except adulthood.CaseCompleting:
                 act.external_started_at = None   # the transaction wrote nothing: a plain refusal
                 raise HTTPException(409, "This rider's move to 18 or over is being completed right now. Try again in a "
                                          "few minutes.") from None
+            except PyMongoError as error:
+                if record is None:
+                    raise   # as before
+                raise rider_ages.not_stored(act, error) from None
             if not applied:
                 act.external_started_at = None   # matched nothing, so nothing was written: a plain refusal
                 raise HTTPException(409, "This rider's record changed meanwhile. Read it again and retry.")

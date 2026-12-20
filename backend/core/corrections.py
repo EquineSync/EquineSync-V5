@@ -38,8 +38,9 @@ the retention job, as a hold keeps every record it names. No pass in the app rem
 (``KEPT_WITH``), so their records are kept with them (tests/test_correction_record_retention.py). The one other remover
 is the sample-barn teardown script (scripts/sample_barn/teardown.py), which takes a whole sample barn, and with its
 messages and task completions their records (by ``target.barn_id``; ``CORRECTED_TYPES`` there, widened as each kind
-moves). A message correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b), and so does a
-care-task outcome's (core/care_task_outcomes.py, PR 3c); no other kind does yet.
+moves). A message correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b), and so do a
+care-task outcome's (core/care_task_outcomes.py, PR 3c) and a rider's barn age, on the barn's route and support's rider
+route (core/barn_age_corrections.py, PR 3d); no other kind does yet.
 """
 from __future__ import annotations
 
