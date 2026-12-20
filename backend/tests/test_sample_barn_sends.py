@@ -11,6 +11,7 @@ import smtplib
 import urllib.request
 
 import httpx
+import httpx2
 import pytest
 import urllib3
 
@@ -50,6 +51,7 @@ def test_a_blank_setting_cannot_be_filled_in_later_by_the_settings_file(tmp_path
     env = {}
     sends.quiet_environment(env)
     assert env["RESEND_API_KEY"] == "" and env["STRIPE_API_KEY"] == "" and env["TWILIO_SMS_ENABLED"] == ""
+    assert env["ANTHROPIC_API_KEY"] == ""   # the AI assistant's key (.env.example names it)
 
     settings_file = tmp_path / ".env"
     settings_file.write_text("RESEND_API_KEY=re_from_the_file\nSAMPLE_UNRELATED=from_the_file\n", encoding="utf-8")
@@ -75,6 +77,16 @@ def _attempts():
                 await client.post(NOWHERE, json={"to": "nobody"})
         asyncio.run(go())
 
+    def with_httpx2():
+        with httpx2.Client() as client:
+            client.post(NOWHERE, json={"to": "nobody"})
+
+    def with_async_httpx2():
+        async def go():
+            async with httpx2.AsyncClient() as client:
+                await client.post(NOWHERE, json={"to": "nobody"})
+        asyncio.run(go())
+
     def with_urllib3():
         urllib3.PoolManager().request("POST", NOWHERE, body=b"{}", timeout=2)
 
@@ -96,7 +108,8 @@ def _attempts():
                 await session.post(NOWHERE, json={"to": "nobody"})
         asyncio.run(go())
 
-    return {"httpx": with_httpx, "httpx (async)": with_async_httpx, "urllib3": with_urllib3,
+    return {"httpx": with_httpx, "httpx (async)": with_async_httpx, "httpx2": with_httpx2,
+            "httpx2 (async)": with_async_httpx2, "urllib3": with_urllib3,
             "http.client": with_urllib, "smtplib": with_smtp, "resend": with_resend, "aiohttp": with_aiohttp}
 
 

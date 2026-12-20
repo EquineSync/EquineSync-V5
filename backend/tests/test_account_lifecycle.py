@@ -147,6 +147,7 @@ class _FakeDB:
         self.owner_tack_items = _Collection([])
         self.recurring_orders = _Collection([])
         self.report_settings = _Collection([])   # FF-37-R002: exported and deleted with the account
+        self.assistant_daily_counts = _Collection([])   # FD-2026-12-18-01 step 1c: a person's own, the same
         self.emergency_care_clause_approvals = _Collection([])   # #1597: a person's clause approvals are exported
         self.provider_credentials = _Collection([])   # board #1708: a provider's licence checks are exported
         self.safeguarding_reports = _Collection([])   # C48: the export hides a case's rows from its parties
@@ -520,7 +521,7 @@ def test_export_preserves_envelope_records_and_repeated_request_audit(fake_db):
                                                  "guardian_workflow_consents", "incidents", "horses_owned_reference",
                                                  "audit_log_about_me", "subscription_history", "owner_tack",
                                                  "recurring_orders", "report_settings", "provider_credentials",
-                                                 "emergency_care_clause_approvals"], False)
+                                                 "emergency_care_clause_approvals", "assistant_daily_counts"], False)
         assert body["account"] == user
         assert body["owners"] == [owner]
         assert body["horses_owned_reference"] == [{"id": "horse-1", "name": "Synthetic Horse"}]
