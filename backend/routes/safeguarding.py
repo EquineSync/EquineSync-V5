@@ -10,9 +10,10 @@ from pydantic import BaseModel, Field, StrictBool
 
 from core import audit
 from core import safeguarding as sg
+from core import emergency_vet_lists as vet_lists
 from core import vet_authorization_disclaimer as disclaimer
 from core.client_ip import client_ip
-from core.horse_documents import VIEWER_OWNER, resolve_horse_for_reader
+from core.horse_documents import VIEWER_OWNER, VIEWER_PROVIDER, resolve_horse_for_reader
 from core.leasee_grants import is_owner_of
 
 
@@ -101,8 +102,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse, viewer = await resolve_horse_for_reader(db, user, horse_id)
         from core.emergency_vet_record import end_by_recorded_changes
         horse = await end_by_recorded_changes(db, horse)
-        return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": viewer == VIEWER_OWNER,
+        view = {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": viewer == VIEWER_OWNER,
                 **sg.authorization_view(horse)}
+        # #1588: a provider reads the approved vets, never the excluded ones (they may be the vet excluded)
+        return vet_lists.without_excluded(view) if viewer == VIEWER_PROVIDER else view
 
     @router.put("/horses/{horse_id}/emergency-authorization")
     async def write_emergency_authorization(horse_id: str, body: Dict[str, Any], request: Request, user=Depends(get_current_user)):
@@ -110,6 +113,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if viewer != VIEWER_OWNER:
             raise HTTPException(403, "Only the horse's owner sets the emergency veterinary authorization")
         clean = sg.validate_authorization(body or {})
+        if not vet_lists.enabled():
+            # #1588: with the switch off a save takes no lists from the body and erases none: the current owner's stored
+            # lists stay (an earlier owner's, or one a recorded change of hands ended, are not current and never carry).
+            from core.emergency_vet_record import current_record, end_by_recorded_changes
+            clean.update(vet_lists.stored(current_record(await end_by_recorded_changes(db, horse))[0]))
         clean.update({"updated_at": sg._now_iso(), "updated_by_user_id": user.get("id"), "updated_by_name": user.get("full_name"),
                       # FF-10-R008: the owner, else (the only other way to be the owner reader) a minor owner's guardian.
                       "set_as": "owner" if is_owner_of(user, horse) else "guardian"})
@@ -126,7 +134,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, "This horse's record changed. Reload and try again.")
         await audit.record(action="horse.emergency_authorization_set", user=user, request=request, resource_type="horse", resource_id=horse_id,
                            outcome="success", status_code=200, metadata={"authorized": clean["authorized"], "max_amount": clean["max_amount"], "call_owner_first": clean["call_owner_first"],
-                                                                          **({"clause_applies": clean["clause_applies"]} if "clause_applies" in clean else {})}, _db=db)
+                                                                          **({"clause_applies": clean["clause_applies"]} if "clause_applies" in clean else {}),
+                                                                          # #1588: how many vets each list holds, never who
+                                                                          **{k: len(v) for k, v in vet_lists.stored(clean).items()}}, _db=db)
         return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": True, **sg.authorization_view({**horse, "emergency_vet_authorization": clean})}
 
     from core import care_editor_commands as editors
