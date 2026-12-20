@@ -35,6 +35,10 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const settled = useRef(null);
   const holding = useRef(null);
   const dirty = useRef(false);
+  // The lead on #1700 (19 Dec 2026, 7862055514): a draft restored from the account and left unchanged has nothing to
+  // lose, so leaving is silent. The first form rendered from a restored copy is that copy as the form holds it; the
+  // leave guard counts the form as unsaved only while it differs from it. Writing is unchanged.
+  const restoredCopy = useRef(null), awaitingRestoredForm = useRef(false);
   const [state, setState] = useState({ status: "inactive", error: null, restored: false, ready: false });
   const [conflicts, setConflicts] = useState(null);
   const userId = user?.id || null;
@@ -43,6 +47,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const update = useCallback((next) => {
     if (session.current?.completed) { dirty.current = false; return Promise.resolve(false); }
     const serialized = JSON.stringify(next);
+    if (awaitingRestoredForm.current) { awaitingRestoredForm.current = false; restoredCopy.current = serialized; }
     if (participantHandoff.current) {
       // The component adopts this already-preserved immutable preparation
       // after its await. Intermediate renders must not mirror its old form.
@@ -75,6 +80,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     let alive = true;
     baseline.current = JSON.stringify(callbacks.current.value);
     dirty.current = false; lastWritten.current = null; opened.current = null; participantHandoff.current = null; settled.current = null; holding.current = null;
+    restoredCopy.current = null; awaitingRestoredForm.current = false;
     setConflicts(null);
     if (!enabled) { setState({ status: "inactive", error: null, restored: false, ready: false }); return undefined; }
     if (!adapter || !userId) { setState({ status: "unavailable", error: "Private recovery is not available for this form in the current session.", restored: false, ready: false }); return undefined; }
@@ -106,6 +112,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
           current.conflicted = true; current.state("conflict", "New input and an existing private draft both exist. Keep this page open while resolving them."); return;
         }
         opened.current = current;
+        awaitingRestoredForm.current = true;
         callbacks.current.onRestore?.(result.value);
         lastWritten.current = JSON.stringify(result.value);
         dirty.current = true;
@@ -188,6 +195,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const discard = useCallback(async () => {
     if (session.current && !session.current.conflicted && opened.current !== session.current) throw new Error("Private recovery is still preparing. Stay here until retained copies have been checked.");
     if (callbacks.current.value?.pendingApply || callbacks.current.value?.pendingSave || callbacks.current.value?.pendingCreate || callbacks.current.value?.pendingConfirmation || callbacks.current.value?.sendAttempt || Object.keys(callbacks.current.value?.attempts || {}).length || callbacks.current.value?.submission?.state === "unknown") throw new Error("A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
+    restoredCopy.current = null;
     if (!session.current?.id) { dirty.current = false; callbacks.current.onDiscard?.(); return true; }
     await session.current.discard(); dirty.current = false; holding.current = null;
     callbacks.current.onDiscard?.(); return true;
@@ -206,7 +214,9 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   }, [adapter]);
   useEffect(() => {
     if (!register || !enabled) return undefined;
-    return register(registrationId.current, { label, dirty: () => dirty.current,
+    const unchangedSinceRestore = () => restoredCopy.current !== null
+      && JSON.stringify(callbacks.current.value) === restoredCopy.current;
+    return register(registrationId.current, { label, dirty: () => dirty.current && !unchangedSinceRestore(),
       flush, discard, submit: () => callbacks.current.onSubmit?.(),
       canSubmit: () => typeof callbacks.current.canSubmit === "function" ? callbacks.current.canSubmit() !== false : callbacks.current.canSubmit !== false });
   }, [register, enabled, label, flush, discard, canSubmit]);
@@ -230,6 +240,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       const restored = await current.resolveConflict(id);
       if (!available()) return;
       opened.current = current; holding.current = null;
+      restoredCopy.current = null; awaitingRestoredForm.current = false;   // a chosen copy may be this device's only
       callbacks.current.onRestore?.(restored); lastWritten.current = JSON.stringify(restored); dirty.current = true;
       setConflicts(null); setState((old) => ({ ...old, restored: true, ready: true, retainedCopies: true }));
     } catch (error) {

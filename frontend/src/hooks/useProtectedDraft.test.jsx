@@ -28,10 +28,14 @@ function Form({ resetToken = 0, initialValue = { text: "" } }) {
     <button onClick={async () => { try { await controls.preserve(value); setOutcome("durable"); } catch { setOutcome("blocked"); } }}>Submit</button></>;
 }
 beforeEach(() => { mockSessions.length = 0; mockOpen = async () => ({ restored: false }); });
+const changeReply = (text) => fireEvent.change(screen.getByLabelText("Restored reply"), { target: { value: text } });
 
+// Since the lead's word on #1700 (7862055514) a restored reply left unchanged leaves without asking, so these tests
+// change it this visit before leaving, to see what the leave dialog offers.
 function ReplyLeaveForm({ canReply = false, readCurrent = true, leave }) {
   const draft = useParticipantReply({ root: "root", parent: "original", sourceVersion: "original-source", readCurrent, canReply });
-  return <><input aria-label="Restored reply" value={draft.form.body} readOnly />
+  return <><input aria-label="Restored reply" value={draft.form.body}
+    onChange={(e) => draft.setForm({ ...draft.form, body: e.target.value })} />
     <button onClick={() => draft.recovery.guardLeave(leave).catch(() => {})}>Leave reply</button></>;
 }
 test.each([[false, null, false], [true, null, true], [false, { request_id: "original-request", state: "unknown" }, true]])(
@@ -43,6 +47,7 @@ test.each([[false, null, false], [true, null, true], [false, { request_id: "orig
     render(<InputRecoveryProvider><ReplyLeaveForm canReply={canReply} leave={leave} /></InputRecoveryProvider>);
     await screen.findByDisplayValue("Retained private input");
     await act(async () => {});
+    changeReply("Retained private input, changed this visit");
     fireEvent.click(screen.getByRole("button", { name: "Leave reply" }));
     const button = screen.getByRole("button", { name: "Submit changes" });
     expect(button.disabled).toBe(!available);
@@ -64,11 +69,12 @@ test("an open reply leave guard withdraws submit when its current context become
   api.post = jest.fn(); const leave = jest.fn();
   const view = render(<InputRecoveryProvider><ReplyLeaveForm canReply leave={leave} /></InputRecoveryProvider>);
   await screen.findByDisplayValue("Separate private input");
+  changeReply("Separate private input, changed");
   fireEvent.click(screen.getByRole("button", { name: "Leave reply" }));
   expect(screen.getByRole("button", { name: "Submit changes" })).toBeEnabled();
   view.rerender(<InputRecoveryProvider><ReplyLeaveForm canReply={false} leave={leave} /></InputRecoveryProvider>);
   expect(screen.getByRole("button", { name: "Submit changes" })).toBeDisabled();
-  expect(screen.getByDisplayValue("Separate private input")).toBeInTheDocument();
+  expect(screen.getByDisplayValue("Separate private input, changed")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
   expect(leave).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled();
 });
@@ -78,12 +84,13 @@ test("an open leave guard withdraws the pending receipt action during current-re
   api.get = jest.fn(); api.post = jest.fn(); const leave = jest.fn();
   const view = render(<InputRecoveryProvider><ReplyLeaveForm leave={leave} /></InputRecoveryProvider>);
   await screen.findByDisplayValue(value.form.body);
+  changeReply(`${value.form.body}, changed`);
   fireEvent.click(screen.getByRole("button", { name: "Leave reply" }));
   expect(screen.getByRole("button", { name: "Submit changes" })).toBeEnabled();
   view.rerender(<InputRecoveryProvider><ReplyLeaveForm readCurrent={false} leave={leave} /></InputRecoveryProvider>);
   expect(screen.getByRole("button", { name: "Submit changes" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled();
-  expect(screen.getByDisplayValue(value.form.body)).toBeInTheDocument();
+  expect(screen.getByDisplayValue(`${value.form.body}, changed`)).toBeInTheDocument();
   expect(api.get).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled(); expect(leave).not.toHaveBeenCalled();
   view.rerender(<InputRecoveryProvider><ReplyLeaveForm leave={leave} /></InputRecoveryProvider>);
   expect(screen.getByRole("button", { name: "Submit changes" })).toBeEnabled();
@@ -481,4 +488,59 @@ test("a save refused because a choice began meanwhile holds nothing back, even w
   expect(await outcome).toBe("refused");
   await type("Oats");
   expect(write.mock.calls.map(([value]) => [value.form.text, value.pendingCreate])).toContainEqual(["Oats", null]);
+});
+
+// The lead on #1700 (19 Dec 2026, 7862055514): a draft restored from the account and left unchanged has nothing to
+// lose, so leaving is silent. The guard counts only input changed since the draft was restored; with unsaved changes
+// it still asks. A form may tell the hook its own idea of dirty (useRegisteredEditor's "restored ||"), or leave the
+// hook to compare the form with its empty start.
+function LeaveForm({ ownDirty, leave }) {
+  const [value, setValue] = useState({ text: "" });
+  const [restored, setRestored] = useState(false);
+  const restore = (saved) => { setRestored(true); setValue(saved); };
+  const draft = useProtectedDraft({ adapter: "ai_intake", value, onRestore: restore,
+    ...(ownDirty ? { dirty: restored || value.text !== "" } : {}) });
+  return <><input aria-label="Private input" value={value.text} onChange={(e) => setValue({ text: e.target.value })} />
+    <button onClick={() => draft.guardLeave(leave).catch(() => {})}>Leave</button></>;
+}
+const browserAsks = () => {
+  const event = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(event);
+  return event.defaultPrevented;
+};
+const KEPT = "Kept from yesterday";
+const restoredForm = async (ownDirty, leave) => {
+  mockOpen = async () => ({ restored: true, value: { text: KEPT } });
+  render(<InputRecoveryProvider><LeaveForm ownDirty={ownDirty} leave={leave} /></InputRecoveryProvider>);
+  await screen.findByDisplayValue(KEPT);
+  await act(async () => {});
+};
+const kinds = [["the form compared with its empty start", false], ["the form's own idea of dirty", true]];
+
+test.each(kinds)("a draft restored and left unchanged lets the page go without asking (%s)", async (_k, ownDirty) => {
+  const leave = jest.fn();
+  await restoredForm(ownDirty, leave);
+  expect(browserAsks()).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+  await waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole("button", { name: "Save draft" })).toBeNull();
+});
+
+test.each(kinds)("after one field of a restored draft is changed, leaving asks (%s)", async (_kind, ownDirty) => {
+  const leave = jest.fn();
+  await restoredForm(ownDirty, leave);
+  fireEvent.change(screen.getByLabelText("Private input"), { target: { value: `${KEPT}, and today` } });
+  expect(browserAsks()).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+  expect(await screen.findByRole("button", { name: "Save draft" })).toBeInTheDocument();
+  expect(leave).not.toHaveBeenCalled();
+});
+
+test("words changed back to the restored ones let the page go again", async () => {
+  const leave = jest.fn();
+  await restoredForm(false, leave);
+  const input = screen.getByLabelText("Private input");
+  fireEvent.change(input, { target: { value: `${KEPT}!` } });
+  fireEvent.change(input, { target: { value: KEPT } });
+  expect(browserAsks()).toBe(false);
 });
