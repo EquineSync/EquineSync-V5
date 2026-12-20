@@ -130,9 +130,10 @@ def test_with_both_switches_on_each_correction_writes_its_record_and_each_names_
 
 @pytest.mark.parametrize("value", [None, "audit_context", "correction_record_message",
                                    "audit_context,correction_record_dose"])
-def test_with_either_switch_off_a_correction_is_as_before_with_no_record_and_no_transaction(on_mongo, monkeypatch,
+def test_with_either_switch_off_a_correction_is_as_before_with_no_record_and_no_transaction(audited, monkeypatch,
                                                                                              value):
-    """The lead's point 5: with either switch off the kind behaves exactly as today. No session is even opened."""
+    """The lead's point 5: with either switch off the kind behaves exactly as today. No session is even opened, and
+    the audit row is the one the store kept before: no context, and an id of its own."""
     _features(monkeypatch, value)
 
     async def scenario(db, as_, seed, audits):
@@ -144,10 +145,10 @@ def test_with_either_switch_off_a_correction_is_as_before_with_no_record_and_no_
         assert r.status_code == 200, r.text
         assert r.json()["correction_version"] == 2
         assert await db[corrections.COLLECTION].count_documents({}) == 0
-        [row] = _corrected(audits)
-        # The call as before: no context and no id of the caller's.
-        assert "context" not in row and "row_id" not in row and row["metadata"] == {"version": 2, "reason_given": True}
-    on_mongo(scenario)
+        [row] = await _audit_rows(db)
+        assert "context" not in row and row["_id"] != row["id"]
+        assert row["metadata"] == {"version": 2, "reason_given": True}
+    audited(scenario)
 
 
 def test_a_retried_request_replays_and_writes_no_second_record_or_audit_row(audited, replica_set, monkeypatch):
@@ -360,6 +361,55 @@ def test_a_write_conflict_on_every_try_is_tried_three_times_with_short_pauses(on
     on_mongo(scenario)
 
 
+def _abort_the_first_commit(monkeypatch, error):
+    """The server aborts the first commit with ``error()``: nothing is stored."""
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+    real_commit = AsyncIOMotorClientSession.commit_transaction
+    asked = []
+
+    async def commit(self, *args, **kwargs):
+        asked.append(True)
+        if len(asked) == 1:
+            await self.abort_transaction()
+            raise error()
+        return await real_commit(self, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorClientSession, "commit_transaction", commit)
+    return asked
+
+
+def test_a_commit_the_server_aborts_on_a_write_conflict_is_tried_again_and_lands(on_mongo, replica_set, monkeypatch):
+    _features(monkeypatch, BOTH)
+    asked = _abort_the_first_commit(monkeypatch, _write_conflict)
+
+    async def scenario(db, as_, seed, audits):
+        await corrections.ensure_indexes(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
+        r = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert r.status_code == 200, r.text
+        assert len(asked) == 2 and len(await _records(db)) == 1
+    on_mongo(scenario)
+
+
+def test_a_commit_the_server_aborts_for_another_reason_is_answered_not_saved(on_mongo, replica_set, monkeypatch):
+    _features(monkeypatch, BOTH)
+
+    def no_such_transaction():
+        return OperationFailure("synthetic: the transaction was aborted", 251,
+                                {"errorLabels": ["TransientTransactionError"], "code": 251,
+                                 "codeName": "NoSuchTransaction"})
+    asked = _abort_the_first_commit(monkeypatch, no_such_transaction)
+
+    async def scenario(db, as_, seed, audits):
+        await corrections.ensure_indexes(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
+        before = await db.messages.find_one({"id": mid}, {"_id": 0})
+        r = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "message_correction_not_saved"
+        assert asked == [True] and await db.messages.find_one({"id": mid}, {"_id": 0}) == before
+        assert await db[corrections.COLLECTION].count_documents({}) == 0 and not _corrected(audits)
+    on_mongo(scenario)
+
+
 def _lose_the_commits_answers(monkeypatch, *, committed, asks):
     """The answers to the first ``asks`` asks of a commit are lost; the first ask commits when ``committed``."""
     from motor.motor_asyncio import AsyncIOMotorClientSession
@@ -455,27 +505,32 @@ def test_a_correction_saved_but_unconfirmed_gets_its_audit_row_when_it_is_saved_
                                                                                       monkeypatch):
     """The commit landed, but its answers were lost and the store couldn't be read: the author is asked to save it
     again. That replays the stored correction, and its audit row, which the first request never wrote, is written
-    then, under the id its record names. Once only: a further replay writes no second row."""
+    then, under the id its record names (not an earlier correction's). Once only: a further replay writes no second
+    row."""
     _features(monkeypatch, BOTH)
-    _lose_the_commits_answers(monkeypatch, committed=True, asks=3)
-    levels = _reads_at(monkeypatch, fail=True)
 
     async def scenario(db, as_, seed, audits):
         await corrections.ensure_indexes(db)
         mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
-        r = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        earlier = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert earlier.status_code == 200, earlier.text
+        _lose_the_commits_answers(monkeypatch, committed=True, asks=3)
+        levels = _reads_at(monkeypatch, fail=True)
+        r = await correct(as_("trainer-1"), mid, body="Lesson moves to 11:30am.", expected=2,
+                          request_id="cor-000002")
         assert r.status_code == 503 and r.json()["detail"]["code"] == "message_correction_unconfirmed"
         assert levels == ["majority"]
-        [record] = await _records(db)
-        assert not await _audit_rows(db)
+        [first, record] = await _records(db)
+        assert [row["id"] for row in await _audit_rows(db)] == [first["audit_action_id"]]
         for _ in range(2):
-            again = await correct(as_("trainer-1"), mid, reason="Wrong time")
-            assert again.status_code == 200 and again.json()["correction_version"] == 2
-            [row] = await _audit_rows(db)
+            again = await correct(as_("trainer-1"), mid, body="Lesson moves to 11:30am.", expected=2,
+                                  request_id="cor-000002")
+            assert again.status_code == 200 and again.json()["correction_version"] == 3
+            [_, row] = await _audit_rows(db)
             assert row["id"] == row["_id"] == record["audit_action_id"]
             assert row["context"]["after"]["id"] == record["id"]
-            assert row["metadata"] == {"version": 2, "reason_given": True}
-        assert len(await _records(db)) == 1
+            assert row["metadata"] == {"version": 3, "reason_given": False}
+        assert len(await _records(db)) == 2
     audited(scenario)
 
 
