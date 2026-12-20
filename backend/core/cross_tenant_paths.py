@@ -212,6 +212,8 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_editors_payments_reminders", "modules": (
         "core/provider_editor_commands.py", "core/recovery_provider_editors.py",
+        # a provider draft's save that newly names a horse asks the grant again (the Add forms new-name rule)
+        "core/input_recovery.py",
         "routes/service_provider_payments.py", "routes/provider_care_reminders.py"),
      "recipient": "a provider with a grant; the owner they invoice or remind",
      "authority": "as provider_horse_reads",

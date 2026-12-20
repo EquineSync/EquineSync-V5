@@ -1,12 +1,12 @@
 """The way out of a draft that locks its form (the lead on #1700, 18 Dec 2026, 7825164368), on the real app and MongoDB.
 
-A decision draft still locks once the request it names is no longer in the barn: opening answers 404, as before, from
-``validate_subject_fields``, which the Add forms PRs leave as it is for these drafts. (A per-record draft locked by its
-access, a daily check on a horse whose owner removed the person, say, is not listed in Private drafts at all: the
-catalogue lists only drafts the person's current access permits.) Private drafts offers Discard, which uses the
-existing ``DELETE /recovery-drafts/{id}`` at the catalogue's revision: the draft leaves the active list, the form opens
-empty and works on another request, and restoring it stays refused while the lock holds, which is why the screen's
-notice says only "Draft discarded.".
+Since Add forms PR 4 no barn-wide draft locks its form when a record it names is lost (the lead on #2111, 7830347890:
+that is the goal). A decision draft naming a request that left the barn answered 404 on opening until then; now it
+opens. Private drafts offers Discard, which uses the existing ``DELETE /recovery-drafts/{id}`` at the catalogue's
+revision: the draft leaves the active list, the form opens empty and works on another request, and restoring it brings
+it back. (A per-record draft locked by its access, a daily check on a horse whose owner removed the person, say, is not
+listed in Private drafts at all: the catalogue lists only drafts the person's current access permits, and losing that
+record locks no other form.)
 
 An Add incident draft is one per person per barn. It locked the same way until Add forms PR 2 (#2111, the lead's word
 7830057858): its horse is now asked only of a save that newly names it, so the draft opens with its words, Discard
@@ -73,13 +73,13 @@ def restore(client, draft_id):
                        json={"expected_revision": gone["revision"]})
 
 
-def locked_decision(client, db):
+def decision_naming_a_request_that_left(client, db):
     opened = open_form(client, DECISION)
     assert opened.status_code == 200, opened.text
     saved = save(client, opened.json(), {"form": {"target_id": "sr1", "reason": "Booked elsewhere"}})
     assert saved.status_code == 200, saved.text
     db.service_requests.update_one({"id": "sr1"}, {"$set": {"barn_id": "barn_elsewhere"}})
-    assert open_form(client, DECISION).status_code == 404   # the lock, as before
+    assert open_form(client, DECISION).status_code == 200   # no lock since Add forms PR 4 (it was a 404)
     return listed(client, "active", opened.json()["draft_id"])
 
 
@@ -91,10 +91,10 @@ def add_incident_naming_a_lost_horse(client, db):
     return listed(client, "active", opened["draft_id"])
 
 
-def test_a_locked_decision_draft_is_discarded_and_the_form_opens_empty_and_works_on_another_request(
+def test_a_decision_draft_naming_a_request_that_left_is_discarded_and_the_form_opens_empty_for_another_request(
         client, isolated_app_database):
     seed(isolated_app_database)
-    row = locked_decision(client, isolated_app_database)
+    row = decision_naming_a_request_that_left(client, isolated_app_database)
     discarded = discard(client, row)
     assert discarded.status_code == 200 and discarded.json()["discarded"] is True, discarded.text
     assert listed(client, "active", row["draft_id"]) is None
@@ -107,14 +107,15 @@ def test_a_locked_decision_draft_is_discarded_and_the_form_opens_empty_and_works
     assert saved.status_code == 200, saved.text
 
 
-def test_restoring_the_discarded_locked_draft_is_refused(client, isolated_app_database):
-    """Restore asks the same check (``recovery_custody.restore_draft``), so the locked decision draft stays discarded:
-    the screen's notice says only "Draft discarded."."""
+def test_restoring_a_discarded_decision_draft_naming_a_request_that_left_brings_it_back(client, isolated_app_database):
+    """Restore no longer asks the request (Add forms PR 4): it was refused before, which is why the screen's notice
+    says only "Draft discarded."."""
     seed(isolated_app_database)
-    row = locked_decision(client, isolated_app_database)
+    row = decision_naming_a_request_that_left(client, isolated_app_database)
     assert discard(client, row).status_code == 200
     restored = restore(client, row["draft_id"])
-    assert (restored.status_code, restored.json().get("detail", {}).get("code")) == (404, "recovery_denied")
+    assert restored.status_code == 200, restored.text
+    assert open_form(client, DECISION).json()["draft_id"] == row["draft_id"]
 
 
 def test_an_add_incident_draft_naming_a_lost_horse_opens_and_discard_empties_it_for_another_horse(
