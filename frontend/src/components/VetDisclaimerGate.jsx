@@ -1,11 +1,11 @@
 // #1588: a page shows the emergency vet Authorization Record only after the person has agreed to its disclaimer: the
 // full text the first time, the short notice every 30 days, the full text again after 180 days (the server decides,
-// backend/core/vet_authorization_disclaimer.py). While a text is due it opens over the page with every word of it; the
-// box must be ticked before Agree, which records the agreement and closes it. It can't be dismissed: the other way out
-// is to leave the page, and the record stays hidden until the person agrees.
-// With `auto` off (an incident, where people look for a number to ring) nothing opens by itself: the record's place
-// shows that it is hidden, with a button that opens the same pop-up, and that pop-up has Close instead of Leave, which
-// keeps the record hidden and the rest of the page in use.
+// backend/core/vet_authorization_disclaimer.py). While a text is due nothing opens by itself, so the rest of the page
+// stays in use (the owner's card, an incident): the record's place shows that it is hidden, with a button that opens a
+// pop-up with every word of the text. The box must be ticked before Agree, which records the agreement and closes it
+// (or shows the next text, if another is still due); Close keeps the record hidden and the rest of the page in use.
+// With `auto` on, which no page sets now, the same pop-up opens over the page by itself and can't be dismissed: the
+// other way out is to leave the page, and the record stays hidden until the person agrees.
 // The status is read each time a page with the record opens. A read that fails, or a reply that can't be read, keeps
 // the record hidden and says so, with a way to try again.
 import React, { useCallback, useEffect, useState } from "react";
@@ -30,7 +30,7 @@ export const leavePage = () => {
 
 export const DISCLAIMER_OPEN = "Read and Agree";
 
-export default function VetDisclaimerGate({ children, frame = (inner) => inner, onLeave = leavePage, auto = true, testid = "vet-disclaimer" }) {
+export default function VetDisclaimerGate({ children, frame = (inner) => inner, onLeave = leavePage, auto = false, testid = "vet-disclaimer" }) {
   const [shown, setShown] = useState(null);       // the server's answer: { due, version, paragraphs, text_sha256 }
   const [opened, setOpened] = useState(false);    // with `auto` off: the person opened the pop-up
   const [failed, setFailed] = useState(false);

@@ -90,10 +90,11 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
     catch (err) { toast.error(err?.response?.data?.detail || "Could not save"); }
     finally { setBusy(false); }
   };
-  // #1588: the record shows once the person has agreed to its disclaimer; until then only its heading does.
+  // #1588: the record shows once the person has agreed to its disclaimer; until then its heading does, with Read and
+  // Agree. Nothing opens over the owner's horse page by itself, so the rest of the page stays in use.
   const heading = <div><div className="label-eyebrow mb-1">Emergency Vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Authorization Record</h3></div>;
   return (
-    <VetDisclaimerGate testid="emergency-authorization-disclaimer"
+    <VetDisclaimerGate testid="emergency-authorization-disclaimer" auto={false}
       frame={(inner) => <Card className={className} data-testid="emergency-authorization-gated">{heading}<div className="mt-3">{inner}</div></Card>}>
     <Card className={className} data-testid="emergency-authorization-card">
       <div className="flex items-start justify-between gap-3">
