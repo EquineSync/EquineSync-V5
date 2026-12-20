@@ -45,14 +45,14 @@ test.each(["admin", "barn_owner", "barn_manager", "trainer"])("existing %s write
   mockActor = { id: "writer", role, barn_id: "barn-a", minor_status: "adult" };
   render(shell());
   openMenu();
-  const link = screen.getByRole("link", { name: "Training Log" });
+  const link = screen.getByRole("link", { name: "Training Sessions" });
   expect(link).toHaveAttribute("href", "/training");
   fireEvent.click(link);
   expect(screen.getByTestId("location")).toHaveTextContent("/training");
   expect(link).toHaveAttribute("aria-current", "page");
   expect(screen.getAllByRole("link").filter(item => item.getAttribute("aria-current") === "page")).toHaveLength(1);
   fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Training" } });
-  const result = await screen.findByRole("button", { name: /Training Log/ });
+  const result = await screen.findByRole("button", { name: /Training Sessions/ });
   fireEvent.click(result);
   expect(screen.getByTestId("location")).toHaveTextContent("/training");
 });
@@ -60,25 +60,25 @@ test.each(["admin", "barn_owner", "barn_manager", "trainer"])("existing %s write
 test.each(["horse_owner", "parent", "rider", "groom", "working_student", "veterinarian", "farrier", "service_provider", "unknown"])("%s gains no training writer destination", async role => {
   mockActor = { id: "nonwriter", role, barn_id: "barn-a", minor_status: "adult" };
   render(shell());
-  expect(screen.queryByRole("link", { name: "Training Log", hidden: true })).not.toBeInTheDocument();
-  fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Training Log" } });
+  expect(screen.queryByRole("link", { name: "Training Sessions", hidden: true })).not.toBeInTheDocument();
+  fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Training Sessions" } });
   await screen.findByTestId("global-search-empty");
-  expect(screen.queryByRole("button", { name: /Training Log/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Training Sessions/ })).not.toBeInTheDocument();
 });
 
 test("platform-only administration does not become a facility training role", async () => {
   mockActor = { id: "platform", role: "admin", platform_role: "super_admin" };
   render(shell());
-  expect(screen.queryByRole("link", { name: "Training Log", hidden: true })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Training Sessions", hidden: true })).not.toBeInTheDocument();
 });
 
 test("ordinary role change removes prior writer menu and page search", async () => {
   mockActor = { id: "person", role: "barn_manager", barn_id: "barn-a" };
   const view = render(shell());
-  fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Training Log" } });
-  expect(await screen.findByRole("button", { name: /Training Log/ })).toBeInTheDocument();
+  fireEvent.change(screen.getByTestId("global-search"), { target: { value: "Training Sessions" } });
+  expect(await screen.findByRole("button", { name: /Training Sessions/ })).toBeInTheDocument();
   mockActor = { id: "person", role: "rider", barn_id: "barn-a" };
   view.rerender(shell());
-  await waitFor(() => expect(screen.queryByRole("button", { name: /Training Log/ })).not.toBeInTheDocument());
-  expect(screen.queryByRole("link", { name: "Training Log", hidden: true })).not.toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByRole("button", { name: /Training Sessions/ })).not.toBeInTheDocument());
+  expect(screen.queryByRole("link", { name: "Training Sessions", hidden: true })).not.toBeInTheDocument();
 });

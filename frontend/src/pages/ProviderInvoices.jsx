@@ -297,7 +297,7 @@ export default function ProviderInvoices() {
     <ProviderCheckoutScope>
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="provider-invoices-page">
       <Link to="/dashboard/service-provider" className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ink mb-6 text-sm">
-        <ArrowLeft className="w-4 h-4" /> Provider center
+        <ArrowLeft className="w-4 h-4" /> Home
       </Link>
       <PageHeader
         eyebrow="Provider billing"

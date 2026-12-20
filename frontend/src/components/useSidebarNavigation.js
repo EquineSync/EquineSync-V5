@@ -27,8 +27,8 @@ export function withArrivals(sections, available) {
 
 // FF-10: group provider visits, shown only where the server says they are switched on: management organises them
 // (under Operations), the owner side signs its horses up (under My Horse or Guardian).
-export const GROUP_VISITS_ITEM = { to: "/care/group-visits", label: "Group provider visits", icon: "horse" };
-export const OWNER_GROUP_VISITS_ITEM = { to: "/owner/group-visits", label: "Group provider visits", icon: "horse" };
+export const GROUP_VISITS_ITEM = { to: "/care/group-visits", label: "Professional Visits", icon: "horse" };
+export const OWNER_GROUP_VISITS_ITEM = { to: "/owner/group-visits", label: "Professional Visits", icon: "horse" };
 
 export function withGroupVisits(sections, available, role) {
   if (!available || !sections.length) return sections;
@@ -65,9 +65,9 @@ export function withTrainingEvents(sections, available) {
   return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, TRAINING_EVENTS_ITEM] } : section));
 }
 
-// FF-16-R008: rider assessments, beside the Training Log, shown only where the
+// FF-16-R008: rider assessments, beside Training Sessions, shown only where the
 // server's rubric answers: the switch is on and the person is the barn's trainers
-// or management. Only their menus hold the Training Log; staff do not see it
+// or management. Only their menus hold Training Sessions; staff do not see it
 // (founder, 1 Nov).
 export const RIDER_ASSESSMENTS_ITEM = { to: "/rider-assessments", label: "Rider assessments", icon: "clipboard" };
 const hasTrainingLog = (section) => section.items.some((item) => item.to === "/training");
@@ -84,8 +84,8 @@ export function withRiderAssessments(sections, available) {
   });
 }
 
-// FF-16-R002/R006: practice lists, beside the Training Log, for the people who keep them (core/practice_assignments
-// _require_author: management and trainers; barn owners read the Training Log but don't keep these).
+// FF-16-R002/R006: practice lists, beside Training Sessions, for the people who keep them (core/practice_assignments
+// _require_author: management and trainers; barn owners read Training Sessions but don't keep these).
 export const RIDER_PRACTICE_ROLES = ["admin", "barn_manager", "trainer"];
 export const RIDER_PRACTICE_ITEM = { to: "/rider-practice", label: "Practice lists", icon: "clipboard" };
 

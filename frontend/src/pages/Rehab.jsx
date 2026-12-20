@@ -100,7 +100,7 @@ export default function Rehab() {
     <div data-testid="rehab-page" className="pb-20 lg:pb-8">
       <PageHeader
         eyebrow="Stall Rest & Rehab"
-        title="Today's Rehab Plan"
+        title="Rehab & Rest"
         subtitle="Hand-walking, icing and rehab sessions for every horse on restricted exercise. Every log flows through the unified care engine. Logging a session does not end stall rest or certify fitness."
         action={
           <Link
