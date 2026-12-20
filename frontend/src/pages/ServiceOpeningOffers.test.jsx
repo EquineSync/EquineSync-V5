@@ -183,12 +183,21 @@ describe("recording the contact's answer", () => {
   const answerPath = detailPath + "/interests/" + first.id + "/answer";
   const accept = "Record acceptance for Synthetic Zoe";
   const decline = "Record decline for Synthetic Zoe";
+  const stepWords = { agreement: "Agreement to sign", guardian: "Guardian to confirm", payer: "Payer to set up" };
+
+  // An answer is recorded in two steps: the record button asks, and only its confirmation sends.
+  async function answerWith(panel, name, confirmName) {
+    fireEvent.click(await panel.findByRole("button", { name }));
+    expect(api.post).not.toHaveBeenCalled();
+    fireEvent.click(panel.getByRole("button", { name: confirmName }));
+  }
 
   async function openAnswers({
     state = "offered", steps = ["agreement", "guardian", "payer"], lost = false, persists = true, refusalStatus = null, opening = board,
   } = {}) {
     const path = list + "/" + opening.id;
-    let row = { ...offered, opening_id: opening.id, state };
+    let row = { ...offered, opening_id: opening.id, state,
+      ...(state === "accepted_pending_steps" ? { acceptance: { pending_steps: steps } } : {}) };
     api.get.mockImplementation(async url => {
       if (url === list) return { data: { items: [opening] } };
       if (url !== path) throw new Error("Unexpected opening");
@@ -215,13 +224,14 @@ describe("recording the contact's answer", () => {
     ["guardian required", ["agreement", "guardian", "payer"]],
   ])("acceptance retains the place and shows exactly the server's pending steps (%s)", async (_fixture, steps) => {
     const panel = await openAnswers({ steps });
-    fireEvent.click(await panel.findByRole("button", { name: accept }));
+    await answerWith(panel, accept, "Confirm Acceptance");
     expect(await panel.findByText("Answer recorded.")).toBeInTheDocument();
     expect(api.post).toHaveBeenCalledWith(answerPath, { accepted: true }, scope);
     await refresh(panel);
     const entry = await panel.findByText("Synthetic Zoe · Accepted, pending steps");
     const pending = within(entry.closest("li")).getByRole("list", { name: "Pending steps" });
-    expect(within(pending).getAllByRole("listitem").map(item => item.textContent.toLowerCase())).toEqual(steps);
+    // In words, never the server's step codes.
+    expect(within(pending).getAllByRole("listitem").map(item => item.textContent)).toEqual(steps.map(step => stepWords[step]));
     expect(panel.getByText("Places held: 1")).toBeInTheDocument();
     expect(panel.getByText("Places free: 0")).toBeInTheDocument();
     expect(panel.queryByRole("button", { name: accept })).toBeNull();
@@ -230,7 +240,7 @@ describe("recording the contact's answer", () => {
 
   test("decline releases the place on readback", async () => {
     const panel = await openAnswers();
-    fireEvent.click(await panel.findByRole("button", { name: decline }));
+    await answerWith(panel, decline, "Confirm Decline");
     expect(await panel.findByText("Answer recorded.")).toBeInTheDocument();
     expect(api.post).toHaveBeenCalledWith(answerPath, { accepted: false }, scope);
     await refresh(panel);
@@ -241,10 +251,33 @@ describe("recording the contact's answer", () => {
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
+  test("an accepted place lists the steps it still waits on in words, not the server's codes", async () => {
+    const panel = await openAnswers({ state: "accepted_pending_steps", steps: ["agreement", "guardian", "payer", "later_step"] });
+    const entry = await panel.findByText("Synthetic Zoe · Accepted, pending steps");
+    const pending = within(entry.closest("li")).getByRole("list", { name: "Pending steps" });
+    expect(within(pending).getAllByRole("listitem").map(item => item.textContent))
+      .toEqual(["Agreement to sign", "Guardian to confirm", "Payer to set up", "Another step"]);
+  });
+
+  test.each([
+    [accept, "Record that Synthetic Zoe accepted this place?", "Confirm Acceptance"],
+    [decline, "Record that Synthetic Zoe declined this place? The place is released.", "Confirm Decline"],
+  ])("%s asks first, and Cancel sends nothing", async (name, question, confirmName) => {
+    const panel = await openAnswers();
+    fireEvent.click(await panel.findByRole("button", { name }));
+    expect(panel.getByText(question)).toBeInTheDocument();
+    expect(panel.getByRole("button", { name: confirmName })).toBeEnabled();
+    expect(panel.queryByRole("button", { name: "Withdraw offer for Synthetic Zoe" })).toBeNull();
+    fireEvent.click(panel.getByRole("button", { name: "Cancel" }));
+    expect(panel.queryByText(question)).toBeNull();
+    expect(panel.getByRole("button", { name })).toBeEnabled();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
   test("a trainer records a response on the training opening they manage", async () => {
     mockUser.role = "trainer";
     const panel = await openAnswers({ opening: training });
-    fireEvent.click(await panel.findByRole("button", { name: decline }));
+    await answerWith(panel, decline, "Confirm Decline");
     expect(await panel.findByText("Answer recorded.")).toBeInTheDocument();
     expect(api.post).toHaveBeenCalledWith(list + "/" + training.id + "/interests/" + first.id + "/answer", { accepted: false }, scope);
     expect(api.post).toHaveBeenCalledTimes(1);
@@ -271,7 +304,7 @@ describe("recording the contact's answer", () => {
 
   test.each([true, false])("lost answer acknowledgement requires same-opening readback, persisted = %s", async persists => {
     const panel = await openAnswers({ lost: true, persists });
-    fireEvent.click(await panel.findByRole("button", { name: decline }));
+    await answerWith(panel, decline, "Confirm Decline");
     expect(await panel.findByRole("alert")).toHaveTextContent(/could not confirm.*answer/i);
     expect(panel.queryByRole("button", { name: decline })).toBeNull();
     expect(panel.queryByRole("button", { name: accept })).toBeNull();
@@ -293,12 +326,12 @@ describe("withdrawing a live offer", () => {
   const confirm = "Confirm withdrawal";
   const deadline = "2090-01-16T18:30:00Z";
 
-  function fixture({ opening = board, state = "offered", lost = false, persisted = true, crossBarn = false } = {}) {
+  function fixture({ opening = board, state = "offered", lost = false, persisted = true, crossBarn = false, secondsLeft } = {}) {
     const path = list + "/" + opening.id;
     const route = path + "/interests/" + first.id + "/withdraw-offer";
     const waiting = { ...first, opening_id: opening.id, offer: null };
     const other = { ...later, opening_id: opening.id };
-    let row = { ...waiting, state, offer: { deadline } };
+    let row = { ...waiting, state, offer: { deadline }, ...(secondsLeft === undefined ? {} : { offer_seconds_left: secondsLeft }) };
     api.get.mockImplementation(async url => {
       if (url === list) return { data: { items: [opening] } };
       if (url !== path) throw new Error("Unexpected detail read");
@@ -364,6 +397,31 @@ describe("withdrawing a live offer", () => {
     const button = await start(panel);
     const now = jest.spyOn(Date, "now").mockReturnValue(Date.parse(deadline));
     try { fireEvent.click(button); } finally { now.mockRestore(); }
+    expect(panel.getByRole("alert")).toHaveTextContent(/refresh/i);
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  // The server says how long a live offer has left (offer_seconds_left); the page counts that down on its own timer,
+  // so this device's clock, right or wrong, does not decide whether the offer is still live.
+  test("an offer the server holds as live keeps its controls while this device's clock is past its deadline", async () => {
+    const ahead = jest.spyOn(Date, "now").mockReturnValue(Date.parse(deadline) + 3_600_000);
+    // A page open for hours before this read: the count starts at the read, not when the page opened.
+    const opened = jest.spyOn(performance, "now").mockReturnValue(8 * 3_600_000);
+    try {
+      const panel = await openPanel(fixture({ secondsLeft: 600 }));
+      expect(await panel.findByRole("button", { name: "Record acceptance for Synthetic Zoe" })).toBeEnabled();
+      expect(panel.getByRole("button", { name: "Record decline for Synthetic Zoe" })).toBeEnabled();
+      fireEvent.click(await start(panel));
+      expect(await panel.findByText("Offer withdrawn.")).toBeInTheDocument();
+      expect(api.post).toHaveBeenCalledTimes(1);
+    } finally { ahead.mockRestore(); opened.mockRestore(); }
+  });
+
+  test("an offer counted down past the server's seconds left sends no withdrawal, though this device's clock is early", async () => {
+    const panel = await openPanel(fixture({ secondsLeft: 5 }));
+    const button = await start(panel);
+    const elapsed = jest.spyOn(performance, "now").mockReturnValue(performance.now() + 6000);
+    try { fireEvent.click(button); } finally { elapsed.mockRestore(); }
     expect(panel.getByRole("alert")).toHaveTextContent(/refresh/i);
     expect(api.post).not.toHaveBeenCalled();
   });

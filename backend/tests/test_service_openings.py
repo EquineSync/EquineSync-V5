@@ -346,3 +346,26 @@ def test_a_trainer_cannot_answer_withdraw_or_close_a_board_opening(client, isola
                        json={"accepted": True}).status_code == 403
     assert client.post(f"/api/service-openings/{oid}/interests/{iid}/withdraw-offer", headers=trainer).status_code == 403
     assert client.post(f"/api/service-openings/{oid}/close", headers=trainer).status_code == 403
+
+
+def test_a_live_offer_says_how_long_it_has_left_on_the_servers_clock(client, isolated_app_database, enabled, monkeypatch):
+    """A screen counts a live offer down from this, not from its own clock: a device set ahead would otherwise read an
+    offer the server holds as live as lapsed, and hide the controls to answer it."""
+    seed(isolated_app_database)
+    deadline = datetime(2030, 6, 12, 12, tzinfo=timezone.utc)
+    now = deadline - timedelta(seconds=90)
+    monkeypatch.setattr(so, "_now", lambda: now)
+    oid = opening(client, capacity=3).json()["id"]
+    # One waiting interest at a time: with the clock held still, the queue's first-come order can't tell them apart.
+    timed = interest(client, oid).json()["id"]
+    assert offer(client, oid, timed, deadline=deadline.isoformat()).json()["offer_seconds_left"] == 90
+    open_ended = interest(client, oid).json()["id"]
+    assert offer(client, oid, open_ended).json()["offer_seconds_left"] is None
+    lapsing = interest(client, oid).json()["id"]
+    assert offer(client, oid, lapsing, deadline=(now + timedelta(seconds=30)).isoformat()).status_code == 200
+
+    now = now + timedelta(seconds=60)
+    rows = {row["id"]: row for row in client.get(f"/api/service-openings/{oid}", headers=MGR()).json()["others"]}
+    assert (rows[timed]["state"], rows[timed]["offer_seconds_left"]) == ("offered", 30)
+    assert (rows[open_ended]["state"], rows[open_ended]["offer_seconds_left"]) == ("offered", None)
+    assert (rows[lapsing]["state"], rows[lapsing]["offer_seconds_left"]) == ("expired", None)
