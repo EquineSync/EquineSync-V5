@@ -5,8 +5,8 @@ import { api } from "./api";
 export const CLAUSE_PAGE = "/emergency-care-clause";
 
 // The yes/no blanks, each naming the paragraph it changes. Nothing is chosen for a barn or trainer until they choose.
-// "Not listed as excluded" (paragraph 3) isn't offered until owners can list approved and excluded vets (#1588): it is
-// sent as left out, and the server refuses it.
+// "Not listed as excluded" (paragraph 3) is offered only while owners can list approved and excluded vets (#1588, the
+// read says exclude_choice_offered); otherwise it is sent as left out, and the server refuses it.
 export const CLAUSE_CHOICES = [
   { key: "alternate_contact", label: "Name the owner's alternate contact", where: "paragraphs 2 and 3" },
   { key: "include_euthanasia", label: "Include the humane-euthanasia paragraph", where: "paragraph 4" },
@@ -14,13 +14,18 @@ export const CLAUSE_CHOICES = [
   { key: "default_after_sale", label: "Use your default limit after a sale, until the new owner records instructions", where: "paragraph 8" },
   { key: "printed_copy", label: "A printed copy of the instructions counts if EquineSync is unavailable", where: "paragraph 9" },
 ];
+export const EXCLUDE_CHOICE = {
+  key: "exclude_listed_providers", label: "Another vet may be called only if the owner hasn't listed them as excluded", where: "paragraph 3",
+};
+// The choices in the clause's order: paragraph 3's sits after the alternate contact's (paragraphs 2 and 3).
+export const choicesFor = (offered) => (offered ? [CLAUSE_CHOICES[0], EXCLUDE_CHOICE, ...CLAUSE_CHOICES.slice(1)] : CLAUSE_CHOICES);
 export const APPROVER_CHOICES = [
   { key: "owner", label: "Barn owner" }, { key: "manager", label: "Barn manager" }, { key: "trainers", label: "Trainers" },
 ];
 
 export const emptyForm = () => ({
   default_approval_limit: "", default_approvers: [], reimbursement_days: "",
-  ...Object.fromEntries(CLAUSE_CHOICES.map((c) => [c.key, null])),
+  ...Object.fromEntries(choicesFor(true).map((c) => [c.key, null])),
 });
 
 export const formFrom = (blanks) => (blanks ? {
@@ -33,14 +38,16 @@ export const formFrom = (blanks) => (blanks ? {
 const amountOf = (text) => (/^\d+(\.\d{1,2})?$/.test(String(text).trim()) ? Number(text) : null);
 const daysOf = (text) => (/^\d+$/.test(String(text).trim()) ? Number(text) : null);
 
-// The blanks as the server takes them, or null while any is missing or not a valid answer.
-export const blanksFrom = (form, party) => {
+// The blanks as the server takes them, or null while any is missing or not a valid answer. Paragraph 3's choice is
+// one of them only while it is offered.
+export const blanksFrom = (form, party, excludeOffered = false) => {
   const amount = amountOf(form.default_approval_limit);
   const days = daysOf(form.reimbursement_days);
   if (!amount || amount <= 0 || !days || days < 1 || days > 365) return null;
-  if (CLAUSE_CHOICES.some((c) => typeof form[c.key] !== "boolean")) return null;
+  const choices = choicesFor(excludeOffered);
+  if (choices.some((c) => typeof form[c.key] !== "boolean")) return null;
   const out = { default_approval_limit: amount, reimbursement_days: days, exclude_listed_providers: false,
-    ...Object.fromEntries(CLAUSE_CHOICES.map((c) => [c.key, form[c.key]])) };
+    ...Object.fromEntries(choices.map((c) => [c.key, form[c.key]])) };
   if (party === "barn") {
     if (!form.default_approvers.length) return null;
     out.default_approvers = APPROVER_CHOICES.map((c) => c.key).filter((k) => form.default_approvers.includes(k));

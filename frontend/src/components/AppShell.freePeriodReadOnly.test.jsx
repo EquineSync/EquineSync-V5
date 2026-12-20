@@ -28,12 +28,12 @@ jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
 // (ROLE_GROUPS.subscriptionBilling), so the link is offered only to those who can open it.
 const WORDS = "Your free period has ended. This workspace is read-only until you choose a plan.";
 
-function open(fields, role) {
+function open(fields, role, path = "/dashboard") {
   useAuth.mockReturnValue({ loading: false, user: {
     id: "actor", role, full_name: "Synthetic actor", barn_id: "barn-a",
     onboarding_completed: true, facility_setup_complete: true, ...fields,
   } });
-  return render(<MemoryRouter initialEntries={["/dashboard"]}><AppShell /></MemoryRouter>);
+  return render(<MemoryRouter initialEntries={[path]}><AppShell /></MemoryRouter>);
 }
 
 beforeEach(() => {
@@ -75,3 +75,11 @@ test("with the switch off, or for anyone else, there is no free-period banner", 
   open({ free_period_read_only: false, payment_required: false }, "trainer");
   expect(screen.queryByTestId("free-period-read-only-banner")).not.toBeInTheDocument();
 });
+
+// PR F (the lead on #2136, 20 Dec 2026): the plan page says these words itself, with its own Choose a Plan button, so
+// the banner is left out there and only there; its link would point at the page already open.
+test.each([["/billing/subscription", false], ["/dashboard", true], ["/billing", true]])(
+  "on %s the free-period banner is shown: %s", (path, shown) => {
+    open({ free_period_read_only: true, payment_required: false }, "trainer", path);
+    expect(Boolean(screen.queryByTestId("free-period-read-only-banner"))).toBe(shown);
+  });

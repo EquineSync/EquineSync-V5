@@ -247,7 +247,7 @@ async def status(db, barn_id: str) -> Dict[str, Any]:
     recipients = await current_recipients(db, barn_id, row.get("recipient_user_ids") or [])
     missing = []
     if row.get("need_help_enabled") and not recipients:
-        missing.append("Need help is on but none of its named recipients is a current admin, manager "
+        missing.append("Need Help is on but none of its named recipients is a current admin, manager "
                        "or trainer; requests reach nobody")
     elif row.get("need_help_enabled") and len(recipients) < len(row.get("recipient_user_ids") or []):
         missing.append("Some named recipients are no longer current and will not receive requests")
@@ -333,7 +333,7 @@ def _replay(existing: Dict[str, Any], fingerprint: str):
 
 def _off_response() -> HTTPException:
     return HTTPException(409, {"code": "need_help_off",
-                               "message": "Need help is off for this barn. Record the exception on the task "
+                               "message": "Need Help is off for this barn. Record the exception on the task "
                                           "and contact your manager directly, then record that contact."})
 
 

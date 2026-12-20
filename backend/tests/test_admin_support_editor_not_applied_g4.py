@@ -141,6 +141,11 @@ async def seed(db, adapter, action):
         record, data = {"edit": (None, {"name": "After"}), "disable": ("disable", {"reason_category": "other"}),
                         "reenable": ("reenable", {})}[action]
         return "d07-barn", record, data, "barns", {"id": "d07-barn"}
+    if adapter == "admin_user_action_editor":  # G6: suspend and reactivate
+        await db.users.insert_one({"id": "d07-account", "role": "horse_owner", "role_status": "active",
+                                   "email": "account@example.test",
+                                   "account_status": "suspended" if action == "reactivate" else "active"})
+        return "d07-account", action, {}, "users", {"id": "d07-account"}
     oid = ObjectId()
     await db.support_tickets.insert_one({"_id": oid, "id": "d07-ticket", "status": "new", "internal_notes": []})
     await db.users.insert_one({"id": "d07-helper", "platform_role": "support_admin", "email": "helper@example.test"})
@@ -745,7 +750,7 @@ def test_a_proof_saved_before_the_runner_still_completes_its_receipt(_require_mo
     run_db(check)
 
 
-def test_only_the_support_and_facility_commands_run_under_their_receipt(_require_mongo, sink, calls):
+def test_only_the_support_facility_and_user_status_commands_run_under_their_receipt(_require_mongo, sink, calls):
     async def check(db):
         assert aec.ALIAS_MAP == {
             ("admin_support_editor", "status"): ("admin.portal.support.status_change", "support_ticket"),
@@ -753,7 +758,9 @@ def test_only_the_support_and_facility_commands_run_under_their_receipt(_require
             ("admin_support_editor", "notes"): ("admin.portal.support.add_note", "support_ticket"),
             ("admin_facility_editor", "edit"): ("admin.facility.updated", "facility"),
             ("admin_facility_status_editor", "disable"): ("admin.facility.disabled", "facility"),
-            ("admin_facility_status_editor", "reenable"): ("admin.facility.reenabled", "facility")}
+            ("admin_facility_status_editor", "reenable"): ("admin.facility.reenabled", "facility"),
+            ("admin_user_action_editor", "suspend"): ("admin.user.suspend", "user"),
+            ("admin_user_action_editor", "reactivate"): ("admin.user.reactivate", "user")}
         await db.users.insert_one(dict(user()))
         await db.users.insert_one({"id": "d07-applicant", "role": "horse_owner", "role_status": "pending",
                                    "account_status": "active", "email": "applicant@example.test"})

@@ -12,7 +12,8 @@ import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
-import useAdminPanelFocus from "./useAdminPanelFocus";
+import useAdminPanelFocus, { focusRecordOpener } from "./useAdminPanelFocus";
+import AdminDialog, { AdminDialogTitle, AdminLiveName, CLOSE_TARGET } from "./AdminDialog";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -26,6 +27,26 @@ export default function UserDetailDrawer(props) {
   return props.open && props.userId && user?.id ? <UserDetailBody key={key} {...props}/> : null;
 }
 
+// Its own component, outside the panel: a component made inside the panel's render would be a new one on every
+// render, so the button that opened a confirmation would be replaced before focus could come back to it.
+function ActionButton({ id, label, onClick, primary, busyAction }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={!!busyAction}
+      data-testid={`admin-user-action-${id}`}
+      className={`px-3 py-1.5 rounded-lg text-[14px] tracking-wide disabled:opacity-50 ${
+        primary
+          ? "bg-equinesync-slate text-equinesync-frost hover:bg-equinesync-graphite"
+          : "border border-equinesync-graphite/15 text-equinesync-graphite hover:bg-equinesync-frost"
+      }`}
+    >
+      {busyAction === id ? "Working…" : label}
+    </button>
+  );
+}
+
 function UserDetailBody({
   userId,
   open,
@@ -34,7 +55,7 @@ function UserDetailBody({
   busyAction,       // string | null  — currently-running action
   initialAction,
 }) {
-  const panelTitle = useAdminPanelFocus(userId);
+  const panelTitle = useAdminPanelFocus(userId, { returnFocus: false });
   const {user:actor,capture,requestConfig,locked}=useOperationalContext();
   const openedInitialAction=useRef(false);
   const [detail, setDetail] = useState(null);
@@ -92,39 +113,27 @@ function UserDetailBody({
 
   if (!open || locked) return null;
 
-  const Btn = ({ id, label, onClick, primary }) => (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={!!busyAction}
-      data-testid={`admin-user-action-${id}`}
-      className={`px-3 py-1.5 rounded-lg text-[14px] tracking-wide disabled:opacity-50 ${
-        primary
-          ? "bg-equinesync-slate text-equinesync-frost hover:bg-equinesync-graphite"
-          : "border border-equinesync-graphite/15 text-equinesync-graphite hover:bg-equinesync-frost"
-      }`}
-    >
-      {busyAction === id ? "Working…" : label}
-    </button>
-  );
-
   return (
-    <div className="fixed inset-0 z-50 flex" data-testid="admin-user-drawer">
-      <div className="flex-1 bg-equinesync-graphite/40" onClick={onClose} />
-      <aside className="w-full max-w-lg bg-white border-l border-equinesync-graphite/10 overflow-y-auto">
+    <AdminDialog testId="admin-user-drawer" className="fixed inset-0 z-50 flex" onClose={onClose}
+      backdropClassName="flex-1 bg-equinesync-graphite/40"
+      panelAs="aside" panelClassName="w-full max-w-lg bg-white border-l border-equinesync-graphite/10 overflow-y-auto"
+      initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(userId)}>
+        <AdminLiveName kind="User" name={u?.full_name || u?.email} />
         <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
             <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               User detail
             </div>
-            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
-              {u?.full_name || u?.email || userId}
-            </div>
+            <AdminDialogTitle asChild>
+              <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
+                {u?.full_name || u?.email || userId}
+              </div>
+            </AdminDialogTitle>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-equinesync-graphite/70 hover:text-equinesync-graphite"
+            className={`${CLOSE_TARGET} text-equinesync-graphite/70 hover:text-equinesync-graphite`}
             data-testid="admin-user-drawer-close"
             aria-label="Close"
           >
@@ -188,19 +197,19 @@ function UserDetailBody({
                   className="flex flex-wrap gap-2 pt-1"
                 >
                   {canFullMutate && isPending && (
-                    <Btn id="approve" label="Approve" primary onClick={() => onAction("approve")} />
+                    <ActionButton busyAction={busyAction} id="approve" label="Approve" primary onClick={() => onAction("approve")} />
                   )}
                   {canFullMutate && isPending && (
-                    <Btn id="reject" label="Reject" onClick={() => onAction("reject")} />
+                    <ActionButton busyAction={busyAction} id="reject" label="Reject" onClick={() => onAction("reject")} />
                   )}
                   {canRequestInfo && isPending && (
-                    <Btn id="request-info" label="Request info" onClick={() => onAction("request-info")} />
+                    <ActionButton busyAction={busyAction} id="request-info" label="Request info" onClick={() => onAction("request-info")} />
                   )}
                   {canFullMutate && isActive && !isSuspended && !isDeleted && (
-                    <Btn id="suspend" label="Suspend" onClick={() => onAction("suspend")} />
+                    <ActionButton busyAction={busyAction} id="suspend" label="Suspend" onClick={() => onAction("suspend")} />
                   )}
                   {canFullMutate && isSuspended && (
-                    <Btn id="reactivate" label="Reactivate" primary onClick={() => onAction("reactivate")} />
+                    <ActionButton busyAction={busyAction} id="reactivate" label="Reactivate" primary onClick={() => onAction("reactivate")} />
                   )}
                 </div>
               )}
@@ -269,7 +278,6 @@ function UserDetailBody({
             </>
           )}
         </div>
-      </aside>
-    </div>
+    </AdminDialog>
   );
 }

@@ -6,6 +6,7 @@ import pytest
 from fastapi import HTTPException
 
 from core import emergency_care_clause as clause
+from core import emergency_vet_lists as vet_lists
 
 ALL_IN = {"default_approval_limit": 1500, "default_approvers": ["owner", "manager"], "alternate_contact": True,
           "exclude_listed_providers": True, "include_euthanasia": True, "reimbursement_days": 30,
@@ -156,9 +157,10 @@ def test_a_blank_filled_in_wrongly_is_refused(change):
     assert refused.value.status_code == 422
 
 
-def test_not_listed_as_excluded_waits_for_the_vet_lists():
+def test_not_listed_as_excluded_waits_for_the_vet_lists(monkeypatch):
     """The approved table: that blank applies once the lists of approved and excluded vets (#1588) exist. Until then
-    it is never offered, is stored as left out, and a version can't take it."""
+    (CARE_EMERGENCY_VET_LISTS_ENABLED off) it is never offered, is stored as left out, and a version can't take it."""
+    monkeypatch.delenv(vet_lists.ENV, raising=False)
     assert clause.validate("barn", {**ALL_IN, "exclude_listed_providers": False})["exclude_listed_providers"] is False
     without = {k: v for k, v in ALL_IN.items() if k != "exclude_listed_providers"}
     assert clause.validate("barn", without)["exclude_listed_providers"] is False
@@ -196,3 +198,22 @@ def test_the_hash_names_the_exact_words():
     assert first == clause.sha256(*_render("barn", dict(ALL_IN)))
     assert first != clause.sha256(*_render("barn", {**ALL_IN, "reimbursement_days": 31}))
     assert first != clause.sha256(*_render("trainer", {k: v for k, v in ALL_IN.items() if k != "default_approvers"}))
+
+
+def test_with_the_vet_lists_on_not_listed_as_excluded_may_be_chosen(monkeypatch):
+    """#1588: once owners can list approved and excluded vets (CARE_EMERGENCY_VET_LISTS_ENABLED on), paragraph 3's
+    blank is a choice like the others: true is taken and its words are in the clause, false and left out store false.
+    The words were always in the approved template, so TEMPLATE_VERSION does not change; the hash follows the words."""
+    monkeypatch.setenv(vet_lists.ENV, "1")
+    chosen = clause.validate("barn", ALL_IN)
+    assert chosen["exclude_listed_providers"] is True
+    assert clause.render("barn", chosen)[1][2].endswith("licensed veterinarian not listed as excluded.")
+    assert clause.validate("barn", VALID)["exclude_listed_providers"] is False
+    without = {k: v for k, v in ALL_IN.items() if k != "exclude_listed_providers"}
+    assert clause.validate("barn", without)["exclude_listed_providers"] is False
+    trainers = {k: v for k, v in ALL_IN.items() if k != "default_approvers"}
+    assert clause.validate("trainer", trainers)["exclude_listed_providers"] is True
+    with pytest.raises(HTTPException) as refused:
+        clause.validate("barn", {**ALL_IN, "exclude_listed_providers": "yes"})
+    assert refused.value.status_code == 422
+    assert clause.TEMPLATE_VERSION == "2026-12-20"

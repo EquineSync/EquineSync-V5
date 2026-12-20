@@ -77,7 +77,7 @@ test.each(MENUS_WITH_OPENINGS.flatMap((name) => [
   await settled();
   for (const header of screen.queryAllByRole("button", { expanded: false })) await userEvent.click(header);
   expect(screen.getAllByRole("link").length).toBeGreaterThan(5);
-  expect(screen.queryByRole("link", { name: "Service openings" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Service Openings" })).not.toBeInTheDocument();
   expect(hrefs(screen.getAllByRole("link", { hidden: true }))).not.toContain(OPENINGS);
   // The search box reads this list as it stands (AppShell.jsx), so the item may not be in it.
   expect(getRoleNavigation(mockActor).flatMap((section) => section.items.map((item) => item.to))).not.toContain(OPENINGS);
@@ -91,8 +91,8 @@ test.each([["admin", "Inventory"], ["barn_manager", "Inventory"], ["trainer", "B
     await waitFor(() => expect(hrefs(screen.getAllByRole("link", { hidden: true }))).toContain(OPENINGS));
     for (const header of screen.queryAllByRole("button", { expanded: false })) await userEvent.click(header);
     const names = screen.getAllByRole("link").map((link) => link.textContent.trim());
-    expect(names.filter((label) => label === "Service openings")).toHaveLength(1);
-    expect(names[names.indexOf("Service openings") - 1]).toBe(before);
+    expect(names.filter((label) => label === "Service Openings")).toHaveLength(1);
+    expect(names[names.indexOf("Service Openings") - 1]).toBe(before);
   });
 
 test("two menus on one page ask about Service openings once between them, and a read that failed is asked again", async () => {

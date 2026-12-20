@@ -34,8 +34,9 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, NamedTuple, Optional
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -258,16 +259,22 @@ def refuse_support_only(before: Before, *, new_status: str, new_age: Any, new_bi
         raise HTTPException(403, SUPPORT_ONLY)   # an age alone can't place the birthday: it may be within the year
 
 
+def _accounts(rider: Dict[str, Any]) -> List[str]:
+    """The accounts a rider row names (its own account fields and the paying account), whose trainer-client links make
+    a trainer the rider's own."""
+    from core.minor_communication import _RIDER_USER_FIELDS
+    return sorted({str(rider[f]) for f in _RIDER_USER_FIELDS if f != "id" and rider.get(f)}
+                  | ({str(rider["account_user_id"])} if rider.get("account_user_id") else set()))
+
+
 async def rider_trainer_ids(db, rider: Dict[str, Any]) -> set:
     """The trainers whose own rider this is: its current trainer (``trainer_id``), and every trainer with an active
     trainer-client link with an account the rider names, in the rider's barn. One rule for each reader: a trainer's
     age correction (trainer_may_correct) and, kept to those still current trainers of the rider's barn, who sees a
     family's shared event spending limit (core/training_event_costs.trainers_who_see, FF-36-R006)."""
     from core import trainer_clients
-    from core.minor_communication import _RIDER_USER_FIELDS
     found = {str(rider["trainer_id"])} if rider.get("trainer_id") else set()
-    accounts = sorted({str(rider[f]) for f in _RIDER_USER_FIELDS if f != "id" and rider.get(f)}
-                      | ({str(rider["account_user_id"])} if rider.get("account_user_id") else set()))
+    accounts = _accounts(rider)
     if accounts:
         links = await db[trainer_clients.LINKS].find(
             {"client_user_id": {"$in": accounts}, "live": True, "state": trainer_clients.ACTIVE,
@@ -301,6 +308,139 @@ def write_guard(rider: Dict[str, Any], scope: Dict[str, Any]) -> Dict[str, Any]:
     """The update filter: ``scope`` (the row's id, and the barn filter for a barn role) plus every guarded field as read
     (absent stays absent), so a change between the check and the write matches nothing."""
     return {**scope, **{key: rider[key] if key in rider else {"$exists": False} for key in guarded_fields()}}
+
+
+# --- The correction record (FF-43-R004 PR 3d; core/corrections.py) ---------------------------------------------------
+# Both routes write one, the barn's and support's rider route (recorded as barn_age by its target: the owner's answer 6,
+# #1672), with IDENTITY_FEATURES=audit_context and correction_record_barn_age both on. The rider's change and its record
+# are then stored in one transaction, or neither is, and both required_action rows name the record under the action id
+# the record carries. The record keeps field names only: the old and new age and date stay in the audit rows' metadata,
+# so a minor's date is stored once. Either switch off: nothing here runs, and both routes write as before.
+
+RECORD_KIND = "barn_age"
+# The rider row's age fields a correction can change, in the order a record names them. Support's mark that it set the
+# date (core/birthdate_corrections.SUPPORT_SET_FIELD) says who set it, not the age, so it isn't one of them.
+RECORD_FIELDS = ("age", "birthdate", "minor_status", "account_user_id")
+NOT_SAVED = {"code": "age_correction_not_saved", "message": "The age correction wasn't saved. Try again."}
+UNCONFIRMED = {"code": "age_correction_unconfirmed",
+               "message": "The age correction may have been saved. Check the rider's age before you save it again."}
+
+
+def records_on() -> bool:
+    """Whether a correction writes its record: the kind's switch and audit_context both on."""
+    from core import corrections as records
+    return records.kind_enabled(RECORD_KIND)
+
+
+def changed_fields(rider: Dict[str, Any], update: Dict[str, Any]) -> List[str]:
+    """The age fields whose stored value this correction changes."""
+    return [field for field in RECORD_FIELDS if field in update and rider.get(field) != update[field]]
+
+
+async def _trainer_link(db, trainer_id: str, rider: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The trainer's active trainer-client link with an account the rider names, in the rider's barn, as
+    rider_trainer_ids counts them; the first by id when there are several, so the same one is named each time."""
+    from core import trainer_clients
+    accounts = _accounts(rider)
+    if not accounts:
+        return None
+    return await db[trainer_clients.LINKS].find_one(
+        {"client_user_id": {"$in": accounts}, "live": True, "state": trainer_clients.ACTIVE,
+         "barn_id": rider.get("barn_id"), "trainer_user_id": trainer_id}, {"_id": 0, "id": 1}, sort=[("id", 1)])
+
+
+async def barn_authority(db, user: Dict[str, Any], rider: Dict[str, Any]) -> Dict[str, Any]:
+    """What allowed a barn role's correction, as refuse_if_not_theirs checks it (the owner's answer 5, #1672): a trainer
+    named on the rider (``trainer_id``) by their barn role, ``trainer``; a trainer who reaches the rider through an
+    active trainer-client link by that link's id; any other staff role by its role. Read once, before the intent row:
+    a trainer with neither by then (the link ended after the check) is refused 403. A link that ends after this read,
+    before the commit, isn't caught, as the check itself doesn't catch it (routes/care.py), and the record names the
+    link that allowed the correction when it was checked."""
+    from core import barn_scope
+    role = barn_scope.role_of(user)
+    uid = str(user.get("id") or "")
+    if role != "trainer" or (uid and str(rider.get("trainer_id") or "") == uid):
+        return {"kind": "barn_role", "ref": role}
+    link = await _trainer_link(db, uid, rider)
+    if link is None:
+        raise HTTPException(403, TRAINER_REFUSED)
+    return {"kind": "trainer_link", "ref": link.get("id")}
+
+
+def record_plan(user: Dict[str, Any], rider: Dict[str, Any], update: Dict[str, Any], reason: str,
+                authority: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    """With the switches on (the caller checks records_on): the record of this correction, built and checked before
+    anything is written, and the audit context naming it. A record names the rider row's age fields whose value
+    changes (support's route included, for a row with no age of its own: the route is a correction). When none does
+    (the same age saved again, support's retry of a move to 18 or over that waits, or a support correction of the
+    rider's student profile alone), there is no record, since a barn_age record names a rider row; the context then
+    names who acted alone, and the profile's change stays in the audit rows' metadata. A record that can't be
+    completed raises core.corrections.CorrectionRecordInvalid (503), with nothing written."""
+    from core import corrections as records
+    fields = changed_fields(rider, update)
+    if not fields:
+        return None, {"authority": dict(authority)}
+    record = records.build(kind=RECORD_KIND, target={"resource_type": "rider", "id": rider["id"],
+                                                     "barn_id": rider.get("barn_id")},
+                           fields=fields, before=None, after=None, reason={"text": reason}, user=user,
+                           authority=authority, audit_action_id=uuid.uuid4().hex)
+    return record, {"authority": dict(authority), "after": records.audit_reference(record)}
+
+
+async def apply_with_record(db, guard: Dict[str, Any], ops: Dict[str, Any], record: Dict[str, Any]) -> bool:
+    """The barn's correction of the row and its record in one transaction, as apply_support writes support's: both or
+    neither. False when the row changed after it was read (nothing written). A store error is raised unchanged, for
+    not_stored to settle."""
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+
+    from core import corrections as records
+
+    async def execute(session):
+        row = await db.riders.update_one(guard, ops, session=session)
+        if row.matched_count != 1:
+            raise _Changed()
+        await records.write(db, record, session=session)
+
+    try:
+        async with await db.client.start_session() as session:
+            await session.with_transaction(execute, read_concern=ReadConcern("snapshot"),
+                                           write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+    except _Changed:
+        return False
+    return True
+
+
+class NotStored(Exception):
+    """A correction and its record the store didn't take: raised out of the required_action block once its outcome row
+    is written, then answered 503 with ``detail`` (answered_if_not_stored)."""
+
+    def __init__(self, detail: Dict[str, str]):
+        super().__init__(detail["code"])
+        self.detail = detail
+
+
+def not_stored(act, error: Exception) -> NotStored:
+    """A store error from a correction's transaction. Unless its commit's answer was lost (the driver's
+    UnknownTransactionCommitResult), the transaction ended unapplied: nothing was stored, so the outcome row says
+    ``failed`` and the answer "wasn't saved". A lost answer may have been applied: ``uncertain``, and the answer says
+    so. Logged with the error's class and code, never its message."""
+    name = f"{type(error).__name__} code={getattr(error, 'code', None)}"
+    if getattr(error, "has_error_label", lambda _label: False)("UnknownTransactionCommitResult"):
+        logger.error("rider age correction not confirmed (%s)", name)
+        return NotStored(UNCONFIRMED)
+    act.no_effect()
+    logger.error("rider age correction not saved (%s)", name)
+    return NotStored(NOT_SAVED)
+
+
+@asynccontextmanager
+async def answered_if_not_stored():
+    """Around a correction's required_action block: NotStored, raised out of it, is answered 503."""
+    try:
+        yield
+    except NotStored as failure:
+        raise HTTPException(503, failure.detail) from None
 
 
 # --- EquineSync support's correction of a rider record (founder 23-1: "Support only") --------------------------------
@@ -413,11 +553,14 @@ class _Changed(Exception):
     """A guarded write matched nothing: the record changed after it was read."""
 
 
-async def apply_support(db, rider: Dict[str, Any], change: Dict[str, Any]) -> bool:
+async def apply_support(db, rider: Dict[str, Any], change: Dict[str, Any], *,
+                        record: Optional[Dict[str, Any]] = None) -> bool:
     """The rider row, its profile when the change touches it, and that profile's adulthood case, in one transaction,
     each guarded on what was read: either all change or none (False: one of them changed meanwhile). What a correction
-    back to a minor undid is left in change["undone"]. Raises adulthood.CaseCompleting while a completion runs."""
+    back to a minor undid is left in change["undone"]. Raises adulthood.CaseCompleting while a completion runs.
+    ``record``, the correction's record (record_plan), is written in the same transaction."""
     from core import adulthood
+    from core import corrections as records
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
     from core.minor_safety import STUDENT_PROFILE_COLLECTION
@@ -435,6 +578,8 @@ async def apply_support(db, rider: Dict[str, Any], change: Dict[str, Any]) -> bo
             change["undone"] = await adulthood.case_after_correction(
                 db, change["profile"]["record"], birthdate=change["update"]["birthdate"], band=change["minor_status"],
                 rider_id=rider["id"], session=session)
+        if record is not None:
+            await records.write(db, record, session=session)
 
     try:
         async with await db.client.start_session() as session:

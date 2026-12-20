@@ -9,7 +9,7 @@ import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Card, PageHeader } from "../components/Primitives";
 import {
-  APPROVER_CHOICES, CLAUSE_CHOICES, SAVE_UNCONFIRMED, basedOnOf, blanksFrom, formFrom, noAnswer, notHere, previewClause, readMine,
+  APPROVER_CHOICES, SAVE_UNCONFIRMED, basedOnOf, blanksFrom, choicesFor, formFrom, noAnswer, notHere, previewClause, readMine,
   refusalOf, sameBlanks, saveClause, savedElsewhere,
 } from "../lib/emergencyCareClause";
 import { fmtDate } from "../lib/api";
@@ -42,7 +42,11 @@ export default function EmergencyCareClause() {
   useEffect(() => { load(); }, []);
 
   const party = mine?.party;
-  const blanks = useMemo(() => (party ? blanksFrom(form, party) : null), [form, party]);
+  // #1588: paragraph 3's choice, while owners can list approved and excluded vets. A version saved with it stands when
+  // the lists are switched off; saving a new one then leaves it out, and the page says so.
+  const excludeOffered = mine?.exclude_choice_offered === true;
+  const excludeDropped = !excludeOffered && mine?.current?.blanks?.exclude_listed_providers === true;
+  const blanks = useMemo(() => (party ? blanksFrom(form, party, excludeOffered) : null), [form, party, excludeOffered]);
   // The same blanks on the same wording: nothing to save. New approved wording makes a new version from the same blanks.
   const unchanged = Boolean(mine?.current) && sameBlanks(blanks, mine.current.blanks)
     && mine.current.template_version === mine.template_version;
@@ -155,7 +159,7 @@ export default function EmergencyCareClause() {
           </fieldset>
         )}
         <div className="mt-4 space-y-3">
-          {CLAUSE_CHOICES.map((c) => (
+          {choicesFor(excludeOffered).map((c) => (
             <fieldset key={c.key} data-testid={`clause-choice-${c.key}`}>
               <legend className="text-[15px] text-equine-ivory">{c.label} <span className="text-equine-inkMuted text-sm">({c.where})</span></legend>
               <div className="flex gap-4 mt-1">
@@ -169,6 +173,12 @@ export default function EmergencyCareClause() {
             </fieldset>
           ))}
         </div>
+        {excludeDropped && (
+          <p className="text-sm text-equine-inkMuted mt-3" data-testid="emergency-care-clause-exclude-dropped">
+            Your current version says another vet may be called only if not listed as excluded. Saving a new version leaves
+            that out, because owners can't list approved and excluded vets right now.
+          </p>
+        )}
         </fieldset>
       </Card>
 

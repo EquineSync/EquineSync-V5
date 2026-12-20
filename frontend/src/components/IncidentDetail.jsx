@@ -11,14 +11,33 @@ import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { StatusPill } from "./Primitives";
 import { can } from "../lib/permissions";
-import { authorizationSummary, effectiveAuthorization } from "./EmergencyVetAuthorizationCard";
+import { VET_LISTS, authorizationSummary, effectiveAuthorization, vetLine as listedVet } from "./EmergencyVetAuthorizationCard";
 import SpecialistReportsPanel from "./SpecialistReportsPanel";
+import VetDisclaimerGate from "./VetDisclaimerGate";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px]";
 const when = (iso) => (iso ? `${fmtDate(iso)} ${fmtTime(iso)}` : "");
 const humanize = (v) => String(v || "").replace(/_/g, " ");
 // backend/core/barn_scope.BARN_STAFF_ROLES
 const BARN_STAFF_ROLES = new Set(["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"]);
+
+// The owner's emergency vet instructions, read where the vet decision is made.
+const vetLine = (authorization) => (
+  <div className={`text-sm mb-2 rounded-lg px-2.5 py-2 ${authorization.authorized ? "bg-equine-sage/10 text-equine-ivory" : "bg-equine-clay/10 text-equine-ivory"}`} data-testid="incident-vet-authorization">
+    <span className="text-equine-inkMuted">Vet authorization: </span>{authorizationSummary(authorization)}{authorization.preferred_vet ? ` · ${authorization.preferred_vet}${authorization.preferred_vet_phone ? ` ${authorization.preferred_vet_phone}` : ""}` : ""}
+  </div>
+);
+// #1588: the owner's approved vets, and the vets never to call, whenever stored. They are part of the instructions in
+// force, so they show behind the same disclaimer as the line above.
+const vetLists = (authorization) => VET_LISTS.map((l) => (authorization[l.key]?.length ? (
+  <div key={l.key} className={`text-sm mb-2 rounded-lg px-2.5 py-2 text-equine-ivory ${l.id === "excluded" ? "bg-equine-clay/10" : "bg-equine-soft"}`}
+    data-testid={`incident-${l.id}-vets`}>
+    <span className="text-equine-inkMuted">{l.staff}: </span>{authorization[l.key].map(listedVet).join("; ")}
+  </div>
+) : null));
+// #1588: instructions on file and in force. The authorization is read through effectiveAuthorization, which reads a
+// lapsed one as not set.
+export const instructionsInForce = (authorization) => Boolean(authorization?.set);
 
 export default function IncidentDetail({ incidentId, onChanged }) {
   const { user } = useAuth();
@@ -86,11 +105,16 @@ export default function IncidentDetail({ incidentId, onChanged }) {
       <div className="lg:col-span-3"><CareEditorStatus editor={editor} /></div>
       <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4" data-testid="incident-emergency-contacts">
         <div className="label-eyebrow mb-2 flex items-center gap-2"><Phone className="w-3.5 h-3.5" /> Who to call</div>
-        {data.horse_id && authorization && (
-          <div className={`text-sm mb-2 rounded-lg px-2.5 py-2 ${authorization.authorized ? "bg-equine-sage/10 text-equine-ivory" : "bg-equine-clay/10 text-equine-ivory"}`} data-testid="incident-vet-authorization">
-            <span className="text-equine-inkMuted">Vet authorization: </span>{authorizationSummary(authorization)}{authorization.preferred_vet ? ` · ${authorization.preferred_vet}${authorization.preferred_vet_phone ? ` ${authorization.preferred_vet_phone}` : ""}` : ""}
-          </div>
-        )}
+        {/* #1588: instructions in force show once the person has agreed to the Authorization Record's disclaimer. Here,
+            where people look for a number to ring, the pop-up opens only from its button. With none in force (none on
+            file, or lapsed) the line is a safety direction, reach the owner, and shows without asking. */}
+        {data.horse_id && authorization && (instructionsInForce(authorization) ? (
+          <VetDisclaimerGate testid="incident-vet-disclaimer" auto={false}
+            frame={(inner) => <div className="text-sm mb-2 rounded-lg px-2.5 py-2 bg-equine-soft/60" data-testid="incident-vet-authorization-gated">{inner}</div>}>
+            {vetLine(authorization)}
+            {vetLists(authorization)}
+          </VetDisclaimerGate>
+        ) : vetLine(authorization))}
         {data.emergency_contacts.length === 0 ? (
           <div className="text-sm text-equine-inkMuted">No emergency contacts recorded for this barn. Add them under Communication → Emergency Contacts.</div>
         ) : data.emergency_contacts.map((c) => (

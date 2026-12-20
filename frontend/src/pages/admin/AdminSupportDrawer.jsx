@@ -13,7 +13,8 @@ import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
 import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
-import useAdminPanelFocus from "./useAdminPanelFocus";
+import useAdminPanelFocus, { focusRecordOpener } from "./useAdminPanelFocus";
+import AdminDialog, { AdminDialogTitle, CLOSE_TARGET } from "./AdminDialog";
 
 const STATUSES = ["new", "in_progress", "waiting", "resolved"];
 
@@ -25,7 +26,7 @@ const formatTs = (iso) => {
 
 export default function AdminSupportDrawer(props) { return props.open ? <AdminSupportBody key={props.ticketRef} {...props}/> : null; }
 function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
-  const panelTitle = useAdminPanelFocus(ticketRef);
+  const panelTitle = useAdminPanelFocus(ticketRef, { returnFocus: false });
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
@@ -67,21 +68,24 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
   const ticket = editor.locked ? null : data?.ticket;
 
   return (
-    <div className="fixed inset-0 z-50 flex" data-testid="admin-support-drawer">
-      <div className="flex-1 bg-equinesync-graphite/40" onClick={()=>editor.guardLeave(onClose)} />
-      <aside className="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto">
+    <AdminDialog testId="admin-support-drawer" className="fixed inset-0 z-50 flex" onClose={()=>editor.guardLeave(onClose)}
+      backdropClassName="flex-1 bg-equinesync-graphite/40"
+      panelAs="aside" panelClassName="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto"
+      initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(ticketRef)}>
         <CareEditorStatus editor={editor} /><CareEditorStatus editor={assignment} /><CareEditorStatus editor={statusEditor} />
         <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
             <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               Support ticket
             </div>
-            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
-              {ticket?.subject || ticketRef}
-            </div>
+            <AdminDialogTitle asChild>
+              <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
+                {ticket?.subject || ticketRef}
+              </div>
+            </AdminDialogTitle>
           </div>
           <button type="button" onClick={()=>editor.guardLeave(onClose)}
-                  className="text-equinesync-graphite/70 hover:text-equinesync-graphite"
+                  className={`${CLOSE_TARGET} text-equinesync-graphite/70 hover:text-equinesync-graphite`}
                   data-testid="admin-support-drawer-close" aria-label="Close">
             <X className="w-4 h-4" />
           </button>
@@ -202,7 +206,6 @@ function AdminSupportBody({ ticketRef, open, onClose, onMutated }) {
             </>
           )}
         </div>
-      </aside>
-    </div>
+    </AdminDialog>
   );
 }

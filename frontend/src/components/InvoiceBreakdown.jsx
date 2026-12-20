@@ -1,5 +1,5 @@
 import React from "react";
-import { money } from "../lib/api";
+import { invoiceDollars } from "../lib/invoiceFinancialProjection";
 
 const Row = ({ label, value, muted }) => (
   <div className="flex items-center justify-between">
@@ -14,15 +14,15 @@ const Row = ({ label, value, muted }) => (
  */
 export const InvoiceBreakdown = ({ invoiceId, subtotal, discount, taxRate, taxAmount, total, totalLabel = "Total" }) => (
   <div className="mt-3 space-y-1.5 text-sm" data-testid={`invoice-breakdown-${invoiceId}`}>
-    <Row label="Subtotal" value={money(subtotal)} />
-    {discount > 0 && <Row label="Discount" value={`− ${money(discount)}`} muted />}
+    <Row label="Subtotal" value={invoiceDollars(subtotal)} />
+    {discount > 0 && <Row label="Discount" value={`− ${invoiceDollars(discount)}`} muted />}
     {taxAmount > 0 && (
-      <Row label={`Tax${taxRate ? ` (${taxRate}%)` : ""}`} value={money(taxAmount)} muted />
+      <Row label={`Tax${taxRate ? ` (${taxRate}%)` : ""}`} value={invoiceDollars(taxAmount)} muted />
     )}
     <div className="flex items-center justify-between pt-1.5 border-t border-equine-hairline">
       <span className="font-semibold text-equine-ink">{totalLabel}</span>
       <span className="font-display text-lg text-equine-ink" data-testid={`invoice-total-${invoiceId}`}>
-        {money(total)}
+        {invoiceDollars(total)}
       </span>
     </div>
   </div>

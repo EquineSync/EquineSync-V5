@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { LINK_TYPES, MAX_LINKS, linkLabel } from "./disputeWords";
 import useFocusMoves from "./useFocusMoves";
 
@@ -45,22 +45,37 @@ export const cleanLinks = (rows) => rows
 
 export function LinksEditor({ value, onChange, disabled, testid }) {
   const set = (index, patch) => onChange(value.map((row, i) => (i === index ? { ...row, ...patch } : row)));
+  // Remove can take the row it is in off the page, and the browser then drops focus to the page. Focus goes to the row
+  // now in that place, or the one before it, or to Link a record once no row is left.
+  const kinds = useRef([]);
+  const add = useRef(null);
+  const after = useRef(null);
+  useLayoutEffect(() => {
+    if (after.current === null) return;
+    const to = after.current;
+    after.current = null;
+    (to < 0 ? add.current : kinds.current[to])?.focus();
+  });
+  const remove = (index) => {
+    after.current = value.length > 1 ? Math.min(index, value.length - 2) : -1;
+    onChange(value.filter((_, i) => i !== index));
+  };
   return (
     <div className="grid gap-2" data-testid={testid}>
       {value.map((row, index) => (
         <div key={index} className="flex gap-2 items-center">
-          <select className={`${FIELD} !w-48`} value={row.type} disabled={disabled} aria-label="Kind of record"
+          <select ref={(node) => { kinds.current[index] = node; }} className={`${FIELD} !w-48`} value={row.type} disabled={disabled} aria-label="Kind of record"
             onChange={(event) => set(index, { type: event.target.value })} data-testid={`${testid}-type-${index}`}>
             {LINK_TYPES.map(([type, label]) => <option key={type} value={type}>{label}</option>)}
           </select>
           <input className={FIELD} value={row.id} maxLength={120} disabled={disabled} aria-label="Record reference"
             onChange={(event) => set(index, { id: event.target.value })} data-testid={`${testid}-id-${index}`} />
           <button type="button" className="text-sm underline text-equine-inkMuted" disabled={disabled}
-            onClick={() => onChange(value.filter((_, i) => i !== index))}>Remove</button>
+            onClick={() => remove(index)}>Remove</button>
         </div>
       ))}
       {value.length < MAX_LINKS && (
-        <button type="button" className="text-sm underline text-equine-inkMuted justify-self-start" disabled={disabled}
+        <button ref={add} type="button" className="text-sm underline text-equine-inkMuted justify-self-start" disabled={disabled}
           onClick={() => onChange([...value, { type: LINK_TYPES[0][0], id: "" }])} data-testid={`${testid}-add`}>
           Link a record
         </button>

@@ -9,7 +9,8 @@ import { X, History } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
-import useAdminPanelFocus from "./useAdminPanelFocus";
+import useAdminPanelFocus, { focusRecordOpener } from "./useAdminPanelFocus";
+import AdminDialog, { AdminDialogTitle, CLOSE_TARGET } from "./AdminDialog";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -18,7 +19,7 @@ const formatTs = (iso) => {
 };
 
 export default function AdminAuditLogDrawer({ auditRef, open, onClose }) {
-  const panelTitle = useAdminPanelFocus(auditRef);
+  const panelTitle = useAdminPanelFocus(auditRef, { returnFocus: false });
   const [row, setRow] = useState(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
@@ -36,20 +37,23 @@ export default function AdminAuditLogDrawer({ auditRef, open, onClose }) {
   if (!open) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex" data-testid="admin-audit-log-drawer">
-      <div className="flex-1 bg-equinesync-graphite/40" onClick={onClose} />
-      <aside className="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto">
+    <AdminDialog testId="admin-audit-log-drawer" className="fixed inset-0 z-50 flex" onClose={onClose}
+      backdropClassName="flex-1 bg-equinesync-graphite/40"
+      panelAs="aside" panelClassName="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto"
+      initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(auditRef)}>
         <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
             <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               Audit row · read-only
             </div>
-            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
-              {row?.action || auditRef}
-            </div>
+            <AdminDialogTitle asChild>
+              <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
+                {row?.action || auditRef}
+              </div>
+            </AdminDialogTitle>
           </div>
           <button type="button" onClick={onClose}
-                  className="text-equinesync-graphite/70 hover:text-equinesync-graphite"
+                  className={`${CLOSE_TARGET} text-equinesync-graphite/70 hover:text-equinesync-graphite`}
                   data-testid="admin-audit-log-drawer-close" aria-label="Close">
             <X className="w-4 h-4" />
           </button>
@@ -117,7 +121,6 @@ export default function AdminAuditLogDrawer({ auditRef, open, onClose }) {
             </>
           )}
         </div>
-      </aside>
-    </div>
+    </AdminDialog>
   );
 }

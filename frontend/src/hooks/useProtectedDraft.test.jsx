@@ -640,10 +640,11 @@ test("a restored draft whose session stopped writing still asks once a field is 
 // the queued command as `submission`, with no state (CareLedgerTab). The server refuses to discard a stored copy
 // holding any submission (recovery_submission_unresolved), so the hook refuses first, in words that fit, and sends
 // nothing. Submitting again stays open: for the daily check it re-sends the same command.
-let handoffSubmit;
+let handoffSubmit, handoffCanSubmit = true;
 function HandoffForm({ leave }) {
   const [value, setValue] = useState({ text: "" });
-  const draft = useProtectedDraft({ adapter: "care_daily_check", value, onRestore: setValue, onSubmit: handoffSubmit });
+  const draft = useProtectedDraft({ adapter: "care_daily_check", value, onRestore: setValue, onSubmit: handoffSubmit,
+    canSubmit: handoffCanSubmit });
   return <><input aria-label="Private input" value={value.text}
     onChange={(e) => setValue({ ...value, text: e.target.value })} />
     <button onClick={() => draft.guardLeave(leave).catch(() => {})}>Leave</button></>;
@@ -653,8 +654,9 @@ const AWAITING_HANDOFF = { text: KEPT, submission: { id: "check-1", kind: "daily
 const NOT_QUEUED = "This draft holds an action that is not yet queued to send. Submit it again (the same details are "
   + "used) or save the draft. It can't be deleted until then.";
 const UNRESOLVED = "A submitted action has an unresolved outcome. Reconcile it before deleting this draft.";
-const deleteDraftOf = async (saved, hasId) => {
+const deleteDraftOf = async (saved, hasId, canSubmit = true) => {
   const leave = jest.fn();
+  handoffCanSubmit = canSubmit;
   handoffSubmit = jest.fn(async () => true);
   mockOpen = async () => ({ restored: true, value: saved });
   render(<InputRecoveryProvider><HandoffForm leave={leave} /></InputRecoveryProvider>);
@@ -694,4 +696,16 @@ test("Delete draft for a submission whose outcome is not known is refused with t
   expect(leave).not.toHaveBeenCalled();
   expect(session.discard).not.toHaveBeenCalled();
   expect(screen.getByRole("alertdialog")).toHaveTextContent(UNRESOLVED);
+});
+
+// The held check (#1700): a daily check whose command this device already sent or dismissed can't be sent again, so
+// its form says it can't submit. Delete draft is still refused, and its words don't send the person to Submit.
+const NOT_SENDABLE = "This draft holds an action that can't be sent again from here. Stay to review it. It can't be "
+  + "deleted until then.";
+test("Delete draft for a held action the form can't submit is refused with words that don't offer Submit", async () => {
+  const { leave, session } = await deleteDraftOf(AWAITING_HANDOFF, true, false);
+  expect(leave).not.toHaveBeenCalled();
+  expect(session.discard).not.toHaveBeenCalled();
+  expect(screen.getByRole("alertdialog")).toHaveTextContent(NOT_SENDABLE);
+  expect(screen.getByRole("button", { name: "Submit changes" })).toBeDisabled();
 });
