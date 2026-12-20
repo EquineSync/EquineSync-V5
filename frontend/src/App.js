@@ -372,15 +372,6 @@ function App() {
             <Route path="/monitoring-proof" element={<MonitoringProof />} />
             {/* FF-45-R005: the guardian's bell notice (core/testimonial_consents.py) links here; the consents are on Settings. */}
             <Route path="/me/testimonial-consents" element={<Navigate to="/settings#testimonial-consents" replace />} />
-            <Route
-              path="/horse-transfers"
-              element={
-                <Protected>
-                  {/* A guardian's link can sit on anyone's account: the page shows each person only what's theirs. */}
-                  <PaymentGate>{permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}</PaymentGate>
-                </Protected>
-              }
-            />
 
             {/* Admin Portal (Admin-1) — own shell + platform_role gate.
                 Namespace is /admin/portal/* (NOT /admin/*) so it never
@@ -468,6 +459,8 @@ function App() {
               <Route path="/horses/:id" element={permit(<HorseProfile />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
               <Route path="/my-horses" element={permit(<OwnerHorses />, OWNER_HORSE_LIST_ROLES)} />
               <Route path="/my-horses/care" element={permit(<OwnerHorses care />, OWNER_HORSE_ROLES)} />
+              {/* A guardian's link can sit on anyone's account: the page shows each person only what's theirs. */}
+              <Route path="/horse-transfers" element={permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])} />
               <Route path="/my-horses/training" element={permit(<OwnerHorses purpose="training" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/training/:horseId" element={permit(<OwnerCareLedger purpose="training" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/health" element={permit(<OwnerHorses purpose="health" />, OWNER_HORSE_ROLES)} />
