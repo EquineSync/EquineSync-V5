@@ -1,0 +1,397 @@
+"""Free-period slice 2: an account a platform administrator sets up with a free period, its set-password link, and the
+link sent again (routes/admin_billing_actions.py, core/admin_setup.py).
+
+The design on #1928 (7648275355), the lead's answer to it (7648678475) and the lead's answers on #1670 (7881200950):
+- ``POST /admin/billing/free-periods/set-up`` creates the account (a facility as a barn owner on a barn plan, a trainer
+  on a trainer plan) with no usable password, gives it the free period on its own workspace, and mails it a link to
+  set its password, valid ``ADMIN_SETUP_LINK_TTL_HOURS`` (default 168; only the set-up passes it).
+- The account is recorded ``signup_source: "admin_setup"``, which the paywall gate reads as it reads a sign-up.
+- "No usable password" is the hash itself: ``core/admin_setup.MARKER`` and hex, which bcrypt cannot read, so signing in
+  fails as a wrong password does. A password set through a reset token while the hash still carries it verifies the
+  address, in the same write.
+- ``POST /admin/billing/free-periods/{id}/set-up-link`` sends a new link while the holder is a set-up account, not
+  deleted, with the marker still in place; the older link stops working. Otherwise 409.
+- Both spend the outbound-invite cap's ``admin_setup`` kind, with no barn: a refused send answers 429 and sends nothing.
+
+Real Mongo. The admin billing router alone for the routes; the real app for sign-in and the password-reset pages.
+"""
+from __future__ import annotations
+
+import asyncio
+import importlib
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+import uuid
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from core import audit
+from core.billing_workspace import personal_workspace_id
+from core.mongo import mongo_client_kwargs
+from privileged_session_support import proven_verdict
+
+SUPER = {"id": "sa-1", "role": "admin", "barn_id": "hq", "email": "sa-1@equinesync.test",
+         "platform_role": "super_admin", "_privileged_session": proven_verdict()}
+OTHER_SUPER = {**SUPER, "id": "sa-9"}
+BILLING_ADMIN = {**SUPER, "id": "ba-1", "platform_role": "billing_admin"}
+STALE_STEP_UP = {**SUPER, "id": "sa-2", "_privileged_session": proven_verdict(step_up=False)}
+TAKEN = {"id": "taken-1", "email": "taken@example.com", "full_name": "Already Here", "role": "barn_owner",
+         "workspace": "private", "email_verified": True}
+WHY = "Pilot facility, free through the spring"
+SET_UP = "/api/admin/billing/free-periods/set-up"
+NOW = datetime(2026, 12, 14, 12, 0, tzinfo=timezone.utc)
+END = datetime(2027, 3, 1, 17, 0, tzinfo=timezone.utc)
+END_TEXT = "2027-03-01T17:00:00Z"
+FACILITY = {"full_name": "Spring Meadow Farm", "email": "Owner@Spring-Meadow.com", "kind": "facility",
+            "plan_tier_code": "starter_barn", "ends_at": END_TEXT, "reason": WHY}
+TRAINER = {"full_name": "Robin Trainer", "email": "robin@trainers.com", "kind": "trainer",
+           "plan_tier_code": "trainer_lesson_15", "ends_at": END_TEXT, "reason": WHY}
+
+
+def setup_module_of():
+    return importlib.import_module("core.admin_setup")
+
+
+class Clock:
+    def __init__(self, at: datetime):
+        self.at = at
+
+    def __call__(self) -> datetime:
+        return self.at
+
+
+@pytest.fixture
+def on_mongo(mongo_url, _require_mongo, monkeypatch):
+    from motor.motor_asyncio import AsyncIOMotorClient
+    import mailer
+    monkeypatch.setattr(audit, "_state", deepcopy(audit._state))
+    monkeypatch.setenv("FINANCE_FEATURES", "free_period")
+    monkeypatch.setenv("APP_BASE_URL", "https://app.example.test")
+    for name in ("IDENTITY_FEATURES", "PAYWALL_GATE_DISABLED", "ADMIN_SETUP_LINK_TTL_HOURS", "RENDER_SERVICE_ID",
+                 "RECOVERY_FRONTEND_ORIGIN", "RECOVERY_FRONTEND_SERVICE_ID", "OUTBOUND_INVITE_ADDRESS_CAP",
+                 "OUTBOUND_INVITE_PERSON_CAP"):
+        monkeypatch.delenv(name, raising=False)
+
+    def run(scenario, user=SUPER, at=NOW, answer=None):
+        clock = Clock(at)
+        monkeypatch.setattr(importlib.import_module("core.free_periods"), "now", clock)
+        mail = []
+
+        async def deliver(*, to, subject, template, variables, base="_base", **kwargs):
+            mail.append({"to": to, "subject": subject, "template": template, "variables": dict(variables),
+                         "html": mailer.render(template, variables, base=base)})
+            return answer(len(mail)) if answer else {"status": "sent", "id": f"msg_{len(mail)}"}
+        monkeypatch.setattr(mailer, "send", deliver)
+
+        async def go():
+            client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
+            db = client["es_free_period_set_up_" + uuid.uuid4().hex]
+            monkeypatch.setattr(audit, "db", db)
+            try:
+                from core import tenancy
+                await tenancy.ensure_barn_id_index(db)
+                await db.users.insert_one(dict(TAKEN, barn_id=personal_workspace_id(TAKEN)))
+                from routes.admin_billing_actions import build_router
+                who = {"user": user}
+
+                async def current():
+                    return dict(who["user"])
+                app = FastAPI()
+                app.include_router(build_router(db=db, get_current_user=current), prefix="/api")
+                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
+                    api.clock, api.who, api.mail = clock, who, mail
+                    await scenario(db, api)
+            finally:
+                await client.drop_database(db.name)
+                client.close()
+        asyncio.run(go())
+    return run
+
+
+def code(response):
+    return response.json()["detail"]["code"]
+
+
+def link_token(message):
+    import re
+    from urllib.parse import parse_qs, urlsplit
+    for href in re.findall(r'href="([^"]+)"', message["html"]):
+        url = urlsplit(href)
+        if url.path == "/reset-password":
+            return parse_qs(url.query)["token"][0]
+    pytest.fail("no set-password link in the message")
+
+
+async def reset_tokens(db, user_id):
+    return await db.auth_tokens.find({"user_id": user_id, "purpose": "password_reset"}, {"_id": 0}).to_list(50)
+
+
+# --- the set-up --------------------------------------------------------------------------------------------------
+
+def test_a_facility_is_set_up_as_a_barn_owner_with_a_free_barn_plan_and_a_link_to_set_its_password(on_mongo):
+    async def scenario(db, api):
+        answer = await api.post(SET_UP, json=FACILITY)
+        assert answer.status_code == 200, answer.text
+        body = answer.json()
+        person = await db.users.find_one({"email": "owner@spring-meadow.com"}, {"_id": 0})
+        assert person is not None, "the address is stored in lower case, as sign-up stores it"
+        assert (person["role"], person["role_status"], person["signup_source"], person["workspace"]) == (
+            "barn_owner", "active", "admin_setup", "private")
+        assert person["barn_id"] == personal_workspace_id(person)
+        assert (person["membership_tier"], person["subscription_plan_code"]) == ("starter_barn", "starter_barn")
+        assert person["email_verified"] is False and person["full_name"] == "Spring Meadow Farm"
+        assert person["password_hash"].startswith(setup_module_of().MARKER)
+        row = await db.subscriptions.find_one({"id": body["free_period"]["id"]}, {"_id": 0})
+        assert (row["barn_id"], row["owner_user_id"], row["plan_tier_code"], row["billing_provider"]) == (
+            person["barn_id"], person["id"], "starter_barn", "comped")
+        assert row["free_period_ends_at"] == row["current_period_end"] == "2027-03-01T17:00:00.000000+00:00"
+        assert body["account"] == {"id": person["id"], "email": "owner@spring-meadow.com", "link_sent": True}
+        steps = await db.billing_actions.find({"subscription_id": row["id"]}, {"_id": 0}).to_list(10)
+        assert [s["action"] for s in steps] == ["free_period.set_up"]
+        [message] = api.mail
+        assert (message["to"], message["subject"], message["template"]) == (
+            "owner@spring-meadow.com", "Your EquineSync account is ready", "admin_setup")
+        html = message["html"]
+        assert "Set Your Password" in html and "Set Password" in html
+        assert ("The EquineSync team has set up an account for you, with a free Starter Barn plan until "
+                "Mar 1, 2027, 5:00 PM UTC. Choose a password to sign in.") in html
+        assert "This link is valid for <strong" in html and "7 days" in html
+        assert 'If it expires, choose "Forgot your password?" on the sign-in page to get a new one.' in html
+        assert "If you weren't expecting this, you can ignore this email; nothing is charged." in html
+        [token] = await reset_tokens(db, person["id"])
+        lifetime = datetime.fromisoformat(token["expires_at"]) - datetime.fromisoformat(token["created_at"])
+        assert abs(lifetime - timedelta(hours=168)) < timedelta(minutes=1), lifetime
+        assert link_token(message)
+    on_mongo(scenario)
+
+
+def test_a_trainer_is_set_up_on_a_trainer_plan_on_their_own_workspace(on_mongo):
+    async def scenario(db, api):
+        answer = await api.post(SET_UP, json=TRAINER)
+        assert answer.status_code == 200, answer.text
+        person = await db.users.find_one({"email": "robin@trainers.com"}, {"_id": 0})
+        assert (person["role"], person["signup_source"], person["subscription_plan_code"]) == (
+            "trainer", "admin_setup", "trainer_lesson_15")
+        row = await db.subscriptions.find_one({"id": answer.json()["free_period"]["id"]}, {"_id": 0})
+        assert (row["barn_id"], row["owner_user_id"], row["plan_tier_code"]) == (
+            personal_workspace_id(person), person["id"], "trainer_lesson_15")
+        assert "with a free Trainer + Lesson Program - 15 Participants plan until" in api.mail[0]["html"]
+    on_mongo(scenario)
+
+
+def test_the_link_lasts_the_set_ups_own_setting_and_an_ordinary_reset_keeps_its_own(on_mongo, monkeypatch):
+    from core import config
+    assert config.admin_setup_link_ttl_hours({}) == 168
+    assert config.admin_setup_link_ttl_hours({"ADMIN_SETUP_LINK_TTL_HOURS": "24"}) == 24
+    assert config.password_reset_ttl_hours({"ADMIN_SETUP_LINK_TTL_HOURS": "24"}) == 1
+    monkeypatch.setenv("ADMIN_SETUP_LINK_TTL_HOURS", "24")
+
+    async def scenario(db, api):
+        assert (await api.post(SET_UP, json=TRAINER)).status_code == 200
+        person = await db.users.find_one({"email": "robin@trainers.com"}, {"_id": 0})
+        [token] = await reset_tokens(db, person["id"])
+        lifetime = datetime.fromisoformat(token["expires_at"]) - datetime.fromisoformat(token["created_at"])
+        assert abs(lifetime - timedelta(hours=24)) < timedelta(minutes=1)
+        assert ">1 day<" in api.mail[0]["html"]
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("kind,plan", [("facility", "trainer_no_lesson"), ("trainer", "advanced_barn"),
+                                       ("facility", "individual_owner"), ("trainer", "free")])
+def test_a_plan_of_the_other_kind_or_no_free_period_plan_is_refused_and_nothing_is_written(on_mongo, kind, plan):
+    async def scenario(db, api):
+        answer = await api.post(SET_UP, json={**FACILITY, "kind": kind, "plan_tier_code": plan})
+        assert answer.status_code == 422, answer.text
+        assert code(answer) in ("free_period_plan", "free_period_set_up_plan")
+        assert await db.users.count_documents({"signup_source": "admin_setup"}) == 0
+        assert await db.subscriptions.count_documents({}) == 0 and api.mail == []
+    on_mongo(scenario)
+
+
+def test_an_address_that_already_has_an_account_is_refused_whatever_its_case(on_mongo):
+    async def scenario(db, api):
+        answer = await api.post(SET_UP, json={**FACILITY, "email": "Taken@Example.com"})
+        assert answer.status_code == 409 and code(answer) == "free_period_set_up_account_exists", answer.text
+        assert "POST /api/admin/billing/free-periods" in answer.json()["detail"]["message"]
+        assert await db.users.count_documents({}) == 1 and api.mail == []
+    on_mongo(scenario)
+
+
+def test_an_end_the_grant_refuses_is_refused_here_too(on_mongo):
+    async def scenario(db, api):
+        answer = await api.post(SET_UP, json={**FACILITY, "ends_at": "2026-12-14T11:00:00Z"})
+        assert answer.status_code == 422 and code(answer) == "free_period_end_not_future"
+        assert await db.users.count_documents({}) == 1 and api.mail == []
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("who,status", [(BILLING_ADMIN, 403), (STALE_STEP_UP, 403)], ids=["billing_admin", "stale"])
+def test_only_a_super_admin_with_step_up_sets_one_up(on_mongo, who, status):
+    async def scenario(db, api):
+        answer = await api.post(SET_UP, json=FACILITY)
+        assert answer.status_code == status, answer.text
+        assert await db.users.count_documents({}) == 1 and api.mail == []
+    on_mongo(scenario, user=who)
+
+
+def test_with_the_switch_off_neither_route_exists(on_mongo, monkeypatch):
+    async def scenario(db, api):
+        monkeypatch.setenv("FINANCE_FEATURES", "")
+        assert (await api.post(SET_UP, json=FACILITY)).status_code == 404
+        assert (await api.post("/api/admin/billing/free-periods/comp_x/set-up-link")).status_code == 404
+    on_mongo(scenario)
+
+
+def test_the_person_budget_refuses_the_next_set_up_with_429_and_writes_and_sends_nothing(on_mongo, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")       # the suite runs with it off; the cap spends only when on
+    monkeypatch.setenv("OUTBOUND_INVITE_PERSON_CAP", "1")
+
+    async def scenario(db, api):
+        assert (await api.post(SET_UP, json=FACILITY)).status_code == 200
+        answer = await api.post(SET_UP, json=TRAINER)
+        assert answer.status_code == 429, answer.text
+        assert answer.json()["detail"]["code"] == "invitation_mail_limit"
+        assert await db.users.count_documents({"email": "robin@trainers.com"}) == 0
+        assert len(api.mail) == 1
+        api.who["user"] = OTHER_SUPER       # the budget is the administrator's own
+        assert (await api.post(SET_UP, json=TRAINER)).status_code == 200
+    on_mongo(scenario)
+
+
+def test_a_link_the_mail_service_refuses_leaves_the_account_says_so_and_gives_the_budget_back(on_mongo, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("OUTBOUND_INVITE_PERSON_CAP", "1")
+
+    async def scenario(db, api):
+        answer = await api.post(SET_UP, json=FACILITY)
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["account"]["link_sent"] is False
+        assert await db.users.count_documents({"email": "owner@spring-meadow.com"}) == 1
+        # Nothing was mailed, so the administrator's one send is given back: the next set-up is not refused.
+        assert (await api.post(SET_UP, json=TRAINER)).status_code == 200
+    on_mongo(scenario, answer=lambda n: {"status": "error"} if n == 1 else {"status": "sent", "id": "m"})
+
+
+# --- the link sent again -----------------------------------------------------------------------------------------
+
+def link_route(row_id):
+    return f"/api/admin/billing/free-periods/{row_id}/set-up-link"
+
+
+def test_the_link_is_sent_again_and_the_older_one_stops_working(on_mongo):
+    async def scenario(db, api):
+        first = (await api.post(SET_UP, json=FACILITY)).json()
+        answer = await api.post(link_route(first["free_period"]["id"]))
+        assert answer.status_code == 200, answer.text
+        assert answer.json()["account"]["link_sent"] is True
+        assert len(api.mail) == 2 and api.mail[1]["template"] == "admin_setup"
+        tokens = await reset_tokens(db, first["account"]["id"])
+        assert sorted(t["used"] for t in tokens) == [False, True]
+        from core.password_reset_sessions import reset_sessions
+        from fastapi import HTTPException
+        with pytest.raises(HTTPException):
+            await reset_sessions(db, link_token(api.mail[0]), "$2b$12$" + "x" * 53, datetime.now(timezone.utc))
+        steps = await db.billing_actions.find({"subscription_id": first["free_period"]["id"]}, {"_id": 0}).to_list(10)
+        assert [s["action"] for s in steps] == ["free_period.set_up", "free_period.set_up_link"]
+    on_mongo(scenario)
+
+
+def test_no_link_is_sent_once_a_password_is_set_or_to_an_account_not_set_up_here(on_mongo):
+    async def scenario(db, api):
+        first = (await api.post(SET_UP, json=FACILITY)).json()
+        from core.password_reset_sessions import reset_sessions
+        await reset_sessions(db, link_token(api.mail[0]), "$2b$12$" + "y" * 53, datetime.now(timezone.utc))
+        answer = await api.post(link_route(first["free_period"]["id"]))
+        assert answer.status_code == 409 and code(answer) == "free_period_set_up_link_not_needed", answer.text
+        granted = await api.post("/api/admin/billing/free-periods", json={
+            "plan_tier_code": "starter_barn", "user_id": "taken-1", "ends_at": END_TEXT, "reason": WHY})
+        assert granted.status_code == 200, granted.text
+        answer = await api.post(link_route(granted.json()["free_period"]["id"]))
+        assert answer.status_code == 409 and code(answer) == "free_period_set_up_link_not_needed"
+        assert (await api.post(link_route("comp_nowhere"))).status_code == 404
+        assert len(api.mail) == 1
+    on_mongo(scenario)
+
+
+def test_the_address_budget_refuses_a_link_sent_again_with_429_and_the_older_link_still_works(on_mongo, monkeypatch):
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setenv("OUTBOUND_INVITE_ADDRESS_CAP", "1")
+
+    async def scenario(db, api):
+        first = (await api.post(SET_UP, json=FACILITY)).json()
+        answer = await api.post(link_route(first["free_period"]["id"]))
+        assert answer.status_code == 429 and answer.json()["detail"]["code"] == "invitation_mail_limit", answer.text
+        assert len(api.mail) == 1
+        assert [t["used"] for t in await reset_tokens(db, first["account"]["id"])] == [False]
+    on_mongo(scenario)
+
+
+def test_the_record_says_whether_its_holder_still_has_to_set_a_password(on_mongo):
+    async def scenario(db, api):
+        first = (await api.post(SET_UP, json=FACILITY)).json()
+        record = (await api.get(f"/api/admin/billing/free-periods/{first['free_period']['id']}")).json()
+        assert record["set_up_link_pending"] is True
+        from core.password_reset_sessions import reset_sessions
+        await reset_sessions(db, link_token(api.mail[0]), "$2b$12$" + "z" * 53, datetime.now(timezone.utc))
+        record = (await api.get(f"/api/admin/billing/free-periods/{first['free_period']['id']}")).json()
+        assert record["set_up_link_pending"] is False
+    on_mongo(scenario)
+
+
+# --- the marker, the reset pages and sign-in (the real app) ---------------------------------------------------------
+
+def _set_up_account(db, email="setup-person@example.com", verified=False):
+    person = {"id": "setup-" + uuid.uuid4().hex[:8], "email": email, "full_name": "Set Up Person",
+              "role": "trainer", "role_status": "active", "workspace": "private", "signup_source": "admin_setup",
+              "email_verified": verified, "password_hash": setup_module_of().marker_hash(),
+              "membership_tier": "trainer_no_lesson", "subscription_plan_code": "trainer_no_lesson",
+              "created_at": "2026-12-14T12:00:00+00:00"}
+    person["barn_id"] = personal_workspace_id(person)
+    db.users.insert_one(dict(person))
+    return person
+
+
+def test_the_marker_is_a_hash_bcrypt_cannot_read_and_no_deletion_mark():
+    marker = setup_module_of()
+    first, second = marker.marker_hash(), marker.marker_hash()
+    assert first.startswith(marker.MARKER) and first != second
+    assert marker.is_marked(first) and not marker.is_marked("!" + "a" * 64) and not marker.is_marked(None)
+    from core.auth import verify_pwd
+    assert verify_pwd("anything", first) is False
+
+
+def test_signing_in_to_a_set_up_account_fails_as_a_wrong_password_does(client, isolated_app_database):
+    person = _set_up_account(isolated_app_database)
+    from core.auth import hash_pwd
+    isolated_app_database.users.insert_one({"id": "plain-1", "email": "plain@example.com", "role": "trainer",
+                                            "password_hash": hash_pwd("right-password-1"), "email_verified": True})
+    marked = client.post("/api/auth/login", json={"email": person["email"], "password": "whatever-it-is"})
+    wrong = client.post("/api/auth/login", json={"email": "plain@example.com", "password": "not-the-password"})
+    assert marked.status_code == wrong.status_code and marked.status_code < 500, marked.text
+    assert marked.json()["detail"] == wrong.json()["detail"]
+
+
+def test_forgot_password_mails_a_set_up_account_and_its_link_verifies_the_address(
+        client, isolated_app_database, recovery_inbox):
+    person = _set_up_account(isolated_app_database)
+    assert client.post("/api/auth/forgot-password", json={"email": person["email"]}).status_code == 200
+    token = recovery_inbox(person["email"], "/reset-password")
+    answer = client.post("/api/auth/reset-password", json={"token": token, "new_password": "a-new-password-1"})
+    assert answer.status_code == 200, answer.text
+    row = isolated_app_database.users.find_one({"id": person["id"]})
+    assert row["email_verified"] is True
+    assert not setup_module_of().is_marked(row["password_hash"])
+
+
+def test_an_ordinary_reset_leaves_an_unverified_account_unverified(client, isolated_app_database, recovery_inbox):
+    from core.auth import hash_pwd
+    isolated_app_database.users.insert_one({"id": "plain-2", "email": "plain2@example.com", "role": "trainer",
+                                            "password_hash": hash_pwd("old-password-1"), "email_verified": False,
+                                            "workspace": "private"})
+    assert client.post("/api/auth/forgot-password", json={"email": "plain2@example.com"}).status_code == 200
+    token = recovery_inbox("plain2@example.com", "/reset-password")
+    answer = client.post("/api/auth/reset-password", json={"token": token, "new_password": "a-new-password-2"})
+    assert answer.status_code == 200, answer.text
+    assert isolated_app_database.users.find_one({"id": "plain-2"})["email_verified"] is False

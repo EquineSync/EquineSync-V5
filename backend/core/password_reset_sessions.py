@@ -11,6 +11,7 @@ from pymongo.errors import PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
+from core import admin_setup
 from core.auth_tokens import PURPOSE_PASSWORD_RESET, _hash
 from core.session_epochs import MAX_EPOCH, RESET_MARKER, epoch_query, proof_epoch
 
@@ -67,11 +68,16 @@ async def reset_sessions(db, raw_token, password_hash, now):
             {"$set": {"used": True, "used_at": stamp}}, session=session)
         if claimed.matched_count != 1:
             invalid()
+        which = {"_id": user["_id"], **expected}
+        fields = {"password_hash": password_hash, RESET_MARKER: current + 1, "mfa_trusted_devices": []}
+        if admin_setup.is_marked(user.get("password_hash")):
+            # An account a platform administrator set up, given its first password through a link mailed to its
+            # address: that proves the address (the lead on #1670, 7881200950, point 2). Keyed on the marker this
+            # read, which is in the write's filter, so the two cannot drift apart.
+            which["password_hash"] = user["password_hash"]
+            fields["email_verified"] = True
         changed = await db.users.update_one(
-            {"_id": user["_id"], **expected},
-            {"$set": {"password_hash": password_hash, RESET_MARKER: current + 1,
-                      "mfa_trusted_devices": []},
-             "$inc": {"session_version": 1}}, session=session)
+            which, {"$set": fields, "$inc": {"session_version": 1}}, session=session)
         if changed.matched_count != 1:
             invalid()
         await db.auth_tokens.update_many(

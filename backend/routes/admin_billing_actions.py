@@ -64,14 +64,14 @@ import asyncio
 import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Literal, Optional, Sequence
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 import logging
 
 import stripe
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, EmailStr, Field, field_validator
 from pymongo.errors import DuplicateKeyError
 
 from core import admin_action_claims as claims
@@ -339,6 +339,17 @@ class FreePeriodGrantBody(BaseModel):
     plan_tier_code: str = Field(..., min_length=1, max_length=40)
     user_id: Optional[str] = Field(None, min_length=1, max_length=120)
     barn_id: Optional[str] = Field(None, min_length=1, max_length=120)
+    ends_at: str = Field(..., min_length=1, max_length=64)
+    reason: str = Field(..., min_length=10, max_length=500)
+
+
+class FreePeriodSetUpBody(BaseModel):
+    """An account set up with a free period (free-period slice 2): a facility as a barn owner on a barn plan, or a
+    trainer on a trainer plan. ``ends_at`` is a UTC instant, as the grant takes it."""
+    full_name: str = Field(..., min_length=1, max_length=120)
+    email: EmailStr
+    kind: Literal["facility", "trainer"]
+    plan_tier_code: str = Field(..., min_length=1, max_length=40)
     ends_at: str = Field(..., min_length=1, max_length=64)
     reason: str = Field(..., min_length=10, max_length=500)
 
@@ -3570,7 +3581,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # reads a row's end whatever it says.
 
     _FREE_PERIOD_ACTIONS = ("free_period.grant", "free_period.extend", "free_period.shorten", "free_period.reopen",
-                            "free_period.end")
+                            "free_period.end", "free_period.set_up", "free_period.set_up_link")
     # POST /comps/{id}/end ends any comp row, a free period's included, and records comp.end: its history shows it.
     _FREE_PERIOD_HISTORY = _FREE_PERIOD_ACTIONS + ("comp.end",)
     _FREE_PERIOD_HISTORY_SHOWN = 500
@@ -3790,6 +3801,152 @@ def build_router(*, db, get_current_user) -> APIRouter:
             act.note(plan_tier_code=tier, barn_id=target["barn_id"], ends_at=ends_at)
         return {"ok": True, "free_period": await _free_period_answer(row, at), "action": entry, **act.summary()}
 
+    class _AddressTaken(Exception):
+        """Raised inside the set-up's transaction: an account with the address was made meanwhile."""
+
+    def _address_taken() -> None:
+        _refuse(409, "free_period_set_up_account_exists",
+                "An account already uses this address. Give it a free period with POST "
+                "/api/admin/billing/free-periods instead.")
+
+    @router.post("/admin/billing/free-periods/set-up")
+    async def set_up_free_period(body: FreePeriodSetUpBody, request: Request, user=Depends(get_current_user)):
+        """Set up an account with a free period (free-period slice 2; the design on #1928 and the lead's answers):
+        a facility as a barn owner on a barn plan, a trainer on a trainer plan, with no usable password, recorded as
+        a sign-up the paywall gate reads (``signup_source: "admin_setup"``). The free period goes on the account's own
+        workspace, and a link to set its password is mailed to it (core/admin_setup.py). Behind
+        FINANCE_FEATURES=free_period."""
+        _free_period_switch()
+        _require_comp_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        from core import admin_setup, outbound_invites
+        from core.barn_joining import signup_workspace_fields
+        from core.entitlements import plan_by_code
+        at = free_periods.now()
+        tier = body.plan_tier_code.strip().lower()
+        if tier not in free_periods.PLANS:
+            _refuse(422, "free_period_plan",
+                    "A free period is a barn plan (" + ", ".join(sorted(free_periods.BARN_PLANS)) + ") or a trainer "
+                    "plan (" + ", ".join(sorted(free_periods.TRAINER_PLANS)) + ").")
+        family = free_periods.BARN_PLANS if body.kind == "facility" else free_periods.TRAINER_PLANS
+        if tier not in family:
+            _refuse(422, "free_period_set_up_plan",
+                    f"A {body.kind} is set up on a {'barn' if body.kind == 'facility' else 'trainer'} plan ("
+                    + ", ".join(sorted(family)) + ").")
+        end = _checked_end(body.ends_at, at)
+        email = body.email.strip().lower()
+        if await db.users.find_one({"email": email}, {"_id": 0, "id": 1}):
+            _address_taken()
+        # Before anything is written: a refused send writes and sends nothing (the lead, point 6).
+        claim = await outbound_invites.spend(db, actor=user, barn_id=None, address=email,
+                                             kind=admin_setup.INVITE_KIND)
+        now = _now_iso()
+        person = {
+            "id": str(uuid.uuid4()), "email": email, "full_name": body.full_name.strip(),
+            "role": "barn_owner" if body.kind == "facility" else "trainer", "role_status": "active",
+            # No usable password: the hash itself says so (core/admin_setup.py).
+            "password_hash": admin_setup.marker_hash(), "email_verified": False,
+            "membership_tier": tier, "subscription_plan_code": tier,
+            "subscription_customer_type": body.kind, "subscription_status": "pending_payment",
+            "trial_used": False, "signup_source": admin_setup.SIGNUP_SOURCE, "created_at": now,
+            "set_up_by": user.get("id"),
+        }
+        person.update(signup_workspace_fields(person))   # its own workspace, as sign-up gives
+        target = {"barn_id": person["barn_id"], "barn": None, "person": {k: v for k, v in person.items()
+                                                                          if k != "password_hash"},
+                  "owner_user_id": person["id"]}
+        ends_at = free_periods.stored(end)
+        row = comped_plans.comp_row(barn_id=target["barn_id"], owner_user_id=person["id"], tier=tier,
+                                    snapshot=await comped_plans._plan_snapshot(db, tier), admin=user,
+                                    reason=body.reason, now=now)
+        row.update({free_periods.FIELD: ends_at, "current_period_end": ends_at})
+        link_sent = False
+        try:
+            async with audit.required_action(
+                action="admin.billing.free_period.set_up", user=user, request=request, resource_type="subscription",
+                resource_id=row["id"],
+                metadata={"plan_tier_code": tier, "kind": body.kind, "barn_id": target["barn_id"],
+                          "owner_user_id": person["id"], "ends_at": ends_at, "reason": body.reason},
+            ) as act:
+                act.effect_started()  # R-420-02: the writes below are the effect
+                entry = _ledger("free_period.set_up", row, previous=None, ends_at=ends_at, reason=body.reason,
+                                act=act, user=user, now=now)
+
+                async def set_up_and_record(session):
+                    # One transaction: the account, its free period, the account records and the ledger row, or none.
+                    if await db.users.find_one({"email": email}, {"_id": 1}, session=session):
+                        raise _AddressTaken()
+                    await db.users.insert_one(dict(person), session=session)
+                    await comped_plans.apply_grant(db, target=target, row=row, session=session, expected=None)
+                    await db.billing_actions.insert_one(dict(entry), session=session)
+
+                try:
+                    await comped_plans.run_recorded(db, set_up_and_record, ledger_id=entry["id"], act=act)
+                except comped_plans.WriteUnconfirmed:
+                    raise comped_plans.unconfirmed_answer()
+                except _AddressTaken:
+                    act.outcome_override, act.status_override = "refused", 409
+                    act.note(reason_code="free_period_set_up_account_exists")
+                    _address_taken()
+                except comped_plans.PointerMoved:
+                    act.outcome_override, act.status_override = "refused", 409
+                    act.note(reason_code="comp_pointer_moved")
+                    return JSONResponse(status_code=409, content={"detail": {
+                        "code": "comp_pointer_moved",
+                        "message": "The new account's workspace changed while it was being set up; check it and "
+                                   "try again."}})
+                link_sent = await admin_setup.send_link(db, person, plan_name=plan_by_code(tier)["name"], ends_at=end)
+                act.note(plan_tier_code=tier, owner_user_id=person["id"], ends_at=ends_at, link_sent=link_sent)
+        finally:
+            if not link_sent:
+                await outbound_invites.release(db, claim)   # nothing was mailed: a failure never counts
+        return {"ok": True, "free_period": await _free_period_answer(row, at),
+                "account": {"id": person["id"], "email": email, "link_sent": link_sent},
+                "action": entry, **act.summary()}
+
+    @router.post("/admin/billing/free-periods/{subscription_id}/set-up-link")
+    async def send_set_up_link_again(subscription_id: str, request: Request, user=Depends(get_current_user)):
+        """Mail a new set-password link to a free period's holder that was set up here and has not set a password
+        (core/admin_setup.link_pending). The older link stops working. Once a password is set, 409: the sign-in
+        page's "Forgot your password?" serves them as anyone. Behind FINANCE_FEATURES=free_period."""
+        _free_period_switch()
+        _require_comp_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
+        from core import admin_setup, outbound_invites
+        from core.entitlements import plan_by_code
+        row = await _free_period_row(subscription_id)
+        person = await db.users.find_one({"id": row.get("owner_user_id")}, {"_id": 0}) if row.get(
+            "owner_user_id") else None
+        if not admin_setup.link_pending(person):
+            _refuse(409, "free_period_set_up_link_not_needed",
+                    "No set-up link is needed: this free period's holder was not set up here, or has already set a "
+                    "password. They can choose \"Forgot your password?\" on the sign-in page.")
+        end = free_periods.parse_end(row.get(free_periods.FIELD)) or free_periods.now()
+        claim = await outbound_invites.spend(db, actor=user, barn_id=None, address=person["email"],
+                                             kind=admin_setup.INVITE_KIND)
+        now = _now_iso()
+        link_sent = False
+        try:
+            async with audit.required_action(
+                action="admin.billing.free_period.set_up_link", user=user, request=request,
+                resource_type="subscription", resource_id=row["id"],
+                metadata={"owner_user_id": person["id"], "barn_id": row.get("barn_id")},
+            ) as act:
+                act.effect_started()
+                await admin_setup.void_links(db, person["id"])   # the older link stops working
+                link_sent = await admin_setup.send_link(db, person, plan_name=plan_by_code(row["plan_tier_code"])[
+                    "name"], ends_at=end)
+                entry = _ledger("free_period.set_up_link", row, previous=row.get(free_periods.FIELD),
+                                ends_at=row.get(free_periods.FIELD), reason="Set-up link sent again", act=act,
+                                user=user, now=now)
+                await db.billing_actions.insert_one(dict(entry))
+                act.note(owner_user_id=person["id"], link_sent=link_sent)
+        finally:
+            if not link_sent:
+                await outbound_invites.release(db, claim)
+        return {"ok": True, "account": {"id": person["id"], "email": person["email"], "link_sent": link_sent},
+                "action": entry, **act.summary()}
+
     @router.post("/admin/billing/free-periods/{subscription_id}/end-date")
     async def move_free_period_end(subscription_id: str, body: FreePeriodEndDateBody, request: Request,
                                    user=Depends(get_current_user)):
@@ -3943,8 +4100,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # last action, could otherwise be the one left out without a word).
         history = await db.billing_actions.find(query, {"_id": 0}).sort(
             [("created_at", 1), ("_id", 1)]).to_list(_FREE_PERIOD_HISTORY_SHOWN + 1)
+        from core import admin_setup
+        holder = await db.users.find_one(
+            {"id": row["owner_user_id"]}, {"_id": 0, "signup_source": 1, "password_hash": 1, "account_status": 1,
+                                           "deleted_at": 1}) if row.get("owner_user_id") else None
         return {"free_period": await _free_period_answer(row, at), "history": history[:_FREE_PERIOD_HISTORY_SHOWN],
-                "history_complete": len(history) <= _FREE_PERIOD_HISTORY_SHOWN}
+                "history_complete": len(history) <= _FREE_PERIOD_HISTORY_SHOWN,
+                # Whether its holder was set up here and has still to set a password: the screen offers the link
+                # again only then (only the answer is sent, never the hash).
+                "set_up_link_pending": admin_setup.link_pending(holder)}
 
     @router.get("/admin/billing/free-periods")
     async def list_free_periods(state: Optional[str] = None, cursor: Optional[str] = None,
