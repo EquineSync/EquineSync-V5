@@ -64,10 +64,12 @@ class CommandEvidenceUnavailable(Exception):
 
 
 class CommandNotApplied(Exception):
-    """Server-only, detached confirmed-seal assertion; always re-read by owner."""
-    def __init__(self, witness):
+    """Server-only, detached confirmed-seal assertion; always re-read by owner. ``cause``: why, where the refusal
+    showed it (NOT_APPLIED_CAUSES); any other value is dropped."""
+    def __init__(self, witness, *, cause=None):
         super().__init__("command not applied")
         self._witness_json = json.dumps(_not_applied_witness(witness), sort_keys=True, allow_nan=False)
+        self.cause = cause if cause in NOT_APPLIED_CAUSES else None
 
     @property
     def witness(self):
@@ -98,6 +100,24 @@ _NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Submit it again."
 # messages by their exact text (useRegisteredEditor.js) and holds the action on any other.
 _NOT_APPLIED_REASONS = {"intent_refused": _NOT_APPLIED_MESSAGE, "refused_before_write": MODULE_NOT_APPLIED_MESSAGE,
                         "never_recorded": MODULE_NOT_APPLIED_MESSAGE, "superseded": MODULE_NOT_APPLIED_MESSAGE}
+# G5: why an action was not applied, where the refusal itself showed it, recorded on the receipt in the same write
+# that rejects it (never in its no-effect proof). One value: the record was changed after it was opened, by
+# anyone, the same person in another tab included. A receipt closed later, by a check or reconciliation, has none.
+RECORD_CHANGED_CAUSE = "record_changed"
+NOT_APPLIED_CAUSES = frozenset({RECORD_CHANGED_CAUSE})
+# The facility edit's own words for that cause, and for a superseded seal (a later action on the facility was saved
+# first). The screen accepts them only for this adapter (useRegisteredEditor.js). Every other cause and reason, and
+# every other adapter, keeps _NOT_APPLIED_REASONS.
+FACILITY_EDIT_CHANGED_MESSAGE = ("This facility was changed after you opened it, so your edit was not saved. "
+                                 "Reload the facility and make your edit again.")
+_CHANGED_MESSAGES = {"admin_facility_editor": FACILITY_EDIT_CHANGED_MESSAGE}
+
+
+def _not_applied_message(row, reason):
+    own = _CHANGED_MESSAGES.get(row["adapter"])
+    changed = reason == "superseded" or (reason in ("refused_before_write", "never_recorded")
+                                         and row.get("not_applied_cause") == RECORD_CHANGED_CAUSE)
+    return own if own and changed else _NOT_APPLIED_REASONS[reason]
 _NOT_APPLIED_PROOF_FIELDS = ("schema", "claim_id", "action_id", "reason", "sealed_at")
 
 
@@ -259,7 +279,7 @@ def receipt_view(row, *, not_applied_validated=False):
     elif not_applied_validated and row["state"] == "rejected" and row.get("rejection_code") == _NOT_APPLIED_CODE:
         proof = _not_applied_rejection(row)
         out.update(rejection_code=_NOT_APPLIED_CODE, retry_with_new_request=True,
-                   message=_NOT_APPLIED_REASONS[proof["reason"]])
+                   message=_not_applied_message(row, proof["reason"]))
     elif row["state"] == "rejected" and row.get("rejection_code") == NO_EFFECT_CODE:
         out.update(rejection_code=NO_EFFECT_CODE, requires_source_review=True,
                    message="This payment was not recorded by this action. Review the current saved information before trying again.")
@@ -1048,7 +1068,7 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         if positive is not None and witness is not None: raise _command_integrity_hold()
         return positive, witness
 
-    async def recover_not_applied(row, user, *, fresh=None, asserted=None, close=False):
+    async def recover_not_applied(row, user, *, fresh=None, asserted=None, close=False, cause=None):
         try:
             row = _evidence_copy(row,65536)
             expected = _not_applied_editor_binding(row)
@@ -1078,7 +1098,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             if witness is not None:
                 update = {"state":"rejected","rejection_code":_NOT_APPLIED_CODE,
                     "retry_with_new_request":True,"no_effect_proof":_not_applied_proof(witness),
-                    "rejected_at":datetime.now(timezone.utc).isoformat()}
+                    "rejected_at":datetime.now(timezone.utc).isoformat(),
+                    **({"not_applied_cause":cause} if asserted is not None and cause in NOT_APPLIED_CAUSES else {})}
             else:
                 update = {"state":"completed","result":positive,
                     "completed_at":datetime.now(timezone.utc).isoformat(),"reconciled_from_domain_proof":fresh is None}
@@ -1239,7 +1260,7 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             result = await execute(parsed, request, user, context, body.base_version, body.request_id)
         except CommandNotApplied as error:
             if not_applied is None: raise _held() from error
-            saved = await recover_not_applied(row,user,asserted=error.witness)
+            saved = await recover_not_applied(row,user,asserted=error.witness,cause=error.cause)
             if saved.get("state") != "rejected": raise _held()
             return receipt_view(saved,not_applied_validated=True)
         except LessonCompletionNotApplied as error:

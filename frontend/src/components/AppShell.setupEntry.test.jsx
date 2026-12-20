@@ -97,7 +97,7 @@ test("a completed manager can open Setup from the real sidebar and page search w
   expect(links[0]).toHaveAttribute("href", "/setup/facility");
   fireEvent.click(links[0]);
   expect(screen.getByTestId("location")).toHaveTextContent("/setup/facility");
-  fireEvent.click(screen.getByRole("link", { name: "Dashboard", exact: true }));
+  fireEvent.click(screen.getByRole("link", { name: "Home", exact: true }));
   expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/manager");
   await searchSetupWithRejectedEntities("barn_manager");
   fireEvent.click(screen.getByRole("button", { name: /^Setup Open workspace page Page$/ }));

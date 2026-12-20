@@ -62,7 +62,7 @@ test.each([
   expect(screen.queryByText(/Bulk import loads a CSV/)).not.toBeInTheDocument();
 });
 
-test("the plain workflows panel on the AI drafts page carries no link to Bulk Import", async () => {
+test("the plain workflows panel on the AI Assistant page carries no link to Bulk Import", async () => {
   mockUser = { id: "u1", role: "barn_owner", barn_id: "barn-a" };
   setup(<AiWorkflowPanel />);
   expect(screen.getByRole("heading", { name: "Review several sources together" })).toBeInTheDocument();

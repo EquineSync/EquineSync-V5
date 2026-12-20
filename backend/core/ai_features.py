@@ -46,6 +46,9 @@ ASSISTANT_PRACTICE_CHECKLIST = "assistant_practice_checklist"
 # FF-48-R002 (founder A21, 27 Oct 2026): iOS on-device dictation into typed
 # voice transcripts (routes/ai_voice_capture.py, Voice/DictationPlugin.swift).
 VOICE_CAPTURE = "voice_capture"
+# FD-2026-12-18-01, step 1: the in-app AI assistant's ask-and-find chat (core/assistant). With it off,
+# server.py imports nothing from core/assistant and runs none of its start-up checks.
+ASSISTANT_CHAT = "assistant_chat"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

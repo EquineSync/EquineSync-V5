@@ -615,7 +615,7 @@ export default function Signup() {
         terms_version: TERMS_VERSION,
         privacy_version: PRIVACY_VERSION,
         // Persist the intended plan at account creation so email verification
-        // can return paid self-signups to Membership instead of dropping them
+        // can return paid self-signups to My Membership instead of dropping them
         // into a completed-service state before Stripe Checkout.
         tier: tier || "free",
         profile,
@@ -1296,8 +1296,8 @@ export default function Signup() {
               </div>
               <p className="text-equine-inkMuted text-[15px] mb-8">
                 Your first paid subscription includes a <span className="text-equine-ink font-semibold">14-day free trial</span>;
-                a provider who joined through an invite upgrades without one. Cancel from your account anytime — invited
-                owner portal access stays free.
+                a provider who joined through an invite upgrades without one. Cancel from your account anytime. Invited Client
+                accounts are included in the subscription their barn or trainer pays.
               </p>
               {paymentRequired && !nativeShell && !selectedPlanForTier?.contact_sales && (
                 <p className="text-equine-ink text-[15px] -mt-5 mb-8" data-testid="signup-card-before-access">

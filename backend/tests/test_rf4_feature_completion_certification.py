@@ -54,10 +54,10 @@ def test_rf4_role_navigation_does_not_expose_generic_feature_shells():
 
 
 @pytest.mark.parametrize("path,old,new", [
-    ("frontend/src/lib/roleNavigation.js", '"AI Drafts"', '"AI Assistant"'),
+    ("frontend/src/lib/roleNavigation.js", '"AI Assistant"', '"AI Drafts"'),
     ("frontend/src/lib/roleNavigation.js", 'export const GUARDIAN_NAVIGATION = [',
-     'export const GUARDIAN_NAVIGATION = [item("/ai-automation", "AI Drafts", "sparkles"),'),
-    ("frontend/src/lib/roleNavigation.js", 'item("/ai-automation", "AI Drafts", "sparkles"),', ""),
+     'export const GUARDIAN_NAVIGATION = [item("/ai-automation", "AI Assistant", "sparkles"),'),
+    ("frontend/src/lib/roleNavigation.js", 'item("/ai-automation", "AI Assistant", "sparkles"),', ""),
     ("frontend/src/App.js", 'aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student"]',
      'aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student", "parent"]'),
     ("frontend/src/App.js", 'aiDraftWorkflow: ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student"]',

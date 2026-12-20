@@ -1,15 +1,12 @@
 """routes/admin_portal/facilities.py — Phase Admin-7A.2b per-surface
 split of the locked Admin-1..6 surface.
 
-Behaviour is byte-identical to the previous in-`portal.py` block —
-this file lifts the route handler(s) (and surface-specific helpers /
-constants) into a dedicated module that `portal.py::build_router`
-calls via `register(router, ctx)`.
+`portal.py::build_router` calls `register(router, ctx)`. The route map
+preservation invariant from `test_admin_portal_admin7a.py` guarantees the
+surface keeps registering under the same paths + methods.
 
-Locked behaviour (no role / route / audit / response changes). The
-route map preservation invariant from `test_admin_portal_admin7a.py`
-guarantees the surface keeps registering under the same paths +
-methods.
+The three facility writes (edit, disable, re-enable) are fail-closed actions
+(G5): each runs under core/admin_action_claims.py and needs an Idempotency-Key.
 """
 from __future__ import annotations
 
@@ -25,6 +22,7 @@ from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from core import admin_action_claims as claims
 from core import audit
 from core import platform_authority, privileged_session
 from core.permissions import (
@@ -405,6 +403,28 @@ def register(router, ctx) -> None:
         if platform_role(user) not in _FACILITY_WRITER_ROLES:
             raise HTTPException(403, "Insufficient platform role.")
 
+    def _now_iso() -> str:
+        # One width, so the $max on updated_at compares like with like.
+        return datetime.now(timezone.utc).isoformat(timespec="microseconds")
+
+    async def _run(request, user, barn_id: str, action: str, payload: Dict[str, Any], prepare, effect, receipt,
+                   order_group: Optional[str] = None, **outcome: Any) -> Dict[str, Any]:
+        """One facility write through the shared runner (G5); the barn row carries its proof.
+        The outcome row records the intent's facts, plus ``outcome``."""
+        async def complete(attempt) -> Dict[str, Any]:
+            attempt.note(**attempt.plan["intent"], **outcome)
+            return await receipt(attempt)
+
+        return await claims.run(
+            db, request=request, user=user, action=action, resource_type="facility", resource_id=barn_id,
+            payload=payload, prepare=prepare, effect=effect, complete=complete, receipt=receipt,
+            order_group=order_group,
+            landed=lambda attempt: claims.landed_on(db.barns, {"id": barn_id}, attempt))
+
+    # Disable and re-enable both write the status: of the two, one that lands after a later one
+    # is refused (core/admin_action_claims.py, "Order between different keys").
+    _STATUS_ORDER = "facility_status"
+
 
     @router.patch("/admin/portal/facilities/{barn_id}")
     async def patch_facility(barn_id: str, request: Request,
@@ -434,32 +454,33 @@ def register(router, ctx) -> None:
             raise HTTPException(422, f"Field not editable: {bad_priv[0]!r}")
 
         updates = _validate_facility_patch(payload)
+        changed = sorted(updates)
 
-        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1})
-        if not barn:
-            raise HTTPException(404, "Facility not found.")
+        # D-08a (G5): an administrative mutation, fail-closed, under a durable identity
+        # (core/admin_action_claims.py), as are the disable and re-enable below. It has
+        # its own order group: of two edits under different keys, one that lands after a
+        # later one is refused, so the record keeps the later edit. The action record
+        # keeps the changed field names only, never their values (founder decision 9,
+        # N-487-D01): the write takes them from its own request, whose fingerprint the
+        # claim pins, so the same key with other values is refused.
+        async def prepare() -> Dict[str, Any]:
+            if not await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1}):
+                raise HTTPException(404, "Facility not found.")
+            return {"intent": {"barn_id": barn_id, "changed_fields": changed, "actor_role": platform_role(user)},
+                    "updated_at": _now_iso()}
 
-        updates["updated_at"] = datetime.now(timezone.utc).isoformat()
-        await db.barns.update_one({"id": barn_id}, {"$set": updates})
+        async def effect(attempt) -> Optional[bool]:
+            # updated_at with $max: two writes can land in either order, and it never goes back.
+            return claims.matched(await db.barns.update_one(
+                {"id": barn_id, **attempt.absent()},
+                attempt.stamp({"$set": updates, "$max": {"updated_at": attempt.plan["updated_at"]}})))
 
-        # Audit — record CHANGED FIELDS ONLY (founder decision 9).
-        await audit.record(
-            action="admin.facility.updated",
-            user=user, request=request,
-            resource_type="facility", resource_id=barn_id,
-            outcome="success", status_code=200,
-            metadata={
-                "barn_id": barn_id,
-                "changed_fields": sorted(k for k in updates if k != "updated_at"),
-                "actor_role": platform_role(user),
-            },
-        )
+        async def receipt(attempt) -> Dict[str, Any]:
+            # The freshly-projected safe view (no Stripe IDs); read only.
+            return {"barn": _strip_barn_response(await db.barns.find_one({"id": barn_id}, _BARN_SAFE_FIELDS))}
 
-        # Return the freshly-projected safe view (no Stripe IDs).
-        refreshed = await db.barns.find_one(
-            {"id": barn_id}, _BARN_SAFE_FIELDS,
-        )
-        return {"barn": _strip_barn_response(refreshed)}
+        return await _run(request, user, barn_id, "admin.facility.updated", {"barn_id": barn_id, "patch": payload},
+                          prepare, effect, receipt)
 
     @router.post("/admin/portal/facilities/{barn_id}/disable")
     async def disable_facility(barn_id: str, request: Request,
@@ -497,42 +518,40 @@ def register(router, ctx) -> None:
                 f"reason_details exceeds {_FACILITY_DISABLE_DETAILS_MAX_LEN} chars.",
             )
 
-        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "status": 1})
-        if not barn:
-            raise HTTPException(404, "Facility not found.")
-        if (barn.get("status") or "").strip().lower() == "disabled":
-            raise HTTPException(409, "Facility already disabled.")
-
-        now_iso = datetime.now(timezone.utc).isoformat()
-        update_doc: Dict[str, Any] = {
-            "status": "disabled",
-            "disabled_at": now_iso,
-            "disabled_by": user.get("id"),
-            "disabled_reason": category,
-            "updated_at": now_iso,
-        }
-        # Only persist free-text details on the barn doc when supplied —
-        # founder decision 4b allows operator context but it must not
-        # cross the audit boundary.
-        if details:
-            update_doc["disabled_reason_details"] = details
-        else:
-            # Always set the field (cleared on re-enable) for predictability.
-            update_doc["disabled_reason_details"] = ""
-
-        # P01-E (D-08): a critical action. The intent row must be acknowledged
-        # before the write; the admin.facility.disabled row is the linked outcome.
+        # P01-E (D-08): a critical action, fail-closed. G5: under the durable action
+        # identity, like the edit and the re-enable, so a lost answer is confirmed by
+        # sending the same key again, and the editor command can seal a refused intent.
+        # It lands only over the status its intent read, and it shares the status order
+        # group with the re-enable. The free-text details stay off the action record
+        # (founder decision 4b): the write takes them from its own request, whose
+        # fingerprint the claim pins. The outcome's after_status is this action's own write.
         facts = {"barn_id": barn_id, "reason_category": category, "reason_provided": bool(details),
                  "actor_role": platform_role(user)}
-        async with audit.required_action(
-            action="admin.facility.disabled", user=user, request=request,
-            resource_type="facility", resource_id=barn_id, metadata=facts,
-        ) as act:
-            act.effect_started()  # R-420-02: the write may commit before an acknowledgement is lost
-            await db.barns.update_one({"id": barn_id}, {"$set": update_doc})
-            after = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1})
-            act.note(**facts, after_status=(after or {}).get("status"))
-        return {"ok": True, "barn_id": barn_id, "status": "disabled", **act.summary()}
+
+        async def prepare() -> Dict[str, Any]:
+            barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "status": 1})
+            if not barn:
+                raise HTTPException(404, "Facility not found.")
+            if (barn.get("status") or "").strip().lower() == "disabled":
+                raise HTTPException(409, "Facility already disabled.")
+            return {"intent": facts, "found": {"status": barn.get("status")}, "now": _now_iso()}
+
+        async def effect(attempt) -> Optional[bool]:
+            now_iso = attempt.plan["now"]
+            # The details field is always set (cleared on re-enable), for predictability.
+            return claims.matched(await db.barns.update_one(
+                {"id": barn_id, **attempt.plan["found"], **attempt.absent()},
+                attempt.stamp({"$set": {"status": "disabled", "disabled_at": now_iso,
+                                        "disabled_by": attempt.actor.get("id"), "disabled_reason": category,
+                                        "disabled_reason_details": details},
+                               "$max": {"updated_at": now_iso}})))
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            return {"ok": True, "barn_id": barn_id, "status": "disabled"}
+
+        return await _run(request, user, barn_id, "admin.facility.disabled",
+                          {"barn_id": barn_id, "reason_category": category, "reason_details": details},
+                          prepare, effect, receipt, order_group=_STATUS_ORDER, after_status="disabled")
 
     @router.post("/admin/portal/facilities/{barn_id}/reenable")
     async def reenable_facility(barn_id: str, request: Request,
@@ -548,34 +567,29 @@ def register(router, ctx) -> None:
         _require_facility_writer(user, "POST /api/admin/portal/facilities/{barn_id}/reenable")  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
 
-        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "status": 1})
-        if not barn:
-            raise HTTPException(404, "Facility not found.")
-        if (barn.get("status") or "").strip().lower() != "disabled":
-            raise HTTPException(409, "Facility is not disabled.")
+        # D-08a (G5): an access change, fail-closed, under the durable action identity.
+        # It lands only over the status its intent read, in the status order group.
+        async def prepare() -> Dict[str, Any]:
+            barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "id": 1, "status": 1})
+            if not barn:
+                raise HTTPException(404, "Facility not found.")
+            if (barn.get("status") or "").strip().lower() != "disabled":
+                raise HTTPException(409, "Facility is not disabled.")
+            return {"intent": {"barn_id": barn_id, "actor_role": platform_role(user)},
+                    "found": {"status": barn.get("status")}, "now": _now_iso()}
 
-        now_iso = datetime.now(timezone.utc).isoformat()
-        await db.barns.update_one(
-            {"id": barn_id},
-            {"$set": {
-                "status": "active",
-                "reenabled_at": now_iso,
-                "reenabled_by": user.get("id"),
-                "disabled_reason": "",
-                "disabled_reason_details": "",
-                "updated_at": now_iso,
-            }},
-        )
+        async def effect(attempt) -> Optional[bool]:
+            now_iso = attempt.plan["now"]
+            return claims.matched(await db.barns.update_one(
+                {"id": barn_id, **attempt.plan["found"], **attempt.absent()},
+                attempt.stamp({"$set": {"status": "active", "reenabled_at": now_iso,
+                                        "reenabled_by": attempt.actor.get("id"), "disabled_reason": "",
+                                        "disabled_reason_details": ""},
+                               "$max": {"updated_at": now_iso}})))
 
-        await audit.record(
-            action="admin.facility.reenabled",
-            user=user, request=request,
-            resource_type="facility", resource_id=barn_id,
-            outcome="success", status_code=200,
-            metadata={
-                "barn_id": barn_id,
-                "actor_role": platform_role(user),
-            },
-        )
-        return {"ok": True, "barn_id": barn_id, "status": "active"}
+        async def receipt(attempt) -> Dict[str, Any]:
+            return {"ok": True, "barn_id": barn_id, "status": "active"}
+
+        return await _run(request, user, barn_id, "admin.facility.reenabled", {"barn_id": barn_id},
+                          prepare, effect, receipt, order_group=_STATUS_ORDER)
 

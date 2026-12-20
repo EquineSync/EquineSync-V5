@@ -352,7 +352,10 @@ function MessagingWorkspace({ user, view }) {
         onSaved={() => { setCorrecting(null); reload(); }} onStale={reload} onCancel={() => setCorrecting(null)} />}
       {(m.attachments || []).length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2" data-testid={`${scope}message-attachments-${m.id}`}>
-          {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-sm px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
+          {/* FF-31-R002 PR C: a withheld file is named in words only, with nothing to open. */}
+          {m.attachments.map((a) => a.withheld
+            ? <span key={a.id} data-testid={`${scope}message-attachment-withheld-${a.id}`} className="min-w-0 max-w-full break-words text-sm px-2 py-1 rounded border border-equine-silver/15 text-equine-ink">File withheld</span>
+            : <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-sm px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
         </div>
       )}
       {m.acknowledgment_required === true && (

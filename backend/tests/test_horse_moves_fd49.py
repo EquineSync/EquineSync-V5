@@ -213,6 +213,123 @@ def test_the_old_barn_deletes_what_it_kept_only_when_its_management_chooses_to()
     assert _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").status_code == 403
 
 
+def test_deleting_what_the_old_barn_kept_takes_the_correction_records_of_its_medication_logs():
+    """FF-43-R004 PR 3a (the owner, 20 Dec, on #1672): a correction record goes when the record it corrects goes. The
+    old barn's medication logs go here, and so do their records; another barn's, and another type of record with the
+    same id, stay."""
+    from core import corrections
+    db = _db()
+    db.medication_logs.rows.append({"id": "log-b", "barn_id": "barn-b", "medication_id": "med-9", "status": "given"})
+    # A log saved without an id has no records, and goes too.
+    db.medication_logs.rows.append({"barn_id": "barn-a", "medication_id": "med-1", "status": "given"})
+    db[corrections.COLLECTION].rows.extend([
+        {"id": "cr-1", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-1", "barn_id": "barn-a"}},
+        {"id": "cr-2", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-b", "barn_id": "barn-b"}},
+        {"id": "cr-3", "kind": "dose",
+         "target": {"resource_type": "medication_administration_log", "id": "log-1", "barn_id": "barn-a"}}])
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
+    gone = _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").json()
+    assert not [r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]
+    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-2", "cr-3"]
+    assert gone["retained_deleted_counts"]["correction_records"] == 1   # counted beside the logs
+
+
+def test_a_log_saved_after_the_records_went_stays_with_its_records(monkeypatch):
+    """The logs removed are exactly those whose records went: a log that arrives between the two (here, hidden from
+    the first read) stays, and so do its records."""
+    from core import corrections
+    db = _db()
+    db.medication_logs.rows.append({"id": "log-late", "barn_id": "barn-a", "medication_id": "med-1", "status": "given"})
+    db[corrections.COLLECTION].rows.append(
+        {"id": "cr-late", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-late",
+                                                     "barn_id": "barn-a"}})
+    logs = db.medication_logs
+    real_find = type(logs).find
+
+    def find_before_it_arrived(self, query=None, *args, **kwargs):
+        cursor = real_find(self, query, *args, **kwargs)
+        if self is logs:
+            cursor.rows = [r for r in cursor.rows if r.get("id") != "log-late"]
+        return cursor
+    monkeypatch.setattr(type(logs), "find", find_before_it_arrived)
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
+    assert _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").status_code == 200
+    assert [r["id"] for r in logs.rows if r.get("barn_id") == "barn-a"] == ["log-late"]
+    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-late"]
+
+
+def test_the_logs_wait_for_their_correction_records(monkeypatch):
+    """The records go first: if removing them fails, the old barn's logs are still there for the next try."""
+    from core import corrections
+    db = _db()
+    db[corrections.COLLECTION].rows.append(
+        {"id": "cr-1", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-1", "barn_id": "barn-a"}})
+
+    async def failing(db_, collection, ids, **kwargs):
+        raise RuntimeError("synthetic store failure")
+    monkeypatch.setattr(corrections, "forget", failing)
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
+    with pytest.raises(RuntimeError):
+        _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained")
+    assert [r["id"] for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"] == ["log-1"]
+    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-1"]
+
+
+def test_through_the_editor_more_logs_than_it_may_remove_are_refused_before_any_record_goes():
+    """The review: the editor's removal refuses more than 5000 rows (core/transition_editor_commands.delete_many). The
+    logs' records must not go first and leave every log behind: the same refusal comes before them. The logs removed
+    are exactly the ones whose records went."""
+    import asyncio
+    from core import corrections
+    from core import transition_editor_commands as te
+    db = _db()
+    db.medication_logs.rows.extend({"id": f"log-x{i}", "barn_id": "barn-a", "medication_id": "med-1", "status": "given"}
+                                   for i in range(5000))
+    db[corrections.COLLECTION].rows.append(
+        {"id": "cr-1", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-1", "barn_id": "barn-a"}})
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
+    manager = dict(_user(db, "mgr-a"))
+    token = te.CURRENT.set({"synthetic": "editor request"})
+    try:
+        with pytest.raises(hm.HTTPException) as caught:
+            asyncio.run(hm.delete_retained(db, manager, mid))
+    finally:
+        te.CURRENT.reset(token)
+    assert caught.value.status_code == 409
+    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-1"]
+    assert len([r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]) == 5001
+
+
+def test_the_editors_limit_counts_logs_without_an_id_as_the_editor_does():
+    """The lead's review of 6ea82aa4: the pre-check must count what the editor's removal counts. 5,000 logs with an id
+    and one without are 5,001 rows to the editor, which refuses them: refused before any record goes."""
+    import asyncio
+    from core import corrections
+    from core import transition_editor_commands as te
+    assert te.REMOVAL_LIMIT == 5000
+    db = _db()   # log-1, with an id
+    db.medication_logs.rows.extend({"id": f"log-x{i}", "barn_id": "barn-a", "medication_id": "med-1", "status": "given"}
+                                   for i in range(te.REMOVAL_LIMIT - 1))
+    db.medication_logs.rows.append({"barn_id": "barn-a", "medication_id": "med-1", "status": "given"})
+    db[corrections.COLLECTION].rows.append(
+        {"id": "cr-1", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-1", "barn_id": "barn-a"}})
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
+    token = te.CURRENT.set({"synthetic": "editor request"})
+    try:
+        with pytest.raises(hm.HTTPException) as caught:
+            asyncio.run(hm.delete_retained(db, dict(_user(db, "mgr-a")), mid))
+    finally:
+        te.CURRENT.reset(token)
+    assert caught.value.status_code == 409
+    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-1"]
+    assert len([r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]) == te.REMOVAL_LIMIT + 1
+
+
 def test_a_new_trainer_in_the_same_barn_four_ways_to_start_it():
     body = {"horse_id": "h-1", "new_trainer_user_id": "tr-a2"}
     # management, the owner, or the current trainer names the new trainer: the new trainer accepts

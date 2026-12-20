@@ -9,6 +9,7 @@ import ast
 import builtins
 import copy
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import importlib.util
 import json
@@ -139,10 +140,21 @@ def private_sources():
             # Exclude core.db, background tasks, record/required_action and every later body.
             tree = ast.parse(source, filename=str(path)); kept = []
             boundary = next(n.end_lineno for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="build_entry")
-            funcs = {"_collapse_key", "_is_sensitive_key", "_redact", "_client_meta", "build_entry"}
-            constants = {"_SENSITIVE_FRAGMENTS", "_SENSITIVE_EXACT", "_MAX_STR", "_MAX_LIST", "_MAX_DEPTH", "PLATFORM_AUDIT_BARN_ID"}
+            funcs = {"_collapse_key", "_is_sensitive_key", "_redact", "_client_meta", "build_entry",
+                     # FF-43-R004: the typed context's pure helpers, which build_entry reads with audit_context on.
+                     "context_enabled", "_text", "_reference_problem", "context_problem", "_typed_context"}
+            constants = {"_SENSITIVE_FRAGMENTS", "_SENSITIVE_EXACT", "_MAX_STR", "_MAX_LIST", "_MAX_DEPTH", "PLATFORM_AUDIT_BARN_ID",
+                         "CONTEXT_ENV_VAR", "CONTEXT_FEATURE", "AUTHORITY_KINDS", "_GIVEN_PARTS", "_REFERENCE_KEYS", "logger"}
+            # FF-43-R004: the factory reads IDENTITY_FEATURES and the request's correlation id. Those two imports are
+            # replaced for this module alone (no other loaded module is admitted os): an empty environment keeps
+            # audit_context off, so the factory builds exactly the row it built before.
+            module.os = SimpleNamespace(environ={})
+            module.audit_correlation_var = ContextVar("_w1_audit_correlation", default=None)
+            replaced = lambda n: ((isinstance(n, ast.Import) and [a.name for a in n.names] == ["os"])
+                                  or (isinstance(n, ast.ImportFrom) and n.module == "core.logging_config"))
             for node in tree.body:
                 if node.lineno > boundary: continue
+                if replaced(node): continue
                 if isinstance(node, (ast.Import, ast.ImportFrom)) and not (isinstance(node,ast.ImportFrom) and node.module=="core.db"):
                     kept.append(node)
                 elif isinstance(node,ast.FunctionDef) and node.name in funcs: kept.append(node)

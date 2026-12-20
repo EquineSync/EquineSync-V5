@@ -311,8 +311,9 @@ async def staff_read(db, user, root_id):
         lookup('messages', [{'$match': {'$expr': {'$and': [{'$eq': ['$barn_id', {'$literal': context['barn_id']}]}, {'$eq': ['$inbox_root_id', '$$root']}, {'$eq': ['$participant_reply_v1', True]}]}}},
                             {'$sort': {'created_at': 1, 'id': 1}}, {'$limit': replies.MAX_REPLIES + 1}], '_children', {'root': '$id'}),
         lookup('message_send_commands', [{'$match': {'$expr': {'$in': ['$_id', '$$keys']}}}, {'$limit': replies.MAX_REPLIES + 1}], '_child_proofs', {'keys': '$_children.send_command_key'}),
-        lookup('message_attachments', [{'$match': {'$expr': {'$in': ['$message_id', '$$keys']}, 'barn_id': context['barn_id'], 'status': 'uploaded', **attachment_scan.clean_clause()}},
-                                     {'$project': {'_id': 0, 'id': 1, 'message_id': 1, 'filename': 1, 'mime_type': 1, 'byte_size': 1}}, {'$limit': 1001}], '_assets',
+        # FF-31-R002 PR C: with the recheck on, every file is read as it stands, and judged below.
+        lookup('message_attachments', [{'$match': {'$expr': {'$in': ['$message_id', '$$keys']}, 'barn_id': context['barn_id'], 'status': 'uploaded', **({} if attachment_scan.recheck_enabled() else attachment_scan.clean_clause())}},
+                                     {'$project': {'_id': 0, 'id': 1, 'message_id': 1, 'filename': 1, 'mime_type': 1, 'byte_size': 1, 'scan_state': 1, 'scan_legacy': 1, 'withheld': 1, 'scan_result.evidence.bound': 1}}, {'$limit': 1001}], '_assets',
                {'keys': {'$concatArrays': [['$id'], '$_children.id']}})]
     rows = await snapshot_rows(db.messages, pipeline)
     if len(rows) != 1:
@@ -341,6 +342,9 @@ async def staff_read(db, user, root_id):
     if len(source['_children']) > replies.MAX_REPLIES or len(source['_assets']) > 1000:
         raise HTTPException(409, 'This conversation needs a bounded history review.', headers=inbox.PRIVATE_HEADERS)
     messages, seen = [], {root_id}
+    # FF-31-R002 PR C: a file is judged once, by id, whatever copies it has (review 1).
+    recheck = attachment_scan.recheck_enabled()
+    held = await attachment_scan.withheld_ids(db, [item.get('id') for item in source['_assets']]) if recheck else set()
     labels = {row['id']: inbox.safe_name(row.get('full_name')) for row in source['_people']}
     for row in [root, *source['_children']]:
         if (not inbox.ordinary(row) or inbox.audience(row) != people
@@ -358,10 +362,20 @@ async def staff_read(db, user, root_id):
                 inbox.deny()
         refs = row.get('attachments') or []
         requested = {item['id'] for item in refs[:50] if isinstance(item, dict) and isinstance(item.get('id'), str)} if isinstance(refs, list) else set()
-        assets = [{key: item.get(key) for key in ('id', 'filename', 'mime_type', 'byte_size')}
-                  for item in source['_assets'] if item.get('message_id') == row['id'] and item.get('id') in requested
-                  and isinstance(item.get('filename'), str) and isinstance(item.get('mime_type'), str)
-                  and type(item.get('byte_size')) is int and item['byte_size'] >= 0]
+        assets, shown = [], set()
+        for item in source['_assets']:
+            if item.get('message_id') != row['id'] or item.get('id') not in requested:
+                continue
+            if recheck and item['id'] in shown:
+                continue
+            if recheck and (item['id'] in held or attachment_scan.withheld(item)):   # a placeholder, no filename
+                assets.append(attachment_scan.placeholder(item))
+                shown.add(item['id'])
+            elif (attachment_scan.readable(item) and isinstance(item.get('filename'), str)
+                  and isinstance(item.get('mime_type'), str) and type(item.get('byte_size')) is int
+                  and item['byte_size'] >= 0):
+                assets.append({key: item.get(key) for key in ('id', 'filename', 'mime_type', 'byte_size')})
+                shown.add(item['id'])
         item = {'id': row['id'], 'author': {'name': labels.get(row['from_user_id'], 'Member'), 'is_self': row['from_user_id'] == user['id']},
                 'subject': inbox.text(row['subject']), 'body': inbox.text(row['body']), 'created_at': row['created_at'], 'state': 'stored', 'attachments': assets}
         if row is not root:

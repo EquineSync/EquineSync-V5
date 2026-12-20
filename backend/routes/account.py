@@ -76,8 +76,8 @@ class AccountDeleteBody(BaseModel):
 # The words never claim nothing changed: an earlier plan may already be cancelled, or Stripe may have cancelled one
 # whose answer was lost.
 CANCEL_FAILED_MESSAGE = ("Your account was not deleted. We could not confirm that your plan was cancelled: check "
-                         "Billing, or try again.")
-# Only the account holder can cancel their own plan or store subscription; another person is never sent to Billing.
+                         "My Membership, or try again.")
+# Only the account holder can cancel their own plan or store subscription; another person is never sent to My Membership.
 IN_FORCE_MESSAGE = ("This account has a plan that can still be charged, so it was not deleted. The account holder must "
                     "cancel it first, or email support@equine-sync.com.")
 STORE_IN_FORCE_MESSAGE = ("This account pays through the App Store or Google Play, which only the account holder can "

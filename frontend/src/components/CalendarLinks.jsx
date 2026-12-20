@@ -277,7 +277,7 @@ export default function CalendarLinks({ scope, user, trainers, staff, onImported
           </div>;
         })}
       </fieldset>
-      {showDetails && outcome?.acknowledged && <p className="mt-2 text-sm" role="status">Import request completed. Check Lessons and Training Log.</p>}
+      {showDetails && outcome?.acknowledged && <p className="mt-2 text-sm" role="status">Import request completed. Check Lessons and Training Sessions.</p>}
       {busy && <p className="mt-2 text-sm" role="status">Working…</p>}
       {notice && <p className="mt-2 text-sm" role="status">{notice}{saved && ` ${connectionLabel(saved)}`}</p>}
   </section>;

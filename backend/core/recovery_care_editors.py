@@ -15,7 +15,7 @@ _PREFIX = "care_editor_"
 FORMS = {
     "plan_change": {"section", "field", "value", "reason", "effective", "notify"},
     "miss": {"reason", "action"},
-    "emergency": {"authorized", "max_amount", "call_owner_first", "conditions", "preferred_vet", "preferred_vet_phone", "notes"},
+    "emergency": {"authorized", "max_amount", "call_owner_first", "conditions", "preferred_vet", "preferred_vet_phone", "notes", "clause_applies"},
     "correction": {"field", "value", "reason", "evidence"},
     "reconcile": {"sourceId", "reason"},
     "passport": {"passport_number", "registry_name", "microchip_number", "issued_by", "document_url", "notes"},

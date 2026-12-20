@@ -28,9 +28,11 @@ import { isNativeShell } from "../lib/nativeShell";
 import { UsageMeter } from "../components/UsageMeter";
 import { useSubscriptionUsage } from "../lib/useSubscriptionUsage";
 import FindProviderLink from "../features/directory/FindProviderLink";
+import EmergencyCareClausePrompt from "../components/EmergencyCareClausePrompt";
+import EmergencyCareClauseApprovals from "../components/EmergencyCareClauseApprovals";
 
 /**
- * Stable Command — operational glance, not an analytics board.
+ * Home — operational glance, not an analytics board.
  * State + composition lives here; widget rendering lives under
  * components/dashboard/*. Greeting + onboarding gating only.
  */
@@ -239,7 +241,7 @@ function DashboardWorkspace({ actorId, barnId }) {
     <div data-testid="dashboard-page" className="pb-20 lg:pb-8">
       <PageHeader
         eyebrow={`${greeting}, ${firstName}`}
-        title="Stable Command"
+        title="Home"
         subtitle="A live overview of horses, daily care, alerts and operations across your facility."
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">
@@ -290,7 +292,7 @@ function DashboardWorkspace({ actorId, barnId }) {
             to="/today"
             className="shrink-0 text-sm uppercase tracking-[0.06em] text-equine-inkMuted hover:text-equine-ink inline-flex items-center gap-1.5"
           >
-            Open Today <ArrowRight className="w-3 h-3" />
+            Open Today's Tasks <ArrowRight className="w-3 h-3" />
           </Link>
         }
       >
@@ -365,6 +367,11 @@ function DashboardWorkspace({ actorId, barnId }) {
         </div>
       )}
 
+      {/* #1597: the barn's emergency care clause, for its owner or manager to fill in (nothing for anyone else). */}
+      <EmergencyCareClausePrompt className="mt-3" />
+      {/* #1597: clauses waiting for this person's approval, if they own a horse somewhere (nothing otherwise). */}
+      <EmergencyCareClauseApprovals className="mt-3" />
+
       {/* FF-27-R004: the provider directory, shown only once GET /directory/providers answers. */}
       <FindProviderLink className="mt-8" />
 
@@ -374,7 +381,7 @@ function DashboardWorkspace({ actorId, barnId }) {
 
         <OperationalProofPanel
           proofKey="facility"
-          title="About your dashboard"
+          title="About Home"
           testid="facility-proof-snapshot"
         />
 
@@ -391,12 +398,12 @@ function DashboardWorkspace({ actorId, barnId }) {
         {billing.visible && <Stat testid="stat-revenue" label="Outstanding service balance" value={billing.value} accent="lilac" caption={billing.caption} icon={Receipt} />}
       </div>
 
-      {/* Mobile FAB → Today */}
+      {/* Mobile FAB → Today's Tasks */}
       <button
         onClick={() => navigate("/today")}
         className="fab lg:hidden"
         data-testid="dashboard-fab"
-        aria-label="Open today's operational pulse"
+        aria-label="Open Today's Tasks"
       >
         <Sunrise strokeWidth={1.6} className="w-7 h-7" />
       </button>
@@ -429,7 +436,7 @@ export function SubscriptionResumeBanner({ user }) {
   if (!sub || !RESUMABLE_STATUSES.has(sub.status)) return null;
   // A checkout that expired unpaid never became a membership: nothing of it is there to resume or to keep.
   const expiredCheckout = sub.status === "incomplete_expired";
-  // Inside the app the Subscription page starts no Checkout: the banner says what happened and opens the page.
+  // Inside the app the My Membership page starts no Checkout: the banner says what happened and opens the page.
   const inApp = isNativeShell();
 
   return (
@@ -443,7 +450,7 @@ export function SubscriptionResumeBanner({ user }) {
       <div className="flex-1 min-w-[200px]">
         <div className="text-equine-ink text-[15px] font-medium leading-snug">
           {/* No plan is named: this read carries the plan's code, not its name, and a code is not for a customer
-              to read (R-1c). The Subscription page it points to names the plan. A checkout that expired never
+              to read (R-1c). The My Membership page it points to names the plan. A checkout that expired never
               became a membership, so it is not called one. */}
           {expiredCheckout
             ? "Your checkout expired."
@@ -451,8 +458,8 @@ export function SubscriptionResumeBanner({ user }) {
         </div>
         <div className="text-equine-inkMuted text-sm mt-0.5">
           {expiredCheckout
-            ? (inApp ? "No plan started." : "No plan started. Start a new checkout on the Subscription page.")
-            : "Resume from the Subscription page to keep your facility features."}
+            ? (inApp ? "No plan started." : "No plan started. Start a new checkout on the My Membership page.")
+            : "Resume from the My Membership page to keep your facility features."}
         </div>
       </div>
       <Link
@@ -460,7 +467,7 @@ export function SubscriptionResumeBanner({ user }) {
         data-testid="dashboard-resume-cta"
         className="inline-flex items-center gap-1.5 text-sm tracking-wide font-medium px-4 py-2 rounded-full bg-equine-action text-equine-onAction hover:bg-equine-actionHover transition-colors"
       >
-        {expiredCheckout ? (inApp ? "Open Subscription" : "Choose a plan") : "Resume membership"} <ArrowRight className="w-3.5 h-3.5" />
+        {expiredCheckout ? (inApp ? "Open My Membership" : "Choose a plan") : "Resume membership"} <ArrowRight className="w-3.5 h-3.5" />
       </Link>
     </div>
   );

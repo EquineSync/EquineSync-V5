@@ -192,15 +192,15 @@ class CheckoutBody(BaseModel):
 # nothing ended the first: both billed, and the app stopped showing the first. How a change of plan should work is
 # the founder's (item 21x: Stripe's portal, 14 Nov 2026), but whether the portal offers a change of plan is a Dashboard
 # setting nobody has confirmed, so these words say only what is true of today's code: a change of plan goes to
-# support. THE ONE SENTENCE: the Subscription page shows the same words (frontend/src/lib/subscriptionBilling.js,
+# support. THE ONE SENTENCE: the My Membership page shows the same words (frontend/src/lib/subscriptionBilling.js,
 # PLAN_IN_FORCE_NOTE), and tests/test_checkout_one_in_flight.py holds the two equal. Change both together.
 PLAN_IN_FORCE = {
     "code": "plan_already_in_force",
-    # It names the page by its own title ("Subscription", /billing/subscription; "the Billing page" is another page,
+    # It names the page by its own title ("My Membership", /billing/subscription; "the Billing page" is another page,
     # /billing), and it is true where no Manage in Stripe button is shown: inside the native app, and for an account
     # that has lost its pointer to the plan (independent review, 15 Nov 2026).
     "message": "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage "
-               "in Stripe on the Subscription page. If that button is not shown, or to change to a different plan, "
+               "in Stripe on the My Membership page. If that button is not shown, or to change to a different plan, "
                "contact support@equine-sync.com.",
 }
 # What the page said this Checkout does today is no longer so (another tab completed a trial Checkout since it loaded).
@@ -598,7 +598,7 @@ def _held_for_review(user: dict) -> bool:
 
 
 async def _own_account_view(db, user: dict, row: dict, subscription: Optional[dict]) -> dict:
-    """What the Billing page needs to word a person's own account truthfully when there is no plan to show."""
+    """What the My Membership page needs to word a person's own account truthfully when there is no plan to show."""
     # barn_id is never empty on a signed-in user (a legacy account with none reads "primary"), so being in a barn
     # means that barn exists, not merely that the id differs from their own account's. find_barn_doc is the one
     # existence check: it also finds a barn whose profile still lives in the older collection.
@@ -1080,7 +1080,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ent = None
         plan_tier = "free"
         limits_source = "free_plan_fallback"
-        account_limits = await db.account_usage_limits.find_one({"account_id": barn["id"]}, {"_id": 0})
+        # Asked at read time: a free period's stored limits lapse with its end (PR C, entitlements.limits_in_force).
+        from core.entitlements import limits_in_force
+        account_limits = limits_in_force(
+            await db.account_usage_limits.find_one({"account_id": barn["id"]}, {"_id": 0}))
         if account_limits:
             plan_tier = account_limits.get("plan_code", "free")
             plan_doc = await db.plans.find_one({"tier_code": plan_tier}, {"_id": 0})

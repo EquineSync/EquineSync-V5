@@ -531,7 +531,7 @@ MODULES: Dict[str, Dict[str, Any]] = {
         ["Competition calendar", "Show-entry tracking", "Performance analytics input"],
     ),
     "ride-gps": _module(
-        "ride-gps", "Mobile & Integrations", "Ride GPS", "ride_gps_tracks",
+        "ride-gps", "Mobile & Integrations", "Ride Log", "ride_gps_tracks",
         "training:read", "training:write",
         [
             {"key": "horse_name", "label": "Horse", "type": TEXT, "required": True},
@@ -539,10 +539,10 @@ MODULES: Dict[str, Dict[str, Any]] = {
             {"key": "started_at", "label": "Started", "type": TEXT},
             {"key": "distance_miles", "label": "Distance", "type": NUMBER},
             {"key": "duration_minutes", "label": "Minutes", "type": NUMBER},
-            {"key": "track_url", "label": "Track URL", "type": TEXT},
+            {"key": "track_url", "label": "Ride link", "type": TEXT},
         ],
-        ["GPS ride structure", "Wearable-ready metrics", "Offline sync input"],
-        "Native GPS capture is deferred to mobile app wiring.",
+        ["Rides typed in by hand", "Distance and time totals"],
+        "Rides are typed in by hand. This page doesn't use GPS or track anyone's location.",
     ),
     "staff-scheduling": _module(
         "staff-scheduling", "Staff", "Staff Scheduling", "staff_shifts",
