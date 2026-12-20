@@ -48,6 +48,15 @@ const ask = async (text) => {
   await act(async () => { fireEvent.click(screen.getByTestId("assistant-ask")); });
 };
 
+// As a browser does on a click: the Ask button takes focus, then is disabled while the question is sent.
+// (The box has focus from the start, and jsdom's click moves no focus, so a test of where focus ends up starts here.)
+const askFromTheButton = async (text) => {
+  fireEvent.change(screen.getByTestId("assistant-question"), { target: { value: text } });
+  screen.getByTestId("assistant-ask").focus();
+  expect(screen.getByTestId("assistant-ask")).toHaveFocus();
+  await act(async () => { fireEvent.click(screen.getByTestId("assistant-ask")); });
+};
+
 beforeEach(() => {
   jest.clearAllMocks();
   window.localStorage.clear();
@@ -142,7 +151,7 @@ test("today's limit says when the questions come back and stops the box", async 
     code: "daily_limit", whose: "barn", resets_at: RESETS,
     message: "This barn has asked today's 300 questions. You can ask again after the daily reset.",
   }));
-  await ask("When is Daisy fed?");
+  await askFromTheButton("When is Daisy fed?");
   expect(screen.getByTestId("assistant-refusal")).toHaveTextContent(/This barn has asked today's 300 questions\..*The daily reset is at/);
   // Read-only, not disabled: the box keeps focus, and says why through the line it is described by.
   const box = screen.getByTestId("assistant-question");
@@ -167,7 +176,7 @@ test("focus goes back to the question box after each answer", async () => {
   open();
   await screen.findByText("30 questions left today.");
   api.post.mockResolvedValueOnce(answer("Daisy is fed at 7."));
-  await ask("When is Daisy fed?");
+  await askFromTheButton("When is Daisy fed?");
   expect(screen.getByTestId("assistant-question")).toHaveFocus();
 });
 
@@ -263,9 +272,13 @@ test("a sealed session clears the conversation, and an answer still on its way l
   expect(screen.getByTestId("assistant-intro")).toBeInTheDocument();
   expect(screen.queryByText("Daisy is fed at 7.")).toBeNull();
   expect(screen.getByTestId("assistant-question")).toHaveValue("");
+  // The person has moved on: the late answer does not pull focus back into the box either.
+  act(() => { document.activeElement.blur(); });
+  expect(document.body).toHaveFocus();
   await act(async () => { late(answer("Maple is fed at 8.")); });
   expect(screen.queryByText("Maple is fed at 8.")).toBeNull();
   expect(screen.queryAllByTestId("assistant-turn-user")).toHaveLength(0);
+  expect(screen.getByTestId("assistant-question")).not.toHaveFocus();
 });
 
 test("an answer that arrives after the chat closed is dropped", async () => {
