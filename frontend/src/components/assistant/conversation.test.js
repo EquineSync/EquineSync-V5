@@ -120,9 +120,19 @@ describe("sourceLinks", () => {
     expect(sourceLinks(sources, "groom").map((link) => link.to)).toEqual(["/horses/h-1?tab=feed", null]);
   });
 
-  test("an id is put in the link as a path part", () => {
-    expect(sourceLinks([{ tool: "horse_feed", arguments: { horse_id: "a/b?c" } }], "admin")[0].to)
-      .toBe("/horses/a%2Fb%3Fc?tab=feed");
+  test("only an id in the server's own pattern is linked", () => {
+    expect(sourceLinks([{ tool: "horse_feed", arguments: { horse_id: "h_1-B" } }], "admin")[0].to).toBe("/horses/h_1-B?tab=feed");
+    for (const id of ["a/b?c", "..", "h 1", "x".repeat(65)]) {
+      expect(sourceLinks([{ tool: "horse_feed", arguments: { horse_id: id } }], "admin")[0]).toMatchObject({
+        label: "A horse's feed plan", to: null,
+      });
+    }
+  });
+
+  test("a source listed twice shows once", () => {
+    const twice = [{ tool: "horse_feed", arguments: { horse_id: "h-1" } }, { tool: "horse_feed", arguments: { horse_id: "h-1" } },
+      { tool: "lessons_on_day", arguments: { day: "2026-12-20" } }, { tool: "lessons_on_day", arguments: { day: "2026-12-20" } }];
+    expect(sourceLinks(twice, "admin").map((link) => link.key)).toEqual(["horse_feed:h-1", "lessons_on_day:2026-12-20"]);
   });
 
   test("anything that is not a source is left out", () => {

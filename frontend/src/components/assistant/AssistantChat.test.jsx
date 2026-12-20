@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../lib/api";
 import { sealRecovery } from "../../lib/recoveryLifecycle";
-import AssistantChat, { INTRO, REPORTED, WITHHELD } from "./AssistantChat";
+import AssistantChat, { INTRO, NO_ANSWER, REPORTED, WITHHELD } from "./AssistantChat";
 import { AssistantAvailabilityProvider } from "./AssistantAvailability";
 import { AVAILABILITY_PATH, CHAT_PATH, REPORTS_PATH } from "./assistantApi";
 import { CHOOSE_PLAN_LABEL, REPORT_ANSWER_LABEL, SEND_REPORT_LABEL } from "./assistantNames";
@@ -144,15 +144,42 @@ test("today's limit says when the questions come back and stops the box", async 
   }));
   await ask("When is Daisy fed?");
   expect(screen.getByTestId("assistant-refusal")).toHaveTextContent(/This barn has asked today's 300 questions\..*The daily reset is at/);
-  expect(screen.getByTestId("assistant-question")).toBeDisabled();
+  // Read-only, not disabled: the box keeps focus, and says why through the line it is described by.
+  const box = screen.getByTestId("assistant-question");
+  expect(box).toHaveAttribute("readonly");
+  expect(box).toHaveFocus();
+  expect(document.getElementById(box.getAttribute("aria-describedby"))).toBe(screen.getByTestId("assistant-left"));
+  expect(screen.getByTestId("assistant-ask")).toBeDisabled();
   expect(screen.getByTestId("assistant-left")).toHaveTextContent(/^Today's questions are used up\. The daily reset is at/);
 });
 
 test("a day already used up shows so before anything is asked", async () => {
   open({ left: 0 });
   expect(await screen.findByText(/^Today's questions are used up\./)).toBeInTheDocument();
-  expect(screen.getByTestId("assistant-question")).toBeDisabled();
+  expect(screen.getByTestId("assistant-question")).toHaveAttribute("readonly");
   expect(screen.getByTestId("assistant-ask")).toBeDisabled();
+  // Ctrl or Cmd with Enter sends nothing either.
+  await act(async () => { fireEvent.keyDown(screen.getByTestId("assistant-question"), { key: "Enter", ctrlKey: true }); });
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("focus goes back to the question box after each answer", async () => {
+  open();
+  await screen.findByText("30 questions left today.");
+  api.post.mockResolvedValueOnce(answer("Daisy is fed at 7."));
+  await ask("When is Daisy fed?");
+  expect(screen.getByTestId("assistant-question")).toHaveFocus();
+});
+
+test("an answer that came back empty says so, not that there is no connection, and counts the question", async () => {
+  open();
+  await screen.findByText("30 questions left today.");
+  api.post.mockResolvedValueOnce({ data: { answer: "", sources: [], usage: { questions_left_today: 29, resets_at: RESETS } } });
+  await ask("When is Daisy fed?");
+  expect(screen.getByTestId("assistant-refusal")).toHaveTextContent(NO_ANSWER);
+  expect(screen.getByText("29 questions left today.")).toBeInTheDocument();
+  expect(screen.queryAllByTestId("assistant-turn-user")).toHaveLength(0);
+  expect(screen.getByTestId("assistant-question")).toHaveValue("When is Daisy fed?");
 });
 
 test("Report This Answer sends the conversation up to that answer, with the note", async () => {
@@ -187,6 +214,17 @@ test("a report the server refuses keeps the form open with the server's words", 
   api.post.mockResolvedValueOnce(answer("Daisy is fed at 7."));
   await ask("When is Daisy fed?");
   fireEvent.click(screen.getByRole("button", { name: REPORT_ANSWER_LABEL }));
+  fireEvent.change(screen.getByTestId("assistant-report-note"), { target: { value: "Daisy is fed at 6." } });
+  let fail;
+  api.post.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject; }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: SEND_REPORT_LABEL })); });
+  // The note cannot change while its report is on its way.
+  expect(screen.getByTestId("assistant-report-note")).toHaveAttribute("readonly");
+  await act(async () => { fail(refused(429, {
+    code: "report_limit", resets_at: RESETS, message: "You've sent today's 20 reports. You can send more after the daily reset.",
+  })); });
+  expect(screen.getByTestId("assistant-report-note")).toHaveValue("Daisy is fed at 6.");
+  expect(screen.getByTestId("assistant-report-note")).not.toHaveAttribute("readonly");
   api.post.mockRejectedValueOnce(refused(429, {
     code: "report_limit", resets_at: RESETS, message: "You've sent today's 20 reports. You can send more after the daily reset.",
   }));

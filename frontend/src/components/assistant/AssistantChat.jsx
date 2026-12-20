@@ -23,6 +23,7 @@ export const REPORTED = "Thank you. This answer was reported.";
 export const WITHHELD = "Some records about young riders were left out of this answer.";
 export const ASKING = "Asking…";
 export const DAY_USED = "Today's questions are used up.";
+export const NO_ANSWER = "No answer came back. Please try again.";
 
 const FOCUS = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-navy";
 // A button that reads as a link: underlined words, the full 44px touch height (WCAG 2.5.8 asks 24; the app uses 44).
@@ -86,6 +87,7 @@ function ReportControl({ turn, onChange }) {
       <p className="text-sm text-equine-ink">{REPORT_INTRO}</p>
       <label htmlFor={noteId} className="mt-2 block text-sm text-equine-ink">What was wrong? (optional)</label>
       <textarea id={noteId} rows={2} maxLength={REPORT_MAX_NOTE_CHARS} value={report.note || ""}
+        readOnly={report.state === "sending"}
         onChange={(event) => onChange({ ...report, note: event.target.value })}
         className="input-luxe mt-1 w-full" data-testid="assistant-report-note" />
       {report.error && <p role="alert" className="mt-1 text-sm text-equine-clay">{report.error}</p>}
@@ -112,6 +114,7 @@ export default function AssistantChat({ autoFocus = true }) {
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState(null);
   const inputId = useId();
+  const leftId = useId();
   const input = useRef(null);
   const live = useRef(true);
   // The conversation the next answer belongs to: clearing it (a sealed session) makes a late answer land nowhere.
@@ -128,29 +131,35 @@ export default function AssistantChat({ autoFocus = true }) {
   }, [clear]);
   useEffect(() => { if (autoFocus) input.current?.focus(); }, [autoFocus]);
 
+  const left = leftWords(availability);
+  const blocked = availability.status === "ready" && !availability.mayAsk;   // today's questions are used up
+
   const ask = async (event) => {
     event?.preventDefault();
     const question = draft.trim();
-    if (!question || sending) return;
+    if (!question || sending || blocked) return;
     const mine = conversation.current;
     const earlier = earlierFor(turns);
     setSending(true); setRefusal(null);
     try {
       const { data } = await askQuestion({ question, earlier });
       if (!live.current || mine !== conversation.current) return;
-      if (typeof data?.answer !== "string" || !data.answer) throw new Error("no answer");
+      spend(data?.usage);   // the question was counted, answered or not
+      if (typeof data?.answer !== "string" || !data.answer) { setRefusal({ message: NO_ANSWER }); return; }
       const sent = [...earlier, { role: "user", text: question }];
       setTurns((now) => [...now, { id: newId(), role: "user", text: question },
         { id: newId(), role: "assistant", text: data.answer, sent, sources: data.sources, withheld: data.withheld }]);
       setDraft((now) => (now.trim() === question ? "" : now));   // words typed while it was asked stay
-      spend(data.usage);
     } catch (error) {
       if (!live.current || mine !== conversation.current) return;
       const why = refusalOf(error);
       setRefusal(why);
       if (why.dailyLimit) dayUsed();
     } finally {
-      if (live.current && mine === conversation.current) setSending(false);
+      if (live.current && mine === conversation.current) {
+        setSending(false);
+        input.current?.focus();
+      }
     }
   };
   const onKeyDown = (event) => {
@@ -158,8 +167,6 @@ export default function AssistantChat({ autoFocus = true }) {
   };
   const changeReport = (id, report) => setTurns((now) => now.map((turn) => (turn.id === id ? { ...turn, report } : turn)));
 
-  const left = leftWords(availability);
-  const blocked = availability.status === "ready" && !availability.mayAsk;
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="assistant-chat">
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
@@ -200,10 +207,10 @@ export default function AssistantChat({ autoFocus = true }) {
         )}
         <label htmlFor={inputId} className="sr-only">Your question</label>
         <textarea id={inputId} ref={input} rows={3} maxLength={MAX_QUESTION_CHARS} value={draft}
-          onChange={(event) => setDraft(event.target.value)} onKeyDown={onKeyDown} disabled={blocked}
-          placeholder="Ask a question" className="input-luxe w-full" data-testid="assistant-question" />
+          onChange={(event) => setDraft(event.target.value)} onKeyDown={onKeyDown} readOnly={blocked}
+          aria-describedby={leftId} placeholder="Ask a question" className="input-luxe w-full" data-testid="assistant-question" />
         <div className="mt-2 flex items-center justify-between gap-3">
-          <span className="text-sm text-equine-inkMuted" data-testid="assistant-left">{left}</span>
+          <span id={leftId} className="text-sm text-equine-inkMuted" data-testid="assistant-left">{left}</span>
           <button type="submit" disabled={sending || blocked || !draft.trim()} data-testid="assistant-ask"
             className={`btn-primary text-sm ${FOCUS}`}>
             {sending ? ASKING : ASK_LABEL}
