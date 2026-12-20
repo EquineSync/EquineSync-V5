@@ -717,14 +717,17 @@ async def _withholding_periods(db, parent: Dict[str, Any]) -> Optional[Dict[str,
     return {str(g): p for g, p in periods.items() if g}
 
 
-def _outside_withholding(when: Optional[datetime], periods: List[Dict[str, Any]]) -> bool:
+def _outside_withholding(when: Optional[datetime], periods: List[Dict[str, Any]],
+                         copy_made: Optional[datetime] = None) -> bool:
     """Whether a signature made at ``when`` (DocuSign's time) falls in none of these periods: before a period's start,
-    or at or after its end, each known. A time not known, either side, fails closed."""
-    if when is None:
-        return False
+    or at or after its end, each known. A time not known, either side, fails closed. A period known to have ended by
+    the time the copy was made (``copy_made``, before it was posted) can't hold its signature, and is left out (the
+    independent review of round 5 on #2117, finding 4)."""
     for period in periods:
         start, end = _instant(period.get("start")), _instant(period.get("end")) if period.get("ended") else None
-        if not ((start and when < start) or (end and when >= end)):
+        if end and copy_made and end <= copy_made:
+            continue
+        if when is None or not ((start and when < start) or (end and when >= end)):
             return False
     return True
 
@@ -772,7 +775,8 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     withheld_signed = set()
     for r in signed if periods else ():
         gid = str(r.get("guardian_user_id") or "")
-        if gid in periods and not _outside_withholding(_docusign_completed_at(r), periods[gid]):
+        if gid in periods and not _outside_withholding(_docusign_completed_at(r), periods[gid],
+                                                       _instant(r.get("created_at"))):
             not_counted.add(r["id"])   # signed while withheld, or not known to have been outside every withholding
             withheld_signed.add(r["id"])
     withheld_now = {gid for gid, held in (periods or {}).items() if any(not p.get("ended") for p in held)}

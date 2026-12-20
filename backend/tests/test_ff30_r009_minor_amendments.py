@@ -2137,6 +2137,7 @@ def _report(rid, opened, *, closed=None, outcome=None, restored=None):
             **({"guardian_restored_at": at(restored)} if restored else {})}
 
 
+COPY_MADE = "2026-12-01T00:00:00+00:00"   # mom's copy, made (and sent) before any of these reports
 WITHHOLDINGS = [
     ("restored_then_withheld_again", [_report("r1", 2, closed=5, outcome="substantiated", restored=10),
                                       _report("r2", 12)], 3, False),
@@ -2157,6 +2158,7 @@ def test_a_signature_made_under_any_withholding_never_counts_whatever_the_report
     # every withholding period of the guardian for the student, at the time DocuSign says it was made.
     async def scenario(db, as_):
         mom_copy = fanout.child_id("req-1", "mom")
+        await db[REQUESTS].update_one({"id": mom_copy}, {"$set": {"created_at": COPY_MADE}})   # before the reports
         at = f"2026-12-{signed_on:02d}T10:00:00+00:00"
         if case == "restored_then_withheld_again":   # settled first while the first report still withholds her
             await db.safeguarding_reports.insert_one({**reports[0], "status": "open", "closed_at": None,
@@ -2284,6 +2286,7 @@ def test_a_guardian_whose_signature_fell_in_a_withholding_is_never_told_and_staf
     # told them "signature not counted ... you are not currently a verified guardian": false, and dated by when they
     # were let back in. Such a guardian is never told; staff are flagged as for any signature that doesn't count.
     async def scenario(db, as_):
+        await db[REQUESTS].update_one({"id": fanout.child_id("req-1", "mom")}, {"$set": {"created_at": COPY_MADE}})
         await db.safeguarding_reports.insert_one(_report("r1", 2))   # withholds mom from Dec 2
         await sign_copy(db, "req-1", "mom", "2026-12-03T10:00:00+00:00")
         assert await told_not_counted(db, "mom") == 0   # withheld now
@@ -2356,4 +2359,32 @@ def test_a_copy_sent_before_its_guardian_was_withheld_is_voided_neutrally(minor,
         assert minor.void_reasons.get(mom["provider_envelope_id"]) == fanout.WITHHELD_VOID_REASON, minor.void_reasons
         assert await db.notifications.count_documents({"user_id": "mom", "event_type": {"$in": [
             "document_request.guardian_signed", NOT_COUNTED_EVENT]}}) == 0
+    minor(scenario, counted=False)
+
+
+@pytest.mark.parametrize("period", ["ended_before_the_copy", "overlaps_the_copy"])
+def test_a_withholding_that_ended_before_the_copy_existed_never_holds_back_its_signature(minor, period):
+    # The independent review of round 5 on #2117, finding 4: every past withholding period applied, also one that
+    # ended before the copy existed, so with DocuSign giving no completion time a guardian cleared long before lost a
+    # valid consent (round 4 counted it). A period that ended before the copy's own creation can't hold its signature;
+    # one that overlaps the copy's life, with no completion time, still fails closed.
+    async def scenario(db, as_):
+        mom_copy = fanout.child_id("req-1", "mom")
+        await db[REQUESTS].update_one({"id": mom_copy}, {"$set": {"created_at": "2026-12-01T00:00:00+00:00"}})
+        await db.safeguarding_reports.insert_one({
+            **_report("r0", 1, closed=5, outcome="unsubstantiated"), "created_at": "2026-11-01T09:00:00+00:00",
+            "closed_at": "2026-11-02T09:00:00+00:00" if period == "ended_before_the_copy" else
+            "2026-12-05T09:00:00+00:00"})
+        at = "2026-12-16T10:00:00+00:00"
+        await db[REQUESTS].update_one({"id": mom_copy}, {"$set": {   # DocuSign gave no time for the completion
+            "status": "completed", "local_status": "completed", "provider_status": "completed",
+            "provider_status_changed_at": at, "provider_event_at": at,
+            "webhook_last_applied": {"status": "completed", "changed_at": None, "at": at}}})
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": mom_copy}, {"_id": 0}))
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        if period == "ended_before_the_copy":
+            assert (parent.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "mom", parent
+        else:
+            assert fanout.CONSENT_FIELD not in parent, parent[fanout.CONSENT_FIELD]
+        assert await told_not_counted(db, "mom") == 0
     minor(scenario, counted=False)
