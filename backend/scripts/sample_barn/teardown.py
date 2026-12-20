@@ -261,7 +261,8 @@ def sweep(database, barns: Collection[str], keep: Mapping[str, Mapping[str, Any]
     set ``keep`` names, and from the sessions those of ``accounts``. Returns how many, by collection."""
     taken: Dict[str, int] = {}
     # The correction records go last, after the rows they correct: one saved before its row went is taken with the
-    # rest, and none can be saved after (the row it would correct is gone).
+    # rest. A correction saved after its row went corrects nothing: a message's is refused with its update, and a
+    # care-task outcome's record goes when its update finds no row (a conflict), unless its process dies first.
     for name in [*sorted({*SWEPT, SESSIONS}), CORRECTIONS]:
         selector = _swept_from(name, barns, keep, accounts)
         if selector is None:
