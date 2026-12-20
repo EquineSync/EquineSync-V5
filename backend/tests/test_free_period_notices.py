@@ -403,3 +403,45 @@ def test_a_mail_the_service_never_takes_is_tried_five_times_in_all(on_mongo):
         [claim] = await db[notices().COLLECTION].find({}, {"_id": 0}).to_list(5)
         assert (claim["status"], claim["attempts"]) == ("permanent_failure", 5)
     on_mongo(scenario, answer=answer)
+
+
+# --- a trainer can choose a plan once the free period has ended (Rian, 20 Dec 2026: in F) ---------------------------
+# A trainer's Billing page is their own account, which offers the plan they chose (plan_awaiting_payment) only when no
+# plan row is shown and none was ever had. Once the gate says their own workspace is read-only because its free period
+# ended, that plan is offered: the free period no longer counts against it, though it still counts for the trial.
+
+def test_once_the_free_period_has_ended_a_trainer_is_offered_their_plan_with_no_second_trial(on_mongo):
+    async def scenario(db, api):
+        _, user_id = await set_up(db, api)
+        api.clock.at = END - timedelta(days=1)
+        assert (await as_holder(db, api, user_id))["account"]["plan_awaiting_payment"] is None
+        api.clock.at = END + MINUTE
+        answer = await as_holder(db, api, user_id)
+        assert answer["account"]["plan_awaiting_payment"] == "trainer_no_lesson"
+        assert answer["account"]["awaiting_trial_days"] == 0       # checkout counts the free period: no trial
+        assert "trainer_no_lesson" not in answer["plan_in_force_tiers"]
+    on_mongo(scenario)
+
+
+def test_a_free_period_ended_early_offers_the_trainer_their_plan_too(on_mongo):
+    async def scenario(db, api):
+        row_id, user_id = await set_up(db, api)
+        api.who["user"] = SUPER
+        ended = await api.post(f"/api/admin/billing/free-periods/{row_id}/end", json={"reason": "The pilot finished"})
+        assert ended.status_code == 200, ended.text
+        answer = await as_holder(db, api, user_id)
+        assert answer["subscription"] is None and answer["account"]["plan_awaiting_payment"] == "trainer_no_lesson"
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("change", ["not_covered", "switch_off"])
+def test_without_the_gates_read_only_answer_the_trainer_is_offered_nothing_new(on_mongo, monkeypatch, change):
+    async def scenario(db, api):
+        _, user_id = await set_up(db, api)
+        if change == "not_covered":
+            monkeypatch.delenv("PAYWALL_GATE_ROLES")
+        else:
+            monkeypatch.setenv("FINANCE_FEATURES", "")
+        api.clock.at = END + MINUTE
+        assert (await as_holder(db, api, user_id))["account"]["plan_awaiting_payment"] is None
+    on_mongo(scenario)

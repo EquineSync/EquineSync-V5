@@ -653,7 +653,7 @@ export default function AppShell() {
           {!desktop && <ProfileMenu compact />}
         </header>
 
-        <MembershipBanners user={user} />
+        <MembershipBanners user={user} pathname={location.pathname} />
         {!user?.birthdate_required && <RiderBirthdatePrompt />}
         {!user?.payment_required && <MissingAgesPrompt />}
         {/* #1587 PR 4: a guardian agrees to the Terms for each child with a login (IDENTITY_FEATURES=guardian_terms). */}
@@ -699,7 +699,7 @@ export default function AppShell() {
 export const TERMS_BANNER_NONE = "Please read and agree to our Terms of Service and Privacy Policy.";
 export const TERMS_BANNER_OLDER = "We've updated our Terms of Service or Privacy Policy.";
 
-function MembershipBanners({ user }) {
+function MembershipBanners({ user, pathname }) {
   const banners = [];
   const termsState = user?.terms_status?.state;
   if (termsState === "none" || termsState === "older") {
@@ -844,7 +844,9 @@ function MembershipBanners({ user }) {
   // workspace's free period ended unpaid. Reads still work; a save is refused until a plan is chosen. The plan page is
   // role-gated (ROLE_GROUPS.subscriptionBilling, the same check as its route), so only someone who can open it is
   // offered the link; anyone else is asked to have the account owner choose one.
-  if (user?.free_period_read_only === true) {
+  // PR F (Rian, 20 Dec 2026): the plan page says these words itself, with its own Choose a Plan button, so the banner
+  // is left out there and only there; its link would point at the page already open.
+  if (user?.free_period_read_only === true && pathname !== "/billing/subscription") {
     const canChoose = canAccessRole(user, ROLE_GROUPS.subscriptionBilling);
     banners.push({
       key: "free-period",

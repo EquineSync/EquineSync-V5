@@ -167,6 +167,25 @@ test.each([
   }
 });
 
+// Rian, 20 Dec 2026: a trainer whose free period has ended is offered the plan they chose, though the free period's
+// row is still shown (the server sends plan_awaiting_payment with it only then): the page shows that plan's card.
+test("a trainer whose free period has ended sees the plan they chose, and Choose a Plan goes to it", async () => {
+  const scrolled = jest.fn();
+  Element.prototype.scrollIntoView = scrolled;
+  try {
+    mockUser = person("trainer");
+    serve({ mine: { barn_id: "acct_owner_x", subscription: comped("trainer_no_lesson", { current_period_end: "2020-03-01T17:00:00Z" }),
+      account: { ...OWN, plan_awaiting_payment: "trainer_no_lesson", awaiting_trial_days: 0 },
+      free_period_notice: { state: "ended", message: ENDED } } });
+    await show();
+    expect(screen.getByTestId("subscription-own-awaiting-payment")).toHaveTextContent("Trainer - No Lesson Program is not active yet");
+    await userEvent.click(within(screen.getByTestId("subscription-free-period-ended")).getByRole("button", { name: "Choose a Plan" }));
+    expect(scrolled.mock.instances[0]).toBe(screen.getByTestId("subscription-own-no-plan"));
+  } finally {
+    delete Element.prototype.scrollIntoView;
+  }
+});
+
 test("with no notice from the server the page says nothing new", async () => {
   mockUser = person("trainer");
   serve({ mine: { barn_id: "acct_owner_x", account: OWN, subscription: comped("trainer_no_lesson", { current_period_end: END }) } });

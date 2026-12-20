@@ -597,6 +597,19 @@ def _held_for_review(user: dict) -> bool:
     return pending_account_blocked({**user, "role": user.get("home_role") or user.get("role")}, None)
 
 
+async def _own_free_period_over(db, user: dict, row: dict) -> bool:
+    """Whether the gate refuses this person over their own workspace, ``row``, read-only because its free period
+    ended unpaid (core/paywall_gate.free_period_read_only). The gate refuses a person over their own workspace only
+    when it covers them and nothing was paid on it; otherwise its answer is about a barn they manage, not this row.
+    Behind FINANCE_FEATURES=free_period: off, False, with nothing read."""
+    from core import finance_features, paywall_gate
+    if not finance_features.enabled(finance_features.FREE_PERIOD):
+        return False
+    if row.get("id") != billing_workspace.personal_workspace_id(user) or not paywall_gate.applies_to(user):
+        return False
+    return not await paywall_gate.has_paid(db, user) and await paywall_gate.free_period_read_only(db, user)
+
+
 async def _own_account_view(db, user: dict, row: dict, subscription: Optional[dict]) -> dict:
     """What the My Membership page needs to word a person's own account truthfully when there is no plan to show."""
     # barn_id is never empty on a signed-in user (a legacy account with none reads "primary"), so being in a barn
@@ -607,12 +620,19 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
     in_barn = bool(barn_id) and barn_id != row["id"] and bool(await find_barn_doc(db, barn_id, {"_id": 0, "id": 1}))
     awaiting = None
     chosen = normalize_plan_code(user.get("subscription_plan_code") or "")
-    if (not subscription and (user.get("subscription_status") or "").strip().lower() == "pending_payment"
+    # PR F (Rian, 20 Dec 2026): once the gate says this person's own workspace is read-only because its free period
+    # ended unpaid, the plan they chose is offered again, though the free period's row is still shown or was had.
+    over = await _own_free_period_over(db, user, row)
+    prior = 0
+    if ((not subscription or over) and (user.get("subscription_status") or "").strip().lower() == "pending_payment"
             and chosen in SUBSCRIBABLE_TIERS
-            and await plans_ever_had(db, row["id"]) == 0):
+            and (over or await plans_ever_had(db, row["id"]) == 0)):
         # Chosen at sign-up and never paid for: no subscription has ever existed on this account, and none it paid
-        # for has moved to a barn its owner created (the user row still reads "pending_payment" after that).
+        # for has moved to a barn its owner created (the user row still reads "pending_payment" after that). Or its
+        # free period is over and nothing was ever paid: the free period still counts for the trial, as checkout
+        # counts it (plans_ever_had), so the pay button says what checkout will charge.
         awaiting = chosen
+        prior = await plans_ever_had(db, row["id"]) if over else 0
     view = {"scope": OWN_SCOPE, "in_barn": in_barn, "plan_awaiting_payment": awaiting}
     if awaiting and _held_for_review(user):
         # Checkout refuses this account (below), so the page offers no pay button and says why.
@@ -623,7 +643,7 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
         # cannot be read it is None, and the page then promises nothing about a trial.
         try:
             invited = await provider_was_invited(db, user) if awaiting == "service_provider_premium" else False
-            view["awaiting_trial_days"] = trial_days_for(user, awaiting, 0, invited=invited) or 0
+            view["awaiting_trial_days"] = trial_days_for(user, awaiting, prior, invited=invited) or 0
         except TrialEligibilityUnavailable:
             view["awaiting_trial_days"] = None
         # The two things checkout changes on a live session, by its own predicates: a founder proof carries no
