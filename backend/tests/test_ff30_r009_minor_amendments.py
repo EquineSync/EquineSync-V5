@@ -1236,11 +1236,16 @@ def test_a_send_stalled_past_its_claim_sends_nothing_once_the_draft_is_voided(mi
     minor(scenario)
 
 
-def test_a_copy_whose_draft_is_voided_before_its_attempt_is_written_is_not_sent(minor, ds, monkeypatch):  # noqa: F811
+@pytest.mark.parametrize("rollback", ["taken_back", "write_fails"])
+def test_a_copy_whose_draft_is_voided_before_its_attempt_is_written_is_not_sent(minor, ds, monkeypatch,  # noqa: F811
+                                                                             rollback):
     # The same point, narrowly: the draft is voided after the send checked it and before a copy's attempt is written.
     # The copy checks the draft again once its attempt is written and before anything is posted, so nothing goes and
-    # the attempt is taken back. (A void that reads the copies after that attempt refuses instead.)
+    # the attempt is taken back. (A void that reads the copies after that attempt refuses instead.) When taking it back
+    # fails, the send still answers that the draft was voided, never 500, and the attempt stays on record for a later
+    # send to look up (CodeRabbit 4986753188 on #2117).
     from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import PyMongoError
 
     async def scenario(db, as_):
         assert (await propose(as_, db)).status_code == 200
@@ -1253,13 +1258,28 @@ def test_a_copy_whose_draft_is_voided_before_its_attempt_is_written_is_not_sent(
                 await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "voided", "local_status": "voided"}})
             return await real(self, filter, *args, **kwargs)
         monkeypatch.setattr(AsyncIOMotorCollection, "find_one_and_update", find_one_and_update)
+        real_update, failed = AsyncIOMotorCollection.update_one, []
+
+        async def update_one(self, filter, update, *args, **kwargs):
+            if rollback == "write_fails" and str(filter.get("id", "")).startswith(f"{new_id}-g-") \
+                    and "docusign_send.uncertain" in (update.get("$pull") or {}):   # the attempt taken back
+                failed.append(filter["id"])
+                raise PyMongoError("the attempt couldn't be taken back")
+            return await real_update(self, filter, update, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", update_one)
         created = len(ds.created)
-        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        r = await answered((await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                   json={}))
         assert meanwhile == [True]
         assert len(ds.created) == created, r.text
         assert r.status_code == 409 and r.json()["detail"]["code"] == "request_voided", r.text
         copies = await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0}).to_list(None)
-        assert all(not c["provider_envelope_id"] and not c["docusign_send"].get("uncertain") for c in copies), copies
+        assert copies and all(not c["provider_envelope_id"] for c in copies), copies
+        if rollback == "taken_back":
+            assert all(not c["docusign_send"].get("uncertain") for c in copies), copies
+        else:   # never read as taken back: the attempt stays for a later send's lookup
+            assert len(failed) == 1 and [c["id"] for c in copies if c["docusign_send"].get("uncertain")] == failed, \
+                copies
         assert (await db[REQUESTS].find_one({"id": new_id}, {"_id": 0}))["local_status"] == "voided"
     minor(scenario)
 
@@ -1624,3 +1644,40 @@ def test_an_older_read_of_the_agreement_never_puts_back_the_copy_that_counted_be
         v1 = (await db[AMENDMENTS].find_one({}, {"_id": 0}))["versions"][0]
         assert (v1["decided_by"], v1["decided_at"], v1["effective_from"]) == ("mom", mom_at, mom_at[:10]), v1
     minor(scenario, counted=False)
+
+
+def test_a_copy_whose_draft_cant_be_read_before_it_is_posted_is_taken_back(minor, ds, monkeypatch):  # noqa: F811
+    # CodeRabbit 4986753185 on #2117: just before a copy is posted, once its attempt is written ahead, its draft is read
+    # again. That read failing answered 500 and left the attempt on record as one that may have reached DocuSign,
+    # though nothing was posted: a retry was refused as "being sent" for ten minutes, and the draft couldn't be voided.
+    # The attempt is taken back now, and the send answers that it can be tried again; tried again, it goes.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import PyMongoError
+
+    async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        real, reads = AsyncIOMotorCollection.find_one, []
+
+        async def find_one(self, filter=None, *args, **kwargs):
+            projection = kwargs.get("projection", args[0] if args else None) or {}
+            if (filter or {}).get("id") == new_id and amendments.VOID_CLAIM in projection:
+                reads.append(True)
+                if len(reads) == 2:   # the first is before the copy's attempt; the second just before it is posted
+                    raise PyMongoError("the draft couldn't be read")
+            return await real(self, filter, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+        send = f"/api/document-signatures/requests/{new_id}/docusign-send"
+        created = len(ds.created)
+        r = await answered((await as_("mgr")).post(send, json={}))
+        assert len(reads) == 2 and len(ds.created) == created, r.text
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "request_not_checked", r.text
+        copies = await db[REQUESTS].find({fanout.PARENT_FIELD: new_id}, {"_id": 0}).to_list(None)
+        assert copies and all(not c["docusign_send"].get("uncertain") and c["docusign_send"].get("state") != "claimed"
+                              for c in copies), copies
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", real)
+        again = await (await as_("mgr")).post(send, json={})
+        assert again.status_code == 200, again.text
+        assert len(ds.created) == created + 2
+    minor(scenario)

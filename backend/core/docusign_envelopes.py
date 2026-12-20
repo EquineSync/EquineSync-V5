@@ -1098,7 +1098,7 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
         if fence is not None:
             try:
                 await fence()
-            except SendRefused:
+            except SendRefused as stop:
                 put_back = {"$inc": {f"{SEND_FIELD}.attempts": -1},
                             "$pull": {f"{SEND_FIELD}.uncertain": {"attempt_id": attempt_id}}}
                 claim_keys = ("state", "claimed_at", "attempt_id")
@@ -1108,8 +1108,16 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                     put_back["$set"] = kept
                 if gone:
                     put_back["$unset"] = gone
-                await db[collection].update_one(mine, put_back)
-                raise
+                # A failure to take it back is logged, never the answer: the refusal stands, and the attempt stays on
+                # record, claimed, so a send once the claim is stale looks it up (CodeRabbit 4986753188 on #2117).
+                from pymongo.errors import PyMongoError
+                try:
+                    await db[collection].update_one(mine, put_back)
+                except PyMongoError as error:
+                    logging.getLogger(__name__).warning(
+                        "request %s: attempt %s, refused before it was posted, wasn't taken back (%s); a later send "
+                        "looks it up", doc["id"], attempt_id, type(error).__name__)
+                raise stop
         try:
             created = await asyncio.to_thread(create_envelope, e, body)
         except DocuSignSignInFailed as failure:

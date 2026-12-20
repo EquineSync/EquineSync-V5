@@ -157,11 +157,18 @@ async def _open_for_copies(db, collection: str, parent: Dict[str, Any]) -> None:
     """A copy goes only while its request may be sent: never once it is voided, nor while a void of it is under way
     (an amendment draft's void holds it, core/agreement_amendments._void_guardian_draft; a claim older than
     VOID_CLAIM_SECONDS is one that never finished, as routes/docusign_sending._claim_for_copies reads it). Raises
-    Stopped otherwise."""
+    Stopped otherwise, and when the request can't be read: nothing is posted unchecked, and a copy's attempt written
+    ahead is taken back (docusign_envelopes.send), so a retry goes at once (CodeRabbit 4986753185 on #2117)."""
     from datetime import timedelta
     from core import agreement_amendments as amendments
-    current = await db[collection].find_one({"id": parent["id"], "barn_id": parent["barn_id"]},
-                                            {"_id": 0, "local_status": 1, amendments.VOID_CLAIM: 1}) or {}
+    try:
+        current = await db[collection].find_one({"id": parent["id"], "barn_id": parent["barn_id"]},
+                                                {"_id": 0, "local_status": 1, amendments.VOID_CLAIM: 1}) or {}
+    except PyMongoError as error:
+        log.warning("guardian copies of request %s: the request wasn't read before a copy went (%s), so no "
+                    "further copy is sent", parent.get("id"), type(error).__name__)
+        raise Stopped(503, "request_not_checked", "This agreement couldn't be checked just now, so no further copy was "
+                                                  "sent. Try again: nothing is sent twice.")
     if current.get("local_status") == "voided":
         raise Stopped(409, "request_voided", "This agreement was voided, so it can't be sent.")
     stale = (datetime.now(timezone.utc) - timedelta(seconds=amendments.VOID_CLAIM_SECONDS)).isoformat()
