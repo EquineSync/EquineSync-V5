@@ -532,6 +532,10 @@ async def _settle(db, request: Dict[str, Any], record: Dict[str, Any]):
         signed_copy = _consent(current).get("row_id") if by_guardians(current) else None
         if signed_copy and first.get("counted_copy") != signed_copy:
             by = _signed_by(current)
+            if not _utc_day(_consent(current).get("completed_at")):
+                # No completion time for the copy that counts: version 1 keeps its own day and time, never the time
+                # it is read (the lead on #2117, 7882430142, change 5).
+                by = {**by, "decided_at": first.get("decided_at"), "effective_from": first.get("effective_from")}
             # Its hash covers its day, so it is made again for the day it has now (CodeRabbit 4986753177 on #2117).
             changes[1] = {**by, "terms_hash": al.terms_hash({**first, **by})}
     for version in record.get("versions") or []:

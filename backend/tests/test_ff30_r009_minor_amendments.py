@@ -2046,3 +2046,24 @@ def test_a_proposed_changes_notice_never_reaches_a_guardian_withheld_for_the_stu
         assert await db.notifications.count_documents({"event_type": "document_request.amendment_proposed"}) == 0
         assert told is False and calls == [True]
     minor(scenario)
+
+
+def test_version_1_keeps_its_day_when_the_copy_that_counts_has_no_completion_time(minor):
+    # The lead on #2117 (7882430142, change 5): version 1 follows the copy that counts, and with no completion time
+    # on the consent, it took the time it was read: so a record made before version 1 named its copy had its signed
+    # agreement moved to today on its first read. With no completion time, version 1 keeps its own day and time.
+    async def scenario(db, as_):
+        from core import agreement_lifecycle as al
+        assert (await propose(as_, db)).status_code == 200
+        record = await db[AMENDMENTS].find_one({}, {"_id": 0})
+        v1 = record["versions"][0]
+        assert v1["effective_from"] == MOM_SIGNED_AT[:10], v1
+        # A record from before version 1 named its copy, and a consent with no completion time.
+        await db[AMENDMENTS].update_one({"id": record["id"]}, {"$unset": {"versions.0.counted_copy": ""}})
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$unset": {"guardian_consent.completed_at": ""}})
+        assert (await (await as_("mgr")).get(STAFF)).status_code == 200
+        after = (await db[AMENDMENTS].find_one({}, {"_id": 0}))["versions"][0]
+        assert (after["effective_from"], after["decided_at"]) == (v1["effective_from"], v1["decided_at"]), after
+        assert (after["decided_by"], after["counted_copy"]) == ("mom", fanout.child_id("req-1", "mom")), after
+        assert after["terms_hash"] == al.terms_hash(after) == v1["terms_hash"], after
+    minor(scenario)
