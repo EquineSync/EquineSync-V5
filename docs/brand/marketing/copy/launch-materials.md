@@ -251,14 +251,16 @@ For journalists, show organizers, associations and possible partners. Laid out b
 checked against this section. Labels are in Title Case.
 
 - **Headline:** EquineSync. Every Horse. Every Task. In Sync.
-- **In One Line:** EquineSync is one shared record for everyone who cares for a horse:
-  owners, riders, barns, trainers, vets and farriers.
-- **What It Is:**
-  EquineSync keeps one record of what was planned, what was done and what changed for every
-  horse. The barn records the day's work once, and the owner's view is drawn from that same
-  entry. Trainers run lessons, training and shows from it. Vets and farriers see only the
-  horses shared with them, and their orders stay in their words. It runs on iPhone, iPad,
-  Android and the web, and it works in the barn with no signal.
+- **In One Line:**
+  EquineSync is the operating system for the life of a horse, shared by everyone who cares
+  for it: owners, riders, barns, trainers, vets and farriers.
+- **What It Is** (option A of `positioning-outline.md`, approved 20 Dec 2026):
+  EquineSync is the operating system for the life of a horse. It brings the horse's care,
+  training, health records, barn operations, billing and history into one place, shared by
+  everyone in the horse's circle: owners, riders, barns, trainers, vets and farriers. Each
+  person sees what they need, the barn's work is recorded once, and the horse's story
+  follows it from barn to barn and owner to owner. It runs on iPhone, iPad, Android and the
+  web, and it works in the barn with no signal.
 - **Why It Was Built** (word for word from the approved story):
   > It started with me standing in the barn aisle, looking at Valencia and wishing she could
   > tell me how her training was going.
@@ -289,10 +291,10 @@ checked against this section. Labels are in Title Case.
 - **Press Contact:** press@equine-sync.com (decision 4)
 - **Logos and Screenshots:** www.equine-sync.com/press
 - **About EquineSync** (the boilerplate, for the end of a press release):
-  EquineSync is one shared record for everyone who cares for a horse. Barns, owners,
-  riders, trainers, vets and farriers record and read the same care history, on iPhone,
-  iPad, Android and the web, even where the barn has no signal. Built by horse owners for
-  the people who care for horses. www.equine-sync.com
+  EquineSync is the operating system for the life of a horse. Barns, owners, riders,
+  trainers, vets and farriers run the horse's care, training, barn and business in one
+  place, on iPhone, iPad, Android and the web, even where the barn has no signal. Built by
+  horse owners for the people who care for horses. www.equine-sync.com
 
 ---
 

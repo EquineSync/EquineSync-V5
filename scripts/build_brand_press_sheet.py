@@ -42,14 +42,9 @@ LOGO_VERSION = dict(logo.VERSIONS["mono-dark"], equine=INK, sync=logo.LILAC_DEEP
 # Every string drawn, word for word from the approved copy (section 3).
 COPY = {
     "headline": "EquineSync. Every Horse. Every Task. In Sync.",
-    "one_line": "EquineSync is one shared record for everyone who cares for a horse: owners, riders, barns, "
-                "trainers, vets and farriers.",
+    "one_line": 'EquineSync is the operating system for the life of a horse, shared by everyone who cares for it: owners, riders, barns, trainers, vets and farriers.',
     "what": ("What It Is",
-             "EquineSync keeps one record of what was planned, what was done and what changed for every horse. "
-             "The barn records the day's work once, and the owner's view is drawn from that same entry. Trainers "
-             "run lessons, training and shows from it. Vets and farriers see only the horses shared with them, "
-             "and their orders stay in their words. It runs on iPhone, iPad, Android and the web, and it works in "
-             "the barn with no signal."),
+             "EquineSync is the operating system for the life of a horse. It brings the horse's care, training, health records, barn operations, billing and history into one place, shared by everyone in the horse's circle: owners, riders, barns, trainers, vets and farriers. Each person sees what they need, the barn's work is recorded once, and the horse's story follows it from barn to barn and owner to owner. It runs on iPhone, iPad, Android and the web, and it works in the barn with no signal."),
     "apart": ("What Sets It Apart", [
         ("The horse comes first.", "A vet's or farrier's order stays theirs, and wellness notes are observations, "
                                    "never a score or a diagnosis."),
@@ -79,10 +74,7 @@ COPY = {
         ("Logos and Screenshots", "www.equine-sync.com/press"),
     ],
     "about": ("About EquineSync",
-              "EquineSync is one shared record for everyone who cares for a horse. Barns, owners, riders, trainers, "
-              "vets and farriers record and read the same care history, on iPhone, iPad, Android and the web, even "
-              "where the barn has no signal. Built by horse owners for the people who care for horses. "
-              "www.equine-sync.com"),
+              "EquineSync is the operating system for the life of a horse. Barns, owners, riders, trainers, vets and farriers run the horse's care, training, barn and business in one place, on iPhone, iPad, Android and the web, even where the barn has no signal. Built by horse owners for the people who care for horses. www.equine-sync.com"),
 }
 ALSO_DRAWN = ("EquineSync", TAGLINE, URL)
 
@@ -172,7 +164,7 @@ class PressSheet:
         body += text
         text, bottom, _ = t.para(self.k.body, COPY["what"][1], size, M, y, left_w, INK, lead)
         body += text
-        y = bottom + 0.28 * DPI
+        y = bottom + 0.22 * DPI
         text, y = self.label(COPY["apart"][0], M, y)
         body += text
         ind = 0.24 * DPI
@@ -181,7 +173,7 @@ class PressSheet:
             text, bottom = self.rich([(self.k.label, first), (self.k.body, rest)], size, M + ind, y, left_w - ind,
                                      INK, lead)
             body += text
-            y = bottom + 0.13 * DPI
+            y = bottom + 0.1 * DPI
         left_end = y
 
         y = top_h + 0.28 * DPI
