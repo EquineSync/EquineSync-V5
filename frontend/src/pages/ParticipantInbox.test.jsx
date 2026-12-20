@@ -44,7 +44,7 @@ async function enter(text = "An explicit adult reply") { await screen.findByText
 
 test("renders actual current safe conversation and never staff controls, acknowledgement or file actions", async () => {
  mount(); await screen.findByText("Authorized private content"); expect(screen.getByText("Cedar · Trainer, You")).toBeVisible();
- expect(screen.getByLabelText("Your reply")).toBeEnabled(); expect(screen.queryByText("New message")).toBeNull(); expect(screen.queryByText("Acknowledge")).toBeNull();
+ expect(screen.getByLabelText("Your reply")).toBeEnabled(); expect(screen.queryByText("New Message")).toBeNull(); expect(screen.queryByText("Acknowledge")).toBeNull();
  expect(api.post).not.toHaveBeenCalled(); expect(api.get.mock.calls.filter(([u]) => u === "/messages/conversation")[0][1]).toMatchObject({ _expectedUser: "owner", _expectedBarn: "barn", params: { conversation_id: "root" } });
 });
 test.each(["horse_owner", "parent", "rider"])("%s uses only server-advertised reply capability", async role => {

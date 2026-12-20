@@ -142,7 +142,7 @@ export default function GroupMessaging() {
         <Card hover={false} className="mb-6" data-testid="push-preview-manifest">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div>
-              <div className="label-eyebrow-muted mb-1">Latest push preview</div>
+              <div className="label-eyebrow-muted mb-1">Latest Push Preview</div>
               <div className="font-display text-2xl text-equine-ink">{pushManifest.filename}</div>
               <div className="text-sm text-equine-inkMuted">
                 {pushManifest.payload_count} payload(s) prepared for review
@@ -225,7 +225,7 @@ export default function GroupMessaging() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="New group message"
+        title="New Group Message"
         eyebrow="Communication"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/group-messaging/records"

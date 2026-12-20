@@ -45,7 +45,7 @@ const listParams = () => api.get.mock.calls.filter(([url]) => url === "/messages
 
 test("read as Unread, it asks the server for unread conversations only, and says so", async () => {
   mount("/messaging/unread", "unread");
-  expect(await screen.findByRole("heading", { name: "Unread messages" })).toBeInTheDocument();
+  expect(await screen.findByRole("heading", { name: "Unread Messages" })).toBeInTheDocument();
   expect(await screen.findByText("Plan")).toBeInTheDocument();
   expect(listParams()[0]).toEqual({ limit: 25, view: "unread" });
 });
@@ -83,7 +83,7 @@ test("a conversation opened from Unread goes back to Unread, and Unread is read 
   thread.messages[0].opened = false;
   api.post.mockResolvedValue({ data: { recorded: true } });
   mount("/messaging/unread?conversation=root", "unread");
-  expect(await screen.findByRole("link", { name: "Back to unread messages" })).toHaveAttribute("href", "/messaging/unread");
+  expect(await screen.findByRole("link", { name: "Back to Unread Messages" })).toHaveAttribute("href", "/messaging/unread");
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages/root/opened", { expected_version: 1 }, expect.anything()));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages/root/opened", { expected_version: 1 }, expect.anything()));
   await waitFor(() => expect(listParams()).toHaveLength(2));
@@ -137,7 +137,7 @@ test("closing the conversation before its open is recorded still reads Unread ag
   api.post.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
   mount("/messaging/unread?conversation=root", "unread");
   await waitFor(() => expect(api.post).toHaveBeenCalled());
-  fireEvent.click(screen.getByRole("link", { name: "Back to unread messages" }));
+  fireEvent.click(screen.getByRole("link", { name: "Back to Unread Messages" }));
   const before = listParams().length;
   release({ data: { recorded: true } });
   await waitFor(() => expect(listParams()).toHaveLength(before + 1));
