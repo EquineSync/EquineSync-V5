@@ -65,14 +65,17 @@ SPECS=_specs()
 
 # R-487-D07: the aliases whose canonical handler runs under core.admin_action_claims, and the
 # action and resource type it names there; its resource is the target record's own id. The support
-# aliases joined with G4 and the facility aliases with G5; the user aliases join as their routes do. A
-# command whose handler can raise claims.NoEffect, or answer _noop, cannot join before that has its own
-# claim state: its claim would read as refused. No facility handler does either.
+# aliases joined with G4, the facility aliases with G5, and suspend and reactivate with G6. A handler
+# that raises claims.NoEffect (suspend and reactivate, on an account already in that state) has its own
+# claim state there, NO_CHANGE, so its claim never reads as refused; approve, reject and request-info
+# are not mapped.
 ALIAS_MAP={**{('admin_support_editor',alias):('admin.portal.support.'+name,'support_ticket')
               for alias,name in (('status','status_change'),('assign','assign'),('notes','add_note'))},
            ('admin_facility_editor','edit'):('admin.facility.updated','facility'),
            ('admin_facility_status_editor','disable'):('admin.facility.disabled','facility'),
-           ('admin_facility_status_editor','reenable'):('admin.facility.reenabled','facility')}
+           ('admin_facility_status_editor','reenable'):('admin.facility.reenabled','facility'),
+           ('admin_user_action_editor','suspend'):('admin.user.suspend','user'),
+           ('admin_user_action_editor','reactivate'):('admin.user.reactivate','user')}
 
 
 # Stored on each new receipt of a mapped command. Without it, "no claim" proves nothing: the receipt may be
@@ -139,6 +142,18 @@ async def _receipt_claim(db_,receipt_row):
     if 'association' in rows[0] and json.dumps(rows[0]['association'])!=json.dumps(claims.association(editor,rows[0])):
         raise CommandEvidenceUnavailable('association')
     return rows[0]
+
+
+async def _no_change(db_,context,receipt_row):
+    """G6: a command whose handler found nothing to change answers with the proof its no-op writes. If it stopped
+    before that write, its claim (NO_CHANGE: no write started, no lease) is the evidence, and the answer is the one
+    the proof would give (its claim is terminal: only that one update writes it). None when its claim is anything else;
+    unread, ambiguous or malformed raises (held)."""
+    try:c=await _receipt_claim(db_,receipt_row)
+    except CommandEvidenceUnavailable:raise
+    except Exception as error:raise CommandEvidenceUnavailable('claim unreadable') from error
+    if c is None or c['state']!=claims.NO_CHANGE:return None
+    return {'state':'completed','result':{'id':context['subject_id'],'ok':True}}
 
 
 async def confirmed_not_applied(db_,user,receipt_row):
@@ -375,7 +390,7 @@ def install(router,db,get_current_user):
                 except Exception as error:raise CommandEvidenceUnavailable('target unavailable') from error
                 proofs=row.get(claims.PROOF_FIELD,{})
                 if not isinstance(proofs,dict):raise CommandEvidenceUnavailable('proofs malformed')
-                if receipt['_id'] not in proofs:return None
+                if receipt['_id'] not in proofs:return await _no_change(db,context,receipt)
                 proof=proofs[receipt['_id']]
                 if (not isinstance(proof,dict) or proof.get('id')!=context['subject_id'] or proof.get('ok') is not True
                         or ('audit_action_id' in proof and not _text(proof['audit_action_id'],256))):

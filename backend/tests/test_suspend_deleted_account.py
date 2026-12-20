@@ -27,7 +27,8 @@ from privileged_session_support import establish_privileged_session  # noqa: E40
 
 REFUSAL = "This account was deleted, so it can't be suspended."
 REACTIVATE_REFUSAL = "This account was deleted, so it can't be reactivated."
-CHANGED = "This account changed before the action could be saved. Nothing was changed."
+# G6: suspend and reactivate run under the action runner; an account that changed under the write gets its answer.
+CHANGED = "admin_action_target_changed"
 DELETED = {"account_status": "deleted", "deleted_at": "2026-01-05T00:00:00+00:00"}
 EDITOR = "admin_user_action_editor"
 
@@ -79,11 +80,12 @@ def _audit(db, uid, action="suspend"):
     return [(row["action"], row["outcome"], row["status_code"]) for row in rows]
 
 
-def _refused_row(db, uid, status_code):
-    """The suspension's outcome row says it was refused, and carries nothing a success would."""
-    assert _audit(db, uid) == [("admin.user.suspend.intent", "intent", None),
-                               ("admin.user.suspend", "refused", status_code)]
-    metadata = db.audit_log.find_one({"resource_id": uid, "action": "admin.user.suspend"})["metadata"]
+def _refused_row(db, uid, status_code, action="suspend"):
+    """The action's outcome row says it was refused, and carries nothing a success would. (G6: the reactivate is
+    fail-closed too, so it stores its intent first.)"""
+    assert _audit(db, uid, action) == [(f"admin.user.{action}.intent", "intent", None),
+                                       (f"admin.user.{action}", "refused", status_code)]
+    metadata = db.audit_log.find_one({"resource_id": uid, "action": f"admin.user.{action}"})["metadata"]
     assert not {"before", "after"} & set(metadata) and metadata["external_started_at"] is None
 
 
@@ -186,7 +188,7 @@ def test_a_deletion_that_lands_before_a_reactivation_writes_is_kept(client, isol
     assert row["account_status"] == "deleted" and "reactivated_at" not in row
     assert _purge_candidates(client, operator) == 1
     assert answer == (409, REACTIVATE_REFUSAL)
-    assert _audit(db, uid, "reactivate") == []
+    _refused_row(db, uid, 409, "reactivate")
     assert notices_looked_at == []
 
 
@@ -203,7 +205,8 @@ def test_an_account_that_is_gone_is_not_called_deleted(client, isolated_app_data
     with monkeypatch.context() as patch:
         _between_read_and_write(patch, lambda: _remove(db, other))
         assert _answer(_act(client, operator, other, "reactivate")) == (404, "User not found.")
-    assert _audit(db, other, "reactivate") == [] and notices_looked_at == []
+    _refused_row(db, other, 404, "reactivate")
+    assert notices_looked_at == []
 
 
 def test_an_account_that_changed_back_is_not_called_deleted(client, isolated_app_database, monkeypatch):
@@ -220,7 +223,8 @@ def test_an_account_that_changed_back_is_not_called_deleted(client, isolated_app
         db.users.update_one({"id": uid}, {"$set": {"account_status": "active"}})
         return answer
     monkeypatch.setattr(users, "matched", matched_then_restored)
-    assert _answer(_suspend(client, operator, uid)) == (409, CHANGED)
+    code, detail = _answer(_suspend(client, operator, uid))
+    assert (code, detail["code"]) == (409, CHANGED), detail
     assert db.users.find_one({"id": uid})["account_status"] == "active"
     _refused_row(db, uid, 409)
 
@@ -254,13 +258,14 @@ def test_a_suspended_account_is_still_reactivated(client, isolated_app_database,
     done = _act(client, operator, uid, "reactivate")
     assert done.status_code == 200, done.text
     assert db.users.find_one({"id": uid})["account_status"] == "active"
-    assert _audit(db, uid, "reactivate") == [("admin.user.reactivate", "success", 200)]
+    assert _audit(db, uid, "reactivate") == [("admin.user.reactivate.intent", "intent", None),
+                                             ("admin.user.reactivate", "success", 200)]
     assert notices_looked_at == [uid]
 
 
 def test_a_fresh_read_that_fails_is_recorded_as_failed_not_uncertain(client, isolated_app_database, monkeypatch):
-    """The store has already said nothing was written, so a failure to find out why leaves no doubt about the write."""
-    from pymongo.errors import OperationFailure
+    """The store has already said nothing was written, so a failure to find out why leaves no doubt about the write.
+    (G6: under the action runner that is its not-applied answer, the account changed, never an uncertain one.)"""
     from routes.admin_portal import users
     db = isolated_app_database
     operator = _operator(db)
@@ -272,9 +277,9 @@ def test_a_fresh_read_that_fails_is_recorded_as_failed_not_uncertain(client, iso
         monkeypatch.setattr(users, "_USER_SAFE_FIELDS", {"id": 1, "email": 0})  # MongoDB refuses to read with this
         return matched(result)
     monkeypatch.setattr(users, "matched", matched_then_unreadable)
-    with pytest.raises(OperationFailure):
-        _suspend(client, operator, uid)
-    assert _audit(db, uid) == [("admin.user.suspend.intent", "intent", None), ("admin.user.suspend", "failed", None)]
+    code, detail = _answer(_suspend(client, operator, uid))
+    assert (code, detail["code"]) == (409, CHANGED), detail
+    _refused_row(db, uid, 409)
     assert db.users.find_one({"id": uid})["account_status"] == "deleted"
 
 
