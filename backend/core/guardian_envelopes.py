@@ -78,6 +78,10 @@ FINAL_VOID_STATES = ("voided", "not_voidable", "not_needed", "abandoned")
 WITHHELD_CHECK = "guardian_withheld_check"
 WITHHELD_VOID = "guardian_withheld"   # guardian_void.why: a withheld guardian's copy a retry found still open
 WITHHELD_VOID_REASON = "This copy is no longer needed."   # DocuSign shows it to the recipient: it says nothing more
+# A withheld guardian's copy voided as such: it never ends the request by itself (the independent review of round 6 on
+# #2117, finding 2). The request stays open, so the copies still to go to the other guardians go, as for an abandoned
+# void of that copy (round 5, finding 4); it reads as staff ended it only when they did.
+WITHHELD_VOIDED = {"local_status": "voided", f"{VOID_FIELD}.why": WITHHELD_VOID}
 TERMINAL = frozenset({"completed", "declined", "voided", "expired"})
 # For staff only: a guardian request staff must look at (a signature that can't count, a copy DocuSign never voided).
 # Never on a guardian's own page, which lists its fields (routes/document_signatures._owner_document_projection), and
@@ -188,6 +192,10 @@ async def _open_for_copies(db, collection: str, parent: Dict[str, Any]) -> None:
                       "This agreement is being sent or voided just now. Check again in a few minutes.")
 
 
+def _withheld_voided(row: Dict[str, Any]) -> bool:
+    return row.get("local_status") == "voided" and (row.get(VOID_FIELD) or {}).get("why") == WITHHELD_VOID
+
+
 async def ended(db, *, collection: str, parent: Dict[str, Any]) -> Optional[envelopes.SendRefused]:
     """Why a guardian request can't be sent again: a guardian signed it, or every copy has ended. None otherwise."""
     if parent.get(CONSENT_FIELD) or parent.get("local_status") == "completed":
@@ -197,7 +205,8 @@ async def ended(db, *, collection: str, parent: Dict[str, Any]) -> Optional[enve
                                                  "local_status": {"$nin": sorted(TERMINAL)}})
     if parent.get(FANOUT_FIELD) and (parent.get("guardian_attention") or parent.get("local_status") in TERMINAL
                                      or (not live and await db[collection].count_documents(
-                                         {PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"]}))):
+                                         {PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
+                                          "$nor": [WITHHELD_VOIDED]}))):
         return envelopes.SendRefused(409, "copies_ended",
                                      "Every guardian's copy has ended without a signature that counts. "
                                      "Create a new request to send it again.")
@@ -930,8 +939,10 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
             else:
                 await _void_open(db, collection, list(owed.values()), "", e)
         # A copy whose signed copy is still being checked may yet count: nothing is concluded while one is, nor while
-        # a signature waits for the reports to be read.
-        if rows and all(r.get("local_status") in TERMINAL for r in rows) and not awaiting and not unread:
+        # a signature waits for the reports to be read. A withheld guardian's copy voided as such concludes nothing
+        # (WITHHELD_VOIDED): with no other copy, the request stays open for the copies still to go.
+        deciding = [r for r in rows if not _withheld_voided(r)]
+        if deciding and all(r.get("local_status") in TERMINAL for r in deciding) and not awaiting and not unread:
             if not_counted:
                 # A guardian signed, but not as a current verified guardian: staff decide (in paperwork review).
                 update = {"guardian_attention": "signed_without_current_guardian_link", "updated_at": _now()}
@@ -939,7 +950,7 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
                 # Signed, but no signed copy could be verified: staff, never the guardian's own page (F1b).
                 update = {"guardian_attention": "signed_copy_not_verified", "updated_at": _now()}
             else:
-                statuses = {r.get("local_status") for r in rows}
+                statuses = {r.get("local_status") for r in deciding}
                 outcome = "declined" if "declined" in statuses else "expired" if "expired" in statuses else "voided"
                 update = {"status": outcome, "local_status": outcome, "updated_at": _now()}
             await db[collection].update_one({"id": parent_id, "barn_id": barn_id, CONSENT_FIELD: {"$exists": False},

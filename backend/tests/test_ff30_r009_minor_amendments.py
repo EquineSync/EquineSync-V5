@@ -2668,3 +2668,40 @@ def test_paperwork_review_shows_a_guardian_request_staff_must_look_at_whatever_i
     shown = staff_sees(row)
     assert code in shown and shown[code], shown
     assert "request_status_needs_attention" not in shown, shown   # not the owner-facing provider flag
+
+
+async def voided_at_docusign(db, copy_id):
+    """DocuSign's 'voided' status for the copy lands, and is settled as the webhook settles it."""
+    await db[REQUESTS].update_one({"id": copy_id}, {"$set": {"status": "voided", "local_status": "voided",
+                                                             "provider_status": "voided"}})
+    await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": copy_id}, {"_id": 0}))
+
+
+def test_a_withheld_guardians_void_never_ends_the_request_so_the_other_guardian_still_gets_a_copy(minor, ds):
+    # The independent review of round 6 on #2117, finding 2: with mom's the only copy out, her void ended the request,
+    # which read "voided" as a staff void does, so a send to dad was refused (409 copies_ended) and staff had to make a
+    # new request. Her void never ends it now: it stays open, and dad's copy goes once it can.
+    async def scenario(db, as_):
+        send = await second_request(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})   # dad's copy can't go yet: no row of his
+        ds.create_result = RuntimeError("timed out")   # mom's goes, but DocuSign never confirms it
+        await (await as_("mgr")).post(send, json={})
+        ds.create_result = None
+        mom_copy = fanout.child_id("req-2", "mom")
+        await db[REQUESTS].update_one({"id": mom_copy}, {"$set": {"docusign_send.claimed_at": _ago(11)}})
+        rows = await db[REQUESTS].find({fanout.PARENT_FIELD: "req-2"}, {"_id": 0}).to_list(None)
+        assert [r["guardian_user_id"] for r in rows] == ["mom"] and rows[0]["docusign_send"]["uncertain"], rows
+        await withhold(db, "mom", since=_ago(5))
+        found_at_docusign(ds, rows[0], "env-mom-2")   # it went before she was withheld, and is still open
+        await (await as_("mgr")).post(send, json={})   # a retry finds it open: the lead's change 1 voids it
+        assert minor.void_reasons.get("env-mom-2") == fanout.WITHHELD_VOID_REASON, minor.void_reasons
+        await voided_at_docusign(db, mom_copy)
+        parent = await db[REQUESTS].find_one({"id": "req-2"}, {"_id": 0})
+        assert parent["local_status"] == "sent" and "guardian_attention" not in parent, parent   # never ended by it
+        assert await fanout.ended(db, collection=REQUESTS, parent=parent) is None
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        created = len(ds.created)
+        again = await (await as_("mgr")).post(send, json={})
+        assert again.status_code == 200, again.text
+        assert created_for(ds, created) == [fanout.child_id("req-2", "dad")]
+    minor(scenario)
