@@ -149,6 +149,19 @@ async def _wards_who_count(db, guarded: List[Dict[str, Any]], barn_id: str, *, k
     return [m for m in guarded if await _known_minor(db, m.get("user_id"), barn_id)]
 
 
+async def guardian_wards_on_horse(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str, *,
+                                  guardian_scope: Optional[str] = None) -> List[str]:
+    """The ids of this horse's minor owners whom this person answers for as a verified guardian, by owner_side_basis's
+    guardian rule (each ward that counts, through this person's own link that still stands, granting
+    ``guardian_scope`` when given). For a caller that acts for one ward at a time (#1597's clause approvals)."""
+    uid = user.get("id")
+    if not uid:
+        return []
+    guarded, _, _ = await _minor_owners(db, horse, barn_id)
+    return [m["user_id"] for m in await _wards_who_count(db, guarded, barn_id)
+            if uid in (m.get("guardian_user_ids") or []) and await guardian_stands_for_minor(db, uid, m, guardian_scope)]
+
+
 async def _guardian_among(db, uid: str, guarded: List[Dict[str, Any]], scope: Optional[str]) -> bool:
     for minor in guarded:
         if uid in (minor.get("guardian_user_ids") or []) and await guardian_stands_for_minor(db, uid, minor, scope):

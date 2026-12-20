@@ -611,16 +611,33 @@ def test_both_lists_of_reasons_are_the_same_and_each_has_its_message():
     assert claims.NOT_APPLIED_REASONS == set(editor_commands._NOT_APPLIED_REASONS)
 
 
-def test_no_support_handler_answers_that_nothing_needed_to_change():
-    """Such an answer is a success whose claim looks refused: it needs its own state before it is an alias. Each
-    aliased adapter's handlers (G5 added the facility edit, disable and re-enable) answer no such thing."""
-    from routes.admin_portal import facilities, support
+def test_no_support_handler_answers_that_nothing_needed_to_change(desk):
+    """Such an answer is a success, so an aliased handler that gives it needs its own claim state: released open,
+    its claim would look refused and a seal would take it. The support and facility handlers answer no such thing.
+    The user suspend and reactivate (G6) do, on an account already in that state: their alias's claim ends in
+    NO_CHANGE, and a seal leaves it so."""
+    from core.db import db as app_db
+    from routes.admin_portal import facilities, support, users
     handlers = {"admin_support_editor": support, "admin_facility_editor": facilities,
-                "admin_facility_status_editor": facilities}
+                "admin_facility_status_editor": facilities, "admin_user_action_editor": users}
     assert {adapter for adapter, _ in commands.ALIAS_MAP} == set(handlers)
-    for module in set(handlers.values()):
+    for module in (support, facilities):
         source = inspect.getsource(module)
         assert "NoEffect" not in source and "_noop" not in source, module.__name__
+    adapter = "admin_user_action_editor"
+    for action, status in (("suspend", "suspended"), ("reactivate", "active")):
+        target = f"g4b-account-{action}-{desk.tag}"
+        desk.db.users.insert_one({"id": target, "role": "horse_owner", "role_status": "active",
+                                  "account_status": status, "email": f"{target}@example.test"})
+        base = desk.client.get(f"/api/editor-sources/{adapter}", headers=desk.headers, params={"subject_id": target})
+        envelope = {"request_id": f"g4b-{action}", "base_version": base.json()["source_version"], "data": {},
+                    "context": {"subject_id": target, "source_version": "everyday-editor:v1", "record_id": action}}
+        r = desk.client.post(f"/api/editor-commands/{adapter}/{action}", headers=desk.headers, json=envelope)
+        assert r.status_code == 200 and r.json()["state"] == "completed", r.text
+        claim = desk.db[claims.COLLECTION].find_one({"resource_id": target})
+        assert claim["state"] == claims.NO_CHANGE, (action, claim["state"])
+        desk.client.portal.call(claims.seal_unapplied, app_db[claims.COLLECTION], claim)
+        assert desk.db[claims.COLLECTION].find_one({"_id": claim["_id"]})["state"] == claims.NO_CHANGE, action
 
 
 def test_closing_needs_the_strict_observer():

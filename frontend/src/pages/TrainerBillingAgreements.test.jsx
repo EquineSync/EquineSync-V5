@@ -21,11 +21,11 @@ test.each([['trainer', '/dashboard/trainer'], ['rider', '/dashboard/rider']])('%
   render(page());
   expect(screen.getByTestId('feature-home-title')).toHaveAttribute('href', '/billing/trainer-agreements');
   expect(screen.getByRole('link', { name: 'Back to Home' })).toHaveAttribute('href', dashboard);
-  await screen.findByText('Recorded agreements');
+  await screen.findByText('Recorded Agreements');
 });
 
 test('restored review keeps exact raw input but never approval or submission', async () => {
-  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  render(page()); await screen.findByText('Record Reviewed Agreement'); restore();
   expect(screen.getByLabelText('Trainer service amount')).toHaveValue('300.00');
   expect(screen.getByLabelText(/I reviewed the source/)).not.toBeChecked();
   expect(api.post).not.toHaveBeenCalled();
@@ -39,7 +39,7 @@ test.each([
 ])('trainer proposes a monthly allowance using %s with custom count %s', async (method, custom) => {
   api.post.mockResolvedValue({ data: { state: 'complete' } });
   render(page());
-  await screen.findByText('Record reviewed agreement');
+  await screen.findByText('Record Reviewed Agreement');
   const fill = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
   fill('Program name', 'Winter program');
   fill('Adult payer', 'payer');
@@ -70,7 +70,7 @@ test('restoring a custom horse-session count requires confirmation and excludes 
     proration_method: 'custom', custom_count: '1', subject: 'horse:horse' };
   api.get.mockResolvedValue({ data: { ...workspace, beneficiaries: [{ kind: 'horse', id: 'horse', name: 'Horse' }] } });
   api.post.mockResolvedValue({ data: { state: 'complete' } });
-  render(page()); await screen.findByText('Record reviewed agreement');
+  render(page()); await screen.findByText('Record Reviewed Agreement');
   restore({ form, pendingCreate: null });
   expect(screen.getByLabelText('Partial-period count (training sessions)')).toHaveValue(1);
   expect(screen.getByLabelText(/I reviewed the source/)).not.toBeChecked();
@@ -84,7 +84,7 @@ test('restoring a custom horse-session count requires confirmation and excludes 
 });
 
 test('changing the allowance period drops a method the new period cannot use', async () => {
-  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  render(page()); await screen.findByText('Record Reviewed Agreement'); restore();
   const method = screen.getByLabelText('Partial-period method');
   fireEvent.change(method, { target: { value: 'by_week' } });
   fireEvent.change(screen.getByLabelText('Allowance period'), { target: { value: 'contract_term' } });
@@ -97,7 +97,7 @@ test('changing the allowance period drops a method the new period cannot use', a
 });
 
 test('an out-of-range custom count cannot be proposed through draft submission', async () => {
-  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  render(page()); await screen.findByText('Record Reviewed Agreement'); restore();
   fireEvent.change(screen.getByLabelText('Partial-period method'), { target: { value: 'custom' } });
   fireEvent.change(screen.getByLabelText('Partial-period count (private lessons)'), { target: { value: '3' } });
   fireEvent.click(screen.getByLabelText(/I reviewed the source/));
@@ -108,7 +108,7 @@ test('an out-of-range custom count cannot be proposed through draft submission',
 
 test('storage failure prevents official proposal and keeps editable text', async () => {
   mockPreserve.mockRejectedValue(new Error('Storage failed'));
-  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  render(page()); await screen.findByText('Record Reviewed Agreement'); restore();
   fireEvent.click(screen.getByLabelText(/I reviewed the source/));
   fireEvent.click(screen.getByText('Record for adult review'));
   await screen.findByText('Private preservation failed. Nothing was recorded.');
@@ -119,7 +119,7 @@ test('storage failure prevents official proposal and keeps editable text', async
 
 test('lost proposal response keeps command and checks receipt without a second POST', async () => {
   api.post.mockRejectedValue(new Error('Lost reply'));
-  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  render(page()); await screen.findByText('Record Reviewed Agreement'); restore();
   fireEvent.click(screen.getByLabelText(/I reviewed the source/));
   fireEvent.click(screen.getByText('Record for adult review'));
   await screen.findByText(/The result is unknown/);
@@ -133,7 +133,7 @@ test('lost proposal response keeps command and checks receipt without a second P
 });
 
 test('a restored unknown command remains held on missing receipt', async () => {
-  render(page()); await screen.findByText('Record reviewed agreement'); restore({ form: restoreAgreementPrice(saved), pendingCreate: { request_id: saved.request_id } });
+  render(page()); await screen.findByText('Record Reviewed Agreement'); restore({ form: restoreAgreementPrice(saved), pendingCreate: { request_id: saved.request_id } });
   api.get.mockRejectedValue({ response: { status: 404 } });
   fireEvent.click(screen.getByText('Check saved agreement request'));
   await screen.findByText(/The result is unknown/);
@@ -144,7 +144,7 @@ test('a restored unknown command remains held on missing receipt', async () => {
 test.each(['lock', 'account'])('a deferred proposal cannot repopulate or complete after %s change', async (kind) => {
   let done;
   api.post.mockReturnValue(new Promise((resolve) => { done = resolve; }));
-  const view = render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  const view = render(page()); await screen.findByText('Record Reviewed Agreement'); restore();
   fireEvent.click(screen.getByLabelText(/I reviewed the source/)); fireEvent.click(screen.getByText('Record for adult review'));
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   if (kind === 'lock') act(() => mockOptions.onLock());
@@ -269,7 +269,7 @@ test('minor account has no agreement fetch or authoring surface', () => {
 
 test('HTTP 200 processing stays held and never clears the journal', async () => {
   api.post.mockResolvedValue({ data: { state: 'processing' } });
-  render(page()); await screen.findByText('Record reviewed agreement'); restore();
+  render(page()); await screen.findByText('Record Reviewed Agreement'); restore();
   fireEvent.click(screen.getByLabelText(/I reviewed the source/)); fireEvent.click(screen.getByText('Record for adult review'));
   await screen.findByText(/The request is still unresolved/);
   expect(mockComplete).not.toHaveBeenCalled();
@@ -284,14 +284,14 @@ test('payer lock clears displayed terms and blocks delayed reload data', async (
   await act(async () => { await sealRecovery(); });
   await act(async () => done({ data: workspace }));
   expect(screen.getByText(/Protected agreement details are locked/)).toBeInTheDocument();
-  expect(screen.queryByText('Recorded agreements')).not.toBeInTheDocument();
+  expect(screen.queryByText('Recorded Agreements')).not.toBeInTheDocument();
 });
 
 
 test('StrictMode effect remount preserves a usable current editor', async () => {
   api.post.mockResolvedValue({ data: { state: 'complete' } });
   render(<React.StrictMode>{page()}</React.StrictMode>);
-  await screen.findByText('Record reviewed agreement'); restore();
+  await screen.findByText('Record Reviewed Agreement'); restore();
   fireEvent.click(screen.getByLabelText(/I reviewed the source/));
   fireEvent.click(screen.getByText('Record for adult review'));
   await waitFor(() => expect(mockComplete).toHaveBeenCalledTimes(1));
@@ -300,7 +300,7 @@ test('StrictMode effect remount preserves a usable current editor', async () => 
 
 
 test('currency authoring preserves incomplete raw text and converts only a valid submitted amount',async()=>{
- render(page());await screen.findByText('Record reviewed agreement');restore();
+ render(page());await screen.findByText('Record Reviewed Agreement');restore();
  fireEvent.change(screen.getByLabelText('Trainer service amount'),{target:{value:'300..'}});fireEvent.click(screen.getByLabelText(/I reviewed the source/));fireEvent.click(screen.getByText('Record for adult review'));
  expect(api.post).not.toHaveBeenCalled();expect(screen.getByLabelText('Trainer service amount')).toHaveValue('300..');
  fireEvent.change(screen.getByLabelText('Trainer service amount'),{target:{value:'300.25'}});fireEvent.click(screen.getByLabelText(/I reviewed the source/));api.post.mockResolvedValue({data:{state:'complete'}});fireEvent.click(screen.getByText('Record for adult review'));

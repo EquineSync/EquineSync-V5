@@ -64,12 +64,12 @@ export default function TurnoutDesigneesCard({ className = "mb-6" }) {
     </li>);
   return (
     <Card hover={false} className={className} data-testid="turnout-designees">
-      <div className="label-eyebrow-muted mb-1">Who can change turnout plans for you</div>
+      <div className="label-eyebrow-muted mb-1">Turnout Plan Access</div>
       <p className="text-sm text-equine-inkMuted mb-3">Staff you add here can change turnout plans for you. You can end it at any time.</p>
       {failed && <p role="alert" className="text-sm mb-3" data-testid="turnout-designee-failed">This list couldn't be loaded. Reload the page to try again.</p>}
       {mine.length > 0 && <ul className="space-y-1 mb-3">{mine.map((row) => line(row, row.name || "Staff member"))}</ul>}
       {others.length > 0 && <>
-        <div className="label-eyebrow-muted mb-1">Added by someone else</div>
+        <div className="label-eyebrow-muted mb-1">Added by Others</div>
         <p className="text-sm text-equine-inkMuted mb-1">They work within what that person can change. Ending one here ends it for them.</p>
         <ul className="space-y-1 mb-3">{others.map((row) => line(row, `${row.name || "Staff member"}, added by ${WHO[row.designated_by_role] || "someone else"}`))}</ul>
       </>}

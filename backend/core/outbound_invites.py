@@ -38,7 +38,10 @@ from fastapi import HTTPException
 logger = logging.getLogger(__name__)
 
 COLLECTION = "outbound_invite_limits"
-KINDS = frozenset({"invite", "invite_resend", "guardian_invite", "owner_record_invite", "provider_client_request"})
+# admin_setup: the set-password link of an account a platform administrator set up with a free period, and the same
+# link sent again (free-period slice 2), spent with no barn (the lead on #1670, 7881200950, point 6).
+KINDS = frozenset({"invite", "invite_resend", "guardian_invite", "owner_record_invite", "provider_client_request",
+                   "admin_setup"})
 SCOPES = ("address", "person", "barn")   # the order they are spent in; the first refusal is the one reported
 
 # Settings (lead's defaults; the barn number is founder answer 21p, 15 Nov 2026): every one an environment value, read at

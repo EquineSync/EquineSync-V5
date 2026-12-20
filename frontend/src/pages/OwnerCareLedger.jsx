@@ -148,7 +148,7 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
       data-testid="owner-training-summary"
       className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
     >
-      <div className="label-eyebrow mb-3">Training & lessons</div>
+      <div className="label-eyebrow mb-3">Training & Lessons</div>
       <div className="grid gap-3">
         {lessons.map((lesson) => (
           <div key={lesson.id} data-testid={`owner-training-lesson-${lesson.id}`} className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3">
@@ -210,7 +210,8 @@ export default function OwnerCareLedger({ purpose = null }) {
   const { user } = useAuth();
   const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
   const selectedPurpose = ownerHorsePurpose(purpose);
-  return <main className="min-h-screen bg-equine-black text-equine-ink"><ClinicalAskProvider key={JSON.stringify([horseId, user?.id, barn])} horseId={horseId}><OwnerCareLedgerBody key={JSON.stringify([horseId, user?.id, barn, user?.role, selectedPurpose?.key])} horseId={horseId} purpose={selectedPurpose} /></ClinicalAskProvider></main>;
+  // The app shell around this page is its main landmark (AppShell.jsx), so this is a plain box: one main per page.
+  return <div className="min-h-screen bg-equine-black text-equine-ink"><ClinicalAskProvider key={JSON.stringify([horseId, user?.id, barn])} horseId={horseId}><OwnerCareLedgerBody key={JSON.stringify([horseId, user?.id, barn, user?.role, selectedPurpose?.key])} horseId={horseId} purpose={selectedPurpose} /></ClinicalAskProvider></div>;
 }
 
 function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
@@ -238,6 +239,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const readEpoch = useRef(0);
   const [familyRefresh, setFamilyRefresh] = useState(0);
   const [passportShown, setPassportShown] = useState(false);   // FF-06-R009: a passport section is on the page
+  // FF-06-R004: a decision or save in HorseIdentityEdit (which can settle a disputed field) and Refresh care ask
+  // HorsePassportView to read again in place, so its section, its link and a #passport landing don't flicker or jump.
+  const [passportRead, setPassportRead] = useState(0);
   const [canShare, setCanShare] = useState(false);   // FF-07-R009: this person can share (the ledger access panel says)
   const [shareTarget, setShareTarget] = useState(false);   // and there is something for a Share Passport link to land on
   // FF-11-R002: what Request a change's reads said (its list, and who the services read says this reader asks as). Ask
@@ -327,7 +331,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <header className="space-y-2">
         <div className="label-eyebrow">{purpose ? "This horse" : "Care ledger"}</div>
         <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "This horse's care"}</Link></h1>
-      {(!purpose || purpose.key === "requests") && <HorseIdentityEdit horseId={horseId} onChanged={refetch} />}
+      {(!purpose || purpose.key === "requests") && <HorseIdentityEdit horseId={horseId} onChanged={() => { refetch(); setPassportRead((n) => n + 1); }} />}
       {purpose && <p className="text-lg" data-testid="owner-purpose-horse">{data.visible_sections?.identity?.name || "Selected horse"}</p>}
       <ArrivalEntryLink horseId={horseId} />
       {!purpose && <HorseHelp horseId={horseId} />}
@@ -398,7 +402,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <OwnerWellnessPulse horseId={horseId} />
       <OwnerCareRecords horseId={horseId} />
       <section id="care-history" aria-labelledby="care-history-title" className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-3">
-        <h2 id="care-history-title" className="font-display text-3xl">Recent care activity</h2>
+        <h2 id="care-history-title" className="font-display text-3xl">Recent Care Activity</h2>
         <p>{data.visible_sections?.identity?.name || "Selected horse"}</p>
         <p className="text-sm text-equine-inkMuted">Recent recorded care milestones. Current care instructions are shown separately above.</p>
         <CuratedTimeline horseId={horseId} ownerView limit={40}/>
@@ -428,6 +432,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <button type="button" onClick={() => {
         refetch();
         setFamilyRefresh(version => version + 1);
+        setPassportRead((n) => n + 1);
       }} disabled={refreshing} className="btn-secondary">{refreshing ? "Refreshing…" : purpose ? `Refresh ${purpose.title.toLowerCase()}` : "Refresh care"}</button>
 
       {(!purpose || purpose.key === "requests") && !data.owner_writes_closed && <button
@@ -447,7 +452,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       />
 
       {/* FF-06-R004: the passport as one projection (hidden unless HLC_FEATURES=passport_projection) */}
-      <div id="passport"><HorsePassportView horseId={horseId} purpose="owner_view" onShown={setPassportShown} /></div>
+      <div id="passport"><HorsePassportView horseId={horseId} purpose="owner_view" reread={passportRead} onShown={setPassportShown} /></div>
 
       {/* G1 WS-E: stall rest and care-plan changes, as the owner may see them */}
       <StallRestPanel horseId={horseId} readOnly />
@@ -522,7 +527,7 @@ function PassportTransferPanel({ horseId, onOpenTransfer, canStart }) {
     >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="min-w-0">
-          <div className="label-eyebrow">Horse passport</div>
+          <div className="label-eyebrow">Horse Passport</div>
           <div className="text-sm text-equine-silver/80 mt-2">
             Transfer safe passport contents when ownership changes.
           </div>
@@ -626,8 +631,8 @@ function PassportTransferDrawer({ horseId, onClose }) {
       <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
         <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="label-eyebrow text-equine-inkMuted">Horse passport</div>
-            <div className="text-[18px] font-serif text-equine-silver mt-1">Ownership transfer</div>
+            <div className="label-eyebrow text-equine-inkMuted">Horse Passport</div>
+            <div className="text-[18px] font-serif text-equine-silver mt-1">Ownership Transfer</div>
           </div>
           <button
             type="button"
@@ -702,7 +707,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
               data-testid="horse-passport-transfer-preview"
               className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3"
             >
-              <div className="label-eyebrow mb-2">Export preview</div>
+              <div className="label-eyebrow mb-2">Export Preview</div>
               <div className="text-sm text-equine-inkMuted">
                 {preview.categories?.length || 0} safe categories ready for new-owner acceptance.
               </div>
@@ -820,8 +825,8 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
       <div onKeyDown={(event) => { if (event.key === "Escape") close(); }} className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
         <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="label-eyebrow text-equine-inkMuted">Ask the barn</div>
-            <div className="text-[18px] font-serif text-equine-silver mt-1">New request</div>
+            <div className="label-eyebrow text-equine-inkMuted">Ask the Barn</div>
+            <div className="text-[18px] font-serif text-equine-silver mt-1">New Request</div>
           </div>
           <button
             type="button"
@@ -1019,7 +1024,7 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
       <button type="button" className="btn-secondary min-h-11" onClick={() => setRetry((n) => n + 1)}>Try again</button>
     </div>}
     <section aria-labelledby={listTitleId} data-testid="owner-change-request-list" className="rounded-lg border border-equine-hairline bg-equine-card p-4">
-      <Heading id={listTitleId} className="label-eyebrow mb-3">Change requests</Heading>
+      <Heading id={listTitleId} className="label-eyebrow mb-3">Change Requests</Heading>
       <p className="text-sm text-equine-inkMuted mb-3" data-testid="owner-change-request-list-note">
         {{ lessee: "Care changes and services you asked for with Request a change.",
           owner: "Care changes, services and visibility changes asked for with Request a change." }[listOf]

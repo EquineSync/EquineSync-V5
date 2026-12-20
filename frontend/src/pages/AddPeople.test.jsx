@@ -241,10 +241,10 @@ test("an older read of the list that answers last never brings back a row a newe
   await waitFor(() => expect(releaseLate).toBeDefined(), { timeout: 7000 });   // read 3, SETTLE_MS later
   await waitFor(() => expect(screen.getByTestId("add-people-revoke-w1")).toBeEnabled());
   await userEvent.click(screen.getByTestId("add-people-revoke-w1"));          // read 4: withdrawn
-  await waitFor(() => expect(screen.getByTestId("add-people-invite-w1")).toHaveTextContent("revoked"));
+  await waitFor(() => expect(screen.getByTestId("add-people-invite-w1")).toHaveTextContent("withdrawn"));
   releaseLate();
   await new Promise(r => setTimeout(r, 20));
-  expect(screen.getByTestId("add-people-invite-w1")).toHaveTextContent("revoked");
+  expect(screen.getByTestId("add-people-invite-w1")).toHaveTextContent("withdrawn");
   expect(screen.queryByTestId("add-people-revoke-w1")).not.toBeInTheDocument();
   window.confirm.mockRestore();
 }, 15000);

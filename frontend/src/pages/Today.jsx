@@ -489,7 +489,7 @@ export default function Today() {
         <Link to="/medications" className="btn-secondary min-h-[44px] inline-flex items-center">Medications</Link>
         <Link to="/turnout" className="btn-secondary min-h-[44px] inline-flex items-center">Turnout &amp; bring-in</Link>
         {/* FF-21-R007: the barn's care notice set-up, for the leads GET /care/notice-configuration answers. */}
-        {lead && <Link to="/care/notices" className="btn-secondary min-h-[44px] inline-flex items-center" data-testid="today-care-notices-link">Care notices</Link>}
+        {lead && <Link to="/care/notices" className="btn-secondary min-h-[44px] inline-flex items-center" data-testid="today-care-notices-link">Care Notices</Link>}
       </nav>
       <OperationalResources user={scope.user} barnId={scope.barnId} locked={scope.locked} />
       <DayPlanCard />
@@ -567,7 +567,7 @@ export default function Today() {
               was; Today's refreshes read it no more. The card itself draws only for barn management. It reads again on
               its own when the window regains focus, and when Care below acknowledges a miss (careVersion). */}
           {pulseOn && (
-            <WidgetBoundary name="ManagerPulse" what="Manager pulse" testid="manager-pulse-boundary">
+            <WidgetBoundary name="ManagerPulse" what="Manager Pulse" testid="manager-pulse-boundary">
               <ManagerPulse className="mb-6" timezone={data?.timezone} careVersion={careVersion} />
             </WidgetBoundary>
           )}
@@ -631,8 +631,11 @@ export default function Today() {
       {bulkMode && selected.size > 0 && (
         <div
           data-testid="bulk-action-bar"
-          className="fixed left-1/2 -translate-x-1/2 bottom-5 z-30 bg-equine-chosen text-white shadow-2xl rounded-full pl-5 pr-2 py-2 flex items-center gap-3 animate-fade-in"
+          className="pointer-events-none fixed inset-x-0 bottom-[calc(5rem_+_env(safe-area-inset-bottom))] lg:bottom-5 z-30 flex justify-center px-4"
         >
+          {/* Centred by the row, not a transform, which the fade would replace while it runs; below lg it sits above the
+              shell's mobile navigation. */}
+          <div className="pointer-events-auto bg-equine-chosen text-white shadow-2xl rounded-full pl-5 pr-2 py-2 flex items-center gap-3 animate-fade-in">
           <span className="text-sm">{selected.size} selected</span>
           {selectedFeedHeld && <span className="text-sm">Review selected feed instructions first.</span>}
           <button
@@ -649,6 +652,7 @@ export default function Today() {
           >
             <Check className="w-4 h-4 mr-1.5" strokeWidth={2.5} /> Complete all
           </Button>
+          </div>
         </div>
       )}
     </div>

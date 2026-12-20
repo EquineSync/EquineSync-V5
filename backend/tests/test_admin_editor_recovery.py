@@ -150,7 +150,10 @@ def test_admin_noop_has_exact_proof_even_if_final_receipt_is_lost(_require_mongo
             def __getattr__(self,k):return self[k]
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=await app_for(Wrapped(),user),raise_app_exceptions=False),base_url='http://test') as c:
             b=cmd('target',{},await src(c,'admin_user_action_editor','target'));b['context']['record_id']='reactivate'
-            assert (await c.post('/editor-commands/admin_user_action_editor/reactivate',json=b)).status_code==500
+            # G6: the reactivate runs under its receipt (as the support notes above): the receipt's lost write is
+            # read back unfinished and held; its claim ended with nothing to change, which no seal takes
+            held=await c.post('/editor-commands/admin_user_action_editor/reactivate',json=b)
+            assert held.status_code==409 and held.json()['detail']['code']=='editor_receipt_pending',held.text
             r=await c.get('/editor-commands/admin_user_action_editor/reactivate/admin-command');assert r.json()['state']=='completed'
             from core.helpers import _user_safe
             assert '_editor_command_proofs' not in _user_safe(await db.users.find_one({'id':'target'}))

@@ -13,7 +13,7 @@ export const MANAGEMENT_ROLES = ["admin", "barn_owner", "barn_manager"];
 // The settings read is for barn leads. Other barn staff are refused with this exact reason while the routes are
 // mounted; any other answer (404 when the switch is off, a facility or session refusal) is not "here".
 // routes/care_help.py refuses other barn staff with these exact words; CareNeedHelp.test.jsx reads that file to keep them in step.
-export const LEAD_REFUSAL = "Barn management or a trainer reviews Need help";
+export const LEAD_REFUSAL = "Barn management or a trainer reviews Need Help";
 
 let probe = null;
 let absent = false;   // the server answered "not here" (404): the routes are not mounted

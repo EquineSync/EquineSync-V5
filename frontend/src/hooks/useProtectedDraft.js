@@ -13,11 +13,20 @@ const NOT_READY = ["preparing", "unavailable", "error", "conflict", "locked", "c
 // return true only after its own validation/confirmation and known outcome.
 // isEmptyCopy(saved), optional: whether a kept copy holds nothing to bring back. Such a copy is not restored or
 // announced, and the kept copy then follows the form back to empty, so cleared or sent words do not return.
-// A copy that holds a submitted action whose outcome is not known: it is not deleted, and leaving asks about it even
-// when nothing was typed this visit, so the person checks it first.
+// A copy that holds a submitted action whose outcome is not known, or one not yet queued to send (a daily check keeps
+// its queued command as `submission`, with no state): it is not deleted, and leaving asks about it even when nothing
+// was typed this visit, so the person checks it first. The server refuses to discard a stored copy holding any of
+// these.
 const holdsUnresolvedAction = (value) => Boolean(value?.pendingApply || value?.pendingSave || value?.pendingCreate
   || value?.pendingConfirmation || value?.sendAttempt || Object.keys(value?.attempts || {}).length
-  || value?.submission?.state === "unknown");
+  || value?.submission);
+const notYetQueued = (value) => Boolean(value?.submission && !value.submission.state);
+const NOT_YET_QUEUED = "This draft holds an action that is not yet queued to send. Submit it again (the same details "
+  + "are used) or save the draft. It can't be deleted until then.";
+// The same held action where the form says it can't submit it (a daily check its device already sent or dismissed,
+// which its drawer then checks with the server, #1700): Delete draft's refusal doesn't send the person to Submit.
+const NOT_SENDABLE = "This draft holds an action that can't be sent again from here. Stay to review it. It can't be "
+  + "deleted until then.";
 
 export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, draftId, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, isEmptyCopy, onDiscard, onLock }) {
   const auth = useAuth();
@@ -206,7 +215,11 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const discard = useCallback(async () => {
     if (session.current && !session.current.conflicted && opened.current !== session.current) throw new Error("Private recovery is still preparing. Stay here until retained copies have been checked.");
     if (holdsUnresolvedAction(callbacks.current.value)) {
-      throw new Error("A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
+      const submittable = typeof callbacks.current.canSubmit === "function" ? callbacks.current.canSubmit() !== false
+        : callbacks.current.canSubmit !== false;
+      throw new Error(!notYetQueued(callbacks.current.value)
+        ? "A submitted action has an unresolved outcome. Reconcile it before deleting this draft."
+        : submittable ? NOT_YET_QUEUED : NOT_SENDABLE);
     }
     restoredCopy.current = null;
     if (!session.current?.id) { dirty.current = false; callbacks.current.onDiscard?.(); return true; }
@@ -230,7 +243,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     // Unchanged: the form is the restored copy, and so is the last copy written (a reverted change whose save failed
     // is still held elsewhere). A held action, or a submitted check, is still asked about.
     const unchangedSinceRestore = () => restoredCopy.current !== null && !holdsUnresolvedAction(callbacks.current.value)
-      && !callbacks.current.value?.submission && lastWritten.current === restoredCopy.current
+      && lastWritten.current === restoredCopy.current
       && JSON.stringify(callbacks.current.value) === restoredCopy.current;
     return register(registrationId.current, { label, dirty: () => dirty.current && !unchangedSinceRestore(),
       flush, discard, submit: () => callbacks.current.onSubmit?.(),

@@ -109,8 +109,8 @@ export default function LeasedHorseMedications() {
   return (
     <>
     {heldNotice}
-    <section className="space-y-4 mb-8" aria-label="Medication for horses you lease" data-testid="leased-horse-medications">
-      <h2 className="font-display text-2xl">Medication for horses you lease</h2>
+    <section className="space-y-4 mb-8" aria-label="Leased Horse Medication" data-testid="leased-horse-medications">
+      <h2 className="font-display text-2xl">Leased Horse Medication</h2>
       {horses.map((horse) => (
         <section key={horse.id} id={`leased-horse-${horse.id}`} className="space-y-3" aria-label={horse.name || "Leased horse"}
                  data-testid={`leased-horse-${horse.id}`}>

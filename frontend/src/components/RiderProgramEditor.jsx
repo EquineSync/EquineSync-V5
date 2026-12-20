@@ -76,7 +76,7 @@ function Editor({ programs, starters, refresh, onExpiry }) {
 export default function RiderProgramEditor({ read }) {
   const [epoch, setEpoch] = useState(0);
   const refresh = () => setEpoch(n => n + 1);
-  return <Card><h2 className="font-display text-2xl">Rider programs</h2>
+  return <Card><h2 className="font-display text-2xl">Rider Programs</h2>
     <RiderEvidenceRead key={epoch} {...read} path="/rider-programs" pick={pickCatalog} label="Rider programs">{catalog =>
       <Editor programs={catalog.programs} starters={catalog.starters} refresh={refresh} onExpiry={read.onExpiry} />}</RiderEvidenceRead>
   </Card>;

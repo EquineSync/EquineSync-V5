@@ -1,6 +1,6 @@
 import { invoiceAgingText } from "../lib/invoiceAging";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { api, fmtDate, money } from "../lib/api";
+import { api, fmtDate } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { Wallet, ChevronDown, CreditCard } from "lucide-react";
 import { InvoiceLineItems } from "./InvoiceLineItems";
@@ -115,7 +115,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
           <div className="text-sm text-equine-inkMuted">{issued ? `Issued ${issued}` : "Issue date unavailable"}</div>
           {horseName && horseName !== inv.horse_id && <div className="text-sm text-equine-inkMuted break-words">Horse: {horseName}</div>}
           {riderName && riderName !== inv.rider_id && <div className="text-sm text-equine-inkMuted break-words">Rider: {riderName}</div>}
-          <div className="text-[15px] text-equine-ink">{financial?.state === "payable" ? `${invoiceMoney(financial.quote.buyer_price_cents)} due` : `${money(d.total)} issued`}</div>
+          <div className="text-[15px] text-equine-ink">{financial?.state === "payable" ? `${invoiceMoney(financial.quote.buyer_price_cents)} due` : `${invoiceMoney(Math.round(d.total * 100))} issued`}</div>
           {financial?.state === "payable" && <div className="text-sm text-equine-inkMuted">Includes {invoiceMoney(financial.quote.platform_service_fee_cents)} service fee</div>}
           <div className={`text-sm ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
             Due {inv.due_date ? fmtDate(inv.due_date) : "—"}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}
@@ -142,6 +142,14 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
       )}
       {open && (
         <div className="pb-3 pl-7 pr-1" data-testid={`owner-invoice-detail-${inv.id}`}>
+          {/* The invoice's notes, as its PDF prints them: what the sender wrote on the invoice form, a recurring
+              charge's description, or a credit's reason. Above the lines, as on the Billing page. */}
+          {readableText(inv.notes) && (
+            <section className="mb-2 text-sm text-equine-ink" aria-label="Invoice notes" data-testid={`owner-invoice-notes-${inv.id}`}>
+              <h3 className="font-medium">Invoice Notes</h3>
+              <p className="whitespace-pre-line break-words">{readableText(inv.notes)}</p>
+            </section>
+          )}
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
           <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel="Original invoice total" />
           {inv.status !== "draft" && inv.created_by_role !== "trainer" && <InvoiceTaxDetails details={inv.tax_details} />}

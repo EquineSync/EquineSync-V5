@@ -21,7 +21,7 @@ async function prepare() {
   await userEvent.selectOptions(screen.getByLabelText("Replacement responsibility"), "new");
   await userEvent.click(screen.getByLabelText("Include this unissued draft"));
   await userEvent.click(screen.getByRole("button", { name: "Preview exact changes" }));
-  await screen.findByText("Review affected items");
+  await screen.findByText("Review Affected Items");
 }
 test("exact preview is required and it does not grant historical access", async () => {
   await prepare();
@@ -65,7 +65,7 @@ test("private preservation failure prevents apply", async () => {
 test("changed selection invalidates the reviewed preview", async () => {
   await prepare(); await userEvent.click(screen.getByLabelText("I reviewed these specific changes."));
   await userEvent.selectOptions(screen.getByLabelText("Replacement responsibility"), "");
-  expect(screen.queryByText("Review affected items")).not.toBeInTheDocument();
+  expect(screen.queryByText("Review Affected Items")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Apply reviewed payer changes" })).not.toBeInTheDocument();
 });
 test("candidate load failure offers retry without claiming an empty account", async () => {

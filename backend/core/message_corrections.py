@@ -23,14 +23,24 @@ An acknowledgment of an earlier wording stays on record but does not count
 for the corrected one (core/provider_messaging.acknowledge_message). The
 request ids that made each correction live in ``correction_requests``, a
 private field ``message_response_projection`` never returns.
+
+With ``IDENTITY_FEATURES=audit_context,correction_record_message`` on
+(FF-43-R004 PR 3b), each correction also writes its common correction record
+(core/corrections.py) in the same transaction as the new wording, run as a
+send with files runs (core/provider_messaging). The audit row names the
+record, and the record names the row. Either switch off: no record and no
+transaction.
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, HTTPException, Request, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr
+from pymongo.errors import PyMongoError
 
 from core import audit
 from core import comms_features
@@ -54,6 +64,8 @@ from core.minor_safety import (
 from core.participant_inbox import HELD_CLASSES
 from core.tenancy import resolve_barn_id
 
+logger = logging.getLogger(__name__)
+
 MAX_BODY = 10000
 MAX_REASON = 300
 MAX_VERSIONS = 20
@@ -72,6 +84,203 @@ PROTECTED_MARKERS = ("inbox_root_id", "participant_reply_v1", "provider_message"
 
 def enabled() -> bool:
     return comms_features.enabled(comms_features.MESSAGE_CORRECTIONS)
+
+
+# FF-43-R004 PR 3b: with the correction record on, the new wording and its record are stored together or not at all.
+CORRECTION_NOT_SAVED = {"code": "message_correction_not_saved", "message": "The correction wasn't saved. Try again."}
+CORRECTION_UNCONFIRMED = {"code": "message_correction_unconfirmed",
+                          "message": "The correction may not have been saved. Save it again: a correction that was "
+                                     "saved isn't made twice."}
+# Tries of the transaction while another transaction writes the same message (a write conflict), and the pauses
+# between them. Only a write conflict is tried again: the driver labels a network error inside a transaction
+# transient too.
+_RECORD_ATTEMPTS = 3
+_RECORD_PAUSES = (0.05, 0.2)
+
+
+class _Landed:
+    """A correction whose commit's answer was lost, found stored when the message was read back."""
+    matched_count = 1
+
+
+async def _update_with_record(db, query: Dict[str, Any], update: Dict[str, Any], record: Dict[str, Any]):
+    """The new wording and its correction record (core/corrections.py) in one transaction: both or neither.
+
+    Run as a send with files runs (core/provider_messaging, whose helpers this uses): Motor's ``with_transaction`` is
+    not used, and each try runs in a task of its own (:func:`_try_with_record`). Only a write conflict is tried again,
+    a few times with short pauses, then answered "not saved" (503), as is any other failure known to have stored
+    nothing. A commit whose answer is lost is asked again, then its record is read at majority: a correction whose
+    record is found is answered as made; one not found asks the author to save it again (503), which replays it if it
+    was stored after all, so it is never made twice.
+
+    Where a commit's answer is lost and it didn't apply, or no server could be reached to ask for it, the server may
+    hold the transaction, and with it the message, until its lifetime ends (about 60 s), as for a send with files:
+    pymongo sends no abort after a commit that failed. A correction saved in that time meets write conflicts and is
+    answered "not saved"."""
+    for attempt in range(_RECORD_ATTEMPTS):
+        result = await _try_with_record(db, query, update, record)
+        if result is not False:
+            return result
+        if attempt + 1 < _RECORD_ATTEMPTS:
+            await asyncio.sleep(_RECORD_PAUSES[attempt])
+    logger.warning("message %s correction not saved: a write conflict on each try", query["id"])
+    raise HTTPException(503, dict(CORRECTION_NOT_SAVED))
+
+
+async def _try_with_record(db, query: Dict[str, Any], update: Dict[str, Any], record: Dict[str, Any]):
+    """One try, in a task held where the shutdown drain finds it (provider_messaging.drain_transactions). A cancelled
+    request only sets ``stop``: the try stops at its next step and ends its own session."""
+    from functools import partial
+
+    from core import provider_messaging as pm
+    stop = asyncio.Event()
+    work = asyncio.ensure_future(_transaction(db, query, update, record, stop))
+    pm._TRANSACTIONS.add(work)
+    work.add_done_callback(partial(pm._ended, stop))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        stop.set()
+        raise
+
+
+async def _transaction(db, query: Dict[str, Any], update: Dict[str, Any], record: Dict[str, Any],
+                       stop: asyncio.Event):
+    """One transaction, in a task that owns the session from start to end, as core/provider_messaging._transaction:
+    the update's result once the new wording and its record are stored together, or once the update matched nothing
+    (nothing written); False on a write conflict (nothing stored); None if the request was cancelled before the commit
+    (nothing stored). Anything else raises the author's answer. Motor runs each operation on a worker thread that a
+    cancellation doesn't stop, so the operation in flight finishes, the try stops before its commit, and the session
+    is aborted and ended here, never while an operation is still using it. A commit already asked for when the request
+    was cancelled may land: that is logged (:func:`_saved`)."""
+    from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+
+    from core import corrections
+    from core import provider_messaging as pm
+    where = {"id": query["id"]}
+    try:
+        session = await db.client.start_session()
+    except PyMongoError as error:
+        pm._log_database_error(where, "correction not saved", error)
+        raise HTTPException(503, dict(CORRECTION_NOT_SAVED)) from None
+    left_to_the_server = False
+    try:
+        try:
+            session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
+                                      max_commit_time_ms=10000)
+            result = await db.messages.update_one(query, update, session=session)
+            if result.matched_count != 1:
+                return result   # nothing written: the session's end aborts the transaction
+            await corrections.write(db, record, session=session)
+            if stop.is_set():   # the request was cancelled: stop before the commit
+                return None
+        except PyMongoError as error:
+            # The transaction never reached its commit, so nothing was stored.
+            if getattr(error, "code", None) == pm._WRITE_CONFLICT:
+                return False
+            pm._log_database_error(where, "correction not saved", error)
+            raise HTTPException(503, dict(CORRECTION_NOT_SAVED)) from None
+        except HTTPException:
+            raise   # the record refused (core/corrections.py): nothing stored, answered as it is
+        except Exception as error:
+            # Any other failure before the commit stored nothing either; its class and place are logged, never its text.
+            logger.error("message %s correction not saved: %s raised at %s", query["id"], type(error).__name__,
+                         pm._raised_at(error))
+            raise HTTPException(503, dict(CORRECTION_NOT_SAVED)) from None
+        deadline = pm._now() + pm.COMMIT_SECONDS
+        try:
+            await pm._commit(session, deadline)
+        except pm._CommitNeverSent as never:
+            pm._log_database_error(where, "correction not saved", never.__cause__)
+            raise HTTPException(503, dict(CORRECTION_NOT_SAVED)) from None
+        except PyMongoError as error:
+            if (isinstance(error, OperationFailure) and error.has_error_label("TransientTransactionError")
+                    and not error.has_error_label("UnknownTransactionCommitResult")):
+                # The server aborted it: nothing was stored.
+                if getattr(error, "code", None) == pm._WRITE_CONFLICT:
+                    return False
+                pm._log_database_error(where, "correction not saved", error)
+                raise HTTPException(503, dict(CORRECTION_NOT_SAVED)) from None
+            # The commit's answer was lost: the message says whether it applied, unless no server could be reached or
+            # the commit's time is spent.
+            if (not isinstance(error, ServerSelectionTimeoutError) and pm._now() < deadline
+                    and await _landed(db, record, deadline)):
+                return _saved(stop, query, record, _Landed())
+            pm._log_database_error(where, "correction not confirmed", error)
+            raise HTTPException(503, dict(CORRECTION_UNCONFIRMED)) from None
+        return _saved(stop, query, record, result)
+    except asyncio.CancelledError:
+        # Only the event loop at shutdown, or the shutdown drain at its time limit, cancels this task; an operation may
+        # still be running on the session, so it is left to the server, which ends its transaction after its lifetime.
+        left_to_the_server = True
+        logger.warning("message %s: its correction's transaction was cancelled and is left to the server to end",
+                       query["id"])
+        raise
+    finally:
+        if not left_to_the_server:
+            await pm._end_session(session, pm.ABORT_SECONDS)
+
+
+def _saved(stop: asyncio.Event, query: Dict[str, Any], record: Dict[str, Any], result):
+    """A try's result once its commit landed. When the request was cancelled meanwhile, its audit row isn't written
+    then: that is logged with the row's id, which a replay of the correction writes (:func:`_audit_a_replay`)."""
+    if stop.is_set():
+        logger.warning("message %s: its correction was saved after its request was cancelled; its audit row %s is "
+                       "written when the correction is saved again", query["id"], record["audit_action_id"])
+    return result
+
+
+async def _landed(db, record: Dict[str, Any], deadline: float) -> bool:
+    """Whether this request's own record is stored, and with it the new wording (one transaction), read at majority
+    within what is left of the commit's time, after a commit whose answer was lost. Read by the record's id, not the
+    request's: another request with the same id may have saved the correction meanwhile. A read that fails or runs
+    out proves nothing (False)."""
+    from pymongo.read_concern import ReadConcern
+
+    from core import corrections
+    from core import provider_messaging as pm
+    try:
+        with pm._within(deadline):
+            found = await db[corrections.COLLECTION].with_options(read_concern=ReadConcern("majority")).find_one(
+                {"id": record["id"]}, {"_id": 1})
+    except PyMongoError:
+        return False
+    return found is not None
+
+
+def _audit_context(record: Dict[str, Any]) -> Dict[str, Any]:
+    """The audit row's context for a correction with a record: the author's own authority and the record it names
+    (FF-43-R004 PR 1's typed context). The reason's words stay in the message's history and its record; the row's
+    metadata says only whether one was given, as before."""
+    from core import corrections
+    return {"authority": dict(record["authority"]), "after": corrections.audit_reference(record)}
+
+
+async def _audit_a_replay(db, user: Dict[str, Any], row: Dict[str, Any], request_id: str, reason: Optional[str],
+                          request: Optional[Request]) -> None:
+    """A correction sent again after it was answered "may not have been saved" replays the stored one. Its record
+    names the audit row it was to have (``audit_action_id``), and that row is written now, under that id: one the
+    first request already wrote is found stored and not written again (audit.record's ``row_id``), so the correction
+    has its one audit row. A row written here carries the replay's time and request (its address and agent), not the
+    first request's. Fail-open, as the row is."""
+    from core import corrections
+    if not corrections.kind_enabled("message"):
+        return
+    landed = next((r for r in row.get("correction_requests") or [] if r.get("request_id") == request_id), {})
+    try:
+        record = await db[corrections.COLLECTION].find_one(
+            {"kind": "message", "target.id": row["id"], "retry_key": request_id}, {"_id": 0})
+        if not record or not record.get("audit_action_id"):
+            return
+    except PyMongoError as error:
+        logger.warning("message %s: a replayed correction's record wasn't read: %s", row["id"], type(error).__name__)
+        return
+    await audit.record(
+        action="message.corrected", user=user, request=request, resource_type="message", resource_id=row["id"],
+        metadata={"version": landed.get("version"), "reason_given": bool(reason)}, _db=db,
+        context=_audit_context(record), row_id=record["audit_action_id"])
 
 
 class CorrectionIn(BaseModel):
@@ -236,6 +445,18 @@ async def _recheck_recipients(db, user: Dict[str, Any], actor: Dict[str, Any], r
     await _recheck_care_contacts(db, actor, row)
 
 
+async def _replayed(db, user: Dict[str, Any], row: Dict[str, Any], request_id: str, body: str, reason: Optional[str],
+                    request: Optional[Request]) -> Optional[Dict[str, Any]]:
+    """What the author is answered when this request id already made a correction (:func:`_replay`), with its audit
+    row written if it is missing (:func:`_audit_a_replay`); None when the request is new."""
+    replay = _replay(row, request_id, body, reason)
+    if replay is None:
+        return None
+    await _audit_a_replay(db, user, row, request_id, reason, request)
+    from core import attachment_scan
+    return await attachment_scan.clean_attachments_of(db, replay)   # FF-31-R002 PR B
+
+
 def _replay(row: Dict[str, Any], request_id: str, body: str, reason: Optional[str]) -> Optional[Dict[str, Any]]:
     """The stored row when this request id already made a correction; a 409
     when it made a different one; None when it is new."""
@@ -261,10 +482,9 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
     reason = (payload.get("reason") or "").strip() or None
     # A retried request that already landed answers with the stored row. The
     # request ids live in ``correction_requests``, which no response carries.
-    replay = _replay(row, payload["request_id"], payload["body"], reason)
+    replay = await _replayed(db, user, row, payload["request_id"], payload["body"], reason, request)
     if replay is not None:
-        from core import attachment_scan
-        return await attachment_scan.clean_attachments_of(db, replay)   # FF-31-R002 PR B
+        return replay
     if not correctable(user, row):
         raise HTTPException(409, "This message cannot be corrected.")
     version = current_version(row)
@@ -283,6 +503,20 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
     from core import contact_blocks
     from core.message_notices import addressees
     await contact_blocks.refuse_if_blocked(db, barn_id=barn_id, sender_id=user.get("id"), recipient_ids=addressees(row))
+    # FF-43-R004 PR 3b (the owner, 20 Dec, #1672): with IDENTITY_FEATURES=audit_context,correction_record_message on, the
+    # correction's common record (core/corrections.py) is built now, once every check has passed, so one that can't be
+    # made refuses the correction before anything is written, and it is stored in the same transaction as the new
+    # wording. It names the versions in correction_versions, never the text, and the audit row written after the
+    # commit by the id it is given now. Either switch off: as before, with no record and no transaction.
+    from core import corrections
+    record = None
+    if corrections.kind_enabled("message"):
+        from bson import ObjectId
+        record = corrections.build(
+            kind="message", target={"resource_type": "message", "id": message_id, "barn_id": barn_id},
+            fields=["body"], before={"version": version}, after={"version": version + 1},
+            reason={"text": reason} if reason else None, user=user, authority={"kind": "self", "ref": user["id"]},
+            retry_key=payload["request_id"], audit_action_id=str(ObjectId()))
 
     now = _now_iso()
     # FF-28-R001 Unread (the lead, #1978 comment 7689191370): the new wording is stamped before it is written, so no mark
@@ -295,25 +529,28 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
     # CAS on the version and the stored wording, so two corrections (or a
     # correction racing any other edit) never overwrite one another.
     version_clause = {"correction_version": {"$in": [None, 1]}} if version == 1 else {"correction_version": version}
-    result = await db.messages.update_one(
-        {"id": message_id, "barn_id": barn_id, "from_user_id": user["id"], "body": row["body"], **version_clause},
-        # The new wording is unread: an earlier acknowledgment does not count for it.
-        {"$set": {"body": body, "correction_version": version + 1, "corrected_at": now, "read": False,
-                  "correction_versions": versions + [entry], **visibility},
-         "$push": {"correction_requests": {"request_id": payload["request_id"], "version": version + 1}}},
-    )
+    query = {"id": message_id, "barn_id": barn_id, "from_user_id": user["id"], "body": row["body"], **version_clause}
+    # The new wording is unread: an earlier acknowledgment does not count for it.
+    update = {"$set": {"body": body, "correction_version": version + 1, "corrected_at": now, "read": False,
+                       "correction_versions": versions + [entry], **visibility},
+              "$push": {"correction_requests": {"request_id": payload["request_id"], "version": version + 1}}}
+    if record is None:
+        result = await db.messages.update_one(query, update)
+    else:
+        result = await _update_with_record(db, query, update, record)
     if result.matched_count != 1:
         # The same request may have landed from a concurrent retry.
         again = await db.messages.find_one({"id": message_id, "barn_id": barn_id, "from_user_id": user["id"]}, {"_id": 0})
-        replay = _replay(again or {}, payload["request_id"], body, reason)
+        replay = await _replayed(db, user, again or {}, payload["request_id"], body, reason, request)
         if replay is not None:
-            from core import attachment_scan
-            return await attachment_scan.clean_attachments_of(db, replay)   # FF-31-R002 PR B
+            return replay
         raise HTTPException(409, "This message changed since you opened it. Reload and try again.")
     await message_unread.mark_visible(db, {"id": message_id, "barn_id": barn_id}, visibility)
     await audit.record(
         action="message.corrected", user=user, request=request, resource_type="message", resource_id=message_id,
         metadata={"version": version + 1, "reason_given": bool(reason)}, _db=db,
+        context=_audit_context(record) if record is not None else None,
+        row_id=record["audit_action_id"] if record is not None else None,
     )
     from core import attachment_scan
     return message_response_projection(await attachment_scan.clean_attachments_of(

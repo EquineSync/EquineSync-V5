@@ -21,8 +21,8 @@ export default function RiderHealthCard({ className = "" }) {
   if (!on) return null;
   return (
     <Card className={className} data-testid="rider-health-card">
-      <div className="label-eyebrow">Your health data</div>
-      <h3 className="font-display text-2xl text-equine-ivory mt-1">Rider health</h3>
+      <div className="label-eyebrow">Your Health Data</div>
+      <h3 className="font-display text-2xl text-equine-ivory mt-1">Rider Health</h3>
       <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">
         See the ride readings you chose to save from Apple Health, turn a type off, or delete them. Only you can see them.
       </p>

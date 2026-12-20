@@ -254,10 +254,11 @@ UNGUARDED_PATHS: Tuple[Dict[str, str], ...] = (
     {"id": "document_share_link", "modules": "routes/horse_documents.py",
      "note": "a 15-minute bearer link to one document; no recipient is recorded"},
     {"id": "provider_service_requests", "modules": "core/provider_service_menu.py, routes/provider_service_menu.py",
-     "note": ("a horse's owner sends a provider (often in another barn) a service request carrying the horse's "
-              "id and name and the owner's user id and name, with free-text details and a custom title (the "
-              "barn_id is stored but not shown to the provider); the provider's menu, with the provider's full "
-              "name, is shown to any signed-in user")},
+     "note": ("a horse's owner, or a minor owner's guardian, sends a provider (often in another barn) a service "
+              "request carrying the horse's id and name and the requester's user id and name, with free-text "
+              "details and a custom title (the barn_id, and which minor a guardian asked for, are stored but not "
+              "shown to the provider); the provider's menu, with the provider's full name, is shown to any "
+              "signed-in user")},
     {"id": "dispute_cases", "modules": "core/dispute_cases.py, routes/dispute_cases.py",
      "note": ("the invoice's payer, or for a visit complaint an owner of a horse on the visit, and the "
               "provider (often in another barn) both read the whole case they are party to: each other's "

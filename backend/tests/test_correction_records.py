@@ -289,8 +289,9 @@ def test_a_refusal_names_the_part_never_the_value():
         assert found and marker not in found, (over, found)
     refused = corrections.CorrectionRecordInvalid(why)
     assert refused.status_code == 503 and refused.why == why
-    assert refused.detail == {"code": "correction_record_invalid", "why": why,
-                              "message": "The record of this correction was incomplete, so it was not stored."}
+    assert refused.detail == {
+        "code": "correction_record_invalid", "why": why,
+        "message": "The record of this correction was incomplete, so the correction wasn't saved."}
     with pytest.raises(corrections.CorrectionRecordInvalid) as caught:
         corrections.build(**_parts(reason=None))
     assert caught.value.why == "reason: missing"
@@ -637,7 +638,8 @@ _SCANNED = ("backend/core", "backend/routes", "backend/scripts", "scripts")
 # The passes that remove such rows by name. Each must call corrections.forget.
 _KNOWN_REMOVERS = {("backend/core/horse_moves.py", "delete_retained")}
 # The one remover that takes rows of any collection without naming it, so the scan can't see it: the sample-barn
-# teardown, which removes a whole sample barn. It is the exception until PR 3b, which makes it take their records.
+# teardown, which removes a whole sample barn. Since PR 3b it takes the records of the types it sweeps
+# (teardown.CORRECTED_TYPES, test_sample_barn_teardown.py), none of them in FOLLOWS.
 _GENERIC_REMOVERS = {"backend/scripts/sample_barn/teardown.py"}
 
 

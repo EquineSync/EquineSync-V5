@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Send, UserPlus } from "lucide-react";
 import { toast } from "sonner";
-import { api, fmtDate } from "../lib/api";
+import { api, fmtDate, parseDate } from "../lib/api";
 import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
 import CareEditorStatus from "../components/CareEditorStatus";
 import { useAuth } from "../context/AuthContext";
@@ -30,6 +30,9 @@ const STAFF_ROLES = [
 ];
 const TONE = { pending: "warning", accepted: "success", revoked: "neutral", expired: "neutral" };
 const label = (v) => String(v || "").replace(/_/g, " ");
+// FF-04-R001: the server's "revoked" is what Withdraw does, so the row says so in the button's own word.
+const STATUS_WORDS = { revoked: "withdrawn" };
+const statusWord = (status) => STATUS_WORDS[status] || label(status);
 export const rolesFor = (role) => (role === "trainer" ? CLIENT_ROLES : [...CLIENT_ROLES, ...STAFF_ROLES]);
 
 export default function AddPeople() {
@@ -116,7 +119,10 @@ export default function AddPeople() {
         {invites.map((inv) => { const later = sendAgainNote(inv.mail_available_at); return (
           <div key={inv.id} className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`add-people-invite-${inv.id}`}>
             <div className="text-[15px] text-equine-ink">
-              {inv.full_name || inv.email} <span className="text-equine-inkMuted text-sm">· {label(inv.role)} · {inv.email} · sent {fmtDate(inv.created_at)}{inv.invited_by_name ? ` by ${inv.invited_by_name}` : ""}</span>
+              {inv.full_name || inv.email} <span className="text-equine-inkMuted text-sm">· {label(inv.role)} · {inv.email} · sent {fmtDate(inv.created_at)}{inv.invited_by_name ? ` by ${inv.invited_by_name}` : ""}
+                {/* FF-04-R001: a pending invitation's link stops working at expires_at (routes/invites.py); Send again sets a new
+                    one. The row stays pending until someone opens the link, so a passed deadline reads "expired". */}
+                {inv.status === "pending" && inv.expires_at && <span data-testid={`add-people-expires-${inv.id}`}> · {parseDate(inv.expires_at) < new Date() ? "expired" : "expires"} {fmtDate(inv.expires_at)}</span>}</span>
               {inv.status === "pending" && sendFailed(inv) && (
                 <div className="text-sm text-equine-clay mt-0.5" data-testid={`add-people-not-delivered-${inv.id}`}>
                   Not delivered. Check the email address, then use Send again.
@@ -124,7 +130,7 @@ export default function AddPeople() {
               )}
             </div>
             <div className="flex items-center gap-2">
-              <StatusPill tone={TONE[inv.status] || "neutral"}>{label(inv.status)}</StatusPill>
+              <StatusPill tone={TONE[inv.status] || "neutral"}>{statusWord(inv.status)}</StatusPill>
               {inv.status === "pending" && (
                 <>
                   {later && <span className="text-sm text-equine-inkMuted" data-testid={`add-people-send-again-after-${inv.id}`}>{later}</span>}

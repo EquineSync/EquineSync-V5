@@ -34,6 +34,10 @@ changed here. A worker's occurrence outcome never edits a standing care plan:
 this module only decides the task's status.
 
 Off unless ``CARE_TASK_OUTCOMES_ENABLED`` is true for the environment.
+
+With ``IDENTITY_FEATURES=audit_context,correction_record_care_task_outcome`` on (FF-43-R004 PR 3c), each correction
+also writes its common correction record (core/corrections.py) right after its claim row, before the change, and the
+audit row names it. Either switch off: no record, read or written.
 """
 from __future__ import annotations
 
@@ -181,7 +185,7 @@ class CorrectionIn(BaseModel):
 
 
 def _public(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: v for k, v in row.items() if k != "_id"}
+    return {k: v for k, v in row.items() if k not in ("_id", RECORD_BASIS)}
 
 
 # Corrections are refused where another writer owns the record or a side
@@ -193,6 +197,122 @@ HOOK_CATEGORIES = frozenset({"vet", "farrier"})  # vet_records / farrier_history
 def correction_key(task_id: str, barn_id: str, user_id: str, client_correction_id: str) -> str:
     raw = json.dumps([task_id, barn_id, user_id, client_correction_id])
     return "correction_" + hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+# FF-43-R004 PR 3c (the owner, 20 Dec, #1672 7880560922, answer 3): the correction's common record. Its before, after
+# and reason are the claim's, so a resend with another reason still replays, as today; its retry key is the claim's key.
+RECORD_KIND = "care_task_outcome"
+RECORD_FIELDS = ("outcome", PROGRESS_FIELD)
+# What allowed a correction when its claim was made (the authority, and the author's role), kept on the claim while the
+# record is on, so a resend's record names the check that passed, whatever the author's role is by then. No answer
+# shows it (_public).
+RECORD_BASIS = "record_basis"
+
+
+def audit_row_id(key: str) -> str:
+    """The id of a correction's audit row, which its record names before the row is written: an ObjectId's text taken
+    from the claim's key, so every attempt of one correction names one row (audit.record's ``row_id``)."""
+    return hashlib.sha256(("audit:" + key).encode()).hexdigest()[:24]
+
+
+def _authority(task: Dict[str, Any], user: Dict[str, Any], is_lead: bool) -> Dict[str, str]:
+    """What allowed the correction, as :func:`correct` checks it: barn management on a dose (founder C59), or a barn
+    lead (management or a trainer) on any other task, by their role; otherwise the person who recorded the outcome,
+    correcting their own."""
+    from core import barn_scope
+    lead = barn_scope.is_barn_management(user) if task.get("category") == MEDICATION_CATEGORY else is_lead
+    if lead:
+        return {"kind": "barn_role", "ref": barn_scope.role_of(user)}
+    return {"kind": "self", "ref": user["id"]}
+
+
+def _basis(task: Dict[str, Any], user: Dict[str, Any], is_lead: bool) -> Dict[str, Any]:
+    return {"authority": _authority(task, user, is_lead), "role": user.get("role"),
+            "platform_role": user.get("platform_role")}
+
+
+def _record_query(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {"kind": RECORD_KIND, "target.id": row["completion_id"], "retry_key": row["id"]}
+
+
+async def _record_of(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The correction record a claim wrote, or None. Read only with both switches on (audit_link, and a retry key met
+    in _record_the_claim)."""
+    from core import corrections
+    return await db[corrections.COLLECTION].find_one(_record_query(row), {"_id": 0})
+
+
+async def _record_the_claim(db, task: Dict[str, Any], row: Dict[str, Any], user: Dict[str, Any],
+                            is_lead: bool) -> None:
+    """The claim's correction record, written before the change, so while both switches stay on a correction isn't
+    applied without it. Once: its retry key is the claim's key, so a resume, or a second attempt at once, meets the
+    stored record under it and takes it as its own (corrections.write answers with the first). A record that can't be
+    made or stored refuses the attempt (503) before the change, and the claim stays applying for a resend. The record
+    can describe a correction still applying until the change is made.
+
+    It names what allowed the correction when the claim was made (``RECORD_BASIS``), and is timed as the correction is
+    (the claim's ``corrected_at``). A claim made with a switch off has no basis: what allows the author now is named."""
+    from core import corrections
+    if not corrections.kind_enabled(RECORD_KIND):
+        return
+    basis = row.get(RECORD_BASIS) or _basis(task, user, is_lead)
+    author = {**user, "role": basis["role"], "platform_role": basis["platform_role"]}
+    record = corrections.build(
+        kind=RECORD_KIND,
+        target={"resource_type": "task_completion", "id": row["completion_id"], "barn_id": row["barn_id"]},
+        fields=list(RECORD_FIELDS), before=dict(row["before"]), after=dict(row["after"]),
+        reason={"text": row["reason"]}, user=author, authority=dict(basis["authority"]), retry_key=row["id"],
+        audit_action_id=audit_row_id(row["id"]))
+    try:
+        await corrections.write(db, {**record, "at": row["corrected_at"]})
+    except corrections.CorrectionRetryKeyReused:
+        # Another attempt of this same correction (the key names it) stored its record first, built with what allowed
+        # its author then: it is this claim's record.
+        if not await _record_of(db, row):
+            raise
+
+
+async def _forget_the_claim(db, row: Dict[str, Any]) -> None:
+    """The record of a correction whose claim this attempt marked conflicted goes, unless its change is on the
+    completion after all (a resend applied it): it never changed the outcome. A removal that fails is logged; the
+    claim still says conflict. A kind's own writes and removals run only while both switches are on (a record left by
+    a conflict met with a switch off stays); the retention passes' ``corrections.forget`` runs whatever they say,
+    since it follows the corrected row's own removal."""
+    from pymongo.errors import PyMongoError
+
+    from core import corrections
+    if not corrections.kind_enabled(RECORD_KIND):
+        return
+    try:
+        current = await db.task_completions.find_one({"id": row["completion_id"], "barn_id": row["barn_id"]},
+                                                     {"_id": 0, "correction_ids": 1}) or {}
+        if row["id"] in (current.get("correction_ids") or []):
+            return
+        await db[corrections.COLLECTION].delete_one(_record_query(row))
+    except PyMongoError as error:
+        _log.error("care: the record of correction %s, which never applied, wasn't removed: %s", row["id"],
+                   type(error).__name__)
+
+
+async def audit_link(db, row: Dict[str, Any]):
+    """The audit row's context and id for a correction: with its record, the author's authority and the record it
+    names, under the id the record names, so a repeat of the row stores one. Either switch off: (None, None), as
+    before. A record that can't be read leaves the row without context, under its id; that is logged."""
+    from pymongo.errors import PyMongoError
+
+    from core import corrections
+    if not corrections.kind_enabled(RECORD_KIND):
+        return None, None
+    try:
+        record = await _record_of(db, row)
+    except PyMongoError as error:
+        _log.warning("care: the record of correction %s wasn't read for its audit row: %s", row["id"],
+                     type(error).__name__)
+        record = None
+    if record is None:
+        return None, audit_row_id(row["id"])
+    return ({"authority": dict(record["authority"]), "after": corrections.audit_reference(record)},
+            record["audit_action_id"])
 
 
 async def _settle_status(db, engine, task: Dict[str, Any], barn_id: str, stamp: str) -> str:
@@ -295,6 +415,9 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
                "reason": body.reason, "corrected_by_user_id": user["id"],
                "corrected_by_name": user.get("full_name") or user.get("email"),
                "corrected_at": (now or datetime.now(timezone.utc)).isoformat()}
+        from core import corrections
+        if corrections.kind_enabled(RECORD_KIND):
+            row[RECORD_BASIS] = _basis(task, user, is_lead)   # FF-43-R004 PR 3c: what allowed it, for its record
         try:
             await db[CORRECTIONS].insert_one(dict(row))
             replayed = False
@@ -312,6 +435,9 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
     if row["state"] == "conflict":
         raise HTTPException(409, {"code": "care_correction_conflict",
                                   "message": "This outcome changed while you were correcting it. Reload and try again."})
+    # FF-43-R004 PR 3c: the claim's correction record, before the change (nothing is read or written with either switch
+    # off).
+    await _record_the_claim(db, task, row, user, is_lead)
 
     stamp = row["corrected_at"]
     completion = await db.task_completions.find_one({"id": row["completion_id"], "barn_id": barn_id}, {"_id": 0}) or {}
@@ -335,7 +461,10 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
                 {"id": row["completion_id"], "barn_id": barn_id, "outcome": row["before"]["outcome"],
                  "voided": {"$ne": True}}, change)
         except DuplicateKeyError:
-            await db[CORRECTIONS].update_one({"_id": key, "state": "applying"}, {"$set": {"state": "conflict"}})
+            marked = await db[CORRECTIONS].update_one({"_id": key, "state": "applying"},
+                                                      {"$set": {"state": "conflict"}})
+            if getattr(marked, "modified_count", 0):
+                await _forget_the_claim(db, row)
             raise HTTPException(409, {"code": "care_correction_task_closed",
                                       "message": "Another recorded outcome already closed this task; correct that one."})
         if not moved.matched_count:
@@ -343,7 +472,10 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
             current = await db.task_completions.find_one({"id": row["completion_id"], "barn_id": barn_id},
                                                          {"_id": 0, "correction_ids": 1}) or {}
             if key not in (current.get("correction_ids") or []):
-                await db[CORRECTIONS].update_one({"_id": key, "state": "applying"}, {"$set": {"state": "conflict"}})
+                marked = await db[CORRECTIONS].update_one({"_id": key, "state": "applying"},
+                                                          {"$set": {"state": "conflict"}})
+                if getattr(marked, "modified_count", 0):
+                    await _forget_the_claim(db, row)
                 raise HTTPException(409, {"code": "care_correction_conflict",
                                           "message": "This outcome changed while you were correcting it. "
                                                      "Reload and try again."})

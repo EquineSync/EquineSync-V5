@@ -14,7 +14,7 @@ test('only a care editor sees the queue', async () => {
   serve({ enabled: true, may_walk: true, may_review_care: false });
   show();
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
-  expect(screen.queryByText('Care observations to review')).toBeNull();
+  expect(screen.queryByText('Observations to Review')).toBeNull();
 });
 
 test('recording needs the editor to choose fine or needs attention, with no default, and confirm', async () => {

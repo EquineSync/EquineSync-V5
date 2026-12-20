@@ -51,8 +51,8 @@ async def _holds_membership(db, user, barn_id) -> bool:
     """An active facility membership in the barn, read as core/active_barn reads one for X-Active-Barn (its own
     filter: active, a facility, a current role, not the users-row mirror), with no barn excluded as home (the
     ``barn_id`` of None). A failed read raises."""
-    from core.active_barn import _other_memberships
-    held = await _other_memberships(db, {**user, "barn_id": None}, strict=True)
+    from core.active_barn import other_memberships
+    held = await other_memberships(db, {**user, "barn_id": None}, strict=True)
     return any(m["barn_id"] == barn_id for m in held)
 # The numbers are core.assistant.counters.PERSON_DAILY and BARN_DAILY (a test holds them equal); that module is not
 # imported here, so with the switch off nothing from core/assistant is.

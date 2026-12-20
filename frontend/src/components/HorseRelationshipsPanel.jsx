@@ -8,7 +8,7 @@ import { StatusPill } from "./Primitives";
 // authority. Hidden when the viewer may not read it.
 
 const TYPE_LABEL = {
-  owner: "Owners", custodian: "Custodians", lessee: "Lessees", ledger_grantee: "Ledger access", provider: "Providers",
+  owner: "Owners", custodian: "Custodians", lessee: "Lessees", ledger_grantee: "Ledger Access", provider: "Providers",
 };
 const ORDER = ["owner", "custodian", "lessee", "ledger_grantee", "provider"];
 const STATUS_TONE = { current: "success", pending: "warning", suspended: "warning", historical: "neutral" };

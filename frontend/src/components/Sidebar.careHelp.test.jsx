@@ -35,7 +35,7 @@ test.each([
   serve(answer);
   draw();
   openMenu();
-  const entry = await screen.findByRole("link", { name: "Need help" });
+  const entry = await screen.findByRole("link", { name: "Need Help" });
   expect(entry).toHaveAttribute("href", "/care/help");
   expect(screen.getAllByRole("link").filter((link) => link.getAttribute("href") === "/care/help")).toHaveLength(1);
 });
@@ -50,7 +50,7 @@ test("where the routes are not mounted there is no entry, and a remount does not
   draw();
   openMenu();
   await settle();
-  expect(screen.queryByRole("link", { name: "Need help" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Need Help" })).not.toBeInTheDocument();
   expect(asked()).toBe(1);
 });
 
@@ -60,6 +60,6 @@ test("a horse owner is never asked about Need help and has no entry", async () =
   draw();
   openMenu();
   await settle();
-  expect(screen.queryByRole("link", { name: "Need help" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Need Help" })).not.toBeInTheDocument();
   expect(asked()).toBe(0);
 });

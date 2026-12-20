@@ -228,7 +228,7 @@ export default function Medications() {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card data-testid="med-today-card">
-          <h2 className="font-display text-2xl mb-4 text-equine-ink">Today's doses</h2>
+          <h2 className="font-display text-2xl mb-4 text-equine-ink">Today's Doses</h2>
           {earlierError && (
             <div role="status" className="text-sm text-equine-clay mb-2" data-testid="med-earlier-error">
               Doses still open from earlier days could not be loaded. Check Today before assuming none are due.
@@ -260,7 +260,7 @@ export default function Medications() {
         </Card>
 
         <Card data-testid="med-prescriptions-card">
-          <h2 className="font-display text-2xl mb-4 text-equine-ink">Active prescriptions</h2>
+          <h2 className="font-display text-2xl mb-4 text-equine-ink">Active Prescriptions</h2>
           {templatesFailed === "refused" ? (
             <div role="status" className="text-equine-inkMuted text-sm py-4" data-testid="med-prescriptions-refused">
               Active prescriptions aren't available to you.

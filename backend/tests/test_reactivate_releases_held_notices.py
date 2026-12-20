@@ -116,3 +116,40 @@ def test_registered_reactivation_delivers_parked_notice_once(client, family):
     assert ok(client.post(url, json=body, headers=headers)) == first
     notices = [n for n in _notices(family) if n["event_id"] == fixed["id"]]
     assert [n["user_id"] for n in notices] == [target]
+
+
+def test_a_settled_reactivation_looks_again_and_releases_nothing_the_second_time(client, family, monkeypatch):  # noqa: F811
+    """G6: the reactivation's follow-up runs in its completion, so a resend that settles it runs the release again.
+    The release is keyed on the notice, so the second one sends nothing new."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import AutoReconnect
+    from core import rider_assessments
+
+    fixed = _parked_correction(client, family)
+    real, calls = rider_assessments.release_held_notices_for_guardian, []
+
+    async def counted(*args, **kwargs):
+        calls.append(args[2])
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(rider_assessments, "release_held_notices_for_guardian", counted)
+    read, state = AsyncIOMotorCollection.find_one, {"armed": True}
+
+    async def answer_lost(self, *args, **kwargs):
+        projection = args[1] if len(args) > 1 else kwargs.get("projection")
+        # the route's read of the account it answers with, after the release: its answer is lost once
+        if calls and state["armed"] and self.name == "users" and "reactivated_at" in (projection or {}):
+            state["armed"] = False
+            raise AutoReconnect("synthetic: the answer was lost")
+        return await read(self, *args, **kwargs)
+    operator, key = _operator(family), "reactivate-settle-" + uuid.uuid4().hex[:12]
+    with monkeypatch.context() as once:
+        once.setattr(AsyncIOMotorCollection, "find_one", answer_lost)
+        lost = client.post("/api/admin/portal/users/guardian_ra/reactivate", headers={**operator, "Idempotency-Key": key})
+    assert lost.status_code == 503 and lost.json()["detail"]["code"] == "admin_action_uncertain", lost.text
+    assert calls == ["guardian_ra"]
+    told = [n for n in _notices(family) if n["event_id"] == fixed["id"]]
+    assert len(told) == 1
+    settled = client.post("/api/admin/portal/users/guardian_ra/reactivate", headers={**operator, "Idempotency-Key": key})
+    assert settled.status_code == 200 and settled.json()["reconciled"] is True, settled.text
+    assert calls == ["guardian_ra", "guardian_ra"]  # looked at again
+    assert [n for n in _notices(family) if n["event_id"] == fixed["id"]] == told  # and nothing new was sent

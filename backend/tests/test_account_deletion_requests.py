@@ -120,6 +120,60 @@ def test_a_waiting_visit_request_is_withdrawn_and_the_provider_is_told_once(clie
         == [("Visit request no longer open: Spring vaccinations", "There's nothing for you to answer.")]
 
 
+def test_a_guardian_who_deletes_their_account_takes_the_minor_off_the_request_they_made_for_them(
+        client, isolated_app_database, monkeypatch):
+    """Asked and deleted through the routes. A second guardian stands for the minor, so the first may leave."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "service_menu")
+    db = sm.seed_people(sm.seed(isolated_app_database))
+    db.users.insert_one({"id": "psm-coparent", "barn_id": sm.BARN, "role": "parent", "full_name": "Co Parent",
+                         "email": "psm-coparent@example.invalid", "email_verified": True,
+                         "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_one({"id": "m-psm-coparent", "user_id": "psm-coparent", "account_id": sm.BARN,
+                                       "barn_id": sm.BARN, "account_type": "facility", "role": "parent",
+                                       "role_status": "active", "membership_status": "active"})
+    db.guardian_links.insert_one({**db.guardian_links.find_one(sm.LINK, {"_id": 0}), "id": "psm-gl-kid-2",
+                                  "guardian_user_id": "psm-coparent", "is_primary": False})
+    sent = sm.ask_for_kid(client)
+    assert sent.status_code == 201, sent.text
+    rid = sent.json()["id"]
+    before = db[SERVICE].find_one({"id": rid}, {"_id": 0})
+    assert (before["requested_through"], before["on_behalf_of_user_ids"]) == ("guardian", [sm.KID])
+    assert _delete(client, sm.h(sm.PARENT)).status_code == 200
+    after = db[SERVICE].find_one({"id": rid}, {"_id": 0})
+    assert after == {**before, **GONE[SERVICE], "status": "withdrawn", "revision": 2,
+                     "updated_at": after["updated_at"]}   # requested_through stays: it is never shown
+    assert sm.KID not in str(after)
+    listed = client.get(sm.PROVIDER_LIST, headers=sm.h(sm.VET))
+    assert [(r["status"], r["requester_name"]) for r in listed.json()["items"]] == [("withdrawn", NAME)]
+    assert sm.KID not in listed.text and "on_behalf_of" not in listed.text
+    refused = sm.decide(client, rid)
+    assert (refused.status_code, refused.json()["detail"]) \
+        == (409, "This request has already been decided or withdrawn.")
+
+
+def test_a_minor_whose_guardian_deletes_their_account_is_taken_off_the_request_and_it_closes_unanswered(
+        client, isolated_app_database, monkeypatch):
+    """The guardian deletes the minor's account (POST /api/account/{id}/delete). Their request stays theirs on the
+    stored row, but nobody is left for them to speak for: hidden from them, and closed on the provider's next read."""
+    monkeypatch.setenv("PROVIDER_FEATURES", "service_menu")
+    db = sm.seed_people(sm.seed(isolated_app_database))
+    sent = sm.ask_for_kid(client)
+    assert sent.status_code == 201, sent.text
+    rid = sent.json()["id"]
+    gone = client.post(f"/api/account/{sm.KID}/delete", headers=sm.h(sm.PARENT), json={"confirm": True})
+    assert gone.status_code == 200, gone.text
+    row = db[SERVICE].find_one({"id": rid}, {"_id": 0})
+    assert (row["requester_user_id"], row["on_behalf_of_user_ids"], row["status"]) == (sm.PARENT, [], menu.OPEN)
+    assert client.get(sm.MINE, headers=sm.h(sm.PARENT)).json()["items"] == []
+    listed = client.get(sm.PROVIDER_LIST, headers=sm.h(sm.VET))
+    assert [r["status"] for r in listed.json()["items"]] == ["withdrawn"]
+    assert sm.KID not in listed.text
+    assert db[SERVICE].find_one({"id": rid})["status"] == menu.CLOSED
+    refused = sm.decide(client, rid)
+    assert (refused.status_code, refused.json()["detail"]) \
+        == (409, "This request has already been decided or withdrawn.")
+
+
 def test_a_request_made_for_a_barn_stays_open_with_its_note_and_loses_only_the_name(
         client, isolated_app_database, monkeypatch):
     monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
@@ -217,7 +271,7 @@ def test_a_waiting_join_request_is_withdrawn_and_a_half_made_decision_lets_go_of
 
 
 def test_someone_a_request_was_made_for_is_taken_off_it_and_the_request_stays():
-    """``on_behalf_of_user_ids`` as the next change to core/provider_service_menu.py stores it."""
+    """``on_behalf_of_user_ids`` as core/provider_service_menu.py stores it."""
     async def check(db):
         row = _service("r", "u-parent", requested_through="guardian", on_behalf_of_user_ids=["u-1", "u-sibling"])
         await db[SERVICE].insert_one(dict(row))
