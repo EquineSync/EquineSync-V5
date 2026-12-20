@@ -313,6 +313,30 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         sent.append(gid)
         new.append(gid)
         looked_up.append(gid)
+    if new_envelope_refused is None:
+        # A copy to be posted whose earlier attempt may have reached DocuSign is looked up the same way first, before
+        # any copy is posted (the independent review of #2117, item 1): found, it went, on its own attempt's text, and
+        # is checked below with the rest; none there, its attempt is settled and it is posted as any other. A lookup
+        # that fails is the copy's refusal, as it was when the copy's own send looked it up (another send recording it
+        # meanwhile is left to the loop below, which counts it as sent).
+        for gid, signers in list(rows):
+            child = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"],
+                                                   "provider_envelope_id": None}, {"_id": 0})
+            if not ((child or {}).get(envelopes.SEND_FIELD) or {}).get("uncertain"):
+                continue
+            try:
+                await envelopes.send(db, collection=collection, doc=child, send_mode=send_mode, extra_update={},
+                                     env=env, refused=not_again)
+            except envelopes.SendRefused as refusal:
+                if refusal is not not_again and refusal.code != "already_sent":
+                    rows.remove((gid, signers))
+                    refused[gid] = refusal.code
+                    errors[gid] = refusal
+                continue
+            rows.remove((gid, signers))
+            sent.append(gid)
+            new.append(gid)
+            looked_up.append(gid)
     # A copy recorded just now went too: the rest keep to its mode and text, checked again before any is posted
     # (CodeRabbit 4986753193 on #2117). They disagree, and no new copy goes: each is only looked up, as with new copies
     # refused. Raising instead would leave the request unwritten and a copy found ended never settled.

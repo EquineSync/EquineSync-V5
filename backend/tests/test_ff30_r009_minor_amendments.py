@@ -1721,3 +1721,43 @@ def test_a_guardian_who_lost_standing_whose_copy_is_found_signed_is_told_only_th
         else:   # dad's copy is still open
             assert "guardian_attention" not in draft and draft["local_status"] == "sent", draft
     minor(scenario)
+
+
+# ------------------------------------------------------------------ the independent review of 4b20fafd..ad927777
+
+@pytest.mark.parametrize("found", ["mom", "dad"])
+def test_a_verified_guardians_copy_found_on_an_earlier_text_keeps_the_rest_from_going_on_a_newer_one(  # noqa: F811
+        minor, ds, found):
+    # The independent review of #2117, item 1: as the test of a copy found on an earlier text above, with every guardian
+    # verified and able to sign. Such a copy's earlier attempt was found only while the copies were being posted, after
+    # the check of what went, so the other guardian's copy was posted on the newer text, whichever came first.
+    async def scenario(db, as_):
+        send = await second_request(db)
+        ds.create_result = RuntimeError("timed out")
+        assert (await (await as_("mgr")).post(send, json={})).status_code == 502
+        ds.create_result = None
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+        await db[REQUESTS].update_many({fanout.PARENT_FIELD: "req-2"}, {"$set": {"docusign_send.claimed_at": stale}})
+        copies = {c["guardian_user_id"]: c for c in await db[REQUESTS].find({fanout.PARENT_FIELD: "req-2"}, {"_id": 0})
+                  .to_list(None)}
+        assert set(copies) == {"mom", "dad"} and all(c["docusign_send"]["uncertain"] for c in copies.values()), copies
+        other = ({"mom", "dad"} - {found}).pop()
+        found_at_docusign(ds, copies[found], f"env-{found}")
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER + "3. New.\n", created_by="mgr",
+                                expected_latest_version=2)
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(send, json={})
+        assert created_for(ds, created) == []   # nothing went on the newer text
+        recorded = await db[REQUESTS].find_one({"id": copies[found]["id"]}, {"_id": 0})
+        assert recorded["provider_envelope_id"] == f"env-{found}" and recorded["docusign_send"]["uncertain"] == [], \
+            recorded
+        rest = await db[REQUESTS].find_one({"id": copies[other]["id"]}, {"_id": 0})
+        assert not rest["provider_envelope_id"] and rest["docusign_send"]["uncertain"] == [], rest
+        assert r.status_code == 200, r.text
+        assert r.json()["docusign_send"]["guardian_copies_not_sent"] == 1, r.json()["docusign_send"]
+        assert await told_sent(db, "req-2") == [found]   # a verified guardian whose copy went
+        again = await (await as_("mgr")).post(send, json={})
+        assert again.status_code == 409 and again.json()["detail"]["code"] == "agreement_text_changed", again.text
+        assert created_for(ds, created) == []
+    minor(scenario)
