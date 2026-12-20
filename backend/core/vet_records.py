@@ -9,9 +9,12 @@ other words or another horse is refused (409 ``vet_request_reused``), and for a 
 own, and two creates at once one record. Off, a request id is ignored, as it was before, and no index is made.
 
 No request record is kept (the lead's word, point 2): a replay finds the record itself. So a retry after the record is
-deleted makes a new one, and a retry after a horse merge or move answers 409, not the first record. Retries come seconds
-after the first send, so both are edges. A horse move's copy carries only ``horse_moves.CARRIED_FIELDS``, never the
-request id, so it can't collide with the index.
+deleted makes a new one, and a retry after a horse merge or move answers 409, not the first record. After a move that
+holds only while the old barn keeps its record: once it deletes what it kept (horse_moves.delete_retained), a retry by
+someone who reaches the horse in its new barn makes a new record beside the carried copy. Retries come seconds after the
+first send, so these are edges. A horse move's copy carries only ``horse_moves.CARRIED_FIELDS``, never the request id,
+so it can't collide with the index. A retry after a clinical correction is matched against the record as first written,
+and gets the record as it reads now.
 
 No screen creates vet records today (the sample-barn script is the only caller), so the key is server-side only until a
 screen sends one."""
@@ -51,7 +54,8 @@ async def ensure_request_index(db) -> None:
                                           name=REQUEST_INDEX,
                                           partialFilterExpression={"request_id": {"$type": "string"}})
     except Exception as error:   # noqa: BLE001 - any failure to make it refuses the save
-        log.error("vet_records: the request index could not be made (%s)", type(error).__name__)
+        log.error("vet_records: the request index could not be made (%s, code %s)", type(error).__name__,
+                  getattr(error, "code", None))
         raise HTTPException(503, INDEX_UNAVAILABLE) from None
     _request_index_ready.add(id(db))
 
@@ -65,11 +69,28 @@ def _entered(value: Any) -> Any:
     return value
 
 
+def request_filter(actor_id: str, request_id: str) -> Dict[str, Any]:
+    """The record a person's request made, read through the request index: MongoDB uses a partial index only for a query
+    that implies its filter, and an equality alone doesn't imply ``$type: "string"`` (the review of a6e1d74a)."""
+    return {"created_by_user_id": actor_id, "request_id": {"$eq": request_id, "$type": "string"}}
+
+
+def _as_first_written(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The record's words as its create wrote them. A clinical correction rewrites them in place and keeps what each
+    replaced (core/clinical_corrections.correct, ``corrections[].before``), so the newest is undone first."""
+    first = dict(row)
+    for entry in reversed(row.get("corrections") or []):
+        if isinstance(entry, dict) and isinstance(entry.get("before"), dict):
+            first.update(entry["before"])
+    return first
+
+
 async def _existing(db, actor_id: str, request_id: str, doc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    row = await db.vet_records.find_one({"created_by_user_id": actor_id, "request_id": request_id}, {"_id": 0})
+    row = await db.vet_records.find_one(request_filter(actor_id, request_id), {"_id": 0})
     if row is None:
         return None
-    if any(_entered(row.get(field)) != _entered(doc.get(field)) for field in REQUEST_FIELDS):
+    written = _as_first_written(row)
+    if any(_entered(written.get(field)) != _entered(doc.get(field)) for field in REQUEST_FIELDS):
         raise HTTPException(409, {"code": REQUEST_REUSED_CODE, "message": REQUEST_REUSED})
     if row.get("barn_id") != doc.get("barn_id"):
         raise HTTPException(409, {"code": REQUEST_OTHER_BARN_CODE, "message": REQUEST_OTHER_BARN})

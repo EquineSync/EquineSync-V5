@@ -10,6 +10,7 @@ deleted makes a new one. No screen creates vet records today, so the key is serv
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 
 import pytest
@@ -67,10 +68,12 @@ def test_with_the_switch_off_one_request_id_writes_two_records(client, ops_off):
     assert "request_id" not in first.json()
 
 
-def test_with_the_switch_off_an_unusable_request_id_is_ignored_as_today(client, ops_off):
+def test_with_the_switch_off_an_unusable_request_id_is_ignored_as_today(client, ops_off, monkeypatch):
+    async def never(db):
+        raise AssertionError("the switch is off: no index is made")
+    monkeypatch.setattr(_vr(), "ensure_request_index", never)   # not the index's presence: indexes outlive a test
     made = _post(client, request_id="x")
     assert made.status_code == 200, made.text
-    assert "vet_record_one_per_request" not in ops_off.vet_records.index_information()   # no index is made
 
 
 # --- one record per request ------------------------------------------------------------------------------------------
@@ -108,6 +111,31 @@ def test_the_same_request_id_for_another_record_is_refused(client, ops, change):
     assert first.json()["id"] not in refused.text
     assert _count(ops) == 1
     assert ops.vet_records.find_one({"id": first.json()["id"]}, {"_id": 0})["title"] == "Spring check"
+
+
+def test_a_retry_finds_its_record_by_the_index_not_a_scan(client, ops):
+    """The review of a6e1d74a: an equality on request_id alone doesn't satisfy the index's partial filter, so MongoDB
+    scanned the whole collection on every keyed create."""
+    assert _post(client).status_code == 200
+    plan = ops.vet_records.find(_vr().request_filter("manager", RID)).explain()["queryPlanner"]["winningPlan"]
+    assert _vr().REQUEST_INDEX in json.dumps(plan), plan
+
+
+def test_a_retry_after_its_record_was_corrected_still_returns_it(client, ops, monkeypatch):
+    """A clinical correction rewrites the record's words in place and keeps what each replaced: the retry is matched
+    against the record as first written, and gets the record as it reads now."""
+    from core import hlc_features
+    monkeypatch.setenv(hlc_features.ENV_VAR, "clinical_corrections,historical_attribution")
+    first = _post(client)
+    fixed = client.post(f"/api/vet-records/{first.json()['id']}/correction",
+                        headers=_headers("manager", "barn_manager"),
+                        json={"version": 0, "changes": {"title": "Spring check, left fore"},
+                              "reason": "Typed the wrong visit name", "evidence_on_file": True})
+    assert fixed.status_code == 200, fixed.text
+    again = _post(client)
+    assert again.status_code == 200, again.text
+    assert again.json()["id"] == first.json()["id"] and again.json()["title"] == "Spring check, left fore"
+    assert _count(ops) == 1
 
 
 def test_someone_who_has_since_lost_their_standing_learns_nothing_from_a_retry(client, ops):
@@ -250,5 +278,6 @@ def test_without_its_index_a_request_is_refused_not_written_twice(client, ops, m
 
 def test_the_fields_a_retry_must_match_are_fixed(client, ops):
     """A field added to VetRecordIn later must be added here on purpose, or a retry would ignore it."""
-    assert _vr().REQUEST_FIELDS == ("horse_id", "type", "title", "date", "vet_name", "notes", "document_url",
-                                          "cost")
+    from routes.care import VetRecordIn
+    assert _vr().REQUEST_FIELDS == ("horse_id", "type", "title", "date", "vet_name", "notes", "document_url", "cost")
+    assert set(_vr().REQUEST_FIELDS) == set(VetRecordIn.model_fields)
