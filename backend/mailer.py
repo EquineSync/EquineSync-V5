@@ -128,7 +128,9 @@ async def send(
     api_key = os.environ.get("RESEND_API_KEY", "").strip()
     sender = os.environ.get("RESEND_FROM", "EquineSync <hello@equine-sync.com>")
 
-    recovery_message = template in ("verify_email", "password_reset")
+    # Link mails: logged without the address or a preview. admin_setup is the set-password link of an account a
+    # platform administrator set up (core/admin_setup.py).
+    recovery_message = template in ("verify_email", "password_reset", "admin_setup")
     if not api_key:
         if recovery_message:
             logger.warning("[mailer] recovery message undelivered: provider unconfigured")

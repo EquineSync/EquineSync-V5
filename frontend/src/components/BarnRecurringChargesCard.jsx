@@ -143,7 +143,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
       <FinanceRecovery editor={editor} />
       <fieldset disabled={editor.disabled}>
       <div className="flex items-center justify-between gap-3 flex-wrap mb-1">
-        <h2 className="font-display text-2xl">Monthly charges</h2>
+        <h2 className="font-display text-2xl">Monthly Charges</h2>
         <div className="flex items-center gap-2">
           <button type="button" className="btn-secondary text-sm" onClick={() => open ? editor.guardLeave(() => setOpen(false)) : setOpen(true)} data-testid="recurring-toggle">{open ? "Close" : "New monthly charge"}</button>
           <button type="button" className="btn-secondary text-sm" onClick={() => moveOpen ? editor.guardLeave(() => { setMoveOpen(false); setMovePreview(null); }) : setMoveOpen(true)} data-testid="board-move-toggle">{moveOpen ? "Close" : "Move board level"}</button>

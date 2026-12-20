@@ -68,7 +68,7 @@ export default function SubscriptionSuccess() {
 
   // The plan catalog, read once, for the plan's name: the subscription carries only the plan's code
   // ("starter_barn"), which is not something to show a customer (rehearsal finding R-1, 16 Nov 2026). The same list
-  // the Subscription page reads. A refused or failed read leaves no name, and the page then says "subscribed".
+  // the My Membership page reads. A refused or failed read leaves no name, and the page then says "subscribed".
   // The page waits for this read to finish, either way, before it shows its heading: with the plan already known the
   // heading said "You're subscribed" and then changed to the plan's name a moment later (lead's review of #1542).
   // (A plan that arrives on a later poll, after the webhook, still changes the heading: that is what the poll is
@@ -98,7 +98,7 @@ export default function SubscriptionSuccess() {
   return (
     <div data-testid="subscription-success-page" className="pb-20 lg:pb-8 max-w-3xl">
       <PageHeader
-        eyebrow="All set"
+        eyebrow="All Set"
         title="Welcome to your subscription"
         subtitle="Stripe accepted your payment. Your EquineSync membership is unlocking right now."
       />
@@ -116,9 +116,11 @@ export default function SubscriptionSuccess() {
                 <>You&apos;re subscribed</>
               )}
             </div>
+            {/* Says only what PLAN_IN_FORCE_NOTE (lib/subscriptionBilling.js) says is true: cancelling is in Manage in
+                Stripe on My Membership, which a Checkout buyer is shown; a change of cycle or plan is not promised. */}
             <p className="text-[15px] text-equine-inkMuted leading-relaxed">
               {sub
-                ? "Your plan is active. Manage payment methods, cycle, and cancellation any time from the Subscription page."
+                ? "Your plan is active. To cancel it, use Manage in Stripe on the My Membership page."
                 : "We\u2019re still confirming the final details with Stripe \u2014 this usually takes a few seconds. You can keep using the app meanwhile."}
             </p>
             {status && (

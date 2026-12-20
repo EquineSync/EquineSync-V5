@@ -58,7 +58,7 @@ export function TackSetupsCard({ horseId }) {
 
   return (
     <Card hover={false} className="mb-6" data-testid="tack-setups">
-      <div className="label-eyebrow-muted mb-3">Tack setups</div>
+      <div className="label-eyebrow-muted mb-3">Tack Setups</div>
       {rows.length === 0 && <div className="text-sm text-equine-inkMuted mb-3">No saved setups for this horse yet.</div>}
       {rows.map((row) => (
         <div key={row.id} className="mb-3" data-testid={`tack-setup-${row.id}`}>
@@ -108,7 +108,7 @@ export function SharedTackSetupsCard() {
   if (!rows || rows.length === 0) return null;
   return (
     <Card hover={false} className="mb-6" data-testid="shared-tack-setups">
-      <div className="label-eyebrow-muted mb-3">Tack setups shared with you</div>
+      <div className="label-eyebrow-muted mb-3">Shared Tack Setups</div>
       {rows.map((row) => (
         <div key={row.id} className="mb-3">
           <div className="text-equine-ink font-medium">{row.horse_name ? `${row.horse_name}: ` : ""}{row.name}{row.activity ? ` · ${row.activity}` : ""}</div>

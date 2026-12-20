@@ -30,7 +30,7 @@ export default function OwnerCareRemindersCard({ className = "" }) {
   if (!rows || rows.length === 0) return null;
   return (
     <Card className={className} data-testid="owner-care-reminders-card">
-      <h2 className="font-display text-2xl text-equine-ink mb-1">Care schedules</h2>
+      <h2 className="font-display text-2xl text-equine-ink mb-1">Care Schedules</h2>
       <div className="text-sm text-equine-inkMuted mb-4">Kept by your providers. You are reminded seven days before each due date and on the day.</div>
       <div className="space-y-2">
         {rows.map((s) => (

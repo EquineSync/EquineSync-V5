@@ -17,7 +17,8 @@ Through the real admin portal router on the local Mongo database:
   (integrity hold);
 * a status or an assignee the ticket cannot take is refused before a receipt is
   stored, so it never leaves the ticket's controls locked;
-* the facility and user commands are not mapped yet and keep their own paths.
+* the facility commands are mapped too since G5 (the coverage test runs them); the user
+  commands are not mapped yet and keep their own paths.
 """
 from __future__ import annotations
 
@@ -134,6 +135,12 @@ def user():
 async def seed(db, adapter, action):
     """Insert the alias's target and return (subject_id, record_id, data, collection, query)."""
     await db.users.insert_one(dict(user()))
+    if adapter.startswith("admin_facility_"):  # G5
+        await db.barns.insert_one({"id": "d07-barn", "name": "Before",
+                                   "status": "disabled" if action == "reenable" else "active"})
+        record, data = {"edit": (None, {"name": "After"}), "disable": ("disable", {"reason_category": "other"}),
+                        "reenable": ("reenable", {})}[action]
+        return "d07-barn", record, data, "barns", {"id": "d07-barn"}
     oid = ObjectId()
     await db.support_tickets.insert_one({"_id": oid, "id": "d07-ticket", "status": "new", "internal_notes": []})
     await db.users.insert_one({"id": "d07-helper", "platform_role": "support_admin", "email": "helper@example.test"})
@@ -738,20 +745,24 @@ def test_a_proof_saved_before_the_runner_still_completes_its_receipt(_require_mo
     run_db(check)
 
 
-def test_only_the_support_commands_run_under_their_receipt(_require_mongo, sink, calls):
+def test_only_the_support_and_facility_commands_run_under_their_receipt(_require_mongo, sink, calls):
     async def check(db):
         assert aec.ALIAS_MAP == {
             ("admin_support_editor", "status"): ("admin.portal.support.status_change", "support_ticket"),
             ("admin_support_editor", "assign"): ("admin.portal.support.assign", "support_ticket"),
-            ("admin_support_editor", "notes"): ("admin.portal.support.add_note", "support_ticket")}
+            ("admin_support_editor", "notes"): ("admin.portal.support.add_note", "support_ticket"),
+            ("admin_facility_editor", "edit"): ("admin.facility.updated", "facility"),
+            ("admin_facility_status_editor", "disable"): ("admin.facility.disabled", "facility"),
+            ("admin_facility_status_editor", "reenable"): ("admin.facility.reenabled", "facility")}
         await db.users.insert_one(dict(user()))
-        await db.barns.insert_one({"id": "d07-barn", "name": "Before", "status": "active"})
+        await db.users.insert_one({"id": "d07-applicant", "role": "horse_owner", "role_status": "pending",
+                                   "account_status": "active", "email": "applicant@example.test"})
         async with await client_for(db, user()) as c:
-            base = await source(c, "admin_facility_editor", "d07-barn")
-            r = await c.post("/editor-commands/admin_facility_editor/edit",
-                             json=envelope("d07-barn", None, {"name": "After"}, base, "d07-facility-1"))
+            base = await source(c, "admin_user_action_editor", "d07-applicant")
+            r = await c.post("/editor-commands/admin_user_action_editor/approve",
+                             json=envelope("d07-applicant", "approve", {}, base, "d07-user-1"))
             assert r.status_code == 200 and r.json()["state"] == "completed", r.text
-            assert (await db.barns.find_one({"id": "d07-barn"}))["name"] == "After"
+            assert (await db.users.find_one({"id": "d07-applicant"}))["role_status"] == "active"
             assert calls["handler"] == 1 and calls["run"] == 0
             assert await db[claims.COLLECTION].count_documents({}) == 0
             assert await db[claims.KEYS_COLLECTION].count_documents({}) == 0

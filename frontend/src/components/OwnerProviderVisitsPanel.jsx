@@ -169,7 +169,7 @@ export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
   if (!ready) return null;
   return (
     <section ref={panel} id="provider-visits" data-testid="owner-provider-visits" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
-      <div className="label-eyebrow mb-2">Provider visits</div>
+      <div className="label-eyebrow mb-2">Provider Visits</div>
       {failed && (
         <p className="mb-2 text-sm text-equine-clay" data-testid="owner-visits-stale">
           This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try again</button>

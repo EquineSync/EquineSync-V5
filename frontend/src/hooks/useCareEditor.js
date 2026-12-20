@@ -6,7 +6,10 @@ import useRegisteredEditor, { REVIEW_REQUIRED } from "./useRegisteredEditor";
 // private snapshot never invokes the command or restores transient approval.
 // holdsInput: see useRegisteredEditor. versionFirst: after a recorded action the version is read before onSuccess reads
 // the rows, not after, so the next action is never checked against a version newer than the rows on screen.
-export default function useCareEditor({ name, subjectId, recordId = null, form, setForm, emptyForm = {}, enabled = true, label, onRestore, onLock, onDiscard, onSuccess, holdsInput, versionFirst = false, resendOnRecovery = false }) {
+// retainOnSuccess(result, action): whether the private copy is kept after that recorded action (FF-07-R009). Care
+// editors keep it unless they say otherwise; one that says no completes the copy and opens empty on emptyForm, so
+// what it sent never comes back as a draft.
+export default function useCareEditor({ name, subjectId, recordId = null, form, setForm, emptyForm = {}, enabled = true, label, onRestore, onLock, onDiscard, onSuccess, holdsInput, versionFirst = false, resendOnRecovery = false, retainOnSuccess = () => true }) {
   const routePrefix = name === "access_guardian" ? "/student-profiles" : name.startsWith("community_") ? "/community-help" : name === "transfer" ? "/horse-transfers" : "";
   const completed = useRef(null);
   const submitted = useRef(null);
@@ -54,7 +57,12 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
       if (versionFirst) await refreshSource();
       await onSuccess?.(result, action);
       if (!versionFirst) await refreshSource();
-    }, retainOnSuccess: () => true });
+    }, retainOnSuccess: (result, action) => {
+      const keep = retainOnSuccess(result, action);
+      // A copy that is not kept takes its fingerprints with it, so the next copy carries nothing of what was sent.
+      if (!keep) { metadata.current.acknowledged = null; metadata.current.submittedAction = null; }
+      return keep;
+    } });
   const editorRef = useRef(editor); editorRef.current = editor;
   const baseRef = useRef(baseVersion); baseRef.current = baseVersion;
   const read = useCallback(async (path, config = {}) => {

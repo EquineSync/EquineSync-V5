@@ -84,7 +84,7 @@ test("an answer for someone who has since changed is dropped", async () => {
 
 test("asks whether this person may request for this horse, with the session's request config", async () => {
   show();
-  expect(await screen.findByTestId("owner-provider-services-ask")).toHaveTextContent("Ask for a service");
+  expect(await screen.findByTestId("owner-provider-services-ask")).toHaveTextContent("Request a Service");
   expect(api.get).toHaveBeenCalledWith(ELIGIBILITY, { ...mockConfig, params: { horse_id: HORSE } });
 });
 

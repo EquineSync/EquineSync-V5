@@ -17,7 +17,16 @@ export const effectiveAuthorization = a => {
   return {
     horse_id: a.horse_id, can_edit: a.can_edit, state: "lapsed", set: false,
     owner_change_confirmed: confirmed, owner_changed_at: confirmed ? a.owner_changed_at : null,
+    ...(a.clause_choice_offered === true ? { clause_choice_offered: true } : {}),   // the choice is the new owner's to make
   };
+};
+
+// #1597 paragraph 10, while CARE_EMERGENCY_CLAUSE_ENABLED is on (the read says clause_choice_offered): which emergency
+// care clause applies where the horse's barn and its trainer both have one. The owner chooses; none chosen, the trainer's.
+export const clauseLine = (a) => {
+  const which = a?.clause_applies === "barn" ? "the barn's" : "the trainer's";
+  const why = ["barn", "trainer"].includes(a?.clause_applies) ? "the owner's choice" : "the owner hasn't chosen";
+  return `Where the barn and the trainer both have an emergency care clause for this horse, ${which} applies: ${why}.`;
 };
 
 export const authorizationSummary = (a) => {
@@ -59,7 +68,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   useEffect(() => { load(); }, [load]);
   if (!data && unloaded) return (
     <Card className={className} data-testid="emergency-authorization-unloaded">
-      <div className="label-eyebrow mb-1">Emergency vet</div>
+      <div className="label-eyebrow mb-1">Emergency Vet</div>
       <p role="alert" className="text-[15px] text-equine-clay">
         Your emergency authorization could not be loaded, so it may still be on file. Check your connection and try again.
       </p>
@@ -73,7 +82,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   const status = editor.recovery?.status;
   const settled = !editing && (status === "ready" || (justSaved && ["account", "device"].includes(status))) && !editor.recovery?.error
     && !editor.recovery?.retainedCopies && !editor.pending && !editor.error && !editor.sourceError && !editor.noticeRepair && !editor.sourceReview;
-  const begin = () => { setJustSaved(false); setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "" }); setEditing(true); };
+  const begin = () => { setJustSaved(false); setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "", ...(data.clause_choice_offered ? { clause_applies: data.clause_applies ?? null } : {}) }); setEditing(true); };
   const save = async (e) => {
     e.preventDefault(); if (editor.disabled || !reviewed) return; setBusy(true);
     try { const r = await editor.execute("save", form); if (!r) return; await load(); setEditing(false); toast.success("Emergency authorization saved"); }
@@ -83,7 +92,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   return (
     <Card className={className} data-testid="emergency-authorization-card">
       <div className="flex items-start justify-between gap-3">
-        <div><div className="label-eyebrow mb-1">Emergency vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Authorization Record</h3></div>
+        <div><div className="label-eyebrow mb-1">Emergency Vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Authorization Record</h3></div>
         {data.set && <StatusPill tone={data.authorized ? "success" : "warning"}>{data.authorized ? "authorized" : "reach owner first"}</StatusPill>}
       </div>
       {!settled && <CareEditorStatus editor={editor} />}
@@ -92,6 +101,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
           <div className="text-equine-ivory" data-testid="emergency-authorization-summary">{authorizationSummary(data)}</div>
           {data.preferred_vet && <div className="text-equine-inkMuted mt-1">Preferred vet: {data.preferred_vet}{data.preferred_vet_phone ? ` · ${data.preferred_vet_phone}` : ""}</div>}
           {data.notes && <div className="text-equine-inkMuted mt-1">{data.notes}</div>}
+          {data.clause_choice_offered && data.set && <div className="text-equine-inkMuted mt-1" data-testid="emergency-authorization-clause">{clauseLine(data)}</div>}
           {data.updated_at && <div className="text-sm text-equine-inkMuted mt-1" data-testid="emergency-authorization-set-by">{data.state ? setByLine(data) : `Set ${fmtDate(data.updated_at)} by ${data.updated_by_name}`}</div>}
           {data.state === "lapsed" && data.owner_changed_at && (
             <p className="text-sm text-equine-clay mt-2" data-testid="emergency-authorization-stale">
@@ -108,6 +118,20 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
           <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Conditions</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.conditions} onChange={(e) => setForm({ ...form, conditions: e.target.value })} placeholder="e.g. colic or laceration; no surgery without me" data-testid="emergency-authorization-conditions" className={input} /></label>
           <label className="block"><div className="label-eyebrow mb-1.5">Preferred vet</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.preferred_vet} onChange={(e) => setForm({ ...form, preferred_vet: e.target.value })} className={input} /></label>
           <label className="block"><div className="label-eyebrow mb-1.5">Vet phone</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.preferred_vet_phone} onChange={(e) => setForm({ ...form, preferred_vet_phone: e.target.value })} className={input} /></label>
+          {data.clause_choice_offered && (
+            <fieldset className="md:col-span-2" data-testid="emergency-authorization-clause-choice">
+              <legend className="label-eyebrow mb-1.5">Where your barn and your trainer both have an emergency care clause for this horse, which applies?</legend>
+              <div className="flex flex-wrap gap-4">
+                {[["trainer", "The trainer's"], ["barn", "The barn's"]].map(([value, text]) => (
+                  <label key={value} className="flex items-center gap-2 text-[15px] text-equine-ivory">
+                    <input disabled={editor.busy || editor.pending || editor.locked} type="radio" name="clause_applies" checked={form.clause_applies === value}
+                      onChange={() => setForm({ ...form, clause_applies: value })} data-testid={`emergency-authorization-clause-${value}`} /> {text}
+                  </label>
+                ))}
+              </div>
+              <div className="text-sm text-equine-inkMuted mt-1">If you choose neither, the trainer's applies.</div>
+            </fieldset>
+          )}
           <label className="md:col-span-2 flex items-center gap-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} /> I reviewed this authorization and want to save it.</label>
           <div className="md:col-span-2 flex justify-end gap-2"><button type="button" onClick={() => editor.guardLeave(() => setEditing(false))} className="btn-secondary">Cancel</button><button type="submit" disabled={busy || editor.disabled || !reviewed} data-testid="emergency-authorization-save" className="btn-primary disabled:opacity-50">Save</button></div>
         </form>

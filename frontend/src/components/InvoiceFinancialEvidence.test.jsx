@@ -68,7 +68,7 @@ test("original creation and refund portions retain their distinct evidence", asy
  render(<InvoiceFinancialEvidence {...base} />);fireEvent.click(screen.getByText("Load invoice evidence"));
  expect(await screen.findByText(/Invoice state at action:/)).toHaveTextContent("draft · INV-0007");
  expect(screen.getByText(/Payer refund:/)).toHaveTextContent("13.50 USD · Fee portion: 1.00 USD");
- expect(screen.getByRole("heading",{name:"Original invoice creation"})).toBeInTheDocument();
+ expect(screen.getByRole("heading",{name:"Original Invoice Creation"})).toBeInTheDocument();
 });
 
 test("verified provider-originated outcome does not invent a missing human role", async () => {

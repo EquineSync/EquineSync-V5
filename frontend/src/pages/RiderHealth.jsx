@@ -356,15 +356,15 @@ export default function RiderHealth() {
   if (available === false) {
     return (
       <div>
-        <PageHeader eyebrow="Settings" title="Rider health" />
-        <Card><p className="text-[15px] text-equine-inkMuted" data-testid="rider-health-unavailable">Rider health is not available on this account.</p></Card>
+        <PageHeader eyebrow="Settings" title="Rider Health" />
+        <Card><p className="text-[15px] text-equine-inkMuted" data-testid="rider-health-unavailable">Rider Health is not available on this account.</p></Card>
       </div>
     );
   }
   const states = Object.fromEntries(consents.map((c) => [c.data_type, Boolean(c.effective)]));
   return (
     <div data-testid="rider-health-page">
-      <PageHeader eyebrow="Settings" title="Rider health"
+      <PageHeader eyebrow="Settings" title="Rider Health"
         subtitle="Ride readings from Apple Health that are saved for you appear here. Only you can see them." />
       {loadError && (
         <div className="mb-4 flex items-center gap-3" role="alert">
@@ -376,7 +376,7 @@ export default function RiderHealth() {
       {available && (
         <>
           <Card>
-            <div className="label-eyebrow">Your choices</div>
+            <div className="label-eyebrow">Your Choices</div>
             <ul className="mt-3 space-y-3" data-testid="rider-health-choices">
               {TYPES.map((t) => {
                 const s = stateWords(states, t.key);
@@ -406,7 +406,7 @@ export default function RiderHealth() {
           </Card>
 
           <Card className="mt-6">
-            <div className="label-eyebrow">Your rides</div>
+            <div className="label-eyebrow">Your Rides</div>
             {sessions.length === 0 ? (
               <p className="text-[15px] text-equine-inkMuted mt-3" data-testid="rider-health-no-rides">No rides saved yet.</p>
             ) : (
@@ -440,7 +440,7 @@ export default function RiderHealth() {
           </Card>
 
           <Card className="mt-6">
-            <div className="label-eyebrow">Delete readings</div>
+            <div className="label-eyebrow">Delete Readings</div>
             <p className="text-[15px] text-equine-inkMuted mt-2">
               Deleting removes the readings for good. A record that you deleted them, with no readings in it, is kept.
             </p>

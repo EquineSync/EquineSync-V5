@@ -73,7 +73,7 @@ export default function DayPlanCard() {
   const own = context.scope?.view === "assigned_tasks";
   return (
     <Card hover={false} className="mb-6" data-testid="day-plan">
-      <div className="label-eyebrow-muted mb-1">AI day plan (optional)</div>
+      <div className="label-eyebrow-muted mb-1">AI Day Plan</div>
       <div className="text-sm text-equine-inkMuted mb-3">
         A private summary of {own ? "the tasks assigned to you" : "today's open tasks, missed care, stall rest and handoffs"}.
         Each point names its records. It changes nothing and sends nothing; the list below stays the record.

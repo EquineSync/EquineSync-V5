@@ -412,6 +412,32 @@ def test_rows_purged_before_a_failure_are_still_audited(monkeypatch):
     run_db(check)
 
 
+def test_records_removed_before_their_rows_removal_failed_are_still_audited(monkeypatch):
+    """The records go first. When the row's own removal then fails, the purge's audit row still says the records went:
+    no row is counted, and the records are. The row stays a candidate for the next run."""
+    audited = _quiet_audit(monkeypatch)
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    real_delete = AsyncIOMotorCollection.delete_many
+
+    def delete_many(self, *args, **kwargs):
+        if self.name == "expenses":
+            raise RuntimeError("synthetic store failure")
+        return real_delete(self, *args, **kwargs)
+
+    async def check(db):
+        await db.expenses.insert_one({"id": "exp_1", "barn_id": "b1", "created_at": LONG_AGO})
+        await db[corrections.COLLECTION].insert_one(_record("cr_1", "expense", "expense", "exp_1"))
+        monkeypatch.setattr(AsyncIOMotorCollection, "delete_many", delete_many)
+        with pytest.raises(RuntimeError):
+            await retention.run_retention_job(db, apply=True, trigger="admin", actor=SUPPORT)
+        [purged] = [a for a in audited if a.get("action") == "retention.purged" and a.get("resource_id") == "expenses"]
+        assert (purged["metadata"]["count"], purged["metadata"]["record_ids"]) == (0, [])
+        assert purged["metadata"]["correction_records"] == 1
+        assert await db.expenses.find_one({"id": "exp_1"}) is not None
+        assert await db[corrections.COLLECTION].count_documents({}) == 0
+    run_db(check)
+
+
 def test_forget_removes_only_records_of_the_rows_named(monkeypatch):
     async def check(db):
         await db[corrections.COLLECTION].insert_many([

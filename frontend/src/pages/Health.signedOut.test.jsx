@@ -107,7 +107,7 @@ test("a 401 on the upcoming visits read clears its count too: the pill is not dr
   expect(card).not.toHaveTextContent("1 scheduled");
   expect(card).not.toHaveTextContent("Not loaded");
   expect(card).not.toHaveTextContent("Not available");
-  expect(within(card).getByRole("heading", { name: "Upcoming visits" })).toBeInTheDocument();
+  expect(within(card).getByRole("heading", { name: "Upcoming Visits" })).toBeInTheDocument();
 });
 
 test("a 401 on the horse names read clears the names and says to sign in again where its failure line shows", async () => {

@@ -121,7 +121,7 @@ export default function Health() {
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-3">
             <Calendar strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
-            <h2 className="font-display text-2xl text-equine-ink">Upcoming visits</h2>
+            <h2 className="font-display text-2xl text-equine-ink">Upcoming Visits</h2>
           </div>
           {/* FF-01-R006 (R006-1c-2): a 401 on the visits read clears its count too, so no pill is drawn. */}
           {failed.upcoming !== "signedOut" && (
@@ -164,7 +164,7 @@ export default function Health() {
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card>
-          <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent vet records</h2>
+          <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent Vet Records</h2>
           <Listed items={vet} failed={failed.vet} what="vet records" onRetry={retry}
             empty={<div className="text-equine-inkMuted text-sm py-6 text-center">No vet records yet.</div>}>
           {(vet || []).slice(0, 12).map((v) => isRemoved(v) ? (
