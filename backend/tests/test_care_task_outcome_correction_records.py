@@ -190,7 +190,7 @@ def test_with_either_switch_off_a_correction_is_as_before_with_no_record(world, 
         monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
         monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", insert_one)
         built = []
-        monkeypatch.setattr(corrections, "build", lambda **kwargs: built.append(kwargs))
+        monkeypatch.setattr(corrections, "build", lambda _real=corrections.build, **kw: built.append(kw) or _real(**kw))
         r = await _correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic")
         again = await _correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic")
         assert (r.status_code, again.status_code) == (200, 200), r.text
@@ -473,8 +473,8 @@ def test_a_record_that_cannot_be_read_for_the_audit_row_leaves_the_row_under_its
                     raise PyMongoError("synthetic: the store can't be read")
             return real_find(self, *args, **kwargs)
         monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
-        r = await _correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic")
-        assert r.status_code == 200, r.text
+        r = await _answered(_correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic"))
+        assert r.status_code == 200
         monkeypatch.setattr(AsyncIOMotorCollection, "find_one", real_find)
         [record] = await _records(db)
         [row] = await _audit_rows(db)
@@ -590,7 +590,7 @@ def test_a_record_another_attempt_stored_meanwhile_is_taken_as_this_one_s(world,
                "after": {"outcome": "skipped", outcomes.PROGRESS_FIELD: False}, "reason": "Horse was away",
                "corrected_at": "2026-12-20T10:00:00+00:00"}
         await outcomes._record_the_claim(db, task, row, GROOM, False)
-        await outcomes._record_the_claim(db, task, row, {**GROOM, "role": "barn_manager"}, True)
+        assert not await _raised(outcomes._record_the_claim(db, task, row, {**GROOM, "role": "rider"}, True))
         [record] = await _records(db)
         assert record["operator"]["role"] == "groom"
     world(scenario)
@@ -666,3 +666,12 @@ def test_a_dose_s_correction_through_the_route_names_what_allowed_it(world, monk
                                  ccid="fix-000002")
         assert refused.status_code == 403 and len(await _records(db)) == 1
     world(scenario)
+
+
+async def _raised(call):
+    """The exception a call raised, or None: so a test's assertion, not the call, is what fails."""
+    try:
+        await call
+    except Exception as error:
+        return error
+    return None
