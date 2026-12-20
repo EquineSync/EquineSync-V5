@@ -1767,28 +1767,27 @@ def test_a_verified_guardians_copy_found_on_an_earlier_text_keeps_the_rest_from_
 
 def test_a_copy_found_signed_by_a_send_that_stopped_is_counted_by_the_next_send(minor, ds, monkeypatch):  # noqa: F811
     # The independent review of #2117, item 2: a copy found already ended was settled only at the end of the send that
-    # found it. A send that stopped after recording it (here a later copy's check of the draft failing, answered 503)
-    # left it unsettled for good: no webhook comes for it (it had no envelope id when one came), and a later send counts
-    # it as sent, not found. Signed copies off. The next send settles it.
+    # found it. A send that stopped after recording it left it unsettled for good: no webhook comes for it (it had no
+    # envelope id when one came), and a later send counts it as sent, not found. Signed copies off. The next send
+    # settles it. (A send stopped by its own check of the draft now records and settles what went itself: the lead's
+    # change 3. An error that escapes still stops it here.)
     from motor.motor_asyncio import AsyncIOMotorCollection
     from pymongo.errors import PyMongoError
 
     async def scenario(db, as_):
-        from core import agreement_amendments as amendments
         new_id, copies = await unconfirmed_draft(as_, db, ds)
         found_at_docusign(ds, copies["mom"], "env-mom", status="completed", changed_at="2026-12-16T10:00:00Z")
         send = f"/api/document-signatures/requests/{new_id}/docusign-send"
-        real = AsyncIOMotorCollection.find_one
+        real = AsyncIOMotorCollection.update_one
 
-        async def find_one(self, filter=None, *args, **kwargs):   # dad's copy's check of the draft, before he is sent
-            projection = kwargs.get("projection", args[0] if args else None) or {}
-            if (filter or {}).get("id") == new_id and amendments.VOID_CLAIM in projection:
-                raise PyMongoError("the draft couldn't be read")
-            return await real(self, filter, *args, **kwargs)
-        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
-        r = await answered((await as_("mgr")).post(send, json={}))
-        assert r.status_code == 503 and r.json()["detail"]["code"] == "request_not_checked", r.text
-        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", real)
+        async def update_one(self, filter, update, *args, **kwargs):   # dad's copy, before he is sent: an error
+            if filter.get("id") == copies["dad"]["id"] and "$setOnInsert" in update:
+                raise PyMongoError("dad's copy couldn't be written")
+            return await real(self, filter, update, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", update_one)
+        with pytest.raises(PyMongoError):
+            await (await as_("mgr")).post(send, json={})
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", real)
         mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
         assert (mom["provider_envelope_id"], mom["local_status"]) == ("env-mom", "completed"), mom
         assert fanout.CONSENT_FIELD not in await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
@@ -1958,4 +1957,49 @@ def test_an_unconfirmed_copy_is_looked_up_before_a_send_is_refused_for_its_text(
         else:
             assert not after["provider_envelope_id"], after
             assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_text_changed", r.text
+    minor(scenario)
+
+
+@pytest.mark.parametrize("stop", ["void_under_way", "draft_unreadable"])
+def test_a_send_stopped_after_a_copy_went_still_records_tells_and_audits_that_copy(minor, ds, monkeypatch, stop):
+    # The lead on #2117 (7882430142, change 3): a send stopped before its next copy (a void of the draft under way, or
+    # the draft unreadable) once a copy had gone left that copy off the draft's record: its guardian wasn't told, the
+    # send wasn't audited, and it answered as if nothing went. The copy that went is recorded, told and audited now,
+    # and the copies stopped are answered as not sent.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import PyMongoError
+
+    async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        real, reads = AsyncIOMotorCollection.find_one, []
+
+        async def find_one(self, filter=None, *args, **kwargs):
+            projection = kwargs.get("projection", args[0] if args else None) or {}
+            if (filter or {}).get("id") == new_id and amendments.VOID_CLAIM in projection:
+                reads.append(True)
+                if len(reads) == 3:   # the second copy's check, once the first copy went (its two checks before)
+                    if stop == "draft_unreadable":
+                        raise PyMongoError("the draft couldn't be read")
+                    now = datetime.now(timezone.utc).isoformat()
+                    await db[REQUESTS].update_one({"id": new_id}, {"$set": {
+                        amendments.VOID_CLAIM: {"id": "v-1", "at": now, "by_user_id": "mgr2"}}})
+            return await real(self, filter, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+        created = len(ds.created)
+        r = await answered((await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                   json={}))
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", real)
+        went = created_for(ds, created)
+        assert len(reads) == 3 and len(went) == 1, (reads, went)
+        first = (await db[REQUESTS].find_one({"id": went[0]}, {"_id": 0}))["guardian_user_id"]
+        assert r.status_code == 200, r.text
+        counts = r.json()["docusign_send"]
+        assert (counts["guardian_copies_sent"], counts["guardian_copies_not_sent"]) == (1, 1), counts
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft[fanout.FANOUT_FIELD]["sent_user_ids"] == [first] and draft["local_status"] == "sent", draft
+        assert await told_sent(db, new_id) == [first]
+        assert await db.audit_log.count_documents({"action": "document_request.docusign_sent_to_guardians",
+                                                   "resource_id": new_id}) == 1
     minor(scenario)

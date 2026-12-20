@@ -380,10 +380,25 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     # voided, or a void under way, and no copy goes (Stopped). A void takes its claim before it reads the copies, so
     # it sees that attempt, or the send sees the void.
 
+    # Stopped once a copy went (the lead on #2117, 7882430142, change 3), the send doesn't stop there: what went is
+    # recorded on the request (never one voided), its guardians told and the send audited, and every copy left is
+    # answered as not sent, for that reason. Stopped before any went, nothing is written, as before.
+    stopped: Optional[envelopes.SendRefused] = None
+
     async def still_open() -> None:
         await _open_for_copies(db, collection, parent)
     for gid, signers in rows:
-        await still_open()
+        if stopped is None:
+            try:
+                await still_open()
+            except Stopped as stop:
+                if not new:
+                    raise
+                stopped = stop
+        if stopped is not None:
+            refused[gid] = stopped.code
+            errors[gid] = stopped
+            continue
         row = child_row(parent, gid, [s["user_id"] for s in signers])
         await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]}, {"$setOnInsert": row}, upsert=True)
         child = await db[collection].find_one({"id": row["id"], "barn_id": row["barn_id"]}, {"_id": 0})
@@ -401,8 +416,12 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                 refused=conflict or (new_envelope_refused if text_row is None else None), fence=still_open)
             sent.append(gid)
             new.append(gid)
-        except Stopped:
-            raise
+        except Stopped as stop:
+            if not new:
+                raise
+            stopped = stop
+            refused[gid] = stop.code
+            errors[gid] = stop
         except envelopes.SendRefused as refusal:
             refused[gid] = refusal.code
             errors[gid] = refusal
