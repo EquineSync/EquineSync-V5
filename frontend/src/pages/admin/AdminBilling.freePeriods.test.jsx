@@ -621,6 +621,8 @@ test("the history names a set-up and a link sent again", async () => {
   ] };
   const detail = await openRecord();
   const steps = within(within(detail).getByRole("region", { name: "Free period history" })).getAllByRole("row").slice(1);
-  expect(steps[0]).toHaveTextContent("Set up with a free period");
-  expect(steps[1]).toHaveTextContent("Set-up link sent again");
+  // The What column, not the row: the server's reason for a link sent again is the same words.
+  const what = (row) => within(row).getAllByRole("cell")[1];
+  expect(what(steps[0])).toHaveTextContent(/^Set up with a free period$/);
+  expect(what(steps[1])).toHaveTextContent(/^Set-up link sent again$/);
 });
