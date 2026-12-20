@@ -27,8 +27,10 @@ available, and a request never books or charges by itself."
   (``on_behalf_of_user_ids``), and neither that nor ``requested_through`` leaves
   the server. It stays the guardian's only while they stand for a minor it was
   made for who still owns the horse, or own the horse themselves: after that
-  they no longer list, withdraw or replay it, and the provider's next read or
-  answer ends it (stored as ``closed``, audited, served as ``withdrawn``).
+  they no longer list, withdraw or replay it, and it ends (stored as
+  ``closed``, audited, served as ``withdrawn``) on the provider's next read of
+  their list, whatever it filters, or answer, or when the guardian's next
+  request finds their waiting limit full.
   Closing is final: a guardian standing again asks again. A guardian's visit
   request lapses in a similar way, by its own rules
   (core/provider_visit_requests.py): it also closes when the horse changes
@@ -432,8 +434,9 @@ def _request_view(row: Dict[str, Any], *, for_provider: bool = False) -> Dict[st
 async def provider_requests(db, user, *, status: Optional[str] = None) -> List[Dict[str, Any]]:
     _require_provider(user)
     query: Dict[str, Any] = {"provider_user_id": user.get("id")}
-    if status:
-        query["status"] = {"$in": [WITHDRAWN, CLOSED]} if status == WITHDRAWN else status
+    if status:   # with every guardian's waiting request, whatever the filter: the check below may end one
+        wanted = [WITHDRAWN, CLOSED] if status == WITHDRAWN else [status]
+        query["$or"] = [{"status": {"$in": wanted}}, {"status": OPEN, "requested_through": THROUGH_GUARDIAN}]
     out = []
     for row in await db[REQUESTS].find(query, {"_id": 0}).sort("created_at", -1).to_list(500):
         try:

@@ -128,6 +128,9 @@ def test_a_guardian_who_deletes_their_account_takes_the_minor_off_the_request_th
     db.users.insert_one({"id": "psm-coparent", "barn_id": sm.BARN, "role": "parent", "full_name": "Co Parent",
                          "email": "psm-coparent@example.invalid", "email_verified": True,
                          "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_one({"id": "m-psm-coparent", "user_id": "psm-coparent", "account_id": sm.BARN,
+                                       "barn_id": sm.BARN, "account_type": "facility", "role": "parent",
+                                       "role_status": "active", "membership_status": "active"})
     db.guardian_links.insert_one({**db.guardian_links.find_one(sm.LINK, {"_id": 0}), "id": "psm-gl-kid-2",
                                   "guardian_user_id": "psm-coparent", "is_primary": False})
     sent = sm.ask_for_kid(client)

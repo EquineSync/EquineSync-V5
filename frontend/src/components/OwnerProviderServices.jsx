@@ -214,7 +214,10 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   if (requests === null) return null;
   const mine = requests.filter((row) => row.horse_id === horseId);
   const asking = eligible && providers.length > 0;
-  if (!asking && mine.length === 0 && !failed) return null;
+  // A refused withdrawal of a request the list read after it no longer shows (a guardian's that is no longer theirs):
+  // its words stay, below the list, so the request doesn't go without a word.
+  const gone = rowNotice && !mine.some((row) => row.id === rowNotice.id) ? rowNotice : null;
+  if (!asking && mine.length === 0 && !failed && !gone) return null;
   const busy = sending || withdrawing !== null;
   // Only while a provider is open: a refused send can read a menu after the section was hidden and listed again.
   const shown = open ? menu : null;
@@ -352,6 +355,11 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
             })}
           </ul>
         </div>
+      )}
+      {gone && (
+        <p className={`${asking || mine.length > 0 || failed ? "mt-4 " : ""}text-sm text-equine-clay break-words`} role="status" data-testid="owner-provider-request-gone-notice">
+          {gone.text} That request is no longer listed here.
+        </p>
       )}
     </section>
   );

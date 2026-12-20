@@ -528,6 +528,18 @@ def test_a_guardians_request_is_theirs_only_while_they_stand_for_the_owner(clien
     assert decide(client, own).status_code == 200
 
 
+@pytest.mark.parametrize("first", ["withdrawn", "accepted", "declined", "submitted"])
+def test_the_providers_first_read_ends_a_lapsed_request_whatever_it_filters(client, isolated_app_database, enabled,
+                                                                            first):
+    db = seed_people(seed(isolated_app_database))
+    rid = ask_for_kid(client).json()["id"]
+    db.guardian_links.update_one(LINK, {"$set": {"status": "suspended"}})
+    read = client.get(PROVIDER_LIST, headers=h(VET), params={"status": first}).json()["items"]
+    assert [(r["id"], r["status"]) for r in read] == ([(rid, "withdrawn")] if first == "withdrawn" else [])
+    assert db.provider_service_requests.find_one({"id": rid})["status"] == "closed"
+    assert db.audit_log.count_documents({"action": "provider_service_menu.request_closed", "resource_id": rid}) == 1
+
+
 def test_a_guardian_who_owns_the_horse_by_now_keeps_the_request_when_the_link_ends(client, isolated_app_database,
                                                                                    enabled):
     db = seed_people(seed(isolated_app_database))
