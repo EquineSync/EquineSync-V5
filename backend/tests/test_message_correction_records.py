@@ -18,7 +18,8 @@ import logging
 import os
 
 import pytest
-from pymongo.errors import OperationFailure, PyMongoError
+from bson import ObjectId
+from pymongo.errors import OperationFailure, PyMongoError, ServerSelectionTimeoutError
 
 from core import audit, corrections
 from test_message_corrections import compose, correct, on_mongo  # noqa: F401  (on_mongo is a fixture)
@@ -115,7 +116,8 @@ def test_with_both_switches_on_each_correction_writes_its_record_and_each_names_
         # lead's list, #1672 7880609029), and the row names the record.
         rows = await _audit_rows(db)
         assert [r["id"] for r in rows] == [one["audit_action_id"], two["audit_action_id"]]
-        assert all(r["_id"] == r["id"] for r in rows) and one["audit_action_id"] != two["audit_action_id"]
+        # An ObjectId's text, stored as that ObjectId: the admin portal opens a row by its _id.
+        assert all(r["_id"] == ObjectId(r["id"]) for r in rows) and one["audit_action_id"] != two["audit_action_id"]
         assert [r["context"] for r in rows] == [
             {"operator": operator, "authority": {"kind": "self", "ref": "trainer-1"},
              "after": {"resource_type": "correction_record", "id": one["id"], "fields": ["body"]}},
@@ -146,9 +148,42 @@ def test_with_either_switch_off_a_correction_is_as_before_with_no_record_and_no_
         assert r.json()["correction_version"] == 2
         assert await db[corrections.COLLECTION].count_documents({}) == 0
         [row] = await _audit_rows(db)
-        assert "context" not in row and row["_id"] != row["id"]
+        assert "context" not in row and str(row["_id"]) != row["id"]
         assert row["metadata"] == {"version": 2, "reason_given": True}
+        # A replay with either switch off reads no correction record and writes no audit row, as before.
+        read = _reads_of(monkeypatch)
+        again = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert again.status_code == 200 and corrections.COLLECTION not in read
+        assert len(await _audit_rows(db)) == 1
     audited(scenario)
+
+
+def test_a_correction_made_with_a_switch_off_replays_with_both_on_and_writes_nothing_more(audited, monkeypatch):
+    _features(monkeypatch, "audit_context")
+
+    async def scenario(db, as_, seed, audits):
+        await corrections.ensure_indexes(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
+        first = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert first.status_code == 200, first.text
+        _features(monkeypatch, BOTH)
+        again = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert again.status_code == 200 and again.json()["correction_version"] == 2
+        assert await db[corrections.COLLECTION].count_documents({}) == 0 and len(await _audit_rows(db)) == 1
+    audited(scenario)
+
+
+def _reads_of(monkeypatch):
+    """The collections find_one reads from here on."""
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    real = AsyncIOMotorCollection.find_one
+    names = []
+
+    def find_one(self, *args, **kwargs):
+        names.append(self.name)
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+    return names
 
 
 def test_a_retried_request_replays_and_writes_no_second_record_or_audit_row(audited, replica_set, monkeypatch):
@@ -411,7 +446,10 @@ def test_a_commit_the_server_aborts_for_another_reason_is_answered_not_saved(on_
 
 
 def _lose_the_commits_answers(monkeypatch, *, committed, asks):
-    """The answers to the first ``asks`` asks of a commit are lost; the first ask commits when ``committed``."""
+    """The answers to the first ``asks`` asks of a commit are lost; the first ask commits when ``committed``. One that
+    doesn't commit is aborted first, so the server holds no transaction: pymongo never aborts after a commit that
+    failed, and a real server would hold it until its lifetime ends (about 60 s, the limit in
+    message_corrections._update_with_record's docstring)."""
     from motor.motor_asyncio import AsyncIOMotorClientSession
     real_commit = AsyncIOMotorClientSession.commit_transaction
     lost = []
@@ -421,6 +459,8 @@ def _lose_the_commits_answers(monkeypatch, *, committed, asks):
             return await real_commit(self, *args, **kwargs)
         if committed and not lost:
             await real_commit(self, *args, **kwargs)
+        elif not lost:
+            await self.abort_transaction()
         lost.append(True)
         error = PyMongoError("synthetic: the commit's answer was lost")
         error._add_error_label("UnknownTransactionCommitResult")
@@ -430,14 +470,15 @@ def _lose_the_commits_answers(monkeypatch, *, committed, asks):
 
 
 def _reads_at(monkeypatch, *, fail=False):
-    """The read concerns asked of the messages collection; with ``fail``, such a read fails."""
+    """The read concerns asked of the correction records (where a lost commit is read back); with ``fail``, such a
+    read fails."""
     from motor.motor_asyncio import AsyncIOMotorCollection
     real = AsyncIOMotorCollection.with_options
     levels = []
 
     def with_options(self, *args, **kwargs):
         concern = kwargs.get("read_concern")
-        if concern is not None and self.name == "messages":
+        if concern is not None and self.name == corrections.COLLECTION:
             levels.append(concern.level)
             if fail:
                 raise PyMongoError("synthetic: the store can't be read")
@@ -527,7 +568,7 @@ def test_a_correction_saved_but_unconfirmed_gets_its_audit_row_when_it_is_saved_
                                   request_id="cor-000002")
             assert again.status_code == 200 and again.json()["correction_version"] == 3
             [_, row] = await _audit_rows(db)
-            assert row["id"] == row["_id"] == record["audit_action_id"]
+            assert row["id"] == str(row["_id"]) == record["audit_action_id"]
             assert row["context"]["after"]["id"] == record["id"]
             assert row["metadata"] == {"version": 3, "reason_given": False}
         assert len(await _records(db)) == 2
@@ -572,20 +613,255 @@ def test_a_cancelled_request_leaves_its_transaction_to_end_in_its_own_task_stori
     on_mongo(scenario)
 
 
+def test_a_retry_that_finds_the_same_correction_saved_meanwhile_writes_its_audit_row(audited, replica_set,
+                                                                                     monkeypatch):
+    """Two requests with one id (the author saved again while the first was slow): the second read the message before
+    the first committed, so its update matches nothing and it replays the first's correction. When the first request
+    never wrote its audit row (it was answered unconfirmed, or cancelled), the replay writes it, under the id the
+    record names."""
+    _features(monkeypatch, BOTH)
+    from core import contact_blocks, message_corrections
+    real_blocks = contact_blocks.refuse_if_blocked
+
+    async def scenario(db, as_, seed, audits):
+        await corrections.ensure_indexes(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
+        author = next(u for u in seed["users"] if u["id"] == "trainer-1")
+        started = []
+
+        async def the_first_request_lands_meanwhile(db_, **kwargs):
+            await real_blocks(db_, **kwargs)
+            if started:
+                return   # the first request's own check
+            started.append(True)
+            real_record = audit.record
+
+            async def lost_row(**kw):   # the first request never writes its audit row
+                return None
+            monkeypatch.setattr(audit, "record", lost_row)
+            try:
+                await message_corrections.correct(db_, author, mid, {
+                    "body": "Lesson moves to 11am.", "reason": "Wrong time", "expected_version": 1,
+                    "request_id": "cor-000001"})
+            finally:
+                monkeypatch.setattr(audit, "record", real_record)
+        monkeypatch.setattr(contact_blocks, "refuse_if_blocked", the_first_request_lands_meanwhile)
+        r = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert r.status_code == 200, r.text
+        assert r.json()["correction_version"] == 2
+        [record] = await _records(db)
+        [row] = await _audit_rows(db)
+        assert row["id"] == record["audit_action_id"] and row["context"]["after"]["id"] == record["id"]
+    audited(scenario)
+
+
+def test_a_lost_commit_is_read_back_by_its_own_record_not_by_the_request_id(audited, replica_set, monkeypatch):
+    """Two requests with one id: the second's commit didn't apply and its answers are lost, while the first saved the
+    correction meanwhile. The read-back finds the first's record, not the second's, so the second is unconfirmed
+    rather than answered as made with an audit row naming a record that was never stored. Saved again, it replays
+    the first's correction, whose audit row is already written: one row."""
+    _features(monkeypatch, BOTH)
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+
+    from core import message_corrections
+    real_commit = AsyncIOMotorClientSession.commit_transaction
+    state = {"second": None}
+
+    async def scenario(db, as_, seed, audits):
+        await corrections.ensure_indexes(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
+        author = next(u for u in seed["users"] if u["id"] == "trainer-1")
+
+        async def commit(self, *args, **kwargs):
+            if state["second"] is None:
+                state["second"] = self
+                await self.abort_transaction()
+                first = await message_corrections.correct(db, author, mid, {
+                    "body": "Lesson moves to 11am.", "reason": "Wrong time", "expected_version": 1,
+                    "request_id": "cor-000001"})
+                assert first["correction_version"] == 2
+            if self is state["second"]:
+                error = PyMongoError("synthetic: the commit's answer was lost")
+                error._add_error_label("UnknownTransactionCommitResult")
+                raise error
+            return await real_commit(self, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorClientSession, "commit_transaction", commit)
+        r = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "message_correction_unconfirmed"
+        [record] = await _records(db)
+        assert [row["id"] for row in await _audit_rows(db)] == [record["audit_action_id"]]
+        again = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert again.status_code == 200 and len(await _audit_rows(db)) == 1
+    audited(scenario)
+
+
+def _commit_asks(monkeypatch, answers):
+    """Each ask of a commit raises the next of ``answers`` (an exception, or "commit" to commit and lose the answer),
+    then commits for real; the asks made."""
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+    real_commit = AsyncIOMotorClientSession.commit_transaction
+    asks = []
+
+    async def commit(self, *args, **kwargs):
+        asks.append(True)
+        if len(asks) > len(answers):
+            return await real_commit(self, *args, **kwargs)
+        answer = answers[len(asks) - 1]
+        if answer == "commit":
+            await real_commit(self, *args, **kwargs)
+            answer = _lost()
+        raise answer
+    monkeypatch.setattr(AsyncIOMotorClientSession, "commit_transaction", commit)
+    return asks
+
+
+def _lost():
+    error = PyMongoError("synthetic: the commit's answer was lost")
+    error._add_error_label("UnknownTransactionCommitResult")
+    return error
+
+
+def test_a_commit_that_finds_no_server_is_not_asked_again_or_read_back(on_mongo, replica_set, monkeypatch):
+    """No server could be reached to ask for the commit, so none was sent: "not saved", with no second ask and no
+    read, each of which would wait out server selection again."""
+    _features(monkeypatch, BOTH)
+    asks = _commit_asks(monkeypatch, [ServerSelectionTimeoutError("synthetic: no server")])
+    levels = _reads_at(monkeypatch)
+
+    async def scenario(db, as_, seed, audits):
+        await corrections.ensure_indexes(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
+        before = await db.messages.find_one({"id": mid}, {"_id": 0})
+        r = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "message_correction_not_saved"
+        assert asks == [True] and levels == []
+        assert await db.messages.find_one({"id": mid}, {"_id": 0}) == before
+    on_mongo(scenario)
+
+
+def test_a_lost_answer_then_no_server_is_unconfirmed_without_a_read(on_mongo, replica_set, monkeypatch):
+    """The first ask's answer was lost; asked again, no server could be reached: the outcome stays unknown, with no
+    read that would wait out server selection again."""
+    _features(monkeypatch, BOTH)
+    asks = _commit_asks(monkeypatch, ["commit", ServerSelectionTimeoutError("synthetic: no server")])
+    levels = _reads_at(monkeypatch)
+
+    async def scenario(db, as_, seed, audits):
+        await corrections.ensure_indexes(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
+        r = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "message_correction_unconfirmed"
+        assert asks == [True, True] and levels == []
+    on_mongo(scenario)
+
+
+def test_a_lost_answer_once_the_commits_time_is_spent_is_unconfirmed_without_a_read(on_mongo, replica_set,
+                                                                                     monkeypatch):
+    _features(monkeypatch, BOTH)
+    from core import provider_messaging
+    asks = _commit_asks(monkeypatch, ["commit"])
+    levels = _reads_at(monkeypatch)
+
+    async def scenario(db, as_, seed, audits):
+        await corrections.ensure_indexes(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
+        times = iter([0.0])   # the deadline is set at 0 s; every later reading is past it
+        monkeypatch.setattr(provider_messaging, "_now", lambda: next(times, 100.0))
+        r = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "message_correction_unconfirmed"
+        assert asks == [True] and levels == []
+    on_mongo(scenario)
+
+
+def test_a_server_that_refuses_the_transaction_at_its_first_write_stores_nothing(on_mongo, monkeypatch, caplog):
+    """As a standalone server does: the session starts, and the first write in the transaction is refused
+    (IllegalOperation, code 20). Nothing is stored, and it is logged as an error, a fault to fix."""
+    _features(monkeypatch, BOTH)
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    real_update = AsyncIOMotorCollection.update_one
+
+    def update_one(self, *args, **kwargs):
+        if self.name == "messages" and kwargs.get("session") is not None:
+            raise OperationFailure("Transaction numbers are only allowed on a replica set member or mongos", 20,
+                                   {"code": 20, "codeName": "IllegalOperation"})
+        return real_update(self, *args, **kwargs)
+
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
+        before = await db.messages.find_one({"id": mid}, {"_id": 0})
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", update_one)
+        with caplog.at_level(logging.ERROR, logger="core.provider_messaging"):
+            r = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "message_correction_not_saved"
+        assert await db.messages.find_one({"id": mid}, {"_id": 0}) == before
+        assert any(f"message {mid} correction not saved: OperationFailure code=20" in e.getMessage()
+                   for e in caplog.records if e.levelno == logging.ERROR)
+    on_mongo(scenario)
+
+
+def test_a_correction_saved_after_its_request_was_cancelled_is_logged_and_gets_its_audit_row_when_saved_again(
+        audited, replica_set, monkeypatch, caplog):
+    """The commit was under way when the request was cancelled: it lands, in its own task, but the request is gone,
+    so its audit row isn't written then. That is logged with the row's id; saved again, the correction replays and
+    the row is written under that id."""
+    _features(monkeypatch, BOTH)
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+
+    from core import message_corrections, provider_messaging
+    real_commit = AsyncIOMotorClientSession.commit_transaction
+
+    async def scenario(db, as_, seed, audits):
+        await corrections.ensure_indexes(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def held_commit(self, *args, **kwargs):
+            entered.set()
+            await release.wait()
+            return await real_commit(self, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorClientSession, "commit_transaction", held_commit)
+        author = next(u for u in seed["users"] if u["id"] == "trainer-1")
+        request = asyncio.ensure_future(message_corrections.correct(db, author, mid, {
+            "body": "Lesson moves to 11am.", "reason": "Wrong time", "expected_version": 1,
+            "request_id": "cor-000001"}))
+        await entered.wait()
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        with caplog.at_level(logging.WARNING, logger="core.message_corrections"):
+            release.set()
+            await provider_messaging.drain_transactions(10)
+        [record] = await _records(db)
+        assert not await _audit_rows(db)
+        assert any(record["audit_action_id"] in e.getMessage() and "cancelled" in e.getMessage()
+                   for e in caplog.records if e.name == "core.message_corrections")
+        monkeypatch.setattr(AsyncIOMotorClientSession, "commit_transaction", real_commit)
+        again = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert again.status_code == 200 and again.json()["correction_version"] == 2
+        assert [row["id"] for row in await _audit_rows(db)] == [record["audit_action_id"]]
+    audited(scenario)
+
+
 def test_an_audit_row_given_its_id_is_stored_once_under_it(audited):
-    """audit.record's ``row_id`` (FF-43-R004 PR 3b): the row's id and its ``_id``, so a record can name the row before
-    it is written, and a second write of it finds it stored, which isn't a failure."""
+    """audit.record's ``row_id`` (FF-43-R004 PR 3b), an ObjectId's text: the row's id, and its ``_id`` as that
+    ObjectId, so a record can name the row before it is written, the admin portal opens it by its reference, and a
+    second write of it finds it stored, which isn't a failure."""
+    from routes.admin_portal._helpers import _admin_ref, _resolve_admin_ref
+    given = str(ObjectId())
+
     async def scenario(db, as_, seed, audits):
         author = next(u for u in seed["users"] if u["id"] == "trainer-1")
         failures = audit.health()["failures_total"]
         for _ in range(2):
             await audit.record(action="message.corrected", user=author, resource_type="message", resource_id="m-1",
-                               metadata={"version": 2, "reason_given": False}, row_id="row-000001", _db=db)
+                               metadata={"version": 2, "reason_given": False}, row_id=given, _db=db)
         await audit.record(action="message.corrected", user=author, resource_type="message", resource_id="m-2",
                            _db=db)
         rows = await db.audit_log.find({}).sort("resource_id", 1).to_list(None)
-        assert [(r["_id"], r["id"]) for r in rows[:1]] == [("row-000001", "row-000001")]
-        assert len(rows) == 2 and rows[1]["_id"] != rows[1]["id"]   # without one, as before
+        assert [(r["_id"], r["id"]) for r in rows[:1]] == [(ObjectId(given), given)]
+        assert _resolve_admin_ref("al", _admin_ref("al", rows[0]["_id"])) == ObjectId(given)
+        # Without one, as before: an id of its own, and an _id the store gives it.
+        assert len(rows) == 2 and len(rows[1]["id"]) == 36 and str(rows[1]["_id"]) != rows[1]["id"]
         assert audit.health()["failures_total"] == failures
     audited(scenario)
 
