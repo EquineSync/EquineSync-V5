@@ -13,7 +13,7 @@ import { render, screen, fireEvent, waitFor, act } from "@testing-library/react"
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), put: jest.fn() }, fmtDate: (s) => s }));
 import { api } from "../lib/api";
-import EmergencyVetAuthorizationCard, { authorizationSummary } from "./EmergencyVetAuthorizationCard";
+import EmergencyVetAuthorizationCard, { authorizationSummary, effectiveAuthorization } from "./EmergencyVetAuthorizationCard";
 
 test("the owner sets an amount and conditions", async () => {
   api.get.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: false } });
@@ -203,4 +203,48 @@ test("Try again can't be pressed twice while its read is out", async () => {
   expect(api.get).toHaveBeenCalledTimes(2);   // the first read and one read again
   await act(async () => { answer({ data: { ...set } }); });
   expect(await screen.findByTestId("emergency-authorization-summary")).toBeInTheDocument();
+});
+
+// #1597 paragraph 10: with CARE_EMERGENCY_CLAUSE_ENABLED on (the read says clause_choice_offered), the owner chooses which
+// emergency care clause applies where the horse's barn and trainer both have one, and staff read the choice.
+const offered = { horse_id: "h1", can_edit: true, set: true, authorized: true, max_amount: 100, clause_choice_offered: true, clause_applies: null };
+
+test("the owner chooses which emergency care clause applies, and it is saved with the authorization", async () => {
+  api.get.mockResolvedValue({ data: offered });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-clause")).toHaveTextContent(
+    "Where the barn and the trainer both have an emergency care clause for this horse, the trainer's applies: the owner hasn't chosen.");
+  fireEvent.click(screen.getByTestId("emergency-authorization-edit"));
+  expect(screen.getByTestId("emergency-authorization-clause-barn")).not.toBeChecked();
+  expect(screen.getByTestId("emergency-authorization-clause-trainer")).not.toBeChecked();
+  fireEvent.click(screen.getByTestId("emergency-authorization-clause-barn"));
+  fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
+  fireEvent.click(screen.getByTestId("emergency-authorization-save"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", expect.objectContaining({ clause_applies: "barn" })));
+});
+
+test.each([["barn", "the barn's applies: the owner's choice."], ["trainer", "the trainer's applies: the owner's choice."]])(
+  "staff read the owner's choice of the %s's clause", async (choice, words) => {
+    api.get.mockResolvedValue({ data: { ...offered, can_edit: false, clause_applies: choice } });
+    render(<EmergencyVetAuthorizationCard horseId="h1" />);
+    expect(await screen.findByTestId("emergency-authorization-clause")).toHaveTextContent(words);
+  });
+
+test("with the clause switched off nothing about it is shown or sent", async () => {
+  api.get.mockResolvedValue({ data: onFile });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("emergency-authorization-edit"));
+  expect(screen.queryByTestId("emergency-authorization-clause")).toBeNull();
+  expect(screen.queryByTestId("emergency-authorization-clause-barn")).toBeNull();
+  fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
+  fireEvent.click(screen.getByTestId("emergency-authorization-save"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalled());
+  expect(mockCareExecute.mock.calls[0][1]).not.toHaveProperty("clause_applies");
+});
+
+test("a lapsed authorization still offers the choice to the new owner, without the old one's", () => {
+  expect(effectiveAuthorization({ horse_id: "h1", can_edit: true, state: "lapsed", set: false, clause_choice_offered: true,
+    clause_applies: "barn" })).toEqual(expect.objectContaining({ clause_choice_offered: true }));
+  expect(effectiveAuthorization({ horse_id: "h1", state: "lapsed", clause_choice_offered: true, clause_applies: "barn" }))
+    .not.toHaveProperty("clause_applies");
 });
