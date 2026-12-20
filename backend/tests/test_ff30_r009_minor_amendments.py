@@ -2727,14 +2727,18 @@ def staff_codes(item):
             if code.startswith("guardian_")}
 
 
-@pytest.mark.parametrize("state", ["open", "ended", "completed"])
+@pytest.mark.parametrize("state", ["open", "ended", "completed", "flagged_before_this_change"])
 def test_paperwork_review_shows_a_guardian_request_staff_must_look_at_whatever_its_state(minor, monkeypatch, state):
     # The independent review of round 6 on #2117, finding 3: paperwork review read the flag only for a request still
     # draft, sent or viewed. Through the member's own review (its route, the barn's scope, the teen's student profile),
-    # never a row made by hand (the independent review of round 7: this test called match() on one).
+    # never a row made by hand (the independent review of round 7: this test called match() on one). A request flagged
+    # before this change carries only guardian_attention, as main writes it, and is shown too.
     async def scenario(db, as_):
         await waiver_sent_to_both(db)
-        if state == "completed":   # mom's consent counts; dad's copy's void DocuSign never does
+        if state == "flagged_before_this_change":
+            await db[REQUESTS].update_one({"id": "req-w"}, {"$set": {
+                "guardian_attention": "signed_without_current_guardian_link", "provider_attention": True}})
+        elif state == "completed":   # mom's consent counts; dad's copy's void DocuSign never does
             def void_fails(env, envelope_id, *, reason, timeout=15):
                 raise RuntimeError("DocuSign said no")
             monkeypatch.setattr(envelopes, "void_envelope", void_fails)
@@ -2749,7 +2753,7 @@ def test_paperwork_review_shows_a_guardian_request_staff_must_look_at_whatever_i
                 await db[REQUESTS].update_one({"id": dad}, {"$set": {"status": "declined", "local_status": "declined"}})
                 await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad}, {"_id": 0}))
         parent = await db[REQUESTS].find_one({"id": "req-w"}, {"_id": 0})
-        assert parent["local_status"] == {"open": "sent", "ended": "sent", "completed": "completed"}[state], parent
+        assert parent["local_status"] == ("completed" if state == "completed" else "sent"), parent
         shown = staff_codes(await reviewed(db, "mgr"))
         code = "guardian_copy_not_voided" if state == "completed" else "guardian_signature_not_counted"
         assert set(shown) == {code} and shown[code], shown
