@@ -364,7 +364,7 @@ def test_frontend_surfaces_use_the_grant_routes_and_keep_owner_oversight():
     assert 'data-testid="owner-leasee-access-section"' in owner_page
     assert "<LeaseeGrantsPanel horseId={horseId} />" in owner_page
     profile = (ROOT / "frontend" / "src" / "pages" / "HorseProfile.jsx").read_text(encoding="utf-8")
-    assert '"Leasee access"' in profile and 'tab === "Leasee access" && canManage' in profile
+    assert '"Leasee Access"' in profile and 'tab === "Leasee Access" && canManage' in profile
     portal = (ROOT / "frontend" / "src" / "pages" / "OwnerPortal.jsx").read_text(encoding="utf-8")
     assert "usesOwnerSafeHorseList && <MyLeaseeAccessCard" in portal
     doc = (ROOT / "docs" / "LEASEE_ACCESS.md").read_text(encoding="utf-8")

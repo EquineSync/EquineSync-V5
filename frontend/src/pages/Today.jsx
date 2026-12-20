@@ -567,7 +567,7 @@ export default function Today() {
               was; Today's refreshes read it no more. The card itself draws only for barn management. It reads again on
               its own when the window regains focus, and when Care below acknowledges a miss (careVersion). */}
           {pulseOn && (
-            <WidgetBoundary name="ManagerPulse" what="Manager pulse" testid="manager-pulse-boundary">
+            <WidgetBoundary name="ManagerPulse" what="Manager Pulse" testid="manager-pulse-boundary">
               <ManagerPulse className="mb-6" timezone={data?.timezone} careVersion={careVersion} />
             </WidgetBoundary>
           )}

@@ -44,7 +44,7 @@ import MedicationOrderEntry, { withOrder } from "../components/MedicationOrderEn
 import { CorrectionActions, CorrectionHistory, CorrectionLabel, INJURY_FIELDS, REMOVED_LINE, VET_FIELDS, isRemoved } from "../components/ClinicalCorrection";
 import { RowCorrectionRequests, StaffCorrectionRequestsProvider } from "../components/ClinicalCorrectionRequests";
 
-const TAB_SLUGS = { "Care Ledger": "care", "Leasee access": "leasee", "Ledger access": "ledger" };
+const TAB_SLUGS = { "Care Ledger": "care", "Leasee Access": "leasee", "Ledger Access": "ledger" };
 const tabSlug = (t) => TAB_SLUGS[t] || t.toLowerCase();
 const BASE_TABS = ["Overview", "Care Ledger", "Timeline", "Feed", "Training", "Health", "Injuries", "Medications", "Wellness", "Billing", "Owner"];
 
@@ -77,7 +77,7 @@ function HorseProfileBody({id,user}) {
     return () => { live = false; };
   }, [id, user?.role, requestConfig, trainerAttempt]);
   const canAskIdentity = canManageIdentity || trainerAsks;
-  const TABS = [...BASE_TABS, ...(canAskIdentity ? ["Identity"] : []), ...(canUpdateOwners ? ["Updates"] : []), ...(canManage ? ["Leasee access", "Ledger access", "Relationships"] : [])];
+  const TABS = [...BASE_TABS, ...(canAskIdentity ? ["Identity"] : []), ...(canUpdateOwners ? ["Updates"] : []), ...(canManage ? ["Leasee Access", "Ledger Access", "Relationships"] : [])];
   const [horse, setHorse] = useState(null);
   const [unavailable, setUnavailable] = useState(false);  // the horse itself is refused (403/404): say so safely
   const [loadFailed, setLoadFailed] = useState(false);  // any other failure: say so, offer to try again
@@ -112,7 +112,7 @@ function HorseProfileBody({id,user}) {
   }, [sharing, shareTarget]);
   const shareLanded = Boolean(sharing) && shareLandedFor === sharing;
   const shareOpened = Boolean(sharing) && shareOpenedFor === sharing;
-  useHashLanding(tab === "Ledger access" && (Boolean(shareTarget) || shareLanded), ["share-passport"]);
+  useHashLanding(tab === "Ledger Access" && (Boolean(shareTarget) || shareLanded), ["share-passport"]);
   const chooseTab = (t) => {
     const next = new URLSearchParams(query);
     if (t === "Overview") next.delete("tab"); else next.set("tab", tabSlug(t));
@@ -232,7 +232,7 @@ function HorseProfileBody({id,user}) {
       {horse.id === id && <div className="mb-6"><LifeEventsPanel horseId={id} /></div>}
 
       {/* Admin and barn managers may always share a horse at their barn; a trainer only the horses assigned to them,
-          which the Ledger access tab's own Share Passport button knows (core/horse_ledger_grants.grantor_role). */}
+          which the Ledger Access tab's own Share Passport button knows (core/horse_ledger_grants.grantor_role). */}
       {["admin", "barn_manager"].includes(user?.role) && <div className="mb-3">
         <Link to={`/horses/${encodeURIComponent(id)}?tab=ledger#share-passport`} className="inline-flex items-center min-h-11 underline text-equine-deepIce"
           data-testid="horse-share-passport-link">Share Passport</Link>
@@ -342,10 +342,10 @@ function HorseProfileBody({id,user}) {
         {!canAskIdentity && <HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
       {tab === "Identity" && canAskIdentity && <><HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />{canManageIdentity && <HorseIdentityPanel key={id} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
       {tab === "Updates" && canUpdateOwners && <HorseOwnerUpdates key={id} horseId={id} />}
-      {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
+      {tab === "Leasee Access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
         <ShowApprovalsPanel key={`shows-${id}`} horseId={id} className="mt-4" /></Card>}
-      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable startShare={sharing} shareOpened={shareOpened} onShareTarget={setShareTarget} /></Card>}
+      {tab === "Ledger Access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable startShare={sharing} shareOpened={shareOpened} onShareTarget={setShareTarget} /></Card>}
       {tab === "Relationships" && canManage && <Card hover={false}><HorseRelationshipsPanel key={id} horseId={id} showUnavailable /></Card>}
     </div>
   );
