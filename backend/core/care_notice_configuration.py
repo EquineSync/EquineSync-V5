@@ -48,7 +48,7 @@ class Trigger:
 TRIGGERS: Tuple[Trigger, ...] = (
     Trigger("task_due_reminder", DUE_REMINDER, "Care task due reminder",
             "A care task reaches its due time", "Nobody: no due reminder is sent", (),
-            "Not available. Today lists what is due; no reminder cadence is defined.",
+            "Not available. Today's Tasks lists what is due; no reminder cadence is defined.",
             "Not applicable", "Not applicable", "Care"),
     Trigger("provider_care_reminder", DUE_REMINDER, "Provider care reminder",
             "A provider's care schedule comes due",

@@ -1,6 +1,6 @@
 // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): "A 401 means the same thing on every screen: clear what was shown and
 // say "Sign in again to see this." A 403 or 404 and a plain failure stay exactly as each screen has them today."
-// Health & Vet has five reads behind one catch: the upcoming visits (GET /tasks, twice), the vet records, the farrier
+// Health Overview has five reads behind one catch: the upcoming visits (GET /tasks, twice), the vet records, the farrier
 // history, the injuries, and the horse names the rows are labelled with. A 403 and no response are in
 // Health.loadStates.test.jsx ("a refusal is said in neutral words: no connection hint, no reason, nothing to try
 // again", "a failed read says so and never reads as nothing on file", "horse names that could not be loaded are said,
