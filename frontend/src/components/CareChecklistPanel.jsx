@@ -153,7 +153,7 @@ function Workspace({ horseId }) {
   if (scope.locked) return <p role="status">Private care preparation is unavailable. Reopen Care to check your current access.</p>;
   const disabled = busy || !recovery.ready || Boolean(value.pendingCreate) || Boolean(value.jobId);
   return <section className="mt-6 border rounded p-4" aria-label="AI care checklist preparation">
-    <h3 className="font-semibold">Prepare a care checklist with AI</h3>
+    <h3 className="font-semibold">AI Care Checklist</h3>
     <p>Private preparation only. Review changes with the authorized care owner. This does not change a care plan, assign work, administer feed or medication, or record care as performed.</p>
     {!open ? <button type="button" className="btn-secondary" onClick={() => setOpen(true)}>Open private checklist preparation</button> : <>
       <RecoveryStatus recovery={recovery} />
@@ -171,7 +171,7 @@ function Workspace({ horseId }) {
       </>}
       {value.pendingCreate && <button type="button" className="btn-secondary" disabled={busy || !recovery.ready} onClick={check}>Check original generation receipt</button>}
       {value.jobId && <><button type="button" className="btn-secondary" onClick={() => setSelected(value.jobId)} disabled={busy}>Reopen current proposal</button><button type="button" className="btn-secondary" onClick={another} disabled={busy || Boolean(value.pendingCreate) || !recovery.ready}>Start another checklist</button></>}
-      {jobs.length > 0 && <div><h4>Recent private proposals</h4>{jobs.map((job, i) => <button className="block underline" type="button" key={job.id} disabled={busy || Boolean(value.pendingCreate)} onClick={() => setSelected(job.id)}>Open checklist {i + 1} — {when(job.created_at)}</button>)}</div>}
+      {jobs.length > 0 && <div><h4>Recent Private Proposals</h4>{jobs.map((job, i) => <button className="block underline" type="button" key={job.id} disabled={busy || Boolean(value.pendingCreate)} onClick={() => setSelected(job.id)}>Open checklist {i + 1} — {when(job.created_at)}</button>)}</div>}
       {selected && <ReviewProposal key={selected} root={root} horseId={horseId} jobId={selected} onLock={scope.lock} />}
     </>}
   </section>;
@@ -228,7 +228,7 @@ function ReviewProposal({ root, horseId, jobId, onLock }) {
   });
   const points = view?.model_text_shown === false;   // FF-08-R007 (c): the server says the model only pointed
   const eligible = !busy && recovery.ready && !raw.pendingConfirmation && view?.source_current && ready(view.job) && view.proposal?.source_references_valid && view.proposal.items?.length > 0 && !view.review_receipt && (view.required_clarifications || []).every(item => (raw.clarifications[item.id] || "").trim().length >= 10);
-  return <section className="mt-4 border-t pt-3" aria-label="Private checklist review"><h4>Review the private checklist</h4><RecoveryStatus recovery={recovery} />
+  return <section className="mt-4 border-t pt-3" aria-label="Private checklist review"><h4>Review Checklist</h4><RecoveryStatus recovery={recovery} />
     <p role="status">{message}</p><button type="button" className="btn-secondary" disabled={busy} onClick={reload}>Reload this private proposal</button>
     {raw.pendingConfirmation && <button type="button" className="btn-secondary" disabled={busy || !recovery.ready} onClick={check}>Check original private review receipt</button>}
     {view && <>

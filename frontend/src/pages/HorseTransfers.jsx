@@ -350,7 +350,7 @@ function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipien
     >
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
         <div className="min-w-0">
-          <div className="label-eyebrow">Horse passport</div>
+          <div className="label-eyebrow">Horse Passport</div>
           <div className="text-[18px] font-serif text-equine-silver mt-1 break-words">
             {transfer.horse_name || transfer.horse_id}
           </div>
@@ -469,8 +469,8 @@ export default function HorseTransfers() {
     <>
       <BackLink />
       <header className="space-y-2">
-        <div className="label-eyebrow">Horse passport</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><FeatureHomeTitle>Pending transfers</FeatureHomeTitle></h1>
+        <div className="label-eyebrow">Horse Passport</div>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><FeatureHomeTitle>Pending Transfers</FeatureHomeTitle></h1>
         {horseId && (
           <p className="text-sm text-equine-inkMuted" data-testid="horse-transfers-filter">
             For {items[0]?.horse_name || "one horse"} only. <Link to="/horse-transfers" className="underline">Show every transfer</Link>

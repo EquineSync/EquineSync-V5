@@ -61,7 +61,7 @@ function VisitPrep({ messagingGranted, horses }) {
   if (templates === null) return null;
   return (
     <Card hover={false} className="mb-10" data-testid="provider-visit-prep">
-      <h2 className="font-display text-2xl text-equine-ink">Before the visit</h2>
+      <h2 className="font-display text-2xl text-equine-ink">Before the Visit</h2>
       <p className="text-sm text-equine-inkMuted mt-1">
         Reusable lists of what you would like ready when you visit. Applied to a shared horse and a day, a list shows on
         the horse for its owner, an active leasee (who only reads it), its trainer and barn staff with health access: each
@@ -146,7 +146,7 @@ function TemplateForm({ scope, onSaved, onLost }) {
   };
   return (
     <form onSubmit={save} className="mt-5 grid gap-2" data-testid="provider-visit-prep-template-form">
-      <h3 className="text-equine-ink text-[15px]">New template</h3>
+      <h3 className="text-equine-ink text-[15px]">New Template</h3>
       <label className="text-sm text-equine-inkMuted">
         Template name
         <input className="input w-full mt-1" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} />
@@ -224,7 +224,7 @@ function ApplyForm({ scope, templates, horses, messagingGranted, recipients, onA
   }
   return (
     <form onSubmit={apply} className="mt-6 grid gap-2" data-testid="provider-visit-prep-apply-form">
-      <h3 className="text-equine-ink text-[15px]">Apply a template</h3>
+      <h3 className="text-equine-ink text-[15px]">Apply a Template</h3>
       <div className="grid gap-2 sm:grid-cols-3">
         <label className="text-sm text-equine-inkMuted">
           Template

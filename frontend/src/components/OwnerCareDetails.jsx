@@ -69,7 +69,7 @@ export function OwnerCareSection({ name, sections }) {
 export default function OwnerCareDetails({ sections }) {
   if (!sections || typeof sections !== "object") return <p role="status">Care details are not available. Ask the barn to review the current instructions.</p>;
   return <section className="space-y-4" aria-labelledby="owner-care-details-title" data-testid="owner-care-details">
-    <div><h2 id="owner-care-details-title" className="font-display text-3xl">Current care instructions</h2><p className="text-sm text-equine-inkMuted mt-1">Care completion is recorded separately. To request a change, use Ask the barn.</p></div>
+    <div><h2 id="owner-care-details-title" className="font-display text-3xl">Current Care Instructions</h2><p className="text-sm text-equine-inkMuted mt-1">Care completion is recorded separately. To request a change, use Ask the barn.</p></div>
     {Object.keys(FIELDS).map(name => <OwnerCareSection key={name} name={name} sections={sections} />)}
     <Section name="Equipment"><Value value={sections.equipment} /></Section>
     <OwnerCareSection name="health" sections={sections} />

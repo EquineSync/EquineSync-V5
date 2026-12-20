@@ -65,7 +65,7 @@ test("a case this person cannot see shows a safe page with the home link and not
   api.get.mockRejectedValue({ response: { status: 404, data: { detail: "Arrival or departure not found" } } });
   renderAt("/horse-stays/hst_9");
   await screen.findByTestId("horse-stays-unavailable");
-  expect(screen.getByRole("link", { name: "Arrivals and departures" })).toHaveAttribute("href", "/horse-stays");
+  expect(screen.getByRole("link", { name: "Arrivals and Departures" })).toHaveAttribute("href", "/horse-stays");
   expect(screen.queryByText(/Bella/)).not.toBeInTheDocument();
 });
 

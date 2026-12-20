@@ -489,7 +489,7 @@ export default function Today() {
         <Link to="/medications" className="btn-secondary min-h-[44px] inline-flex items-center">Medications</Link>
         <Link to="/turnout" className="btn-secondary min-h-[44px] inline-flex items-center">Turnout &amp; bring-in</Link>
         {/* FF-21-R007: the barn's care notice set-up, for the leads GET /care/notice-configuration answers. */}
-        {lead && <Link to="/care/notices" className="btn-secondary min-h-[44px] inline-flex items-center" data-testid="today-care-notices-link">Care notices</Link>}
+        {lead && <Link to="/care/notices" className="btn-secondary min-h-[44px] inline-flex items-center" data-testid="today-care-notices-link">Care Notices</Link>}
       </nav>
       <OperationalResources user={scope.user} barnId={scope.barnId} locked={scope.locked} />
       <DayPlanCard />
