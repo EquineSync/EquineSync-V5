@@ -672,17 +672,18 @@ def test_service_request_owner_indexes_present(db):
 
 def test_owner_care_ledger_route_is_protected_in_app_js():
     """Codex Round-1 regression: the owner ledger route must sit inside
-    the shared Protected wrapper, not as a public top-level route."""
+    the shared Protected wrapper, not as a public top-level route. Since
+    FF-01-R006 it sits in the signed-in shell, whose element is that wrapper."""
     app_js = (
         pathlib.Path(__file__).resolve().parents[2]
         / "frontend" / "src" / "App.js"
     ).read_text()
     marker = 'path="/owner/horses/:horseId"'
     assert marker in app_js
+    shell = app_js.index('<Route element={<Protected><PaymentGate><AppShell /></PaymentGate></Protected>}>')
+    assert app_js.index(marker) > shell
     route_block = app_js[app_js.index(marker): app_js.index(marker) + 420]
-    assert "<Protected>" in route_block
     assert "{permit(<OwnerCareLedger />" in route_block
-    assert route_block.index("<Protected>") < route_block.index("OwnerCareLedger")
 
 
 # =====================================================================
