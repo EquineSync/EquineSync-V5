@@ -10,8 +10,9 @@ import CareEditorStatus from "../../components/CareEditorStatus";
  * cancel is a neutral Frost outline. Optional note field is capped
  * client-side at 500 chars to match the backend.
  */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
+import AdminDialog, { AdminDialogTitle, CLOSE_TARGET } from "./AdminDialog";
 
 const NOTE_MAX = 500;
 
@@ -30,6 +31,8 @@ function ActionBody({
   testId,
 }) {
   const [note, setNote] = useState("");
+  const noteBox = useRef(null);
+  const cancelButton = useRef(null);
   const editor=useWorkspaceEditor({adapter:"admin_user_action_editor",subjectId,recordId:action,form:{note},setForm:v=>setNote(v.note||""),label:"Account action reason",onSuccess:()=>onConfirm()});
 
   useEffect(() => { if (!open) setNote(""); }, [open]);
@@ -40,24 +43,26 @@ function ActionBody({
   const canConfirm = !editor.disabled && !busy && (!noteRequired || note.trim().length > 0) && !noteOver;
 
   return (
-    <div
-      className="fixed inset-0 z-50 bg-equinesync-graphite/60 flex items-center justify-center px-4"
-      data-testid={testId || "admin-confirm-modal"}
-    >
-      <div className="w-full max-w-md bg-white rounded-xl border border-equinesync-graphite/10 shadow-2xl">
+    // Opens on the reason box when there is one, otherwise on Cancel: never on the action itself.
+    <AdminDialog testId={testId || "admin-confirm-modal"} onClose={()=>editor.guardLeave(onCancel)}
+      className="fixed inset-0 z-50 flex items-center justify-center px-4"
+      backdropClassName="absolute inset-0 bg-equinesync-graphite/60"
+      panelClassName="relative w-full max-w-md bg-white rounded-xl border border-equinesync-graphite/10 shadow-2xl"
+      describedBy={description ? "admin-confirm-description" : undefined}
+      initialFocus={() => [noteBox.current, cancelButton.current]}>
         <div className="p-5 border-b border-equinesync-graphite/10 flex items-start justify-between">
           <div>
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               Admin action
             </div>
-            <h2 className="mt-1 font-display text-xl text-equinesync-graphite font-medium">
+            <AdminDialogTitle className="mt-1 font-display text-xl text-equinesync-graphite font-medium">
               {title}
-            </h2>
+            </AdminDialogTitle>
           </div>
           <button
             type="button"
             onClick={()=>editor.guardLeave(onCancel)}
-            className="text-equinesync-graphite/40 hover:text-equinesync-graphite"
+            className={`${CLOSE_TARGET} text-equinesync-graphite/40 hover:text-equinesync-graphite`}
             data-testid="admin-confirm-close"
             aria-label="Close"
           >
@@ -67,16 +72,16 @@ function ActionBody({
         <div className="p-5 space-y-4">
           <CareEditorStatus editor={editor} />
           {description && (
-            <p className="text-[13.5px] text-equinesync-graphite/70 leading-relaxed">
+            <p id="admin-confirm-description" className="text-[13.5px] text-equinesync-graphite/70 leading-relaxed">
               {description}
             </p>
           )}
           {noteLabel && (
             <div>
-              <label className="block text-[11px] tracking-[0.22em] uppercase text-equinesync-graphite/60 mb-1.5">
+              <label htmlFor="admin-confirm-note" className="block text-[11px] tracking-[0.22em] uppercase text-equinesync-graphite/60 mb-1.5">
                 {noteLabel}{noteRequired && <span className="text-equinesync-slate"> *</span>}
               </label>
-              <textarea disabled={editor.disabled || busy}
+              <textarea id="admin-confirm-note" ref={noteBox} disabled={editor.disabled || busy}
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
                 rows={3}
@@ -96,6 +101,7 @@ function ActionBody({
         </div>
         <div className="p-5 border-t border-equinesync-graphite/10 flex justify-end gap-2">
           <button
+            ref={cancelButton}
             type="button"
             onClick={()=>editor.guardLeave(onCancel)}
             disabled={busy}
@@ -114,7 +120,6 @@ function ActionBody({
             {busy ? "Working…" : confirmLabel}
           </button>
         </div>
-      </div>
-    </div>
+    </AdminDialog>
   );
 }
