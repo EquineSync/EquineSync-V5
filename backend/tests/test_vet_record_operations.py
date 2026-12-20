@@ -149,6 +149,15 @@ def test_without_a_request_id_each_save_is_its_own_record(client, ops):
     assert "request_id" not in ops.vet_records.find_one({"id": first.json()["id"]})
 
 
+def test_saves_without_a_request_id_after_one_with_are_each_their_own_record(client, ops):
+    """The index covers only records that carry a request id: once it is made, saves without one are still each their
+    own record, however many one person makes."""
+    first = _post(client)
+    plain, again = _post(client, request_id=None), _post(client, request_id=None)
+    assert first.status_code == plain.status_code == again.status_code == 200, (first.text, plain.text, again.text)
+    assert len({first.json()["id"], plain.json()["id"], again.json()["id"]}) == 3 and _count(ops) == 3
+
+
 def test_a_clinical_correction_still_takes_no_request_id(client, ops):
     """The create-only subclass leaves VetRecordIn as it was: it also validates clinical corrections."""
     from routes.care import VetRecordIn
