@@ -296,7 +296,8 @@ export default function ProviderInvoices() {
   return (
     <ProviderCheckoutScope>
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="provider-invoices-page">
-      <Link to="/dashboard/service-provider" className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ink mb-6 text-sm">
+      {/* FF-07-R009: a way back, not a new visit, so Home offers no Back to this page. */}
+      <Link to="/dashboard/service-provider" state={{ appBack: true }} className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ink mb-6 text-sm">
         <ArrowLeft className="w-4 h-4" /> Home
       </Link>
       <PageHeader
