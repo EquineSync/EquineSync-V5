@@ -378,3 +378,28 @@ def test_the_ending_notice_is_scheduled_by_the_subscription_email_loop():
     source = (Path(__file__).resolve().parents[1] / "core" / "lifespan.py").read_text()
     loop = source[source.index("async def _subscription_email_loop"):source.index("asyncio.create_task(_subscription_email_loop())")]
     assert 'audit.job_pass("free_period_notice_pass", run_free_period_notice_pass(db))' in loop
+
+
+def test_a_row_no_longer_active_is_never_due(on_mongo):
+    # The pass reads only active rows; the Billing page asks of the row it shows, so the check is the rule's own.
+    async def scenario(db, api):
+        row_id, _ = await set_up(db, api)
+        row = await db.subscriptions.find_one({"id": row_id}, {"_id": 0})
+        at = END - timedelta(days=14) + MINUTE
+        assert await notices().notice_due(db, row, at) == "days_14"
+        assert await notices().notice_due(db, {**row, "status": "canceled"}, at) is None
+    on_mongo(scenario)
+
+
+def test_a_mail_the_service_never_takes_is_tried_five_times_in_all(on_mongo):
+    def answer(message):
+        return {"status": "error"} if message["template"] == "free_period_ending" else {"status": "sent", "id": "m"}
+
+    async def scenario(db, api):
+        row_id, _ = await set_up(db, api)
+        for minutes in range(1, 9):
+            await pass_at(db, api, END - timedelta(days=14) + minutes * 20 * MINUTE)
+        assert len(await notice_mail(api)) == notices().MAX_ATTEMPTS == 5
+        [claim] = await db[notices().COLLECTION].find({}, {"_id": 0}).to_list(5)
+        assert (claim["status"], claim["attempts"]) == ("permanent_failure", 5)
+    on_mongo(scenario, answer=answer)
