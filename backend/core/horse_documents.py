@@ -345,6 +345,21 @@ async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str, *, f
     raise HTTPException(404, "Horse not found")
 
 
+async def reads_emergency_record(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Whether the emergency veterinary authorization's own route (GET /horses/{id}/emergency-authorization) answers this
+    reader, by that route's rule: ``resolve_horse_for_reader`` without ``for_review``. For the horse rows that carry the
+    record (routes/horses.py). Barn staff with health:read, in the horse's barn and not removed from it, read it with no
+    further query, as the route's facility read; anyone else is resolved (the owner, a verified guardian, a minor owner)."""
+    if (not is_provider_user(user) and has_capability(user, HEALTH_READ) and horse.get("barn_id") == resolve_barn_id(user)
+            and user.get("id") not in (horse.get(REMOVED_FIELD) or [])):
+        return True
+    try:
+        await resolve_horse_for_reader(db, user, horse["id"])
+    except HTTPException:
+        return False
+    return True
+
+
 def is_review_only(user: Dict[str, Any], viewer: str) -> bool:
     """A facility viewer with no health:read, here through ``for_review``: they list, open and accept, and nothing else."""
     return viewer == VIEWER_FACILITY and not has_capability(user, HEALTH_READ)

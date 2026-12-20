@@ -267,9 +267,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         record; a fellow barn member gets what its owner chose to share."""
         rows = [await _horse_response(row) for row in rows]
         if barn_scope.is_barn_staff(user):
-            return rows
+            return [await _emergency_record_for_its_readers(user, row) for row in rows]
         own = await barn_scope.own_horse_ids(db, user, user.get("barn_id"))
         return horse_sharing.apply(rows, full_access=False, own_ids=own)
+
+    async def _emergency_record_for_its_readers(user, row):
+        """The emergency veterinary authorization stays on a horse row only for a reader its own route answers
+        (core.horse_documents.reads_emergency_record): barn staff without health:read get the rest of the row."""
+        if not row or emergency_vet_record.RECORD not in row:
+            return row
+        from core.horse_documents import reads_emergency_record
+        if await reads_emergency_record(db, user, row):
+            return row
+        return {k: v for k, v in row.items() if k != emergency_vet_record.RECORD}
 
     async def _owner_horse_or_404(user, horse_id: str, *, write: bool):
         horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
