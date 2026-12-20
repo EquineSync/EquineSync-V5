@@ -23,6 +23,7 @@ from typing import Any, Optional
 
 import stripe
 
+from core import finance_features
 from core.stripe_client import stripe_client
 
 logger = logging.getLogger(__name__)
@@ -612,6 +613,26 @@ PLAN_CATALOG = [
 
 PLAN_ORDER = {tier["tier_code"]: idx for idx, tier in enumerate(PLAN_CATALOG)}
 
+# PR G (FINANCE_FEATURES=plan_names): the three trainer plans' new names, approved on 20 Dec 2026 under the rule for a
+# name (Title Case, three words or fewer). The catalog above keeps today's names, which every read gives while the
+# switch is off. No plan code changes, and Stripe is never called for it: the products are renamed by hand.
+RENAMED_PLAN_NAMES = {
+    "trainer_no_lesson": "Trainer",
+    "trainer_lesson_15": "Trainer Lessons 15",
+    "trainer_lesson_50": "Trainer Lessons 50",
+}
+
+
+def plan_name(tier: dict[str, Any]) -> str:
+    """The name the app gives a catalog tier: its new name while plan_names is on and the tier is one of the three
+    renamed, otherwise its name in the catalog. Every name the app writes or shows is read here, so one switch
+    decides it everywhere: start-up's ``plans`` and ``subscription_plans`` rows (which the plan screens read),
+    ``core.entitlements.plan_by_code`` (the emails and the store catalog) and a dev product's name."""
+    renamed = RENAMED_PLAN_NAMES.get(tier.get("tier_code"))
+    if renamed and finance_features.enabled(finance_features.PLAN_NAMES):
+        return renamed
+    return tier["name"]
+
 
 def _plain(obj: Any) -> Any:
     """A Stripe API response as a plain dict, whatever the client returned.
@@ -776,7 +797,7 @@ async def _provision_dev_catalog(db, client) -> None:
             product = await _find_managed_product(client, tier["tier_code"])
             if not product:
                 product = client.v1.products.create({
-                    "name": f"EquineSync — {tier['name']}",
+                    "name": f"EquineSync — {plan_name(tier)}",
                     "description": tier["description"],
                     "metadata": {
                         "equinesync_managed": "true",
@@ -918,7 +939,7 @@ async def _upsert_plan(db, tier, product_id, price_ids: Optional[dict[str, Optio
     update = {
         "tier_code": tier["tier_code"],
         "plan_code": tier["tier_code"],
-        "name": tier["name"],
+        "name": plan_name(tier),
         "description": tier["description"],
         "monthly_price_cents": tier["monthly_price_cents"],
         "six_month_price_cents": plan_price_cents(tier, "six_month"),
@@ -948,7 +969,7 @@ async def _upsert_subscription_plan(db, tier, product_id, price_ids: dict[str, O
     update = {
         "plan_code": plan_code,
         "legacy_tier_code": plan_code,
-        "display_name": tier["name"],
+        "display_name": plan_name(tier),
         "description": tier["description"],
         "customer_type": _customer_type_for_tier(plan_code),
         "billing_channels": _billing_channels_for_tier(tier),
