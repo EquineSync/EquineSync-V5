@@ -238,6 +238,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const readEpoch = useRef(0);
   const [familyRefresh, setFamilyRefresh] = useState(0);
   const [passportShown, setPassportShown] = useState(false);   // FF-06-R009: a passport section is on the page
+  // FF-06-R004: a decision or save in HorseIdentityEdit (which can settle a disputed field) and Refresh care ask
+  // HorsePassportView to read again in place, so its section, its link and a #passport landing don't flicker or jump.
+  const [passportRead, setPassportRead] = useState(0);
   const [canShare, setCanShare] = useState(false);   // FF-07-R009: this person can share (the ledger access panel says)
   const [shareTarget, setShareTarget] = useState(false);   // and there is something for a Share Passport link to land on
   // FF-11-R002: what Request a change's reads said (its list, and who the services read says this reader asks as). Ask
@@ -327,7 +330,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <header className="space-y-2">
         <div className="label-eyebrow">{purpose ? "This horse" : "Care ledger"}</div>
         <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "This horse's care"}</Link></h1>
-      {(!purpose || purpose.key === "requests") && <HorseIdentityEdit horseId={horseId} onChanged={refetch} />}
+      {(!purpose || purpose.key === "requests") && <HorseIdentityEdit horseId={horseId} onChanged={() => { refetch(); setPassportRead((n) => n + 1); }} />}
       {purpose && <p className="text-lg" data-testid="owner-purpose-horse">{data.visible_sections?.identity?.name || "Selected horse"}</p>}
       <ArrivalEntryLink horseId={horseId} />
       {!purpose && <HorseHelp horseId={horseId} />}
@@ -428,6 +431,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <button type="button" onClick={() => {
         refetch();
         setFamilyRefresh(version => version + 1);
+        setPassportRead((n) => n + 1);
       }} disabled={refreshing} className="btn-secondary">{refreshing ? "Refreshing…" : purpose ? `Refresh ${purpose.title.toLowerCase()}` : "Refresh care"}</button>
 
       {(!purpose || purpose.key === "requests") && !data.owner_writes_closed && <button
@@ -447,7 +451,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       />
 
       {/* FF-06-R004: the passport as one projection (hidden unless HLC_FEATURES=passport_projection) */}
-      <div id="passport"><HorsePassportView horseId={horseId} purpose="owner_view" onShown={setPassportShown} /></div>
+      <div id="passport"><HorsePassportView horseId={horseId} purpose="owner_view" reread={passportRead} onShown={setPassportShown} /></div>
 
       {/* G1 WS-E: stall rest and care-plan changes, as the owner may see them */}
       <StallRestPanel horseId={horseId} readOnly />
