@@ -101,6 +101,16 @@ test("complaints that could not be read: said once, and read again on Try again"
   expect(screen.queryByTestId("owner-visits-complaints-failed")).toBeNull();
 });
 
+test("Try again on complaints that could not be read: once they are, focus is on the panel's title", async () => {
+  disputesAnswer = () => Promise.reject(refused(500, "boom"));
+  await show();
+  disputesAnswer = listed([complaint()]);
+  press(within(screen.getByTestId("owner-visits-complaints-failed")).getByText("Try again"));
+  expect(await screen.findByTestId("payer-dispute-dsp-1")).toBeInTheDocument();
+  expect(screen.queryByTestId("owner-visits-complaints-failed")).toBeNull();
+  expect(screen.getByText("Provider Visits")).toHaveFocus();
+});
+
 // ---- raising one ----
 
 test("the form asks only what went wrong, and sends a service complaint about this horse's part of the visit", async () => {
