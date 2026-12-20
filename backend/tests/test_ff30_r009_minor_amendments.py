@@ -2003,3 +2003,46 @@ def test_a_send_stopped_after_a_copy_went_still_records_tells_and_audits_that_co
         assert await db.audit_log.count_documents({"action": "document_request.docusign_sent_to_guardians",
                                                    "resource_id": new_id}) == 1
     minor(scenario)
+
+
+@pytest.mark.parametrize("reports", ["readable", "unreadable"])
+def test_a_proposed_changes_notice_never_reaches_a_guardian_withheld_for_the_student(minor, monkeypatch, reports):
+    # The lead on #2117 (7882430142, change 4): a proposal's notices (tell_signer) were written without leaving out the
+    # guardians withheld for this student from routing, as guardian_envelopes._notify does. A deciding guardian who is
+    # a minor has notices routed to their own guardians, so one withheld for this student was told of the change.
+    # When who is withheld can't be read, nobody is told, as _notify does.
+    async def scenario(db, as_):
+        from pymongo.errors import PyMongoError
+        from core import agreement_amendments as amendments
+        from core import safeguarding
+        monkeypatch.setenv("COMMS_FEATURES", ON + ",minor_sender_policy")
+        await db.users.insert_many([user("teenmom", minor_status="minor_13_to_17"), user("gran"), user("gramps")])
+        await link(db, "teenmom")
+        await db.student_profiles.insert_one({"id": "sp-teenmom", "barn_id": BARN, "user_id": "teenmom",
+                                              "linked_user_id": "teenmom", "minor_status": "minor_13_to_17"})
+        for gid in ("gran", "gramps"):   # teenmom's own guardians
+            await db.guardian_links.insert_one({"id": f"gl-{gid}", "barn_id": BARN, "student_profile_id": "sp-teenmom",
+                                                "guardian_user_id": gid, "status": "active", "version": 1,
+                                                "authority_scopes": ["DOCUMENT_SIGNATURE"]})
+        await withhold(db, "gran")   # withheld from notices about sp-teen, not about sp-teenmom
+        assert (await propose(as_, db)).status_code == 200
+        if reports == "readable":
+            routed = await db.notifications.find({"guardian_copy_for": "teenmom", "event_id": "req-1"},
+                                                 {"_id": 0, "user_id": 1}).to_list(None)
+            assert sorted(n["user_id"] for n in routed) == ["gramps"]   # routed as before, only never to gran
+            return
+        import sys
+        await db.notifications.delete_many({})
+        real, calls = safeguarding.guardian_notice_exceptions, []
+
+        async def unreadable_for_the_notices(*args, **kwargs):   # only the notices' own read fails
+            if sys._getframe(1).f_code.co_name == "tell_signer":
+                calls.append(True)
+                raise PyMongoError("the reports couldn't be read")
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable_for_the_notices)
+        request = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        told = await amendments.tell_signer(db, request=request, number=2)
+        assert await db.notifications.count_documents({"event_type": "document_request.amendment_proposed"}) == 0
+        assert told is False and calls == [True]
+    minor(scenario)

@@ -899,16 +899,31 @@ async def tell_signer(db, *, request: Dict[str, Any], number: int) -> bool:
                    "agreement.") if by_guardians(request) else \
             ("Read what changes in My Documents, then approve or decline it there. Nothing changes until you sign the "
              "updated agreement.")
-        for user_id in whom:
-            notice_id = _notice_id(request, number, user_id)
-            written = await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
-                "id": notice_id, "user_id": user_id, "event_id": request["id"],
-                "event_type": NOTICE_EVENT, "category": "account", "title": title[:200], "summary": summary,
-                "link": f"/owner-documents?document={quote(str(request['id']), safe='')}",
-                "barn_id": request["barn_id"],
-                "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}},
-                upsert=True)
-            told = told and in_app_notices.outcome(written) is None
+        # Never to a guardian withheld from notices about this student, a routed copy included: a decider who is a
+        # minor has notices routed to their own guardians, read for that minor's profile only. The same rule as
+        # guardian_envelopes._notify, failing closed: when who is withheld can't be read, nobody is told (the lead on
+        # #2117, 7882430142, change 4).
+        from core import safeguarding
+        try:
+            withheld = {str(g) for g in await safeguarding.guardian_notice_exceptions(
+                db, request.get("subject_student_profile_id")) if g}
+        except PyMongoError as error:
+            logger.warning("agreement amendment: who is withheld from notices about request %s wasn't read (%s), so "
+                           "nobody is told of change %s", request.get("id"), type(error).__name__, number)
+            return False
+        with in_app_notices.excluding_guardians(withheld):
+            for user_id in whom:
+                if str(user_id) in withheld:
+                    continue
+                notice_id = _notice_id(request, number, user_id)
+                written = await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
+                    "id": notice_id, "user_id": user_id, "event_id": request["id"],
+                    "event_type": NOTICE_EVENT, "category": "account", "title": title[:200], "summary": summary,
+                    "link": f"/owner-documents?document={quote(str(request['id']), safe='')}",
+                    "barn_id": request["barn_id"],
+                    "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}},
+                    upsert=True)
+                told = told and in_app_notices.outcome(written) is None
     except Exception as failure:  # noqa: BLE001 - the proposal stands; the staff read says the signer wasn't told
         logger.warning("agreement amendment: the notice for request %s change %s wasn't written (%s)",
                        request.get("id"), number, type(failure).__name__)
