@@ -40,9 +40,9 @@ def minor(mongo_url, _require_mongo, ds, monkeypatch):  # noqa: F811
     an HTTP client acting as that person, over the sending, documents and amendment routes."""
     from motor.motor_asyncio import AsyncIOMotorClient
     monkeypatch.setenv("COMMS_FEATURES", ON)
-    voided = []
-    monkeypatch.setattr(envelopes, "void_envelope",
-                        lambda env, envelope_id, *, reason, timeout=15: voided.append(envelope_id) or "voided")
+    voided, reasons = [], {}
+    monkeypatch.setattr(envelopes, "void_envelope", lambda env, envelope_id, *, reason, timeout=15: voided.append(
+        envelope_id) or reasons.__setitem__(envelope_id, reason) or "voided")
 
     def run(scenario, *, counted=True):
         async def go():
@@ -88,7 +88,7 @@ def minor(mongo_url, _require_mongo, ds, monkeypatch):  # noqa: F811
                 await client.drop_database(db.name)
                 client.close()
         asyncio.run(go())
-    run.voided = voided
+    run.voided, run.void_reasons = voided, reasons   # the reason DocuSign would show, by envelope
     return run
 
 
@@ -2265,3 +2265,41 @@ def test_the_hourly_signed_copy_retry_also_runs_the_guardian_copy_sweep():
     assert swept < loop.index("await asyncio.sleep(60 * 60)"), loop
     spec = next(j for j in background_jobs.JOBS if j.name == "docusign_signed_copy_retry")
     assert "guardian" in spec.purpose and "webhook" in spec.purpose, spec.purpose
+
+
+
+# ------------------------------------------------------------------ the independent review of round 5 (to 42633b36)
+
+NOT_COUNTED_EVENT = "document_request.guardian_signature_not_counted"
+
+
+async def told_not_counted(db, uid):
+    return await db.notifications.count_documents({"user_id": uid, "event_type": NOT_COUNTED_EVENT})
+
+
+@pytest.mark.parametrize("ended", ["closed_unsubstantiated", "restored_by_a_lead"])
+def test_a_guardian_whose_signature_fell_in_a_withholding_is_never_told_and_staff_are_flagged(minor, ended):
+    # The independent review of round 5 on #2117, finding 1: a signature that falls in a withholding period doesn't
+    # count, but once the guardian was no longer withheld (the report closed, or a lead restored them), the next settle
+    # told them "signature not counted ... you are not currently a verified guardian": false, and dated by when they
+    # were let back in. Such a guardian is never told; staff are flagged as for any signature that doesn't count.
+    async def scenario(db, as_):
+        await db.safeguarding_reports.insert_one(_report("r1", 2))   # withholds mom from Dec 2
+        await sign_copy(db, "req-1", "mom", "2026-12-03T10:00:00+00:00")
+        assert await told_not_counted(db, "mom") == 0   # withheld now
+        at = (lambda day: f"2026-12-{day:02d}T09:00:00+00:00")
+        await db.safeguarding_reports.update_one({"id": "r1"}, {"$set": {
+            "status": "closed", "closed_at": at(5),
+            **({"outcome": "unsubstantiated"} if ended == "closed_unsubstantiated" else
+               {"outcome": "substantiated", "guardian_restored_at": at(10)})}})
+        dad_copy = fanout.child_id("req-1", "dad")
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
+        assert await told_not_counted(db, "mom") == 0   # no longer withheld, and still never told
+        await db[REQUESTS].update_one({"id": dad_copy}, {"$set": {"status": "declined", "local_status": "declined"}})
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert fanout.CONSENT_FIELD not in parent, parent
+        assert (parent.get("guardian_attention"), parent.get("provider_attention")) == (
+            "signed_without_current_guardian_link", True), parent   # staff decide, as for any copy not counted
+        assert await told_not_counted(db, "mom") == 0
+    minor(scenario, counted=False)

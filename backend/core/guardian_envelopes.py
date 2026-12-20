@@ -754,10 +754,15 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
                   and r.get("local_status") not in TERMINAL]
     periods = await _withholding_periods(db, parent) if signed or found_open else {}
     unread = {r["id"] for r in signed + found_open} if periods is None else set()
+    # Not counted because of a withholding, now or past: its guardian is never told (whatever their standing now, a
+    # notice would say something false and date when they were let back in), and staff decide, as for any signature
+    # that doesn't count (the independent review of round 5 on #2117, finding 1).
+    withheld_signed = set()
     for r in signed if periods else ():
         gid = str(r.get("guardian_user_id") or "")
         if gid in periods and not _outside_withholding(_docusign_completed_at(r), periods[gid]):
             not_counted.add(r["id"])   # signed while withheld, or not known to have been outside every withholding
+            withheld_signed.add(r["id"])
     withheld_found = [r for r in found_open if periods and any(
         not p.get("ended") for p in periods.get(str(r.get("guardian_user_id") or ""), []))]
     for r in withheld_found:
@@ -829,8 +834,8 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
             write["$unset"] = {WITHHELD_CHECK: ""}
         if write:
             await db[collection].update_one({"id": row["id"], "barn_id": barn_id}, write)
-    if not_counted:
-        await _notify(db, user_ids=[r.get("guardian_user_id") for r in rows if r["id"] in not_counted
+    if not_counted - withheld_signed:
+        await _notify(db, user_ids=[r.get("guardian_user_id") for r in rows if r["id"] in not_counted - withheld_signed
                                     and r["id"] != (parent.get(CONSENT_FIELD) or {}).get("row_id")], parent=parent,
                       event="guardian_signature_not_counted",
                       title=f"{parent.get('display_name') or 'An agreement'}: signature not counted",
