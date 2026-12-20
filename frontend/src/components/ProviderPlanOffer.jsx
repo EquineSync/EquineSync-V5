@@ -17,7 +17,7 @@ import { storeBillingAvailable } from "../native/storeBilling";
 import { checkoutableCycles, formatCents, priceCentsForCycle, CYCLE_SENTENCE, CYCLE_SUFFIX } from "../lib/subscriptionBilling";
 
 export const PROVIDER_PLAN = "service_provider_premium";
-// Where a provider chooses the Provider plan (the sidebar's "Membership").
+// Where a provider chooses the Provider plan (the sidebar's "My Membership").
 export const PROVIDER_PLAN_PATH = "/billing/subscription";
 
 // Lead's ruling of 9 Dec 2026: no screen offers a web plan purchase that POST /subscriptions/checkout would refuse

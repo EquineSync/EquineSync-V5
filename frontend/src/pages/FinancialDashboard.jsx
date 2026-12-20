@@ -58,7 +58,7 @@ function ScopedFinancialDashboard() {
   const report = snapshot?.report;
   const withheld = !permitted || locked || report?.status === "not_authorized";
   return <div data-testid="financial-dashboard-page">
-    <PageHeader eyebrow="Financial" title="Financial Dashboard" subtitle="Issued service amounts, remaining balances, recorded adjustments and expenses."
+    <PageHeader eyebrow="Financial" title="Money Summary" subtitle="Issued service amounts, remaining balances, recorded adjustments and expenses."
       action={<button onClick={load} disabled={withheld || loading} className="btn-secondary inline-flex items-center gap-2" data-testid="financial-dashboard-refresh"><RefreshCw className="w-4 h-4" /> Refresh</button>} />
     {withheld ? <Card hover={false}>Financial reports are unavailable in this account or facility context.</Card>
       : loading ? <Card hover={false}>Loading financial dashboard...</Card>

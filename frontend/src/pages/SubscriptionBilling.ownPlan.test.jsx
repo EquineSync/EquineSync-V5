@@ -731,7 +731,7 @@ describe("a paid Stripe plan in force", () => {
     expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
     expect(screen.queryByTestId("plan-cta-trainer_no_lesson")).not.toBeInTheDocument();
     expect(screen.getByTestId("subscription-plan-in-force-note").textContent).toBe(
-      "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the Subscription page. "
+      "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the My Membership page. "
       + "If that button is not shown, or to change to a different plan, contact support@equine-sync.com.");
   });
 

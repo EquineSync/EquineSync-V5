@@ -206,12 +206,12 @@ test.each([["trainer", true], ["groom", true], ["trainer", false], ["groom", und
 });
 
 
-// 13 Nov 2026: whoever can hold a plan of their own reaches it from the menu (Membership). A minor never does, and a
+// 13 Nov 2026: whoever can hold a plan of their own reaches it from the menu (My Membership). A minor never does, and a
 // rider whose age is not on record is not read as an adult for it (lib/billingAccess.riderAgeUnknown).
 const membership = (user) => getRoleNavigation(user).flatMap((g) => g.items).filter((i) => i.to === "/billing/subscription");
 
-test.each(["trainer", "service_provider", "veterinarian", "farrier"])("an adult %s reaches Membership from the menu", (role) => {
-  expect(membership({ role, minor_status: "adult" })).toEqual([expect.objectContaining({ label: "Membership" })]);
+test.each(["trainer", "service_provider", "veterinarian", "farrier"])("an adult %s reaches My Membership from the menu", (role) => {
+  expect(membership({ role, minor_status: "adult" })).toEqual([expect.objectContaining({ label: "My Membership" })]);
   expect(membership({ role })).toHaveLength(1);   // no age fields on these roles reads as adult, as before
 });
 

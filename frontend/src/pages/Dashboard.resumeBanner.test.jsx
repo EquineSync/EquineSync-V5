@@ -32,11 +32,11 @@ test.each([["past_due", "Your membership is Payment past due."], ["canceled", "Y
     expect(cta).toHaveAttribute("href", "/billing/subscription");
     if (status === "incomplete_expired") {
       // Nothing of an expired checkout is a membership, or is there to resume or to keep (the lead, 17 Nov 2026).
-      expect(banner).toHaveTextContent("No plan started. Start a new checkout on the Subscription page.");
+      expect(banner).toHaveTextContent("No plan started. Start a new checkout on the My Membership page.");
       expect(cta).toHaveTextContent("Choose a plan");
       expect(banner.textContent).not.toMatch(/membership|resume|keep your/i);
     } else {
-      expect(banner).toHaveTextContent("Resume from the Subscription page to keep your facility features.");
+      expect(banner).toHaveTextContent("Resume from the My Membership page to keep your facility features.");
       expect(cta).toHaveTextContent("Resume membership");
     }
   });
@@ -51,8 +51,8 @@ test("a plan in good standing shows no banner", async () => {
   expect(container.textContent).not.toContain("membership is");
 });
 
-// Inside the app the Subscription page starts no Checkout, so the banner does not send people there for one.
-test("inside the app, an expired checkout's banner says what happened and opens the Subscription page", async () => {
+// Inside the app the My Membership page starts no Checkout, so the banner does not send people there for one.
+test("inside the app, an expired checkout's banner says what happened and opens the My Membership page", async () => {
   mockNative = true;
   api.get.mockResolvedValue({ data: { subscription: { plan_tier_code: "starter_barn", status: "incomplete_expired" } } });
   render(view());
@@ -60,6 +60,6 @@ test("inside the app, an expired checkout's banner says what happened and opens 
   expect(banner).toHaveTextContent("Your checkout expired.");
   expect(banner).toHaveTextContent("No plan started.");
   expect(banner.textContent).not.toMatch(/start a new checkout|choose a plan|resume|membership/i);
-  expect(screen.getByTestId("dashboard-resume-cta")).toHaveTextContent("Open Subscription");
+  expect(screen.getByTestId("dashboard-resume-cta")).toHaveTextContent("Open My Membership");
   expect(screen.getByTestId("dashboard-resume-cta")).toHaveAttribute("href", "/billing/subscription");
 });

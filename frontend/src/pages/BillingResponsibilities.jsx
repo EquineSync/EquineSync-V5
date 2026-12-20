@@ -98,7 +98,7 @@ function ResponsibilitiesWorkspace() {
   const input = "block w-full border rounded px-3 py-2 mt-1";
   if (revokeEditor.locked) return <p>Protected billing inputs are locked. Reopen after signing in.</p>;
   return <main className="max-w-4xl mx-auto p-6">
-    <h1 className="font-display text-3xl"><FeatureHomeTitle>Billing responsibilities</FeatureHomeTitle></h1>
+    <h1 className="font-display text-3xl"><FeatureHomeTitle>Who Pays</FeatureHomeTitle></h1>
     <Link to="/billing" className="inline-block my-3">Back to invoice management</Link>
     <p>Record a reviewed facility agreement, then the designated adult accepts it in My bills before it can be used. These responsibilities cover services billed by this facility.</p>
     {error && <div role="alert" className="my-4"><p>{error}</p>{!current && <button className="btn-secondary" onClick={() => setAttempt((v) => v + 1)}>Try again</button>}</div>}

@@ -441,7 +441,7 @@ export const ROLES = {
           {
             title: "Your account",
             points: [
-              "A membership of your own", // RIDER_NAVIGATION "Membership", OWN_PLAN_ROLES includes rider
+              "A membership of your own", // RIDER_NAVIGATION "My Membership", OWN_PLAN_ROLES includes rider
               "One account, even if you also own a horse or teach", // landing FEATURE_GROUPS account
             ],
           },

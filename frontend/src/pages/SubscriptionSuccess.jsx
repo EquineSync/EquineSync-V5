@@ -68,7 +68,7 @@ export default function SubscriptionSuccess() {
 
   // The plan catalog, read once, for the plan's name: the subscription carries only the plan's code
   // ("starter_barn"), which is not something to show a customer (rehearsal finding R-1, 16 Nov 2026). The same list
-  // the Subscription page reads. A refused or failed read leaves no name, and the page then says "subscribed".
+  // the My Membership page reads. A refused or failed read leaves no name, and the page then says "subscribed".
   // The page waits for this read to finish, either way, before it shows its heading: with the plan already known the
   // heading said "You're subscribed" and then changed to the plan's name a moment later (lead's review of #1542).
   // (A plan that arrives on a later poll, after the webhook, still changes the heading: that is what the poll is
@@ -118,7 +118,7 @@ export default function SubscriptionSuccess() {
             </div>
             <p className="text-[15px] text-equine-inkMuted leading-relaxed">
               {sub
-                ? "Your plan is active. Manage payment methods, cycle, and cancellation any time from the Subscription page."
+                ? "Your plan is active. Manage payment methods, cycle, and cancellation any time from the My Membership page."
                 : "We\u2019re still confirming the final details with Stripe \u2014 this usually takes a few seconds. You can keep using the app meanwhile."}
             </p>
             {status && (

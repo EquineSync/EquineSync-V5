@@ -192,15 +192,15 @@ class CheckoutBody(BaseModel):
 # nothing ended the first: both billed, and the app stopped showing the first. How a change of plan should work is
 # the founder's (item 21x: Stripe's portal, 14 Nov 2026), but whether the portal offers a change of plan is a Dashboard
 # setting nobody has confirmed, so these words say only what is true of today's code: a change of plan goes to
-# support. THE ONE SENTENCE: the Subscription page shows the same words (frontend/src/lib/subscriptionBilling.js,
+# support. THE ONE SENTENCE: the My Membership page shows the same words (frontend/src/lib/subscriptionBilling.js,
 # PLAN_IN_FORCE_NOTE), and tests/test_checkout_one_in_flight.py holds the two equal. Change both together.
 PLAN_IN_FORCE = {
     "code": "plan_already_in_force",
-    # It names the page by its own title ("Subscription", /billing/subscription; "the Billing page" is another page,
+    # It names the page by its own title ("My Membership", /billing/subscription; "the Billing page" is another page,
     # /billing), and it is true where no Manage in Stripe button is shown: inside the native app, and for an account
     # that has lost its pointer to the plan (independent review, 15 Nov 2026).
     "message": "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage "
-               "in Stripe on the Subscription page. If that button is not shown, or to change to a different plan, "
+               "in Stripe on the My Membership page. If that button is not shown, or to change to a different plan, "
                "contact support@equine-sync.com.",
 }
 # What the page said this Checkout does today is no longer so (another tab completed a trial Checkout since it loaded).
