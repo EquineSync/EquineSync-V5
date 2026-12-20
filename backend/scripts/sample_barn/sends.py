@@ -106,7 +106,8 @@ def quiet_environment(env: MutableMapping[str, str]) -> List[str]:
             if env.get(name):
                 blanked.append(name)
             env[name] = ""
-    for name in ("RESEND_API_KEY", "STRIPE_API_KEY", "OPENAI_API_KEY", "SENTRY_DSN", "TWILIO_SMS_ENABLED"):
+    for name in ("RESEND_API_KEY", "STRIPE_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "SENTRY_DSN",
+                 "TWILIO_SMS_ENABLED"):
         env.setdefault(name, "")     # set and empty, so a settings file cannot supply one later
     return blanked
 
@@ -139,6 +140,15 @@ def _outbound_paths() -> List[tuple]:
         import httpx
         paths.append((httpx.HTTPTransport, "handle_request", "httpx", False))
         paths.append((httpx.AsyncHTTPTransport, "handle_async_request", "httpx (async)", True))
+    except ImportError:
+        pass
+    try:
+        # httpx2 (the AI assistant's SDK runs on it, and starlette's TestClient builds on it once it is installed) has
+        # transports of its own, which the httpx ones above do not cover. The TestClient's in-process transport is
+        # neither, so the seed still reaches the app's routes.
+        import httpx2
+        paths.append((httpx2.HTTPTransport, "handle_request", "httpx2", False))
+        paths.append((httpx2.AsyncHTTPTransport, "handle_async_request", "httpx2 (async)", True))
     except ImportError:
         pass
     try:

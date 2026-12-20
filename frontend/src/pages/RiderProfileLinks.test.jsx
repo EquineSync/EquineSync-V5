@@ -151,7 +151,7 @@ test.each([401, 403])("later rider-page refusal %s hides previously loaded rider
   await nextPage.refuse(status);
   expect(screen.queryByText("Riley")).toBeNull();
   expect(screen.queryByRole("button", { name: "More rider records" })).toBeNull();
-  expect(screen.queryByRole("heading", { name: "Rider profile links" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Rider Profile Links" })).toBeNull();
   if (status === 401) {
     expect(screen.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", "/login");
   } else {
@@ -176,7 +176,7 @@ test("later chooser refusal removes the loaded student names and draft controls"
   expect(screen.queryByRole("option", { name: /^Avery Student/ })).toBeNull();
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(screen.queryByRole("button", { name: "Save link" })).toBeNull();
-  expect(screen.queryByRole("heading", { name: "Rider profile links" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Rider Profile Links" })).toBeNull();
   expect(screen.getByText("Permission needed.")).toBeInTheDocument();
   expect(api.put).not.toHaveBeenCalled();
 });

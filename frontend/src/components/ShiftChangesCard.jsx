@@ -12,7 +12,7 @@ export default function ShiftChangesCard() {
   if (!offered || unavailable) return null;
   return (
     <section className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-2 mb-6" data-testid="shift-changes">
-      <div className="label-eyebrow-muted">Feed and turnout changes (AI summary, optional)</div>
+      <div className="label-eyebrow-muted">Feed & Turnout</div>
       <CitedSummary kind="shift-changes" prepareLabel="Summarise the changes" onUnavailable={hide}
         describe={(ctx) => `A private list of the recorded feed, hay and turnout changes since ${ctx.scope?.barn_day || "yesterday"}.`} />
     </section>

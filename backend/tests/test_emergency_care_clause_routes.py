@@ -747,7 +747,7 @@ def test_a_membership_read_that_fails_is_raised_never_read_as_none(client, world
             raise RuntimeError("memberships unreadable")
         return []
 
-    monkeypatch.setattr(active_barn, "_other_memberships", unreadable)
+    monkeypatch.setattr(active_barn, "other_memberships", unreadable)
     with pytest.raises(RuntimeError, match="memberships unreadable"):
         client.get("/api/emergency-care-clause/to-approve", headers=world["owner"])
 

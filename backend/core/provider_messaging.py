@@ -60,10 +60,10 @@ async def _memberships_elsewhere(db, user_id: Optional[str], home_barn_id: Optio
     """This person's active facility memberships outside their home barn, one
     per barn, chosen as core.active_barn chooses them (never the users-mirror
     row; a row's barn_id before its account_id; a current role)."""
-    from core.active_barn import _other_memberships
+    from core.active_barn import other_memberships
     if not user_id:
         return []
-    return await _other_memberships(db, {"id": user_id, "barn_id": home_barn_id})
+    return await other_memberships(db, {"id": user_id, "barn_id": home_barn_id})
 
 
 async def members_of_barn(db, user_ids, barn_id: Optional[str]) -> set:

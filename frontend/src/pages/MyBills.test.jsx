@@ -205,7 +205,7 @@ test.each(["confirmation_required", "age_endpoint_failure", "malformed_age_respo
   const paths = api.get.mock.calls.map(([path]) => path);
   expect(paths).toEqual(expect.arrayContaining(["/billing/my-invoices", "/billing/my-provider-invoices", "/billing/my-package-purchases"]));
   expect(paths).not.toContain("/billing/trainer-invoices"); expect(paths).not.toContain("/billing/my-history");
-  expect(screen.queryByRole("link", { name: "Trainer agreements" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Trainer Agreements" })).not.toBeInTheDocument();
 });
 
 test("an explicit unknown-age owner receives review guidance, without self-confirmation or financial access", async () => {
@@ -236,7 +236,7 @@ test.each(["confirmation_required", "unavailable", "age_endpoint_failure"])("an 
   const paths = api.get.mock.calls.map(([path]) => path);
   expect(paths).not.toContain("/billing/trainer-invoices");
   expect(paths).not.toContain("/billing/my-invoices");
-  expect(screen.queryByRole("link", { name: "Trainer agreements" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Trainer Agreements" })).not.toBeInTheDocument();
 });
 
 test("confirmed billing eligibility opens authorized ordinary billing but does not invent agreement or history grants", async () => {
@@ -246,7 +246,7 @@ test("confirmed billing eligibility opens authorized ordinary billing but does n
     : url === "/billing/capabilities" ? { my_bills: true, trainer_agreements: false, trainer_invoices: true, historical_bills: false } : [] }));
   render(view());
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/billing/trainer-invoices", expect.any(Object)));
-  expect(screen.queryByRole("link", { name: "Trainer agreements" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Trainer Agreements" })).not.toBeInTheDocument();
   expect(api.get.mock.calls.map(([path]) => path)).not.toContain("/billing/my-history");
   expect(mockUser.minor_status).toBeUndefined();
 });

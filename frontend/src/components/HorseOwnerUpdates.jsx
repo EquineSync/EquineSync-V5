@@ -194,6 +194,14 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
                 </div>
 
                 <p className="text-[15px] leading-relaxed whitespace-pre-line">{u.body}</p>
+                {/* FF-11-R005: the note a reviewer left when sending this update back, for whoever edits the draft. */}
+                {u.status === "draft" && u.review_note && (
+                  <div className="mt-3 rounded-lg bg-equine-soft border border-equine-steel/30 px-3 py-2 text-sm text-equine-ink"
+                    data-testid={`owner-update-review-note-${u.id}`}>
+                    <p className="font-medium">Changes Requested</p>
+                    <p className="whitespace-pre-line break-words">{u.review_note}</p>
+                  </div>
+                )}
                 {u.status === "draft" && !retained.items.some(old => old.id === u.id) && <OwnerUpdateEditor key={`${u.id}:${u.updated_at}`} horseId={horseId} update={u} onOpenChange={open => setEditing(old => ({ ...old, [u.id]: open }))} onSuccess={load} />}
 
                 {u.status === "draft" && !editing[u.id] && !retained.items.some(old => old.id === u.id) && (

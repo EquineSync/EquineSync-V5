@@ -52,7 +52,7 @@ export default function ReviewDelegatesCard({ className = "" }) {
   if (!people) return failed || null;
   return (
     <section className={`equine-card p-6 ${className}`} data-testid="review-delegates">
-      <h2 className="text-base text-equine-ink">Who reviews horse documents</h2>
+      <h2 className="text-base text-equine-ink">Document Reviewers</h2>
       <p className="mt-1 text-sm text-equine-inkMuted">
         These people can accept uploaded documents on the horses whose owner has allowed it.
       </p>

@@ -290,7 +290,7 @@ describe('the Care notices link',()=>{
     mockUser={id:'someone',role,barn_id:'barn'};
     await show();
     expect(screen.queryByTestId('today-care-notices-link')).not.toBeInTheDocument();
-    expect(screen.queryByText('Care notices')).not.toBeInTheDocument();
+    expect(screen.queryByText('Care Notices')).not.toBeInTheDocument();
   });
   // The /today route never mounts Today for these roles (App.js); were it reached, the server refuses them the board
   // (task_engine.today_view: barn_scope.require_barn_staff, 403 "Barn staff only"), and still no link or move shows.
@@ -300,7 +300,7 @@ describe('the Care notices link',()=>{
     await act(async()=>{render(<MemoryRouter><Today/></MemoryRouter>);});
     await waitFor(()=>expect(todayReads).toBeGreaterThan(0));
     expect(screen.queryByTestId('today-care-notices-link')).not.toBeInTheDocument();
-    expect(screen.queryByText('Care notices')).not.toBeInTheDocument();
+    expect(screen.queryByText('Care Notices')).not.toBeInTheDocument();
     expect(screen.queryByTestId('reassign-hay-open')).not.toBeInTheDocument();
   });
 });

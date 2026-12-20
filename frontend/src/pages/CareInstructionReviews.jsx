@@ -178,7 +178,7 @@ export function InstructionReviewsPage() {
   const done = (text) => { setMessage((m) => ({ text, n: m.n + 1 })); reload(); };
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="instruction-reviews-page">
-      <Header eyebrow="Care" title="Changed care instructions" />
+      <Header eyebrow="Care" title="Changed Care Instructions" />
       <p className="text-equine-inkMuted text-sm">
         When a horse you care for has its instructions changed, read what changed and record that you have read it.
         A shift handoff does not count as this review. An urgent change must be reviewed before you mark that
@@ -233,7 +233,7 @@ export function InstructionReviewStatus() {
       ) : null}
       {(data?.history || []).length ? (
         <section className={card}>
-          <div className="label-eyebrow">Recent changes</div>
+          <div className="label-eyebrow">Recent Changes</div>
           <ChangeList changes={data.history} />
         </section>
       ) : null}

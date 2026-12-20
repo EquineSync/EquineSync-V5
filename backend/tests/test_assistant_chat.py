@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 import json
 import logging
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -30,6 +31,48 @@ NOW = datetime(2026, 12, 20, 17, 0, tzinfo=timezone.utc)   # 10:00 in the barn (
 QUESTION = "What does Hay eat?"
 USAGE = {"input_tokens": 1200, "output_tokens": 300, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 200}
 BACKEND = Path(__file__).resolve().parents[1]
+
+
+# --- the SDK's loggers, put back after each test -------------------------------------------------------------------
+
+def _sdk_logger_names():
+    prefixes = tuple(f"{name}." for name in provider.SDK_LOGGERS)
+    return [*provider.SDK_LOGGERS, *(name for name in list(logging.root.manager.loggerDict) if name.startswith(prefixes))]
+
+
+@contextmanager
+def _sdk_logger_levels_kept():
+    """Every SDK logger leaves the block at the level it had when the block began; one first made inside it, at
+    NOTSET, as it would have been made."""
+    before = {name: logging.getLogger(name).level for name in _sdk_logger_names()}
+    try:
+        yield
+    finally:
+        for name in _sdk_logger_names():
+            logging.getLogger(name).setLevel(before.get(name, logging.NOTSET))
+
+
+@pytest.fixture(autouse=True)
+def _sdk_loggers_put_back():
+    """Every provider.client() runs provider.quiet_sdk_loggers(), which sets the SDK's loggers (anthropic, httpx2 and
+    httpcore2, with their children) to WARNING for the rest of the process. httpx2 is also what starlette's TestClient
+    runs on once it is installed, so a test in another file that reads its log lines would pass or fail by whether a
+    test here ran first. Each test here puts the levels back (step 1c)."""
+    with _sdk_logger_levels_kept():
+        yield
+
+
+def test_the_sdk_logger_levels_a_test_changes_are_put_back():
+    parent, child = logging.getLogger("httpx2"), "httpx2._test_assistant_chat_child"
+    parent.setLevel(logging.INFO)
+    try:
+        with _sdk_logger_levels_kept():
+            logging.getLogger(child)            # a logger made inside the block
+            provider.quiet_sdk_loggers()
+            assert parent.level == logging.WARNING and logging.getLogger(child).level == logging.WARNING
+        assert parent.level == logging.INFO and logging.getLogger(child).level == logging.NOTSET
+    finally:
+        parent.setLevel(logging.NOTSET)
 
 
 # --- the provider, from a script ----------------------------------------------------------------------------------
@@ -413,7 +456,7 @@ def test_a_membership_read_that_fails_is_a_server_error_before_anything_is_reser
         if strict:
             raise RuntimeError("the memberships read failed")
         return []
-    monkeypatch.setattr(active_barn, "_other_memberships", flaky)
+    monkeypatch.setattr(active_barn, "other_memberships", flaky)
     with pytest.raises(RuntimeError, match="memberships read failed"):
         ask(client, uid="legacy_flaky", role="horse_owner", barn_id="primary")
     assert counts(barn) == {} and model.requests == []

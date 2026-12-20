@@ -1,5 +1,5 @@
-// FF-07-R009: Trainer agreements is a feature home, so a dashboard records it as an origin. Its "Back to Home" link goes
-// back, not forward: the dashboard must not then offer Back to Trainer agreements.
+// FF-07-R009: Trainer Agreements is a feature home, so a dashboard records it as an origin. Its "Back to Home" link goes
+// back, not forward: the dashboard must not then offer Back to Trainer Agreements.
 import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
@@ -21,7 +21,7 @@ beforeEach(() => {
   api.get.mockImplementation(async () => ({ data: workspace }));
 });
 
-test("Back to Home leaves Home with no Back to Trainer agreements", async () => {
+test("Back to Home leaves Home with no Back to Trainer Agreements", async () => {
   render(
     <MemoryRouter initialEntries={["/dashboard/trainer"]}>
       <NavigationOriginTracker identity="trainer:trainer" />
@@ -32,7 +32,7 @@ test("Back to Home leaves Home with no Back to Trainer agreements", async () => 
     </MemoryRouter>,
   );
   fireEvent.click(screen.getByText("Open agreements"));
-  await screen.findByText("Recorded agreements");
+  await screen.findByText("Recorded Agreements");
   fireEvent.click(screen.getByRole("link", { name: "Back to Home" }));
   expect(await screen.findByText("Trainer Home")).toBeInTheDocument();
   expect(screen.queryByTestId("app-back")).not.toBeInTheDocument();
