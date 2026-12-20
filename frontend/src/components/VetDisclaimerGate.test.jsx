@@ -1,5 +1,6 @@
 // #1588: the Authorization Record shows only after its disclaimer is agreed. The server says which text is due; the
-// pop-up shows all of it, needs the box before Agree, and can't be dismissed (the other way out is leaving the page).
+// pop-up shows all of it and needs the box before Agree. It opens from Read and Agree and has Close; with `auto` on it
+// opens by itself and can't be dismissed (the other way out is leaving the page).
 import React from "react";
 const mockExecute = jest.fn();
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: () => ({

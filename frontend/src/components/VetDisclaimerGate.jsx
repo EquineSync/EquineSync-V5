@@ -2,8 +2,8 @@
 // full text the first time, the short notice every 30 days, the full text again after 180 days (the server decides,
 // backend/core/vet_authorization_disclaimer.py). While a text is due nothing opens by itself, so the rest of the page
 // stays in use (the owner's card, an incident): the record's place shows that it is hidden, with a button that opens a
-// pop-up with every word of the text. The box must be ticked before Agree, which records the agreement and closes it;
-// Close keeps the record hidden and the rest of the page in use.
+// pop-up with every word of the text. The box must be ticked before Agree, which records the agreement and closes it
+// (or shows the next text, if another is still due); Close keeps the record hidden and the rest of the page in use.
 // With `auto` on, which no page sets now, the same pop-up opens over the page by itself and can't be dismissed: the
 // other way out is to leave the page, and the record stays hidden until the person agrees.
 // The status is read each time a page with the record opens. A read that fails, or a reply that can't be read, keeps
