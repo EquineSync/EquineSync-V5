@@ -176,6 +176,24 @@ def test_fourteen_days_before_the_end_the_holder_is_told_in_app_and_by_email_onc
     on_mongo(scenario)
 
 
+def test_with_plan_names_on_the_notice_and_the_billing_page_name_the_trainer_plan_by_its_new_name(on_mongo, monkeypatch):
+    """PR G: FINANCE_FEATURES=plan_names renames the three trainer plans wherever the app names one, here too."""
+    monkeypatch.setenv("FINANCE_FEATURES", "free_period,plan_names")
+
+    async def scenario(db, api):
+        row_id, user_id = await set_up(db, api)
+        await pass_at(db, api, END - timedelta(days=14) + MINUTE)
+        [message] = await notice_mail(api)
+        assert f"Hello Robin Trainer, your free Trainer plan ends on {END_WORDS}." in message["html"]
+        assert "Lesson Program" not in message["html"]
+        words = (f"Your free Trainer plan ends on {END_WORDS}. Choose a plan on the Billing page before then to keep "
+                 "adding and changing things.")
+        [notice] = await holder_notifications(db, user_id)
+        assert notice["summary"] == words
+        assert (await as_holder(db, api, user_id))["free_period_notice"] == {"state": "ending", "message": words}
+    on_mongo(scenario)
+
+
 def test_three_days_before_the_end_the_second_notice_goes_once(on_mongo):
     async def scenario(db, api):
         _, user_id = await set_up(db, api)

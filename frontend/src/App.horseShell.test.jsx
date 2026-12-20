@@ -1,6 +1,6 @@
-// FF-01-R006 (c)(f): the owner's horse page and a shared ledger open inside the signed-in app, so whoever opens one has
-// the app's page area and their own role's menu around it, as on the other pages in the app's shell. Each route keeps
-// its own role list, and the shared ledger page still decides what it shows from the server's answer.
+// FF-01-R006 (c)(f): the owner's horse page, a shared ledger and Horse Transfers open inside the signed-in app, so whoever
+// opens one has the app's page area and their own role's menu around it, as on the other pages in the app's shell. Each
+// route keeps its own role list, and the shared ledger page still decides what it shows from the server's answer.
 import React from "react";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import { useAuth } from "./context/AuthContext";
@@ -75,6 +75,28 @@ test.each([["veterinarian", "Provider"], ["horse_owner", "My Horse"]])(
     expect(answer.closest("main")).not.toBeNull();
     expect((await menuGroup(group)).length).toBeGreaterThan(0);
   });
+
+// Horse Transfers is linked from five role menus (roleNavigation.js), and a veterinarian, whose menu doesn't link it, is
+// let in too. The page itself renders: its read is refused offline here, and it says so inside the app.
+test.each([["horse_owner", "My Horse"], ["parent", "Guardian"], ["barn_manager", "Manager"], ["veterinarian", "Provider"]])(
+  "a %s opening Horse Transfers sees it inside the app, with their own menu", async (role, group) => {
+    signIn(role);
+    open("/horse-transfers");
+    const page = await screen.findByTestId("horse-transfers-page");
+    expect(page).toHaveTextContent("Transfers couldn't be loaded.");
+    expect(page.closest("main")).not.toBeNull();                          // the app's page area holds it
+    expect(screen.getAllByRole("main")).toHaveLength(1);                     // and the page adds no main landmark
+    expect((await menuGroup(group)).length).toBeGreaterThan(0);
+  });
+
+test("one horse's transfers open inside the app too", async () => {
+  signIn("horse_owner");
+  open("/horse-transfers?horse_id=h1");
+  const page = await screen.findByTestId("horse-transfers-page");
+  expect(api.get.mock.calls.some(([path, config]) => path === "/horse-transfers/pending" && config?.params?.horse_id === "h1"))
+    .toBe(true);
+  expect(page.closest("main")).not.toBeNull();
+});
 
 // The shell's page area fades in. Holding the fade's last frame ("both") kept a transform on it, which made it the
 // containing block of every fixed drawer inside it, so a drawer sat in the scrolled area, out of view.

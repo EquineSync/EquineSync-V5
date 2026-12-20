@@ -13,7 +13,7 @@ from core import safeguarding as sg
 from core import emergency_vet_lists as vet_lists
 from core import vet_authorization_disclaimer as disclaimer
 from core.client_ip import client_ip
-from core.horse_documents import VIEWER_OWNER, VIEWER_PROVIDER, resolve_horse_for_reader
+from core.horse_documents import VIEWER_OWNER, VIEWER_PROVIDER, emergency_record_reader, resolve_horse_for_reader
 from core.leasee_grants import is_owner_of
 
 
@@ -99,7 +99,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horses/{horse_id}/emergency-authorization")
     async def read_emergency_authorization(horse_id: str, user=Depends(get_current_user)):
-        horse, viewer = await resolve_horse_for_reader(db, user, horse_id)
+        # Its readers' one rule, which every horse answer carrying the record follows too (routes/horses.py).
+        horse, viewer = await emergency_record_reader(db, user, horse_id)
         from core.emergency_vet_record import end_by_recorded_changes
         horse = await end_by_recorded_changes(db, horse)
         view = {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": viewer == VIEWER_OWNER,
