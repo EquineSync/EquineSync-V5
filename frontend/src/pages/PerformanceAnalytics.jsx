@@ -100,7 +100,7 @@ export default function PerformanceAnalytics() {
     <div data-testid="performance-analytics-page">
       <PageHeader
         eyebrow="Training"
-        title="Performance Analytics"
+        title="Training Summary"
         subtitle="Trainer workload, horse progress signals, goal status, competition inputs, ride metrics, and performance trend summaries."
         action={
           <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="performance-refresh">

@@ -1,4 +1,4 @@
-// FF-16-R008: the Rider assessments menu entry sits beside the Training Log for the barn's
+// FF-16-R008: the Rider assessments menu entry sits beside Training Sessions for the barn's
 // trainers and management, and only where the server's rubric answers (switch on).
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -28,7 +28,7 @@ const asked = () => api.get.mock.calls.filter(([url]) => url === "/rider-rubric"
 
 beforeEach(() => { jest.clearAllMocks(); resetRiderAssessmentsAvailable(); window.localStorage.clear(); });
 
-test.each(["admin", "barn_owner", "barn_manager", "trainer"])("%s sees Rider assessments right after the Training Log", async (role) => {
+test.each(["admin", "barn_owner", "barn_manager", "trainer"])("%s sees Rider assessments right after Training Sessions", async (role) => {
   mockActor = { id: `synthetic-${role}`, role, barn_id: "barn" };
   serve(RUBRIC);
   draw();
@@ -52,7 +52,7 @@ test.each([404, 403])("a %s means no entry, and a remount (the phone drawer) doe
   draw();
   openMenu();
   await settle();
-  await screen.findByRole("link", { name: "Training Log" });
+  await screen.findByRole("link", { name: "Training Sessions" });
   expect(screen.queryByRole("link", { name: "Rider assessments" })).not.toBeInTheDocument();
   expect(asked()).toBe(1);
 });
@@ -140,17 +140,17 @@ test("a network failure is asked again on the next mount, not remembered", async
   expect(asked()).toBe(2);
 });
 
-test("the entry goes into the first section with a Training Log, once", () => {
+test("the entry goes into the first section with Training Sessions, once", () => {
   const sections = [
     { label: "Daily", items: [{ to: "/today", label: "Today" }] },
-    { label: "Trainer", items: [{ to: "/lessons", label: "Lessons" }, { to: "/training", label: "Training Log" }, { to: "/riders", label: "Riders" }] },
-    { label: "Program", items: [{ to: "/training", label: "Training Log" }] },
+    { label: "Trainer", items: [{ to: "/lessons", label: "Lessons" }, { to: "/training", label: "Training Sessions" }, { to: "/riders", label: "Riders" }] },
+    { label: "Program", items: [{ to: "/training", label: "Training Sessions" }] },
   ];
   const shown = withRiderAssessments(sections, true);
   expect(shown[1].items.map((item) => item.to)).toEqual(["/lessons", "/training", "/rider-assessments", "/riders"]);
   expect(shown[2]).toBe(sections[2]);
   expect(withRiderAssessments(shown, true)).toBe(shown);  // already there
   expect(withRiderAssessments(sections, false)).toBe(sections);
-  expect(withRiderAssessments([sections[0]], true)).toEqual([sections[0]]);  // no Training Log, no entry
+  expect(withRiderAssessments([sections[0]], true)).toEqual([sections[0]]);  // no Training Sessions, no entry
   expect(RIDER_ASSESSMENTS_ITEM).toEqual({ to: "/rider-assessments", label: "Rider assessments", icon: "clipboard" });
 });
