@@ -518,5 +518,7 @@ test("a command the queue already finished with is retired, and sending it again
 
 test("unreadable queue storage answers not retired, rather than throwing into the drawer", () => {
   wq.__setStorageForTests(() => null);
-  expect(wq.retired("held-check-2")).toBe(false);
+  let answer;
+  expect(() => { answer = wq.retired("held-check-2"); }).not.toThrow();
+  expect(answer).toBe(false);
 });
