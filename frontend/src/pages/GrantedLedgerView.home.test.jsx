@@ -88,10 +88,11 @@ test("a provider, who has no horse page of their own, gets no guessed link even 
   expect(screen.queryByTestId("app-back")).toBeNull();
 });
 
-// FF-07-R009 (i): a provider's own pages (ProviderHorses lists their shares, "open ledger view"; Recommendations is the
-// other one) had no feature home, so an origin there was dropped and Back did not render on the share.
+// FF-07-R009 (i): a provider's own pages had no feature home, so an origin there was dropped and Back did not render.
+// Horse records (ProviderHorses) links to each share ("open ledger view"). Recommendations has no share link today; its
+// case pins the same home entry, which every page opened from Recommendations relies on.
 test.each(["/service-provider/horses", "/service-provider/recommendations"])(
-  "a provider who opens a share from %s gets Back to that page", async (from) => {
+  "an origin at %s is kept: a page opened from there gets Back to it", async (from) => {
     mockUser = { id: "v1", role: "veterinarian" };
     api.get.mockReset().mockResolvedValue({ data: { ...VIEW, preview: false } });
     render(
