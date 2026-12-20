@@ -27,9 +27,13 @@ an account's deletion changes none of them, so no export section reads this coll
 How long they are kept (the owner, 20 Dec, #1672): a record goes when the record it corrects goes, so its copied values
 never outlive their source. Each kind corrects only its own types of record (``KIND_TARGETS``). Where a pass removes
 rows of a type (``FOLLOWS``), it removes their records with :func:`forget`, before the rows, so a failure leaves the
-rows for the next try: the retention job's purges of expenses and of archived dose records (core/retention.py) and the
-deletion of a moved horse's medication logs at its old barn (core/horse_moves.delete_retained). No pass removes the
-other types (``KEPT_WITH``), so their records are kept, as the rows are (tests/test_correction_record_retention.py).
+rows for the next try: the retention job's purges (core/retention.py: soft-deleted rows, expenses after seven years,
+archived dose records on the clinical schedule) and the deletion of a moved horse's medication logs at its old barn
+(core/horse_moves.delete_retained). A legal hold that names a record, the person who made it or its barn keeps it in
+the retention job, as a hold keeps every record it names. No pass in the app removes rows of the other types
+(``KEPT_WITH``), so their records are kept with them (tests/test_correction_record_retention.py). The one other remover
+is the sample-barn teardown script (scripts/sample_barn/teardown.py), which takes a whole sample barn and does not yet
+take its records; nothing writes a record yet.
 """
 from __future__ import annotations
 
@@ -37,6 +41,7 @@ import copy
 import logging
 import math
 import os
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional
@@ -74,7 +79,7 @@ KIND_TARGETS = {
 # Collection -> the type of record its rows are. A pass removes rows of these, and their records go with them.
 FOLLOWS = {"expenses": "expense", "medication_administration_logs": "medication_administration_log",
            "medication_logs": "medication_log"}
-# No pass removes rows of these, so their records are kept.
+# No pass in the app removes rows of these, so their records are kept (the sample-barn teardown script aside).
 KEPT_WITH = {"messages": "message", "task_completions": "task_completion", "users": "user", "riders": "rider"}
 # MongoDB's largest document: a record over it is refused before anything is written.
 MAX_RECORD_BYTES = 16 * 1024 * 1024
@@ -88,6 +93,11 @@ _TARGET_KEYS = frozenset({"resource_type", "id", "barn_id"})
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     """The store's switch is the audit context's (the lead, point 5)."""
     return audit.context_enabled(env)
+
+
+def _switched_off(kind: Any) -> bool:
+    """A known kind whose own switch is off: it writes nothing and nothing of it is checked."""
+    return isinstance(kind, str) and kind in KINDS and not kind_enabled(kind)
 
 
 def kind_enabled(kind: Any, env: Optional[Mapping[str, str]] = None) -> bool:
@@ -346,8 +356,9 @@ async def record(db, *, kind: str, target: Dict[str, Any], fields: List[str], be
                  on_behalf_of: Optional[Dict[str, str]] = None, retry_key: Optional[str] = None,
                  audit_action_id: Optional[str] = None, session: Any = None) -> Optional[Dict[str, Any]]:
     """Build one correction's record and append it, as :func:`write` does; None, with nothing read, checked or
-    written, while ``kind``'s switch or ``audit_context`` is off."""
-    if not kind_enabled(kind):
+    written, while ``kind``'s switch or ``audit_context`` is off. With ``audit_context`` on, a kind that isn't one of
+    :data:`KINDS` is refused, so a mistyped kind never drops its record."""
+    if not enabled() or _switched_off(kind):
         return None
     try:
         row = build(kind=kind, target=target, fields=fields, before=before, after=after, reason=reason, user=user,
@@ -357,6 +368,20 @@ async def record(db, *, kind: str, target: Dict[str, Any], fields: List[str], be
         logger.error("correction record refused (%s)", refused.why)
         raise
     return await _insert(db, row, session)
+
+
+# A row's id as build() makes it (uuid4().hex).
+_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def _zoned_time(value: Any) -> bool:
+    """An ISO time with its zone, as build() writes ``at``."""
+    if not isinstance(value, str) or len(value) > _MAX_TEXT:
+        return False
+    try:
+        return datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
 
 
 # The keys of a row build() makes, and the operator's.
@@ -369,8 +394,10 @@ def _row_problem(row: Dict[str, Any]) -> Optional[str]:
     """Why ``row`` isn't one :func:`build` would make, or None."""
     if set(row) != _ROW_KEYS:
         return "the row's parts are not a record's"
-    if not (_text(row["id"]) and len(row["id"]) <= _MAX_TEXT and _text(row["at"]) and len(row["at"]) <= _MAX_TEXT):
-        return "the row needs an id and a time, as text"
+    if not (isinstance(row["id"], str) and _ID.fullmatch(row["id"])):
+        return "the row's id is not one build() makes"
+    if not _zoned_time(row["at"]):
+        return "the row's time is not one build() makes"
     if row["correlation_id"] is not None and not (_text(row["correlation_id"])
                                                   and len(row["correlation_id"]) <= _MAX_TEXT):
         return "the row's correlation id must be text"
@@ -393,7 +420,8 @@ def _row_problem(row: Dict[str, Any]) -> Optional[str]:
 
 async def write(db, row: Any, *, session: Any = None) -> Optional[Dict[str, Any]]:
     """Append a record :func:`build` made and return it, so the caller's audit row can name it before it is written;
-    None, with nothing read, checked or written, while its kind's switch or ``audit_context`` is off.
+    None, with nothing read, checked or written, while its kind's switch or ``audit_context`` is off. With
+    ``audit_context`` on, anything that isn't a row of one of :data:`KINDS` is refused.
 
     A row :func:`build` would not make raises :class:`CorrectionRecordInvalid` before the store is touched; a store
     that doesn't take it raises :class:`CorrectionRecordUnavailable`, with the store's error as its cause. Both are
@@ -404,9 +432,9 @@ async def write(db, row: Any, *, session: Any = None) -> Optional[Dict[str, Any]
     With ``session`` inside a transaction, the row is written in it, and any error of the store's is raised unchanged:
     with_transaction retries by the error's labels, and for a repeated retry key the server has already ended the
     transaction, so the caller settles it. A session with no transaction open is treated as none."""
-    if not isinstance(row, dict) or not kind_enabled(row.get("kind")):
+    if not enabled() or _switched_off(row.get("kind") if isinstance(row, dict) else None):
         return None
-    why = _row_problem(row)
+    why = _row_problem(row) if isinstance(row, dict) else "the row is not a record"
     if why:
         logger.error("correction record refused (%s)", why)
         raise CorrectionRecordInvalid(why)
@@ -430,13 +458,18 @@ async def _insert(db, row: Dict[str, Any], session: Any) -> Dict[str, Any]:
         raise CorrectionRecordUnavailable() from error
 
 
-async def forget(db, collection: str, ids: List[str]) -> int:
+async def forget(db, collection: str, ids: List[str], *, keep: Optional[List[Dict[str, Any]]] = None) -> int:
     """Remove the records of rows of ``collection`` that a pass is about to remove, and return how many went. Called
     before the rows go, so a failure here leaves them for the next try. Whatever the switches say: records written
-    while they were on are removed too. A collection no pass removes (not in ``FOLLOWS``) has nothing to forget."""
+    while they were on are removed too. A collection no pass removes (not in ``FOLLOWS``) has nothing to forget.
+    ``keep`` are query clauses for records to leave, such as those a legal hold names."""
+    ids = [ids] if isinstance(ids, str) else list(ids)
     if collection not in FOLLOWS or not ids:
         return 0
-    result = await db[COLLECTION].delete_many({"target.resource_type": FOLLOWS[collection], "target.id": {"$in": ids}})
+    query: Dict[str, Any] = {"target.resource_type": FOLLOWS[collection], "target.id": {"$in": ids}}
+    if keep:
+        query = {"$and": [query, {"$nor": list(keep)}]}
+    result = await db[COLLECTION].delete_many(query)
     return int(getattr(result, "deleted_count", 0) or 0)
 
 
@@ -452,3 +485,5 @@ async def ensure_indexes(db) -> None:
     await rows.create_index("id", unique=True, name="correction_id")
     await rows.create_index([("kind", 1), ("target.id", 1), ("retry_key", 1)], unique=True,
                             name="correction_retry_key", partialFilterExpression={"retry_key": {"$type": "string"}})
+    # The records a removed row takes with it (forget).
+    await rows.create_index([("target.resource_type", 1), ("target.id", 1)], name="correction_target")
