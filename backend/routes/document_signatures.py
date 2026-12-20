@@ -167,6 +167,7 @@ def _manager_request_row(doc: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _owner_document_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
+    from core import guardian_envelopes  # call time: harnesses stub core modules
     projected = _projection(doc)
     return {
         "id": projected.get("id"),
@@ -178,7 +179,12 @@ def _owner_document_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         "status": projected.get("local_status") or projected.get("status") or "draft",
         # FF-30-R010/R007: an unrecognised provider status or an automatic
         # email reply is shown beside the status, which it does not change.
-        "provider_attention": projected.get("provider_attention") is True,
+        # A request sent to each guardian has no envelope of its own (each
+        # copy has), so its flag was only ever staff's, about its copies:
+        # never on a guardian's own page (the independent review of round 6
+        # on #2117, finding 3; core/guardian_envelopes.STAFF_FLAG now).
+        "provider_attention": projected.get("provider_attention") is True
+        and not doc.get(guardian_envelopes.FANOUT_FIELD),
         "delivery_state": projected.get("delivery_state"),
         "launch_behavior": projected.get("launch_behavior"),
         "required_signer_count": projected.get("required_signer_count") or 0,

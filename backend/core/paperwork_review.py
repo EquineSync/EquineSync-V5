@@ -44,6 +44,33 @@ def _parse(value: Any) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
+# FF-30-R009: a guardian request staff must look at, whatever its state (core/guardian_envelopes.STAFF_FLAG, or the
+# guardian_attention that ended it). Staff only: a guardian's own page never shows either (the independent review of
+# round 6 on #2117, finding 3).
+GUARDIAN_STAFF_CODES = {
+    "signature_not_counted": "guardian_signature_not_counted",
+    "signed_without_current_guardian_link": "guardian_signature_not_counted",
+    "void_abandoned": "guardian_copy_not_voided",
+    "signed_copy_not_verified": "guardian_signed_copy_not_verified",
+}
+GUARDIAN_STAFF_MESSAGES = {
+    "guardian_signature_not_counted": "A guardian signed, but the signature can’t count. Staff decide what happens next.",
+    "guardian_copy_not_voided": "A guardian’s copy couldn’t be cancelled at DocuSign. Void it there.",
+    "guardian_signed_copy_not_verified": "A guardian’s signed copy couldn’t be verified.",
+    "guardian_copy_needs_staff": "A guardian’s copy needs staff attention.",
+}
+
+
+def _guardian_staff(item: Dict[str, Any], requests: List[Dict[str, Any]]) -> None:
+    from core.guardian_envelopes import STAFF_FLAG  # call time
+    for row in requests:
+        for reason in (row.get(STAFF_FLAG), row.get("guardian_attention")):
+            code = GUARDIAN_STAFF_CODES.get(str(reason), "guardian_copy_needs_staff") if reason else None
+            if code and code not in item["uncertain"]:
+                item["uncertain"].append(code)
+                item.setdefault("uncertainty_messages", {})[code] = GUARDIAN_STAFF_MESSAGES[code]
+
+
 def _request_source(row: Dict[str, Any]) -> Dict[str, Any]:
     changed = row.get("provider_status_changed_at")
     if row.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE and row.get("boarding_term"):
@@ -120,7 +147,7 @@ def _boarding_periods(item, completed, current_ids, now):
                 missing = True
             item["uncertain"].extend(q for q in qualifications if q not in item["uncertain"])
     if missing:
-        item["uncertainty_messages"] = {"agreement_term_not_recorded": "Term not recorded."}
+        item.setdefault("uncertainty_messages", {})["agreement_term_not_recorded"] = "Term not recorded."
     if "completion_evidence_provider_lookup_only" in item["uncertain"]:
         item.setdefault("uncertainty_messages", {})["completion_evidence_provider_lookup_only"] = (
             "Provider lookup reports completion. Signed-copy verification is unconfirmed.")
@@ -170,6 +197,7 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
     if any(s not in PENDING | ENDED | {"completed"} for s in statuses) or any(
             r.get("provider_attention") is True and _status(r) in PENDING for r in requests):
         item["uncertain"].append("request_status_needs_attention")
+    _guardian_staff(item, requests)
     completed = [r for r in requests if _status(r) == "completed" and _in_force(r, now)]
     on_current = [r for r in completed if r.get("template_id") in current_ids]
     if item["document_type"] == boarding_agreement_terms.DOCUMENT_TYPE and any(
@@ -189,7 +217,7 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
             item["uncertain"].append("request_expiry_date_passed_meaning_unsettled")
         if item["document_type"] in ROLE_REQUIRED_AGREEMENTS:
             item["uncertain"].append("agreement_term_not_recorded")
-            item["uncertainty_messages"] = {"agreement_term_not_recorded": "Term not recorded."}
+            item.setdefault("uncertainty_messages", {})["agreement_term_not_recorded"] = "Term not recorded."
         else:
             days = max((int(t.get("expires_after_days") or 0) for t in current), default=0)
             expiry_reason = "completed_request_older_than_template_term"

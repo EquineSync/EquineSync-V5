@@ -19,6 +19,8 @@ from core.document_signing import docusign_hmac_signature
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
 from test_docusign_sending import BARN, MANAGER, ds, minor_setup, on_mongo, request_row, send  # noqa: F401
 
+STAFF_ONLY = "guardian_staff_attention"   # core/guardian_envelopes.STAFF_FLAG: for staff only
+
 WEBHOOK = {"DOCUSIGN_WEBHOOKS_ENABLED": "true", "DOCUSIGN_WEBHOOK_SECRET": "hook-secret",
            "DOCUSIGN_CONNECT_CONFIGURATION_ID": "cfg-1", "DOCUSIGN_ACCOUNT_ID": "acct"}
 
@@ -484,7 +486,8 @@ def test_failed_voids_back_off_and_are_handed_to_staff_after_the_cap(on_mongo, d
         assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 1   # attempt 2 reaches the cap
         assert (await children(db))[0][fanout.VOID_FIELD]["state"] == "abandoned"
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-        assert parent["provider_attention"] is True and parent["guardian_attention"] == "void_abandoned"
+        assert parent["guardian_attention"] == "void_abandoned" and parent.get(STAFF_ONLY) == "void_abandoned", parent
+        assert "provider_attention" not in parent, parent   # staff's, never the guardians' own page (round 6 review, 3)
         await db[REQUESTS].update_one({"id": dad["id"]}, {"$set": {f"{fanout.VOID_FIELD}.at": "2026-01-01T00:00:00+00:00"}})
         assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 0   # never again
     on_mongo(scenario)
@@ -553,7 +556,8 @@ def test_a_signature_from_someone_no_longer_a_verified_guardian_goes_to_staff(on
         await db[REQUESTS].update_one({"id": dad["id"]}, {"$set": {"local_status": "expired"}})
         assert await fanout.settle(db, collection=REQUESTS, child=await complete(db, mom, "2026-10-28T10:00:00Z")) is None
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-        assert parent["local_status"] == "sent" and parent["provider_attention"] is True
+        assert parent["local_status"] == "sent" and parent.get(STAFF_ONLY) == "signature_not_counted", parent
+        assert "provider_attention" not in parent, parent   # staff's, never the guardians' own page (round 6 review, 3)
         assert parent["guardian_attention"] == "signed_without_current_guardian_link"
     on_mongo(scenario)
 

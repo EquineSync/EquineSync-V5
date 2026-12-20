@@ -79,6 +79,12 @@ WITHHELD_CHECK = "guardian_withheld_check"
 WITHHELD_VOID = "guardian_withheld"   # guardian_void.why: a withheld guardian's copy a retry found still open
 WITHHELD_VOID_REASON = "This copy is no longer needed."   # DocuSign shows it to the recipient: it says nothing more
 TERMINAL = frozenset({"completed", "declined", "voided", "expired"})
+# For staff only: a guardian request staff must look at (a signature that can't count, a copy DocuSign never voided).
+# Never on a guardian's own page, which lists its fields (routes/document_signatures._owner_document_projection), and
+# shown in paperwork review whatever the request's state (core/paperwork_review). Unlike guardian_attention it never
+# ends the request. provider_attention, which the guardians' own page shows, is never set here (the independent review
+# of round 6 on #2117, finding 3).
+STAFF_FLAG = "guardian_staff_attention"
 NOTICE_CATEGORY = "account"
 NOTICE_LINK = "/owner-portal"
 
@@ -666,7 +672,7 @@ async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]
         # One write, so a consent landing meanwhile never leaves it unflagged (the independent review of round 5,
         # finding 6): staff are always told, and void_abandoned is added only beside a consent.
         await db[collection].update_one({"id": row.get(PARENT_FIELD), "barn_id": row["barn_id"]}, [{"$set": {
-            "provider_attention": True,
+            STAFF_FLAG: "void_abandoned",
             "guardian_attention": {"$cond": [{"$eq": [{"$type": f"${CONSENT_FIELD}"}, "missing"]},
                                              "$guardian_attention", "void_abandoned"]}}}])
     await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]},
@@ -901,6 +907,11 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
             write["$unset"] = {WITHHELD_CHECK: ""}
         if write:
             await db[collection].update_one({"id": row["id"], "barn_id": barn_id}, write)
+    if not_counted and not winner:
+        # Staff are told as soon as a signature can't count, while the other copies may still be signed: staff-only,
+        # and it doesn't end the request (the independent review of round 6, finding 3).
+        await db[collection].update_one({"id": parent_id, "barn_id": barn_id, STAFF_FLAG: {"$exists": False}},
+                                        {"$set": {STAFF_FLAG: "signature_not_counted"}})
     told = not_counted - held_since_signing - unread - {(parent.get(CONSENT_FIELD) or {}).get("row_id")}
     if told:
         await _notify(db, user_ids=[r.get("guardian_user_id") for r in rows if r["id"] in told], parent=parent,
@@ -922,9 +933,8 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
         # a signature waits for the reports to be read.
         if rows and all(r.get("local_status") in TERMINAL for r in rows) and not awaiting and not unread:
             if not_counted:
-                # A guardian signed, but not as a current verified guardian: staff decide.
-                update = {"provider_attention": True, "guardian_attention": "signed_without_current_guardian_link",
-                          "updated_at": _now()}
+                # A guardian signed, but not as a current verified guardian: staff decide (in paperwork review).
+                update = {"guardian_attention": "signed_without_current_guardian_link", "updated_at": _now()}
             elif unverifiable:
                 # Signed, but no signed copy could be verified: staff, never the guardian's own page (F1b).
                 update = {"guardian_attention": "signed_copy_not_verified", "updated_at": _now()}

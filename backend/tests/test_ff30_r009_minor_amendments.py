@@ -31,6 +31,7 @@ MOM_SIGNED_AT = "2026-11-02T10:00:00+00:00"   # when mom's copy completed: the a
 SIGNER = "/api/owner-portal/documents/req-1/amendment"
 STAFF = "/api/document-signatures/requests/req-1/amendments"
 AMENDMENTS = "agreement_amendments"
+STAFF_ONLY = "guardian_staff_attention"   # core/guardian_envelopes.STAFF_FLAG: for staff only, never a guardian's own page
 
 
 @pytest.fixture
@@ -1717,9 +1718,9 @@ def test_a_guardian_who_lost_standing_whose_copy_is_found_signed_is_told_only_th
         assert await not_counted() == ["mom"]
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
         assert fanout.CONSENT_FIELD not in draft, draft
+        assert draft.get(STAFF_ONLY) == "signature_not_counted" and "provider_attention" not in draft, draft   # staff's
         if dad == "found_declined":
-            assert (draft.get("guardian_attention"), draft.get("provider_attention")) == (
-                "signed_without_current_guardian_link", True), draft
+            assert draft.get("guardian_attention") == "signed_without_current_guardian_link", draft
         else:   # dad's copy is still open
             assert "guardian_attention" not in draft and draft["local_status"] == "sent", draft
     minor(scenario)
@@ -2269,7 +2270,8 @@ def test_an_abandoned_void_of_a_withheld_copy_never_stops_the_other_guardians_co
         mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
         assert (mom.get(fanout.VOID_FIELD) or {}).get("state") == "abandoned", mom
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
-        assert draft["provider_attention"] is True and "guardian_attention" not in draft, draft   # staff are told
+        assert draft.get(STAFF_ONLY) == "void_abandoned" and "guardian_attention" not in draft, draft   # staff are told
+        assert "provider_attention" not in draft, draft   # for staff, never the guardians' own page
         await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
         created = len(ds.created)
         again = await (await as_("mgr")).post(send, json={})
@@ -2321,6 +2323,22 @@ def test_the_hourly_signed_copy_retry_also_runs_the_guardian_copy_sweep(monkeypa
 NOT_COUNTED_EVENT = "document_request.guardian_signature_not_counted"
 
 
+async def my_documents(as_, uid):
+    """The guardian's own documents page (My Documents), by request id."""
+    r = await (await as_(uid)).get("/api/owner-portal/documents")
+    assert r.status_code == 200, r.text
+    return {d["id"]: d for d in r.json()["documents"]}
+
+
+def staff_sees(*rows):
+    """What paperwork review (staff only) says of these requests of one agreement."""
+    from core import paperwork_review
+    template = {"id": "tpl-1", "document_type": "boarding_facility_services_agreement",
+                "display_name": "Boarding agreement", "version": 1}
+    item = paperwork_review.match([template], list(rows), {"tpl-1": 1}, "minor_13_to_17", datetime.now(timezone.utc))
+    return {code: (item.get("uncertainty_messages") or {}).get(code) for code in item["uncertain"]}
+
+
 async def told_not_counted(db, uid):
     return await db.notifications.count_documents({"user_id": uid, "event_type": NOT_COUNTED_EVENT})
 
@@ -2348,9 +2366,14 @@ def test_a_guardian_whose_signature_fell_in_a_withholding_is_never_told_and_staf
         await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         assert fanout.CONSENT_FIELD not in parent, parent
-        assert (parent.get("guardian_attention"), parent.get("provider_attention")) == (
-            "signed_without_current_guardian_link", True), parent   # staff decide, as for any copy not counted
+        assert parent.get("guardian_attention") == "signed_without_current_guardian_link", parent   # staff decide
         assert await told_not_counted(db, "mom") == 0
+        # ... on a screen of their own: neither guardian's page shows it (the independent review of round 6, finding 3)
+        assert parent.get(STAFF_ONLY) == "signature_not_counted" and "provider_attention" not in parent, parent
+        for guardian in ("mom", "dad"):
+            card = (await my_documents(as_, guardian))["req-1"]
+            assert card["provider_attention"] is False and STAFF_ONLY not in card, card
+        assert "guardian_signature_not_counted" in staff_sees(parent)
     minor(scenario, counted=False)
 
 
@@ -2456,7 +2479,7 @@ def test_an_abandoned_void_always_flags_staff_even_as_a_consent_lands(minor, ds,
 
         async def update_one(self, filter, update, *args, **kwargs):
             result = await real(self, filter, update, *args, **kwargs)
-            if filter.get("id") == new_id and "provider_attention" in str(update) and not landed:
+            if filter.get("id") == new_id and STAFF_ONLY in str(update) and not landed:
                 landed.append(True)   # another guardian's consent lands just after the first flag write
                 await real(self, {"id": new_id}, {"$set": {fanout.CONSENT_FIELD: {
                     "guardian_user_id": "dad", "row_id": copies["dad"]["id"], "order_key": "0"}}})
@@ -2469,7 +2492,7 @@ def test_an_abandoned_void_always_flags_staff_even_as_a_consent_lands(minor, ds,
         mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
         assert (mom.get(fanout.VOID_FIELD) or {}).get("state") == "abandoned", mom
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
-        assert draft.get("provider_attention") is True, draft   # staff are told, whichever came first
+        assert draft.get(STAFF_ONLY) == "void_abandoned", draft   # staff are told, whichever came first
     minor(scenario)
 
 
@@ -2589,3 +2612,59 @@ def test_a_guardian_withheld_when_another_guardian_signed_is_never_told_it_was_s
         assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 1   # the void is tried again
         assert await db.notifications.count_documents({"user_id": "mom", "event_type": SIGNED_EVENT}) == 0
     minor(scenario, counted=False)
+
+
+
+def test_an_abandoned_void_after_a_consent_is_shown_to_staff_and_never_on_a_guardians_page(minor, monkeypatch):
+    # The independent review of round 6 on #2117, findings 3 and 7: a void DocuSign never did is handed to staff. The
+    # flag was provider_attention, which My Documents shows every named guardian as "Needs attention" on the agreement,
+    # while the only staff screen reading it skipped a completed request. It is staff's own flag now, which paperwork
+    # review shows whatever the request's state.
+    async def scenario(db, as_):
+        def void_fails(env, envelope_id, *, reason, timeout=15):
+            raise RuntimeError("DocuSign said no")
+        monkeypatch.setattr(envelopes, "void_envelope", void_fails)
+        monkeypatch.setattr(fanout, "VOID_MAX_ATTEMPTS", 1)
+        monkeypatch.setattr(fanout, "VOID_RETRY_DELAYS", (0.01, 0.01))
+        await sign_copy(db, "req-1", "mom", MOM_SIGNED_AT)
+        dad = await db[REQUESTS].find_one({"id": fanout.child_id("req-1", "dad")}, {"_id": 0})
+        assert dad[fanout.VOID_FIELD]["state"] == "abandoned", dad
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert parent["local_status"] == "completed" and parent["guardian_attention"] == "void_abandoned", parent
+        assert parent.get(STAFF_ONLY) == "void_abandoned" and "provider_attention" not in parent, parent
+        for guardian in ("mom", "dad"):
+            card = (await my_documents(as_, guardian))["req-1"]
+            assert card["status"] == "completed" and card["provider_attention"] is False, card
+        assert staff_sees(parent).get("guardian_copy_not_voided") == (
+            "A guardian’s copy couldn’t be cancelled at DocuSign. Void it there."), staff_sees(parent)
+    minor(scenario, counted=False)
+
+
+def test_an_older_staff_flag_on_a_guardian_request_never_reaches_a_guardians_own_page(minor):
+    # Requests flagged before this change carry provider_attention. A request sent to each guardian has no envelope of
+    # its own, so on it the flag was only ever staff's: My Documents never shows it. An adult's request still does.
+    async def scenario(db, as_):
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"provider_attention": True}})
+        await db[REQUESTS].insert_one(request_row(rid="req-other", subject_user_id="other",
+                                                  required_signer_user_ids=["other"], provider_attention=True))
+        for guardian in ("mom", "dad"):
+            assert (await my_documents(as_, guardian))["req-1"]["provider_attention"] is False
+        assert (await my_documents(as_, "other"))["req-other"]["provider_attention"] is True
+    minor(scenario)
+
+
+@pytest.mark.parametrize("status", ["sent", "completed", "declined", "expired", "voided"])
+@pytest.mark.parametrize("flag", [(STAFF_ONLY, "void_abandoned", "guardian_copy_not_voided"),
+                                  (STAFF_ONLY, "signature_not_counted", "guardian_signature_not_counted"),
+                                  ("guardian_attention", "signed_without_current_guardian_link",
+                                   "guardian_signature_not_counted")], ids=["void", "not_counted", "ended_by_it"])
+def test_paperwork_review_shows_a_guardian_request_staff_must_look_at_whatever_its_state(status, flag):
+    # The independent review of round 6 on #2117, finding 3: paperwork review read the flag only for a request still
+    # draft, sent or viewed.
+    field, reason, code = flag
+    row = {**request_row(subject_user_id=None, subject_student_profile_id="sp-teen", minor_status="minor_13_to_17"),
+           "status": status, "local_status": status, "guardian_fanout": {"guardian_user_ids": ["mom", "dad"]},
+           field: reason}
+    shown = staff_sees(row)
+    assert code in shown and shown[code], shown
+    assert "request_status_needs_attention" not in shown, shown   # not the owner-facing provider flag
