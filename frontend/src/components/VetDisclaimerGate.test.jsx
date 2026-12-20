@@ -293,8 +293,12 @@ test("the owner's vet lists stay hidden on the card until the disclaimer is agre
   serve(FULL, LISTED);
   api.post.mockResolvedValue({ data: NONE });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  expect(await screen.findByTestId("emergency-authorization-disclaimer")).toBeInTheDocument();
+  expect(await screen.findByTestId("emergency-authorization-disclaimer-hidden")).toBeInTheDocument();
+  expect(screen.queryByTestId("emergency-authorization-disclaimer")).toBeNull();     // nothing opens by itself
   expect(screen.queryByText(/Dr Ada Hart|Dr Bo Kerr/)).toBeNull();
+  fireEvent.click(screen.getByTestId("emergency-authorization-disclaimer-open"));
+  expect(await screen.findByTestId("emergency-authorization-disclaimer")).toBeInTheDocument();
+  expect(screen.queryByText(/Dr Ada Hart|Dr Bo Kerr/)).toBeNull();                    // nor while its text is open
   fireEvent.click(screen.getByTestId("emergency-authorization-disclaimer-box"));
   fireEvent.click(screen.getByTestId("emergency-authorization-disclaimer-agree"));
   expect(await screen.findByTestId("emergency-authorization-approved-list")).toHaveTextContent("Dr Ada Hart · 555-0100");
