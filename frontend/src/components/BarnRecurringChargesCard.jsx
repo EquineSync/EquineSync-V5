@@ -228,7 +228,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
               <div className="text-equine-ink">{names.owner[rc.owner_id] || rc.owner_id}{rc.horse_id ? ` (${names.horse[rc.horse_id] || rc.horse_id})` : ""}</div>
               <div className="text-sm text-equine-inkMuted">{lines.map((l) => l.description).join(", ")} · billed on day {rc.day_of_month}{rc.last_run_period ? ` · last generated ${rc.last_run_period}` : ""}</div>
             </div>
-            <div className="font-display text-xl w-24 text-right">{money(total)}</div>
+            <div className="font-display text-xl min-w-24 whitespace-nowrap text-right">{money(total)}</div>
             <StatusPill tone={rc.active ? "success" : "info"}>{rc.active ? "Active" : "Stopped"}</StatusPill>
             {rc.active && <button type="button" className="text-sm text-equine-inkMuted underline" onClick={() => stop(rc)} data-testid={`recurring-stop-${rc.id}`}>Stop</button>}
           </div>
