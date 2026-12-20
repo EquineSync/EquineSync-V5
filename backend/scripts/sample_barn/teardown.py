@@ -30,6 +30,12 @@ of the untagged rows that name a sample barn or account stay, and are
 counted (``count_left``), the rows of a plan or a comp apart
 (``plans_left``). Counts only; no id and no text of such a row is returned.
 
+The correction records of the tagged riders and accounts the teardown
+removes (``TAGGED_TARGETS``) carry no tag either. They go by the ids of those
+rows, read before the rows go: once before the rows, so a run that stops
+part-way finds the rows and their ids again, and once after, so one a running
+server saved in between goes too. Counted with the sweep's.
+
 Before a run fills a kept barn it checks that the barn holds nothing of its
 own (``holds``).
 
@@ -308,9 +314,9 @@ def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
 
     The sweep (``sweep``) runs for every barn the seed made, kept or not. It
     takes the sessions of the accounts removed; a kept barn maker's are left
-    to expire. Before the tagged rows go, the correction records of the
-    tagged riders and accounts among them go (``TAGGED_TARGETS``), counted
-    with the sweep's.
+    to expire. The correction records of the tagged riders and accounts
+    among the rows removed go by their ids (``TAGGED_TARGETS``), before those
+    rows and again after them, counted with the sweep's.
 
     ``left`` counts the untagged rows that name a barn or an account of the
     sample's and that this removal does not take (``count_left``), and
@@ -367,7 +373,8 @@ def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
         if found:
             rows[name] = found
 
-    # The correction records of the tagged riders and accounts about to go (TAGGED_TARGETS), before those rows.
+    # The correction records of the tagged riders and accounts about to go (TAGGED_TARGETS), by their ids read now:
+    # before those rows, and again after them, for a record a running server saved meanwhile.
     corrected = _tagged_target_records(database, removing)
     taken = 0
     if corrected is not None:
@@ -376,6 +383,8 @@ def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
     for name in _collections(database):
         if name != kept.COLLECTION:
             remove(name)
+    if corrected is not None and not dry_run:
+        taken += database[CORRECTIONS].delete_many(corrected).deleted_count
     swept = sweep(database, barns, keep, accounts, dry_run=dry_run)
     if taken:
         swept[CORRECTIONS] = swept.get(CORRECTIONS, 0) + taken
