@@ -67,11 +67,11 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
     if et.startswith("community_help."):
         return "/community-help", "Open community help"
     if et == "care.missed":
-        return ("/today", "Open Today") if role in STAFF_ROLES else _horse_page(notification, role)
+        return ("/today", "Open Today's Tasks") if role in STAFF_ROLES else _horse_page(notification, role)
     if et.startswith("provider_visit.group_"):   # a barn's group visit, told to the horse's owner side
         return _horse_page(notification, role)
     if et.startswith("task."):
-        return ("/today", "Open Today") if role in STAFF_ROLES else _horse_page(notification, role)
+        return ("/today", "Open Today's Tasks") if role in STAFF_ROLES else _horse_page(notification, role)
     if et.startswith("incident."):
         return "/incidents", "Open incidents"
     if et.startswith("document."):
@@ -83,7 +83,7 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
     if et.startswith("horse_transfer."):
         return ("/horse-transfers", "Open transfers") if role in TRANSFER_PAGE_ROLES else _horse_page(notification, role)
     if et.startswith("provider_client_request."):
-        return ("/dashboard/service-provider", "Open dashboard") if role in PROVIDER_ROLES else ("/owner-portal", "Open owner portal")
+        return ("/dashboard/service-provider", "Open Home") if role in PROVIDER_ROLES else ("/owner-portal", "Open owner portal")
     if et in HANDOVER_TO_OWNERS:
         return _horse_page(notification, role)
     if et.startswith(("provider.kyc.", "practice.membership.")):

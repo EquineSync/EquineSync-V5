@@ -39,10 +39,10 @@ async function openMenu() {
   await interaction.click(screen.getByRole("button", { name: "Open profile menu" }));
   return interaction;
 }
-test("six distinct approved destinations and Dashboard resolved for the active role", async () => {
+test("six distinct approved destinations and Home resolved for the active role", async () => {
   show(); await openMenu();
-  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Dashboard", "My Profile", "Account", "Settings", "Help & Support", "Sign out"]);
-  for (const [name, path] of [["Dashboard", "/dashboard/owner"], ["My Profile", "/profile"], ["Account", "/account"], ["Settings", "/settings"], ["Help & Support", "/support"]]) expect(screen.getByRole("menuitem", { name })).toHaveAttribute("href", path);
+  expect(screen.getAllByRole("menuitem").map((item) => item.textContent)).toEqual(["Home", "My Profile", "Account", "Settings", "Help & Support", "Sign out"]);
+  for (const [name, path] of [["Home", "/dashboard/owner"], ["My Profile", "/profile"], ["Account", "/account"], ["Settings", "/settings"], ["Help & Support", "/support"]]) expect(screen.getByRole("menuitem", { name })).toHaveAttribute("href", path);
   expect(screen.getByText(/Active context:/)).toHaveTextContent("Home Barn · horse owner");
   expect(screen.queryByText("Switch role/facility")).not.toBeInTheDocument();
 });
@@ -59,7 +59,7 @@ test("keyboard opens, moves and Escape returns focus", async () => {
   show(); const interaction = userEvent.setup();
   const trigger = screen.getByRole("button", { name: "Open profile menu" }); trigger.focus();
   await interaction.keyboard("{Enter}");
-  await waitFor(() => expect(screen.getByRole("menuitem", { name: "Dashboard" })).toHaveFocus());
+  await waitFor(() => expect(screen.getByRole("menuitem", { name: "Home" })).toHaveFocus());
   await interaction.keyboard("{ArrowDown}");
   expect(screen.getByRole("menuitem", { name: "My Profile" })).toHaveFocus();
   await interaction.keyboard("{Escape}");
@@ -168,7 +168,7 @@ test.each([true, false])("narrow-screen context choices stay inside the original
   expect(menu).toContainElement(choices);
   expect(menu).toContainElement(screen.getByRole("menuitemradio", { name: "Training Barn trainer" }));
   expect(screen.getByRole("menuitemradio", { name: "Home Barn horse owner · Active" })).toHaveAttribute("aria-checked", "true");
-  for (const name of ["Dashboard", "My Profile", "Account", "Settings", "Help & Support", "Sign out"]) {
+  for (const name of ["Home", "My Profile", "Account", "Settings", "Help & Support", "Sign out"]) {
     expect(menu).toContainElement(screen.getByRole("menuitem", { name }));
   }
   await interaction.click(switcher);

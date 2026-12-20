@@ -53,7 +53,7 @@ export default function Reports() {
     <div data-testid="reports-page">
       <PageHeader
         eyebrow="Operations · Setup Health"
-        title="Onboarding Reports"
+        title="Reports & Downloads"
         subtitle="Track how new barns are activating, where users get stuck, and send personalised nudges to anyone who's stalled."
         action={
           <button onClick={() => { load(); setRefreshes(n => n + 1); }} className="btn-secondary inline-flex items-center gap-2 text-sm" data-testid="reports-refresh">

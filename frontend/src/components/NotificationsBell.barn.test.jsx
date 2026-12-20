@@ -24,7 +24,7 @@ const member = { id: "m", role: "barn_manager", barn_id: "home", barns: [
   { barn_id: "home", name: "Home Barn", role: "rider", home: true },
   { barn_id: "second", name: "Second Barn", role: "barn_manager" },
 ] };
-const notice = (extra) => ({ id: "n1", event_type: "care.missed", summary: "Missed", title: "Second Barn: 1 care task missed", link: "/today", link_label: "Open today", ...extra });
+const notice = (extra) => ({ id: "n1", event_type: "care.missed", summary: "Missed", title: "Second Barn: 1 care task missed", link: "/today", link_label: "Open Today's Tasks", ...extra });
 
 async function openBell(item) {
   api.get.mockResolvedValue({ data: { items: [item] } }); api.post.mockResolvedValue({ data: {} });
@@ -51,7 +51,7 @@ test("a notice from another barn asks first, naming both barns, before anything 
 
 const openers = {
   row: async () => userEvent.click(await screen.findByTestId("notification-n1")),
-  link: async () => userEvent.click(await screen.findByRole("link", { name: "Open today" })),
+  link: async () => userEvent.click(await screen.findByRole("link", { name: "Open Today's Tasks" })),
 };
 const leaves = {
   Stay: async () => userEvent.click(await screen.findByRole("button", { name: "Stay in Home Barn" })),
@@ -80,7 +80,7 @@ test("confirming opens the notice's barn at its link", async () => {
 
 test("the nested link asks the same way, then does the same", async () => {
   await openBell(notice({ barn_id: "second" }));
-  await userEvent.click(await screen.findByRole("link", { name: "Open today" }));
+  await userEvent.click(await screen.findByRole("link", { name: "Open Today's Tasks" }));
   expect(activateBarnContext).not.toHaveBeenCalled();
   expect(api.post).not.toHaveBeenCalled();
   await confirmSwitch();
@@ -141,7 +141,7 @@ test("in the home barn with no name on the list, the account's barn name is used
 
 test("a modified click on the link leaves a new tab to the browser", async () => {
   await openBell(notice({ barn_id: "second" }));
-  const link = await screen.findByRole("link", { name: "Open today" });
+  const link = await screen.findByRole("link", { name: "Open Today's Tasks" });
   link.addEventListener("click", (e) => e.preventDefault());   // jsdom can't open a tab
   fireEvent.click(link, { ctrlKey: true });
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
@@ -150,7 +150,7 @@ test("a modified click on the link leaves a new tab to the browser", async () =>
 });
 
 test("the barn's name, carried in the summary, is on the row", async () => {
-  await openBell(notice({ barn_id: "second", summary: "Second Barn: Evening feed. Open Today to acknowledge it." }));
+  await openBell(notice({ barn_id: "second", summary: "Second Barn: Evening feed. Open Today's Tasks to acknowledge it." }));
   expect(await screen.findByText(/Second Barn: Evening feed/)).toBeInTheDocument();
 });
 

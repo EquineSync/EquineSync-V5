@@ -148,3 +148,10 @@ test("a page whose center could not be read keeps the locked words and sends no 
   expect(screen.queryByTestId("provider-branding-plan-link")).toBeNull();
   expect(api.get).not.toHaveBeenCalledWith("/subscriptions/me", expect.anything());
 });
+
+// The way back names the page it opens, as the provider menu does.
+test("there is a way back to Home", async () => {
+  mockApi("locked");
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  expect(await screen.findByRole("link", { name: "Home" })).toHaveAttribute("href", "/dashboard/service-provider");
+});

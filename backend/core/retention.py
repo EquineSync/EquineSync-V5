@@ -51,7 +51,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from core import audit
+from core import audit, corrections
 
 RETENTION_POLICY_VERSION = "FD-2026-09-09-20"
 
@@ -510,6 +510,26 @@ def hold_clauses(collection: str, holds: Iterable[Dict[str, Any]]) -> List[Dict[
     return clauses
 
 
+def correction_record_holds(holds: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Query clauses for the correction records (core.corrections) the active ``holds`` name: by the record's id, the
+    person who made it (``operator.user_id``) or the barn of the record it corrects (``target.barn_id``), under the same
+    rule as ``hold_clauses``. A hold scoped to another collection names none."""
+    clauses: List[Dict[str, Any]] = []
+    for hold in holds:
+        if hold.get("status") != HOLD_ACTIVE:
+            continue
+        scope = hold.get("scope") or {}
+        if scope.get("collection") and scope["collection"] != corrections.COLLECTION:
+            continue
+        if scope.get("record_id"):
+            clauses.append({"id": scope["record_id"]})
+        elif scope.get("user_id"):
+            clauses.append({"operator.user_id": scope["user_id"]})
+        elif scope.get("barn_id"):
+            clauses.append({"target.barn_id": scope["barn_id"]})
+    return clauses
+
+
 def _split_by_holds(query: Dict[str, Any], clauses: List[Dict[str, Any]]) -> tuple:
     """(query for rows no hold covers, query for held rows or None)."""
     if not clauses:
@@ -640,40 +660,51 @@ async def _purge_collection(
         "objects_deleted": 0, "object_failures": 0,
     }
     purged_refs: List[str] = []
+    forgotten = 0
     store_usable = object_store_usable()
-    for row in rows:
-        if hold_for(row, collection, holds):
-            # Second check: the query and hold_for state one rule, so this
-            # should never fire; if it does the row is still kept.
-            stats["held"] += 1
-            continue
-        if not apply:
-            # Report what apply would do: with no real store to ask, the row is kept.
-            if row.get("storage_key") and not store_usable:
-                stats["object_failures"] += 1
+    # The correction records a legal hold names stay even as the row they correct goes (FF-43-R004 PR 3a).
+    held_records = correction_record_holds(holds) if collection in corrections.FOLLOWS else []
+    # The rows removed before a failure are still audited.
+    try:
+        for row in rows:
+            if hold_for(row, collection, holds):
+                # Second check: the query and hold_for state one rule, so this
+                # should never fire; if it does the row is still kept.
+                stats["held"] += 1
                 continue
-            stats["purged"] += 1
+            if not apply:
+                # Report what apply would do: with no real store to ask, the row is kept.
+                if row.get("storage_key") and not store_usable:
+                    stats["object_failures"] += 1
+                    continue
+                stats["purged"] += 1
+                if row.get("storage_key"):
+                    stats["objects_deleted"] += 1
+                continue
             if row.get("storage_key"):
+                if not await _delete_object(row["storage_key"]):
+                    stats["object_failures"] += 1
+                    continue
                 stats["objects_deleted"] += 1
-            continue
-        if row.get("storage_key"):
-            if not await _delete_object(row["storage_key"]):
-                stats["object_failures"] += 1
-                continue
-            stats["objects_deleted"] += 1
-        await db[collection].delete_many(_row_filter(row))
-        stats["purged"] += 1
-        purged_refs.append(_row_ref(row))
-    if apply and purged_refs:
-        await audit.record(
-            action="retention.purged", user=actor, actor_role=None if actor else "system",
-            resource_type="collection", resource_id=collection,
-            metadata={
-                "run_id": run_id, "policy_version": RETENTION_POLICY_VERSION,
-                "count": len(purged_refs), **({"record_ids": purged_refs} if list_ids else {}),
-                "objects_deleted": stats["objects_deleted"],
-            },
-        )
+            # FF-43-R004 (the owner, 20 Dec, #1672): a correction record goes when the record it corrects goes. Its
+            # records go first, so if that fails the row stays a candidate and the next run removes both.
+            if collection in corrections.FOLLOWS and row.get("id"):
+                forgotten += await corrections.forget(db, collection, [row["id"]], keep=held_records)
+            await db[collection].delete_many(_row_filter(row))
+            stats["purged"] += 1
+            purged_refs.append(_row_ref(row))
+    finally:
+        if apply and purged_refs:
+            await audit.record(
+                action="retention.purged", user=actor, actor_role=None if actor else "system",
+                resource_type="collection", resource_id=collection,
+                metadata={
+                    "run_id": run_id, "policy_version": RETENTION_POLICY_VERSION,
+                    "count": len(purged_refs), **({"record_ids": purged_refs} if list_ids else {}),
+                    "objects_deleted": stats["objects_deleted"],
+                    **({"correction_records": forgotten} if forgotten else {}),
+                },
+            )
     return stats
 
 

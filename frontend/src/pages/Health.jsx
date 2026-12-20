@@ -112,7 +112,7 @@ export default function Health() {
     <div data-testid="health-page">
       <PageHeader
         eyebrow="Veterinary"
-        title="Health & Vet"
+        title="Health Overview"
         subtitle="Upcoming appointments via the unified care engine; historical records and injury timelines below."
       />
 

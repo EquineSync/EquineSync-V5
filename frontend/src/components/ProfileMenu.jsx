@@ -44,7 +44,7 @@ export default function ProfileMenu({ compact = false, onNavigate }) {
   const currentName = current?.name || user.barn_name || (user.workspace === "private" ? "Personal workspace" : "Current workspace");
   const currentRole = roleLabel(current?.role || user.role);
   const destinations = [
-    ["Dashboard", resolveDashboardPath(user), LayoutDashboard],
+    ["Home", resolveDashboardPath(user), LayoutDashboard],
     ["My Profile", "/profile", UserCircle2],
     ["Account", "/account", CreditCard],
     ["Settings", "/settings", Settings],

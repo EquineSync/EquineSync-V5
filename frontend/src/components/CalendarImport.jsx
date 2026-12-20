@@ -151,7 +151,7 @@ export default function CalendarImport(props) {
         <button type="button" className="btn-secondary" onClick={retryTrainers}>Retry trainer list</button>
       </div>}
       {unconfirmed && <p role="status" className="mb-3 text-sm">
-        An import could not be confirmed. Some rows may have been saved. Check Lessons and Training Log before importing again.
+        An import could not be confirmed. Some rows may have been saved. Check Lessons and Training Sessions before importing again.
       </p>}
       <Source {...props} trainers={offered.trainers} onMutationPending={setWriting}
         onTargetRefused={retryTrainers} onUnconfirmed={() => setUnconfirmed(true)} />

@@ -176,10 +176,11 @@ def not_a_served_read(*, keep_assist_reads: bool = False) -> dict:
 CONTEXT_ENV_VAR = "IDENTITY_FEATURES"
 CONTEXT_FEATURE = "audit_context"
 # Exactly what allowed an action; ``ref`` names it: the role, the delegation, the guardian link, the break-glass
-# grant, the Assist case, the provider grant, or (``self``) the person's own record. There is no kind for a
-# scheduled job yet: no job passes a context, so the kind is added when one first needs it (the lead).
+# grant, the Assist case, the provider grant, the trainer-client link a trainer reaches a rider through
+# (``trainer_link``, FF-43-R004 PR 3a, the owner, 20 Dec), or (``self``) the person's own record. There is no kind for
+# a scheduled job yet: no job passes a context, so the kind is added when one first needs it (the lead).
 AUTHORITY_KINDS = frozenset({"barn_role", "platform_role", "delegation", "guardian_link", "break_glass",
-                             "assist_case", "provider_grant", "self"})
+                             "assist_case", "provider_grant", "trainer_link", "self"})
 _GIVEN_PARTS = ("authority", "reason", "before", "after", "on_behalf_of")
 _REFERENCE_KEYS = frozenset({"resource_type", "id", "version", "fields"})
 

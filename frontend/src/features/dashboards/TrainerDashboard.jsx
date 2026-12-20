@@ -26,7 +26,7 @@ const labelFor = (value) => String(value || "").replace(/_/g, " ");
 // the page and cards and show "Trainer center unavailable" with the server's detail. The refusal wins in both orders"
 // ... "If a refusal has no detail or only a bare "Not Found", use the page's own line." The cards' rule (the lead, 24
 // Nov 2026): a failed read never replaces an ended sign-in or a refusal.
-const PAGE_LINE = "We couldn't load your dashboard. Refresh the page, or try again in a moment.";
+const PAGE_LINE = "We couldn't load your Home page. Refresh the page, or try again in a moment.";
 // The server's words, when it sent words: never none, a bare "Not Found", or something that is not text.
 const saidBy = (err) => {
   const detail = err?.response?.data?.detail;
@@ -134,7 +134,7 @@ export default function TrainerDashboard() {
             <Stat label="Assigned Horses" value={counts.assigned_horses || 0} caption="Ready for lesson and plan context" icon={CircleDot} testid="trainer-stat-horses" />
             <Stat label="Riders" value={counts.riders || 0} caption="From trainer-owned lessons" accent="ice" icon={Users} testid="trainer-stat-riders" />
             <Stat label="Lessons" value={counts.upcoming_lessons || 0} caption="Scheduled and not complete" accent="lilac" icon={GraduationCap} testid="trainer-stat-lessons" />
-            <Stat label="Training Logs" value={counts.recent_training || 0} caption="Recent trainer-linked work" accent="sage" icon={Dumbbell} testid="trainer-stat-training" />
+            <Stat label="Training Sessions" value={counts.recent_training || 0} caption="Recent trainer-linked work" accent="sage" icon={Dumbbell} testid="trainer-stat-training" />
             <Stat label="Active Plans" value={counts.active_plans || 0} caption="Planned or active goals" accent="amber" icon={ClipboardList} testid="trainer-stat-plans" />
           </div>
 

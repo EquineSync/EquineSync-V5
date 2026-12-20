@@ -773,8 +773,23 @@ async def delete_retained(db, user, move_id: str) -> Dict[str, Any]:
                                      {"_id": 0, "id": 1}).to_list(5000)   # an order kept back keeps its logs too
     med_ids = [m["id"] for m in meds if m.get("id")]
     if med_ids:
-        result = await te.delete_many(db, "medication_logs", {"barn_id": source, "medication_id": {"$in": med_ids}})
+        logs = {"barn_id": source, "medication_id": {"$in": med_ids}}
+        # FF-43-R004 (the owner, 20 Dec, #1672): a correction record goes when the record it corrects goes. The logs'
+        # records go first, so if that fails the logs stay for the next try, and exactly those logs go after them: one
+        # added meanwhile stays, with its records. A log without an id can have none.
+        from core import corrections
+        ids = [log["id"] for log in await db.medication_logs.find(logs, {"_id": 0, "id": 1}).to_list(None)
+               if log.get("id")]
+        exact = {"$and": [logs, {"$or": [{"id": {"$in": ids}}, {"id": None}]}]}
+        if te.CURRENT.get() and await db.medication_logs.count_documents(exact) > te.REMOVAL_LIMIT:
+            # The editor's removal would refuse these (te.delete_many counts the same query, logs without an id
+            # included): refused before any record goes.
+            raise HTTPException(409, "This removal requires a bounded review.")
+        forgotten = await corrections.forget(db, "medication_logs", ids)
+        result = await te.delete_many(db, "medication_logs", exact)
         deleted["medication_logs"] = getattr(result, "deleted_count", 0)
+        if forgotten:
+            deleted["correction_records"] = forgotten
     for name in RETAINED_COLLECTIONS:
         query = medication_orders.deletable_orders(horse_id, source, kept) if name == "medications" \
             else {"horse_id": horse_id, "barn_id": source}

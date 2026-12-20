@@ -118,7 +118,7 @@ test("a plain failure after a 401 leaves the sign-in line, never Trainer center 
 // ... "If a refusal has no detail or only a bare "Not Found", use the page's own line. Test: a good read, then a
 // refresh refused with 403, clears the rows and shows the detail; a later failed read does not bring the old rows back."
 const refused = (status, detail) => Object.assign(fail(status), { response: { status, data: { detail } } });
-const PAGE_LINE = "We couldn't load your dashboard. Refresh the page, or try again in a moment.";
+const PAGE_LINE = "We couldn't load your Home page. Refresh the page, or try again in a moment.";
 
 test("a refused refresh (403) clears the center and shows the server's words; a later failed read keeps them and brings nothing back", async () => {
   api.get.mockImplementation(plan({ "/trainer/operating-center": [CENTER,

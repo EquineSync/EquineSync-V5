@@ -1392,8 +1392,8 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         # FF-43-R004 PR 2: deleting an account keeps a correction's common record (core/corrections.py,
         # correction_records) as it keeps that kind's own history: a dose's or a care task's with the horse's records
         # (this line), an expense's with the barn's own records, a message's with the message, and a date of birth's or
-        # a barn age's with the audit trail. No clean-up removes one yet, though some of those histories go in time:
-        # retention is settled before a kind writes there.
+        # a barn age's with the audit trail. A record goes when the record it corrects goes (core/corrections.py): the
+        # purges of expenses and archived dose records, and a horse move's deletion of medication logs, take theirs.
         "Horse records, including care you logged: a horse's history stays with the horse, including horses you "
         "owned.",
         "Your account record without the details removed above: your date of birth, location and sign-up profile "
