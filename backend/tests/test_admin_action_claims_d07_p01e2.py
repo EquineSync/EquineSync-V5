@@ -441,16 +441,19 @@ def test_a_direct_keyed_refusal_releases_open_and_the_same_key_then_runs_once(en
     assert len(env.effects) == 1 and env.store.only()["state"] == claims.COMPLETED
 
 
-def test_no_effect_under_an_alias_releases_open_and_never_seals(env):
+def test_no_effect_under_an_alias_ends_in_no_change_and_never_seals(env):
+    """G6: an alias's NoEffect ends its claim in NO_CHANGE, with the status its read found and no write started;
+    a direct request's is still released open (below, and test_admin_user_runner_g6)."""
     row = receipt_row()
 
     async def prepare():
-        raise claims.NoEffect({"ok": True, "_noop": True})
+        raise claims.NoEffect({"ok": True, "_noop": True}, status="suspended")
 
     out = go(alias_run(env, row, prepare=prepare))
     assert out["_noop"] is True and not env.effects
     claim = env.store.only()
-    assert claim["state"] == claims.OPEN and "sealed_at" not in claim and "reason" not in claim
+    assert claim["state"] == claims.NO_CHANGE and "sealed_at" not in claim and "reason" not in claim
+    assert claim["no_change_status"] == "suspended" and claim["effect_started_at"] is None and claim["lease"] is None
 
 
 def test_a_precondition_refusal_under_an_alias_releases_open_and_never_seals(env):

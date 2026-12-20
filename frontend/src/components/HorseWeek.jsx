@@ -15,7 +15,7 @@ export default function HorseWeek({ horseId }) {
   if (!offered || unavailable) return null;
   return (
     <section className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-2" data-testid="owner-horse-week">
-      <h2 className="font-display text-2xl">This week (AI summary, optional)</h2>
+      <h2 className="font-display text-2xl">AI Week Summary</h2>
       <CitedSummary kind="horse-week" subject={horseId} prepareLabel="Summarise the week" onUnavailable={hide}
         describe={(ctx) => `A private summary of ${ctx.scope?.horse || "your horse"}'s last ${ctx.scope?.days || 7} days, from records you can already see.`} />
     </section>

@@ -410,14 +410,23 @@ def test_invoice_pending_send_receipts_recheck_every_invoice_and_block_discard()
     assert put(c, opened, body).status_code == 404
 
 
-def test_handoff_raw_staff_ids_require_current_same_barn_staff():
+def test_handoff_staff_ids_are_asked_only_of_a_new_name():
+    """Add forms PR 3: a staff member who stops holding a staff role no longer locks the draft; naming a non-staff
+    member anew is refused."""
     c, db, _ = client()
-    db.users.rows.extend([{"id": "out", "barn_id": "barn", "role": "groom"}, {"id": "in", "barn_id": "barn", "role": "trainer"}])
+    db.users.rows.extend([{"id": "out", "barn_id": "barn", "role": "groom"},
+                          {"id": "in", "barn_id": "barn", "role": "trainer"},
+                          {"id": "owner", "barn_id": "barn", "role": "horse_owner"}])
     opened = open_draft(c, "quick_add_handoff_reports")
     payload = {"form": {"outgoing_staff_user_id": "out", "incoming_staff_user_id": "in", "priority": "high", "status": "draft"}}
     assert put(c, opened, encrypted(opened, payload)).status_code == 200
     db.users.rows[1]["role"] = "horse_owner"
-    assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 404
+    reopened = c.get(f'/api/recovery-drafts/{opened["draft_id"]}')
+    assert reopened.status_code == 200
+    kept = {"form": {**payload["form"], "priority": "normal"}}
+    assert put(c, opened, encrypted(opened, kept, revision=1, write_id="write-test-2")).status_code == 200
+    anew = {"form": {**payload["form"], "incoming_staff_user_id": "owner"}}
+    assert put(c, opened, encrypted(opened, anew, revision=2, write_id="write-test-3")).status_code == 404
 
 
 def test_training_plan_trainer_cannot_restore_another_trainer_assignment():

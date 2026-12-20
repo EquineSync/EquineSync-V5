@@ -59,7 +59,7 @@ test("a 401 on the prescriptions read clears what the card showed and says to si
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   expect(within(prescriptions()).queryByRole("alert")).toBeNull();
   // The card's own heading stays, the other card is as it was, and no further read is started.
-  expect(within(prescriptions()).getByRole("heading", { name: "Active prescriptions" })).toBeInTheDocument();
+  expect(within(prescriptions()).getByRole("heading", { name: "Active Prescriptions" })).toBeInTheDocument();
   expect(screen.getByTestId("med-today-card")).toHaveTextContent("No doses scheduled today.");
   expect(templateReads()).toBe(2);
 });

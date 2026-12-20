@@ -97,7 +97,7 @@ export default function BillingPayerChange({ rows, context, onComplete }) {
         <button className="btn-secondary" disabled={!form.items.length}>Preview exact changes</button>
       </fieldset>
     </form>
-    {preview && <div className="border rounded p-4"><h3 className="font-medium">Review affected items</h3><p>Effective {preview.effective_date}</p><ul>{preview.items?.map((item) => <li key={itemKey(item)}>{item.label} · {item.service_date}: {item.from_payer} → {item.to_payer}</li>)}</ul><p>{preview.scope}</p><p>{preview.history_access}</p><label><input type="checkbox" checked={confirmed} disabled={busy || Boolean(pendingApply)} onChange={(e) => setConfirmed(e.target.checked)} /> I reviewed these specific changes.</label></div>}
+    {preview && <div className="border rounded p-4"><h3 className="font-medium">Review Affected Items</h3><p>Effective {preview.effective_date}</p><ul>{preview.items?.map((item) => <li key={itemKey(item)}>{item.label} · {item.service_date}: {item.from_payer} → {item.to_payer}</li>)}</ul><p>{preview.scope}</p><p>{preview.history_access}</p><label><input type="checkbox" checked={confirmed} disabled={busy || Boolean(pendingApply)} onChange={(e) => setConfirmed(e.target.checked)} /> I reviewed these specific changes.</label></div>}
     {(preview || pendingApply) && <button className="btn-primary mt-3" disabled={busy || (!pendingApply && !confirmed)} onClick={apply}>{busy ? "Checking…" : pendingApply ? "Check payer change receipt" : "Apply reviewed payer changes"}</button>}
   </section>;
 }

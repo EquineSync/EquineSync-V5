@@ -21,7 +21,7 @@ import BarnCatalogCard from "../components/BarnCatalogCard";
 import BarnRecurringChargesCard from "../components/BarnRecurringChargesCard";
 import AiInvoiceDraftPanel from "../components/AiInvoiceDraftPanel";
 import { invoiceDraftSubtotal, validateInvoiceDraftLine } from "../lib/invoiceDraftLines";
-import { invoiceFinancialProjection, invoiceMoney, recordedPaymentSummary } from "../lib/invoiceFinancialProjection";
+import { invoiceDollars, invoiceFinancialProjection, invoiceMoney, recordedPaymentSummary } from "../lib/invoiceFinancialProjection";
 import { useAuth } from "../context/AuthContext";
 import { useLook } from "../lib/looks";
 import { isMinorAccount } from "../lib/billingAccess";
@@ -206,7 +206,7 @@ function InvoiceRow({ inv, onSend, onRecover, pendingRequest, sending, onChanged
             </div>
           </div>
         </button>
-        <div className="font-display text-2xl text-equine-ink w-36 text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-sm font-sans text-equine-inkMuted">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
+        <div className="font-display text-2xl text-equine-ink w-36 text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-sm font-sans text-equine-inkMuted">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{invoiceDollars(d.total)}</div>
         <StatusPill tone={deliveryTone(inv)}>{deliveryLabel(inv)}</StatusPill>
         {pendingRequest && (
           <button type="button" disabled={sending} onClick={() => onRecover(inv, { action: "check", requestId: pendingRequest })}
@@ -929,7 +929,7 @@ function BillingWorkspace({ user }) {
     <div data-testid="billing-page">
       <div className="mb-4"><Logo size={68} circuits={look} /></div>
       <PageHeader eyebrow="Finance" title="Billing & Revenue" subtitle="Invoice status, overdue alerts and revenue per owner and horse." />
-      <Link className="btn-secondary inline-block my-3" to="/billing/trainer-agreements">Trainer agreements</Link>
+      <Link className="btn-secondary inline-block my-3" to="/billing/trainer-agreements">Trainer Agreements</Link>
 
       {/* Barn Connect status (routes/billing.py): hidden for roles the backend refuses. */}
       <ConnectStatusPanel surface="barn" testid="barn-connect-status" className="!mb-8" />
@@ -946,9 +946,9 @@ function BillingWorkspace({ user }) {
       <BarnRecurringChargesCard catalogVersion={catalogVersion} onGenerated={load} />
 
       <div className="grid grid-cols-1 md:grid-cols-4 gap-5 mb-8">
-        <Card><div className="label-eyebrow">Open service balance</div><div className="font-display text-4xl mt-2 text-equine-ink"><OutstandingBalance summary={totals.open} testId="billing-open-balance" /></div></Card>
-        <Card><div className="label-eyebrow">Overdue service balance</div><div className="font-display text-4xl mt-2 text-equine-clay"><OutstandingBalance summary={totals.overdue} testId="billing-overdue-balance" /></div></Card>
-        <Card><div className="label-eyebrow">Recorded payments (USD)</div>
+        <Card><div className="label-eyebrow">Open Service Balance</div><div className="font-display text-4xl mt-2 text-equine-ink"><OutstandingBalance summary={totals.open} testId="billing-open-balance" /></div></Card>
+        <Card><div className="label-eyebrow">Overdue Service Balance</div><div className="font-display text-4xl mt-2 text-equine-clay"><OutstandingBalance summary={totals.overdue} testId="billing-overdue-balance" /></div></Card>
+        <Card><div className="label-eyebrow">Recorded Payments (USD)</div>
           <div data-testid="billing-recorded-payments">
             <div className="font-display text-4xl mt-2 text-equine-ink">
               {invoiceLoadStatus === "loading" ? "Loading…" : invoiceLoadStatus !== "ready" || totals.payments.overflow || (totals.payments.reviewCount > 0 && !totals.payments.knownCount)

@@ -82,7 +82,7 @@ test("on (the list answers 200): Request a change shows, the two overlapping old
   // Two labelled lists: the old one still lists what was sent with Ask the barn.
   expect(screen.getByText("Old ask-the-barn question")).toBeInTheDocument();
   expect(await within(screen.getByTestId("owner-recent-requests")).findByRole("heading", { name: "Sent with Ask the barn" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Change requests" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Change Requests" })).toBeInTheDocument();
   fireEvent.click(screen.getByTestId("owner-request-ask-button"));
   await screen.findByTestId("owner-request-drawer");
   expect(typeOptions()).toEqual(["question", "other"]);

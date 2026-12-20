@@ -9,7 +9,7 @@ import { CLIENT_STATUS, LOCATION_LABEL, WAITING, priceLabel, requestTitle, uncle
 // FF-46-R002: on the owner horse page, beside the horse's provider visits, the owner side opens a provider's service
 // menu, asks for one of its services or makes a custom request (always available), and follows its own requests for
 // this horse. The providers offered are those on the horse's visits (`providers`, from the visits read; an id is
-// never shown). Only a horse's adult owner or co-owner may send one: "Ask for a service" shows only where the
+// never shown). Only a horse's adult owner or co-owner may send one: "Request a Service" shows only where the
 // eligibility read, which runs the request route's own checks, says so for this horse, and there is a provider to
 // ask. A guardian, lessee, staff member or minor owner sees no form. A person's own requests list, with Withdraw,
 // whether or not there is a provider to ask. A request never books or charges anything. Every route is 404 while
@@ -227,7 +227,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
     <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4" data-testid="owner-provider-services">
       {asking && (
         <>
-        <div className="label-eyebrow mb-2" data-testid="owner-provider-services-ask">Ask for a service</div>
+        <div className="label-eyebrow mb-2" data-testid="owner-provider-services-ask">Request a Service</div>
         <p className="text-sm text-equine-inkMuted">
           Ask a provider with a visit for this horse for a service on their menu, or describe what you need. A request doesn&apos;t book a visit or charge anything: the provider accepts or declines it, and gives a reason for a decline. Only the horse&apos;s adult owner or co-owner can send one.
         </p>
@@ -317,7 +317,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
 
       {(mine.length > 0 || failed) && (
         <div className={asking ? "mt-4" : ""} data-testid="owner-provider-requests">
-          <div className="label-eyebrow mb-2">Your service requests for this horse</div>
+          <div className="label-eyebrow mb-2">My Service Requests</div>
           {failed && (
             <p className="mb-2 text-sm text-equine-clay" data-testid="owner-provider-requests-stale">
               This may be out of date. <button type="button" className="underline" onClick={() => loadRequests()}>Try again</button>

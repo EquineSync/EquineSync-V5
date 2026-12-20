@@ -135,7 +135,7 @@ function Directory({ scope, riderId }) {
   const refresh = words => { setEditing(null); setMessage(words); page.load(); };
   return (
     <div>
-      <PageHeader title="Rider profile links" subtitle="Student profiles linked to this barn’s rider records." />
+      <PageHeader title="Rider Profile Links" subtitle="Student profiles linked to this barn’s rider records." />
       {message && <p role="status">{message}</p>}
       {page.error && <p role="alert">{page.error}</p>}
       {page.error && <button className="btn-secondary" onClick={() => page.load(page.next)}>Retry rider records</button>}

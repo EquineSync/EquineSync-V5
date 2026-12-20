@@ -24,8 +24,8 @@ export default function CareObservationQueue() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load(); }, []);
   if (!allowed || scope.locked) return null;
-  return <section className="mb-6 rounded-lg border border-equine-cloud bg-white p-4 text-equine-ink" aria-label="Care observations to review">
-    <h2 className="font-display text-2xl">Care observations to review</h2>
+  return <section className="mb-6 rounded-lg border border-equine-cloud bg-white p-4 text-equine-ink" aria-label="Observations to Review">
+    <h2 className="font-display text-2xl">Observations to Review</h2>
     <p className="text-sm">Staff sent these from their barn walk notes. Each reaches the horse's care log, its alerts and the owner's view only when you record it. Dismissing keeps it for staff, with your reason.</p>
     {error && <p role="alert">{error}</p>}
     {rows && !rows.length && <p>No care observations are waiting.</p>}

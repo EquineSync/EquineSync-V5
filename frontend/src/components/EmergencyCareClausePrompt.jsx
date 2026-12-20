@@ -19,7 +19,7 @@ export default function EmergencyCareClausePrompt({ className = "" }) {
   const approved = Array.isArray(mine.approvals) ? mine.approvals.length : 0;
   return (
     <Card className={className} data-testid="emergency-care-clause-prompt">
-      <div className="label-eyebrow mb-1 flex items-center gap-2"><Stethoscope className="w-3.5 h-3.5" /> Emergency care clause</div>
+      <div className="label-eyebrow mb-1 flex items-center gap-2"><Stethoscope className="w-3.5 h-3.5" /> Emergency Care Clause</div>
       {current ? (
         <p className="text-[15px] text-equine-ivory" data-testid="emergency-care-clause-prompt-current">
           Version {current.version} is with your clients to approve. {approved === 0 ? "No client has approved it yet."

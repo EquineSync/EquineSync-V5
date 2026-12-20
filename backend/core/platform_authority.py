@@ -199,6 +199,8 @@ AUTHORITY: Mapping[str, Authority] = MappingProxyType({
     "POST /api/admin/billing/free-periods": _a("SA"),
     "POST /api/admin/billing/free-periods/{subscription_id}/end-date": _a("SA"),
     "POST /api/admin/billing/free-periods/{subscription_id}/end": _a("SA"),
+    "POST /api/admin/billing/free-periods/set-up": _a("SA"),
+    "POST /api/admin/billing/free-periods/{subscription_id}/set-up-link": _a("SA"),
     "GET /api/admin/billing/free-periods": _a("SA PA BA AUD", section="billing"),
     "GET /api/admin/billing/free-periods/{subscription_id}": _a("SA PA BA AUD", section="billing"),
     "POST /api/admin/care-reminders/run": _a("SA PA"),

@@ -410,7 +410,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
       <CareEditorStatus editor={editor} />
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
         <div>
-          <div className="label-eyebrow">Leasee access</div>
+          <div className="label-eyebrow">Leasee Access</div>
           <div className={`text-sm ${muted}`}>
             Read access to this horse for a lessee. The owner keeps oversight and may end any grant.
           </div>
@@ -486,7 +486,7 @@ export function MyLeaseeAccessCard({ className = "" }) {
   if (!items || items.length === 0) return null;
   return (
     <div className={className} data-testid="my-leasee-access-card">
-      <div className="label-eyebrow mb-2">Leasee access</div>
+      <div className="label-eyebrow mb-2">Leasee Access</div>
       <div className="text-sm text-equine-inkMuted mb-3">
         Horses you may follow as a lessee. The owner keeps oversight and may end this access.
       </div>

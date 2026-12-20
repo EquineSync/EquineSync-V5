@@ -227,7 +227,7 @@ test("the lesson packages page explains shared lesson credits once in its subtit
   await screen.findByText("Ten lessons");
   const rule = "When a package covers a lesson, one credit is used when that rider’s lesson with the trainer is completed. " +
     "A rider's credits are shared: any of them can be used for the rider's lessons with that trainer, whoever bought them.";
-  const heading = screen.getByRole("heading", { level: 1, name: "Lesson packages" });
+  const heading = screen.getByRole("heading", { level: 1, name: "Lesson Packages" });
   expect(within(heading.parentElement).getByText(rule, { exact: false })).toBeVisible();
   expect(screen.getAllByText(rule, { exact: false })).toHaveLength(1);
 });

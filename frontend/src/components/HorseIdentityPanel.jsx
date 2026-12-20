@@ -57,7 +57,7 @@ export default function HorseIdentityPanel({ horseId, onChanged, refresh = 0 }) 
       </div>
       <HorsePassportView key={`${horseId}-passport-${passportRead}`} horseId={horseId} purpose="owner_view" />
       {data.identity_notes?.length > 0 && <Card data-testid="horse-identity-notes">
-        <div className="label-eyebrow mb-1">Passport notes</div>
+        <div className="label-eyebrow mb-1">Passport Notes</div>
         <ul className="space-y-2 text-[15px] text-equine-ivory">
           {data.identity_notes.map((row) => <li key={row.id}>{fmtDate(row.created_at)}: {row.note}</li>)}
         </ul>
@@ -72,7 +72,7 @@ export default function HorseIdentityPanel({ horseId, onChanged, refresh = 0 }) 
 const IdentityCard = ({ horse, fields }) => (
   <Card data-testid="horse-identity-fields">
     <div className="label-eyebrow mb-1">Identity</div>
-    <h3 className="font-display text-2xl text-equine-ivory mb-3">Registry and marks</h3>
+    <h3 className="font-display text-2xl text-equine-ivory mb-3">Registry and Marks</h3>
     <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-[15px]">
       {fields.filter((f) => !["name", "breed", "color", "age", "height_hands"].includes(f)).map((f) => (
         <React.Fragment key={f}><dt className="text-equine-inkMuted">{label(f)}</dt><dd className="text-equine-ivory" data-testid={`horse-identity-${f}`}>{show(horse[f])}</dd></React.Fragment>
@@ -332,7 +332,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
       <CareEditorStatus editor={editor} />
       {candidates.length > 0 && (
         <div className="mb-4" data-testid="horse-duplicate-candidates">
-          <div className="label-eyebrow mb-1.5">Likely duplicates</div>
+          <div className="label-eyebrow mb-1.5">Likely Duplicates</div>
           {candidates.map((c) => (
             <button type="button" key={c.id} onClick={() => setSourceId(c.id)} data-testid={`horse-duplicate-candidate-${c.id}`} className={`w-full text-left py-2 hairline flex items-center justify-between gap-3 ${sourceId === c.id ? "text-equine-deepIce font-medium" : "text-equine-ivory"}`}>
               <span>{c.name} <span className="text-equine-inkMuted text-sm">{[c.breed, c.color].filter(Boolean).join(" · ")}</span></span>
@@ -355,7 +355,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
       )}
       {mergedFrom.length > 0 && (
         <div className="mt-4" data-testid="horse-merged-from">
-          <div className="label-eyebrow mb-1.5">Reconciled into this profile</div>
+          <div className="label-eyebrow mb-1.5">Merged Profiles</div>
           {mergedFrom.map((m) => (
             <div key={m.id} className="py-2 hairline text-sm" data-testid={`horse-merged-from-${m.id}`}>
               <Link to={`/horses/${m.source_horse_id}`} className="text-equine-ivory hover:text-equine-deepIce">{m.source_horse_name || m.source_horse_id}</Link>

@@ -139,7 +139,7 @@ export const ROLES = {
           {
             title: "Money and paperwork",
             points: [
-              "Invoice lines drafted from recorded work, for you to approve", // /billing/drafts ("Invoice drafts")
+              "Invoice lines drafted from recorded work, for you to approve", // /billing/drafts ("Invoice Drafts")
               "Lesson packages clients can buy", // /lesson-packages
               "Documents and signatures on the exact version read", // /forms-signatures
             ],

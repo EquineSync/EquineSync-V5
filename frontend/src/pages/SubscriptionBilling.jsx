@@ -78,6 +78,13 @@ const refusalWords = (error, fallback) => {
 
 // G1 A17: the shared formatter reads a date-only value as a local day.
 const fmtDate = (iso) => (iso ? fmtDateShared(iso) : "—");
+// A free period's end, in UTC to the minute, as the set-up email and the admin screen write it ("Mar 1, 2027, 5:00 PM
+// UTC"), so the day does not move with the reader's time zone.
+const fmtUtc = (iso) => {
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? String(iso)
+    : `${at.toLocaleString("en-US", { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" })} UTC`;
+};
 
 export default function SubscriptionBilling() {
   const { user } = useAuth();
@@ -481,6 +488,11 @@ function SubscriptionBillingWorkspace() {
   // store that sold it; the Stripe portal never applies to it. A web-bought
   // subscription seen inside the shell is managed outside the app.
   const storeSourced = Boolean(sub && STORE_PROVIDERS.has(sub.billing_provider));
+  // A free period (free-period slice 2, R7): a comped plan with an end. Its end is current_period_end, which the grant
+  // sets to it and the only end /subscriptions/me returns. It never renews; "Free until" is said only while the end is
+  // ahead (nothing ends the row at its end). Display only: the row's cancel_at_period_end stays as stored.
+  const freeEnd = sub?.billing_provider === "comped" && sub?.current_period_end ? sub.current_period_end : null;
+  const freeUntil = freeEnd && new Date(freeEnd).getTime() > Date.now() ? freeEnd : null;
   const webSourcedInShell = nativeShell && Boolean(sub) && !storeSourced && !manualOrFreeSubscription;
   const canManageStripe = Boolean(sub && !manualOrFreeSubscription && !storeSourced);
   // A paid Stripe plan in force: checkout starts no second one (routes/subscriptions.py, PLAN_IN_FORCE), so nothing
@@ -727,10 +739,15 @@ function SubscriptionBillingWorkspace() {
         <Card className="lg:col-span-2">
           <div className="flex items-start justify-between gap-4 flex-wrap mb-5">
             <div>
-              <div className="label-eyebrow mb-2">Current plan</div>
+              <div className="label-eyebrow mb-2">Current Plan</div>
               <div className="font-display text-3xl text-equine-ink" data-testid="subscription-plan-tier">
                 {planLabel}
               </div>
+              {freeUntil && (
+                <div className="mt-1 text-sm text-equine-ink" data-testid="subscription-free-until">
+                  Free until {fmtUtc(freeUntil)}
+                </div>
+              )}
               <div className="mt-2 flex items-center gap-2 flex-wrap">
                 {status && (
                   <span data-testid="subscription-status-pill">
@@ -829,7 +846,9 @@ function SubscriptionBillingWorkspace() {
               <Detail
                 label="Auto-renew"
                 value={
-                  sub?.cancel_at_period_end === true
+                  freeEnd
+                    ? "No"
+                    : sub?.cancel_at_period_end === true
                     ? `Off · ends ${fmtDate(sub.cancel_at || sub.current_period_end)}`
                     : sub?.cancel_at_period_end === false
                       ? "On"
@@ -843,7 +862,7 @@ function SubscriptionBillingWorkspace() {
 
         {/* Quick facts card */}
         {!ownOnly && <Card className="bg-equine-card">
-          <div className="label-eyebrow mb-3">Why this matters</div>
+          <div className="label-eyebrow mb-3">Why This Matters</div>
           <ul className="space-y-3 text-sm text-equine-inkMuted leading-relaxed">
             <li className="flex items-start gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 text-equine-lavenderDeep flex-shrink-0" />
@@ -1030,7 +1049,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
   };
   return (
     <Card hover={false} className="mb-10 max-w-2xl" data-testid="subscription-own-no-plan">
-      <div className="label-eyebrow mb-2">Your plan</div>
+      <div className="label-eyebrow mb-2">Your Plan</div>
       {awaiting ? (
         <>
           <div className="font-display text-2xl text-equine-ink" data-testid="subscription-own-awaiting-payment">
@@ -1120,7 +1139,7 @@ function OwnPlanCard({ plan, planName, nativeShell, busy, onManage }) {
     <Card hover={false} className="mb-10" data-testid="subscription-own-plan-card">
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <div className="label-eyebrow mb-2">Your own plan</div>
+          <div className="label-eyebrow mb-2">Your Own Plan</div>
           <div className="font-display text-2xl text-equine-ink" data-testid="subscription-own-plan-tier">
             {planName || NO_PLAN_NAME}
           </div>

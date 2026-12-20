@@ -1385,7 +1385,7 @@ def test_a_membership_read_that_fails_says_try_again_never_not_a_member(amend, m
 
         async def down(*args, **kwargs):
             raise ServerSelectionTimeoutError("memberships unavailable")
-        monkeypatch.setattr(active_barn, "_other_memberships", down)
+        monkeypatch.setattr(active_barn, "other_memberships", down)
         r = await propose(as_, db)
         assert r.status_code == 503 and r.json()["detail"] == SIGNER_NOT_CHECKED, r.text
         shown = await (await as_("mgr")).get(STAFF)
@@ -1412,7 +1412,7 @@ def test_the_staff_read_says_when_the_signer_can_no_longer_open_a_waiting_change
 
         async def down(*args, **kwargs):
             raise ServerSelectionTimeoutError("memberships unavailable")
-        monkeypatch.setattr(active_barn, "_other_memberships", down)
+        monkeypatch.setattr(active_barn, "other_memberships", down)
         shown = await staff.get(STAFF)
         assert shown.status_code == 200 and shown.json()["pending"]["signer_can_open"] is None, shown.text
     amend(scenario)

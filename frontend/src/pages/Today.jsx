@@ -489,7 +489,7 @@ export default function Today() {
         <Link to="/medications" className="btn-secondary min-h-[44px] inline-flex items-center">Medications</Link>
         <Link to="/turnout" className="btn-secondary min-h-[44px] inline-flex items-center">Turnout &amp; bring-in</Link>
         {/* FF-21-R007: the barn's care notice set-up, for the leads GET /care/notice-configuration answers. */}
-        {lead && <Link to="/care/notices" className="btn-secondary min-h-[44px] inline-flex items-center" data-testid="today-care-notices-link">Care notices</Link>}
+        {lead && <Link to="/care/notices" className="btn-secondary min-h-[44px] inline-flex items-center" data-testid="today-care-notices-link">Care Notices</Link>}
       </nav>
       <OperationalResources user={scope.user} barnId={scope.barnId} locked={scope.locked} />
       <DayPlanCard />
@@ -567,7 +567,7 @@ export default function Today() {
               was; Today's refreshes read it no more. The card itself draws only for barn management. It reads again on
               its own when the window regains focus, and when Care below acknowledges a miss (careVersion). */}
           {pulseOn && (
-            <WidgetBoundary name="ManagerPulse" what="Manager pulse" testid="manager-pulse-boundary">
+            <WidgetBoundary name="ManagerPulse" what="Manager Pulse" testid="manager-pulse-boundary">
               <ManagerPulse className="mb-6" timezone={data?.timezone} careVersion={careVersion} />
             </WidgetBoundary>
           )}

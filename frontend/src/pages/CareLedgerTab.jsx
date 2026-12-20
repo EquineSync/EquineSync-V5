@@ -673,7 +673,7 @@ export default function CareLedgerTab({ horseId }) {
       </SectionShell>
 
       {/* Service providers — staff and, under FD-2026-09-09-28, the owner see the same list */}
-      <SectionShell id="service_providers" title="Service providers"
+      <SectionShell id="service_providers" title="Service Providers"
                     canEdit={canEdit && !isOwner}
                     onEdit={() => openDrawer("provider_new")}>
         {Array.isArray(data.service_providers) && data.service_providers.length === 0 ? (
@@ -817,7 +817,7 @@ function ManagerPulse() {
     >
       <div className="flex items-center justify-between gap-3 mb-3">
         <div>
-          <div className="label-eyebrow">Manager pulse</div>
+          <div className="label-eyebrow">Manager Pulse</div>
           <div className="text-sm text-equine-inkMuted mt-1">
             Active care items by horse, sorted by severity and recency.
           </div>
@@ -1166,7 +1166,7 @@ function ProviderDrawer({ horseId, onClose, onSaved }) {
     } finally { setSaving(false); }
   };
   return (
-    <Drawer open={true} title="Add service provider" eyebrow="Providers · Care Ledger"
+    <Drawer open={true} title="Add Service Provider" eyebrow="Providers · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
       <Select label="Category" name="category" value={form.category} onChange={setField}
@@ -1316,7 +1316,7 @@ function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
   };
 
   return (
-    <Drawer open={true} title="Owner visibility policy"
+    <Drawer open={true} title="Owner Visibility Policy"
             eyebrow="Privacy · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
@@ -1421,7 +1421,7 @@ export function VisibilityTemplateDrawer({ onClose }) {
   };
 
   return (
-    <Drawer open={true} title="Barn visibility template"
+    <Drawer open={true} title="Barn Visibility Template"
             eyebrow="Privacy · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={saveTemplate}
             saving={saving || editor.disabled} error={error}
@@ -1528,7 +1528,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
       className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
     >
       <div className="flex items-center justify-between mb-3">
-        <div className="label-eyebrow">Daily checks</div>
+        <div className="label-eyebrow">Daily Checks</div>
         <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted" data-testid="owner-reads-section">
           The owner can read these
         </span>
@@ -2190,7 +2190,7 @@ function OwnerRequestsSection({ horseId }) {
       className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
     >
       <div className="flex items-center justify-between mb-3">
-        <div className="label-eyebrow">Owner requests</div>
+        <div className="label-eyebrow">Owner Requests</div>
         <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted">
           Manager + admin
         </span>
@@ -2274,7 +2274,7 @@ export function CareOwnerRequestsSection({ horseId }) {
   return (
     <section data-testid="horse-ledger-section-care_owner_requests" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div className="label-eyebrow">Owner care requests</div>
+        <div className="label-eyebrow">Owner Care Requests</div>
         <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted">Barn management + the horse's trainer</span>
       </div>
       {list.state === "failed" ? (

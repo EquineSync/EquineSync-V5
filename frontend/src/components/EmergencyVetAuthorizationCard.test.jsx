@@ -12,6 +12,7 @@ beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValu
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), put: jest.fn() }, fmtDate: (s) => s }));
+jest.mock("../lib/vetDisclaimer", () => ({ readDisclaimer: () => Promise.resolve({ due: null, version: "v", paragraphs: [], text_sha256: null }), agreeToDisclaimer: jest.fn(), textChanged: () => false }));   // #1588: agreed (VetDisclaimerGate.test.jsx covers the gate)
 import { api } from "../lib/api";
 import EmergencyVetAuthorizationCard, { authorizationSummary, effectiveAuthorization } from "./EmergencyVetAuthorizationCard";
 
