@@ -439,7 +439,7 @@ export default function ProviderInvoices() {
               <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-sm text-equine-inkMuted" data-testid="provider-recurring-locked">
                 Recurring invoices and automatic payment reminders are part of the Provider plan.
                 {centerRead && showsPlanLink(recurringState) && (
-                  <ProviderPlanLink testid="provider-recurring-plan-link" lead="Upgrade on Membership to bill a client on a schedule and have unpaid invoices reminded under your name." />
+                  <ProviderPlanLink testid="provider-recurring-plan-link" lead="Upgrade on My Membership to bill a client on a schedule and have unpaid invoices reminded under your name." />
                 )}
               </div>
             ) : (

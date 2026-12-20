@@ -61,8 +61,8 @@ function ScopedFinancialDashboard() {
     <PageHeader eyebrow="Financial" title="Money Summary" subtitle="Issued service amounts, remaining balances, recorded adjustments and expenses."
       action={<button onClick={load} disabled={withheld || loading} className="btn-secondary inline-flex items-center gap-2" data-testid="financial-dashboard-refresh"><RefreshCw className="w-4 h-4" /> Refresh</button>} />
     {withheld ? <Card hover={false}>Financial reports are unavailable in this account or facility context.</Card>
-      : loading ? <Card hover={false}>Loading financial dashboard...</Card>
-      : error ? <Card hover={false}><div role="alert"><AlertTriangle className="w-5 h-5" />Financial dashboard unavailable. {error}</div></Card>
+      : loading ? <Card hover={false}>Loading Money Summary...</Card>
+      : error ? <Card hover={false}><div role="alert"><AlertTriangle className="w-5 h-5" />Money Summary unavailable. {error}</div></Card>
       : report && <>
         {report.status === "review_required" ? <Card hover={false}><div role="alert">Totals need review. {report.review_required_count} unresolved or incomplete report source(s); no combined balance is shown.</div></Card>
           : report.groups.map(group => <Card key={group.currency} hover={false} className="mb-4" data-testid={`finance-currency-${group.currency}`}>

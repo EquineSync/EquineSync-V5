@@ -384,7 +384,7 @@ export const getRoleNavigation = (user) => {
   if (isMinorAccount(user)) {
     return withoutFinancialNavigation(nav);
   }
-  // A rider whose age is not on record loses the Membership link and nothing else (lib/billingAccess.riderAgeUnknown).
+  // A rider whose age is not on record loses the My Membership link and nothing else (lib/billingAccess.riderAgeUnknown).
   if (riderAgeUnknown(user)) {
     nav = nav.map((section) => ({ ...section, items: section.items.filter((entry) => entry.to !== "/billing/subscription") }))
       .filter((section) => section.items.length);

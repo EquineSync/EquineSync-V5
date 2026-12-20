@@ -34,7 +34,8 @@ test.each([["past_due", "Your membership is Payment past due."], ["canceled", "Y
       // Nothing of an expired checkout is a membership, or is there to resume or to keep (the lead, 17 Nov 2026).
       expect(banner).toHaveTextContent("No plan started. Start a new checkout on the My Membership page.");
       expect(cta).toHaveTextContent("Choose a plan");
-      expect(banner.textContent).not.toMatch(/membership|resume|keep your/i);
+      // The page it points to is named My Membership; that name aside, nothing in it is a membership.
+      expect(banner.textContent.replaceAll("My Membership", "")).not.toMatch(/membership|resume|keep your/i);
     } else {
       expect(banner).toHaveTextContent("Resume from the My Membership page to keep your facility features.");
       expect(cta).toHaveTextContent("Resume membership");
@@ -59,7 +60,8 @@ test("inside the app, an expired checkout's banner says what happened and opens 
   const banner = await screen.findByTestId("dashboard-resume-banner");
   expect(banner).toHaveTextContent("Your checkout expired.");
   expect(banner).toHaveTextContent("No plan started.");
-  expect(banner.textContent).not.toMatch(/start a new checkout|choose a plan|resume|membership/i);
+  // The button names the page (My Membership); that name aside, nothing in it is a membership.
+  expect(banner.textContent.replaceAll("My Membership", "")).not.toMatch(/start a new checkout|choose a plan|resume|membership/i);
   expect(screen.getByTestId("dashboard-resume-cta")).toHaveTextContent("Open My Membership");
   expect(screen.getByTestId("dashboard-resume-cta")).toHaveAttribute("href", "/billing/subscription");
 });

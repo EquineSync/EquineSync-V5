@@ -215,7 +215,7 @@ test.each(["trainer", "service_provider", "veterinarian", "farrier"])("an adult 
   expect(membership({ role })).toHaveLength(1);   // no age fields on these roles reads as adult, as before
 });
 
-test("an adult rider reaches Membership; a minor rider or one with no age on record does not", () => {
+test("an adult rider reaches My Membership; a minor rider or one with no age on record does not", () => {
   expect(membership({ role: "rider", minor_status: "adult" })).toHaveLength(1);
   expect(membership({ role: "rider", birthdate: "1990-05-01" })).toHaveLength(1);
   expect(membership({ role: "rider" })).toHaveLength(0);
@@ -223,15 +223,15 @@ test("an adult rider reaches Membership; a minor rider or one with no age on rec
   expect(membership({ role: "rider", minor_status: "unknown" })).toHaveLength(0);
 });
 
-test.each(["trainer", "service_provider", "horse_owner"])("a minor %s has no Membership link", (role) => {
+test.each(["trainer", "service_provider", "horse_owner"])("a minor %s has no My Membership link", (role) => {
   expect(membership({ role, minor_status: "under_13" })).toHaveLength(0);
 });
 
-test.each(["groom", "working_student", "parent"])("%s, who cannot hold a plan of their own, has no Membership link", (role) => {
+test.each(["groom", "working_student", "parent"])("%s, who cannot hold a plan of their own, has no My Membership link", (role) => {
   expect(membership({ role, minor_status: "adult" })).toHaveLength(0);
 });
 
-test("a rider with no age on record loses only the Membership link, not the menu entries added for them", () => {
+test("a rider with no age on record loses only the My Membership link, not the menu entries added for them", () => {
   const purchaser = { role: "rider", purchase_orders: true };            // named as a purchaser at this barn
   const paths = (user) => getRoleNavigation(user).flatMap((g) => g.items).map((i) => i.to);
   expect(paths(purchaser)).toContain("/purchase-orders");

@@ -42,7 +42,7 @@ function ResponsibilitiesWorkspace() {
       .then(([rows, candidates, horses, riders]) => {
         if (![rows, candidates, horses, riders].every((r) => Array.isArray(r.data))) throw new Error("Invalid response");
         if (current()) setData({ context, rows: rows.data, candidates: candidates.data, horses: horses.data, riders: riders.data });
-      }).catch((err) => { if (current()) setError(errorText(err, "Billing responsibility setup is unavailable.")); });
+      }).catch((err) => { if (current()) setError(errorText(err, "Who Pays is unavailable.")); });
     return () => { mounted = false; };
   }, [context, attempt,capture,requestConfig,revokeEditor.locked]);
   const current = data?.context === context ? data : null;
