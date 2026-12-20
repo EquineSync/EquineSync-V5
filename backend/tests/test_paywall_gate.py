@@ -497,7 +497,7 @@ def test_platform_staff_may_finalize_the_free_plan(client, isolated_app_database
 
 def test_every_signed_in_page_sits_behind_the_payment_gate():
     """Every page App.js wraps in <Protected> also sits inside <PaymentGate>: the shell, and the pages mounted outside
-    it (agreeing to the terms, horse transfers), whose APIs answer an unpaid owner 402 anyway."""
+    it (agreeing to the terms, horse transfers)."""
     import re
     from pathlib import Path
     app = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()

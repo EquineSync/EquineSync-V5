@@ -474,7 +474,7 @@ function App() {
               <Route path="/my-horses/health/:horseId" element={permit(<OwnerCareLedger purpose="health" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/requests" element={permit(<OwnerHorses purpose="requests" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/requests/:horseId" element={permit(<OwnerCareLedger purpose="requests" />, OWNER_HORSE_ROLES)} />
-              {/* FF-01-R006: the owner's horse page and a shared ledger sit in the shell like every signed-in page, so whoever
+              {/* FF-01-R006: the owner's horse page and a shared ledger sit in the shell, as the /my-horses pages do, so whoever
                   opens one has the app's header and their own role's menu around it. */}
               <Route path="/owner/horses/:horseId" element={permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])} />
               {/* FF-07-R009: whoever holds a ledger share, or previews one; the server decides what each sees. */}

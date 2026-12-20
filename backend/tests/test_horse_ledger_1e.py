@@ -678,12 +678,15 @@ def test_owner_care_ledger_route_is_protected_in_app_js():
         pathlib.Path(__file__).resolve().parents[2]
         / "frontend" / "src" / "App.js"
     ).read_text()
-    marker = 'path="/owner/horses/:horseId"'
-    assert marker in app_js
     shell = app_js.index('<Route element={<Protected><PaymentGate><AppShell /></PaymentGate></Protected>}>')
-    assert app_js.index(marker) > shell
-    route_block = app_js[app_js.index(marker): app_js.index(marker) + 420]
-    assert "{permit(<OwnerCareLedger />" in route_block
+    # Every route inside the shell group closes itself, so the first </Route> after it closes the group.
+    close = app_js.index("</Route>", shell)
+    for marker, page in (('path="/owner/horses/:horseId"', "{permit(<OwnerCareLedger />"),
+                         ('path="/horses/:horseId/ledger-view"', "{permit(<GrantedLedgerView />")):
+        assert app_js.count(marker) == 1
+        assert shell < app_js.index(marker) < close, marker
+        route_block = app_js[app_js.index(marker): app_js.index(marker) + 420]
+        assert page in route_block
 
 
 # =====================================================================

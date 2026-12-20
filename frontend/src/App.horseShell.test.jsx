@@ -1,6 +1,6 @@
 // FF-01-R006 (c)(f): the owner's horse page and a shared ledger open inside the signed-in app, so whoever opens one has
-// the app's page area and their own role's menu around it, as on every other signed-in page. Each route keeps its own
-// role list, and the shared ledger page still decides what it shows from the server's answer.
+// the app's page area and their own role's menu around it, as on the other pages in the app's shell. Each route keeps
+// its own role list, and the shared ledger page still decides what it shows from the server's answer.
 import React from "react";
 import { render, screen, within } from "@testing-library/react";
 import { useAuth } from "./context/AuthContext";
@@ -22,9 +22,10 @@ jest.mock("./pages/OwnerCareLedger", () => function MockOwnerCareLedger() {
 const signIn = (role) => useAuth.mockReturnValue({ loading: false,
   user: { id: "person-1", role, full_name: "Synthetic person", barn_id: "barn-a" } });
 const open = (path) => { window.history.pushState({}, "", path); return render(<App />); };
-// The role's own menu, as the shell's sidebar shows it: one entry per group, named for the role (roleNavigation.js).
+// The role's own menu, as the shell's sidebar shows it: one entry per group, named for the role (roleNavigation.js). The
+// name may go on to say the group is the current one.
 const menuGroup = async (name) => (await Promise.all((await screen.findAllByTestId("sidebar"))
-  .map((bar) => within(bar).findAllByRole("button", { name }).catch(() => [])))).flat();
+  .map((bar) => within(bar).findAllByRole("button", { name: new RegExp(`^${name}\\b`) }).catch(() => [])))).flat();
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -59,3 +60,18 @@ test.each([["veterinarian", "Provider"], ["horse_owner", "My Horse"]])(
     expect(answer.closest("main")).not.toBeNull();
     expect((await menuGroup(group)).length).toBeGreaterThan(0);
   });
+
+// The shell's page area fades in. An animation that holds its last frame keeps a transform on that area, and a page's
+// fixed drawer (the owner's horse page has two) is then placed in the scrolled page area rather than over the window,
+// so it opens out of view. The fade must leave nothing behind once it ends.
+test("the fade-in on the shell's page area leaves no transform behind once it ends", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const css = fs.readFileSync(path.join(__dirname, "index.css"), "utf8");
+  const tailwind = fs.readFileSync(path.join(__dirname, "..", "tailwind.config.js"), "utf8");
+  const fades = [...css.matchAll(/animation:\s*fadeInUp[^;}]*/g), ...tailwind.matchAll(/'fade-in':\s*'[^']*'/g)].map((m) => m[0]);
+  expect(fades.length).toBeGreaterThanOrEqual(5);
+  expect(fades.filter((rule) => /\b(both|forwards)\b/.test(rule))).toEqual([]);
+  expect(fs.readFileSync(path.join(__dirname, "components", "AppShell.jsx"), "utf8"))
+    .toMatch(/<main className="[^"]*\banimate-fade-in\b/);
+});
