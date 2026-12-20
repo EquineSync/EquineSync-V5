@@ -1,5 +1,5 @@
 // FF-39-R001 (a): the bell's service-request decision editor runs for every decider, so its private-recovery line
-// ("Private recovery ready") sat above every manager's, admin's and trainer's notices with nothing typed or held. It
+// ("Preparing private recovery…", then "Private recovery ready") sat above every manager's, admin's and trainer's notices with nothing typed or held. It
 // shows only when it says something about the person's own decision: a draft saved or restored, an action held, a lock,
 // an error, or the decline form open.
 import React from "react";
@@ -61,4 +61,18 @@ test("opening the decline form shows the line, as every other form does", async 
   await waitFor(() => expect(decline).toBeEnabled());
   await userEvent.click(decline);
   expect(await screen.findByTestId("private-recovery-status")).toHaveTextContent("Private recovery ready");
+});
+
+// Each recovery clause on its own: a removed clause hides the line while the person has something of their own at stake.
+test.each([
+  ["a draft saved to the account", { status: "account" }],
+  ["a copy kept on this device", { status: "device" }],
+  ["a restored draft", { status: "ready", restored: true }],
+  ["retained copies to review", { status: "ready", retainedCopies: true }],
+  ["copies opened for review", { status: "ready", conflicts: [{ id: "c1", label: "Saved copy", value: { reason: "Not today" } }] }],
+  ["a recovery error", { status: "ready", error: "The draft could not be saved." }],
+])("%s shows the line with the decline form closed", async (_, recovery) => {
+  mockRecovery = recovery;
+  await openBell();
+  expect(screen.getByTestId("operational-recovery-status")).toBeInTheDocument();
 });

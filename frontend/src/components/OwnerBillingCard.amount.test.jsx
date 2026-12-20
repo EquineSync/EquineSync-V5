@@ -8,7 +8,9 @@ jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
 
 // FF-32-R001: a bill that is not payable printed its total with money(), which drops cents ("$120 issued",
-// "$26.5 issued") while the payable rows beside it read "$26.00 due". Every amount on the card has two decimals.
+// "$26.5 issued") while the payable rows beside it read "$26.00 due". The row's issued line now has two decimals, as
+// the due line and the balance do. The expanded breakdown (InvoiceBreakdown, InvoiceLineItems) is shared with other
+// screens and still formats with money().
 const history = (id, total) => ({ id, status: "paid", total, due_date: "2026-10-14", items: [],
   financial_projection: { version: "invoice-financial-projection-v1", invoice_id: id, issuer_kind: "facility", issuer_id: "primary",
     remaining_service_amount_cents: 0, state: "history", currency: "USD", collectable: false, quote: null } });
@@ -20,7 +22,7 @@ beforeEach(() => {
 });
 
 test.each([[120, "$120.00 issued"], [26.5, "$26.50 issued"], [1250, "$1,250.00 issued"]])(
-  "a paid bill of %p reads %p, with cents like every other amount", async (total, text) => {
+  "a paid bill of %p reads %p in its row, with cents like the due line", async (total, text) => {
     api.get.mockImplementation((url) => Promise.resolve({ data: url === "/billing/my-invoices" ? [history("paid1", total)] : {} }));
     render(<OwnerBillingCard />);
     expect(await screen.findByTestId("owner-invoice-paid1")).toHaveTextContent(text);
