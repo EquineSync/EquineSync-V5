@@ -103,18 +103,22 @@ class _Landed:
     matched_count = 1
 
 
-async def _update_with_record(db, query: Dict[str, Any], update: Dict[str, Any], record: Dict[str, Any],
-                              request_id: str):
+async def _update_with_record(db, query: Dict[str, Any], update: Dict[str, Any], record: Dict[str, Any]):
     """The new wording and its correction record (core/corrections.py) in one transaction: both or neither.
 
     Run as a send with files runs (core/provider_messaging, whose helpers this uses): Motor's ``with_transaction`` is
     not used, and each try runs in a task of its own (:func:`_try_with_record`). Only a write conflict is tried again,
     a few times with short pauses, then answered "not saved" (503), as is any other failure known to have stored
-    nothing. A commit whose answer is lost is asked again, then the message is read at majority: a correction found
-    stored is answered as made; one not found asks the author to save it again (503), which replays it if it was
-    stored after all, so it is never made twice."""
+    nothing. A commit whose answer is lost is asked again, then its record is read at majority: a correction whose
+    record is found is answered as made; one not found asks the author to save it again (503), which replays it if it
+    was stored after all, so it is never made twice.
+
+    Where a commit's answer is lost and it didn't apply, or no server could be reached to ask for it, the server may
+    hold the transaction, and with it the message, until its lifetime ends (about 60 s), as for a send with files:
+    pymongo sends no abort after a commit that failed. A correction saved in that time meets write conflicts and is
+    answered "not saved"."""
     for attempt in range(_RECORD_ATTEMPTS):
-        result = await _try_with_record(db, query, update, record, request_id)
+        result = await _try_with_record(db, query, update, record)
         if result is not False:
             return result
         if attempt + 1 < _RECORD_ATTEMPTS:
@@ -123,15 +127,14 @@ async def _update_with_record(db, query: Dict[str, Any], update: Dict[str, Any],
     raise HTTPException(503, dict(CORRECTION_NOT_SAVED))
 
 
-async def _try_with_record(db, query: Dict[str, Any], update: Dict[str, Any], record: Dict[str, Any],
-                           request_id: str):
+async def _try_with_record(db, query: Dict[str, Any], update: Dict[str, Any], record: Dict[str, Any]):
     """One try, in a task held where the shutdown drain finds it (provider_messaging.drain_transactions). A cancelled
     request only sets ``stop``: the try stops at its next step and ends its own session."""
     from functools import partial
 
     from core import provider_messaging as pm
     stop = asyncio.Event()
-    work = asyncio.ensure_future(_transaction(db, query, update, record, request_id, stop))
+    work = asyncio.ensure_future(_transaction(db, query, update, record, stop))
     pm._TRANSACTIONS.add(work)
     work.add_done_callback(partial(pm._ended, stop))
     try:
@@ -141,14 +144,15 @@ async def _try_with_record(db, query: Dict[str, Any], update: Dict[str, Any], re
         raise
 
 
-async def _transaction(db, query: Dict[str, Any], update: Dict[str, Any], record: Dict[str, Any], request_id: str,
+async def _transaction(db, query: Dict[str, Any], update: Dict[str, Any], record: Dict[str, Any],
                        stop: asyncio.Event):
     """One transaction, in a task that owns the session from start to end, as core/provider_messaging._transaction:
     the update's result once the new wording and its record are stored together, or once the update matched nothing
     (nothing written); False on a write conflict (nothing stored); None if the request was cancelled before the commit
     (nothing stored). Anything else raises the author's answer. Motor runs each operation on a worker thread that a
-    cancellation doesn't stop, so the operation in flight finishes and the session is aborted and ended here, never
-    while an operation is still using it."""
+    cancellation doesn't stop, so the operation in flight finishes, the try stops before its commit, and the session
+    is aborted and ended here, never while an operation is still using it. A commit already asked for when the request
+    was cancelled may land: that is logged (:func:`_saved`)."""
     from pymongo.errors import OperationFailure, ServerSelectionTimeoutError
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
@@ -164,17 +168,13 @@ async def _transaction(db, query: Dict[str, Any], update: Dict[str, Any], record
     left_to_the_server = False
     try:
         try:
-            if stop.is_set():
-                return None
             session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
                                       max_commit_time_ms=10000)
             result = await db.messages.update_one(query, update, session=session)
             if result.matched_count != 1:
                 return result   # nothing written: the session's end aborts the transaction
-            if stop.is_set():
-                return None
             await corrections.write(db, record, session=session)
-            if stop.is_set():
+            if stop.is_set():   # the request was cancelled: stop before the commit
                 return None
         except PyMongoError as error:
             # The transaction never reached its commit, so nothing was stored.
@@ -206,11 +206,11 @@ async def _transaction(db, query: Dict[str, Any], update: Dict[str, Any], record
             # The commit's answer was lost: the message says whether it applied, unless no server could be reached or
             # the commit's time is spent.
             if (not isinstance(error, ServerSelectionTimeoutError) and pm._now() < deadline
-                    and await _landed(db, query, request_id, deadline)):
-                return _Landed()
+                    and await _landed(db, record, deadline)):
+                return _saved(stop, query, record, _Landed())
             pm._log_database_error(where, "correction not confirmed", error)
             raise HTTPException(503, dict(CORRECTION_UNCONFIRMED)) from None
-        return result
+        return _saved(stop, query, record, result)
     except asyncio.CancelledError:
         # Only the event loop at shutdown, or the shutdown drain at its time limit, cancels this task; an operation may
         # still be running on the session, so it is left to the server, which ends its transaction after its lifetime.
@@ -223,17 +223,28 @@ async def _transaction(db, query: Dict[str, Any], update: Dict[str, Any], record
             await pm._end_session(session, pm.ABORT_SECONDS)
 
 
-async def _landed(db, query: Dict[str, Any], request_id: str, deadline: float) -> bool:
-    """Whether this request's correction is stored, read at majority within what is left of the commit's time, after
-    a commit whose answer was lost; a read that fails or runs out proves nothing (False)."""
+def _saved(stop: asyncio.Event, query: Dict[str, Any], record: Dict[str, Any], result):
+    """A try's result once its commit landed. When the request was cancelled meanwhile, its audit row isn't written
+    then: that is logged with the row's id, which a replay of the correction writes (:func:`_audit_a_replay`)."""
+    if stop.is_set():
+        logger.warning("message %s: its correction was saved after its request was cancelled; its audit row %s is "
+                       "written when the correction is saved again", query["id"], record["audit_action_id"])
+    return result
+
+
+async def _landed(db, record: Dict[str, Any], deadline: float) -> bool:
+    """Whether this request's own record is stored, and with it the new wording (one transaction), read at majority
+    within what is left of the commit's time, after a commit whose answer was lost. Read by the record's id, not the
+    request's: another request with the same id may have saved the correction meanwhile. A read that fails or runs
+    out proves nothing (False)."""
     from pymongo.read_concern import ReadConcern
 
+    from core import corrections
     from core import provider_messaging as pm
     try:
         with pm._within(deadline):
-            found = await db.messages.with_options(read_concern=ReadConcern("majority")).find_one(
-                {"id": query["id"], "barn_id": query["barn_id"], "correction_requests.request_id": request_id},
-                {"_id": 1})
+            found = await db[corrections.COLLECTION].with_options(read_concern=ReadConcern("majority")).find_one(
+                {"id": record["id"]}, {"_id": 1})
     except PyMongoError:
         return False
     return found is not None
@@ -252,7 +263,8 @@ async def _audit_a_replay(db, user: Dict[str, Any], row: Dict[str, Any], request
     """A correction sent again after it was answered "may not have been saved" replays the stored one. Its record
     names the audit row it was to have (``audit_action_id``), and that row is written now, under that id: one the
     first request already wrote is found stored and not written again (audit.record's ``row_id``), so the correction
-    has its one audit row. Fail-open, as the row is."""
+    has its one audit row. A row written here carries the replay's time and request (its address and agent), not the
+    first request's. Fail-open, as the row is."""
     from core import corrections
     if not corrections.kind_enabled("message"):
         return
@@ -433,6 +445,18 @@ async def _recheck_recipients(db, user: Dict[str, Any], actor: Dict[str, Any], r
     await _recheck_care_contacts(db, actor, row)
 
 
+async def _replayed(db, user: Dict[str, Any], row: Dict[str, Any], request_id: str, body: str, reason: Optional[str],
+                    request: Optional[Request]) -> Optional[Dict[str, Any]]:
+    """What the author is answered when this request id already made a correction (:func:`_replay`), with its audit
+    row written if it is missing (:func:`_audit_a_replay`); None when the request is new."""
+    replay = _replay(row, request_id, body, reason)
+    if replay is None:
+        return None
+    await _audit_a_replay(db, user, row, request_id, reason, request)
+    from core import attachment_scan
+    return await attachment_scan.clean_attachments_of(db, replay)   # FF-31-R002 PR B
+
+
 def _replay(row: Dict[str, Any], request_id: str, body: str, reason: Optional[str]) -> Optional[Dict[str, Any]]:
     """The stored row when this request id already made a correction; a 409
     when it made a different one; None when it is new."""
@@ -458,11 +482,9 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
     reason = (payload.get("reason") or "").strip() or None
     # A retried request that already landed answers with the stored row. The
     # request ids live in ``correction_requests``, which no response carries.
-    replay = _replay(row, payload["request_id"], payload["body"], reason)
+    replay = await _replayed(db, user, row, payload["request_id"], payload["body"], reason, request)
     if replay is not None:
-        await _audit_a_replay(db, user, row, payload["request_id"], reason, request)
-        from core import attachment_scan
-        return await attachment_scan.clean_attachments_of(db, replay)   # FF-31-R002 PR B
+        return replay
     if not correctable(user, row):
         raise HTTPException(409, "This message cannot be corrected.")
     version = current_version(row)
@@ -489,12 +511,12 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
     from core import corrections
     record = None
     if corrections.kind_enabled("message"):
-        import uuid
+        from bson import ObjectId
         record = corrections.build(
             kind="message", target={"resource_type": "message", "id": message_id, "barn_id": barn_id},
             fields=["body"], before={"version": version}, after={"version": version + 1},
             reason={"text": reason} if reason else None, user=user, authority={"kind": "self", "ref": user["id"]},
-            retry_key=payload["request_id"], audit_action_id=str(uuid.uuid4()))
+            retry_key=payload["request_id"], audit_action_id=str(ObjectId()))
 
     now = _now_iso()
     # FF-28-R001 Unread (the lead, #1978 comment 7689191370): the new wording is stamped before it is written, so no mark
@@ -515,14 +537,13 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
     if record is None:
         result = await db.messages.update_one(query, update)
     else:
-        result = await _update_with_record(db, query, update, record, payload["request_id"])
+        result = await _update_with_record(db, query, update, record)
     if result.matched_count != 1:
         # The same request may have landed from a concurrent retry.
         again = await db.messages.find_one({"id": message_id, "barn_id": barn_id, "from_user_id": user["id"]}, {"_id": 0})
-        replay = _replay(again or {}, payload["request_id"], body, reason)
+        replay = await _replayed(db, user, again or {}, payload["request_id"], body, reason, request)
         if replay is not None:
-            from core import attachment_scan
-            return await attachment_scan.clean_attachments_of(db, replay)   # FF-31-R002 PR B
+            return replay
         raise HTTPException(409, "This message changed since you opened it. Reload and try again.")
     await message_unread.mark_visible(db, {"id": message_id, "barn_id": barn_id}, visibility)
     await audit.record(
