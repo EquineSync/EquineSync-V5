@@ -265,7 +265,7 @@ def test_nothing_is_deleted_unless_stripe_confirms_the_cancellation(
     assert r.status_code == 409, r.text
     assert r.json()["detail"]["code"] == "subscription_cancel_failed"
     assert r.json()["detail"]["message"] == ("Your account was not deleted. We could not confirm that your plan was "
-                                             "cancelled: check Billing, or try again.")
+                                             "cancelled: check My Membership, or try again.")
     assert not _deleted(db, user)
     assert db.subscriptions.find_one({"id": sid}, {"_id": 0})["status"] == "active"
     assert db.subscription_payment_ledger.find_one({"_id": f"stripe:cancel:{sid}:deleted"}) is None

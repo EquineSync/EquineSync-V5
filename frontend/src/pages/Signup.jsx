@@ -615,7 +615,7 @@ export default function Signup() {
         terms_version: TERMS_VERSION,
         privacy_version: PRIVACY_VERSION,
         // Persist the intended plan at account creation so email verification
-        // can return paid self-signups to Membership instead of dropping them
+        // can return paid self-signups to My Membership instead of dropping them
         // into a completed-service state before Stripe Checkout.
         tier: tier || "free",
         profile,
