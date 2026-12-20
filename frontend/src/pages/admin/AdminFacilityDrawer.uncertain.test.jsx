@@ -6,7 +6,8 @@ import {api} from '../../lib/api';
 // G5: the facility edit, disable and re-enable run under the server's action runner. A write that landed
 // and lost its answer is now a coded 503 admin_action_uncertain, where it was a plain 500. The drawer's three
 // actions show the server's own words for it, not their fallbacks, keep the change held, and confirm it by
-// checking the same request: no second command and no new key.
+// checking the same request: no second command and no new key. (No screen code changed for G5: these pin what
+// the drawer already does with a coded detail.)
 let mockUser;
 jest.mock('../../context/AuthContext',()=>({useAuth:()=>({user:mockUser})}));
 jest.mock('../../lib/api',()=>({api:{get:jest.fn(),post:jest.fn(),patch:jest.fn()},activeBarn:{get:()=>null},fmtDate:v=>v||'—',parseDate:v=>new Date(v)}));
@@ -62,5 +63,9 @@ test.each(ACTIONS)('%s whose answer was lost shows the server\'s words and confi
   // The change stays held: confirming it reads the same request back, and sends nothing again.
   fireEvent.click(box.getByText('Check saved action'));
   await waitFor(()=>expect(api.get).toHaveBeenCalledWith(`/editor-commands/${adapter}/${action}/${encodeURIComponent(body.request_id)}`,expect.anything()));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  // The completed receipt settles it: the panel closes, and the server's words go with it.
+  await waitFor(()=>expect(screen.queryByTestId(panel)).not.toBeInTheDocument());
+  expect(screen.queryByText(UNCERTAIN)).not.toBeInTheDocument();
   expect(api.post).toHaveBeenCalledTimes(1);
 });

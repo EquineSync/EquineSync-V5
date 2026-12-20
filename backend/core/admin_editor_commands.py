@@ -275,8 +275,8 @@ def install(router,db,get_current_user):
                     if action=='disable':
                         if not isinstance(data.get('reason_category'),str) or data['reason_category'].strip() not in _FACILITY_DISABLE_REASON_CATEGORIES:raise HTTPException(422,'Choose a valid reason category.')
                         if not isinstance(data.get('reason_details',''),str) or len(data.get('reason_details','').strip())>_FACILITY_DISABLE_DETAILS_MAX_LEN:raise HTTPException(422,'Review the reason details.')
-                        if row.get('status','').strip().lower()=='disabled':raise HTTPException(409,'Facility already disabled.')
-                    elif row.get('status','').strip().lower()!='disabled':raise HTTPException(409,'Facility is not disabled.')
+                        if (row.get('status') or '').strip().lower()=='disabled':raise HTTPException(409,'Facility already disabled.')
+                    elif (row.get('status') or '').strip().lower()!='disabled':raise HTTPException(409,'Facility is not disabled.')
             mapped=(adapter,action) in ALIAS_MAP
             async def execute(data,request,user,context,base,request_id):
                 try:return await perform(data,request,user,context,base,request_id)

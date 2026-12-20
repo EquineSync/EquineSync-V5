@@ -231,12 +231,42 @@ def test_a_status_the_action_cannot_change_answers_as_before_and_leaves_no_actio
     assert fac.db[claims.COLLECTION].count_documents({"resource_id": fac.barn, "state": {"$ne": claims.OPEN}}) == 0
 
 
+@pytest.mark.parametrize("route,status,after", [
+    ("reenable", "Disabled", "active"),  # the check reads any case; the write lands over the exact value read
+    ("disable", None, "disabled"),       # a facility with no status yet
+    ("disable", "missing", "disabled"),
+])
+def test_a_status_written_in_another_shape_still_takes_the_change(fac, route, status, after):
+    if status == "missing":
+        fac.db.barns.update_one({"id": fac.barn}, {"$unset": {"status": ""}})
+    else:
+        fac.db.barns.update_one({"id": fac.barn}, {"$set": {"status": status}})
+    r = _send(fac, route, _key("shape"), fac.bodies[route][0])
+    assert r.status_code == 200, r.text
+    assert _row(fac)["status"] == after
+
+
+@pytest.mark.parametrize("status", [None, "missing"])
+def test_the_disable_command_takes_a_facility_with_no_status(fac, status):
+    if status == "missing":
+        fac.db.barns.update_one({"id": fac.barn}, {"$unset": {"status": ""}})
+    else:
+        fac.db.barns.update_one({"id": fac.barn}, {"$set": {"status": None}})
+    adapter, record, data = COMMANDS["disable"]
+    envelope = _envelope(fac, adapter, record, data, _key("alias-null"))
+    r = fac.client.post(f"/api/editor-commands/{adapter}/disable", headers=fac.headers, json=envelope)
+    assert r.status_code == 200 and r.json()["state"] == "completed", r.text
+    assert _row(fac)["status"] == "disabled"
+
+
 @pytest.mark.parametrize("route", ROUTES)
 def test_a_missing_facility_is_not_found_and_leaves_no_action(fac, route):
     r = fac.client.request(_method(route), _path(fac, route).replace(fac.barn, "g5-no-such-barn"),
                            json=fac.bodies[route][0], headers={**fac.headers, claims.HEADER: _key("gone")})
     assert r.status_code == 404 and r.json()["detail"] == "Facility not found.", r.text
     assert _facility_rows(fac) == 0
+    assert fac.db[claims.COLLECTION].count_documents({"resource_id": "g5-no-such-barn",
+                                                      "state": {"$ne": claims.OPEN}}) == 0
 
 
 # ---------------------------------------------------------------------------
@@ -264,7 +294,9 @@ def test_a_landed_write_whose_answer_was_lost_is_uncertain_then_settled_and_not_
     assert (detail["code"], detail["idempotency_key"], detail["audit_outcome"]) == (
         "admin_action_uncertain", key, "uncertain") and detail["action_id"]
     landed = _row(fac)
-    assert landed["status"] == ("active" if route == "reenable" else "disabled" if route == "disable" else "active")
+    assert landed["status"] == ("disabled" if route == "disable" else "active")
+    if route == "edit":
+        assert landed["name"] == "G5 first"
     settled = _send(fac, route, key, body)
     assert settled.status_code == 200 and settled.json()["reconciled"] is True, settled.text
     assert _row(fac) == landed  # nothing is written again, the time included
@@ -272,6 +304,7 @@ def test_a_landed_write_whose_answer_was_lost_is_uncertain_then_settled_and_not_
     assert aid == detail["action_id"]
     assert [r["outcome"] for r in _audit(fac, aid, "outcome") + _audit(fac, aid, "resolution")] == [
         "uncertain", "success"]
+    assert _audit(fac, aid, "outcome")[0]["metadata"]["external_started_at"]  # the write was started
     assert fac.db.audit_log.count_documents({"action": ACTIONS[route] + ".intent"}) == 1
 
 

@@ -404,7 +404,8 @@ def register(router, ctx) -> None:
             raise HTTPException(403, "Insufficient platform role.")
 
     def _now_iso() -> str:
-        return datetime.now(timezone.utc).isoformat()
+        # One width, so the $max on updated_at compares like with like.
+        return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
     async def _run(request, user, barn_id: str, action: str, payload: Dict[str, Any], prepare, effect, receipt,
                    order_group: Optional[str] = None, **outcome: Any) -> Dict[str, Any]:
