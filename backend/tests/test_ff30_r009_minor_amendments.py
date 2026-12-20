@@ -2214,3 +2214,35 @@ def test_a_withheld_guardians_copy_found_open_while_the_reports_cant_be_read_is_
         assert fanout.WITHHELD_CHECK not in mom, mom
         assert "mom" not in await told_sent(db, new_id)
     minor(scenario)
+
+
+def test_an_abandoned_void_of_a_withheld_copy_never_stops_the_other_guardians_copies(  # noqa: F811
+        minor, ds, monkeypatch):
+    # The independent review of 5dcc52bf..67f07952 on #2117, finding 4: a void that keeps failing is handed to staff
+    # (void_abandoned), which ends the request, as it should once a copy counted. A withheld guardian's copy is voided
+    # before any counts, so its abandoned void refused every later send as "every copy has ended" while dad's copy was
+    # still to go. Before any consent it only flags the request now; once a copy counted, it ends it as before.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        await withhold(db, "mom", since="2026-12-16T08:00:00+00:00")
+        found_at_docusign(ds, copies["mom"], "env-mom")   # sent, and still open: voided, which keeps failing
+
+        def void_fails(env, envelope_id, *, reason, timeout=15):
+            raise RuntimeError("DocuSign said no")
+        monkeypatch.setattr(envelopes, "void_envelope", void_fails)
+        monkeypatch.setattr(fanout, "VOID_MAX_ATTEMPTS", 1)
+        monkeypatch.setattr(fanout, "VOID_RETRY_DELAYS", (0.01, 0.01))
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})   # dad's copy can't go on this send
+        send = f"/api/document-signatures/requests/{new_id}/docusign-send"
+        r = await (await as_("mgr")).post(send, json={})
+        assert r.status_code == 200, r.text
+        mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
+        assert (mom.get(fanout.VOID_FIELD) or {}).get("state") == "abandoned", mom
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["provider_attention"] is True and "guardian_attention" not in draft, draft   # staff are told
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        created = len(ds.created)
+        again = await (await as_("mgr")).post(send, json={})
+        assert again.status_code == 200, again.text
+        assert created_for(ds, created) == [copies["dad"]["id"]]
+    minor(scenario)

@@ -646,8 +646,15 @@ async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]
     current = await db[collection].find_one({"id": row["id"], "barn_id": row["barn_id"]}, {"_id": 0, VOID_FIELD: 1})
     if outcome == "void_failed" and int(((current or {}).get(VOID_FIELD) or {}).get("attempts") or 0) >= VOID_MAX_ATTEMPTS:
         outcome = "abandoned"
-        await db[collection].update_one({"id": row.get(PARENT_FIELD), "barn_id": row["barn_id"]},
+        # Staff are asked to void it in DocuSign. Once a copy counted, the request is ended there (void_abandoned), as
+        # before. A withheld guardian's copy is voided before any counts: its void only flags the request, so the copies
+        # still to go to verified guardians go, and it never reads as ended (the independent review of
+        # 5dcc52bf..67f07952, finding 4).
+        scope = {"id": row.get(PARENT_FIELD), "barn_id": row["barn_id"]}
+        await db[collection].update_one({**scope, CONSENT_FIELD: {"$exists": True}},
                                         {"$set": {"provider_attention": True, "guardian_attention": "void_abandoned"}})
+        await db[collection].update_one({**scope, CONSENT_FIELD: {"$exists": False}},
+                                        {"$set": {"provider_attention": True}})
     await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]},
                                     {"$set": {f"{VOID_FIELD}.state": outcome, f"{VOID_FIELD}.at": _now()}})
 
