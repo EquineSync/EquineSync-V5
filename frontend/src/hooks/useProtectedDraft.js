@@ -249,7 +249,6 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
       const restored = await current.resolveConflict(id);
       if (!available()) return;
       opened.current = current; holding.current = null;
-      restoredCopy.current = null; awaitingRestoredForm.current = false;   // a chosen copy may be this device's only
       callbacks.current.onRestore?.(restored); lastWritten.current = JSON.stringify(restored); dirty.current = true;
       setConflicts(null); setState((old) => ({ ...old, restored: true, ready: true, retainedCopies: true }));
     } catch (error) {
