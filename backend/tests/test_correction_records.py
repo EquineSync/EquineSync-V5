@@ -631,12 +631,14 @@ _REMOVAL = re.compile(
     r"""\.(?P<attr>\w+)\.(?:delete_one|delete_many|find_one_and_delete)\("""
     r"""|\[\s*["'](?P<key>\w+)["']\s*\]\.(?:delete_one|delete_many|find_one_and_delete)\("""
     r"""|delete_many\(\s*db\s*,\s*["'](?P<named>\w+)["']""")
-_BACKEND = Path(__file__).resolve().parents[1]
+_REPO = Path(__file__).resolve().parents[2]
+# Where the scan looks: the app, its scripts, and the repository's own scripts.
+_SCANNED = ("backend/core", "backend/routes", "backend/scripts", "scripts")
 # The passes that remove such rows by name. Each must call corrections.forget.
-_KNOWN_REMOVERS = {("core/horse_moves.py", "delete_retained")}
+_KNOWN_REMOVERS = {("backend/core/horse_moves.py", "delete_retained")}
 # The one remover that takes rows of any collection without naming it, so the scan can't see it: the sample-barn
 # teardown, which removes a whole sample barn. It is the exception until PR 3b, which makes it take their records.
-_GENERIC_REMOVERS = {"scripts/sample_barn/teardown.py"}
+_GENERIC_REMOVERS = {"backend/scripts/sample_barn/teardown.py"}
 
 
 def _function(tree, name):
@@ -645,10 +647,10 @@ def _function(tree, name):
 
 
 def _removals():
-    """(file, innermost function) for each removal by name of a FOLLOWS collection in core, routes and scripts."""
+    """(file, innermost function) for each removal by name of a FOLLOWS collection where the scan looks."""
     found = set()
-    for root in ("core", "routes", "scripts"):
-        for path in sorted((_BACKEND / root).rglob("*.py")):
+    for root in _SCANNED:
+        for path in sorted((_REPO / root).rglob("*.py")):
             text = path.read_text()
             functions = [(node.lineno, node.end_lineno, node.name) for node in ast.walk(ast.parse(text))
                          if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
@@ -658,7 +660,7 @@ def _removals():
                 line = text.count("\n", 0, match.start()) + 1
                 inside = [f for f in functions if f[0] <= line <= f[1]]
                 name = min(inside, key=lambda f: f[1] - f[0])[2] if inside else "<module>"
-                found.add((path.relative_to(_BACKEND).as_posix(), name))
+                found.add((path.relative_to(_REPO).as_posix(), name))
     return found
 
 
@@ -669,7 +671,7 @@ def test_every_pass_that_removes_a_corrected_record_takes_its_correction_records
     # By name, in the app and its scripts: only the known passes, and each calls forget.
     assert _removals() == _KNOWN_REMOVERS
     for rel, name in sorted(_KNOWN_REMOVERS):
-        assert "corrections.forget(" in ast.unparse(_function(ast.parse((_BACKEND / rel).read_text()), name)), name
+        assert "corrections.forget(" in ast.unparse(_function(ast.parse((_REPO / rel).read_text()), name)), name
     # The retention job removes such rows only through _purge_collection, which takes each one's records first.
     purged = (set(retention.SOFT_DELETE_COLLECTIONS) | set(retention.LEGAL_RECORD_COLLECTIONS)
               | set(retention.CLINICAL_RECORD_COLLECTIONS))
@@ -679,7 +681,7 @@ def test_every_pass_that_removes_a_corrected_record_takes_its_correction_records
              | set(retention.ABANDONED_UPLOAD_COLLECTIONS))
     assert not other & set(corrections.FOLLOWS)
     for rel in _GENERIC_REMOVERS:
-        assert (_BACKEND / rel).exists(), rel
+        assert (_REPO / rel).exists(), rel
     # Account deletion is unchanged, as in the test this replaces: a record stays as its kind's own history does.
     assert corrections.COLLECTION not in account_lifecycle.deletion_rows()
     assert corrections.COLLECTION not in account_lifecycle._other_collections()
