@@ -61,9 +61,6 @@ test.each([["veterinarian", "Provider"], ["horse_owner", "My Horse"]])(
     expect((await menuGroup(group)).length).toBeGreaterThan(0);
   });
 
-// The shell's page area fades in. An animation that holds its last frame keeps a transform on that area, and a page's
-// fixed drawer (the owner's horse page has two) is then placed in the scrolled page area rather than over the window,
-// so it opens out of view. The fade must leave nothing behind once it ends.
 // The shell's page area fades in. Holding the fade's last frame ("both") kept a transform on it, which made it the
 // containing block of every fixed drawer inside it, so a drawer sat in the scrolled area, out of view.
 const fs = require("fs");
@@ -96,9 +93,20 @@ test("the shell's page area holds what is placed inside it, with no transform of
     .test(utility(name)))).toEqual([]);
 });
 
+test("the shell's header stays above a page's menus, and under a page's drawers", () => {
+  // The held transform also kept everything in the page area under the header (z-20). Without it a page's own menu
+  // (Billing's quick add, z-20) would cover the header's search and bell panels; drawers are z-50 and above.
+  const header = read("components", "AppShell.jsx").match(/<header className="([^"]*)"/)[1].split(/\s+/);
+  const z = header.map((name) => name.match(/^z-(\d+)$/)).filter(Boolean).map((m) => Number(m[1]));
+  expect(z).toHaveLength(1);
+  expect(z[0]).toBeGreaterThanOrEqual(40);
+  expect(z[0]).toBeLessThan(50);
+});
+
 test("an element that fades in has no transform of its own, which the fade would replace while it runs", () => {
-  const offenders = sources(__dirname).flatMap((file) => [...fs.readFileSync(file, "utf8").matchAll(/className=(?:"([^"]*)"|\{`([^`]*)`\})/g)]
-    .map((m) => m[1] ?? m[2]).filter((value) => /\banimate-fade-in/.test(value))
+  // Every string in the source that names the fade, so a className, a cn()/clsx() argument or a {"..."} all count.
+  const offenders = sources(__dirname).flatMap((file) => [...fs.readFileSync(file, "utf8").matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`/g)]
+    .map((m) => m[1] ?? m[2] ?? m[3]).filter((value) => /\banimate-fade-in/.test(value))
     .filter((value) => value.split(/\s+/).some((name) => /^(transform|translate|scale|rotate|skew)/.test(utility(name))))
     .map((value) => `${path.relative(__dirname, file)}: ${value}`));
   expect(offenders).toEqual([]);
