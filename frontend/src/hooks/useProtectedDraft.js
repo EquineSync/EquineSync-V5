@@ -13,8 +13,8 @@ const NOT_READY = ["preparing", "unavailable", "error", "conflict", "locked", "c
 // return true only after its own validation/confirmation and known outcome.
 // isEmptyCopy(saved), optional: whether a kept copy holds nothing to bring back. Such a copy is not restored or
 // announced, and the kept copy then follows the form back to empty, so cleared or sent words do not return.
-// A copy that holds a submitted action whose outcome is not known: it is not deleted, and leaving asks about it even when
-// nothing was typed this visit, so the person checks it first.
+// A copy that holds a submitted action whose outcome is not known: it is not deleted, and leaving asks about it even
+// when nothing was typed this visit, so the person checks it first.
 const holdsUnresolvedAction = (value) => Boolean(value?.pendingApply || value?.pendingSave || value?.pendingCreate
   || value?.pendingConfirmation || value?.sendAttempt || Object.keys(value?.attempts || {}).length
   || value?.submission?.state === "unknown");
@@ -201,7 +201,9 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   }, [adapter]);
   const discard = useCallback(async () => {
     if (session.current && !session.current.conflicted && opened.current !== session.current) throw new Error("Private recovery is still preparing. Stay here until retained copies have been checked.");
-    if (holdsUnresolvedAction(callbacks.current.value)) throw new Error("A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
+    if (holdsUnresolvedAction(callbacks.current.value)) {
+      throw new Error("A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
+    }
     restoredCopy.current = null;
     if (!session.current?.id) { dirty.current = false; callbacks.current.onDiscard?.(); return true; }
     await session.current.discard(); dirty.current = false; holding.current = null;

@@ -545,8 +545,9 @@ test("words changed back to the restored ones let the page go again", async () =
   expect(browserAsks()).toBe(false);
 });
 
-test("a restored draft holding an action whose outcome is not known still asks on leaving, with nothing typed", async () => {
-  mockOpen = async () => ({ restored: true, value: { text: KEPT, pendingCreate: { request_id: "held-request", state: "unknown" } } });
+test("a restored draft holding an action whose outcome is not known still asks on leaving", async () => {
+  const held = { request_id: "held-request", state: "unknown" };
+  mockOpen = async () => ({ restored: true, value: { text: KEPT, pendingCreate: held } });
   const leave = jest.fn();
   render(<InputRecoveryProvider><LeaveForm ownDirty={false} leave={leave} /></InputRecoveryProvider>);
   await screen.findByDisplayValue(KEPT);
