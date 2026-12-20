@@ -73,6 +73,11 @@ VOID_RETRY_DELAYS = (0.5, 1.5)
 VOID_BACKOFF_SECONDS = 60          # the sweep retries a failed void no sooner than this
 VOID_MAX_ATTEMPTS = 10             # then staff are asked to void it in DocuSign
 FINAL_VOID_STATES = ("voided", "not_voidable", "not_needed", "abandoned")
+# A signature made while its guardian is withheld isn't consent (the lead's ruling on #2117, 7882430142): a completed
+# copy checked while the reports couldn't be read is marked here, and settled again by the sweep once they can be.
+WITHHELD_CHECK = "guardian_withheld_check"
+WITHHELD_VOID = "guardian_withheld"   # guardian_void.why: a withheld guardian's copy a retry found still open
+WITHHELD_VOID_REASON = "This copy is no longer needed."   # DocuSign shows it to the recipient: it says nothing more
 TERMINAL = frozenset({"completed", "declined", "voided", "expired"})
 NOTICE_CATEGORY = "account"
 NOTICE_LINK = "/owner-portal"
@@ -211,7 +216,9 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     can't sign now. Found, it is recorded; none there, its attempt is settled. It is never sent anew, and never
     announced to its guardian as sent: only ``guardians`` whose account can sign are. Found ended, it is settled as any
     copy is, so a guardian who lost standing since and whose copy is found signed is told it can't count, as the
-    webhook would tell them (CodeRabbit 4986753198 on #2117; never a guardian withheld, whom _notify leaves out)."""
+    webhook would tell them (CodeRabbit 4986753198 on #2117; never a guardian withheld, whom _notify leaves out). A
+    withheld guardian's copy found still open is voided at DocuSign: a signature they make now isn't consent (the
+    lead's ruling on #2117, settle)."""
     refusal = await ended(db, collection=collection, parent=parent)
     if refusal:
         raise refusal
@@ -292,6 +299,18 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     # refusal of its own, which none there raises back once the attempt is settled), so nothing is posted.
     looked_up, not_again = [], envelopes.SendRefused(409, "copy_looked_up_only",
                                                      "This guardian's copy is only looked up, never sent again.")
+    # A withheld guardian's copy found still open is voided at DocuSign: no signature on it can be consent now (the
+    # lead's ruling on #2117). When who is withheld can't be read, none is voided: a signature then doesn't count
+    # until it can be read either (settle).
+    withheld = set()
+    if quiet:
+        from core import safeguarding
+        try:
+            withheld = {str(g) for g in await safeguarding.guardian_notice_exceptions(
+                db, parent.get("subject_student_profile_id")) if g}
+        except PyMongoError as error:
+            log.warning("guardian copies of request %s: who is withheld wasn't read (%s), so no copy found is voided",
+                        parent.get("id"), type(error).__name__)
     for gid in quiet:
         child = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"],
                                                "provider_envelope_id": None}, {"_id": 0})
@@ -312,6 +331,8 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         sent.append(gid)
         new.append(gid)
         looked_up.append(gid)
+        if str(gid) in withheld:
+            await _void_withheld_copy(db, collection, child_id(parent["id"], gid), parent["barn_id"], env)
     if new_envelope_refused is None:
         # A copy to be posted whose earlier attempt may have reached DocuSign is looked up the same way first, before
         # any copy is posted (the independent review of #2117, item 1): found, it went, on its own attempt's text, and
@@ -585,8 +606,10 @@ async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]
         if delay:
             await asyncio.sleep(delay)
         try:
-            outcome = await asyncio.to_thread(envelopes.void_envelope, env, row["provider_envelope_id"],
-                                              reason="Another guardian signed this agreement.")
+            outcome = await asyncio.to_thread(
+                envelopes.void_envelope, env, row["provider_envelope_id"],
+                reason=WITHHELD_VOID_REASON if (row.get(VOID_FIELD) or {}).get("why") == WITHHELD_VOID
+                else "Another guardian signed this agreement.")
             break
         except Exception:  # noqa: BLE001 - retried below, then by the sweep
             log.warning("voiding guardian envelope for %s failed", row["id"])
@@ -597,6 +620,51 @@ async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]
                                         {"$set": {"provider_attention": True, "guardian_attention": "void_abandoned"}})
     await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]},
                                     {"$set": {f"{VOID_FIELD}.state": outcome, f"{VOID_FIELD}.at": _now()}})
+
+
+async def _void_withheld_copy(db, collection: str, copy_id: str, barn_id: str,
+                              env: Optional[Mapping[str, str]]) -> None:
+    """A withheld guardian's copy a retry found still open is voided at DocuSign, as settle voids an open copy: no
+    signature on it can be consent now (the lead's ruling on #2117). Marked first, so the sweep finishes a void that
+    doesn't (settle voids such a copy whether or not another counts)."""
+    await db[collection].update_one(
+        {"id": copy_id, "barn_id": barn_id, "provider_envelope_id": {"$ne": None},
+         "local_status": {"$nin": sorted(TERMINAL)}, f"{VOID_FIELD}.state": {"$exists": False}},
+        {"$set": {f"{VOID_FIELD}.state": "pending", f"{VOID_FIELD}.at": _now(), f"{VOID_FIELD}.why": WITHHELD_VOID}})
+    row = await db[collection].find_one({"id": copy_id, "barn_id": barn_id}, {"_id": 0})
+    if row and row.get("local_status") not in TERMINAL and (row.get(VOID_FIELD) or {}).get("why") == WITHHELD_VOID:
+        await _void(db, collection, row, env if env is not None else os.environ)
+
+
+def _instant(value: Any) -> Optional[datetime]:
+    try:
+        parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00")) if value else None
+    except ValueError:
+        return None
+    return parsed if parsed and parsed.tzinfo else None
+
+
+def _docusign_completed_at(row: Dict[str, Any]) -> Optional[datetime]:
+    """When DocuSign says this copy completed, as a cover's signing day reads it (agreement_amendments._completion_day):
+    the applied completion's own status time, or, with no webhook observation, the status time stored with it (a
+    completion write, or a lookup's). None when DocuSign gave none: when it was heard isn't when it was signed."""
+    applied = row.get("webhook_last_applied")
+    if isinstance(applied, dict):
+        return _instant(applied.get("changed_at")) if applied.get("status") == "completed" else None
+    return _instant(row.get("provider_status_changed_at")) if row.get("local_status") == "completed" else None
+
+
+async def _withholding_starts(db, parent: Dict[str, Any]) -> Optional[Dict[str, Optional[datetime]]]:
+    """{guardian withheld now: when that began, None if not known} for the request's student; None when the reports
+    can't be read."""
+    from core import safeguarding
+    try:
+        starts = await safeguarding.guardian_notice_exception_starts(db, parent.get("subject_student_profile_id"))
+    except PyMongoError as error:
+        log.warning("guardian copies of request %s: who is withheld wasn't read (%s), so no signature counts yet; "
+                    "each is checked again once it can be", parent.get("id"), type(error).__name__)
+        return None
+    return {str(g): _instant(at) for g, at in starts.items() if g}
 
 
 async def _void_open(db, collection: str, rows: List[Dict[str, Any]], winner: str, env: Mapping[str, str]) -> None:
@@ -620,6 +688,18 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     rows = await db[collection].find({PARENT_FIELD: parent_id, "barn_id": barn_id}, {"_id": 0}).to_list(50)
     not_counted = {r["id"] for r in rows if r.get("local_status") == "completed"
                    and not await _still_verified(db, parent, r.get("guardian_user_id"))}
+    # The lead's ruling on #2117 (7882430142): a signature made while its guardian is withheld (HLF-115, C48) isn't
+    # consent; one made before the withholding began still is (the owner, 7862882335). It counts only when DocuSign's
+    # completion time is known and before the withholding began, also known. While the reports can't be read, no
+    # signature counts and nothing is concluded: the copy is marked, and the sweep settles it again.
+    signed = [r for r in rows if r.get("local_status") == "completed" and r["id"] not in not_counted]
+    starts = await _withholding_starts(db, parent) if signed else {}
+    unread = {r["id"] for r in signed} if starts is None else set()
+    for r in signed if starts else ():
+        gid = str(r.get("guardian_user_id") or "")
+        when, began = _docusign_completed_at(r), starts.get(gid)
+        if gid in starts and not (when and began and when < began):
+            not_counted.add(r["id"])   # signed while withheld, or not known to have been before
     # FF-30-R006 F1b (lead FQ-1): with the signed-copies switch on, a copy counts only once its own signed copy is
     # verified. One that cannot be verified never counts, and it isn't its guardian's doing, so they aren't told.
     from core import docusign_signed_copies as copies
@@ -627,7 +707,7 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     unverifiable = {r["id"] for r in rows if gated and r.get("local_status") == "completed" and r["id"] not in not_counted
                     and (r.get(copies.FIELD) or {}).get("state") in (copies.FAILED, copies.MISMATCH)}
     completed = sorted((r for r in rows if r.get("local_status") == "completed" and r["id"] not in not_counted
-                        and r["id"] not in unverifiable), key=_completion_key)
+                        and r["id"] not in unverifiable and r["id"] not in unread), key=_completion_key)
     awaiting = bool(gated and completed)
     if gated:
         # The first in completion order counts once verified; while it is still being checked none counts yet, so
@@ -674,13 +754,19 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
             {"$set": {"provider_completion_evidence": copies.EVIDENCE}})
     for row in rows:
         role = COUNTED if row["id"] == winner else NOT_COUNTED if row["id"] in not_counted | unverifiable else \
+            OPEN if row["id"] in unread else \
             (SUPERSEDED if winner or not gated else OPEN) if row.get("local_status") == "completed" else \
             VOIDED if row.get("local_status") in TERMINAL else OPEN
         fields = {ROLE_FIELD: role} if row.get(ROLE_FIELD) != role else {}
         if row.get("local_status") in TERMINAL and (row.get(VOID_FIELD) or {}).get("state") not in (None, *FINAL_VOID_STATES):
             fields[f"{VOID_FIELD}.state"] = "not_needed"   # it ended on its own: nothing left to void
-        if fields:
-            await db[collection].update_one({"id": row["id"], "barn_id": barn_id}, {"$set": fields})
+        if row["id"] in unread:
+            fields[WITHHELD_CHECK] = {"state": "unread", "at": _now()}   # checked again by the sweep
+        write = {"$set": fields} if fields else {}
+        if row.get(WITHHELD_CHECK) and row["id"] not in unread:
+            write["$unset"] = {WITHHELD_CHECK: ""}
+        if write:
+            await db[collection].update_one({"id": row["id"], "barn_id": barn_id}, write)
     if not_counted:
         await _notify(db, user_ids=[r.get("guardian_user_id") for r in rows if r["id"] in not_counted
                                     and r["id"] != (parent.get(CONSENT_FIELD) or {}).get("row_id")], parent=parent,
@@ -689,8 +775,17 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
                       summary="You signed this agreement, but you are not currently a verified guardian for the child, "
                               "so the barn cannot count your signature. The barn has been told.")
     if not winner:
-        # A copy whose signed copy is still being checked may yet count: nothing is concluded while one is.
-        if rows and all(r.get("local_status") in TERMINAL for r in rows) and not awaiting:
+        # A withheld guardian's copy a retry found still open is voided whether or not another counts (fan_out).
+        withheld_open = [r for r in rows if (r.get(VOID_FIELD) or {}).get("why") == WITHHELD_VOID]
+        if withheld_open:
+            e = env if env is not None else os.environ
+            if background:
+                _spawn(_void_open(db, collection, withheld_open, "", e))
+            else:
+                await _void_open(db, collection, withheld_open, "", e)
+        # A copy whose signed copy is still being checked may yet count: nothing is concluded while one is, nor while
+        # a signature waits for the reports to be read.
+        if rows and all(r.get("local_status") in TERMINAL for r in rows) and not awaiting and not unread:
             if not_counted:
                 # A guardian signed, but not as a current verified guardian: staff decide.
                 update = {"provider_attention": True, "guardian_attention": "signed_without_current_guardian_link",
@@ -729,8 +824,10 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
 
 async def sweep_pending_voids(db, *, collection: str, limit: int = 10) -> int:
     """Settle requests with a copy whose void did not finish (DocuSign was
-    unreachable, or the process stopped mid-void), oldest first, each no
-    sooner than VOID_BACKOFF_SECONDS after its last try. Returns how many ran."""
+    unreachable, or the process stopped mid-void), or whose signature was
+    checked while who is withheld couldn't be read (settle), oldest first,
+    each no sooner than VOID_BACKOFF_SECONDS after its last try. Returns how
+    many ran."""
     from datetime import timedelta
     now = datetime.now(timezone.utc)
     due = (now - timedelta(seconds=VOID_BACKOFF_SECONDS)).isoformat()
@@ -739,7 +836,9 @@ async def sweep_pending_voids(db, *, collection: str, limit: int = 10) -> int:
         {PARENT_FIELD: {"$exists": True},
          "$or": [{f"{VOID_FIELD}.state": "pending"},
                  {f"{VOID_FIELD}.state": "void_failed", f"{VOID_FIELD}.at": {"$lt": due}},
-                 {f"{VOID_FIELD}.state": "voiding", f"{VOID_FIELD}.at": {"$lt": stale}}]},
+                 {f"{VOID_FIELD}.state": "voiding", f"{VOID_FIELD}.at": {"$lt": stale}},
+                 # a signature checked while who is withheld couldn't be read (settle): checked again
+                 {f"{WITHHELD_CHECK}.state": "unread", f"{WITHHELD_CHECK}.at": {"$lt": due}}]},
         {"_id": 0}).sort(f"{VOID_FIELD}.at", 1).limit(limit).to_list(limit)
     for row in rows:
         await settle(db, collection=collection, child=row)

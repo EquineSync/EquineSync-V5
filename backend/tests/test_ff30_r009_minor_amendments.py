@@ -929,10 +929,12 @@ def test_a_refused_void_lets_the_draft_go_so_its_missing_copies_can_still_be_sen
 
 # ------------------------------------------------------------------ the lead's review of a94c7d85 (7823962284)
 
-async def withhold(db, gid):
-    """A protected report about this guardian, naming the student, that withholds them from notices (HLF-115, C48)."""
+async def withhold(db, gid, since=None):
+    """A protected report about this guardian, naming the student, that withholds them from notices (HLF-115, C48),
+    made at ``since`` (with no time, when its withholding began isn't known)."""
     await db.safeguarding_reports.insert_one({"id": f"sg-{gid}", "barn_id": BARN, "student_profile_id": "sp-teen",
-                                              "about_user_id": gid, "guardian_notice_exception": True, "status": "open"})
+                                              "about_user_id": gid, "guardian_notice_exception": True, "status": "open",
+                                              **({"created_at": since} if since else {})})
 
 
 async def second_request(db):
@@ -1846,4 +1848,74 @@ def test_a_copy_whose_attempt_appears_after_the_lookup_is_only_looked_up_when_th
         dad = await db[REQUESTS].find_one({"id": copies["dad"]["id"]}, {"_id": 0})
         assert not dad["provider_envelope_id"] and dad["docusign_send"]["uncertain"] == [], dad
         assert r.status_code == 200 and r.json()["docusign_send"]["guardian_copies_not_sent"] == 1, r.text
+    minor(scenario)
+
+
+
+@pytest.mark.parametrize("case", ["signed_before", "signed_after", "withholding_time_unknown", "signing_time_unknown",
+                                  "reports_unreadable"])
+def test_a_withheld_guardians_signature_counts_only_if_made_before_the_withholding_began(minor, monkeypatch, case):
+    # The lead's ruling on #2117 (7882430142, change 1): a signature made while its guardian is withheld isn't
+    # consent; one made before the withholding began still is (the owner, 7862882335). With either time unknown, or
+    # the reports unreadable, it doesn't count; unreadable, it is checked again once they can be read.
+    async def scenario(db, as_):
+        from pymongo.errors import PyMongoError
+        from core import safeguarding
+        signed = "2026-12-16T10:00:00+00:00"
+        if case != "reports_unreadable":
+            await withhold(db, "mom", since=None if case == "withholding_time_unknown" else
+                           "2026-12-16T12:00:00+00:00" if case in ("signed_before", "signing_time_unknown") else
+                           "2026-12-16T08:00:00+00:00")
+        real = safeguarding.guardian_notice_exception_starts if hasattr(
+            safeguarding, "guardian_notice_exception_starts") else None
+        if case == "reports_unreadable":
+            async def unreadable(*args, **kwargs):
+                raise PyMongoError("the reports couldn't be read")
+            monkeypatch.setattr(safeguarding, "guardian_notice_exception_starts", unreadable, raising=False)
+        mom_copy = fanout.child_id("req-1", "mom")
+        await db[REQUESTS].update_one({"id": mom_copy}, {"$set": {
+            "status": "completed", "local_status": "completed", "provider_status": "completed",
+            "provider_status_changed_at": signed, "provider_event_at": signed,
+            # DocuSign's event gave no time for the completion: the time it was heard is not when it was signed
+            **({"webhook_last_applied": {"status": "completed", "changed_at": None, "at": signed}}
+               if case == "signing_time_unknown" else {})}})
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": mom_copy}, {"_id": 0}))
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        mom = await db[REQUESTS].find_one({"id": mom_copy}, {"_id": 0})
+        if case == "signed_before":
+            assert (parent.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "mom", parent
+            return
+        assert fanout.CONSENT_FIELD not in parent, parent[fanout.CONSENT_FIELD]
+        assert await db.notifications.count_documents(   # never told, as withheld
+            {"user_id": "mom", "event_type": "document_request.guardian_signature_not_counted"}) == 0
+        if case != "reports_unreadable":
+            assert mom[fanout.ROLE_FIELD] == fanout.NOT_COUNTED, mom
+            return
+        # Nothing is concluded while the reports can't be read: the copy waits, marked, and the sweep settles it again.
+        assert mom[fanout.ROLE_FIELD] == fanout.OPEN and mom[fanout.WITHHELD_CHECK]["state"] == "unread", mom
+        if real is not None:
+            monkeypatch.setattr(safeguarding, "guardian_notice_exception_starts", real)
+        earlier = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        await db[REQUESTS].update_one({"id": mom_copy}, {"$set": {f"{fanout.WITHHELD_CHECK}.at": earlier}})
+        assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 1
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert (parent.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "mom", parent   # not withheld
+        assert fanout.WITHHELD_CHECK not in await db[REQUESTS].find_one({"id": mom_copy}, {"_id": 0})
+    minor(scenario, counted=False)
+
+
+def test_a_withheld_guardians_copy_found_still_open_is_voided_at_docusign(minor, ds):  # noqa: F811
+    # The lead's ruling on #2117 (change 1): a withheld guardian's copy that a retry finds still open can't be signed
+    # as consent any more, so it is voided at DocuSign, as settlement voids an open copy. Their guardian isn't told.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        await withhold(db, "mom", since="2026-12-16T08:00:00+00:00")
+        found_at_docusign(ds, copies["mom"], "env-mom")   # sent, and still open
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert r.status_code == 200, r.text
+        mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
+        assert mom["provider_envelope_id"] == "env-mom", mom
+        assert (mom.get(fanout.VOID_FIELD) or {}).get("state") == "voided", mom
+        assert "env-mom" in minor.voided
+        assert "mom" not in await told_sent(db, new_id)
     minor(scenario)

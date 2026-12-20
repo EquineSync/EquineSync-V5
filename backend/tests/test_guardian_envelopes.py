@@ -656,8 +656,10 @@ def test_a_guardian_withheld_after_the_send_isnt_told_another_guardian_signed(on
     on_mongo(scenario)
 
 
-def test_when_withheld_guardians_cant_be_read_no_guardian_is_told_and_the_signature_still_counts(on_mongo, ds, voids,
-                                                                                                monkeypatch, caplog):
+def test_when_withheld_guardians_cant_be_read_no_guardian_is_told_and_no_signature_counts_yet(on_mongo, ds, voids,
+                                                                                             monkeypatch, caplog):
+    # The lead's ruling on #2117 (7882430142): with the reports unreadable, a signature may be one made while its
+    # guardian is withheld, so it doesn't count until they can be read (it did, before).
     async def scenario(db, api):
         from pymongo.errors import PyMongoError
         from core import safeguarding
@@ -668,8 +670,10 @@ def test_when_withheld_guardians_cant_be_read_no_guardian_is_told_and_the_signat
         async def unreadable(*args, **kwargs):
             raise PyMongoError("the reports couldn't be read")
         monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable)
+        monkeypatch.setattr(safeguarding, "guardian_notice_exception_starts", unreadable, raising=False)
         consent = await fanout.settle(db, collection=REQUESTS, child=await complete(db, mom, "2026-10-28T10:00:00Z"))
-        assert consent["guardian_user_id"] == "mom"
+        assert consent is None and fanout.CONSENT_FIELD not in await db[REQUESTS].find_one({"id": "req-1"})
+        assert voids.calls == []   # nothing counts, so no copy is voided
         assert await db.notifications.count_documents({"event_type": "document_request.guardian_signed"}) == 0
-        assert "nobody is told" in caplog.text
+        assert "so no signature counts yet" in caplog.text
     on_mongo(scenario)

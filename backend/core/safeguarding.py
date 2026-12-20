@@ -427,6 +427,35 @@ async def guardian_notice_exceptions(db, student_profile_id: Optional[str]) -> S
     return {r["about_user_id"] for r in rows if r.get("about_user_id")}
 
 
+async def guardian_notice_exception_starts(db, student_profile_id: Optional[str]) -> Dict[str, Optional[str]]:
+    """The guardians guardian_notice_exceptions names, each with when their withholding began: the earliest
+    ``created_at`` of the reports withholding them now. A report's exception is set when it is made (create_report,
+    in the same write), and nothing sets it later, so it withholds from the moment it was made. A report restored by a
+    lead withholds no longer and isn't read. None for a guardian when any of those reports has no time. A failed read
+    raises, as guardian_notice_exceptions does (FF-30-R009: a guardian's signature made while withheld isn't consent,
+    the lead on #2117)."""
+    if not student_profile_id:
+        return {}
+    rows = await db[REPORTS_COLLECTION].find(
+        _withholding_filter(student_profile_id), {"_id": 0, "about_user_id": 1, "created_at": 1}).to_list(None)
+    def instant(value):
+        try:
+            parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00")) if value else None
+        except ValueError:
+            return None
+        return parsed if parsed and parsed.tzinfo else None
+    starts: Dict[str, Optional[str]] = {}
+    for row in rows:
+        gid, at = row.get("about_user_id"), instant(row.get("created_at"))
+        if not gid or (gid in starts and starts[gid] is None):
+            continue
+        if at is None:
+            starts[gid] = None   # a report of theirs with no time: when they were first withheld isn't known
+        elif gid not in starts or at < instant(starts[gid]):
+            starts[gid] = str(row["created_at"]).strip()
+    return starts
+
+
 # ---- HLF-116 emergency veterinary authorization ----
 
 AUTHORIZATION_FIELDS = ("authorized", "max_amount", "currency", "call_owner_first", "conditions", "preferred_vet", "preferred_vet_phone", "notes")
