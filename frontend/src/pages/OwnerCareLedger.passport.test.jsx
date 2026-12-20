@@ -1,7 +1,7 @@
 // FF-06-R004 (staging walk 18 Dec): the owner declined a requested colour change and the toast said "Declined", but the
 // Passport section kept "Color Unknown · Disputed · A change to this is waiting for the owner." until the page was opened
-// again. HorsePassportView reads once when it mounts; the owner page now re-reads it after the owner decides a request,
-// and on Refresh care, as the staff identity panel already does after a save (HorseIdentityPanel.jsx).
+// again. HorsePassportView read only when it mounted; the owner page now asks it to re-read in place (its `reread`
+// prop) after the owner decides a request, and on Refresh care.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";

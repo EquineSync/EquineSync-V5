@@ -94,7 +94,8 @@ test("while it tries again there is no passport on screen, so the page is told s
 });
 
 // FF-06-R004: a re-read the page asks for (after the owner decides a request, or Refresh care) keeps this passport on
-// screen until the new answer, and never tells the page there is no passport, so its link and a #passport landing hold.
+// screen until the new answer, and does not tell the page there is no passport while it reads, so its link and a
+// #passport landing hold. A refused re-read (switched off, or access removed) takes the passport away.
 // A different horse starts empty: one horse's passport is never shown under another while the new one reads.
 const read = (notice, color) => ({ data: { generated_at: "2026-12-18", notice, fields: { color } } });
 test("a re-read keeps this passport on screen and the page is not told it is gone", async () => {
@@ -123,6 +124,18 @@ test("another horse's passport is not shown while the new horse's passport reads
   api.get.mockImplementationOnce(() => new Promise(() => {}));
   view.rerender(<HorsePassportView horseId="h2" onShown={onShown} reread={3} />);
   expect(screen.queryByText("first horse")).not.toBeInTheDocument();
+  expect(onShown).toHaveBeenLastCalledWith(false);
+});
+
+test("a refused re-read takes the passport away and tells the page there is none", async () => {
+  const onShown = jest.fn();
+  api.get.mockReset().mockResolvedValueOnce(read("before the refusal", field()));
+  const view = render(<HorsePassportView horseId="h1" onShown={onShown} reread={0} />);
+  expect(await screen.findByText("before the refusal")).toBeInTheDocument();
+  api.get.mockRejectedValueOnce({ response: { status: 404 } });
+  view.rerender(<HorsePassportView horseId="h1" onShown={onShown} reread={1} />);
+  await waitFor(() => expect(screen.queryByText("before the refusal")).not.toBeInTheDocument());
+  expect(view.container).toBeEmptyDOMElement();
   expect(onShown).toHaveBeenLastCalledWith(false);
 });
 
