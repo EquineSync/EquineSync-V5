@@ -3949,13 +3949,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 metadata={"owner_user_id": person["id"], "barn_id": row.get("barn_id")},
             ) as act:
                 act.effect_started()
+                older = await admin_setup.unused_links(db, person["id"])   # read before this send issues its own
                 kept = await admin_setup.send_link(db, person, plan_name=plan_by_code(row["plan_tier_code"])[
                     "name"], ends_at=end)
                 link_sent = kept is not None
                 act.note(owner_user_id=person["id"], link_sent=link_sent)
                 if link_sent:
                     # Only now that a new link went out does the older one stop working, and is the step recorded.
-                    await admin_setup.void_links(db, person["id"], keep=kept)
+                    await admin_setup.void_links(db, person["id"], tokens=older)
                     entry = _ledger("free_period.set_up_link", row, previous=row.get(free_periods.FIELD),
                                     ends_at=row.get(free_periods.FIELD), reason="Set-up link sent again", act=act,
                                     user=user, now=now)
@@ -4124,7 +4125,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core import admin_setup
         holder = await db.users.find_one(
             {"id": row["owner_user_id"]}, {"_id": 0, "signup_source": 1, "password_hash": 1, "account_status": 1,
-                                           "deleted_at": 1}) if row.get("owner_user_id") else None
+                                           "deleted_at": 1, "disabled": 1}) if row.get("owner_user_id") else None
         return {"free_period": await _free_period_answer(row, at), "history": history[:_FREE_PERIOD_HISTORY_SHOWN],
                 "history_complete": len(history) <= _FREE_PERIOD_HISTORY_SHOWN,
                 # Whether its holder was set up here and has still to set a password: the screen offers the link

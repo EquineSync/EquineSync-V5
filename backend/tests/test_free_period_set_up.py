@@ -192,6 +192,10 @@ def test_the_link_lasts_the_set_ups_own_setting_and_an_ordinary_reset_keeps_its_
     from core import config
     assert config.admin_setup_link_ttl_hours({}) == 168
     assert config.admin_setup_link_ttl_hours({"ADMIN_SETUP_LINK_TTL_HOURS": "24"}) == 24
+    assert config.admin_setup_link_ttl_hours({"ADMIN_SETUP_LINK_TTL_HOURS": "720"}) == 720     # thirty days, the cap
+    assert config.admin_setup_link_ttl_hours({"ADMIN_SETUP_LINK_TTL_HOURS": "721"}) == 720
+    assert config.admin_setup_link_ttl_hours({"ADMIN_SETUP_LINK_TTL_HOURS": "100000"}) == 720
+    assert config.admin_setup_link_ttl_hours({"ADMIN_SETUP_LINK_TTL_HOURS": "0"}) == 1
     assert config.password_reset_ttl_hours({"ADMIN_SETUP_LINK_TTL_HOURS": "24"}) == 1
     monkeypatch.setenv("ADMIN_SETUP_LINK_TTL_HOURS", "24")
 
@@ -245,6 +249,18 @@ def test_two_set_ups_for_one_address_at_once_make_one_account(on_mongo, monkeypa
         assert code(refused) == "free_period_set_up_account_exists"
         assert await db.users.count_documents({"email": "owner@spring-meadow.com"}) == 1
         assert await db.subscriptions.count_documents({}) == 1 and len(api.mail) == 1
+    on_mongo(scenario)
+
+
+def test_the_address_key_holds_a_keyed_hash_never_the_address(on_mongo):
+    # The key outlives a deleted account, so it keeps only what the conflict needs: a keyed hash of the address, as
+    # the outbound-invite counters keep (auth_abuse.identifier_tag).
+    from core.auth_abuse import identifier_tag
+    async def scenario(db, api):
+        assert (await api.post(SET_UP, json=FACILITY)).status_code == 200
+        keys = await db[setup_module_of().ADDRESS_KEYS].find({}).to_list(10)
+        assert [k["_id"] for k in keys] == [identifier_tag("owner@spring-meadow.com")]
+        assert all("spring-meadow" not in str(k).lower() for k in keys), keys
     on_mongo(scenario)
 
 
@@ -394,6 +410,29 @@ def test_no_link_is_sent_for_a_free_period_not_in_force_whose_end_the_email_woul
     on_mongo(scenario)
 
 
+def test_two_links_sent_again_at_once_leave_the_later_one_working(on_mongo, monkeypatch):
+    # Each send voids only the links that existed before it, so the second does not void the first's, and the first
+    # does not void the second's: the later link works. (The screen's Send Again after a lost answer can do this.)
+    async def scenario(db, api):
+        first = (await api.post(SET_UP, json=FACILITY)).json()
+        import mailer
+        deliver = mailer.send
+
+        async def slow(**kwargs):
+            await asyncio.sleep(0.3)
+            return await deliver(**kwargs)
+        monkeypatch.setattr(mailer, "send", slow)
+        route = link_route(first["free_period"]["id"])
+        one, two = await asyncio.gather(api.post(route), api.post(route))
+        assert one.status_code == two.status_code == 200, (one.text, two.text)
+        assert len(api.mail) == 3
+        tokens = sorted(await reset_tokens(db, first["account"]["id"]), key=lambda t: t["created_at"])
+        assert [t["used"] for t in tokens] == [True, True, False]
+        working = [m for m in api.mail[1:] if await reset_tokens_unused(db, first["account"]["id"], link_token(m))]
+        assert len(working) == 1
+    on_mongo(scenario)
+
+
 def test_a_link_sent_again_with_no_page_to_send_it_to_keeps_the_older_link(on_mongo, monkeypatch):
     async def scenario(db, api):
         first = (await api.post(SET_UP, json=FACILITY)).json()
@@ -435,6 +474,18 @@ def test_a_link_sent_again_that_the_mail_service_refuses_says_so_and_gives_the_b
         again = await api.post(link_route(first["free_period"]["id"]))
         assert again.status_code == 200 and again.json()["account"]["link_sent"] is True, again.text
     on_mongo(scenario, answer=lambda n: {"status": "error"} if n == 2 else {"status": "sent", "id": f"m{n}"})
+
+
+@pytest.mark.parametrize("ended", [{"disabled": True}, {"account_status": "suspended"}], ids=["disabled", "suspended"])
+def test_the_record_offers_no_link_for_a_login_nobody_can_use(on_mongo, ended):
+    async def scenario(db, api):
+        first = (await api.post(SET_UP, json=FACILITY)).json()
+        await db.users.update_one({"id": first["account"]["id"]}, {"$set": ended})
+        record = (await api.get(f"/api/admin/billing/free-periods/{first['free_period']['id']}")).json()
+        assert record["set_up_link_pending"] is False
+        answer = await api.post(link_route(first["free_period"]["id"]))
+        assert answer.status_code == 409 and code(answer) == "free_period_set_up_link_not_needed", answer.text
+    on_mongo(scenario)
 
 
 def test_the_record_says_whether_its_holder_still_has_to_set_a_password(on_mongo):
@@ -492,6 +543,23 @@ def _set_up_account(db, email="setup-person@example.com", verified=False):
     person["barn_id"] = personal_workspace_id(person)
     db.users.insert_one(dict(person))
     return person
+
+
+def test_the_set_password_mail_is_logged_as_the_other_link_mails_are(monkeypatch, caplog):
+    # With no mail service, an ordinary message's log line names its address and a preview; a link mail's does not.
+    import logging
+    import mailer
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    with caplog.at_level(logging.INFO):
+        sent = asyncio.run(mailer.send(to="owner@spring-meadow.com", subject=setup_module_of().SUBJECT,
+                                       template=setup_module_of().TEMPLATE, base="_base_auth",
+                                       variables={"full_name": "Owner", "plan_name": "Starter Barn",
+                                                  "end_date": "Mar 1, 2027, 5:00 PM UTC",
+                                                  "set_up_url": "https://app.example.test/reset-password?token=t",
+                                                  "ttl_label": "7 days"}))
+    assert sent["status"] == "dev_logged"
+    assert "recovery message undelivered" in caplog.text
+    assert "spring-meadow" not in caplog.text and "token=" not in caplog.text
 
 
 def test_the_marker_is_a_hash_bcrypt_cannot_read_and_no_deletion_mark():

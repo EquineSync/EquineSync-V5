@@ -13,6 +13,8 @@ The design on #1928 (7648275355), the lead's answer to it (7648678475) and the l
   voided, so the older link stops working; a link the mail service did not take leaves the older one working.
 - Each set-up writes its address's key (``ADDRESS_KEYS``) in its transaction, so two set-ups for one address at the
   same moment conflict, and the second, tried again, finds the first's account (``users.email`` has no unique index).
+  The key is a keyed hash of the address (``auth_abuse.identifier_tag``), as the outbound-invite counters keep: it
+  outlives a deleted account, and the conflict needs only equality.
 """
 from __future__ import annotations
 
@@ -27,7 +29,7 @@ logger = logging.getLogger(__name__)
 SIGNUP_SOURCE = "admin_setup"          # core/paywall_gate.SIGN_UP_SOURCES reads it as a sign-up
 INVITE_KIND = "admin_setup"            # core/outbound_invites.KINDS
 MARKER = "!admin_setup:"
-ADDRESS_KEYS = "admin_setup_addresses"   # one document per address set up here: {_id: address, user_id, at}
+ADDRESS_KEYS = "admin_setup_addresses"   # one document per address set up here: {_id: its keyed hash, user_id, at}
 TEMPLATE = "admin_setup"
 SUBJECT = "Your EquineSync account is ready"
 
@@ -77,9 +79,10 @@ async def ensure_address_keys(db) -> None:
 async def claim_address(db, address: str, user_id: str, now: str, *, session) -> None:
     """Write the address's key in the set-up's transaction. A second transaction writing it at the same moment
     conflicts and is tried again from the start. An address set up before keeps its key, which is written over: the
-    account check beside it decides whether the address is taken."""
-    await db[ADDRESS_KEYS].update_one({"_id": address}, {"$set": {"user_id": user_id, "at": now}}, upsert=True,
-                                      session=session)
+    account check beside it decides whether the address is taken. The key is a keyed hash, never the address."""
+    from core.auth_abuse import identifier_tag
+    await db[ADDRESS_KEYS].update_one({"_id": identifier_tag(address)}, {"$set": {"user_id": user_id, "at": now}},
+                                      upsert=True, session=session)
 
 
 def end_words(end: datetime) -> str:
@@ -96,12 +99,23 @@ def ttl_words(hours: int) -> str:
     return "1 hour" if hours == 1 else f"{hours} hours"
 
 
-async def void_links(db, user_id: str, *, keep: str) -> None:
-    """The account's other unused reset tokens, used now: a link sent before stops working. ``keep`` is the token
-    hash of the link just mailed."""
+async def unused_links(db, user_id: str) -> list:
+    """The token hashes of the account's unused reset links, read before a new one is issued: only these are voided
+    once it went out (``void_links``)."""
     from core.auth_tokens import PURPOSE_PASSWORD_RESET
+    rows = await db.auth_tokens.find({"user_id": user_id, "purpose": PURPOSE_PASSWORD_RESET, "used": False},
+                                     {"_id": 0, "token_hash": 1}).to_list(None)
+    return [row["token_hash"] for row in rows if row.get("token_hash")]
+
+
+async def void_links(db, user_id: str, *, tokens: list) -> None:
+    """Those reset links, used now: a link sent before stops working. ``tokens`` are the hashes ``unused_links``
+    read before this send, so a link another send issued at the same moment is left alone, and the later one works."""
+    from core.auth_tokens import PURPOSE_PASSWORD_RESET
+    if not tokens:
+        return
     await db.auth_tokens.update_many(
-        {"user_id": user_id, "purpose": PURPOSE_PASSWORD_RESET, "used": False, "token_hash": {"$ne": keep}},
+        {"user_id": user_id, "purpose": PURPOSE_PASSWORD_RESET, "used": False, "token_hash": {"$in": list(tokens)}},
         {"$set": {"used": True, "used_at": datetime.now(timezone.utc).isoformat()}})
 
 
