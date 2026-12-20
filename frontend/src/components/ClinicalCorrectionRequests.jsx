@@ -424,7 +424,7 @@ export function ClinicalRequestReceipts({ wanted, onCount }) {
   if (!items?.length) return null;
   return (
     <section className="space-y-2" aria-labelledby="clinical-receipts-title" data-testid="clinical-receipts">
-      <h2 id="clinical-receipts-title" className="font-display text-2xl">Corrections you asked for</h2>
+      <h2 id="clinical-receipts-title" className="font-display text-2xl">Health Record Corrections</h2>
       <ul className="space-y-3">
         {items.map((r) => (
           <li key={r.id} className={`rounded border p-3 text-sm space-y-1 ${r.id === wanted ? "border-equine-navy" : "border-equine-hairline"}`}

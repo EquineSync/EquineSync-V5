@@ -148,7 +148,7 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
       data-testid="owner-training-summary"
       className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
     >
-      <div className="label-eyebrow mb-3">Training & lessons</div>
+      <div className="label-eyebrow mb-3">Training & Lessons</div>
       <div className="grid gap-3">
         {lessons.map((lesson) => (
           <div key={lesson.id} data-testid={`owner-training-lesson-${lesson.id}`} className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3">
@@ -401,7 +401,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <OwnerWellnessPulse horseId={horseId} />
       <OwnerCareRecords horseId={horseId} />
       <section id="care-history" aria-labelledby="care-history-title" className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-3">
-        <h2 id="care-history-title" className="font-display text-3xl">Recent care activity</h2>
+        <h2 id="care-history-title" className="font-display text-3xl">Recent Care Activity</h2>
         <p>{data.visible_sections?.identity?.name || "Selected horse"}</p>
         <p className="text-sm text-equine-inkMuted">Recent recorded care milestones. Current care instructions are shown separately above.</p>
         <CuratedTimeline horseId={horseId} ownerView limit={40}/>
@@ -526,7 +526,7 @@ function PassportTransferPanel({ horseId, onOpenTransfer, canStart }) {
     >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="min-w-0">
-          <div className="label-eyebrow">Horse passport</div>
+          <div className="label-eyebrow">Horse Passport</div>
           <div className="text-sm text-equine-silver/80 mt-2">
             Transfer safe passport contents when ownership changes.
           </div>
@@ -630,8 +630,8 @@ function PassportTransferDrawer({ horseId, onClose }) {
       <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
         <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="label-eyebrow text-equine-inkMuted">Horse passport</div>
-            <div className="text-[18px] font-serif text-equine-silver mt-1">Ownership transfer</div>
+            <div className="label-eyebrow text-equine-inkMuted">Horse Passport</div>
+            <div className="text-[18px] font-serif text-equine-silver mt-1">Ownership Transfer</div>
           </div>
           <button
             type="button"
@@ -706,7 +706,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
               data-testid="horse-passport-transfer-preview"
               className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3"
             >
-              <div className="label-eyebrow mb-2">Export preview</div>
+              <div className="label-eyebrow mb-2">Export Preview</div>
               <div className="text-sm text-equine-inkMuted">
                 {preview.categories?.length || 0} safe categories ready for new-owner acceptance.
               </div>
@@ -824,8 +824,8 @@ export function OwnerRequestDrawer({ horseId, changeRequestsOn = false, onClose,
       <div onKeyDown={(event) => { if (event.key === "Escape") close(); }} className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
         <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="label-eyebrow text-equine-inkMuted">Ask the barn</div>
-            <div className="text-[18px] font-serif text-equine-silver mt-1">New request</div>
+            <div className="label-eyebrow text-equine-inkMuted">Ask the Barn</div>
+            <div className="text-[18px] font-serif text-equine-silver mt-1">New Request</div>
           </div>
           <button
             type="button"
@@ -1023,7 +1023,7 @@ export function OwnerChangeRequests({ horseId, refreshVersion = 0, onAvailabilit
       <button type="button" className="btn-secondary min-h-11" onClick={() => setRetry((n) => n + 1)}>Try again</button>
     </div>}
     <section aria-labelledby={listTitleId} data-testid="owner-change-request-list" className="rounded-lg border border-equine-hairline bg-equine-card p-4">
-      <Heading id={listTitleId} className="label-eyebrow mb-3">Change requests</Heading>
+      <Heading id={listTitleId} className="label-eyebrow mb-3">Change Requests</Heading>
       <p className="text-sm text-equine-inkMuted mb-3" data-testid="owner-change-request-list-note">
         {{ lessee: "Care changes and services you asked for with Request a change.",
           owner: "Care changes, services and visibility changes asked for with Request a change." }[listOf]

@@ -564,7 +564,7 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
       <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
         <div className="flex items-center gap-2">
           <CalendarDays className="w-4 h-4 text-equine-lilac" />
-          <h2 className="font-display text-2xl text-equine-ink">Care schedules</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Care Schedules</h2>
         </div>
         <StatusPill tone={granted ? "success" : "neutral"} testid="provider-care-reminders-pill">
           {granted ? "Included in the Provider plan" : labelFor(state)}
@@ -715,7 +715,7 @@ const HorseCertificatesCard = ({ horses }) => {
       <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
         <div className="flex items-center gap-2">
           <FileText className="w-4 h-4 text-equine-lilac" />
-          <h2 className="font-display text-2xl text-equine-ink">Horse certificates</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Horse Certificates</h2>
         </div>
         <select value={horseId} onChange={e=>{const next=e.target.value;const change=()=>setHorseId(next);if(recovery)recovery.requestLeave(change).catch(()=>{});else change();}} className="input-luxe" data-testid="provider-horse-certificates-horse">
           {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}

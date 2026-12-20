@@ -66,7 +66,7 @@ function ScopedFeedInstructions({ task, horses, binding, onReviewChange }) {
   const current = ids.length > 0 && ids.every(id => sources[id] === "ready");
   return <div className="mt-3 rounded-xl border border-equine-hairline p-3 space-y-4 text-sm break-words" data-testid={`feed-instructions-${task.id}`}
     onTouchStart={event => event.stopPropagation()} onTouchMove={event => event.stopPropagation()} onTouchEnd={event => event.stopPropagation()}>
-    <section><h4 className="font-medium">Scheduled instructions</h4><p className="text-equine-inkMuted text-sm mb-2">Recorded with this scheduled task. This is not a record of the amount fed.</p>
+    <section><h4 className="font-medium">Scheduled Instructions</h4><p className="text-equine-inkMuted text-sm mb-2">Recorded with this scheduled task. This is not a record of the amount fed.</p>
       {lines.length ? <ul className="space-y-1">{lines.map((line,index) => <li className="whitespace-pre-wrap" key={index}>{line}</li>)}</ul> : <p>No instructions were recorded with this task.</p>}
     </section>
     {ids.length ? ids.map(id => <CurrentHorseFeed key={id} horseId={id} horseName={horses[id]?.name} templateId={task.template_id} onSourceState={sourceState}/>)

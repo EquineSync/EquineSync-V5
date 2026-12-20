@@ -28,7 +28,7 @@ export default function ProviderVisitsPointer() {
     <Card hover={false} className="mb-10" data-testid="provider-visits-pointer">
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
-          <h2 className="font-display text-2xl text-equine-ink">Visits and requests</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Visits and Requests</h2>
           <p className="text-sm text-equine-inkMuted mt-1" data-testid="provider-visits-pointer-count">
             {waiting === 0 ? "Answer requests from your clients and follow your visits." : `${waiting} ${waiting === 1 ? "request needs" : "requests need"} your answer.`}
           </p>

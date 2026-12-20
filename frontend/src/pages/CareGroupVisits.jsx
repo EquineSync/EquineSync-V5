@@ -145,7 +145,7 @@ function CreateForm({ onMade }) {
   };
   return (
     <form onSubmit={submit} className={`${card} grid gap-3`} data-testid="group-visit-create">
-      <h2 className="font-serif text-xl text-equine-silver">New group visit</h2>
+      <h2 className="font-serif text-xl text-equine-silver">New Group Visit</h2>
       <label className="grid gap-1 text-sm text-equine-inkMuted">Provider
         <select className={input} value={form.provider_user_id} onChange={set("provider_user_id")} required
           data-testid="group-visit-provider">
@@ -465,7 +465,7 @@ function GroupVisitPage({ gid }) {
 
       {!closed ? (
         <section className="space-y-3">
-          <h2 className="font-serif text-xl text-equine-silver">Send to the provider</h2>
+          <h2 className="font-serif text-xl text-equine-silver">Send to Provider</h2>
           {g.status === "draft" ? (
             <button type="button" className={button} disabled={busy} data-testid="group-visit-open-signup"
               onClick={() => act(() => api.post(`${HOME}/${gid}/open-sign-up`),
@@ -572,7 +572,7 @@ function OwnerGroupVisitPage({ gid }) {
       {message ? <p role="status" className="text-equine-inkMuted">{message}</p> : null}
       {error ? <p role="alert" className="text-equine-inkMuted">{error}</p> : null}
       <section className="space-y-2">
-        <h2 className="font-serif text-xl text-equine-silver">Your horses on this visit</h2>
+        <h2 className="font-serif text-xl text-equine-silver">Your Horses</h2>
         {!(g.roster || []).length ? <p className="text-equine-inkMuted">None of your horses are on it yet.</p> : null}
         <ul className="grid gap-2">
           {(g.roster || []).map((r) => (
@@ -591,7 +591,7 @@ function OwnerGroupVisitPage({ gid }) {
       </section>
       {g.status === "draft" && signable.length ? (
         <section className="space-y-2">
-          <h2 className="font-serif text-xl text-equine-silver">Sign a horse up</h2>
+          <h2 className="font-serif text-xl text-equine-silver">Horse Sign-Up</h2>
           <select className={input} value={choice} onChange={(e) => setChoice(e.target.value)} aria-label="Your horse"
             data-testid="owner-group-visit-choose">
             <option value="">Choose your horse</option>

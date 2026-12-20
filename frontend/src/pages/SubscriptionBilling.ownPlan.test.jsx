@@ -88,7 +88,7 @@ test.each([
   expect(screen.queryByTestId("subscription-usage-grid")).not.toBeInTheDocument();
   expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
   expect(screen.queryByTestId("addon-catalog")).not.toBeInTheDocument();
-  expect(screen.queryByText("Why this matters")).not.toBeInTheDocument();
+  expect(screen.queryByText("Why This Matters")).not.toBeInTheDocument();
   expect(screen.queryByTestId("subscription-own-plan-card")).not.toBeInTheDocument();
   await act(async () => { fireEvent.click(screen.getByTestId("subscription-manage-stripe-btn")); });
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -227,7 +227,7 @@ test.each(["trainer", "service_provider", "rider"])("when a %s's own account can
     "subscription-manage-stripe-btn"]) {
     expect(screen.queryByTestId(absent)).not.toBeInTheDocument();
   }
-  expect(screen.queryByText("Why this matters")).not.toBeInTheDocument();
+  expect(screen.queryByText("Why This Matters")).not.toBeInTheDocument();
 });
 
 // Inside the app a plan bought in the store may not have reached the server yet: restore stays reachable there.

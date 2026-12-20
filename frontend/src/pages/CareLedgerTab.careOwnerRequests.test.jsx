@@ -47,7 +47,7 @@ test("off (404): nothing new shows, and the existing owner requests section keep
   expect(await screen.findByTestId("horse-ledger-section-owner_requests")).toBeInTheDocument();
   expect(api.get.mock.calls.some(([url]) => url === "/horse-ledger/h1/owner-service-requests")).toBe(true);
   expect(screen.queryByTestId("horse-ledger-section-care_owner_requests")).not.toBeInTheDocument();
-  expect(screen.queryByText("Owner care requests")).not.toBeInTheDocument();
+  expect(screen.queryByText("Owner Care Requests")).not.toBeInTheDocument();
 });
 
 test("a 500 on the list read is not treated as off: it says so and can be tried again", async () => {

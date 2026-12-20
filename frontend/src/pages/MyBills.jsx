@@ -28,7 +28,7 @@ function ResponsibilityReview({ row, onAccepted }) {
     finally { if(current()){setBusy(false);gate.current=false;} }
   };
   return <article className="rounded-xl border border-equine-cloud p-5 mt-4">
-    <h2 className="font-display text-xl">Review financial responsibility</h2>
+    <h2 className="font-display text-xl">Review Financial Responsibility</h2>
     <p className="mt-2">Facility: {row.issuer_name || row.issuer_id}</p>
     <p>Services for: {row.subject_name || row.horse_id || row.rider_id || row.student_profile_id || "your own services"}</p>
     <p>From {row.effective_from}{row.effective_through ? ` through ${row.effective_through}` : " until ended"}</p>
@@ -58,7 +58,7 @@ function PackagePurchaseHistory() {
   if (!state) return <p role="status">Loading package purchases…</p>;
   if (state.error) return <div role="alert"><p>Package purchases are unavailable.</p><button className="btn-secondary" onClick={() => setAttempt((v) => v + 1)}>Try again</button></div>;
   if (!state.rows.length) return null;
-  return <section className="my-6"><h2 className="font-display text-2xl">Lesson package purchases</h2><p>These purchases and lesson credits are separate from the facility invoice balance. A pending purchase is not a confirmed payment.</p>{state.rows.map((row) => <article key={row.id} className="border rounded-lg p-4 mt-3"><h3>{row.package_name || "Lesson package"}</h3><p>Status: {row.status || "Needs review"}{row.settlement_status ? ` · ${row.settlement_status}` : ""}</p>{Number.isSafeInteger(row.amount_cents) && <p>Purchase amount: ${(row.amount_cents / 100).toFixed(2)}</p>}<p>Available lesson credits: {row.financial_projection?.available_credits ?? "Needs review"}</p>{row.financial_projection?.hold && <p role="note">{row.financial_projection.hold}</p>}</article>)}</section>;
+  return <section className="my-6"><h2 className="font-display text-2xl">Lesson Package Purchases</h2><p>These purchases and lesson credits are separate from the facility invoice balance. A pending purchase is not a confirmed payment.</p>{state.rows.map((row) => <article key={row.id} className="border rounded-lg p-4 mt-3"><h3>{row.package_name || "Lesson package"}</h3><p>Status: {row.status || "Needs review"}{row.settlement_status ? ` · ${row.settlement_status}` : ""}</p>{Number.isSafeInteger(row.amount_cents) && <p>Purchase amount: ${(row.amount_cents / 100).toFixed(2)}</p>}<p>Available lesson credits: {row.financial_projection?.available_credits ?? "Needs review"}</p>{row.financial_projection?.hold && <p role="note">{row.financial_projection.hold}</p>}</article>)}</section>;
 }
 
 export default function MyBills(){const {user}=useAuth();return <MyBillsWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id,user?.role,user?.minor_status])}/>;}
@@ -123,11 +123,11 @@ function MyBillsWorkspace() {
     await accepted();
   };
   return <main className="max-w-5xl mx-auto p-6" data-testid="my-bills">
-    <h1 className="font-display text-3xl mb-3"><FeatureHomeTitle>My bills</FeatureHomeTitle></h1>
+    <h1 className="font-display text-3xl mb-3"><FeatureHomeTitle>My Bills</FeatureHomeTitle></h1>
     <p className="mb-5">Bills assigned to you in your current facility.</p>
     {ageNotice && <p role="status" className="mb-5">{ageNotice}</p>}
     {otherFacility && <p role="status" className="mb-5">This invoice link is for another facility. Use the facility switcher to select that facility if you have access, then reopen this link. Your current facility has not changed.</p>}
-    {payerEligible && current?.caps?.trainer_agreements && <Link className="btn-secondary inline-block mb-5" to="/billing/trainer-agreements">Trainer agreements</Link>}
+    {payerEligible && current?.caps?.trainer_agreements && <Link className="btn-secondary inline-block mb-5" to="/billing/trainer-agreements">Trainer Agreements</Link>}
     {!current && <p role="status">Loading your billing access…</p>}
     {current?.error && <div role="alert"><p>Your billing access is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((v) => v + 1)}>Try again</button></div>}
     {current?.eligibilityError && <div role="alert" className="border rounded-xl p-4 my-5"><p>Billing eligibility could not be checked. This does not change your existing access to bills and purchases.</p><button type="button" className="btn-secondary mt-2" onClick={() => setAttempt((value) => value + 1)}>Retry billing eligibility</button></div>}

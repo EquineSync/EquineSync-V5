@@ -77,7 +77,7 @@ export default function EmergencyCareClause() {
   const toggleApprover = (key) => setForm((f) => ({ ...f, default_approvers: f.default_approvers.includes(key)
     ? f.default_approvers.filter((k) => k !== key) : [...f.default_approvers, key] }));
 
-  const header = <PageHeader eyebrow="Agreements" title="Emergency care clause"
+  const header = <PageHeader eyebrow="Agreements" title="Emergency Care Clause"
     subtitle="The emergency veterinary care clause your clients approve. Fill in every blank; your clients see the finished words." />;
   if (state === "loading") return <div className="max-w-4xl mx-auto">{header}<p className="text-equine-inkMuted">Loading…</p></div>;
   if (state === "unavailable") return (
@@ -127,7 +127,7 @@ export default function EmergencyCareClause() {
 
       <Card className="mb-6">
         <fieldset disabled={saving} className="min-w-0">
-        <h3 className="font-display text-2xl text-equine-ivory mb-3">The blanks</h3>
+        <h3 className="font-display text-2xl text-equine-ivory mb-3">The Blanks</h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <label className="block">
             <div className="label-eyebrow mb-1.5">Default approval limit (USD), paragraph 1</div>
@@ -173,7 +173,7 @@ export default function EmergencyCareClause() {
       </Card>
 
       <Card className="mb-6" data-testid="emergency-care-clause-preview-card">
-        <h3 className="font-display text-2xl text-equine-ivory mb-3">What your clients will read</h3>
+        <h3 className="font-display text-2xl text-equine-ivory mb-3">What Clients Read</h3>
         {!blanks ? (
           <p className="text-[15px] text-equine-inkMuted" data-testid="emergency-care-clause-incomplete">Answer every blank to see the finished clause.</p>
         ) : previewError ? (

@@ -69,7 +69,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   useEffect(() => { load(); }, [load]);
   if (!data && unloaded) return (
     <Card className={className} data-testid="emergency-authorization-unloaded">
-      <div className="label-eyebrow mb-1">Emergency vet</div>
+      <div className="label-eyebrow mb-1">Emergency Vet</div>
       <p role="alert" className="text-[15px] text-equine-clay">
         Your emergency authorization could not be loaded, so it may still be on file. Check your connection and try again.
       </p>
@@ -91,7 +91,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
     finally { setBusy(false); }
   };
   // #1588: the record shows once the person has agreed to its disclaimer; until then only its heading does.
-  const heading = <div><div className="label-eyebrow mb-1">Emergency vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Authorization Record</h3></div>;
+  const heading = <div><div className="label-eyebrow mb-1">Emergency Vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Authorization Record</h3></div>;
   return (
     <VetDisclaimerGate testid="emergency-authorization-disclaimer"
       frame={(inner) => <Card className={className} data-testid="emergency-authorization-gated">{heading}<div className="mt-3">{inner}</div></Card>}>
