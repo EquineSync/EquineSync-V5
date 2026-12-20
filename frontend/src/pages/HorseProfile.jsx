@@ -197,9 +197,9 @@ function HorseProfileBody({id,user}) {
               {/* Founder C66 (b): management sees that this horse still needs an owner. */}
               {seesOwnerNeeded(user) && ownerNeeded(horse)
                 && <span data-testid="horse-owner-needed-pill"><StatusPill tone="warning">owner needed</StatusPill></span>}
-              {/* FF-18-R009: where the horse is lives on the facility board. */}
+              {/* FF-18-R009: where the horse is lives on the Barn Board. */}
               {ROLE_GROUPS.locationBoard.includes(user?.role)
-                ? <Link to="/barn-locations" data-testid="horse-location-link" title="Open the facility board"><StatusPill tone="neutral">{horse.stall || "Location"}</StatusPill></Link>
+                ? <Link to="/barn-locations" data-testid="horse-location-link" title="Open the Barn Board"><StatusPill tone="neutral">{horse.stall || "Location"}</StatusPill></Link>
                 : <StatusPill tone="neutral">{horse.stall}</StatusPill>}
               {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">Behavior: {String(f).replace(/_/g, " ")}</StatusPill>)}
             </div>

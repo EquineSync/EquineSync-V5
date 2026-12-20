@@ -25,11 +25,11 @@ test.each(["barn_owner", "barn_manager", "admin"])("%s ordinary Reports entry re
   mockUser.role = role;
   api.get.mockImplementation((url) => Promise.resolve({ data: url === "/reports/families" ? families : url.includes("nudge") ? [] : null }));
   const entry = getRoleNavigation(mockUser).flatMap((section) => section.items).find((item) => item.to === "/reports");
-  expect(entry.label).toBe("Reports");
+  expect(entry.label).toBe("Reports & Downloads");
   render(<MemoryRouter initialEntries={["/home"]}><Routes><Route path="/home" element={<Link to={entry.to}>{entry.label}</Link>} /><Route path="/reports" element={<Reports />} /></Routes></MemoryRouter>);
-  await userEvent.click(screen.getByRole("link", { name: "Reports" }));
+  await userEvent.click(screen.getByRole("link", { name: "Reports & Downloads" }));
   expect(await screen.findByRole("button", { name: "Download Finance PDF" })).toBeEnabled();
-  expect(screen.getByText("Onboarding Reports")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Reports & Downloads" })).toBeInTheDocument();
   expect(screen.queryByText("Custom builder")).not.toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Download Finance PDF" }));
   expect(api.post).toHaveBeenCalledWith("/reports/families/finance/export", { format: "pdf" }, { _expectedUser: "manager", _expectedBarn: "barn-a", responseType: "blob" });

@@ -126,7 +126,7 @@ function TrainingWorkspace() {
     <div data-testid="training-page">
       <PageHeader
         eyebrow="Development"
-        title="Training Log"
+        title="Training Sessions"
         subtitle="Daily rides, exercises, ratings, and homework — across every horse in work."
         action={
           <button

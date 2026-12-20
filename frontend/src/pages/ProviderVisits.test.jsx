@@ -423,10 +423,12 @@ test("only the newest load lands", async () => {
   expect(screen.getByTestId(`visit-request-${spring.id}`)).toBeInTheDocument();
 });
 
-test("there is a way back to the Service Provider Center", async () => {
+test("there is a way back to Home", async () => {
   serve();
   show();
-  expect(await screen.findByTestId("provider-visits-back")).toHaveAttribute("href", "/dashboard/service-provider");
+  const back = await screen.findByTestId("provider-visits-back");
+  expect(back).toHaveAttribute("href", "/dashboard/service-provider");
+  expect(back).toHaveTextContent(/^Home$/);
 });
 
 describe("planning a visit", () => {
