@@ -166,13 +166,13 @@ def test_not_listed_as_excluded_waits_for_the_vet_lists():
     assert refused.value.status_code == 422
 
 
-
 @pytest.mark.parametrize("amount", [10**309, -10**309], ids=["huge", "huge-negative"])
 def test_a_limit_too_big_for_a_float_is_refused_not_an_error(amount):
     """A whole number past a float's range is refused as any out-of-range limit is (422), never left to raise."""
     with pytest.raises(HTTPException) as refused:
         clause.validate("barn", {**VALID, "default_approval_limit": amount})
     assert refused.value.status_code == 422
+
 
 @pytest.mark.parametrize("missing", [f for f in clause.FIELDS if f != "exclude_listed_providers"])
 def test_every_blank_must_be_filled_in(missing):

@@ -179,19 +179,13 @@ async def save_version(db, user: Dict[str, Any], blanks: Dict[str, Any], *, requ
 # ------------------------------------------------------------------ who is asked
 
 async def _managed_barns(db, user: Dict[str, Any]) -> Set[str]:
-    """Every barn this person manages: the one they are working in as its owner or manager, and any other where an
-    active membership gives them that role."""
-    from core.facility_maintenance import MEMBERSHIPS
-    managed = {user["barn_id"]} if _role(user) in BARN_ROLES and user.get("barn_id") else set()
-    async for m in db[MEMBERSHIPS].find({"user_id": user["id"], "membership_status": "active",
-                                         "role": {"$in": list(BARN_ROLES)}},
-                                        {"_id": 0, "barn_id": 1, "account_id": 1}).limit(CAP):
-        # Placed as core/barn_members.placed_at places a membership: at its barn_id, or at its account_id only when it
-        # has no barn_id.
-        place = m.get("barn_id") if isinstance(m.get("barn_id"), str) and m.get("barn_id") else m.get("account_id")
-        if isinstance(place, str) and place:
-            managed.add(place)
-    return managed
+    """Every barn this person manages, by the rule the app uses to let them work there (core/active_barn.barns_for):
+    their home barn by their home role, and any other by their oldest current facility membership there and that row's
+    own role, never the users-mirror row (the home barn itself). A failed read of the memberships is raised, so nobody
+    is asked about a barn they manage because the read failed."""
+    from core.active_barn import barns_for
+    return {entry["barn_id"] for entry in await barns_for(db, user, strict=True)
+            if entry.get("barn_id") and str(entry.get("role") or "").strip().lower() in BARN_ROLES}
 
 
 async def _candidate_horses(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:

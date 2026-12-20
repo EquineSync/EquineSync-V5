@@ -550,7 +550,6 @@ def test_a_manager_working_at_another_barn_isnt_asked_about_the_barn_they_manage
     assert _waiting(client, world["mgr"]) == []
 
 
-
 def test_a_membership_counts_for_its_own_barn_and_its_account_id_only_without_one(client, world):
     """core/barn_members.placed_at: a membership's account_id places it only when it has no barn_id. A manager's row at
     one barn whose account_id names another doesn't make them a manager of the other."""
@@ -565,6 +564,70 @@ def test_a_membership_counts_for_its_own_barn_and_its_account_id_only_without_on
     assert [v["id"] for v in _waiting(client, world["owner"])] == [version["id"]]     # manages the first barn only
     db.account_memberships.update_one({"id": "m_ecc_place"}, {"$set": {"barn_id": None}})
     assert _waiting(client, world["owner"]) == []                                     # now placed at the other
+
+
+def _other_barns_clause_asks_the_owner(client, world):
+    """The other barn saves a clause, and the owner (at home in the first barn) owns a horse there: asked about it."""
+    version = _save(client, world["other_mgr"]).json()["current"]
+    world["db"].horses.insert_one({"id": f"horse_ecc_{uuid.uuid4().hex[:8]}", "barn_id": world["other_bid"],
+                                   "name": "Elsewhere", "status": "active", "owner_id": world["owner_id"], TAG: True})
+    assert [v["id"] for v in _waiting(client, world["owner"])] == [version["id"]]
+    return version
+
+
+@pytest.mark.parametrize("row, manages", [
+    ({"account_type": "facility"}, True),
+    ({"account_type": "facility", "source": "users_mirror"}, False),        # the mirror is the home barn itself
+    ({"account_type": "individual_owner"}, False),                          # a personal account, not a barn
+    ({"account_type": "facility", "role_status": "suspended"}, False),
+    ({"account_type": "facility", "membership_status": "ended"}, False),
+], ids=["facility", "users-mirror", "not-a-facility", "role-suspended", "membership-ended"])
+def test_a_membership_makes_a_manager_only_as_the_app_lets_them_work_there(client, world, row, manages):
+    """core/active_barn.barns_for: another barn is one a person manages only through a current facility membership
+    there with a manager's role, never the users-mirror row."""
+    version = _other_barns_clause_asks_the_owner(client, world)
+    world["db"].account_memberships.insert_one({"id": f"m_ecc_{uuid.uuid4().hex[:8]}", "user_id": world["owner_id"],
+                                                "barn_id": world["other_bid"], "account_id": world["other_bid"],
+                                                "role": "barn_manager", "membership_status": "active", TAG: True, **row})
+    assert [v["id"] for v in _waiting(client, world["owner"])] == ([] if manages else [version["id"]])
+
+
+def test_at_another_barn_the_oldest_membership_decides_the_role(client, world):
+    """As the app reads it, a person's first current membership at a barn decides their role there: a later manager's
+    row doesn't make an owner there a manager."""
+    version = _other_barns_clause_asks_the_owner(client, world)
+    for n, role in enumerate(("horse_owner", "barn_manager")):
+        world["db"].account_memberships.insert_one({"id": f"m_ecc_first_{n}", "user_id": world["owner_id"],
+                                                    "barn_id": world["other_bid"], "account_id": world["other_bid"],
+                                                    "account_type": "facility", "role": role,
+                                                    "membership_status": "active", TAG: True})
+    assert [v["id"] for v in _waiting(client, world["owner"])] == [version["id"]]
+
+
+def test_the_home_barn_is_managed_by_the_home_role_not_a_stale_mirror(client, world):
+    """At home the home role decides: a users-mirror row still naming a manager's role makes nobody a manager."""
+    db = world["db"]
+    version = _save(client, world["mgr"]).json()["current"]
+    assert [v["id"] for v in _waiting(client, world["owner"])] == [version["id"]]
+    db.account_memberships.insert_one({"id": "m_ecc_mirror", "user_id": world["owner_id"], "barn_id": world["bid"],
+                                       "account_id": world["bid"], "account_type": "facility", "source": "users_mirror",
+                                       "role": "barn_manager", "membership_status": "active", TAG: True})
+    assert [v["id"] for v in _waiting(client, world["owner"])] == [version["id"]]
+
+
+def test_a_manager_working_in_another_barn_through_the_switcher_isnt_asked_about_their_home_barn(client, world):
+    """Working in another barn (X-Active-Barn) as an owner there, a manager still manages their home barn."""
+    db = world["db"]
+    _save(client, world["mgr"])
+    db.horses.insert_one({"id": f"horse_ecc_{uuid.uuid4().hex[:8]}", "barn_id": world["bid"], "name": "Mine",
+                          "status": "active", "owner_id": world["mgr_id"], TAG: True})
+    db.account_memberships.insert_one({"id": "m_ecc_switch", "user_id": world["mgr_id"], "barn_id": world["other_bid"],
+                                       "account_id": world["other_bid"], "account_type": "facility",
+                                       "role": "horse_owner", "membership_status": "active", TAG: True})
+    elsewhere = {**world["mgr"], "X-Active-Barn": world["other_bid"]}
+    assert client.get("/api/emergency-care-clause/to-approve", headers=elsewhere).json()["to_approve"] == []
+    assert _waiting(client, world["mgr"]) == []
+
 
 def test_the_deletion_page_says_approvals_and_saved_versions_are_kept():
     from core.account_lifecycle import DELETION_PREVIEW
