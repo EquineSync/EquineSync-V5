@@ -174,6 +174,63 @@ def test_the_privacy_policy_says_what_is_kept_on_a_persons_device():
     assert "stores only the session token" not in page
 
 
+def test_the_privacy_policy_describes_the_ai_assistant_as_built():
+    """Version 2026-12-20 (FD-2026-12-18-01): the in-app AI assistant, "where it is turned on". Each claim is tied to the
+    code that makes it true, so a change there fails here until the page changes with it."""
+    from core import retention
+    from core.assistant import access, reports, tools
+
+    page = PAGE.read_text(encoding="utf-8")
+    privacy = page[page.index("const PRIVACY_SECTIONS"):page.index("export const sectionId")]
+
+    def section(number):
+        start = privacy.index(f'["{number}. ')
+        return privacy[start:privacy.index(f'["{number + 1}. ')]
+    for number, needle in (
+            (2, "Questions to the in-app AI assistant, where it is turned on: what you type in its chat, sent to its AI "
+                "provider with the records it reads to answer you. The conversation itself is not kept (see section 9)."),
+            (3, "answers your questions from the records your account can already open, read with the same access checks "
+                "as the app's own screens. It does not change, save, send or delete anything."),
+            (3, "Young riders' records are left out, and their names replaced, before anything reaches the AI provider"),
+            (4, "Anthropic (the in-app AI assistant's answers, where it is turned on; under zero data retention it does "
+                "not keep what we send, and no training on your data)"),
+            (8, "The in-app AI assistant is not offered to any account the platform records as under 18 or to guardians, and "
+                "young riders' records are left out, and their names replaced, before anything reaches its AI provider"),
+            (9, "The in-app AI assistant keeps no conversation"),
+            (9, "only EquineSync platform staff can read it, and each reading is recorded"),
+            (9, "Both are in your data export and are deleted when you delete your account.")):
+        assert needle in section(number), (number, needle)
+
+    # Who it is offered to is the access rule's list: a role added there is a role the page must name.
+    assert access.ROLES == {"admin", "barn_owner", "barn_manager", "trainer",
+                            "service_provider", "veterinarian", "farrier", "horse_owner"}
+    assert ("It is offered to barn owners, managers, facility admins, trainers and service providers, and to horse "
+            "owners whose recorded date of birth shows they are adults. It is not offered to riders, working students, "
+            "grooms, guardians, or any account the platform records as under 18.") in section(3)
+    # "Changes nothing" holds while every tool only reads; a tool that writes changes section 3 first.
+    assert tools.TOOLS and all(tool.method == "GET" for tool in tools.TOOLS)
+    # Reports are read by platform staff, never by a barn's own people.
+    assert not set(reports.STAFF_ROLES) & access.ROLES
+
+    # The windows are the retention job's; that they are not yet applied is the blueprint's RETENTION_JOB_APPLY.
+    assert reports.RETENTION_DAYS == retention.ASSISTANT_REPORT_RETENTION_DAYS == 30
+    assert retention.ASSISTANT_COUNT_RETENTION_DAYS == 90
+    window = ("Deleting a report 30 days after it is sent, and a daily count 90 days after its day, is built into our "
+              "scheduled clean-up")
+    assert window in section(9)
+    blueprint = (ROOT / "render.yaml").read_text(encoding="utf-8")
+    apply = re.search(r"- key: RETENTION_JOB_APPLY\n\s+value: \"(\w+)\"", blueprint)
+    assert apply, "render.yaml no longer sets RETENTION_JOB_APPLY"
+    if apply.group(1) == "false":
+        assert window + ", which is not yet switched on." in section(9)
+    else:
+        assert "not yet switched on" not in section(9), "the clean-up is on: say the windows apply"
+
+    # The processor is in the register the page points to.
+    register = (ROOT / "docs" / "SERVICE_PROVIDER_REGISTER.md").read_text(encoding="utf-8")
+    assert "| Anthropic |" in register and "zero data retention on the account, and no training" in register
+
+
 def test_a_new_version_reminds_people_who_agreed_to_an_earlier_one_and_never_holds_them(monkeypatch):
     """Checked against every published pair, so each new version date is checked with the dates before it."""
     monkeypatch.setenv("IDENTITY_FEATURES", "terms_prompt,terms_hold")
