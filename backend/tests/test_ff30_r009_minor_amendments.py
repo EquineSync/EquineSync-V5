@@ -1802,3 +1802,48 @@ def test_a_copy_found_signed_by_a_send_that_stopped_is_counted_by_the_next_send(
         assert (dad.get(fanout.VOID_FIELD) or {}).get("state") == "voided", dad   # posted, then voided: mom's counts
         assert "mom" not in await told_sent(db, new_id)
     minor(scenario)
+
+
+# ------------------------------------------------------------------ the lead's review of 5dcc52bf (7882430142)
+
+def test_a_copy_whose_attempt_appears_after_the_lookup_is_only_looked_up_when_the_copies_disagree(  # noqa: F811
+        minor, ds, monkeypatch):
+    # The lead on #2117 (Y08): when the copies disagree, a copy left to post is only looked up, never posted, even one
+    # met with an unconfirmed attempt of its own after the lookup before the loop. A fake writes that attempt in
+    # between (one whose claim has gone stale, so this send may take it over), as no real send of these copies can in
+    # that moment: a send that writes an attempt holds its claim, and this send is refused it.
+    async def scenario(db, as_):
+        send = await second_request(db)
+        ds.create_result = RuntimeError("timed out")
+        assert (await (await as_("mgr")).post(send, json={})).status_code == 502
+        ds.create_result = None
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+        await db[REQUESTS].update_many({fanout.PARENT_FIELD: "req-2"}, {"$set": {"docusign_send.claimed_at": stale}})
+        copies = {c["guardian_user_id"]: c for c in await db[REQUESTS].find({fanout.PARENT_FIELD: "req-2"}, {"_id": 0})
+                  .to_list(None)}
+        found_at_docusign(ds, copies["mom"], "env-mom")   # mom's copy went, on version 2
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text=NEWER + "3. New.\n", created_by="mgr",
+                                expected_latest_version=2)
+        real, wrote = envelopes.send, []
+        attempt = {**copies["dad"]["docusign_send"]["uncertain"][0], "attempt_id": "a-other", "claimed_at": stale}
+
+        async def send_copy(db_, **kwargs):
+            try:
+                return await real(db_, **kwargs)
+            except envelopes.SendRefused as refusal:
+                if refusal.code == "copy_looked_up_only" and kwargs["doc"]["id"] == copies["dad"]["id"] and not wrote:
+                    wrote.append(True)   # dad's copy, looked up and found absent: an attempt of its own appears now
+                    await db[REQUESTS].update_one({"id": copies["dad"]["id"]}, {"$set": {
+                        "docusign_send.state": "claimed", "docusign_send.claimed_at": stale,
+                        "docusign_send.attempt_id": "a-other", "docusign_send.uncertain": [attempt]}})
+                raise
+        monkeypatch.setattr(envelopes, "send", send_copy)
+        created = len(ds.created)
+        r = await (await as_("mgr")).post(send, json={})
+        assert wrote == [True]
+        assert created_for(ds, created) == []   # dad's copy was only looked up again, never posted on version 3
+        dad = await db[REQUESTS].find_one({"id": copies["dad"]["id"]}, {"_id": 0})
+        assert not dad["provider_envelope_id"] and dad["docusign_send"]["uncertain"] == [], dad
+        assert r.status_code == 200 and r.json()["docusign_send"]["guardian_copies_not_sent"] == 1, r.text
+    minor(scenario)
