@@ -397,8 +397,8 @@ def test_a_mail_the_service_never_takes_is_tried_five_times_in_all(on_mongo):
 
     async def scenario(db, api):
         row_id, _ = await set_up(db, api)
-        for minutes in range(1, 9):
-            await pass_at(db, api, END - timedelta(days=14) + minutes * 20 * MINUTE)
+        for half_hours in range(12):          # 15, 30, 60 and 120 minutes between tries: about four hours in all
+            await pass_at(db, api, END - timedelta(days=14) + MINUTE + half_hours * 30 * MINUTE)
         assert len(await notice_mail(api)) == notices().MAX_ATTEMPTS == 5
         [claim] = await db[notices().COLLECTION].find({}, {"_id": 0}).to_list(5)
         assert (claim["status"], claim["attempts"]) == ("permanent_failure", 5)
@@ -445,3 +445,167 @@ def test_without_the_gates_read_only_answer_the_trainer_is_offered_nothing_new(o
         api.clock.at = END + MINUTE
         assert (await as_holder(db, api, user_id))["account"]["plan_awaiting_payment"] is None
     on_mongo(scenario)
+
+
+# --- the independent review's findings (PR F, round 1) -----------------------------------------------------------
+
+def test_a_pass_that_fails_before_the_mail_is_tried_again(on_mongo, monkeypatch):
+    # The claim was left "sending" when anything after it raised, and nothing took it back: the notice was lost.
+    from core import minor_communication
+    routing = minor_communication.notice_addresses
+    calls = {"n": 0}
+
+    async def failing_once(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("the recipient rules could not be read")
+        return await routing(*args, **kwargs)
+    monkeypatch.setattr(minor_communication, "notice_addresses", failing_once)
+
+    async def scenario(db, api):
+        _, user_id = await set_up(db, api)
+        stats = await pass_at(db, api, END - timedelta(days=14) + MINUTE)
+        assert stats["failed"] == 1 and await notice_mail(api) == []
+        await pass_at(db, api, END - timedelta(days=14) + 30 * MINUTE)
+        assert len(await notice_mail(api)) == 1 and len(await holder_notifications(db, user_id)) == 1
+    on_mongo(scenario)
+
+
+def test_a_claim_left_sending_by_a_stopped_process_is_taken_back_after_its_lease(on_mongo):
+    async def scenario(db, api):
+        row_id, user_id = await set_up(db, api)
+        at = END - timedelta(days=14) + MINUTE
+        row = await db.subscriptions.find_one({"id": row_id}, {"_id": 0})
+        key = f"{row_id}|{row['free_period_ends_at']}|days_14"
+        await db[notices().COLLECTION].insert_one({
+            "_id": key, "subscription_id": row_id, "kind": "days_14", "ends_at": row["free_period_ends_at"],
+            "status": "sending", "attempts": 1, "in_app_at": None, "emailed_to": [], "created_at": at.isoformat(),
+            "updated_at": at.isoformat()})
+        await pass_at(db, api, at + 10 * MINUTE)          # within the lease: another pass may still be sending it
+        assert await notice_mail(api) == []
+        await pass_at(db, api, at + notices().LEASE + MINUTE)
+        assert len(await notice_mail(api)) == 1 and len(await holder_notifications(db, user_id)) == 1
+    on_mongo(scenario)
+
+
+def test_a_notice_is_not_sent_again_when_the_plan_moves_to_the_barn_its_holder_created(on_mongo, monkeypatch):
+    # core/barn_plan.settle gives a comped row a new id on the barn (moved_from_row_id keeps the old one).
+    monkeypatch.setenv("PAYWALL_GATE_ROLES", "trainer,barn_owner")
+
+    async def scenario(db, api):
+        from core.barn_joining import create_own_barn
+        row_id, user_id = await set_up(db, api, {**TRAINER, "kind": "facility", "plan_tier_code": "starter_barn",
+                                                 "email": "owner@facility.com", "full_name": "Facility Owner"})
+        await pass_at(db, api, END - timedelta(days=14) + MINUTE)
+        assert len(await notice_mail(api)) == 1
+        holder = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
+        await create_own_barn(db, holder, name="New Barn", facility_type="boarding", timezone_name=None)
+        moved = await db.subscriptions.find_one({"moved_from_row_id": row_id}, {"_id": 0})
+        assert moved and moved["id"] != row_id and moved["barn_id"] != row_id
+        await pass_at(db, api, END - timedelta(days=10))
+        assert len(await notice_mail(api)) == 1 and len(await holder_notifications(db, user_id)) == 1
+        await pass_at(db, api, END - timedelta(days=3) + MINUTE)
+        assert len(await notice_mail(api)) == 2
+    on_mongo(scenario)
+
+
+def test_an_end_moved_inside_its_own_window_skips_the_notice_whose_moment_had_passed(on_mongo):
+    # When the end was set is read from the ledger: moved ten days before the new end, the 14-day notice's moment had
+    # passed when it was set, so only the 3-day notice goes for it.
+    async def scenario(db, api):
+        row_id, _ = await set_up(db, api)
+        new_end = datetime(2027, 6, 1, 17, 0, tzinfo=timezone.utc)
+        api.clock.at = new_end - timedelta(days=10)
+        api.who["user"] = SUPER
+        moved = await api.post(f"/api/admin/billing/free-periods/{row_id}/end-date",
+                               json={"ends_at": "2027-06-01T17:00:00Z", "reason": "Reopened for ten more days"})
+        assert moved.status_code == 200, moved.text
+        await pass_at(db, api, new_end - timedelta(days=10) + MINUTE)
+        await pass_at(db, api, new_end - timedelta(days=4))
+        assert await notice_mail(api) == []
+        await pass_at(db, api, new_end - timedelta(days=3) + MINUTE)
+        assert len(await notice_mail(api)) == 1
+    on_mongo(scenario)
+
+
+def test_a_row_changed_while_the_pass_ran_is_read_again_before_its_notice_goes(on_mongo, monkeypatch):
+    async def scenario(db, api):
+        row_id, _ = await set_up(db, api)
+        claim = notices()._claim
+
+        async def end_moved_meanwhile(db_, key, row, kind, now):
+            await db.subscriptions.update_one({"id": row_id}, {"$set": {
+                "free_period_ends_at": "2027-05-01T17:00:00.000000+00:00",
+                "current_period_end": "2027-05-01T17:00:00.000000+00:00"}})
+            return await claim(db_, key, row, kind, now)
+        monkeypatch.setattr(notices(), "_claim", end_moved_meanwhile)
+        await pass_at(db, api, END - timedelta(days=14) + MINUTE)
+        assert await notice_mail(api) == []                  # no mail naming the end that was moved
+        assert await db[notices().COLLECTION].count_documents({}) == 0
+    on_mongo(scenario)
+
+
+def test_a_mail_the_service_did_not_take_waits_longer_before_each_try(on_mongo):
+    def answer(message):
+        return {"status": "error"} if message["template"] == "free_period_ending" else {"status": "sent", "id": "m"}
+
+    async def scenario(db, api):
+        await set_up(db, api)
+        start = END - timedelta(days=14) + MINUTE
+        await pass_at(db, api, start)
+        await pass_at(db, api, start + 5 * MINUTE)          # too soon after the first try
+        assert len(await notice_mail(api)) == 1
+        await pass_at(db, api, start + notices().backoff(1) + MINUTE)
+        assert len(await notice_mail(api)) == 2
+    on_mongo(scenario, answer=answer)
+
+
+def test_the_billing_page_reads_the_gate_once_and_a_failure_in_it_never_fails_the_page(on_mongo, monkeypatch):
+    from core import paywall_gate
+    counts = {"has_paid": 0, "refusal": 0}
+    has_paid, refusal = paywall_gate.has_paid, paywall_gate.refusal
+
+    async def counted_has_paid(*args, **kwargs):
+        counts["has_paid"] += 1
+        return await has_paid(*args, **kwargs)
+
+    async def counted_refusal(*args, **kwargs):
+        counts["refusal"] += 1
+        return await refusal(*args, **kwargs)
+    monkeypatch.setattr(paywall_gate, "has_paid", counted_has_paid)
+    monkeypatch.setattr(paywall_gate, "refusal", counted_refusal)
+
+    async def scenario(db, api):
+        _, user_id = await set_up(db, api)
+        api.clock.at = END + MINUTE
+        answer = await as_holder(db, api, user_id)
+        assert answer["free_period_notice"]["state"] == "ended"
+        assert answer["account"]["plan_awaiting_payment"] == "trainer_no_lesson"
+        assert counts["has_paid"] <= 1 and counts["refusal"] <= 1, counts
+
+        async def broken(*args, **kwargs):
+            raise RuntimeError("a read failed")
+        monkeypatch.setattr(notices(), "notice_due", broken)
+        api.clock.at = END - timedelta(days=14) + MINUTE
+        answer = await as_holder(db, api, user_id)          # answered, without the notice
+        assert "free_period_notice" not in answer
+    on_mongo(scenario)
+
+
+def test_the_pass_makes_the_indexes_its_reads_use(on_mongo):
+    async def scenario(db, api):
+        await set_up(db, api)
+        await pass_at(db, api, END - timedelta(days=20))
+        subscriptions = await db.subscriptions.index_information()
+        ledger = await db.billing_actions.index_information()
+        assert any(spec["key"] == [("free_period_ends_at", 1)] for spec in subscriptions.values()), subscriptions
+        assert any(spec["key"] == [("subscription_id", 1), ("created_at", -1)] for spec in ledger.values()), ledger
+    on_mongo(scenario)
+
+
+def test_with_the_switch_off_the_loop_does_not_run_the_pass_or_write_its_job_row():
+    from pathlib import Path
+    source = (Path(__file__).resolve().parents[1] / "core" / "lifespan.py").read_text()
+    loop = source[source.index("async def _subscription_email_loop"):source.index("asyncio.create_task(_subscription_email_loop())")]
+    guarded = loop[loop.index("finance_features.enabled(finance_features.FREE_PERIOD)"):]
+    assert 'audit.job_pass("free_period_notice_pass"' in guarded

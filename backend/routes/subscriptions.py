@@ -599,18 +599,20 @@ def _held_for_review(user: dict) -> bool:
 
 async def _own_free_period_over(db, user: dict, row: dict) -> bool:
     """Whether the gate refuses this person over their own workspace, ``row``, read-only because its free period
-    ended unpaid (core/paywall_gate.free_period_read_only). The gate refuses a person over their own workspace only
-    when it covers them and nothing was paid on it; otherwise its answer is about a barn they manage, not this row.
-    Behind FINANCE_FEATURES=free_period: off, False, with nothing read."""
-    from core import finance_features, paywall_gate
-    if not finance_features.enabled(finance_features.FREE_PERIOD):
+    ended unpaid (core/paywall_gate.own_free_period_read_only, one reading). A read that fails answers False, so the
+    Billing page is never refused over it. Behind FINANCE_FEATURES=free_period: off, False, with nothing read."""
+    from core import paywall_gate
+    if row.get("id") != billing_workspace.personal_workspace_id(user):
         return False
-    if row.get("id") != billing_workspace.personal_workspace_id(user) or not paywall_gate.applies_to(user):
+    try:
+        return await paywall_gate.own_free_period_read_only(db, user)
+    except Exception:
+        logger.warning("subscriptions: whether a free period ended could not be read", exc_info=True)
         return False
-    return not await paywall_gate.has_paid(db, user) and await paywall_gate.free_period_read_only(db, user)
 
 
-async def _own_account_view(db, user: dict, row: dict, subscription: Optional[dict]) -> dict:
+async def _own_account_view(db, user: dict, row: dict, subscription: Optional[dict], *,
+                            free_period_over: Optional[bool] = None) -> dict:
     """What the My Membership page needs to word a person's own account truthfully when there is no plan to show."""
     # barn_id is never empty on a signed-in user (a legacy account with none reads "primary"), so being in a barn
     # means that barn exists, not merely that the id differs from their own account's. find_barn_doc is the one
@@ -622,7 +624,7 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
     chosen = normalize_plan_code(user.get("subscription_plan_code") or "")
     # PR F (Rian, 20 Dec 2026): once the gate says this person's own workspace is read-only because its free period
     # ended unpaid, the plan they chose is offered again, though the free period's row is still shown or was had.
-    over = await _own_free_period_over(db, user, row)
+    over = free_period_over if free_period_over is not None else await _own_free_period_over(db, user, row)
     prior = 0
     if ((not subscription or over) and (user.get("subscription_status") or "").strip().lower() == "pending_payment"
             and chosen in SUBSCRIBABLE_TIERS
@@ -1667,7 +1669,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # from the default response. The UI only needs plan tier, status,
         # period, trial info, and entitlements snapshot.
         barn, sub, own = await _billing_account(db, user, scope)
-        account = await _own_account_view(db, user, barn, sub) if own else {"scope": "barn"}
+        # PR F: the gate's answer for a person's own account, read once for the plan offered and the page's words.
+        over = await _own_free_period_over(db, user, barn) if own else None
+        account = await _own_account_view(db, user, barn, sub, free_period_over=over) if own else {"scope": "barn"}
         # 21g-a: the barn's plan was set up by someone whose account has since been deleted. Said to the barn's
         # management only (``own`` is False only for management reading the barn they manage), with no name.
         if not own and await plan_buyer_is_deleted(db, sub):
@@ -1696,7 +1700,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # (core/free_period_notices.billing_page_notice). Nothing is added when there is nothing to say, or with
         # FINANCE_FEATURES lacking free_period.
         from core.free_period_notices import billing_page_notice
-        notice = await billing_page_notice(db, user, sub)
+        notice = await billing_page_notice(db, user, sub, ended=over)
         if notice:
             extra["free_period_notice"] = notice
         if not sub:

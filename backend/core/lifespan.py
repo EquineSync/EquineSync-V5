@@ -1318,10 +1318,13 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                         runtime_state.mark_job_failure("subscription_email_dispatcher")
                     try:
                         # PR F: the notice before a free period ends (core/free_period_notices.py), under this
-                        # loop's switch and behind FINANCE_FEATURES=free_period (off, it reads and sends nothing).
-                        notices = await audit.job_pass("free_period_notice_pass", run_free_period_notice_pass(db))
-                        if any(notices.get(k) for k in ("sent", "failed", "held")):
-                            logger.info("Free period notice pass: %s", notices)
+                        # loop's switch and behind FINANCE_FEATURES=free_period: off, the pass is not run and leaves
+                        # no job row.
+                        from core import finance_features
+                        if finance_features.enabled(finance_features.FREE_PERIOD):
+                            notices = await audit.job_pass("free_period_notice_pass", run_free_period_notice_pass(db))
+                            if any(notices.get(k) for k in ("sent", "failed", "held")):
+                                logger.info("Free period notice pass: %s", notices)
                     except Exception:
                         logger.exception("Free period notice pass failed")
                         runtime_state.mark_job_failure("subscription_email_dispatcher")

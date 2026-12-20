@@ -27,6 +27,7 @@ logger = logging.getLogger("equinesync.free_period_notices")
 KINDS = (("days_3", 3), ("days_14", 14))        # the most recent first: when two are due, the later one is sent
 COLLECTION = "free_period_notices"
 MAX_ATTEMPTS = 5
+LEASE = timedelta(minutes=30)          # a claim left "sending" this long by a stopped process is taken back
 TEMPLATE = "free_period_ending"
 EVENT_TYPE = "free_period.ending"
 TITLE = "Free Plan Ending"
@@ -37,6 +38,21 @@ BILLING_PATH = "/billing/subscription"
 END_SETTERS = ("free_period.grant", "free_period.set_up", "free_period.extend", "free_period.shorten",
                "free_period.reopen")
 _DELIVERED = frozenset({"sent", "dev_logged", "sandbox"})   # as services/subscription_email_dispatcher.py counts them
+
+
+def backoff(attempts: int) -> timedelta:
+    """How long after a try that the mail service did not take the next one waits: 15 minutes, then 30, 60 and 120,
+    so five tries span about four hours of a mail provider's outage, not one."""
+    return timedelta(minutes=15 * 2 ** max(attempts - 1, 0))
+
+
+def claim_key(row: Mapping[str, Any], kind: str) -> str:
+    """A notice's claim key: the free period, its end and the notice. A comped row moved to the barn its holder
+    created takes a new id (core/barn_plan.settle) and keeps the old one as ``moved_from_row_id``: the key is made from
+    the first, so the move sends nothing again."""
+    from core import free_periods
+    root = row.get("moved_from_row_id") or row.get("id")
+    return f"{root}|{row.get(free_periods.FIELD)}|{kind}"
 
 
 def read_only_words() -> str:
@@ -82,8 +98,9 @@ def _instant(text: Any) -> Optional[datetime]:
 async def end_set_at(db, row: Mapping[str, Any]) -> Optional[datetime]:
     """When the free period's current end was set: the newest ledger row that set this end, else when it was given."""
     from core import free_periods
+    ids = [value for value in (row.get("id"), row.get("moved_from_row_id")) if value]
     rows = await db.billing_actions.find(
-        {"subscription_id": row.get("id"), "ends_at": row.get(free_periods.FIELD), "action": {"$in": list(END_SETTERS)}},
+        {"subscription_id": {"$in": ids}, "ends_at": row.get(free_periods.FIELD), "action": {"$in": list(END_SETTERS)}},
         {"_id": 0, "created_at": 1}).sort("created_at", -1).limit(1).to_list(1)
     return _instant((rows[0] if rows else {}).get("created_at")) or _instant(row.get("comped_at"))
 
@@ -110,17 +127,24 @@ async def notice_due(db, row: Optional[Mapping[str, Any]], now: datetime) -> Opt
     return due(end, await end_set_at(db, row), now)
 
 
-async def billing_page_notice(db, user: Mapping[str, Any], sub: Optional[Mapping[str, Any]]) -> Optional[Dict[str, str]]:
+async def billing_page_notice(db, user: Mapping[str, Any], sub: Optional[Mapping[str, Any]], *,
+                              ended: Optional[bool] = None) -> Optional[Dict[str, str]]:
     """What the Billing page says about a free period, or None: ``ended`` with the gate's own words once the gate
     answers that the workspace is read-only because its free period ended; ``ending`` with the in-app words while a
-    notice is due for the plan shown. Behind FINANCE_FEATURES=free_period: off, None, with nothing read."""
+    notice is due for the plan shown. ``ended`` is the gate's answer for a person's own account, read once by the
+    caller (``paywall_gate.own_free_period_read_only``); for a barn's management it is asked here. A read that fails
+    says nothing, so the Billing page is never refused over it. Behind FINANCE_FEATURES=free_period: off, None, with
+    nothing read."""
     from core import finance_features, free_periods, paywall_gate
     if not finance_features.enabled(finance_features.FREE_PERIOD):
         return None
-    if await paywall_gate.free_period_read_only(db, dict(user)):
-        return {"state": "ended", "message": paywall_gate.FREE_PERIOD_READ_ONLY_DETAIL}
-    if sub and await notice_due(db, sub, free_periods.now()):
-        return {"state": "ending", "message": _words_for(sub)[0]}
+    try:
+        if ended if ended is not None else await paywall_gate.free_period_read_only(db, dict(user)):
+            return {"state": "ended", "message": paywall_gate.FREE_PERIOD_READ_ONLY_DETAIL}
+        if sub and await notice_due(db, sub, free_periods.now()):
+            return {"state": "ending", "message": _words_for(sub)[0]}
+    except Exception:
+        logger.warning("free_period_notices: the Billing page's notice could not be read", exc_info=True)
     return None
 
 
@@ -148,19 +172,51 @@ async def _claim(db, key: str, row: Mapping[str, Any], kind: str, now: datetime)
         return doc
     except DuplicateKeyError:
         pass
+    held = await db[COLLECTION].find_one({"_id": key})
+    if not held or held.get("attempts", 0) >= MAX_ATTEMPTS:
+        return None
+    since = _instant(held.get("updated_at"))
+    waited = now - since if since else LEASE
+    if held.get("status") == "failed" and waited >= backoff(held.get("attempts", 1)):
+        pass
+    elif held.get("status") == "sending" and waited >= LEASE:
+        pass     # a pass stopped while it held the claim; the mail it may have sent is tried again
+    else:
+        return None
+    # Taken back only as it was read: of two passes, one wins.
     return await db[COLLECTION].find_one_and_update(
-        {"_id": key, "status": "failed", "attempts": {"$lt": MAX_ATTEMPTS}},
+        {"_id": key, "status": held.get("status"), "attempts": held.get("attempts"), "updated_at": held.get("updated_at")},
         {"$set": {"status": "sending", "updated_at": stamp}, "$inc": {"attempts": 1}},
         return_document=ReturnDocument.AFTER)
 
 
 async def _send(db, row: Mapping[str, Any], kind: str, now: datetime, stats: Dict[str, int]) -> None:
-    from core import free_periods, in_app_notices
-    from core.minor_communication import notice_addresses, send_notice
-    key = f"{row.get('id')}|{row.get(free_periods.FIELD)}|{kind}"
+    key = claim_key(row, kind)
     claim = await _claim(db, key, row, kind, now)
     if claim is None:
         return
+    try:
+        await _send_claimed(db, key, claim, row, kind, now, stats)
+    except Exception:
+        logger.warning("free_period_notices: a notice failed after its claim; it is tried again", exc_info=True)
+        final = claim.get("attempts", 1) >= MAX_ATTEMPTS
+        await db[COLLECTION].update_one({"_id": key, "status": "sending"}, {"$set": {
+            "status": "permanent_failure" if final else "failed", "updated_at": now.isoformat()}})
+        stats["failed"] += 1
+
+
+async def _send_claimed(db, key: str, claim: Mapping[str, Any], row: Mapping[str, Any], kind: str, now: datetime,
+                        stats: Dict[str, int]) -> None:
+    from core import free_periods, in_app_notices
+    from core.minor_communication import notice_addresses, send_notice
+    # Read again under the claim: an end moved, a free period ended or a plan chosen while the pass ran is not
+    # notified in the words read before it.
+    fresh = await db.subscriptions.find_one({"id": row.get("id")}, {"_id": 0})
+    if (not fresh or fresh.get(free_periods.FIELD) != row.get(free_periods.FIELD)
+            or await notice_due(db, fresh, now) != kind):
+        await db[COLLECTION].delete_one({"_id": key, "status": "sending"})
+        return
+    row = fresh
     words, plan_name, end_text = _words_for(row)
     holder = await db.users.find_one({"id": row.get("owner_user_id")},
                                      {"_id": 0, "id": 1, "email": 1, "full_name": 1})
@@ -213,6 +269,24 @@ async def _send(db, row: Mapping[str, Any], kind: str, now: datetime, stats: Dic
     stats["failed"] += 1
 
 
+_indexed: set = set()
+
+
+async def _ensure_indexes(db) -> None:
+    """The indexes the pass's reads use, made once per database and process (never at startup): the free periods
+    ending soon, and the ledger rows that set an end. A failure is logged; the pass reads without them."""
+    from core import free_periods
+    key = (id(getattr(db, "client", None)), getattr(db, "name", None))
+    if key in _indexed:
+        return
+    try:
+        await db.subscriptions.create_index([(free_periods.FIELD, 1)], sparse=True)
+        await db.billing_actions.create_index([("subscription_id", 1), ("created_at", -1)])
+        _indexed.add(key)
+    except Exception:
+        logger.warning("free_period_notices: the pass's indexes could not be made", exc_info=True)
+
+
 def _escaped(text: str) -> str:
     import html
     return html.escape(text)
@@ -225,6 +299,7 @@ async def run_free_period_notice_pass(db) -> Dict[str, int]:
     stats = {"scanned": 0, "sent": 0, "failed": 0, "held": 0}
     if not finance_features.enabled(finance_features.FREE_PERIOD):
         return stats
+    await _ensure_indexes(db)
     now = free_periods.now()
     horizon = now + timedelta(days=max(days for _, days in KINDS))
     rows = await db.subscriptions.find(

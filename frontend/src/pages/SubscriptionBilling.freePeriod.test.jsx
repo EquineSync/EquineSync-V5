@@ -145,7 +145,10 @@ test("while a notice is due, the page says it in the server's words", async () =
 test.each([
   ["a barn's management, to the plan grid", () => person("barn_owner"),
     { barn_id: "barn-a", account: { scope: "barn" }, subscription: comped("starter_barn", { current_period_end: "2020-03-01T17:00:00Z" }) },
-    "subscription-plan-grid"],
+    "subscription-plan-choice"],
+  ["a barn's management inside the app, to the store's plans", () => { mockNative = true; mockStoreBilling = true; return person("barn_owner"); },
+    { barn_id: "barn-a", account: { scope: "barn" }, subscription: comped("starter_barn", { current_period_end: "2020-03-01T17:00:00Z" }) },
+    "subscription-plan-choice"],
   ["a person's own account, to the plan they chose", () => person("trainer"),
     { barn_id: "acct_owner_x", account: { ...OWN, plan_awaiting_payment: "trainer_no_lesson" }, subscription: null },
     "subscription-own-no-plan"],

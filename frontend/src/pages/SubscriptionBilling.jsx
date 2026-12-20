@@ -89,8 +89,9 @@ const fmtUtc = (iso) => {
 // PR F (the lead on #2136, 7882733336): what the page says about a free period is the server's answer
 // (free_period_notice: the gate's own words once it has ended unpaid, the notice's words while one is due), so the page
 // and the gate cannot disagree. Nothing is drawn when the server says nothing. Choose a Plan goes to where this page
-// offers a plan: the plan grid, or the card of the plan the person chose when they signed up.
-const PLAN_CHOICES = ['[data-testid="subscription-plan-grid"]', '[data-testid="subscription-own-no-plan"]'];
+// offers a plan: its plan choice in whatever form (the plan grid, or the store's plans in the app), or the card of the
+// plan the person chose when they signed up.
+const PLAN_CHOICES = ['[data-testid="subscription-plan-choice"]', '[data-testid="subscription-own-no-plan"]'];
 function goToPlanChoice() {
   const where = PLAN_CHOICES.map((sel) => document.querySelector(sel)).find(Boolean);
   where?.scrollIntoView?.({ behavior: "smooth", block: "start" });
@@ -966,6 +967,8 @@ function SubscriptionBillingWorkspace() {
       {/* G1 A15 (V5F-097): the add-on catalog, read-only. */}
       <AddOnCatalogCard className="mb-12" />
 
+      {/* Where Choose a Plan goes (PR F): every form this choice takes, the store's plans in the app included. */}
+      <div data-testid="subscription-plan-choice">
       {/* CHANGE PLAN — inside the native shell the priced tiers are bought
           through store billing; a web-bought subscription shows a neutral
           note there, and a store-bought one shows the store note on the web.
@@ -1055,6 +1058,7 @@ function SubscriptionBillingWorkspace() {
       </div>
       </>
       )}
+      </div>
       </>)}
     </div>
   );
