@@ -2278,23 +2278,41 @@ def test_an_abandoned_void_of_a_withheld_copy_never_stops_the_other_guardians_co
     minor(scenario)
 
 
-def test_the_hourly_signed_copy_retry_also_runs_the_guardian_copy_sweep():
+@pytest.mark.parametrize("fails", ["nothing", "the_signed_copy_retry", "the_sweep"])
+def test_the_hourly_signed_copy_retry_also_runs_the_guardian_copy_sweep(monkeypatch, fails):
     # The independent review of 5dcc52bf..67f07952 on #2117, finding 2: a signature checked while who is withheld
     # couldn't be read (and a void that didn't finish) was settled again only by the sweep after some later DocuSign
-    # webhook, which may not come for days. The hourly signed-copy retry runs that sweep too, after its own pass and
-    # whatever that pass meets, so nothing waits on another webhook. (sweep_pending_voids settling a marked copy is
-    # checked by test_a_withheld_guardians_signature_counts_only_if_made_before_the_withholding_began.)
-    from pathlib import Path
-    from core import background_jobs
-    lifespan = (Path(__file__).resolve().parents[1] / "core" / "lifespan.py").read_text()
-    start = lifespan.index("async def _docusign_signed_copy_retry_loop():")
-    loop = lifespan[start:lifespan.index("asyncio.create_task(_docusign_signed_copy_retry_loop())", start)]
-    swept = loop.find("guardian_envelopes.sweep_pending_voids(db, collection=DOCUMENT_REQUESTS_COLLECTION)")
-    assert swept > loop.index("docusign_signed_copies.retry_due(db)"), loop
-    assert loop.rfind("try:", 0, swept) > loop.index("docusign_signed_copies.retry_due(db)"), loop   # its own try
-    assert swept < loop.index("await asyncio.sleep(60 * 60)"), loop
+    # webhook, which may not come for days. The hourly signed-copy retry runs that sweep too, after its own pass,
+    # whatever that pass meets, and a failure of either is logged and marks the job, never stopping the loop. The pass
+    # is run here as the loop runs it (the independent review of round 5: this test read the loop's source before).
+    import asyncio
+    import inspect
+    from core import background_jobs, docusign_signed_copies, guardian_envelopes, lifespan, runtime_state
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+    calls, marked = [], []
+
+    async def retry_due(db):
+        calls.append("signed copy retry")
+        if fails == "the_signed_copy_retry":
+            raise RuntimeError("the retry failed")
+        return {}
+
+    async def sweep(db, *, collection):
+        calls.append(("guardian sweep", collection))
+        if fails == "the_sweep":
+            raise RuntimeError("the sweep failed")
+        return 0
+    monkeypatch.setattr(docusign_signed_copies, "retry_due", retry_due)
+    monkeypatch.setattr(guardian_envelopes, "sweep_pending_voids", sweep)
+    monkeypatch.setattr(runtime_state, "mark_job_failure", marked.append)
+    asyncio.run(lifespan._docusign_signed_copy_retry_pass(object()))
+    assert calls == ["signed copy retry", ("guardian sweep", DOCUMENT_REQUESTS_COLLECTION)], calls
+    assert marked == ([] if fails == "nothing" else ["docusign_signed_copy_retry"]), marked
+    loop = inspect.getsource(lifespan.register_lifecycle)
+    loop = loop[loop.index("async def _docusign_signed_copy_retry_loop():"):]
+    assert "await _docusign_signed_copy_retry_pass(db)" in loop[:loop.index("await asyncio.sleep(60 * 60)")], loop
     spec = next(j for j in background_jobs.JOBS if j.name == "docusign_signed_copy_retry")
-    assert "guardian" in spec.purpose and "webhook" in spec.purpose, spec.purpose
+    assert "guardian" in spec.purpose and "DISABLE_DOCUSIGN_SIGNED_COPY_RETRY" in spec.purpose, spec.purpose
 
 
 
