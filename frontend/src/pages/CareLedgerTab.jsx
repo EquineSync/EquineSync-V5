@@ -1643,7 +1643,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
 // The held check's words (#1700, the lead's word 7883259487), as #1888's held-save exit words its three answers.
 const heldCheckSentAlready = (button) => `This check was already sent or dismissed on this device, so ${button} `
   + "can't send it again. Check whether it is on the ledger.";
-const HELD_CHECK_USE_EXIT = "Use Check recorded check to see whether this check is on the ledger.";
+const HELD_CHECK_USE_EXIT = "Use Check Recorded Check to see whether this check is on the ledger.";
 const HELD_CHECK_ANSWERS = {
   saved: "Saved: this check is on the ledger. Clearing the held check keeps it.",
   not_saved: "Not saved: this check is not on the ledger. Clearing the held check discards it; you can record it "
@@ -1889,7 +1889,7 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
       {submission && sentAlready && (
         <div role="region" aria-labelledby="daily-check-held-title" data-testid="daily-check-held"
           className="rounded-lg border border-equine-hairline p-3 mb-3 text-sm">
-          <div id="daily-check-held-title" className="label-eyebrow mb-1">Held check</div>
+          <div id="daily-check-held-title" className="label-eyebrow mb-1">Held Check</div>
           <p className="text-equine-ink">{heldCheckSentAlready(isAmend ? "Save amendment" : "Record check")}</p>
           {/* Always there and empty until an answer, so a screen reader announces the answer written into it. */}
           <p role="status" className={heldAnswer ? "text-equine-ink mt-2" : undefined}>
@@ -1898,11 +1898,11 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
           {heldFailure && <p role="alert" className="text-equine-ink mt-2">{heldFailure}</p>}
           <div className="flex gap-2 mt-2">
             <button type="button" className="btn-secondary" disabled={heldWorking} onClick={() => askHeld(false)}>
-              Check recorded check
+              Check Recorded Check
             </button>
             {heldAnswer && (
               <button type="button" className="btn-secondary" disabled={heldWorking} onClick={() => askHeld(true)}>
-                Clear held check
+                Clear Held Check
               </button>
             )}
           </div>

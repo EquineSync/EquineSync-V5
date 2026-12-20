@@ -28,7 +28,7 @@ const CONTEXT = { adapter: "care_daily_check", subject_id: "horse", record_id: n
 const sentAlready = (button = "Record check") => "This check was already sent or dismissed on this device, so "
   + `${button} can't send it again. Check whether it is on the ledger.`;
 const SENT_ALREADY = sentAlready();
-const USE_THE_EXIT = "Use Check recorded check to see whether this check is on the ledger.";
+const USE_THE_EXIT = "Use Check Recorded Check to see whether this check is on the ledger.";
 const ANSWERS = {
   saved: "Saved: this check is on the ledger. Clearing the held check keeps it.",
   not_saved: "Not saved: this check is not on the ledger. Clearing the held check discards it; you can record it "
@@ -64,15 +64,15 @@ test("a restored check the queue already sent or dismissed says so and offers to
   expect(retired).toHaveBeenCalledWith("command-one");
   expect(screen.getByText(SENT_ALREADY)).toBeInTheDocument();
   expect(screen.queryByText(/awaiting a durable queue handoff/)).toBeNull();
-  expect(screen.getByRole("button", { name: "Check recorded check" })).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Clear held check" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Check Recorded Check" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Clear Held Check" })).toBeNull();
   expect(lastOptions().canSubmit).toBe(false);   // the leave dialog's Submit changes can't send it again either
 });
 
 test("a restored check still in the queue keeps the handoff notice, and no exit", async () => {
   await drawer();
   expect(screen.getByText(/awaiting a durable queue handoff/)).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Check recorded check" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Check Recorded Check" })).toBeNull();
   expect(lastOptions().canSubmit).not.toBe(false);   // Retry, and Submit changes, still send it
 });
 
@@ -82,7 +82,7 @@ test("Record check refused by the queue as already sent or dismissed offers the 
   await drawer();
   await userEvent.click(screen.getByRole("button", { name: "Record check" }));
   expect(await screen.findByText(SENT_ALREADY)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Check recorded check" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Check Recorded Check" })).toBeInTheDocument();
   expect(recovery.complete).not.toHaveBeenCalled();
 });
 
@@ -92,10 +92,10 @@ test.each(Object.keys(ANSWERS))("Check recorded check answers %s and leaves the 
   api.post.mockResolvedValue({ data: { change, cleared: false } });
   const onSaved = jest.fn();
   await drawer({ onSaved });
-  await userEvent.click(screen.getByRole("button", { name: "Check recorded check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Recorded Check" }));
   expect(await screen.findByText(ANSWERS[change])).toBeInTheDocument();
   expect(api.post).toHaveBeenCalledWith("/recovery-drafts/held-save", { ...CONTEXT, clear: false });
-  expect(screen.getByRole("button", { name: "Clear held check" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Clear Held Check" })).toBeInTheDocument();
   expect(onSaved).not.toHaveBeenCalled();
   expect(screen.getByTestId("daily-check-drawer-notes")).toHaveValue("Hay net checked");
 });
@@ -107,8 +107,8 @@ test.each(Object.keys(ANSWERS))("Clear held check, answered %s, clears it and re
   const onSaved = jest.fn();
   await drawer({ onSaved });
   const reset = lastOptions().resetToken;
-  await userEvent.click(screen.getByRole("button", { name: "Check recorded check" }));
-  await userEvent.click(await screen.findByRole("button", { name: "Clear held check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Recorded Check" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Clear Held Check" }));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith(CLEARED[change]));
   expect(api.post).toHaveBeenLastCalledWith("/recovery-drafts/held-save", { ...CONTEXT, clear: true });
   expect(lastOptions().resetToken).not.toBe(reset);   // the draft reopens: empty, as the server cleared it
@@ -128,7 +128,7 @@ test("an answer that is not one of the three is not trusted, and nothing is clea
   const onSaved = jest.fn();
   await drawer({ onSaved });
   const reset = lastOptions().resetToken;
-  await userEvent.click(screen.getByRole("button", { name: "Check recorded check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Recorded Check" }));
   expect(await screen.findByText("The held check could not be checked. Try again.")).toBeInTheDocument();
   expect(lastOptions().resetToken).toBe(reset);
   expect(lastOptions().value.submission).toEqual(COMMAND);
@@ -140,7 +140,7 @@ test("a refused check keeps the held check and says to try again", async () => {
   api.post.mockRejectedValue(Object.assign(new Error("Request failed with status code 503"),
     { response: { status: 503 } }));
   await drawer();
-  await userEvent.click(screen.getByRole("button", { name: "Check recorded check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Recorded Check" }));
   expect(await screen.findByText("The held check could not be checked. Try again.")).toBeInTheDocument();
   expect(lastOptions().value.submission).toEqual(COMMAND);
 });
@@ -154,7 +154,7 @@ test("an amendment's exit asks by the amendment's own context", async () => {
   api.post.mockResolvedValue({ data: { change: "not_saved", cleared: false } });
   render(<DailyCheckDrawer horseId="horse" mode="amend" check={AMEND_CHECK} onClose={jest.fn()} onSaved={jest.fn()} />);
   await act(async () => { lastOptions().onRestore(AMEND_HELD); });
-  await userEvent.click(screen.getByRole("button", { name: "Check recorded check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Recorded Check" }));
   await screen.findByText(ANSWERS.not_saved);
   expect(api.post).toHaveBeenCalledWith("/recovery-drafts/held-save", { adapter: "care_daily_check",
     subject_id: "horse", record_id: "check", source_version: "2026-12-19T10:00:00Z", clear: false });
@@ -185,8 +185,8 @@ test("after a clear, Record check's earlier refusal is no longer shown", async (
   await drawer();
   await userEvent.click(screen.getByRole("button", { name: "Record check" }));
   expect(await screen.findByText(/already completed or dismissed/)).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Check recorded check" }));
-  await userEvent.click(await screen.findByRole("button", { name: "Clear held check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Recorded Check" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Clear Held Check" }));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith(CLEARED.not_saved));
   expect(screen.queryByText(/already completed or dismissed/)).toBeNull();
 });
@@ -198,8 +198,8 @@ test("after a clear, an amendment's form opens again from the check as it is", a
   render(<DailyCheckDrawer horseId="horse" mode="amend" check={AMEND_CHECK} onClose={jest.fn()} onSaved={jest.fn()} />);
   await act(async () => { lastOptions().onRestore({ ...AMEND_HELD, notes: "Typed then", payload: {
     water: { level: "full" } } }); });
-  await userEvent.click(screen.getByRole("button", { name: "Check recorded check" }));
-  await userEvent.click(await screen.findByRole("button", { name: "Clear held check" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Recorded Check" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Clear Held Check" }));
   await waitFor(() => expect(lastOptions().value.submission).toBeNull());
   expect(lastOptions().value.notes).toBe("Trough low");
   expect(lastOptions().value.payload.water).toEqual({ level: "low" });
