@@ -258,6 +258,9 @@ def build(args) -> int:
     founder = args.founder_name or FOUNDER_PLACEHOLDER
     if args.founder_name and not args.out_dir:
         raise SystemExit("--founder-name needs --out-dir outside the repository: the repository is public")
+    out = Path(args.out_dir).resolve() if args.out_dir else None
+    if out and out.is_relative_to(ROOT):  # checked before anything is drawn or written
+        raise SystemExit("--out-dir must be outside the repository")
     sheet = PressSheet(founder)
     svg, band_ends, defs, mark, top_h = sheet.build()
     size = (round(W + 2 * BLEED), round(H + 2 * BLEED))
@@ -275,9 +278,6 @@ def build(args) -> int:
         (OUT / "contrast.json").write_text(json.dumps(manifest, indent=1) + "\n")
         print(f"wrote {OUT.relative_to(ROOT)}/press-sheet.svg, gate-press-sheet.svg, contrast.json")
     if args.out_dir:
-        out = Path(args.out_dir).resolve()
-        if out.is_relative_to(ROOT):
-            raise SystemExit("--out-dir must be outside the repository")
         out.mkdir(parents=True, exist_ok=True)
         image = logo.render(svg).convert("RGB")
         if image.size != size:
