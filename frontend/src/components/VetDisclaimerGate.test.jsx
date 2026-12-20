@@ -201,6 +201,7 @@ test("with the full text due, the rest of the owner's page stays in use and the 
   expect(screen.getByTestId("emergency-authorization-disclaimer-open")).toHaveTextContent(DISCLAIMER_OPEN);
   expect(screen.queryByTestId("emergency-authorization-disclaimer")).toBeNull();          // nothing opens by itself
   expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(document.body.style.pointerEvents).not.toBe("none");                              // a modal would set this
   fireEvent.click(screen.getByRole("button", { name: "Share Passport" }));               // not hidden behind a pop-up
   expect(onShare).toHaveBeenCalledTimes(1);
   expect(screen.queryByTestId("emergency-authorization-summary")).toBeNull();
@@ -226,8 +227,11 @@ test("on the owner's card, Close keeps the record hidden and records nothing", a
   const onShare = jest.fn();
   ownerPage(onShare);
   fireEvent.click(await screen.findByTestId("emergency-authorization-disclaimer-open"));
-  fireEvent.click(await screen.findByTestId("emergency-authorization-disclaimer-close"));
+  const close = await screen.findByTestId("emergency-authorization-disclaimer-close");
+  expect(document.body.style.pointerEvents).toBe("none");                                  // open, it covers the page
+  fireEvent.click(close);
   await waitFor(() => expect(screen.queryByTestId("emergency-authorization-disclaimer")).toBeNull());
+  await waitFor(() => expect(document.body.style.pointerEvents).not.toBe("none"));         // closed, the page is back
   expect(screen.getByTestId("emergency-authorization-disclaimer-hidden")).toBeInTheDocument();
   expect(screen.queryByTestId("emergency-authorization-summary")).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
