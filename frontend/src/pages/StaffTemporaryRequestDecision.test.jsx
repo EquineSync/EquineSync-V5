@@ -190,6 +190,24 @@ test.each(["the horse leaves the list", "the session is confirmed again"])("the 
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
+test("the horse choice is free again when a session re-check that renders nothing moves the session on", async () => {
+  let finish;
+  api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  render(page()); open();
+  const form = await review();
+  fill(form, "approve"); send(form);
+  expect(screen.getByLabelText("Horse")).toBeDisabled();
+  // A reconnect re-check whose /auth/me gets no answer confirms the cached user again: the same object, so nothing on
+  // the page renders for it, but the session (and with it this decision's sender) has moved on.
+  act(() => { sessionIdentity.beginValidation(); sessionIdentity.set(mockUser); });
+  await waitFor(() => expect(screen.getByLabelText("Horse")).toBeEnabled());
+  expect(screen.queryByText("Sending decision…")).toBeNull();
+  await act(async () => finish({ status: 200, data: approved }));
+  expect(screen.getByLabelText("Horse")).toBeEnabled();
+  expect(screen.queryByText(/recorded decision/i)).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
 test("a decision whose answer can't be confirmed frees the horse choice", async () => {
   api.post.mockRejectedValue(new Error("offline"));
   render(page()); open();
