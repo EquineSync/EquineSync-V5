@@ -54,7 +54,6 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const update = useCallback((next) => {
     if (session.current?.completed) { dirty.current = false; return Promise.resolve(false); }
     const serialized = JSON.stringify(next);
-    if (awaitingRestoredForm.current) { awaitingRestoredForm.current = false; restoredCopy.current = serialized; }
     if (participantHandoff.current) {
       // The component adopts this already-preserved immutable preparation
       // after its await. Intermediate renders must not mirror its old form.
@@ -146,6 +145,11 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity]);
   useEffect(() => { update(value).catch(() => {}); }, [value, update]);
+  // The restored copy is the form as rendered by the restore's own commit, even when the form took nothing from it.
+  useEffect(() => {
+    if (!awaitingRestoredForm.current) return;
+    awaitingRestoredForm.current = false; restoredCopy.current = JSON.stringify(callbacks.current.value);
+  }, [state.restored]);
   const flush = useCallback(async () => {
     await update(callbacks.current.value);
     if (!session.current || opened.current !== session.current) throw new Error("Private recovery is still preparing or unavailable. Stay here to keep your input.");
@@ -223,7 +227,10 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   }, [adapter]);
   useEffect(() => {
     if (!register || !enabled) return undefined;
+    // Unchanged: the form is the restored copy, and so is the last copy written (a reverted change whose save failed
+    // is still held elsewhere). A held action, or a submitted check, is still asked about.
     const unchangedSinceRestore = () => restoredCopy.current !== null && !holdsUnresolvedAction(callbacks.current.value)
+      && !callbacks.current.value?.submission && lastWritten.current === restoredCopy.current
       && JSON.stringify(callbacks.current.value) === restoredCopy.current;
     return register(registrationId.current, { label, dirty: () => dirty.current && !unchangedSinceRestore(),
       flush, discard, submit: () => callbacks.current.onSubmit?.(),

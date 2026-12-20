@@ -557,3 +557,64 @@ test("a restored draft holding an action whose outcome is not known still asks o
   expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
   expect(leave).not.toHaveBeenCalled();
 });
+
+// The review of the leave guard: what the restored copy is, and the cases still asked about.
+function ShapedForm({ leave }) {
+  const [value, setValue] = useState({ text: "", shaped: false });
+  const shape = (saved) => setValue({ ...saved, shaped: true });
+  const draft = useProtectedDraft({ adapter: "ai_intake", value, onRestore: shape });
+  shapedControls = draft;
+  return <><input aria-label="Private input" value={value.text}
+    onChange={(e) => setValue({ ...value, text: e.target.value })} />
+    <button onClick={() => draft.guardLeave(leave).catch(() => {})}>Leave</button></>;
+}
+let shapedControls;
+const shapedForm = async (saved = { text: KEPT }) => {
+  mockOpen = async () => ({ restored: true, value: saved });
+  render(<InputRecoveryProvider><ShapedForm leave={jest.fn()} /></InputRecoveryProvider>);
+  await screen.findByDisplayValue(saved.text);
+  await act(async () => {});
+};
+
+test("the restored copy is the form as it holds it: a form shaping what it restores leaves silently", async () => {
+  await shapedForm();
+  expect(browserAsks()).toBe(false);
+});
+
+function IgnoringForm() {
+  const [value, setValue] = useState({ text: "" });
+  useProtectedDraft({ adapter: "ai_intake", value, onRestore: () => {} });   // takes nothing from the copy
+  return <input aria-label="Private input" value={value.text} onChange={(e) => setValue({ text: e.target.value })} />;
+}
+
+test("a restore that leaves the form as it was does not take the first edit as the restored copy", async () => {
+  mockOpen = async () => ({ restored: true, value: { text: "From elsewhere" } });
+  render(<InputRecoveryProvider><IgnoringForm /></InputRecoveryProvider>);
+  await act(async () => {}); await act(async () => {});
+  fireEvent.change(screen.getByLabelText("Private input"), { target: { value: "Typed this visit" } });
+  expect(browserAsks()).toBe(true);
+});
+
+test("words changed back whose save failed still ask: the kept copies hold the change", async () => {
+  await shapedForm();
+  const input = screen.getByLabelText("Private input");
+  fireEvent.change(input, { target: { value: `${KEPT}!` } });
+  await act(async () => {});
+  mockSessions[mockSessions.length - 1].write.mockRejectedValueOnce(new Error("offline"));
+  fireEvent.change(input, { target: { value: KEPT } });
+  await act(async () => {});
+  expect(browserAsks()).toBe(true);
+});
+
+test("a copy chosen among retained ones that differs from the restored one asks on leaving", async () => {
+  await shapedForm();
+  mockSessions[mockSessions.length - 1].resolveConflict = async () => ({ text: "This device's copy", shaped: true });
+  await act(async () => { await shapedControls.chooseConflict("device-copy"); });
+  await screen.findByDisplayValue("This device's copy");
+  expect(browserAsks()).toBe(true);
+});
+
+test("a restored copy holding a submitted check still asks on leaving, with nothing typed", async () => {
+  await shapedForm({ text: KEPT, submission: { id: "check-1", kind: "daily_check", path: "/checks", body: {} } });
+  expect(browserAsks()).toBe(true);
+});
