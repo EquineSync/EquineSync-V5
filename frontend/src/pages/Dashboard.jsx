@@ -32,7 +32,7 @@ import EmergencyCareClausePrompt from "../components/EmergencyCareClausePrompt";
 import EmergencyCareClauseApprovals from "../components/EmergencyCareClauseApprovals";
 
 /**
- * Stable Command — operational glance, not an analytics board.
+ * Home — operational glance, not an analytics board.
  * State + composition lives here; widget rendering lives under
  * components/dashboard/*. Greeting + onboarding gating only.
  */
@@ -241,7 +241,7 @@ function DashboardWorkspace({ actorId, barnId }) {
     <div data-testid="dashboard-page" className="pb-20 lg:pb-8">
       <PageHeader
         eyebrow={`${greeting}, ${firstName}`}
-        title="Stable Command"
+        title="Home"
         subtitle="A live overview of horses, daily care, alerts and operations across your facility."
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">
