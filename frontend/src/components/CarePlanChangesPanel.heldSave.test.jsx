@@ -67,7 +67,7 @@ test.each([
     render(<CarePlanChangesPanel horseId="h1" canEdit />);
     const exit = await screen.findByTestId("care-plan-held-save");
     expect(exit).toHaveTextContent("This form holds a save that tells the owner");
-    expect(screen.getByRole("region", { name: "Held save: tells the owner" })).toBe(exit);   // finding 9 of 21ec116f
+    expect(screen.getByRole("region", { name: "Held Save" })).toBe(exit);   // finding 9 of 21ec116f
     expect(screen.getByTestId("care-plan-submit")).toBeDisabled();
     expect(screen.queryByText("Clear held save")).not.toBeInTheDocument();   // only once they know what it holds
     await userEvent.click(screen.getByText("Check held save"));

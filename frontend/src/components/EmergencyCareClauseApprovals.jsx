@@ -70,7 +70,7 @@ export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx
   if (!waiting || waiting.length === 0) return null;
   return (
     <Card className={className} data-testid="emergency-care-clause-approvals-card">
-      <h3 className="font-display text-2xl text-equine-ivory mb-1">Emergency care clause to approve</h3>
+      <h3 className="font-display text-2xl text-equine-ivory mb-1">Emergency Care Clause</h3>
       <p className="text-sm text-equine-inkMuted mb-3">
         What your barn or trainer may do for your horses in an emergency when you can't be reached. Read it and approve it.
       </p>
