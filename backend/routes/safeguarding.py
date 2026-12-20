@@ -113,11 +113,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if viewer != VIEWER_OWNER:
             raise HTTPException(403, "Only the horse's owner sets the emergency veterinary authorization")
         clean = sg.validate_authorization(body or {})
-        if not vet_lists.enabled():
-            # #1588: with the switch off a save takes no lists from the body and erases none: the current owner's stored
-            # lists stay (an earlier owner's, or one a recorded change of hands ended, are not current and never carry).
-            from core.emergency_vet_record import current_record, end_by_recorded_changes
-            clean.update(vet_lists.stored(current_record(await end_by_recorded_changes(db, horse))[0]))
+        # #1588: a list the save doesn't send (with the switch off, every list) stays as the current owner stored it, and
+        # the whole is checked; an earlier owner's lists, or ones a recorded change of hands ended, are not current.
+        from core.emergency_vet_record import current_record, end_by_recorded_changes
+        vet_lists.keep_stored(clean, current_record(await end_by_recorded_changes(db, horse))[0])
         clean.update({"updated_at": sg._now_iso(), "updated_by_user_id": user.get("id"), "updated_by_name": user.get("full_name"),
                       # FF-10-R008: the owner, else (the only other way to be the owner reader) a minor owner's guardian.
                       "set_as": "owner" if is_owner_of(user, horse) else "guardian"})

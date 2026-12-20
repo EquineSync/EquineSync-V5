@@ -9,7 +9,8 @@ whom staff will call, and optionally on an excluded one; the practice optionally
 CARE_EMERGENCY_VET_LISTS_ENABLED (off unless set) gates two things: writing the lists, and offering paragraph 3 of the
 emergency care clause ("not listed as excluded", core/emergency_care_clause). It never hides lists already stored: a
 clause in force may name them, and staff must still see who is on them. With it off, a save leaves the stored lists as
-they are and takes none from the body.
+they are and takes none from the body; with it on, a list the body leaves out (absent or null) stays as stored, so a page
+or draft from before the lists were offered erases none, and an empty list clears one.
 
 A provider reads the approved vets and never the excluded ones (the lead's ruling, 20 Dec 2026): the provider reading
 can be the vet the owner excluded. That holds on the record's own route and on a provider's horse reads
@@ -60,11 +61,8 @@ def _text(value: Any, field: str, label: str) -> Optional[str]:
     return value or None
 
 
-def _rows(body: Dict[str, Any], field: str) -> List[Dict[str, Optional[str]]]:
+def _rows(rows: Any, field: str) -> List[Dict[str, Optional[str]]]:
     label = LABELS[field]
-    rows = body.get(field)
-    if rows is None:
-        return []
     if not isinstance(rows, list):
         raise HTTPException(422, f"{label} is a list of vets")
     if len(rows) > CAP:
@@ -85,19 +83,45 @@ def _rows(body: Dict[str, Any], field: str) -> List[Dict[str, Optional[str]]]:
     return clean
 
 
-def _same(vet: Dict[str, Optional[str]]):
-    return ((vet["name"] or "").casefold(), (vet["practice"] or "").casefold())
+def _key(text: Optional[str]) -> str:
+    """A name or practice as the checks compare it: case and spacing ignored."""
+    return " ".join((text or "").split()).casefold()
+
+
+def _same_vet(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """The same name, and the same practice or a practice left blank on either: "Dr A" with no practice may be any Dr A."""
+    if _key(a.get("name")) != _key(b.get("name")):
+        return False
+    practices = _key(a.get("practice")), _key(b.get("practice"))
+    return not all(practices) or practices[0] == practices[1]
+
+
+def check(lists: Dict[str, Any], preferred_vet: Optional[str], *, editable: bool = True) -> None:
+    """A vet on both lists, or the preferred vet listed as excluded, is refused. With the lists not editable (the switch
+    off) only the preferred vet is checked: the stored lists stand as they are, and the words say what can change."""
+    approved, excluded = lists.get(APPROVED) or [], lists.get(EXCLUDED) or []
+    if editable:
+        both = next((a for a in approved if any(_same_vet(a, e) for e in excluded)), None)
+        if both:
+            raise HTTPException(422, f"{both['name']} is on both Approved Vets and Excluded Vets. Keep them on one list.")
+    preferred = _key(preferred_vet)
+    listed = next((e for e in excluded if preferred and _key(e.get("name")) == preferred), None)
+    if listed:
+        raise HTTPException(422, "Your preferred vet is listed as excluded. Change one of them." if editable
+                            else f"{listed['name']} is on your Excluded Vets list. Choose another preferred vet.")
 
 
 def validate(body: Dict[str, Any], preferred_vet: Optional[str]) -> Dict[str, List[Dict[str, Optional[str]]]]:
-    """Both lists as they are stored: every row checked, absent lists empty. A vet on both lists (the same name and
-    practice, case ignored), or the preferred vet listed as excluded, is refused."""
-    approved, excluded = _rows(body, APPROVED), _rows(body, EXCLUDED)
-    both = {_same(v) for v in approved} & {_same(v) for v in excluded}
-    if both:
-        name = next(v["name"] for v in approved if _same(v) in both)
-        raise HTTPException(422, f"{name} is on both Approved Vets and Excluded Vets. Keep them on one list.")
-    preferred = (preferred_vet or "").strip().casefold()
-    if preferred and any((v["name"] or "").casefold() == preferred for v in excluded):
-        raise HTTPException(422, "Your preferred vet is listed as excluded. Change one of them.")
-    return {APPROVED: approved, EXCLUDED: excluded}
+    """The lists the body sends, each row checked: a list it leaves out (absent or null) is not among them."""
+    sent = {field: _rows(body[field], field) for field in LISTS if body.get(field) is not None}
+    check(sent, preferred_vet)
+    return sent
+
+
+def keep_stored(clean: Dict[str, Any], row: Any) -> Dict[str, Any]:
+    """A save's authorization with each list it doesn't send (every list, with the switch off) as the current owner's
+    row stored it, then checked as a whole. ``row`` is the current record: an earlier owner's lists never carry."""
+    for field, kept in stored(row).items():
+        clean.setdefault(field, kept)
+    check(clean, clean.get("preferred_vet"), editable=enabled())
+    return clean

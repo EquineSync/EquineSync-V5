@@ -208,11 +208,13 @@ test("the incident names the owner's approved vets and the vets never to call", 
   expect(screen.getByTestId("incident-excluded-vets")).toHaveTextContent("Excluded Vets, Never Call: Dr Bo Kerr");
 });
 
-test("no list stored, or a lapsed record, names no vets", async () => {
+test.each([
+  ["a record with no list stored", { set: true, authorized: true, max_amount: 300 }],
+  ["a record with empty lists", { set: true, authorized: true, max_amount: 300, approved_vets: [], excluded_vets: [] }],
+  ["a lapsed record", { set: false, state: "lapsed", approved_vets: [{ name: "Seller vet", phone: "555-0999" }], excluded_vets: [{ name: "Dr Bo Kerr" }] }],
+])("%s names no vets", async (_case, read) => {
   useAuth.mockReturnValue({ user: { role: "groom" } });
-  api.get.mockImplementation(async url => ({ data: url.endsWith("/emergency-authorization")
-    ? { set: false, state: "lapsed", approved_vets: [{ name: "Seller vet", phone: "555-0999" }], excluded_vets: [{ name: "Dr Bo Kerr" }] }
-    : detail({ horse_id: "horse-1" }) }));
+  api.get.mockImplementation(async url => ({ data: url.endsWith("/emergency-authorization") ? read : detail({ horse_id: "horse-1" }) }));
   render(<IncidentDetail incidentId="i1" />);
   await screen.findByTestId("incident-vet-authorization", {}, { timeout: 5000 });
   expect(screen.queryByTestId("incident-approved-vets")).toBeNull();

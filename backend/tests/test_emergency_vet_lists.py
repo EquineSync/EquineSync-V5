@@ -188,7 +188,12 @@ def _vets(n, phone="555-0100"):
     ({"excluded_vets": [{**BO, "practice": "P" * 121}]}, "120"),
     ({"excluded_vets": [{**BO, "phone": "5" * 41}]}, "40"),
     ({"approved_vets": [ADA], "excluded_vets": [{"name": " dr ada hart ", "practice": "HART EQUINE"}]}, "both"),
+    ({"approved_vets": [ADA], "excluded_vets": [{"name": "Dr  Ada   Hart", "practice": "Hart  Equine"}]}, "both"),
+    ({"approved_vets": [ADA], "excluded_vets": [{"name": "Dr Ada Hart"}]}, "both"),        # no practice: any practice
+    ({"approved_vets": [{"name": "Dr Ada Hart", "phone": "555-0101"}], "excluded_vets": [{"name": "Dr Ada Hart", "practice": "Other Clinic"}]},
+     "both"),
     ({"excluded_vets": [{"name": "dr cy lane"}]}, "preferred"),
+    ({"excluded_vets": [{"name": "Dr  Cy  Lane", "practice": "Lane Vets"}]}, "preferred"),
 ])
 def test_a_list_that_breaks_a_rule_is_refused_in_words_and_nothing_is_stored(client, world, on, lists, words):
     refused = _put(client, world, {**BODY, **lists})
@@ -205,10 +210,36 @@ def test_ten_a_list_an_excluded_vet_without_a_phone_and_one_name_in_two_practice
     assert saved["excluded_vets"][0] == {"name": "Dr Out 0", "phone": None, "practice": None}
 
 
-def test_absent_or_empty_lists_are_stored_as_empty(client, world, on):
-    saved = _saved(client, world, BODY)
-    assert (saved["approved_vets"], saved["excluded_vets"]) == ([], [])
-    assert (_stored(world)["approved_vets"], _stored(world)["excluded_vets"]) == ([], [])
+def test_a_list_the_save_leaves_out_stays_as_stored_and_an_empty_one_clears_it(client, world, on):
+    first = _saved(client, world, BODY)                             # nothing stored, none sent: none stored
+    assert not {"approved_vets", "excluded_vets"} & set(first) and not {"approved_vets", "excluded_vets"} & set(_stored(world))
+    _saved(client, world)
+    kept = _saved(client, world, {**BODY, "max_amount": 900})          # an older page or draft sends no lists
+    assert (kept["approved_vets"], kept["excluded_vets"]) == (STORED["approved_vets"], STORED["excluded_vets"])
+    _saved(client, world, {**BODY, "approved_vets": None})          # null is left out too
+    assert {k: _stored(world)[k] for k in STORED} == STORED
+    cleared = _saved(client, world, {**BODY, "approved_vets": []})
+    assert (cleared["approved_vets"], cleared["excluded_vets"]) == ([], STORED["excluded_vets"])
+    assert (_stored(world)["approved_vets"], _stored(world)["excluded_vets"]) == ([], STORED["excluded_vets"])
+
+
+def test_a_save_is_checked_against_the_list_it_leaves_as_stored(client, world, on):
+    _saved(client, world)                                           # Dr Bo Crane is excluded
+    both = _put(client, world, {**BODY, "approved_vets": [{"name": "Dr Bo Crane", "phone": "555-0199"}]})
+    assert both.status_code == 422 and "Dr Bo Crane is on both Approved Vets and Excluded Vets" in both.json()["detail"]
+    preferred = _put(client, world, {**BODY, "preferred_vet": "dr bo crane"})
+    assert preferred.status_code == 422 and preferred.json()["detail"] == "Your preferred vet is listed as excluded. Change one of them."
+    assert _stored(world)["preferred_vet"] == "Dr Cy Lane" and {k: _stored(world)[k] for k in STORED} == STORED
+
+
+def test_off_the_preferred_vet_cannot_be_one_the_stored_lists_exclude(client, world, monkeypatch, on):
+    _saved(client, world)                                           # Dr Bo Crane is excluded
+    monkeypatch.delenv(vet_lists.ENV)
+    refused = _put(client, world, {**BODY, "preferred_vet": " Dr  Bo Crane "})
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == "Dr Bo Crane is on your Excluded Vets list. Choose another preferred vet."
+    assert _stored(world)["preferred_vet"] == "Dr Cy Lane"
+    assert _saved(client, world, {**BODY, "preferred_vet": "Dr Ada Hart"})["preferred_vet"] == "Dr Ada Hart"   # approved: fine
 
 
 def test_the_switch_is_registered_with_the_others_and_off_unless_set(monkeypatch):

@@ -35,11 +35,12 @@ const VET_FIELDS = [["name", "Name"], ["practice", "Practice"], ["phone", "Phone
 export const vetLine = (v) => [v?.name, v?.practice, v?.phone].filter(Boolean).join(" · ");
 const vetRow = (v) => ({ name: v?.name || "", practice: v?.practice || "", phone: v?.phone || "" });
 const filled = (v) => VET_FIELDS.some(([k]) => String(v?.[k] || "").trim());
-// What a save sends: while the lists are offered, each without its empty rows; otherwise no list at all, so the server
-// keeps the stored ones (a draft restored from while they were offered included).
+// What a save sends: while the lists are offered, each list the form holds, without its empty rows; otherwise no list at
+// all, a restored draft's included. The server keeps a list not sent as stored, so a draft from before they were offered
+// erases none.
 export const withVetLists = (form, offered) => ({
   ...Object.fromEntries(Object.entries(form).filter(([k]) => !VET_LISTS.some((l) => l.key === k))),
-  ...(offered ? Object.fromEntries(VET_LISTS.map((l) => [l.key, (form[l.key] || []).filter(filled)])) : {}),
+  ...(offered ? Object.fromEntries(VET_LISTS.filter((l) => Array.isArray(form[l.key])).map((l) => [l.key, form[l.key].filter(filled)])) : {}),
 });
 
 function VetListFields({ list, rows, disabled, onChange }) {

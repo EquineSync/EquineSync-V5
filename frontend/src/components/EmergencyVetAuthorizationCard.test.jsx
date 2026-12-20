@@ -331,6 +331,14 @@ test("with the switch off the form offers no lists and sends none, so the stored
   expect(withVetLists({ authorized: true, approved_vets: [ADA] }, false)).toEqual({ authorized: true });  // a restored draft's too
 });
 
+test("while the lists are offered a save sends the lists the form holds, without empty rows, and no list it doesn't hold", () => {
+  const blank = { name: " ", practice: "", phone: "" };
+  expect(withVetLists({ authorized: true, approved_vets: [ADA, blank], excluded_vets: [] }, true))
+    .toEqual({ authorized: true, approved_vets: [ADA], excluded_vets: [] });       // an emptied list is sent empty, and clears
+  expect(withVetLists({ authorized: true }, true)).toEqual({ authorized: true });  // a draft from before they were offered
+  expect(withVetLists({ authorized: true, excluded_vets: [BO] }, true)).toEqual({ authorized: true, excluded_vets: [BO] });
+});
+
 test("a lapsed authorization offers the lists to the new owner without the old one's", () => {
   const lapsed = effectiveAuthorization({ horse_id: "h1", state: "lapsed", vet_lists_offered: true, approved_vets: [ADA], excluded_vets: [BO] });
   expect(lapsed).toEqual(expect.objectContaining({ vet_lists_offered: true }));
