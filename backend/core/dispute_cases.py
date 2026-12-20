@@ -115,7 +115,7 @@ from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 
 from core import provider_features
-from core.leasee_grants import is_owner_of
+from core.leasee_grants import _known_minor, is_owner_of
 from core.minor_communication import resolve_minor_recipients
 from core.provider_access import is_provider_user
 from core.tenancy import resolve_barn_id
@@ -125,6 +125,10 @@ COLLECTION = "dispute_cases"
 KINDS = ("invoice_dispute", "payment_dispute", "unauthorized_payment_report", "chargeback",
          "service_complaint", "contractual_dispute")
 OPENED_HERE = tuple(k for k in KINDS if k != "chargeback")   # chargebacks come from the processor (Finance)
+# Why a dispute isn't taken from this account. The age check also holds an age it can't confirm, and that person may
+# be an adult, so only someone recorded as a minor is told they are under 18.
+REFUSED_UNDER_18 = "A dispute can't be raised from an account for someone under 18. Ask your guardian or the barn."
+REFUSED_AGE_UNKNOWN = "A dispute can't be raised here, because we can't confirm your age. Ask the barn."
 LINE_KINDS = ("invoice_dispute", "payment_dispute", "unauthorized_payment_report")
 LINK_TYPES = ("invoice", "payment_intent", "charge", "refund_receipt", "stripe_dispute", "dispute_case",
               "provider_visit", "billing_action")
@@ -301,7 +305,11 @@ async def open_case(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     if kind not in OPENED_HERE:
         raise HTTPException(422, f"kind must be one of: {', '.join(OPENED_HERE)}")
     if await resolve_minor_recipients(db, barn_id=user.get("barn_id"), user_ids=[uid]):
-        raise HTTPException(403, "A minor's dispute is raised by a guardian, which is not built yet.")
+        # The resolver folds the person's records into one status, so a 13 to 17 profile beside an account that says
+        # "unknown" reads as unknown there. Each age record is read on its own here, as a temporary request's refusal
+        # does (temporary_requests.why_not_ask), so someone recorded as a minor is told so.
+        known = await _known_minor(db, uid, user.get("barn_id") or "")
+        raise HTTPException(403, REFUSED_UNDER_18 if known else REFUSED_AGE_UNKNOWN)
     operation_id = _text(body.get("operation_id"), 120)
     if operation_id:
         earlier = await db[COLLECTION].find_one({"opened_by": uid, "operation_id": operation_id}, {"_id": 0})
