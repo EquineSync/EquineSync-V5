@@ -810,7 +810,8 @@ class _Recording:
 
 def _name_only_records(database):
     """A tagged rider and a tagged account of the sample's, an untagged rider in its barn, and correction records of
-    each, of the barn maker's account, and of a rider elsewhere (FF-43-R004 PR 3e)."""
+    each, of the barn maker's account, of a rider elsewhere, and of another type of record whose id is the tagged
+    account's (FF-43-R004 PR 3e)."""
     database.riders.insert_many([{"id": "rider_sample", "barn_id": BARN, **TAG},
                                  {"id": "rider_untagged", "barn_id": BARN}])
     database.users.insert_one({"id": "user_sample", "barn_id": BARN, **TAG})
@@ -824,7 +825,8 @@ def _name_only_records(database):
         record("cr_maker", "birthdate", "user", MAKER),
         record("cr_untagged_rider", "barn_age", "rider", "rider_untagged"),
         record("cr_rider_elsewhere", "barn_age", "rider", "rider_elsewhere"),
-        record("cr_tagged", "barn_age", "rider", "rider_sample", **TAG)])
+        record("cr_tagged", "barn_age", "rider", "rider_sample", **TAG),
+        record("cr_expense_same_id", "expense", "expense", "user_sample")])
 
 
 @pytest.mark.parametrize("everything", [False, True], ids=["refresh", "everything"])
@@ -837,12 +839,12 @@ def test_the_teardown_takes_the_correction_records_of_the_tagged_riders_and_acco
     _name_only_records(mongo_db)
     would = teardown.teardown(mongo_db, delete_file=lambda key: None, everything=everything, dry_run=True)
     assert would["swept"].get(teardown.CORRECTIONS) == (3 if everything else 2)
-    assert mongo_db[teardown.CORRECTIONS].count_documents({}) == 6
+    assert mongo_db[teardown.CORRECTIONS].count_documents({}) == 7
     removed = teardown.teardown(mongo_db, delete_file=lambda key: None, everything=everything)
     assert removed["swept"].get(teardown.CORRECTIONS) == (3 if everything else 2)
     assert sorted(row["id"] for row in mongo_db[teardown.CORRECTIONS].find({})) == (
-        ["cr_rider_elsewhere", "cr_untagged_rider"] if everything
-        else ["cr_maker", "cr_rider_elsewhere", "cr_untagged_rider"])
+        ["cr_expense_same_id", "cr_rider_elsewhere", "cr_untagged_rider"] if everything
+        else ["cr_expense_same_id", "cr_maker", "cr_rider_elsewhere", "cr_untagged_rider"])
     assert (mongo_db.users.find_one({"id": MAKER}) is None) == everything   # the kept account stays on a refresh
 
 
@@ -857,7 +859,7 @@ def test_the_records_of_the_tagged_riders_and_accounts_go_before_those_rows(mong
     rows = [index for index, (name, _selector) in enumerate(order) if name in ("riders", "users")]
     assert by_id and rows and by_id[0] < min(rows)
     assert sorted(row["id"] for row in mongo_db[teardown.CORRECTIONS].find({})) == [
-        "cr_maker", "cr_rider_elsewhere", "cr_untagged_rider"]
+        "cr_expense_same_id", "cr_maker", "cr_rider_elsewhere", "cr_untagged_rider"]
 
 
 def test_a_record_saved_while_the_teardown_runs_still_goes_with_its_row(mongo_db):
@@ -876,7 +878,7 @@ def test_a_record_saved_while_the_teardown_runs_still_goes_with_its_row(mongo_db
     removed = teardown.teardown(_Recording(mongo_db, order, after=saved_meanwhile), delete_file=lambda key: None)
     assert removed["swept"].get(teardown.CORRECTIONS) == 3
     assert sorted(row["id"] for row in mongo_db[teardown.CORRECTIONS].find({})) == [
-        "cr_maker", "cr_rider_elsewhere", "cr_untagged_rider"]
+        "cr_expense_same_id", "cr_maker", "cr_rider_elsewhere", "cr_untagged_rider"]
 
 
 def test_a_tagged_rider_kept_for_a_file_it_names_keeps_its_record(mongo_db):
@@ -891,7 +893,7 @@ def test_a_tagged_rider_kept_for_a_file_it_names_keeps_its_record(mongo_db):
     assert removed["files_failed"] == 1
     assert mongo_db.riders.find_one({"id": "rider_sample"}) is not None
     assert sorted(row["id"] for row in mongo_db[teardown.CORRECTIONS].find({})) == [
-        "cr_maker", "cr_rider", "cr_rider_elsewhere", "cr_untagged_rider"]
+        "cr_expense_same_id", "cr_maker", "cr_rider", "cr_rider_elsewhere", "cr_untagged_rider"]
 
 
 def test_the_sweep_takes_the_correction_records_last():
