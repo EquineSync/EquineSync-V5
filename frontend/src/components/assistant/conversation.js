@@ -44,6 +44,8 @@ export const HORSE_PAGE_ROLES = Object.freeze(["admin", "barn_owner", "barn_mana
 export const LESSONS_PAGE_ROLES = Object.freeze(["admin", "barn_owner", "barn_manager", "trainer"]);
 
 const DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+// The server's own pattern for a tool's id (backend core/assistant/tools.ID): an id outside it is not linked.
+const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 function dayWords(day) {
   if (!DAY.test(day || "")) return "";
@@ -52,20 +54,23 @@ function dayWords(day) {
 }
 
 // What an answer was read from (backend core/assistant/chat.py: each source is the tool that ran and its arguments),
-// as words and, where the person may open it, a link. A tool this screen does not know is left out.
+// as words and, where the person may open it, a link. A tool this screen does not know is left out, and a source
+// listed twice shows once (the server lists each once already).
 export function sourceLinks(sources, role) {
   const out = [];
+  const push = (link) => { if (!out.some((seen) => seen.key === link.key)) out.push(link); };
   for (const source of Array.isArray(sources) ? sources : []) {
     const args = (source && source.arguments) || {};
     if (source?.tool === "horse_feed" && typeof args.horse_id === "string" && args.horse_id) {
-      out.push({
+      const linkable = ID.test(args.horse_id) && HORSE_PAGE_ROLES.includes(role);
+      push({
         key: `horse_feed:${args.horse_id}`,
         label: "A horse's feed plan",
-        to: HORSE_PAGE_ROLES.includes(role) ? `/horses/${encodeURIComponent(args.horse_id)}?tab=feed` : null,
+        to: linkable ? `/horses/${encodeURIComponent(args.horse_id)}?tab=feed` : null,
       });
     } else if (source?.tool === "lessons_on_day") {
       const day = dayWords(args.day);
-      out.push({
+      push({
         key: `lessons_on_day:${args.day || ""}`,
         label: day ? `Lessons on ${day}` : "Lessons",
         to: LESSONS_PAGE_ROLES.includes(role) ? "/lessons" : null,
