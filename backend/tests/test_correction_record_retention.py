@@ -357,6 +357,22 @@ def test_a_hold_that_names_a_correction_record_keeps_it_while_its_row_goes(monke
     run_db(check)
 
 
+def test_a_hold_scoped_to_another_collection_keeps_no_correction_record(monkeypatch):
+    _quiet_audit(monkeypatch)
+
+    async def check(db):
+        await db.expenses.insert_one({"id": "exp_old", "barn_id": "b1", "created_at": LONG_AGO})
+        record = _record("cr_1", "expense", "expense", "exp_old")
+        record["operator"]["user_id"] = "op_held"
+        await db[corrections.COLLECTION].insert_one(record)
+        await retention.place_legal_hold(db, reference="RH-3", reason="Synthetic hold",
+                                         scope={"collection": "invoices", "user_id": "op_held"}, placed_by=SUPPORT)
+        await retention.run_retention_job(db, apply=True, trigger="admin", actor=SUPPORT)
+        assert await db.expenses.find_one({"id": "exp_old"}) is None
+        assert await db[corrections.COLLECTION].count_documents({}) == 0
+    run_db(check)
+
+
 def test_a_soft_deleted_record_takes_its_correction_records(monkeypatch):
     """The soft-delete pass removes archived rows of medication_administration_logs that are not dose records; the hook
     covers that pass too."""

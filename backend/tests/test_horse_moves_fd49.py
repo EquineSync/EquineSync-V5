@@ -220,6 +220,8 @@ def test_deleting_what_the_old_barn_kept_takes_the_correction_records_of_its_med
     from core import corrections
     db = _db()
     db.medication_logs.rows.append({"id": "log-b", "barn_id": "barn-b", "medication_id": "med-9", "status": "given"})
+    # A log saved without an id has no records, and goes too.
+    db.medication_logs.rows.append({"barn_id": "barn-a", "medication_id": "med-1", "status": "given"})
     db[corrections.COLLECTION].rows.extend([
         {"id": "cr-1", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-1", "barn_id": "barn-a"}},
         {"id": "cr-2", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-b", "barn_id": "barn-b"}},
@@ -231,6 +233,31 @@ def test_deleting_what_the_old_barn_kept_takes_the_correction_records_of_its_med
     assert not [r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]
     assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-2", "cr-3"]
     assert gone["retained_deleted_counts"]["correction_records"] == 1   # counted beside the logs
+
+
+def test_a_log_saved_after_the_records_went_stays_with_its_records(monkeypatch):
+    """The logs removed are exactly those whose records went: a log that arrives between the two (here, hidden from
+    the first read) stays, and so do its records."""
+    from core import corrections
+    db = _db()
+    db.medication_logs.rows.append({"id": "log-late", "barn_id": "barn-a", "medication_id": "med-1", "status": "given"})
+    db[corrections.COLLECTION].rows.append(
+        {"id": "cr-late", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-late",
+                                                     "barn_id": "barn-a"}})
+    logs = db.medication_logs
+    real_find = type(logs).find
+
+    def find_before_it_arrived(self, query=None, *args, **kwargs):
+        cursor = real_find(self, query, *args, **kwargs)
+        if self is logs:
+            cursor.rows = [r for r in cursor.rows if r.get("id") != "log-late"]
+        return cursor
+    monkeypatch.setattr(type(logs), "find", find_before_it_arrived)
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
+    assert _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").status_code == 200
+    assert [r["id"] for r in logs.rows if r.get("barn_id") == "barn-a"] == ["log-late"]
+    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-late"]
 
 
 def test_the_logs_wait_for_their_correction_records(monkeypatch):
