@@ -434,7 +434,6 @@ async def forget(db, collection: str, ids: List[str]) -> int:
     """Remove the records of rows of ``collection`` that a pass is about to remove, and return how many went. Called
     before the rows go, so a failure here leaves them for the next try. Whatever the switches say: records written
     while they were on are removed too. A collection no pass removes (not in ``FOLLOWS``) has nothing to forget."""
-    ids = [row_id for row_id in ids if isinstance(row_id, str) and row_id]
     if collection not in FOLLOWS or not ids:
         return 0
     result = await db[COLLECTION].delete_many({"target.resource_type": FOLLOWS[collection], "target.id": {"$in": ids}})
