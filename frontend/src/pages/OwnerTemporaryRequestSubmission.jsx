@@ -131,8 +131,8 @@ function RequestForm({ horseId, path, refreshHistory, options, refreshOptions })
       ...(documents.length ? { document_ids: documents } : {}),
       afterward: mode === "arrangement" ? { mode, arrangement } : { mode } };
     try {
-      // This write has no command key. Suppress the client's automatic replay after a 401.
-      const { status, data } = await api.post(path, body, { ...requestConfig, _expectedSessionVersion: version, _retried: true });
+      // This write has no command key: after a 401 the client renews the session but does not send it again.
+      const { status, data } = await api.post(path, body, { ...requestConfig, _expectedSessionVersion: version, _renewOnly: true });
       if (!stillCurrent() || !current()) return;
       if (status !== 201 || typeof data?.id !== "string" || !data.id || data.horse_id !== horseId
           || data.requested_by !== requestConfig._expectedUser || data.kind !== kind || data.status !== "pending") {
@@ -144,7 +144,12 @@ function RequestForm({ horseId, path, refreshHistory, options, refreshOptions })
     } catch (error) {
       if (!stillCurrent() || !current()) return;
       const status = error?.response?.status;
-      if (status === 401) setPhase("signedOut");
+      if (error?.renewed) {   // refused before anything was written, and the session is renewed: the same press sends it
+        issued.current = false;
+        focusNext.current = submitButton;
+        setPhase("draft");
+        setMessage("Your sign-in was renewed and the request was not sent. Select Submit request again.");
+      } else if (status === 401) setPhase("signedOut");
       else if (status === 403 || status === 404) setPhase("refused");
       else if (status === 422) {
         issued.current = false;
