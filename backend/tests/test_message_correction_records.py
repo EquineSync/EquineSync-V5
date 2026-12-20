@@ -86,7 +86,7 @@ def test_with_either_switch_off_a_correction_is_as_before_with_no_record_and_no_
         assert r.json()["correction_version"] == 2
         assert await db[corrections.COLLECTION].count_documents({}) == 0
         [row] = _corrected(audits)
-        assert row.get("context") is None and row["metadata"] == {"version": 2, "reason_given": True}
+        assert "context" not in row and row["metadata"] == {"version": 2, "reason_given": True}   # the call as before
     on_mongo(scenario)
 
 
@@ -134,8 +134,11 @@ def test_a_record_the_store_refuses_takes_the_new_wording_with_it(on_mongo, monk
         mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
         before = await db.messages.find_one({"id": mid}, {"_id": 0})
 
+        tries = []
+
         async def store_fails(db_, row, *, session=None):
             assert session is not None and session.in_transaction   # written inside the message's transaction
+            tries.append(row["id"])
             raise PyMongoError("synthetic store failure")
         monkeypatch.setattr(corrections, "write", store_fails)
         r = await correct(as_("trainer-1"), mid, reason="Wrong time")
@@ -143,6 +146,26 @@ def test_a_record_the_store_refuses_takes_the_new_wording_with_it(on_mongo, monk
         assert r.json()["detail"] == {"code": "message_correction_not_saved",
                                       "message": "The correction wasn't saved. Try again."}
         assert await db.messages.find_one({"id": mid}, {"_id": 0}) == before
+        assert await db[corrections.COLLECTION].count_documents({}) == 0 and not _corrected(audits)
+        assert len(tries) == 1   # only a write conflict is tried again
+    on_mongo(scenario)
+
+
+def test_a_message_changed_meanwhile_is_refused_and_writes_no_record(on_mongo, monkeypatch):
+    """The update is a compare-and-set: when the message changed between the read and the write, it matches nothing,
+    and the record isn't written either."""
+    _features(monkeypatch, BOTH)
+    from core import contact_blocks
+
+    async def scenario(db, as_, seed, audits):
+        await corrections.ensure_indexes(db)
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
+
+        async def changed_meanwhile(db_, **kwargs):
+            await db.messages.update_one({"id": mid}, {"$set": {"body": "Edited elsewhere."}})
+        monkeypatch.setattr(contact_blocks, "refuse_if_blocked", changed_meanwhile)
+        r = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        assert r.status_code == 409
         assert await db[corrections.COLLECTION].count_documents({}) == 0 and not _corrected(audits)
     on_mongo(scenario)
 
