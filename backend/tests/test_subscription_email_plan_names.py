@@ -31,7 +31,10 @@ def _plan_name(code):
 
 
 @pytest.mark.parametrize("plan", PLAN_CATALOG, ids=lambda plan: plan["tier_code"])
-def test_each_plan_code_is_named_by_its_catalog_name(plan):
+def test_each_plan_code_is_named_by_its_catalog_name(plan, monkeypatch):
+    # With FINANCE_FEATURES=plan_names the three trainer plans take new names (test_plan_names.py); this test is of the
+    # catalog's own names, so the switch is off here whatever the shell says.
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
     assert plan["name"], plan["tier_code"]
     assert _plan_name(plan["tier_code"]) == plan["name"]
 

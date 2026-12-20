@@ -164,15 +164,21 @@ def test_the_subscription_emails_name_the_plan_as_the_switch_says(monkeypatch, o
 # --- start-up's catalog write ---------------------------------------------------------------------------------------
 
 class _Collection:
+    """An upsert as Mongo applies one: ``$set`` on a row that exists, ``$set`` and ``$setOnInsert`` on a new one."""
+
     def __init__(self):
         self.sets = {}
 
     async def update_one(self, query, update, upsert=False):
         key = query.get("tier_code") or query.get("plan_code") or query.get("addon_code")
-        self.sets[key] = dict(update["$set"])
+        if key in self.sets:
+            self.sets[key].update(update.get("$set") or {})
+        elif upsert:
+            self.sets[key] = {**(update.get("$setOnInsert") or {}), **(update.get("$set") or {})}
 
-    async def find_one(self, *_args, **_kwargs):
-        return None
+    async def find_one(self, query, *_args, **_kwargs):
+        key = query.get("tier_code") or query.get("plan_code") or query.get("addon_code")
+        return dict(self.sets[key]) if key in self.sets else None
 
 
 class _CatalogDb:
@@ -180,10 +186,10 @@ class _CatalogDb:
         self.plans, self.subscription_plans, self.subscription_addons = _Collection(), _Collection(), _Collection()
 
 
-def _start_up_without_stripe(monkeypatch):
+def _start_up_without_stripe(monkeypatch, db=None):
     monkeypatch.delenv("STRIPE_API_KEY", raising=False)
     monkeypatch.setenv("APP_ENV", "test")
-    db = _CatalogDb()
+    db = db or _CatalogDb()
     asyncio.run(bp.ensure_stripe_catalog(db))
     return db
 
@@ -201,12 +207,16 @@ def test_start_up_writes_the_name_the_switch_gives_to_plans_and_subscription_pla
         assert db.plans.sets[code]["description"] == bp._tier(code)["description"]
 
 
-def test_start_up_with_the_switch_off_again_writes_todays_names_back(monkeypatch):
-    switch(monkeypatch, "plan_names")
-    assert _start_up_without_stripe(monkeypatch).plans.sets["trainer_no_lesson"]["name"] == "Trainer"
-    switch(monkeypatch, None)
+@pytest.mark.parametrize("first, then", [("plan_names", None), (None, "plan_names")], ids=["on_then_off", "off_then_on"])
+def test_each_start_up_writes_over_the_rows_the_last_one_left(monkeypatch, first, then):
+    """The same rows, started up again with the switch changed: the names follow it each time, both ways."""
+    switch(monkeypatch, first)
     db = _start_up_without_stripe(monkeypatch)
-    assert {code: db.plans.sets[code]["name"] for code in OLD} == OLD
+    assert {code: db.plans.sets[code]["name"] for code in NEW} == (NEW if first else OLD)
+    switch(monkeypatch, then)
+    _start_up_without_stripe(monkeypatch, db)
+    assert {code: db.plans.sets[code]["name"] for code in NEW} == (NEW if then else OLD)
+    assert {code: db.subscription_plans.sets[code]["display_name"] for code in NEW} == (NEW if then else OLD)
 
 
 class _Listed:
@@ -312,30 +322,33 @@ def test_production_start_up_checks_only_prices_and_never_a_product_name(monkeyp
 
 @pytest.fixture
 def screens(mongo_url, _require_mongo, monkeypatch):
+    """Start-up's catalog write, then the two plan routes, once for each switch value given, on one database."""
     from motor.motor_asyncio import AsyncIOMotorClient
     monkeypatch.delenv("STRIPE_API_KEY", raising=False)
     monkeypatch.setenv("APP_ENV", "test")
 
-    def run(value):
-        switch(monkeypatch, value)
-
+    def run(*values):
         async def go():
             client = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
             db = client["es_plan_names_" + uuid.uuid4().hex]
+            seen = []
             try:
-                await bp.ensure_stripe_catalog(db)
                 from routes.subscriptions import build_router
 
                 async def current():
                     return {"id": "u-plan-names", "role": "trainer", "barn_id": "b-plan-names"}
                 app = FastAPI()
                 app.include_router(build_router(db=db, get_current_user=current), prefix="/api")
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
-                    signed_in = await api.get("/api/billing/plans")
-                    public = await api.get("/api/billing/plans-public")
-                assert signed_in.status_code == public.status_code == 200, (signed_in.text, public.text)
-                return ({p["tier_code"]: p["name"] for p in signed_in.json()},
-                        {p["tier_code"]: p["name"] for p in public.json()})
+                for value in values:
+                    switch(monkeypatch, value)
+                    await bp.ensure_stripe_catalog(db)
+                    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
+                        signed_in = await api.get("/api/billing/plans")
+                        public = await api.get("/api/billing/plans-public")
+                    assert signed_in.status_code == public.status_code == 200, (signed_in.text, public.text)
+                    seen.append(({p["tier_code"]: p["name"] for p in signed_in.json()},
+                                 {p["tier_code"]: p["name"] for p in public.json()}))
+                return seen
             finally:
                 await client.drop_database(db.name)
                 client.close()
@@ -346,11 +359,18 @@ def screens(mongo_url, _require_mongo, monkeypatch):
 @pytest.mark.parametrize("value", [None, "free_period", "plan_names"])
 def test_the_plan_screens_read_the_name_the_switch_gives(screens, value):
     on = value == "plan_names"
-    signed_in, public = screens(value)
+    [(signed_in, public)] = screens(value)
     for code in NEW:
         assert signed_in[code] == public[code] == (NEW if on else OLD)[code]
     for code in set(signed_in) - set(NEW):
         assert signed_in[code] == CATALOG_NAMES[code]
+
+
+def test_the_plan_screens_follow_the_switch_each_time_the_service_starts_on_the_same_database(screens):
+    """Switched on, then off again (a rollback), then on: each start-up writes over the rows the last one left."""
+    runs = screens("plan_names", None, "plan_names")
+    for (signed_in, public), names in zip(runs, (NEW, OLD, NEW)):
+        assert {code: signed_in[code] for code in NEW} == {code: public[code] for code in NEW} == names
 
 
 # --- what is not ours to change -------------------------------------------------------------------------------------
@@ -360,6 +380,7 @@ def test_the_screens_hold_no_copy_of_a_trainer_plans_name():
     frontend's own code (tests aside, which stand in for that answer) spells either name."""
     import pathlib
     src = pathlib.Path(__file__).resolve().parents[2] / "frontend" / "src"
+    assert (src / "pages" / "SubscriptionBilling.jsx").is_file(), "the frontend's source is not where this test reads"
     spelled = re.compile("|".join(re.escape(name) for name in [*OLD.values(), "Trainer Lessons"]))
     found = [str(path.relative_to(src)) for path in src.rglob("*.js*")
              if ".test." not in path.name and spelled.search(path.read_text(encoding="utf-8"))]
