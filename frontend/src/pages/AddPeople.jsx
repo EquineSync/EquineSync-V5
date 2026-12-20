@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Send, UserPlus } from "lucide-react";
 import { toast } from "sonner";
-import { api, fmtDate } from "../lib/api";
+import { api, fmtDate, parseDate } from "../lib/api";
 import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
 import CareEditorStatus from "../components/CareEditorStatus";
 import { useAuth } from "../context/AuthContext";
@@ -120,8 +120,9 @@ export default function AddPeople() {
           <div key={inv.id} className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`add-people-invite-${inv.id}`}>
             <div className="text-[15px] text-equine-ink">
               {inv.full_name || inv.email} <span className="text-equine-inkMuted text-sm">· {label(inv.role)} · {inv.email} · sent {fmtDate(inv.created_at)}{inv.invited_by_name ? ` by ${inv.invited_by_name}` : ""}
-                {/* FF-04-R001: a pending invitation's link stops working at expires_at (routes/invites.py); Send again sets a new one. */}
-                {inv.status === "pending" && inv.expires_at && <span data-testid={`add-people-expires-${inv.id}`}> · expires {fmtDate(inv.expires_at)}</span>}</span>
+                {/* FF-04-R001: a pending invitation's link stops working at expires_at (routes/invites.py); Send again sets a new
+                    one. The row stays pending until someone opens the link, so a passed deadline reads "expired". */}
+                {inv.status === "pending" && inv.expires_at && <span data-testid={`add-people-expires-${inv.id}`}> · {parseDate(inv.expires_at) < new Date() ? "expired" : "expires"} {fmtDate(inv.expires_at)}</span>}</span>
               {inv.status === "pending" && sendFailed(inv) && (
                 <div className="text-sm text-equine-clay mt-0.5" data-testid={`add-people-not-delivered-${inv.id}`}>
                   Not delivered. Check the email address, then use Send again.
