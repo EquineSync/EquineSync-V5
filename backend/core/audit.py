@@ -354,10 +354,15 @@ async def record(
     status_code: Optional[int] = None,
     metadata: Optional[Dict[str, Any]] = None,
     context: Any = None,
+    row_id: Optional[str] = None,
     _db: Any = None,
 ) -> None:
     """Append one audit entry. **Fail-open** — never raises to the caller. A ``context`` that doesn't validate is
     dropped and the row flagged ``context_invalid`` (FF-43-R004).
+
+    ``row_id`` (FF-43-R004 PR 3b) is the row's ``id``, and its ``_id``, given by a caller that names the row before it
+    is written (a correction record's ``audit_action_id``). The row is then stored once: a duplicate-key answer means
+    it already is, which isn't a failure.
 
     Only the routes in ``core.audit_policy.ROUTINE_READS`` (and the
     unresolved ones, until classified) may rely on this; a lost row is
@@ -370,9 +375,15 @@ async def record(
             resource_type=resource_type, resource_id=resource_id,
             outcome=outcome, status_code=status_code, metadata=metadata, context=context,
         )
+        if row_id is not None:
+            entry["id"] = entry["_id"] = row_id
         await (_db if _db is not None else db).audit_log.insert_one(entry)
         _note_success()
-    except Exception:
+    except Exception as error:
+        from pymongo.errors import DuplicateKeyError
+        if row_id is not None and isinstance(error, DuplicateKeyError):
+            _note_success()   # the row with this id is already stored
+            return
         _note_failure()
         logger.exception("audit.record failed (fail-open) action=%s", action)
 
