@@ -216,10 +216,13 @@ def test_kept_is_what_deletion_leaves(deleted):
     # joined by an invitation has none.
     # #1587 PR 4 (the lead's words, #2102): the same line covers an agreement a guardian gave for a child, which deletion
     # keeps too (core/guardian_terms.py). It shows whatever the switch: it starts with "if", and records outlive it.
+    # #1588 (the lead's words, #2088): a deleted account keeps its agreements to the emergency vet Authorization
+    # Record's disclaimer too, internet address included, as it keeps these, and the same line says so.
     assert _line("kept", "If you agreed to the Terms of Service") == (
         "If you agreed to the Terms of Service and the Privacy Policy, for yourself or for a child, or a parent or "
-        "guardian agreed for you, the record of it: which versions, the dates, and the internet address it was agreed "
-        "from. It is the evidence of the agreement: kept for at least seven years.")
+        "guardian agreed for you, or you agreed to the emergency vet Authorization Record's disclaimer, the record of "
+        "it: which versions, the dates, and the internet address it was agreed from. It is the evidence of the "
+        "agreement: kept for at least seven years.")
     agreed = row["signup_consent"]
     assert (agreed["terms_version"], agreed["privacy_version"]) == (TERMS_VERSION, PRIVACY_VERSION)
     assert agreed["terms_accepted_at"] and agreed["privacy_accepted_at"] and agreed["ip"]
@@ -482,6 +485,36 @@ def test_the_later_clean_up_of_a_deleted_account_keeps_the_agreement(monkeypatch
                                           actor={"id": "support-1", "role": "super_admin", "full_name": "Support"})
         row = await db.users.find_one({"id": "dp-agreed"})
         assert row["retention_purged_at"] and {name: row.get(name) for name in records} == records
+    run_db(check)
+
+
+def test_the_later_clean_up_of_a_deleted_account_keeps_the_vet_disclaimer_agreements(monkeypatch):
+    """#1588: the latest agreement of each kind to the emergency vet Authorization Record's disclaimer, internet
+    address included, is on the account row; deletion and the 90-day clean-up leave both, as they leave the Terms."""
+    from core import vet_authorization_disclaimer as disclaimer
+
+    async def quiet(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", quiet)
+
+    async def no_purge(db_, user_id, *, at):
+        return {}
+    monkeypatch.setattr("core.rider_health.purge_for_account", no_purge)
+    past = (datetime.now(timezone.utc) - timedelta(days=retention.DELETED_ACCOUNT_PURGE_DAYS + 1)).isoformat()
+    records = {disclaimer.FIELDS[kind]: disclaimer.agreement_record(kind, agreed_at=past, ip=f"203.0.113.{n}")
+               for n, kind in enumerate((disclaimer.FULL, disclaimer.SHORT), start=20)}
+    assert set(records) == {"emergency_vet_disclaimer_full", "emergency_vet_disclaimer_short"}
+
+    async def check(db):
+        user = await _deleted_person(db, "dp-disclaimer")
+        await db.users.update_one({"id": "dp-disclaimer"}, {"$set": records})
+        await al.anonymize_and_deactivate_user(db, user, performed_by=user)
+        await db.users.update_one({"id": "dp-disclaimer"}, {"$set": {"deleted_at": past}})
+        await retention.run_retention_job(db, apply=True, trigger="admin",
+                                          actor={"id": "support-1", "role": "super_admin", "full_name": "Support"})
+        row = await db.users.find_one({"id": "dp-disclaimer"})
+        assert row["retention_purged_at"] and {name: row.get(name) for name in records} == records
+        assert all(row[name]["ip"] for name in records)
     run_db(check)
 
 
