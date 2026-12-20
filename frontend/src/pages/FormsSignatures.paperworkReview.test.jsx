@@ -293,6 +293,6 @@ test("the emergency vet authorization lists each horse the member owns with its 
   expect(comet.getByText("Comet")).toBeVisible();
   expect(comet.getByText("Match")).toBeVisible();
   expect(dasher.getByText("Gap")).toBeVisible();
-  expect(dasher.getByText("The horse has changed owners since this was signed. Send a new one.")).toBeVisible();
-  expect(echo.getByText("Signed before forms named a horse. Send a new one.")).toBeVisible();
+  expect(dasher.getByText("The horse has changed owners since this form was requested. Send a new one.")).toBeVisible();
+  expect(echo.getByText("This form names no horse. Send a new one.")).toBeVisible();
 });

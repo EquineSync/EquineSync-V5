@@ -38,8 +38,8 @@ const MESSAGES = {
   age_unknown: "The member’s age status is unknown.",
   no_active_templates_in_barn: "No active templates were found for this review.",
   // #1588: the emergency veterinary care authorization covers one horse in one ownership period.
-  form_from_an_earlier_ownership: "The horse has changed owners since this was signed. Send a new one.",
-  form_names_no_horse: "Signed before forms named a horse. Send a new one.",
+  form_from_an_earlier_ownership: "The horse has changed owners since this form was requested. Send a new one.",
+  form_names_no_horse: "This form names no horse. Send a new one.",
 };
 
 const words = value => String(value ?? "").replaceAll("_", " ");
