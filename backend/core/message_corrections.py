@@ -250,8 +250,9 @@ def _audit_context(record: Dict[str, Any]) -> Dict[str, Any]:
 async def _audit_a_replay(db, user: Dict[str, Any], row: Dict[str, Any], request_id: str, reason: Optional[str],
                           request: Optional[Request]) -> None:
     """A correction sent again after it was answered "may not have been saved" replays the stored one. Its record
-    names the audit row it was to have (``audit_action_id``); when the first request ended before writing that row,
-    it is written now, under that id, so the correction has its one audit row. Fail-open, as the row is."""
+    names the audit row it was to have (``audit_action_id``), and that row is written now, under that id: one the
+    first request already wrote is found stored and not written again (audit.record's ``row_id``), so the correction
+    has its one audit row. Fail-open, as the row is."""
     from core import corrections
     if not corrections.kind_enabled("message"):
         return
@@ -261,11 +262,8 @@ async def _audit_a_replay(db, user: Dict[str, Any], row: Dict[str, Any], request
             {"kind": "message", "target.id": row["id"], "retry_key": request_id}, {"_id": 0})
         if not record or not record.get("audit_action_id"):
             return
-        if await db.audit_log.find_one({"_id": record["audit_action_id"]}, {"_id": 1}):
-            return
     except PyMongoError as error:
-        logger.warning("message %s: a replayed correction's audit row wasn't checked: %s", row["id"],
-                       type(error).__name__)
+        logger.warning("message %s: a replayed correction's record wasn't read: %s", row["id"], type(error).__name__)
         return
     await audit.record(
         action="message.corrected", user=user, request=request, resource_type="message", resource_id=row["id"],
@@ -523,7 +521,6 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
         again = await db.messages.find_one({"id": message_id, "barn_id": barn_id, "from_user_id": user["id"]}, {"_id": 0})
         replay = _replay(again or {}, payload["request_id"], body, reason)
         if replay is not None:
-            await _audit_a_replay(db, user, again, payload["request_id"], reason, request)
             from core import attachment_scan
             return await attachment_scan.clean_attachments_of(db, replay)   # FF-31-R002 PR B
         raise HTTPException(409, "This message changed since you opened it. Reload and try again.")
@@ -531,7 +528,8 @@ async def correct(db, user: Dict[str, Any], message_id: str, payload: Dict[str, 
     await audit.record(
         action="message.corrected", user=user, request=request, resource_type="message", resource_id=message_id,
         metadata={"version": version + 1, "reason_given": bool(reason)}, _db=db,
-        **({"context": _audit_context(record), "row_id": record["audit_action_id"]} if record is not None else {}),
+        context=_audit_context(record) if record is not None else None,
+        row_id=record["audit_action_id"] if record is not None else None,
     )
     from core import attachment_scan
     return message_response_projection(await attachment_scan.clean_attachments_of(
