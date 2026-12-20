@@ -139,13 +139,16 @@ def test_with_either_switch_off_a_correction_is_as_before_with_no_record_and_no_
     _features(monkeypatch, value)
 
     async def scenario(db, as_, seed, audits):
-        def no_sessions(*args, **kwargs):
-            raise AssertionError("a session was opened")
-        monkeypatch.setattr(type(db.client), "start_session", no_sessions)
+        opened, real_session = [], type(db.client).start_session
+
+        def counted(self, *args, **kwargs):
+            opened.append(True)
+            return real_session(self, *args, **kwargs)
+        monkeypatch.setattr(type(db.client), "start_session", counted)
         mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
         r = await correct(as_("trainer-1"), mid, reason="Wrong time")
         assert r.status_code == 200, r.text
-        assert r.json()["correction_version"] == 2
+        assert r.json()["correction_version"] == 2 and opened == []   # no session, so no transaction
         assert await db[corrections.COLLECTION].count_documents({}) == 0
         [row] = await _audit_rows(db)
         assert "context" not in row and str(row["_id"]) != row["id"]
@@ -167,10 +170,24 @@ def test_a_correction_made_with_a_switch_off_replays_with_both_on_and_writes_not
         first = await correct(as_("trainer-1"), mid, reason="Wrong time")
         assert first.status_code == 200, first.text
         _features(monkeypatch, BOTH)
-        again = await correct(as_("trainer-1"), mid, reason="Wrong time")
+        again = await _answered(correct(as_("trainer-1"), mid, reason="Wrong time"))
         assert again.status_code == 200 and again.json()["correction_version"] == 2
         assert await db[corrections.COLLECTION].count_documents({}) == 0 and len(await _audit_rows(db)) == 1
     audited(scenario)
+
+
+class _Raised:
+    """What a test reads when the app raised instead of answering: no answer it could accept."""
+    status_code = None
+
+
+async def _answered(call):
+    """The route's answer; the test's own client raises the app's errors, so one is read as no answer, and the test's
+    assertion on the answer is what fails."""
+    try:
+        return await call
+    except Exception:
+        return _Raised()
 
 
 def _reads_of(monkeypatch):
