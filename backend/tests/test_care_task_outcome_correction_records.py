@@ -27,7 +27,7 @@ from core.mongo import mongo_client_kwargs
 from routes.care_task_corrections import build_router as build_corrections_router
 from task_engine import CompleteBody, TaskEngine
 
-from .test_community_help import GROOM, MANAGER, TRAINER, _seeded_db, _user
+from .test_community_help import GROOM, MANAGER, TRAINER, TRAINER_2, _seeded_db, _user
 
 KIND = "care_task_outcome"
 BOTH = "audit_context,correction_record_care_task_outcome"
@@ -405,8 +405,8 @@ def test_each_correction_of_one_completion_writes_its_own_record(world, monkeypa
 
 
 def test_a_resume_after_the_author_s_role_changed_finishes_with_the_first_record(world, monkeypatch):
-    """The record is looked for before one is built: a resume by the same author, whose role changed meanwhile, finds
-    the stored record and finishes the change, rather than building one that would differ from it."""
+    """A resume by the same author, whose role changed meanwhile, builds the record from what the claim kept, meets the
+    stored one under the retry key, and finishes the change with it."""
     _features(monkeypatch, BOTH)
     real_settle = outcomes._settle_status
     tries = []
@@ -469,7 +469,7 @@ def test_a_record_that_cannot_be_read_for_the_audit_row_leaves_the_row_under_its
         def find_one(self, *args, **kwargs):
             if self.name == corrections.COLLECTION:
                 reads.append(True)
-                if len(reads) == 2:   # the first is the attempt's own, before the change
+                if len(reads) == 1:   # the audit row's own read, after the change
                     raise PyMongoError("synthetic: the store can't be read")
             return real_find(self, *args, **kwargs)
         monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
@@ -494,12 +494,6 @@ def test_two_attempts_of_one_correction_at_once_store_one_record(world, monkeypa
                "before": {"outcome": "done", outcomes.PROGRESS_FIELD: False},
                "after": {"outcome": "skipped", outcomes.PROGRESS_FIELD: False}, "reason": "Horse was away"}
         row["corrected_at"] = "2026-12-20T10:00:00+00:00"
-        real_read, reads = outcomes._record_of, []
-
-        async def both_miss(db_, row_):
-            reads.append(True)
-            return None if len(reads) <= 2 else await real_read(db_, row_)   # both attempts find none
-        monkeypatch.setattr(outcomes, "_record_of", both_miss)
         real_first, firsts = corrections._first_of_retry, []
 
         async def first_of_retry(*args, **kwargs):
@@ -553,29 +547,6 @@ def test_a_record_that_cannot_be_made_refuses_the_correction_before_the_change(w
     world(scenario)
 
 
-def test_a_store_that_cannot_be_read_for_the_record_refuses_the_attempt(world, monkeypatch):
-    """The attempt reads for the claim's record before writing one; a read that fails refuses the attempt, as a store
-    refusal does, and changes nothing."""
-    _features(monkeypatch, BOTH)
-
-    async def scenario(db, as_, calls):
-        cid = await _complete(db, "task-feed", "groom-done-1", "done")
-        before = await _completion(db, cid)
-        from motor.motor_asyncio import AsyncIOMotorCollection
-        real_find = AsyncIOMotorCollection.find_one
-
-        def find_one(self, *args, **kwargs):
-            if self.name == corrections.COLLECTION:
-                raise PyMongoError("synthetic: the store can't be read")
-            return real_find(self, *args, **kwargs)
-        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
-        r = await _answered(_correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic"))
-        assert r.status_code == 503 and r.json()["detail"]["code"] == "correction_record_unavailable"
-        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", real_find)
-        assert await _completion(db, cid) == before and (await _claim(db))["state"] == "applying"
-    world(scenario)
-
-
 def test_a_resend_after_the_author_s_role_changed_records_the_check_that_passed(world, monkeypatch):
     """The claim keeps what allowed the correction when it was made. A trainer's first attempt stores the claim but not
     the record (503); the trainer is then a groom, and the resend's record still says a trainer was allowed by their
@@ -619,12 +590,6 @@ def test_a_record_another_attempt_stored_meanwhile_is_taken_as_this_one_s(world,
                "after": {"outcome": "skipped", outcomes.PROGRESS_FIELD: False}, "reason": "Horse was away",
                "corrected_at": "2026-12-20T10:00:00+00:00"}
         await outcomes._record_the_claim(db, task, row, GROOM, False)
-        real_read, reads = outcomes._record_of, []
-
-        async def misses_once(db_, row_):
-            reads.append(True)
-            return None if len(reads) == 1 else await real_read(db_, row_)
-        monkeypatch.setattr(outcomes, "_record_of", misses_once)
         await outcomes._record_the_claim(db, task, row, {**GROOM, "role": "barn_manager"}, True)
         [record] = await _records(db)
         assert record["operator"]["role"] == "groom"
@@ -675,11 +640,14 @@ def test_a_conflicted_claim_whose_change_is_on_the_completion_keeps_its_record(w
     world(scenario)
 
 
-@pytest.mark.parametrize("who, authority", [
-    (MANAGER, {"kind": "barn_role", "ref": "barn_manager"}),
-    (GROOM, {"kind": "self", "ref": "groom-1"}),
+@pytest.mark.parametrize("who, recorded_by, authority", [
+    (MANAGER, "groom-1", {"kind": "barn_role", "ref": "barn_manager"}),
+    (GROOM, "groom-1", {"kind": "self", "ref": "groom-1"}),
+    # A trainer is a barn lead, but not management: on a dose only their own record, within the day, is theirs.
+    (TRAINER, "trainer-1", {"kind": "self", "ref": "trainer-1"}),
 ])
-def test_a_dose_s_correction_through_the_route_names_what_allowed_it(world, monkeypatch, who, authority):
+def test_a_dose_s_correction_through_the_route_names_what_allowed_it(world, monkeypatch, who, recorded_by,
+                                                                       authority):
     """Founder C59 on a medication task: barn management at any time, or the person who recorded it within the day."""
     _features(monkeypatch, BOTH)
 
@@ -687,13 +655,14 @@ def test_a_dose_s_correction_through_the_route_names_what_allowed_it(world, monk
         from datetime import datetime, timezone
         await db.task_completions.insert_one({
             "id": "c-med", "task_id": "task-med", "barn_id": "barn-1", "tenant_id": "default", "outcome": "done",
-            "completed_by_user_id": "groom-1", "server_received_at": datetime.now(timezone.utc).isoformat(),
+            "completed_by_user_id": recorded_by, "server_received_at": datetime.now(timezone.utc).isoformat(),
             "voided": False})
         r = await _correct(as_(who), "task-med", "c-med", "skipped", reason="The dose was not given")
         assert r.status_code == 200, r.text
         [record] = await _records(db)
         assert record["authority"] == authority
-        refused = await _correct(as_(TRAINER), "task-med", "c-med", "refused", reason="He would not take it",
+        stranger = TRAINER_2 if who is TRAINER else TRAINER
+        refused = await _correct(as_(stranger), "task-med", "c-med", "refused", reason="He would not take it",
                                  ccid="fix-000002")
         assert refused.status_code == 403 and len(await _records(db)) == 1
     world(scenario)
