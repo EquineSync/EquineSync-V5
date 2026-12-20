@@ -229,6 +229,10 @@ _D08A_ACTION_SUBTYPE = {
     ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"): "access_change",
     ("POST", "/api/editor-commands/admin_facility_editor/edit"): "administrative_mutation",
     ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"): "access_change",
+    # G6: the reactivate and its editor command, which runs the same handler. The suspend and its
+    # command were already critical actions (above) and keep that class.
+    ("POST", "/api/admin/portal/users/{user_id}/reactivate"): "access_change",
+    ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"): "access_change",
 }
 FAIL_CLOSED_ACTIONS = _P01E_FAIL_CLOSED_ACTIONS | frozenset(_D08A_ACTION_SUBTYPE)
 ACTION_CLASS = {**_P01E_ACTION_CLASS, **_D08A_ACTION_SUBTYPE}
@@ -257,7 +261,6 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/portal/users/{user_id}/approve"),
     ("POST", "/api/admin/portal/users/{user_id}/reject"),
     ("POST", "/api/admin/portal/users/{user_id}/request-info"),
-    ("POST", "/api/admin/portal/users/{user_id}/reactivate"),
     # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
     # FF-33-R001: barn invoices (PR 1, FINANCE_FEATURES=checkout_lookup) and provider invoices (PR 3, its own switch,
@@ -291,7 +294,6 @@ UNRESOLVED = frozenset({
     ("POST", "/api/editor-commands/admin_user_action_editor/approve"),
     ("POST", "/api/editor-commands/admin_user_action_editor/reject"),
     ("POST", "/api/editor-commands/admin_user_action_editor/request-info"),
-    ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"),
 })
 
 # Privileged routes on routers P01-E does not touch (their routers are not
