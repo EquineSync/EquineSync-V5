@@ -149,7 +149,7 @@ const TurnoutRow = ({ task, horses, onComplete, onSkip, onCheck, syncState, read
         {typeof payload.bring_in_instruction === "string" && <p className="text-sm">Bring-in instruction: {payload.bring_in_instruction}</p>}
         {task.execution?.notes && <p className="text-sm whitespace-pre-wrap">{task.execution.notes}</p>}
         {task.notes && <p className="text-sm whitespace-pre-wrap">{task.notes}</p>}
-        {syncState ? <p data-testid={`turnout-sync-${task.id}`} role="status" className="text-sm mt-2">{syncLabel(syncState)}. <Link to="/today" className="underline">Review pending changes in Today</Link>.{["held", "failed"].includes(syncState) && <button type="button" className="btn-secondary block mt-2" onClick={() => onCheck(task.id)}>Check saved turnout outcome</button>}</p>
+        {syncState ? <p data-testid={`turnout-sync-${task.id}`} role="status" className="text-sm mt-2">{syncLabel(syncState)}. <Link to="/today" className="underline">Review pending changes in Today's Tasks</Link>.{["held", "failed"].includes(syncState) && <button type="button" className="btn-secondary block mt-2" onClick={() => onCheck(task.id)}>Check saved turnout outcome</button>}</p>
           : skipped ? <p className="text-sm mt-2 text-equine-clay">{task.execution?.outcome === "partial" ? "Partially completed — exception recorded" : task.execution?.outcome === "issue" ? "Issue recorded — completion needs review" : "Not completed — exception recorded"}</p>
           : completed ? gearConfirmed(task) ? <p className="text-sm mt-2 inline-flex gap-1 items-center"><CheckCircle2 aria-hidden="true" className="w-4 h-4 text-equine-sage" /> Move and gear confirmation recorded</p> : <p className="text-sm mt-2">Move recorded — gear details unavailable</p>
           : ["completed", "skipped"].includes(task.status) ? <p className="text-sm mt-2">Recorded task needs review — actual move outcome unavailable</p>
@@ -199,7 +199,7 @@ export default function Turnout() {
   const remaining = tasks.length - completed - exceptions - cancelled;
   const groups = [{ key: "out", label: "Turnout out", items: tasks.filter(task => task.category === "turnout_out"), icon: Sunrise }, { key: "in", label: "Bring in", items: tasks.filter(task => task.category === "turnout_in"), icon: Sunset }];
   return <div data-testid="turnout-page" className="pb-20 lg:pb-8">
-    <PageHeader eyebrow="Turnout & Pastures" title="Today's Turnout" subtitle="Follow the assigned turnout plan, then record each actual move or exception." action={<Link to="/today" data-testid="turnout-open-today" className="inline-flex items-center gap-1 text-sm">Open Today <ChevronRight className="w-4 h-4" /></Link>} />
+    <PageHeader eyebrow="Turnout & Pastures" title="Today's Turnout" subtitle="Follow the assigned turnout plan, then record each actual move or exception." action={<Link to="/today" data-testid="turnout-open-today" className="inline-flex items-center gap-1 text-sm">Open Today's Tasks <ChevronRight className="w-4 h-4" /></Link>} />
     <HeldInstructionsCheck reviews={instructionReviewCheck} />
     {recoveryTask && <TurnoutRecoveryEntry key={`${recoveryTask}:${recoverySource}`} taskId={recoveryTask} sourceVersion={recoverySource} horses={horses} onComplete={complete} onSkip={skip} reviews={instructionReviews} />}
     <Card className="mb-6 flex items-center justify-between flex-wrap gap-3" data-testid="turnout-summary">

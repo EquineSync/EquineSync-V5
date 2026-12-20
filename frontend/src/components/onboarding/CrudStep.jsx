@@ -61,7 +61,7 @@ const CRUD_CONFIG = {
   schedules: {
     endpoint: "/recurring-schedules",
     csvKind: "recurring_schedules",
-    desc: "Standing routines: turnout rotations, med rounds, blanketing, lesson blocks. These power the daily Today view.",
+    desc: "Standing routines: turnout rotations, med rounds, blanketing, lesson blocks. These power Today's Tasks.",
     fields: [
       { key: "type", label: "Type", kind: "select",
         opts: ["turnout", "feed", "medication", "blanketing", "lesson_block", "training_ride"], required: true },

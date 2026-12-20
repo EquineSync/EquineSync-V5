@@ -134,7 +134,7 @@ const STEPS = [
     fetch: async () => null,
     renderStat: () => (
       <div className="text-sm text-equine-inkMuted leading-relaxed col-span-full italic">
-        We&apos;ll stay quiet from here. The Today view will be your home.
+        We&apos;ll stay quiet from here. Your day starts on Today&apos;s Tasks.
       </div>
     ),
   },
