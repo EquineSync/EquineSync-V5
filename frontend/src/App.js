@@ -134,6 +134,7 @@ import ManagerDashboard from "./features/dashboards/ManagerDashboard";
 import StaffDashboard from "./features/dashboards/StaffDashboard";
 import TrainerDashboard from "./features/dashboards/TrainerDashboard";
 import OwnerDashboard from "./features/dashboards/OwnerDashboard";
+import EmergencyCareClause from "./pages/EmergencyCareClause";
 import GuardianDashboard from "./features/dashboards/GuardianDashboard";
 import RiderDashboard from "./features/dashboards/RiderDashboard";
 import ServiceProviderDashboard from "./features/dashboards/ServiceProviderDashboard";
@@ -598,6 +599,8 @@ function App() {
               <Route path="/profile" element={permit(<MyProfile />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/account" element={permit(<Account />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/account/private-drafts" element={permit(<PrivateDrafts />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              {/* #1597: a barn's owner or manager, or a trainer, fills in the emergency care clause their clients approve */}
+              <Route path="/emergency-care-clause" element={permit(<EmergencyCareClause />, ["admin", "barn_owner", "barn_manager", "trainer"])} />
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/your-data" element={permit(<YourData />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/blocked-people" element={permit(<BlockedPeople />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />

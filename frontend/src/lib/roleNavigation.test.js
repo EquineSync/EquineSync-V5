@@ -60,15 +60,15 @@ test("a platform admin sees the platform menu until a barn is chosen, then the b
 
 // Discovery follows existing server draft roles. Entry does not grant an
 // official save, assignment, financial or cross-context permission.
-test.each(["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student"])("%s can discover AI Drafts through normal navigation and page search", (role) => {
+test.each(["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "groom", "working_student"])("%s can discover AI Assistant through normal navigation and page search", (role) => {
   const { getRoleNavigation } = require("./roleNavigation");
   const nav = getRoleNavigation({ id: "actor", role, barn_id: "barn-a" });
   const matches = nav.flatMap((section) => section.items).filter((entry) => entry.to === "/ai-automation");
   expect(matches).toHaveLength(1);
-  expect(matches[0].label).toBe("AI Drafts");
-  // AppShell's page search uses these exact eligible labels.
+  expect(matches[0].label).toBe("AI Assistant");
+  // AppShell's page search uses these exact eligible labels: "ai" and "assistant" find the page.
   expect(matches[0].label.toLowerCase()).toContain("ai");
-  expect(matches[0].label.toLowerCase()).toContain("draft");
+  expect(matches[0].label.toLowerCase()).toContain("assistant");
 });
 
 test("an individual horse owner also has the same bounded draft entry", () => {

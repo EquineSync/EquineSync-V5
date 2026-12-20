@@ -209,7 +209,9 @@ DELETED_ACCOUNT_COLLECTIONS: tuple = (
 _USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id", "subject_user_id",
                 # FF-31-R011: who filed a provider document, who uploaded a message attachment,
                 # and who archived a row, so a hold on that person covers them too.
-                "provider_user_id", "uploader_user_id", "archived_by")
+                "provider_user_id", "uploader_user_id", "archived_by",
+                # FF-28-R008: who made a contact block and who it names, so a hold on either covers the block.
+                "blocker_user_id", "blocked_user_id")
 
 # Audit rows name their person differently: ``actor_user_id`` is who acted,
 # and a ``resource_type`` of "user" with ``resource_id`` is who was acted on.

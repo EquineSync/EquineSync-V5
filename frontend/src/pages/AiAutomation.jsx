@@ -1052,7 +1052,7 @@ function AiWorkspace({ recoveryUser }) {
     <div data-testid="ai-draft-review-page">
       <PageHeader
         eyebrow="AI & Automation"
-        title="AI Draft Review"
+        title="AI Assistant"
         subtitle="Upload invoices, feed-room and tack-room photos, ride data, schedules, training notes, or voice transcripts. Each extraction is a review-first automation item that must be reviewed before anything is approved and before any official record is saved."
         action={
           <button onClick={loadJobs} className="btn-secondary inline-flex items-center gap-2" data-testid="ai-draft-refresh">

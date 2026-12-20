@@ -51,7 +51,7 @@ test.each(["rider", "groom", "trainer", "horse_owner"])("%s never mounts protect
 test("explicit reads keep distinct sources and do not generate", async () => {
   render(<CareChecklistPanel horseId="horse" />); expect(api.get).not.toHaveBeenCalled(); await openSources();
   expect(screen.getByText(/2 scoops in morning/)).toBeInTheDocument(); expect(screen.getByText(/amount_value/)).toBeInTheDocument();
-  expect(api.post).not.toHaveBeenCalled(); expect(screen.getByRole("link", { name: "AI Review" })).toHaveAttribute("href", "/ai-automation");
+  expect(api.post).not.toHaveBeenCalled(); expect(screen.getByRole("link", { name: "AI Assistant" })).toHaveAttribute("href", "/ai-automation");
   expect(screen.getByRole("button", { name: "Generate private checklist proposal" })).toBeDisabled();
 });
 test("single generation preserves original request before POST and reopens receipt", async () => {
@@ -145,7 +145,7 @@ test("retained reviewed clarifications reopen as history without fresh authority
 // points, and the screen says the app's own sentence for each kind beside the barn's own words.
 const NOTE = "This checklist doesn't read these and chose nothing for them. Record them from their own source.";
 const MODEL = "MODEL WROTE THIS: give her 7 mL";
-const PHOTO_NOTE = "Its observations, written by the photo extraction, were sent with this selection but are not shown here. Review them in AI Review.";
+const PHOTO_NOTE = "Its observations, written by the photo extraction, were sent with this selection but are not shown here. Review them in AI Assistant.";
 async function openWith(extra) {
   api.get.mockImplementation(async path => {
     if (path.endsWith("/context")) return { data: copy(context) };
