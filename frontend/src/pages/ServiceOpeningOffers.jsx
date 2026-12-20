@@ -29,8 +29,9 @@ const stepLabels = new Map([["agreement", "Agreement to sign"], ["guardian", "Gu
 // Live while the server said so, counted down from the moment the read was sent. Two clocks count: the page's own
 // timer, which a device clock set wrong does not move but which can stop while the device sleeps, and the device clock,
 // which keeps counting through sleep and is only compared with itself. Whichever has run further decides, so a wrong
-// clock alone, or a sleep alone, can only end an offer early here. Only a sleep during which the device clock is also
-// set back can end one late, and the server checks the deadline again on every write, so that write is refused.
+// clock alone, or a sleep alone, can only end an offer early here. Only a sleep together with the device clock set
+// back since the read can end one late, and the server checks the deadline again on every write, so that write is
+// refused.
 // secondsLeft is null for an offer with no deadline; an older server sends none, and the deadline is then read
 // against this device's clock, which can be wrong either way.
 function isLiveOffer(row, read) {
@@ -66,9 +67,10 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   const writing = useRef(false);
   const generation = useRef(0);
   const readAt = useRef({ timer: 0, clock: 0 });
-  // One question at a time across the panel: asking closes any other question, and the offer-out-of-order or
-  // offer-again form, and opening that form closes a question. A question's Confirm takes focus, and Cancel gives it
-  // back to the button that asked; a lapsed offer's message sends focus to the panel's title.
+  // One question at a time across the panel: asking about a live offer closes any other question, and the
+  // offer-out-of-order or offer-again form, and opening that form closes a question. A question's Confirm takes focus,
+  // and Cancel gives it back to the button that asked, or to the panel's title once that button is gone (its offer
+  // lapsed); a lapsed offer's message sends focus to the title too.
   const questionId = useId();
   const confirmButton = useRef(null);
   const askers = useRef(new Map());
@@ -78,7 +80,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     if (answering || withdrawalId) { confirmButton.current?.focus(); return; }
     const back = returnTo.current;
     returnTo.current = null;
-    if (back) askers.current.get(back)?.focus();
+    if (back) (askers.current.get(back) ?? title.current)?.focus();
   }, [answering, withdrawalId]);
 
   const load = useCallback(async () => {
@@ -167,12 +169,12 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   function ask(row, question) {
     setAnswering(null);
     setWithdrawalId(null);
-    setException(null);
-    if (!isLiveOffer(row, readAt.current)) {
+    if (!isLiveOffer(row, readAt.current)) {   // nothing opens, so a reason typed into the offer form stays
       setMessage(lapsedWords[question === "withdraw" ? "withdraw" : "answer"]);
       title.current?.focus();
       return;
     }
+    setException(null);
     setMessage("");
     if (question === "withdraw") setWithdrawalId(row.id);
     else setAnswering({ id: row.id, accepted: question === "accept" });

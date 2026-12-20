@@ -599,6 +599,67 @@ describe("withdrawing a live offer", () => {
     expect(api.post).not.toHaveBeenCalled();
   });
 
+  // Zoe offered (seconds left as given), Ari next in the queue and Bea after him, one place free.
+  function queueWithAnOffer(secondsLeft) {
+    const zoe = { ...first, opening_id: board.id, state: "offered", offer: { deadline }, offer_seconds_left: secondsLeft };
+    const ari = { ...later, opening_id: board.id };
+    const bea = { ...later, id: "b3", opening_id: board.id, contact_name: "Synthetic Bea" };
+    api.get.mockImplementation(async url => {
+      if (url === list) return { data: { items: [board] } };
+      if (url !== detailPath) throw new Error("Unexpected detail read");
+      return { data: { ...board, capacity: 2, places_held: 1, places_free: 1, queue: [ari, bea], others: [zoe] } };
+    });
+    render(<MemoryRouter><ServiceOpenings /></MemoryRouter>);
+    return openPanel({ opening: board });
+  }
+
+  test("the withdrawal question and the out-of-order offer form close each other", async () => {
+    const panel = await queueWithAnOffer(600);
+    fireEvent.click(await panel.findByRole("button", { name: withdraw }));
+    expect(panel.getByRole("button", { name: confirm })).toHaveFocus();
+    fireEvent.click(panel.getByRole("button", { name: "Offer out of order to Synthetic Bea" }));
+    expect(panel.queryByRole("button", { name: confirm })).toBeNull();
+    expect(panel.getByLabelText("Exception reason")).toBeInTheDocument();
+    fireEvent.click(panel.getByRole("button", { name: withdraw }));
+    expect(panel.queryByLabelText("Exception reason")).toBeNull();
+    expect(panel.getByRole("button", { name: confirm })).toHaveFocus();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("a lapsed offer's button leaves a typed out-of-order reason in place", async () => {
+    const panel = await queueWithAnOffer(5);
+    fireEvent.click(await panel.findByRole("button", { name: "Offer out of order to Synthetic Bea" }));
+    fireEvent.change(panel.getByLabelText("Exception reason"), { target: { value: "Synthetic approved exception" } });
+    after({ timer: 6000, clock: 6000 }, () => fireEvent.click(panel.getByRole("button", { name: "Record decline for Synthetic Zoe" })));
+    expect(panel.getByRole("alert")).toHaveTextContent("Refresh offers to check whether this offer can still be answered.");
+    expect(panel.getByLabelText("Exception reason")).toHaveValue("Synthetic approved exception");
+    expect(panel.getByRole("heading", { name: "Place offers" })).toHaveFocus();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("Cancel on a question whose offer has lapsed gives focus to the panel's title", async () => {
+    const panel = await openPanel(fixture({ secondsLeft: 5 }));
+    fireEvent.click(await panel.findByRole("button", { name: "Record decline for Synthetic Zoe" }));
+    expect(panel.getByRole("button", { name: "Confirm Decline" })).toHaveFocus();
+    after({ timer: 6000, clock: 6000 }, () => fireEvent.click(panel.getByRole("button", { name: "Cancel" })));
+    expect(panel.queryByRole("button", { name: "Record decline for Synthetic Zoe" })).toBeNull();
+    expect(panel.getByRole("heading", { name: "Place offers" })).toHaveFocus();
+    expect(api.post).not.toHaveBeenCalled();
+  });
+
+  test("a withdrawal the server refuses, as for an offer that lapsed there first, says to refresh", async () => {
+    const { route } = fixture({ secondsLeft: 600 });
+    api.post.mockImplementation(async url => {
+      if (url !== route) throw new Error("Unexpected withdrawal");
+      throw Object.assign(new Error("Conflict"), { response: { status: 409 } });
+    });
+    const panel = await openPanel({ opening: board });
+    fireEvent.click(await start(panel));
+    expect(await panel.findByRole("alert")).toHaveTextContent(
+      "The withdrawal could not be recorded. Refresh offers to check its current state.");
+    expect(api.post).toHaveBeenCalledTimes(1);
+  });
+
   test("a trainer sees no Board withdrawal entry and reads no Board detail", async () => {
     mockUser.role = "trainer";
     fixture();
