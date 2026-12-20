@@ -19,6 +19,15 @@ const canonicalInput = value => Array.isArray(value) ? value.map(canonicalInput)
   : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalInput(value[key])])) : value;
 const samePrivateCommand = (queued, pending) => !queued.commandCopies && queued.action === pending.kind
   && Object.entries(pending.body).every(([key, value]) => JSON.stringify(canonicalInput(queued.body?.[key])) === JSON.stringify(canonicalInput(value)));
+// FF-09-R004 (CARE_TURNOUT_EXCEPTIONS_ENABLED; the read says turnout_held_offered): a horse held inside for this
+// occurrence, with a reason, and the manager contacted directly. A held horse is not moved; the plan stays as it is.
+const HELD_REASONS = [["missing_required_gear", "Missing required gear"], ["other", "Another reason (say why below)"]];
+const HELD_REASON_WORDS = { missing_required_gear: "missing required gear", other: "another reason" };
+const CONTACT_METHODS = { phone: "by phone", in_person: "in person" };
+const NO_CONTACT = { recorded: false, method: "", name: "", at: "", outcome: "" };
+const FIELD = "block w-full border rounded-lg p-2 mt-1";
+const contactComplete = contact => ["method", "name", "at", "outcome"].every(key => String(contact[key] || "").trim())
+  && !Number.isNaN(new Date(contact.at).getTime());
 function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, recoveryOnly = false, held = false }) {
   const [mode, setMode] = useState(exception ? "exception" : "move");
   const isException = mode === "exception";
@@ -27,17 +36,28 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
   const [action, setAction] = useState("");
   const [reason, setReason] = useState("");
   const [note, setNote] = useState("");
+  const [contact, setContact] = useState(NO_CONTACT);
+  const offered = Boolean(task.turnout_held_offered);
   const [busy, setBusy] = useState(false);
   const gate = useRef(false);
   const [pending, setPending] = useState(null);
   const [error, setError] = useState("");
   const [retryAllowed, setRetryAllowed] = useState(false);
-  const scope = useOperationalContext(() => { setResults({}); setDetermination(""); setAction(""); setReason(""); setNote(""); setPending(null); setError(""); });
-  const form = { mode, results, determination, action, reason, note };
+  const scope = useOperationalContext(() => {
+    setResults({}); setDetermination(""); setAction(""); setReason(""); setNote(""); setContact(NO_CONTACT);
+    setPending(null); setError("");
+  });
+  const form = { mode, results, determination, action, reason, note, contact };
   const recovery = useProtectedDraft({ adapter: "engine_turnout", subjectId: task.id, recordId: task.turnout_source_version,
     sourceVersion: "engine-turnout:v1", enabled: Boolean(task.turnout_source_version) && !scope.locked,
     label: `Turnout record for ${horseLabel(task, horses)}`, value: { form, submission: pending },
-    onRestore: saved => { const old = saved.form || {}; setMode(old.mode || (exception ? "exception" : "move")); setResults(old.results || {}); setDetermination(old.determination || ""); setAction(old.action || ""); setReason(old.reason || ""); setNote(old.note || ""); setPending(saved.submission || null); },
+    onRestore: saved => {
+      const old = saved.form || {};
+      setMode(old.mode || (exception ? "exception" : "move")); setResults(old.results || {});
+      setDetermination(old.determination || ""); setAction(old.action || ""); setReason(old.reason || "");
+      setNote(old.note || ""); setContact({ ...NO_CONTACT, ...(old.contact || {}) });
+      setPending(saved.submission || null);
+    },
     onSubmit: async () => { setError("Review this record and use its explicit save button. Private preservation does not record care."); return false; },
     onLock: scope.lock,
   });
@@ -66,11 +86,25 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
   };
   const ids = [...new Set(task.linked_horse_ids || [])];
   const substitute = ids.some(id => results[id]?.gear === "substitute");
-  const needsExplanation = isException || substitute;
+  const heldIds = offered && !isException ? ids.filter(id => results[id]?.held) : [];
+  const anyHeld = heldIds.length > 0;
+  const needsExplanation = isException || substitute || anyHeld;
   const explained = [determination, action, reason].every(value => value.trim());
-  const horsesConfirmed = ids.length > 0 && ids.every(id => results[id]?.moved && results[id]?.gear);
-  const valid = (!recoveryOnly || (recovery.restored && !["completed", "skipped", "cancelled"].includes(task.status))) && (isException || horsesConfirmed) && (!needsExplanation || explained);
-  const update = (id, field, value) => setResults(previous => ({ ...previous, [id]: { ...previous[id], [field]: value } }));
+  const horsesConfirmed = ids.length > 0 && ids.every(id => (results[id]?.moved && results[id]?.gear)
+    || (offered && results[id]?.held && results[id]?.heldReason));
+  const contactReady = !anyHeld || !contact.recorded || contactComplete(contact);
+  const valid = (!recoveryOnly || (recovery.restored && !["completed", "skipped", "cancelled"].includes(task.status)))
+    && (isException || (horsesConfirmed && contactReady)) && (!needsExplanation || explained);
+  // A horse either made this move or was held inside: choosing one clears the other, and a held horse has no gear.
+  const update = (id, field, value) => setResults(previous => {
+    const row = { ...previous[id], [field]: value };
+    if (field === "held" && value) { row.moved = false; row.gear = ""; }
+    if (field === "held" && !value) delete row.heldReason;
+    if (field === "moved" && value) { delete row.held; delete row.heldReason; }
+    return { ...previous, [id]: row };
+  });
+  const updateContact = key => event => setContact(previous => ({ ...previous,
+    [key]: key === "recorded" ? event.target.checked : event.target.value }));
   const save = async event => {
     event.preventDefault();
     if (gate.current || !valid || !recovery.ready || scope.locked || pending || (held && !isException)) return;
@@ -78,10 +112,17 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
     const explanation = needsExplanation ? `Determination: ${determination.trim()}\nAction taken: ${action.trim()}\nReason: ${reason.trim()}` : "";
     const notes = [explanation, note.trim()].filter(Boolean).join("\n");
     const body = isException ? { client_completion_id: newClientCompletionId(), refused: false, reason: reason.trim(), notes, completed_at: new Date().toISOString(), turnout_source_version: task.turnout_source_version }
-      : { client_completion_id: newClientCompletionId(), completed_at: new Date().toISOString(), outcome: "done", notes: notes || null,
+      : { client_completion_id: newClientCompletionId(), completed_at: new Date().toISOString(),
+          // done when every horse moved; partial when some were held inside; skipped when all were (the server checks)
+          outcome: !anyHeld ? "done" : heldIds.length === ids.length ? "skipped" : "partial", notes: notes || null,
           turnout_source_version: task.turnout_source_version, payload_actual: {
-            horse_results: ids.map(id => ({ horse_id: id, moved: true, gear_outcome: results[id].gear })),
+            horse_results: ids.map(id => heldIds.includes(id)
+              ? { horse_id: id, moved: false, held: true, held_reason: results[id].heldReason }
+              : { horse_id: id, moved: true, gear_outcome: results[id].gear }),
             ...(needsExplanation ? { determination: determination.trim(), action_taken: action.trim(), reason: reason.trim() } : {}),
+            ...(anyHeld && contact.recorded ? { manager_contact: { method: contact.method,
+              contacted_name: contact.name.trim(), contacted_at: new Date(contact.at).toISOString(),
+              outcome: contact.outcome.trim() } } : {}),
           } };
     const command = { kind: isException ? "skip" : "complete", state: "unknown", body };
     const current = scope.capture();
@@ -93,6 +134,7 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
     finally { if (current()) { gate.current = false; setBusy(false); } }
   };
   const frozen = busy || Boolean(pending) || scope.locked;
+  const saveLabel = isException ? "Save exception" : anyHeld ? "Save turnout record" : "Save completed move";
   const noteHorse = ids.length === 1 ? ids[0] : null;  // the staff-note link needs one horse
   const textField = (label, value, setValue) => <div className="mt-3"><label className="block text-sm">{label}<textarea className="block w-full rounded-lg border p-2 mt-1" value={value} maxLength={1500} required disabled={frozen} onChange={event => setValue(event.target.value)} /></label><OwnerReadsHint horseId={noteHorse} /></div>;
   return <form onSubmit={save} className="mt-3 border rounded-xl p-4" aria-label={isException ? "Record turnout exception" : "Record actual turnout move"}>
@@ -100,19 +142,71 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
     {recoveryOnly && <p role="status" className="text-sm mt-2">Review your retained input for this exact occurrence. Private restoration does not record a move or change the plan.</p>}
     <p className="text-sm mt-1">This record applies to this occurrence. Standing turnout instructions stay in place.</p>
     {!isException && <>
-      <p className="text-sm mt-2">Confirm every horse and its required gear. If any horse did not make this move, record an exception instead.</p>
+      <p className="text-sm mt-2">{offered
+        ? "Confirm every horse and its required gear, or mark a horse held inside and say why. "
+          + "A horse held inside stays where it is."
+        : "Confirm every horse and its required gear. "
+          + "If any horse did not make this move, record an exception instead."}</p>
       {ids.length === 0 && <p role="status" className="mt-2">This task has no named horses. Open Today's Tasks and review the task before confirming a move.</p>}
-      {ids.map(id => <fieldset key={id} className="mt-3 border rounded-lg p-3">
-        <legend>{horses[id]?.name || id}</legend>
-        <label><input type="checkbox" checked={Boolean(results[id]?.moved)} disabled={frozen} onChange={event => update(id, "moved", event.target.checked)} /> {horses[id]?.name || id} made this move</label>
-        <label className="block mt-2">Gear outcome for {horses[id]?.name || id}<select className="block w-full border rounded-lg p-2 mt-1" value={results[id]?.gear || ""} disabled={frozen} onChange={event => update(id, "gear", event.target.value)}>
-          <option value="">Select actual gear outcome</option><option value="as_instructed">Required gear and care items checked as instructed</option><option value="substitute">Substitute used</option><option value="not_required">No gear required by the instructions</option>
-        </select></label>
-      </fieldset>)}
+      {ids.map(id => {
+        const name = horses[id]?.name || id;
+        const heldInside = offered && Boolean(results[id]?.held);
+        return <fieldset key={id} className="mt-3 border rounded-lg p-3">
+          <legend>{name}</legend>
+          <label><input type="checkbox" checked={Boolean(results[id]?.moved)} disabled={frozen}
+            onChange={event => update(id, "moved", event.target.checked)} /> {name} made this move</label>
+          {offered && <label className="block mt-2"><input type="checkbox" checked={heldInside} disabled={frozen}
+            onChange={event => update(id, "held", event.target.checked)} /> {name} was held inside</label>}
+          {heldInside
+            ? <label className="block mt-2">Why {name} was held inside<select className={FIELD}
+              value={results[id]?.heldReason || ""} disabled={frozen}
+              onChange={event => update(id, "heldReason", event.target.value)}>
+              <option value="">Select a reason</option>
+              {HELD_REASONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select></label>
+            : <label className="block mt-2">Gear outcome for {name}<select className={FIELD}
+              value={results[id]?.gear || ""} disabled={frozen}
+              onChange={event => update(id, "gear", event.target.value)}>
+              <option value="">Select actual gear outcome</option>
+              <option value="as_instructed">Required gear and care items checked as instructed</option>
+              <option value="substitute">Substitute used</option>
+              <option value="not_required">No gear required by the instructions</option>
+            </select></label>}
+        </fieldset>;
+      })}
+      {anyHeld && <fieldset className="mt-3 border rounded-lg p-3" data-testid={`turnout-contact-entry-${task.id}`}>
+        <legend>Manager contact (optional)</legend>
+        <label><input type="checkbox" checked={contact.recorded} disabled={frozen}
+          onChange={updateContact("recorded")} />
+          {" "}I contacted a manager directly</label>
+        {contact.recorded && <>
+          <label className="block mt-2">How you contacted them<select className={FIELD}
+            value={contact.method} disabled={frozen} onChange={updateContact("method")}>
+            <option value="">Select how</option>
+            {Object.entries(CONTACT_METHODS).map(([value, words]) =>
+              <option key={value} value={value}>{words[0].toUpperCase() + words.slice(1)}</option>)}
+          </select></label>
+          <label className="block mt-2">Who you contacted<input type="text" className={FIELD}
+            maxLength={120} value={contact.name} disabled={frozen} onChange={updateContact("name")} /></label>
+          <label className="block mt-2">When you contacted them<input type="datetime-local" className={FIELD}
+            value={contact.at} disabled={frozen} onChange={updateContact("at")} /></label>
+          <label className="block mt-2">What they said<textarea className={FIELD} maxLength={1000}
+            value={contact.outcome} disabled={frozen} onChange={updateContact("outcome")} /></label>
+        </>}
+      </fieldset>}
     </>}
     {needsExplanation && <>{textField("Determination", determination, setDetermination)}{textField("Action taken", action, setAction)}{textField("Reason", reason, setReason)}</>}
     <div className="mt-3"><label className="block text-sm">Additional notes (optional)<textarea className="block w-full rounded-lg border p-2 mt-1" maxLength={1500} value={note} disabled={frozen} onChange={event => setNote(event.target.value)} /></label><OwnerReadsHint horseId={noteHorse} /></div>
-    <div className="flex flex-wrap gap-2 mt-3">{held && !isException && <p role="status" className="w-full text-sm text-equine-clay" data-testid={`turnout-held-${task.id}`}>{HOLD_SENTENCE} An exception can still be saved.</p>}<button type="submit" className="btn-primary min-h-[44px]" disabled={!valid || frozen || !recovery.ready || (held && !isException)}>{busy ? "Saving on this device…" : isException ? "Save exception" : "Save completed move"}</button><button type="button" className="btn-secondary min-h-[44px]" disabled={busy || scope.locked} onClick={() => recovery.guardLocalLeave(onCancel)}>Close</button></div>
+    <div className="flex flex-wrap gap-2 mt-3">
+      {held && !isException && <p role="status" className="w-full text-sm text-equine-clay"
+        data-testid={`turnout-held-${task.id}`}>
+        {HOLD_SENTENCE} An exception can still be saved.</p>}
+      <button type="submit" className="btn-primary min-h-[44px]"
+        disabled={!valid || frozen || !recovery.ready || (held && !isException)}>
+        {busy ? "Saving on this device…" : saveLabel}</button>
+      <button type="button" className="btn-secondary min-h-[44px]" disabled={busy || scope.locked}
+        onClick={() => recovery.guardLocalLeave(onCancel)}>Close</button>
+    </div>
     {pending && <div className="mt-3"><p>The original action is preserved. Check its outcome before making another record.</p><button type="button" className="btn-secondary" disabled={busy || scope.locked} onClick={check}>Check saved action</button>{retryAllowed && <button type="button" className="btn-secondary ml-2" disabled={busy || scope.locked} onClick={async () => { if (gate.current) return; gate.current = true; setBusy(true); try { await enqueueOriginal(pending); } finally { gate.current = false; setBusy(false); } }}>Retry same saved record</button>}</div>}
     {error && <p role="alert" className="mt-2">{error}</p>}
     <RecoveryStatus recovery={recovery} />
@@ -138,6 +232,10 @@ const TurnoutRow = ({ task, horses, onComplete, onSkip, onCheck, syncState, read
   const isOut = task.category === "turnout_out";
   // FF-08-R005 / C65: an unreviewed urgent change holds the recorded move (an exception is a skip and still records).
   const held = urgentHeldHorses(task, reviews).length > 0;
+  // FF-09-R004: the horses this record held inside, and the manager contacted, as the server kept them.
+  const recorded = task.execution?.payload_actual?.horse_results;
+  const heldInside = Array.isArray(recorded) ? recorded.filter(result => result?.held === true) : [];
+  const contact = task.execution?.turnout_contact || null;
   return <div data-testid={`turnout-row-${task.id}`} className="py-3 hairline">
     <div className="flex items-start gap-3">
       {isOut ? <Sunrise className="w-4 h-4 flex-shrink-0 mt-1" /> : <Sunset className="w-4 h-4 flex-shrink-0 mt-1" />}
@@ -149,6 +247,13 @@ const TurnoutRow = ({ task, horses, onComplete, onSkip, onCheck, syncState, read
         {typeof payload.bring_in_instruction === "string" && <p className="text-sm">Bring-in instruction: {payload.bring_in_instruction}</p>}
         {task.execution?.notes && <p className="text-sm whitespace-pre-wrap">{task.execution.notes}</p>}
         {task.notes && <p className="text-sm whitespace-pre-wrap">{task.notes}</p>}
+        {heldInside.map(result => <p key={result.horse_id} className="text-sm mt-1">
+          {horses[result.horse_id]?.name || result.horse_id} held inside:{" "}
+          {HELD_REASON_WORDS[result.held_reason] || "reason not recorded"}</p>)}
+        {contact && <p data-testid={`turnout-contact-${task.id}`} className="text-sm">
+          Manager contacted {CONTACT_METHODS[contact.method] || "directly"}:{" "}
+          {contact.contacted?.name || contact.contacted_name || "name not recorded"}, {fmtTime(contact.contacted_at)}.
+          They said: {contact.outcome}</p>}
         {syncState ? <p data-testid={`turnout-sync-${task.id}`} role="status" className="text-sm mt-2">{syncLabel(syncState)}. <Link to="/today" className="underline">Review pending changes in Today's Tasks</Link>.{["held", "failed"].includes(syncState) && <button type="button" className="btn-secondary block mt-2" onClick={() => onCheck(task.id)}>Check saved turnout outcome</button>}</p>
           : skipped ? <p className="text-sm mt-2 text-equine-clay">{task.execution?.outcome === "partial" ? "Partially completed — exception recorded" : task.execution?.outcome === "issue" ? "Issue recorded — completion needs review" : "Not completed — exception recorded"}</p>
           : completed ? gearConfirmed(task) ? <p className="text-sm mt-2 inline-flex gap-1 items-center"><CheckCircle2 aria-hidden="true" className="w-4 h-4 text-equine-sage" /> Move and gear confirmation recorded</p> : <p className="text-sm mt-2">Move recorded — gear details unavailable</p>

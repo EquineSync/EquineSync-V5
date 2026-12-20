@@ -52,13 +52,18 @@ export function minimalTaskBody(body, taskId, kind) {
     ["payload_actual", "media_ids", "evidence_attachments"]);
   if (body.payload_actual !== undefined) {
     const actual = body.payload_actual;
-    const kept = entered(actual, ["amount", "reason", "determination", "action_taken"], ["observed", "limits_version", "horse_results"]);
+    const kept = entered(actual, ["amount", "reason", "determination", "action_taken"],
+      ["observed", "limits_version", "horse_results", "manager_contact"]);
     if (actual.observed) kept.observed = entered(actual.observed, ["minutes", "surface", "notes"]);
     if (actual.limits_version) {
       if (Object.values(actual.limits_version).some(version => !Number.isSafeInteger(version))) throw unavailable();
       kept.limits_version = {...actual.limits_version};
     }
-    if (actual.horse_results) kept.horse_results = actual.horse_results.map(row => entered(row, ["horse_id", "moved", "gear_outcome"]));
+    // FF-09-R004: a horse held inside has its reason; the manager contacted directly is kept with the record.
+    if (actual.horse_results) kept.horse_results = actual.horse_results.map(row => entered(row,
+      ["horse_id", "moved", "gear_outcome", "held", "held_reason"]));
+    if (actual.manager_contact) kept.manager_contact = entered(actual.manager_contact,
+      ["method", "contacted_user_id", "contacted_name", "contacted_at", "outcome"]);
     result.payload_actual = kept;
   }
   if (body.media_ids) {

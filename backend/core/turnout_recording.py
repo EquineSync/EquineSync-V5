@@ -86,6 +86,11 @@ async def record(engine, task_id, body, user, tenant_id, *, review=None):
     event_id, duplicate_event_id, timestamp = str(uuid4()), str(uuid4()), completion['server_received_at']
     completion['turnout_event_id'] = event_id
     prior = await db.task_completions.find_one({'task_id': task_id, 'tenant_id': tenant_id, 'barn_id': barn_id, 'client_completion_id': body.client_completion_id}, {'_id': 0, 'id': 1})
+    from core import turnout_exceptions  # FF-09-R004: each horse's result is checked; a retry replays below
+    if not prior and not is_review and turnout_exceptions.enabled():
+        contact = await turnout_exceptions.check(db, barn_id, source, body)
+        if contact is not None:
+            completion['turnout_contact'] = contact
     prepared_evidence = [] if prior else await attachments.prepare_turnout_references(db, user, task_id, body.evidence_attachments)
     evidence_rows = []
     for media in completion['media_ids']:
