@@ -2,7 +2,9 @@
 // asks them to approve. Each opens with every word of that version; the box must be ticked before Approve. A version
 // that changed since it was opened is read again. Renders nothing when switched off, when nothing is waiting, and
 // while the read hasn't answered or failed: it is a request, and the barn or trainer sees who has approved.
-import React, { useCallback, useEffect, useState } from "react";
+// An answer that comes after its dialog was closed updates the list and says what happened, and leaves any dialog
+// opened since as it is.
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Card } from "./Primitives";
 import { AlertDialog, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "./ui/alert-dialog";
@@ -15,10 +17,12 @@ const whose = (v) => (v.party === "trainer" ? `${v.party_name || "Your trainer"}
 
 export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx-auto mb-8" }) {
   const [waiting, setWaiting] = useState(null);
-  const [open, setOpen] = useState(null);
+  const [open, setOpenState] = useState(null);
   const [ticked, setTicked] = useState(false);
-  const [sending, setSending] = useState(false);
+  const [sending, setSending] = useState(null);       // the id of the version whose approval is on its way
   const [error, setError] = useState("");
+  const shown = useRef(null);                         // the version whose dialog is open now, for answers that come late
+  const setOpen = (v) => { shown.current = v; setOpenState(v); };
 
   const load = useCallback(() => readToApprove()
     .then((rows) => setWaiting(Array.isArray(rows) ? rows : null))
@@ -27,29 +31,31 @@ export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx
 
   const close = () => { setOpen(null); setTicked(false); setError(""); };
   const approve = async () => {
-    if (!open || !ticked || sending) return;
-    setSending(true); setError("");
+    const version = open;
+    if (!version || !ticked || sending === version.id) return;
+    const stillOpen = () => shown.current === version;
+    setSending(version.id); setError("");
     try {
-      const rows = await approveClause(open);
+      const rows = await approveClause(version);
       setWaiting(Array.isArray(rows) ? rows : []);
-      toast.success(`You approved ${whose(open)}'s emergency care clause.`);
-      close();
+      toast.success(`You approved ${whose(version)}'s emergency care clause.`);
+      if (stillOpen()) close();
     } catch (err) {
       if (clauseChanged(err)) {
-        setError(CLAUSE_CHANGED); setTicked(false);
+        if (stillOpen()) { setError(CLAUSE_CHANGED); setTicked(false); }
         const rows = await readToApprove().catch(() => null);
         if (Array.isArray(rows)) {
           setWaiting(rows);
-          const again = rows.find((v) => v.party === open.party && v.party_id === open.party_id);
-          setOpen(again || null);
+          if (stillOpen()) setOpen(rows.find((v) => v.party === version.party && v.party_id === version.party_id) || null);
         }
-      } else {
+      } else if (stillOpen()) {
         setError(noAnswer(err) ? APPROVAL_UNCONFIRMED : refusalOf(err, "Your approval was not recorded."));
       }
     } finally {
-      setSending(false);
+      setSending((id) => (id === version.id ? null : id));
     }
   };
+  const busy = Boolean(open) && sending === open.id;
 
   if (!waiting || waiting.length === 0) return null;
   return (
@@ -78,15 +84,15 @@ export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx
               </div>
             </AlertDialogDescription>
             <label className="flex items-start gap-3 text-[15px] text-equine-ivory cursor-pointer">
-              <input type="checkbox" checked={ticked} disabled={sending} onChange={(e) => setTicked(e.target.checked)}
+              <input type="checkbox" checked={ticked} disabled={busy} onChange={(e) => setTicked(e.target.checked)}
                 className="mt-1" data-testid="emergency-care-clause-box" />
               <span>{APPROVE_BOX}</span>
             </label>
             {error && <p role="alert" className="text-[14px] text-equine-clay" data-testid="emergency-care-clause-error">{error}</p>}
             <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2">
               <button type="button" className="btn-secondary" onClick={close} data-testid="emergency-care-clause-close">Close</button>
-              <button type="button" className="btn-primary disabled:opacity-50" onClick={approve} disabled={!ticked || sending}
-                data-testid="emergency-care-clause-approve">{sending ? "Saving…" : "Approve"}</button>
+              <button type="button" className="btn-primary disabled:opacity-50" onClick={approve} disabled={!ticked || busy}
+                data-testid="emergency-care-clause-approve">{busy ? "Saving…" : "Approve"}</button>
             </div>
           </AlertDialogContent>
         </AlertDialog>

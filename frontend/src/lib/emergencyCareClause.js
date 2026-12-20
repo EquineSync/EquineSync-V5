@@ -63,7 +63,8 @@ export const refusalOf = detail;
 
 // No answer of ours: none came at all, or a server error (5xx) with no words of ours (an unhandled error, or the proxy
 // in front). Either may follow a write that stood: a save reads the clause back after storing it, and an approval reads
-// what still waits. Neither is ever recorded twice, so trying again is safe. An error in our own words keeps them:
+// what still waits. Neither is ever recorded twice, and a save made from an older version is refused, so trying again
+// is safe. An error in our own words keeps them:
 // audit_unavailable (503) says nothing was stored.
 const inOurWords = (err) => {
   const d = err?.response?.data?.detail;
@@ -77,7 +78,10 @@ export const APPROVAL_UNCONFIRMED = "Your approval couldn't be confirmed. Trying
 const call = (send) => Promise.resolve().then(send).then((r) => r?.data);
 export const readMine = () => call(() => api.get(`${CLAUSE_PAGE}/mine`));
 export const previewClause = (blanks) => call(() => api.post(`${CLAUSE_PAGE}/preview`, blanks));
-export const saveClause = (blanks) => call(() => api.post(CLAUSE_PAGE, blanks));
+// A save names the barn or trainer and the version its page was opened on. The server refuses it, storing nothing, if
+// the person now works in another barn or another version is current (savedElsewhere).
+export const basedOnOf = (mine) => ({ party: mine?.party, party_id: mine?.party_id, version: mine?.current?.version || 0 });
+export const saveClause = (blanks, basedOn) => call(() => api.post(CLAUSE_PAGE, { ...blanks, based_on: basedOn }));
 export const readToApprove = () => call(() => api.get(`${CLAUSE_PAGE}/to-approve`)).then((data) => data?.to_approve);
 export const approveClause = (version) => call(() => api.post(`${CLAUSE_PAGE}/${version.id}/approve`,
   { sha256: version.sha256, agreed: true })).then((data) => data?.to_approve);
@@ -85,3 +89,5 @@ export const approveClause = (version) => call(() => api.post(`${CLAUSE_PAGE}/${
 // Switched off (404) or not someone who fills one in or approves one (403): nothing to show.
 export const notHere = (err) => [403, 404].includes(err?.response?.status);
 export const clauseChanged = (err) => err?.response?.data?.detail?.code === "clause_changed";
+// Saved by someone else since the page was opened, or the person now works in another barn: reload before saving.
+export const savedElsewhere = (err) => ["clause_saved_since", "clause_party_changed"].includes(err?.response?.data?.detail?.code);
