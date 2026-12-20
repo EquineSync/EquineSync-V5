@@ -1,6 +1,7 @@
 // FF-11-R005 (j): "Request changes" asks the reviewer for "an optional note for the author", and the server keeps it on
 // the update it returns to draft (routes/owner_updates.py request_changes). The horse's updates list shows that note on
-// the draft, where its author edits and resubmits it; an update that is no longer a draft shows no old note.
+// the draft, where its author edits and resubmits it. Submitting, publishing and archiving keep the stored note
+// (only a send-back rewrites it), so an update that is no longer a draft shows no old note.
 import React from "react";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -22,7 +23,9 @@ beforeEach(() => {
     : url.startsWith("/owner-updates?") ? [
       row("sent-back", "draft", { reviewed_by: "reviewer", review_note: "Name the farrier, and say when they come back." }),
       row("fresh", "draft", { review_note: null }),
+      row("resubmitted", "pending_review", { reviewed_by: "reviewer", review_note: "A note already answered." }),
       row("published", "published", { reviewed_by: "reviewer", review_note: "An old note from a send-back." }),
+      row("archived", "archived", { reviewed_by: "reviewer", review_note: "A note on an archived update." }),
     ] : [] }));
 });
 
@@ -36,11 +39,16 @@ test("a draft sent back with a note shows the reviewer's note to whoever edits i
   expect(note).toHaveTextContent("Name the farrier, and say when they come back.");
 });
 
-test("a draft with no note, and an update that is no longer a draft, show no reviewer's note", async () => {
+test("a draft with no note shows no note box", async () => {
   open();
   await screen.findByTestId("owner-update-row-fresh");
   expect(screen.queryByTestId("owner-update-review-note-fresh")).toBeNull();
-  expect(screen.getByTestId("owner-update-row-published")).toBeInTheDocument();
-  expect(screen.queryByTestId("owner-update-review-note-published")).toBeNull();
-  expect(screen.queryByText("An old note from a send-back.")).toBeNull();
+});
+
+test.each([["resubmitted", "A note already answered."], ["published", "An old note from a send-back."],
+  ["archived", "A note on an archived update."]])("an update that is %s shows no old reviewer's note", async (id, text) => {
+  open();
+  expect(await screen.findByTestId(`owner-update-row-${id}`)).toBeInTheDocument();
+  expect(screen.queryByTestId(`owner-update-review-note-${id}`)).toBeNull();
+  expect(screen.queryByText(text)).toBeNull();
 });
