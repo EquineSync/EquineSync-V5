@@ -50,8 +50,13 @@ def _parts(shape="dose", **over):
             "reason": dict(REASON), "user": dict(MANAGER), "authority": dict(AS_MANAGER), **over}
 
 
+# The store's switch and every kind's own (FF-43-R004 PR 3a): a kind writes only with both on.
+ALL_ON = ("audit_context,correction_record_dose,correction_record_expense,correction_record_message,"
+          "correction_record_care_task_outcome,correction_record_birthdate,correction_record_barn_age")
+
+
 def _on(monkeypatch):
-    monkeypatch.setenv("IDENTITY_FEATURES", "audit_context")
+    monkeypatch.setenv("IDENTITY_FEATURES", ALL_ON)
 
 
 class _Untouched:
@@ -155,7 +160,8 @@ def test_text_the_store_cant_hold_is_refused_wherever_it_is():
     lone = "\ud800"
     for part, value, why in (
             ("reason", {"text": "why " + lone}, "reason: a value can't be stored"),
-            ("target", {"resource_type": "expense", "id": "exp_" + lone}, "target: a value can't be stored"),
+            ("target", {"resource_type": "medication_administration_log", "id": "dose_" + lone},
+             "target: a value can't be stored"),
             ("fields", ["birthdate" + lone], "fields: a value can't be stored"),
             ("authority", {"kind": "barn_role", "ref": "barn_manager" + lone}, "authority: a value can't be stored"),
             ("on_behalf_of", {"kind": "user", "id": "owner" + lone}, "on_behalf_of: a value can't be stored"),
@@ -227,8 +233,8 @@ def test_the_target_names_one_record():
         assert corrections.problem(**_parts(target=bad)) == why, bad
     assert corrections.problem(**_parts(target={"resource_type": "expense", "id": "x" * 501})) == \
         "target: each part must be at most 500 characters"
-    assert corrections.build(**_parts(target={"resource_type": "expense", "id": "exp_1"}))["target"] == \
-        {"resource_type": "expense", "id": "exp_1", "barn_id": None}
+    assert corrections.build(**_parts(target={"resource_type": "medication_log", "id": "log_1"}))["target"] == \
+        {"resource_type": "medication_log", "id": "log_1", "barn_id": None}
 
 
 def test_the_fields_are_distinct_names():
@@ -544,7 +550,7 @@ def test_a_reused_retry_key_on_another_correction_is_refused_and_writes_nothing(
         target = TARGETS["care_task_outcome"][0]
         for over in ({"user": other}, {"after": {"outcome": "skipped", "progress": False}},
                      {"reason": {"text": "Another reason"}}, {"authority": {"kind": "barn_role", "ref": "trainer"}},
-                     {"target": {**target, "resource_type": "task"}}, {"target": {**target, "barn_id": "barn_2"}},
+                     {"target": {**target, "barn_id": "barn_2"}},
                      {"on_behalf_of": {"kind": "user", "id": "owner_9"}},
                      # Equal in Python, but not the same value: true is not 1.
                      {"after": {"outcome": "partial", "progress": 1}}):
@@ -555,6 +561,11 @@ def test_a_reused_retry_key_on_another_correction_is_refused_and_writes_nothing(
                 "code": "correction_retry_key_reused",
                 "message": "This retry key was already used for a different correction, so nothing was stored."}
         assert await db[corrections.COLLECTION].find({}, {"_id": 0}).to_list(None) == [first]
+        # A dose corrects three types of record: the same id and key on another type is another correction.
+        dose = await corrections.record(db, **_parts(retry_key="d_1"))
+        with pytest.raises(corrections.CorrectionRetryKeyReused):
+            await corrections.record(db, **_parts(retry_key="d_1", target={**dose["target"],
+                                                                            "resource_type": "medication_log"}))
         # Names only: a date of birth's record with one more field is another correction.
         age = await corrections.record(db, **_parts("barn_age", retry_key="ba_1"))
         with pytest.raises(corrections.CorrectionRetryKeyReused):

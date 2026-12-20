@@ -213,6 +213,25 @@ def test_the_old_barn_deletes_what_it_kept_only_when_its_management_chooses_to()
     assert _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").status_code == 403
 
 
+def test_deleting_what_the_old_barn_kept_takes_the_correction_records_of_its_medication_logs():
+    """FF-43-R004 PR 3a (the owner, 20 Dec, on #1672): a correction record goes when the record it corrects goes. The
+    old barn's medication logs go here, and so do their records; another barn's, and another type of record with the
+    same id, stay."""
+    from core import corrections
+    db = _db()
+    db.medication_logs.rows.append({"id": "log-b", "barn_id": "barn-b", "medication_id": "med-9", "status": "given"})
+    db[corrections.COLLECTION].rows.extend([
+        {"id": "cr-1", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-1", "barn_id": "barn-a"}},
+        {"id": "cr-2", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-b", "barn_id": "barn-b"}},
+        {"id": "cr-3", "kind": "dose",
+         "target": {"resource_type": "medication_administration_log", "id": "log-1", "barn_id": "barn-a"}}])
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
+    assert _client(db, MGR_A).post(f"/api/horse-moves/{mid}/delete-retained").status_code == 200
+    assert not [r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]
+    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-2", "cr-3"]
+
+
 def test_a_new_trainer_in_the_same_barn_four_ways_to_start_it():
     body = {"horse_id": "h-1", "new_trainer_user_id": "tr-a2"}
     # management, the owner, or the current trainer names the new trainer: the new trainer accepts
