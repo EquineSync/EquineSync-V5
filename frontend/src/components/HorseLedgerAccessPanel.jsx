@@ -586,7 +586,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       {startShare && !canShare && <p className="text-sm text-equine-inkMuted mb-2" data-testid="horse-ledger-share-unavailable">Sharing this horse isn&apos;t available to you.</p>}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
         <div>
-          <div className="label-eyebrow">Ledger access</div>
+          <div className="label-eyebrow">Ledger Access</div>
           <div className={`text-sm ${muted}`}>
             Who may read this horse&apos;s ledger. {isOwner ? "You see everything about this horse and decide who else does." : "The owner sees everything and may end any access at any time."}
           </div>
@@ -821,7 +821,7 @@ export function MyLedgerAccessCard({ className = "", askForTime = false }) {
   if (!items || items.length === 0 || (askForTime && asking !== true)) return null;
   return (
     <div className={className} data-testid="my-ledger-access-card">
-      <div className="label-eyebrow mb-2">Ledger access</div>
+      <div className="label-eyebrow mb-2">Ledger Access</div>
       <div className="text-sm text-equine-inkMuted mb-3">
         Horses whose ledger you may read. The owner may end this access at any time.
       </div>

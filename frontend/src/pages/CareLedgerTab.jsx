@@ -817,7 +817,7 @@ function ManagerPulse() {
     >
       <div className="flex items-center justify-between gap-3 mb-3">
         <div>
-          <div className="label-eyebrow">Manager pulse</div>
+          <div className="label-eyebrow">Manager Pulse</div>
           <div className="text-sm text-equine-inkMuted mt-1">
             Active care items by horse, sorted by severity and recency.
           </div>

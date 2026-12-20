@@ -52,7 +52,7 @@ test("shows only this horse's handover, and everything accepting would and would
   expect(shown).toHaveTextContent(`${row.predecessor_name} is handing over to ${row.successor_name}`);
   expect(shown).toHaveTextContent(row.note);
   for (const line of [...row.successor_gets, ...row.successor_does_not_get]) expect(shown).toHaveTextContent(line);
-  expect(shown).toHaveTextContent("This access has no end date. Whoever accepts can end it later under Ledger access on this page.");
+  expect(shown).toHaveTextContent("This access has no end date. Whoever accepts can end it later under Ledger Access on this page.");
   expect(shown).toHaveTextContent("own access is set to end on");
   expect(shown).toHaveTextContent("whether or not this is accepted.");
   expect(shown).toHaveTextContent("This access hides nothing extra.");
@@ -124,7 +124,7 @@ test("declining asks too, and says they can still be granted access", async () =
   api.post.mockResolvedValue({ data: {} });
   show();
   fireEvent.click(await screen.findByTestId(`owner-handover-decline-${row.id}`));
-  expect(screen.getByTestId(`owner-handover-confirm-${row.id}`)).toHaveTextContent("You can still grant them access yourself under Ledger access.");
+  expect(screen.getByTestId(`owner-handover-confirm-${row.id}`)).toHaveTextContent("You can still grant them access yourself under Ledger Access.");
   fireEvent.click(screen.getByTestId(`owner-handover-yes-${row.id}`));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Handover declined."));
   expect(api.post.mock.calls[0][1]).toEqual({ decision: "decline" });

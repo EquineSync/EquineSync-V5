@@ -279,7 +279,7 @@ def test_a_successor_who_owns_the_horse_gets_no_request_for_it_and_is_told_as_it
     assert made["requests"] == 1 and db.provider_succession_requests.count_documents({"horse_id": "su-h2"}) == 0
     [told] = _named(db, NEXT, ps.OWNED_NOTICE)
     assert told["subject_horse_ids"] == ["su-h2"] and told["title"].endswith("Su-Vet is leaving")
-    assert "won't hand Duke to you, as you own it" in told["summary"] and "under Ledger access" in told["summary"]
+    assert "won't hand Duke to you, as you own it" in told["summary"] and "under Ledger Access" in told["summary"]
     assert told["link"] == "/owner/horses/su-h2" and told["link_label"] == "Open horse"
     assert _named(db, OWNER2, ps.OWNED_NOTICE) == [] and _named(db, OWNER, ps.OWNED_NOTICE) == []
 
