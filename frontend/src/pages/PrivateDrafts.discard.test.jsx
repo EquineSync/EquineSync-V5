@@ -43,7 +43,8 @@ test('Discard asks once, then deletes the draft at its revision and takes it off
   expect(screen.getByRole('button', { name: 'Keep' })).toHaveFocus();
   expect(api.delete).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole('button', { name: 'Discard' }));
-  // A locked draft can't be restored while it names what its person lost, so the notice promises nothing more.
+  // The notice promises nothing more: the page already says discarded drafts can be restored within 30 days, and
+  // each discarded row shows its recovery window.
   const notice = await screen.findByText('Draft discarded.');
   expect(notice).toHaveFocus();
   expect(api.delete.mock.calls)

@@ -19,8 +19,54 @@ export const effectiveAuthorization = a => {
     horse_id: a.horse_id, can_edit: a.can_edit, state: "lapsed", set: false,
     owner_change_confirmed: confirmed, owner_changed_at: confirmed ? a.owner_changed_at : null,
     ...(a.clause_choice_offered === true ? { clause_choice_offered: true } : {}),   // the choice is the new owner's to make
+    ...(a.vet_lists_offered === true ? { vet_lists_offered: true } : {}),           // so are the lists, never the old ones
   };
 };
+
+// #1588: the owner's lists of vets staff may call and vets staff must never call. They are offered while
+// CARE_EMERGENCY_VET_LISTS_ENABLED is on (the read says vet_lists_offered); a list already stored shows whatever the switch
+// says, to everyone who reads the record but a provider, who reads no excluded list (backend/core/emergency_vet_lists.py).
+export const VET_CAP = 10;
+export const VET_LISTS = [
+  { key: "approved_vets", id: "approved", title: "Approved Vets", staff: "Approved Vets", hint: "Vets staff may call. Each needs a phone number, so staff can call them." },
+  { key: "excluded_vets", id: "excluded", title: "Excluded Vets", staff: "Excluded Vets, Never Call", hint: "Vets staff must never call. A phone number is optional." },
+];
+const VET_FIELDS = [["name", "Name"], ["practice", "Practice"], ["phone", "Phone"]];
+export const vetLine = (v) => [v?.name, v?.practice, v?.phone].filter(Boolean).join(" · ");
+const vetRow = (v) => ({ name: v?.name || "", practice: v?.practice || "", phone: v?.phone || "" });
+const filled = (v) => VET_FIELDS.some(([k]) => String(v?.[k] || "").trim());
+// What a save sends: while the lists are offered, each list the form holds, without its empty rows; otherwise no list at
+// all, a restored draft's included. The server keeps a list not sent as stored, so a draft from before they were offered
+// erases none.
+export const withVetLists = (form, offered) => ({
+  ...Object.fromEntries(Object.entries(form).filter(([k]) => !VET_LISTS.some((l) => l.key === k))),
+  ...(offered ? Object.fromEntries(VET_LISTS.filter((l) => Array.isArray(form[l.key])).map((l) => [l.key, form[l.key].filter(filled)])) : {}),
+});
+
+function VetListFields({ list, rows, disabled, onChange }) {
+  const put = (i, k, value) => onChange(rows.map((r, j) => (j === i ? { ...r, [k]: value } : r)));
+  const full = rows.length >= VET_CAP;
+  return (
+    <fieldset className="md:col-span-2" data-testid={`emergency-authorization-${list.id}-vets`}>
+      <legend className="label-eyebrow mb-1">{list.title}</legend>
+      <div className="text-sm text-equine-inkMuted mb-2">{list.hint}</div>
+      {rows.map((r, i) => (
+        <div key={i} className="grid grid-cols-1 md:grid-cols-[1fr_1fr_1fr_auto] gap-2 mb-2">
+          {VET_FIELDS.map(([k, label]) => (
+            <input key={k} disabled={disabled} value={r[k]} onChange={(e) => put(i, k, e.target.value)}
+              aria-label={`${list.title} ${i + 1}: ${label}`} placeholder={k === "phone" && list.id === "excluded" ? "Phone (optional)" : label}
+              data-testid={`emergency-authorization-${list.id}-vet-${i}-${k}`} className={`${input} placeholder:text-equine-inkMuted`} />
+          ))}
+          <button type="button" disabled={disabled} onClick={() => onChange(rows.filter((_, j) => j !== i))} aria-label={`Remove ${list.title} ${i + 1}`}
+            data-testid={`emergency-authorization-${list.id}-vet-${i}-remove`} className="btn-secondary text-sm !py-2 !px-3 min-h-[44px] disabled:opacity-50">Remove</button>
+        </div>
+      ))}
+      <button type="button" disabled={disabled || full} onClick={() => onChange([...rows, vetRow()])}
+        data-testid={`emergency-authorization-${list.id}-add`} className="btn-secondary text-sm !py-2 !px-3 min-h-[44px] disabled:opacity-50">Add Vet</button>
+      {full && <div className="text-sm text-equine-inkMuted mt-1">{list.title} holds at most {VET_CAP} vets.</div>}
+    </fieldset>
+  );
+}
 
 // #1597 paragraph 10, while CARE_EMERGENCY_CLAUSE_ENABLED is on (the read says clause_choice_offered): which emergency
 // care clause applies where the horse's barn and its trainer both have one. The owner chooses; none chosen, the trainer's.
@@ -83,17 +129,18 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   const status = editor.recovery?.status;
   const settled = !editing && (status === "ready" || (justSaved && ["account", "device"].includes(status))) && !editor.recovery?.error
     && !editor.recovery?.retainedCopies && !editor.pending && !editor.error && !editor.sourceError && !editor.noticeRepair && !editor.sourceReview;
-  const begin = () => { setJustSaved(false); setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "", ...(data.clause_choice_offered ? { clause_applies: data.clause_applies ?? null } : {}) }); setEditing(true); };
+  const begin = () => { setJustSaved(false); setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "", ...(data.clause_choice_offered ? { clause_applies: data.clause_applies ?? null } : {}), ...(data.vet_lists_offered ? Object.fromEntries(VET_LISTS.map((l) => [l.key, (data[l.key] || []).map(vetRow)])) : {}) }); setEditing(true); };
   const save = async (e) => {
     e.preventDefault(); if (editor.disabled || !reviewed) return; setBusy(true);
-    try { const r = await editor.execute("save", form); if (!r) return; await load(); setEditing(false); toast.success("Emergency authorization saved"); }
+    try { const r = await editor.execute("save", withVetLists(form, data.vet_lists_offered === true)); if (!r) return; await load(); setEditing(false); toast.success("Emergency authorization saved"); }
     catch (err) { toast.error(err?.response?.data?.detail || "Could not save"); }
     finally { setBusy(false); }
   };
-  // #1588: the record shows once the person has agreed to its disclaimer; until then only its heading does.
+  // #1588: the record shows once the person has agreed to its disclaimer; until then its heading does, with Read and
+  // Agree. Nothing opens over the owner's horse page by itself, so the rest of the page stays in use.
   const heading = <div><div className="label-eyebrow mb-1">Emergency Vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Authorization Record</h3></div>;
   return (
-    <VetDisclaimerGate testid="emergency-authorization-disclaimer"
+    <VetDisclaimerGate testid="emergency-authorization-disclaimer" auto={false}
       frame={(inner) => <Card className={className} data-testid="emergency-authorization-gated">{heading}<div className="mt-3">{inner}</div></Card>}>
     <Card className={className} data-testid="emergency-authorization-card">
       <div className="flex items-start justify-between gap-3">
@@ -106,6 +153,12 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
           <div className="text-equine-ivory" data-testid="emergency-authorization-summary">{authorizationSummary(data)}</div>
           {data.preferred_vet && <div className="text-equine-inkMuted mt-1">Preferred vet: {data.preferred_vet}{data.preferred_vet_phone ? ` · ${data.preferred_vet_phone}` : ""}</div>}
           {data.notes && <div className="text-equine-inkMuted mt-1">{data.notes}</div>}
+          {VET_LISTS.map((l) => (data[l.key]?.length ? (
+            <div key={l.key} className="mt-2" data-testid={`emergency-authorization-${l.id}-list`}>
+              <div className="label-eyebrow mb-0.5">{l.title}</div>
+              <ul className="text-equine-inkMuted">{data[l.key].map((v, i) => <li key={i}>{vetLine(v)}</li>)}</ul>
+            </div>
+          ) : null))}
           {data.clause_choice_offered && data.set && <div className="text-equine-inkMuted mt-1" data-testid="emergency-authorization-clause">{clauseLine(data)}</div>}
           {data.updated_at && <div className="text-sm text-equine-inkMuted mt-1" data-testid="emergency-authorization-set-by">{data.state ? setByLine(data) : `Set ${fmtDate(data.updated_at)} by ${data.updated_by_name}`}</div>}
           {data.state === "lapsed" && data.owner_changed_at && (
@@ -137,6 +190,10 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
               <div className="text-sm text-equine-inkMuted mt-1">If you choose neither, the trainer's applies.</div>
             </fieldset>
           )}
+          {data.vet_lists_offered && VET_LISTS.map((l) => (
+            <VetListFields key={l.key} list={l} rows={form[l.key] || []} disabled={editor.busy || editor.pending || editor.locked}
+              onChange={(rows) => setForm({ ...form, [l.key]: rows })} />
+          ))}
           <label className="md:col-span-2 flex items-center gap-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={reviewed} onChange={e => setReviewed(e.target.checked)} /> I reviewed this authorization and want to save it.</label>
           <div className="md:col-span-2 flex justify-end gap-2"><button type="button" onClick={() => editor.guardLeave(() => setEditing(false))} className="btn-secondary">Cancel</button><button type="submit" disabled={busy || editor.disabled || !reviewed} data-testid="emergency-authorization-save" className="btn-primary disabled:opacity-50">Save</button></div>
         </form>

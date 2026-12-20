@@ -256,6 +256,9 @@ api.interceptors.response.use(
           refreshInFlight = flight;
         }
         await refreshInFlight.promise;
+        // A write with no command key (_renewOnly) is never sent again: a second send could record it twice. The
+        // session is renewed for it, and it is refused as it was, marked renewed, so its screen can ask for the press.
+        if (original._renewOnly) return Promise.reject(Object.assign(error, { renewed: true }));
         const token = tokens.getAccess();
         original.headers = { ...(original.headers || {}), Authorization: `Bearer ${token}` };
         return api(original);

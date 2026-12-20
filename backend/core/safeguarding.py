@@ -30,6 +30,7 @@ from fastapi import HTTPException
 
 from core.community_help import notify_users
 from core import emergency_vet_record
+from core import emergency_vet_lists as vet_lists
 
 REPORTS_COLLECTION = "safeguarding_reports"
 LEAD_ROLES = {"admin", "barn_manager"}
@@ -505,6 +506,11 @@ def authorization_view(horse: Dict[str, Any]) -> Dict[str, Any]:
     row, lapsed = emergency_vet_record.current_record(horse)
     view = {"set": bool(row), **{k: row.get(k) for k in AUTHORIZATION_FIELDS},
             "updated_at": row.get("updated_at"), "updated_by_name": row.get("updated_by_name")}
+    # #1588: the approved and excluded vets, whenever stored (an earlier owner's row is {} here), whatever the switch
+    # says; with the switch on the owner is offered them, lapsed or not.
+    view.update(vet_lists.stored(row))
+    if vet_lists.enabled():
+        view["vet_lists_offered"] = True
     offered = clause_choice_offered()
     if offered:
         view["clause_choice_offered"] = True
@@ -546,6 +552,8 @@ def validate_authorization(body: Dict[str, Any]) -> Dict[str, Any]:
     out["call_owner_first"] = bool(body.get("call_owner_first", True))
     for k in ("conditions", "preferred_vet", "preferred_vet_phone", "notes"):
         out[k] = (str(body.get(k) or "").strip()[:1000]) or None
+    if vet_lists.enabled():     # #1588: off, the body's lists are not read (the route keeps any stored ones)
+        out.update(vet_lists.validate(body, out["preferred_vet"]))
     if clause_choice_offered():
         choice = body.get("clause_applies")
         if choice is not None and choice != "" and not (isinstance(choice, str) and choice in CLAUSE_APPLIES):

@@ -30,7 +30,7 @@ from core.schedule_conflict import classify_schedule_conflict
 from core.authorship import AUTHOR_FIELDS, SNAPSHOT_FIELDS, author_snapshot, strip_snapshot, without_snapshot  # FF-06-R008, 14d
 from core.authorship import authors_for_the_owner_side
 from core.horse_scope import care_read_filter, fenced_horse_ids, horse_read_filter
-from core import clinical_correction_requests, clinical_corrections, dose_corrections, medication_orders
+from core import clinical_correction_requests, clinical_corrections, dose_corrections, medication_orders, vet_records
 from core.medication_orders import MedicationIn  # moved to the one order path; kept importable here
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core import audit, barn_scope, billing_access, care_task_outcomes, health_module_fence, rider_access
@@ -138,6 +138,13 @@ class VetRecordIn(BaseModel):
     notes: Optional[str] = None
     document_url: Optional[str] = None
     cost: Optional[FiniteFloat] = 0
+
+
+class VetRecordCreateIn(VetRecordIn):
+    """A vet record create (FF-10-R010, G-007): ``request_id``, read only while CARE_ORDER_OPERATIONS_ENABLED is on
+    (core/vet_records.py). A subclass, so VetRecordIn, which also validates clinical corrections, is unchanged. ``Any``,
+    so a bad value reaches the module's own 422, and is still ignored with the switch off."""
+    request_id: Optional[Any] = None
 
 
 class InjuryIn(BaseModel):
@@ -485,7 +492,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         programs, a required audit row with the old and new age and date before the change, and the guardians of a
         minor told (in a held task the response does not wait for). For a rider who is a minor today (or, with no age
         on the row, whose linked records say so), the barn may not move them to a looser band or bring their next
-        birthday boundary within a year: EquineSync support's (founder 23-1)."""
+        birthday boundary within a year: EquineSync support's (founder 23-1). With IDENTITY_FEATURES=audit_context and
+        correction_record_barn_age on, a correction also writes its correction record, with the change, in one
+        transaction (FF-43-R004 PR 3d; core/barn_age_corrections.record_plan)."""
         if user.get("role") not in rider_access.RIDER_MANAGE_ROLES:
             raise HTTPException(403, "Only barn staff can edit rider records")
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
@@ -519,16 +528,33 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await audit.record(action="rider.age_recorded", user=user, resource_type="rider", resource_id=rider_id,
                                metadata={"minor_status": status, "account_unlinked": "account_user_id" in update})
         else:
-            async with audit.required_action(
+            # FF-43-R004 PR 3d (IDENTITY_FEATURES=audit_context and correction_record_barn_age): the correction's
+            # record, stored in one transaction with the change, and both audit rows naming it under the action id the
+            # record carries. Either switch off: no record and no context, as before.
+            record = context = None
+            if corrections.records_on():
+                record, context = corrections.record_plan(user, rider, update, reason,
+                                                          await corrections.barn_authority(db, user, rider))
+            async with corrections.answered_if_not_stored(), audit.required_action(
                     action=corrections.AUDIT_ACTION, user=user, request=request, resource_type="rider",
                     resource_id=rider_id,
                     metadata={"old_age": rider.get("age"), "old_birthdate": rider.get("birthdate"),
                               "old_minor_status": old_status, "new_age": body.age, "new_birthdate": body.birthdate,
                               "new_minor_status": status, "reason": reason,
-                              "account_unlinked": "account_user_id" in update}) as act:
+                              "account_unlinked": "account_user_id" in update},
+                    action_id=record["audit_action_id"] if record else None, context=context) as act:
                 act.effect_started()   # R-420-02: the write can commit even if its acknowledgement is lost
-                changed = await db.riders.update_one(guard, proven_update({"$set": update}))
-                if changed.matched_count != 1:
+                if record is None:
+                    changed = await db.riders.update_one(guard, proven_update({"$set": update}))
+                    applied = changed.matched_count == 1
+                else:
+                    from pymongo.errors import PyMongoError
+                    try:
+                        applied = await corrections.apply_with_record(db, guard, proven_update({"$set": update}),
+                                                                      record)
+                    except PyMongoError as error:
+                        raise corrections.not_stored(act, error) from None
+                if not applied:
                     act.external_started_at = None   # matched nothing, so nothing was written: a plain refusal
                     raise HTTPException(409, "Rider identity changed; review the current record.")
             if corrections.is_minor(old_status) or corrections.is_minor(status):
@@ -943,14 +969,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return await _clinical_for_readers(user, rows)
 
     @router.post("/vet-records")
-    async def create_vet(body: VetRecordIn, user=Depends(get_current_user)):
+    async def create_vet(body: VetRecordCreateIn, user=Depends(get_current_user)):
         _reject_provider_care_write(user)
         horse = await _require_horse(user, body.horse_id)
-        doc = body.model_dump()
+        doc = body.model_dump(exclude={"request_id"})
         doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         doc["barn_id"] = horse.get("barn_id") if is_provider_user(user) else stamp_barn(user, doc)["barn_id"]
         doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))
-        await db.vet_records.insert_one(doc)
+        # FF-10-R010: once per request, after the role and the horse are decided again (core/vet_records.py).
+        doc = await vet_records.create_vet_record(db, user, doc, request_id=body.request_id)
         return strip_snapshot(clean(doc))   # 14d: stored for the owner's history, not returned
 
     # ---------------- Farrier history (engine-projected) ----------------
