@@ -4,7 +4,8 @@ Planned 20 Dec 2026, at the founder's request ("Plan the Night look and write th
 not a build. No night colors are in the app. The approved design rule `NAV-REQ-014`
 (`docs/stead/v0.3.1/EquineSync_Core_Navigation_Visual_System_PIA_Section_V0_3_1_Founder_Approved.md`) still applies:
 no dark choice is offered until every component, icon, chart, contrast and offline state has been checked in it.
-This plan is the "later approved change package" that rule asks for. The founder approves it before step 2 starts.
+This plan is the "later approved change package" that rule asks for. The founder answered its three questions on
+20 Dec 2026 (see "Decided"); the screen set is still approved before step 3 lands.
 
 Until it ships, Settings links to **Screens at Night** (`/settings/screens-at-night`,
 `frontend/src/pages/ScreensAtNight.jsx`). That page shows how to dim and warm the screen with the phone's own
@@ -17,7 +18,7 @@ at first sign-in. It is for night checks and early feeds in a dark barn. Dark su
 accent. It is called "Night", not "Night Shift", because Night Shift is the name of Apple's warm-tint setting.
 
 Out of scope for the first release:
-- switching at sunset or with the phone's dark mode (the person chooses it);
+- switching on its own, at sunset or with the phone's dark mode: the person chooses Night (founder, 20 Dec 2026);
 - the public website and the sign-in pages, which never set a look;
 - printed and downloaded files (PDFs, CSVs), which stay light.
 
@@ -42,7 +43,7 @@ the logo already comes in an on-dark version (`docs/brand/README.md`, "Colour ve
 
 ## Proposed Night colors
 
-Measured with WCAG contrast. The founder approves them before step 2. Brand colors may be varied for this
+Measured with WCAG contrast. Approved by the founder on 20 Dec 2026. Brand colors may be varied for this
 (founder, 11 Nov 2026).
 
 | Role | Color | Contrast |
@@ -76,13 +77,16 @@ constant clashes. Each step is its own pull request, or a few.
    Not in `LOOKS` yet, so nobody can choose it.
 3. **Check every screen in Night, then offer it.**
    Go through every signed-in screen, each dialog, menu, chart, empty state, error, and the offline and "saved on
-   this device" states, on a phone and a computer. Photos keep their own colors. The Admin Portal
-   (`pages/admin`, `AdminSidebar.jsx`) is decided here: either it takes the Night look too, or it stays light and
-   the choice says so. Then add Night to `LOOKS`, so it appears in Settings and at first sign-in, and update
-   Screens at Night to point to it. The founder approves the screen set before this step lands.
+   this device" states, on a phone and a computer. Photos keep their own colors. The Admin Portal (`pages/admin`,
+   `AdminSidebar.jsx`) takes the Night look too (founder, 20 Dec 2026): it sets no look today, so step 1 covers its 37
+   files and this step makes it read the person's look. Then add Night to `LOOKS`, so it appears in Settings and at
+   first sign-in, and update Screens at Night to point to it. The founder approves the screen set before this step
+   lands.
 
-## Open questions for the founder
+## Decided
 
-1. The colors above.
-2. Whether the Admin Portal gets the Night look (recommended: yes, in step 3, since admins work at night too).
-3. Whether Night should later follow the phone's dark mode automatically (recommended: not in the first release).
+The founder answered this plan's three questions on 20 Dec 2026:
+
+1. The Night colors in the table above are approved.
+2. The Admin Portal gets the Night look (step 3).
+3. Night never turns on by itself: no switching at sunset or with the phone's dark mode. The person chooses it.
