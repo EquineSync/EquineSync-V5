@@ -1,4 +1,4 @@
-// Menu labels follow Rian's title rules: a capital on the first letter of each word (17 Dec 2026, made a standing
+// Menu labels follow the title rules: a capital on the first letter of each word (17 Dec 2026, made a standing
 // rule 19 Dec), three words or fewer with "&" counted as a word (17 Dec), and the short joining words below kept
 // lowercase unless first or last (19 Dec, "Keep them lowercase"). Lead's ruling, 19 Dec: the check walks the menus
 // this file exports and builds, never a regex over its source; a word with no lowercase letter (AI, "&") passes as
