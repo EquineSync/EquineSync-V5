@@ -34,7 +34,6 @@ from __future__ import annotations
 
 import logging
 import uuid
-from contextlib import asynccontextmanager
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
@@ -411,36 +410,17 @@ async def apply_with_record(db, guard: Dict[str, Any], ops: Dict[str, Any], reco
     return True
 
 
-class NotStored(Exception):
-    """A correction and its record the store didn't take: raised out of the required_action block once its outcome row
-    is written, then answered 503 with ``detail`` (answered_if_not_stored)."""
-
-    def __init__(self, detail: Dict[str, str]):
-        super().__init__(detail["code"])
-        self.detail = detail
+def not_stored(act, error: Exception):
+    """A store error from a barn age correction's transaction, settled and worded as core.corrections.not_stored
+    says: failed and "wasn't saved", or, when the commit's answer was lost, uncertain and "may have been saved"."""
+    from core import corrections as records
+    return records.not_stored(act, error, not_saved=NOT_SAVED, unconfirmed=UNCONFIRMED, what="rider age correction")
 
 
-def not_stored(act, error: Exception) -> NotStored:
-    """A store error from a correction's transaction. Unless its commit's answer was lost (the driver's
-    UnknownTransactionCommitResult), the transaction ended unapplied: nothing was stored, so the outcome row says
-    ``failed`` and the answer "wasn't saved". A lost answer may have been applied: ``uncertain``, and the answer says
-    so. Logged with the error's class and code, never its message."""
-    name = f"{type(error).__name__} code={getattr(error, 'code', None)}"
-    if getattr(error, "has_error_label", lambda _label: False)("UnknownTransactionCommitResult"):
-        logger.error("rider age correction not confirmed (%s)", name)
-        return NotStored(UNCONFIRMED)
-    act.no_effect()
-    logger.error("rider age correction not saved (%s)", name)
-    return NotStored(NOT_SAVED)
-
-
-@asynccontextmanager
-async def answered_if_not_stored():
-    """Around a correction's required_action block: NotStored, raised out of it, is answered 503."""
-    try:
-        yield
-    except NotStored as failure:
-        raise HTTPException(503, failure.detail) from None
+def answered_if_not_stored():
+    """Around a correction's required_action block (core.corrections.answered_if_not_stored)."""
+    from core import corrections as records
+    return records.answered_if_not_stored()
 
 
 # --- EquineSync support's correction of a rider record (founder 23-1: "Support only") --------------------------------

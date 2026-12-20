@@ -21,8 +21,8 @@ One act is recorded under one kind, but two kinds may name one type of record: a
 (``dose``, dose C). A reader of what corrected a completion goes by the target, not the kind (the lead, #2165).
 
 ``audit_action_id`` names the audit row of the correction: for a kind with one audit row, that row's own id (a
-message, a care-task outcome); for a kind written under ``core.audit.required_action`` (a barn age), the action id its
-intent and outcome rows both carry (``metadata.action_id``).
+message, a care-task outcome); for a kind written under ``core.audit.required_action`` (a barn age, a date of birth),
+the action id its intent and outcome rows both carry (``metadata.action_id``).
 
 A reason is required, except for a message, whose author may leave it out today. The operator comes from the
 signed-in user, and the authority and the person acted for are checked as an audit context is (core.audit,
@@ -43,8 +43,9 @@ the retention job, as a hold keeps every record it names. No pass in the app rem
 is the sample-barn teardown script (scripts/sample_barn/teardown.py), which takes a whole sample barn, and with its
 messages and task completions their records (by ``target.barn_id``; ``CORRECTED_TYPES`` there, widened as each kind
 moves). A message correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b), and so do a
-care-task outcome's (core/care_task_outcomes.py, PR 3c) and a rider's barn age, on the barn's route and support's rider
-route (core/barn_age_corrections.py, PR 3d); no other kind does yet.
+care-task outcome's (core/care_task_outcomes.py, PR 3c), a rider's barn age, on the barn's route and support's rider
+route (core/barn_age_corrections.py, PR 3d), and an account's date of birth (core/birthdate_corrections.py, PR 3e); no
+other kind does yet.
 """
 from __future__ import annotations
 
@@ -54,6 +55,7 @@ import math
 import os
 import re
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
@@ -494,3 +496,39 @@ async def ensure_indexes(db) -> None:
                             name="correction_retry_key", partialFilterExpression={"retry_key": {"$type": "string"}})
     # The records a removed row takes with it (forget).
     await rows.create_index([("target.resource_type", 1), ("target.id", 1)], name="correction_target")
+
+
+# --- A correction and its record that a transaction didn't store (a kind under core.audit.required_action) ----------
+# Used by a barn age (PR 3d) and a date of birth (PR 3e), each with its own words.
+
+class NotStored(Exception):
+    """A correction and its record the store didn't take: raised out of the required_action block once its outcome row
+    is written, then answered 503 with ``detail`` (answered_if_not_stored)."""
+
+    def __init__(self, detail: Dict[str, str]):
+        super().__init__(detail["code"])
+        self.detail = detail
+
+
+def not_stored(act, error: Exception, *, not_saved: Dict[str, str], unconfirmed: Dict[str, str],
+               what: str) -> NotStored:
+    """A store error from a correction's transaction. Unless its commit's answer was lost (the driver's
+    UnknownTransactionCommitResult), the transaction ended unapplied: nothing was stored, so the outcome row says
+    ``failed`` and the answer is ``not_saved``. A lost answer may have been applied: ``uncertain``, and the answer is
+    ``unconfirmed``. Logged as ``what``, with the error's class and code, never its message."""
+    name = f"{type(error).__name__} code={getattr(error, 'code', None)}"
+    if getattr(error, "has_error_label", lambda _label: False)("UnknownTransactionCommitResult"):
+        logger.error("%s not confirmed (%s)", what, name)
+        return NotStored(unconfirmed)
+    act.no_effect()
+    logger.error("%s not saved (%s)", what, name)
+    return NotStored(not_saved)
+
+
+@asynccontextmanager
+async def answered_if_not_stored():
+    """Around a correction's required_action block: NotStored, raised out of it, is answered 503."""
+    try:
+        yield
+    except NotStored as failure:
+        raise HTTPException(503, failure.detail) from None
