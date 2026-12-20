@@ -2138,63 +2138,70 @@ def _report(rid, opened, *, closed=None, outcome=None, restored=None):
 
 
 COPY_MADE = "2026-12-01T00:00:00+00:00"   # mom's copy, made (and sent) before any of these reports
-WITHHOLDINGS = [
-    ("restored_then_withheld_again", [_report("r1", 2, closed=5, outcome="substantiated", restored=10),
-                                      _report("r2", 12)], 3, False),
-    ("closed_unsubstantiated", [_report("r1", 2, closed=5, outcome="unsubstantiated")], 3, False),
-    ("withdrawn", [_report("r1", 2, closed=5, outcome="withdrawn")], 3, False),
-    ("overlapping", [_report("r1", 2, closed=6, outcome="unsubstantiated"), _report("r2", 4)], 3, False),
-    ("between_two_withholdings", [_report("r1", 2, closed=5, outcome="substantiated", restored=10),
-                                  _report("r2", 12)], 11, True),
+WITHHOLDINGS = [   # (case, the reports when she signs, the reports at a later settle, the day she signs, counts)
+    ("restored_then_withheld_again", [_report("r1", 2)],
+     [_report("r1", 2, closed=5, outcome="substantiated", restored=10), _report("r2", 12)], 3, False),
+    ("closed_unsubstantiated", [_report("r1", 2)], [_report("r1", 2, closed=5, outcome="unsubstantiated")], 3, False),
+    ("withdrawn", [_report("r1", 2)], [_report("r1", 2, closed=5, outcome="withdrawn")], 3, False),
+    ("overlapping", [_report("r1", 2)], [_report("r1", 2, closed=6, outcome="unsubstantiated"), _report("r2", 4)], 3,
+     False),
+    ("between_two_withholdings", [_report("r1", 2, closed=5, outcome="substantiated", restored=10)],
+     [_report("r1", 2, closed=5, outcome="substantiated", restored=10), _report("r2", 12)], 11, True),
 ]
 
 
-@pytest.mark.parametrize("case, reports, signed_on, counts", WITHHOLDINGS, ids=[c[0] for c in WITHHOLDINGS])
+@pytest.mark.parametrize("case, when_signed, later, signed_on, counts", WITHHOLDINGS, ids=[c[0] for c in WITHHOLDINGS])
 def test_a_signature_made_under_any_withholding_never_counts_whatever_the_reports_say_later(  # noqa: F811
-        minor, case, reports, signed_on, counts):
+        minor, case, when_signed, later, signed_on, counts):
     # The independent review of 5dcc52bf..67f07952 on #2117, finding 1: the withholding start was read only from the
     # reports withholding the guardian now. So a signature made under a withholding that was later closed, withdrawn or
     # restored counted on the next settle, even with the guardian withheld again since. A signature is judged against
-    # every withholding period of the guardian for the student, at the time DocuSign says it was made.
+    # every withholding period of the guardian for the student, at the time DocuSign says it was made. Each case is
+    # settled as she signs, and again after the reports change (the independent review of round 5: a later settle, as
+    # a webhook for dad's copy runs one), and she is never told.
     async def scenario(db, as_):
         mom_copy = fanout.child_id("req-1", "mom")
         await db[REQUESTS].update_one({"id": mom_copy}, {"$set": {"created_at": COPY_MADE}})   # before the reports
-        at = f"2026-12-{signed_on:02d}T10:00:00+00:00"
-        if case == "restored_then_withheld_again":   # settled first while the first report still withholds her
-            await db.safeguarding_reports.insert_one({**reports[0], "status": "open", "closed_at": None,
-                                                      "outcome": None})
-            await sign_copy(db, "req-1", "mom", at)
-            assert fanout.CONSENT_FIELD not in await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-            await db.safeguarding_reports.delete_many({})
-        await db.safeguarding_reports.insert_many([dict(r) for r in reports])
-        if case == "restored_then_withheld_again":   # any later settle: here, as a webhook for dad's copy runs one
-            copy = await db[REQUESTS].find_one({"id": mom_copy}, {"_id": 0})
-            await fanout.settle(db, collection=REQUESTS, child=copy)
-        else:
-            await sign_copy(db, "req-1", "mom", at)
-        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-        mom = await db[REQUESTS].find_one({"id": mom_copy}, {"_id": 0})
-        if counts:
-            assert (parent.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "mom", parent
-        else:
-            assert fanout.CONSENT_FIELD not in parent, parent[fanout.CONSENT_FIELD]
-            assert mom[fanout.ROLE_FIELD] == fanout.NOT_COUNTED, mom
+
+        async def counted():
+            parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+            mom = await db[REQUESTS].find_one({"id": mom_copy}, {"_id": 0})
+            if counts:
+                assert (parent.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "mom", parent
+            else:
+                assert fanout.CONSENT_FIELD not in parent, parent[fanout.CONSENT_FIELD]
+                assert mom[fanout.ROLE_FIELD] == fanout.NOT_COUNTED, mom
+            assert await told_not_counted(db, "mom") == 0, case
+        await db.safeguarding_reports.insert_many([dict(r) for r in when_signed])
+        await sign_copy(db, "req-1", "mom", f"2026-12-{signed_on:02d}T10:00:00+00:00")
+        await counted()
+        await db.safeguarding_reports.delete_many({})
+        await db.safeguarding_reports.insert_many([dict(r) for r in later])
+        dad = await db[REQUESTS].find_one({"id": fanout.child_id("req-1", "dad")}, {"_id": 0})
+        await fanout.settle(db, collection=REQUESTS, child=dad)
+        await counted()
     minor(scenario, counted=False)
 
 
+@pytest.mark.parametrize("guardian", ["withheld", "not_withheld"])
 def test_a_withheld_guardians_copy_found_open_while_the_reports_cant_be_read_is_voided_once_they_can_be(  # noqa: F811
-        minor, ds, monkeypatch):
+        minor, ds, monkeypatch, guardian):
     # The independent review of 5dcc52bf..67f07952 on #2117, finding 3: a retry voids a withheld guardian's copy it
     # finds still open, but when who is withheld couldn't be read there, the copy was recorded open and nothing ever
-    # came back to it. It is marked now, and once the reports can be read and show the guardian withheld, the sweep
-    # voids it.
+    # came back to it. It is marked now; while the reports still can't be read it keeps the mark; once they can and
+    # show its guardian withheld, the sweep voids it with the neutral reason; a guardian not withheld only loses the
+    # mark (the independent review of round 5: each is checked here; another guardian counting first is
+    # test_a_withheld_copy_voided_as_another_guardian_counts_is_voided_with_the_neutral_reason).
     import sys
     from pymongo.errors import PyMongoError
 
     async def scenario(db, as_):
         from core import safeguarding
         new_id, copies = await unconfirmed_draft(as_, db, ds)
-        await withhold(db, "mom", since="2026-12-16T08:00:00+00:00")
+        if guardian == "withheld":
+            await withhold(db, "mom", since="2026-12-16T08:00:00+00:00")
+        else:
+            await revoke(db, "mom")   # looked up only, as not verified now, but withheld by nothing
         found_at_docusign(ds, copies["mom"], "env-mom")   # sent, and still open
         real = safeguarding.guardian_notice_exceptions
 
@@ -2208,12 +2215,33 @@ def test_a_withheld_guardians_copy_found_open_while_the_reports_cant_be_read_is_
         monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", real)
         mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
         assert mom["provider_envelope_id"] == "env-mom" and "env-mom" not in minor.voided, mom   # not voided yet
-        earlier = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
-        await db[REQUESTS].update_one({"id": copies["mom"]["id"]}, {"$set": {f"{fanout.WITHHELD_CHECK}.at": earlier}})
-        await fanout.sweep_pending_voids(db, collection=REQUESTS)
-        mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
-        assert (mom.get(fanout.VOID_FIELD) or {}).get("state") == "voided" and "env-mom" in minor.voided, mom
+        assert mom[fanout.WITHHELD_CHECK]["state"] == "unread", mom
+
+        async def sweep_later():
+            earlier = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+            await db[REQUESTS].update_one({"id": copies["mom"]["id"]},
+                                          {"$set": {f"{fanout.WITHHELD_CHECK}.at": earlier}})
+            await fanout.sweep_pending_voids(db, collection=REQUESTS)
+            return earlier, await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
+
+        async def unreadable(*args, **kwargs):
+            raise PyMongoError("the reports couldn't be read")
+        real_periods, real_now = safeguarding.guardian_notice_exception_periods, safeguarding.guardians_withheld_now
+        monkeypatch.setattr(safeguarding, "guardian_notice_exception_periods", unreadable)
+        monkeypatch.setattr(safeguarding, "guardians_withheld_now", unreadable)
+        earlier, mom = await sweep_later()   # still unreadable: it keeps its mark, checked again later
+        assert mom[fanout.WITHHELD_CHECK]["state"] == "unread" and mom[fanout.WITHHELD_CHECK]["at"] > earlier, mom
+        assert fanout.VOID_FIELD not in mom and "env-mom" not in minor.voided, mom
+        monkeypatch.setattr(safeguarding, "guardian_notice_exception_periods", real_periods)
+        monkeypatch.setattr(safeguarding, "guardians_withheld_now", real_now)
+        _, mom = await sweep_later()
         assert fanout.WITHHELD_CHECK not in mom, mom
+        if guardian == "withheld":
+            assert (mom.get(fanout.VOID_FIELD) or {}).get("state") == "voided" and "env-mom" in minor.voided, mom
+            assert minor.void_reasons["env-mom"] == fanout.WITHHELD_VOID_REASON, minor.void_reasons
+        else:   # only loses the mark
+            assert fanout.VOID_FIELD not in mom and "env-mom" not in minor.voided, mom
+            assert mom["local_status"] not in fanout.TERMINAL, mom
         assert "mom" not in await told_sent(db, new_id)
     minor(scenario)
 
