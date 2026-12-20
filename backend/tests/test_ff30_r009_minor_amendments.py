@@ -2303,3 +2303,34 @@ def test_a_guardian_whose_signature_fell_in_a_withholding_is_never_told_and_staf
             "signed_without_current_guardian_link", True), parent   # staff decide, as for any copy not counted
         assert await told_not_counted(db, "mom") == 0
     minor(scenario, counted=False)
+
+
+def test_a_withheld_copy_voided_as_another_guardian_counts_is_voided_with_the_neutral_reason(minor, ds,  # noqa: F811
+                                                                                            monkeypatch):
+    # The independent review of round 5 on #2117, finding 3: a withheld guardian's copy, found open while the reports
+    # couldn't be read, was marked for its neutral void in the same settle that recorded dad's consent, but voided from
+    # the copies as read before that mark, so DocuSign told her "Another guardian signed this agreement.".
+    import sys
+    from pymongo.errors import PyMongoError
+
+    async def scenario(db, as_):
+        from core import safeguarding
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        await withhold(db, "mom", since="2026-12-16T08:00:00+00:00")
+        found_at_docusign(ds, copies["mom"], "env-mom")
+        real = safeguarding.guardian_notice_exceptions
+
+        async def unreadable_for_the_lookup(*args, **kwargs):
+            if sys._getframe(1).f_code.co_name == "fan_out":
+                raise PyMongoError("the reports couldn't be read")
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable_for_the_lookup)
+        assert (await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
+                                                json={})).status_code == 200
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", real)
+        assert (await db[REQUESTS].find_one({"id": copies["mom"]["id"]}))[fanout.WITHHELD_CHECK]["state"] == "unread"
+        await sign_copy(db, new_id, "dad", datetime.now(timezone.utc).isoformat())   # before the sweep comes back
+        parent = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert (parent.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "dad", parent
+        assert minor.void_reasons.get("env-mom") == fanout.WITHHELD_VOID_REASON, minor.void_reasons
+    minor(scenario)

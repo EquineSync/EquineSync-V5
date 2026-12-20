@@ -620,7 +620,8 @@ async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]
     from datetime import timedelta
     now = datetime.now(timezone.utc)
     stale = (now - timedelta(seconds=VOID_STALE_AFTER_SECONDS)).isoformat()
-    claimed = await db[collection].update_one(
+    from pymongo import ReturnDocument
+    claimed = await db[collection].find_one_and_update(
         {"id": row["id"], "barn_id": row["barn_id"],
          "$or": [{f"{VOID_FIELD}.state": {"$in": [None, "pending"]}},
                  # a failed void is retried no sooner than the back-off, however many events arrive
@@ -628,9 +629,13 @@ async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]
                   f"{VOID_FIELD}.at": {"$lt": (now - timedelta(seconds=VOID_BACKOFF_SECONDS)).isoformat()}},
                  {f"{VOID_FIELD}.state": "voiding", f"{VOID_FIELD}.at": {"$lt": stale}}]},
         {"$set": {f"{VOID_FIELD}.state": "voiding", f"{VOID_FIELD}.at": now.isoformat()},
-         "$inc": {f"{VOID_FIELD}.attempts": 1}})
-    if claimed.modified_count != 1:
+         "$inc": {f"{VOID_FIELD}.attempts": 1}},
+        projection={"_id": 0, VOID_FIELD: 1}, return_document=ReturnDocument.AFTER)
+    if claimed is None:
         return  # another settle is voiding it, or it is done
+    # The reason DocuSign shows the recipient, read with the claim, never from the caller's earlier read of the copy: a
+    # withheld guardian's copy marked since then is voided neutrally (the independent review of round 5, finding 3).
+    neutral = (claimed.get(VOID_FIELD) or {}).get("why") == WITHHELD_VOID
     outcome = "void_failed"
     for delay in (0.0, *VOID_RETRY_DELAYS):
         if delay:
@@ -638,8 +643,7 @@ async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]
         try:
             outcome = await asyncio.to_thread(
                 envelopes.void_envelope, env, row["provider_envelope_id"],
-                reason=WITHHELD_VOID_REASON if (row.get(VOID_FIELD) or {}).get("why") == WITHHELD_VOID
-                else "Another guardian signed this agreement.")
+                reason=WITHHELD_VOID_REASON if neutral else "Another guardian signed this agreement.")
             break
         except Exception:  # noqa: BLE001 - retried below, then by the sweep
             log.warning("voiding guardian envelope for %s failed", row["id"])
