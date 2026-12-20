@@ -144,9 +144,15 @@ def test_with_both_switches_on_a_correction_writes_its_record_from_the_claim_and
             "operator": {"user_id": "groom-1", "role": "groom", "platform_role": None},
             "authority": {"kind": "self", "ref": "groom-1"}, "at": record["at"], "correlation_id": None,
             "retry_key": claim["_id"], "audit_action_id": outcomes.audit_row_id(claim["_id"])}
-        # Copied from the claim, which is as before: the same before, after and reason.
-        assert (record["before"], record["after"], record["reason"]["text"]) == (
-            claim["before"], claim["after"], claim["reason"])
+        # Copied from the claim: the same before, after and reason, and the correction's own time.
+        assert (record["before"], record["after"], record["reason"]["text"], record["at"]) == (
+            claim["before"], claim["after"], claim["reason"], claim["corrected_at"])
+        # The claim keeps what allowed it, for a resend; no answer shows it.
+        assert claim[outcomes.RECORD_BASIS] == {"authority": {"kind": "self", "ref": "groom-1"}, "role": "groom",
+                                                "platform_role": None}
+        assert outcomes.RECORD_BASIS not in r.json()["correction"]
+        listed = await as_(GROOM).get("/api/tasks/task-feed/outcome-corrections")
+        assert [outcomes.RECORD_BASIS in item for item in listed.json()["items"]] == [False]
         assert (await _completion(db, cid))["outcome"] == "partial"
         # The audit row is written after the change, under the id the record names, and names the record.
         [row] = await _audit_rows(db)
@@ -183,11 +189,14 @@ def test_with_either_switch_off_a_correction_is_as_before_with_no_record(world, 
             return real_insert(self, *args, **kwargs)
         monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
         monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", insert_one)
+        built = []
+        monkeypatch.setattr(corrections, "build", lambda **kwargs: built.append(kwargs))
         r = await _correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic")
         again = await _correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic")
         assert (r.status_code, again.status_code) == (200, 200), r.text
         assert r.json()["task_status"] == "skipped" and again.json()["replayed"] is True
-        assert corrections.COLLECTION not in touched
+        assert corrections.COLLECTION not in touched and built == []
+        assert outcomes.RECORD_BASIS not in await _claim(db)   # the claim row as before
         assert await db[corrections.COLLECTION].count_documents({}) == 0
         [call] = [c for c in calls if c["action"] == "care.task_outcome.corrected"]
         assert call["context"] is None and call["row_id"] is None
@@ -326,6 +335,150 @@ def test_a_correction_that_ends_in_conflict_takes_its_record_with_it(world, monk
         assert r.status_code == 409 and r.json()["detail"]["code"] == "care_correction_conflict"
         assert (await _claim(db))["state"] == "conflict"
         assert await db[corrections.COLLECTION].count_documents({}) == 0 and not await _audit_rows(db)
+        again = await _correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic")
+        assert again.status_code == 409 and await db[corrections.COLLECTION].count_documents({}) == 0
+    world(scenario)
+
+
+def test_a_correction_that_meets_another_closing_outcome_takes_its_record_with_it(world, monkeypatch):
+    """The other conflict: a partial corrected to done while another outcome closed the task meanwhile meets the
+    one-closing-completion index (409 ``care_correction_task_closed``), and its record goes."""
+    _features(monkeypatch, BOTH)
+    real_write = corrections.write
+
+    async def another_closes_it(db, row, **kwargs):
+        stored = await real_write(db, row, **kwargs)
+        await db.task_completions.insert_one({
+            "id": "c-other", "task_id": "task-feed", "barn_id": "barn-1", "tenant_id": "default", "outcome": "done",
+            "completed_by_user_id": "manager-1", "voided": False, outcomes.CLAIM_FIELD: "task-feed"})
+        return stored
+    monkeypatch.setattr(corrections, "write", another_closes_it)
+
+    async def scenario(db, as_, calls):
+        pid = await _complete(db, "task-feed", "groom-partial-1", "partial", notes="Half")
+        r = await _correct(as_(GROOM), "task-feed", pid, "done", reason="It was all done")
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "care_correction_task_closed"
+        assert (await _claim(db))["state"] == "conflict"
+        assert await db[corrections.COLLECTION].count_documents({}) == 0
+    world(scenario)
+
+
+@pytest.mark.parametrize("value", [None, "audit_context"])
+def test_with_a_switch_off_a_conflict_reads_and_removes_no_record(world, monkeypatch, value):
+    _features(monkeypatch, value)
+    real_record = outcomes._record_the_claim
+
+    async def someone_else_changes_it(db, task, row, user, is_lead):
+        await real_record(db, task, row, user, is_lead)
+        await db.task_completions.update_one({"id": row["completion_id"]}, {"$set": {"outcome": "refused"}})
+    monkeypatch.setattr(outcomes, "_record_the_claim", someone_else_changes_it)
+
+    async def scenario(db, as_, calls):
+        cid = await _complete(db, "task-feed", "groom-done-1", "done")
+        from motor.motor_asyncio import AsyncIOMotorCollection
+        touched, real_delete = [], AsyncIOMotorCollection.delete_one
+
+        def delete_one(self, *args, **kwargs):
+            touched.append(self.name)
+            return real_delete(self, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "delete_one", delete_one)
+        r = await _correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic")
+        assert r.status_code == 409 and corrections.COLLECTION not in touched
+    world(scenario)
+
+
+def test_each_correction_of_one_completion_writes_its_own_record(world, monkeypatch):
+    _features(monkeypatch, BOTH)
+
+    async def scenario(db, as_, calls):
+        cid = await _complete(db, "task-feed", "groom-done-1", "done")
+        first = await _correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic")
+        second = await _correct(as_(MANAGER), "task-feed", cid, "done", reason="Vet visit was the day before",
+                                ccid="fix-000002")
+        assert (first.status_code, second.status_code) == (200, 200), second.text
+        records = await _records(db)
+        assert [(r["before"]["outcome"], r["after"]["outcome"]) for r in records] == [("done", "skipped"),
+                                                                                      ("skipped", "done")]
+        assert len({r["retry_key"] for r in records}) == 2
+        assert [row["id"] for row in await _audit_rows(db)] == [r["audit_action_id"] for r in records]
+    world(scenario)
+
+
+def test_a_resume_after_the_author_s_role_changed_finishes_with_the_first_record(world, monkeypatch):
+    """The record is looked for before one is built: a resume by the same author, whose role changed meanwhile, finds
+    the stored record and finishes the change, rather than building one that would differ from it."""
+    _features(monkeypatch, BOTH)
+    real_settle = outcomes._settle_status
+    tries = []
+
+    async def dies_once(*args, **kwargs):
+        tries.append(True)
+        if len(tries) == 1:
+            raise RuntimeError("process died")
+        return await real_settle(*args, **kwargs)
+    monkeypatch.setattr(outcomes, "_settle_status", dies_once)
+
+    async def scenario(db, as_, calls):
+        cid = await _complete(db, "task-feed", "groom-done-1", "done")
+        r = await _answered(_correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic"))
+        assert r.status_code != 200
+        [record] = await _records(db)
+        promoted = {**GROOM, "role": "barn_manager"}
+        again = await _correct(as_(promoted), "task-feed", cid, "skipped", reason="Horse was at the vet clinic")
+        assert again.status_code == 200, again.text
+        assert await _records(db) == [record] and record["operator"]["role"] == "groom"
+    world(scenario)
+
+
+def test_an_audit_row_written_twice_is_stored_once_under_the_id_its_record_names(world, monkeypatch):
+    """The route audits before it marks the claim audited, so a failure between the two repeats the row; with the
+    record on, the repeat is stored under the same id, once."""
+    _features(monkeypatch, BOTH)
+    real_mark = outcomes.mark_audited
+    marks = []
+
+    async def mark_fails_once(db, key):
+        marks.append(key)
+        if len(marks) == 1:
+            raise RuntimeError("process died")
+        return await real_mark(db, key)
+    monkeypatch.setattr(outcomes, "mark_audited", mark_fails_once)
+
+    async def scenario(db, as_, calls):
+        cid = await _complete(db, "task-feed", "groom-done-1", "done")
+        r = await _answered(_correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic"))
+        assert r.status_code != 200
+        again = await _correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic")
+        assert again.status_code == 200 and again.json()["replayed"] is True
+        [record] = await _records(db)
+        assert len([c for c in calls if c["action"] == "care.task_outcome.corrected"]) == 2
+        assert [row["id"] for row in await _audit_rows(db)] == [record["audit_action_id"]]
+    world(scenario)
+
+
+def test_a_record_that_cannot_be_read_for_the_audit_row_leaves_the_row_under_its_id(world, monkeypatch):
+    """The change is made; the audit row's read of the record fails. The row is still written, under the id the record
+    names, without the context that would name it, and the correction is answered as made."""
+    _features(monkeypatch, BOTH)
+
+    async def scenario(db, as_, calls):
+        cid = await _complete(db, "task-feed", "groom-done-1", "done")
+        from motor.motor_asyncio import AsyncIOMotorCollection
+        real_find, reads = AsyncIOMotorCollection.find_one, []
+
+        def find_one(self, *args, **kwargs):
+            if self.name == corrections.COLLECTION:
+                reads.append(True)
+                if len(reads) == 2:   # the first is the attempt's own, before the change
+                    raise PyMongoError("synthetic: the store can't be read")
+            return real_find(self, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+        r = await _correct(as_(GROOM), "task-feed", cid, "skipped", reason="Horse was at the vet clinic")
+        assert r.status_code == 200, r.text
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", real_find)
+        [record] = await _records(db)
+        [row] = await _audit_rows(db)
+        assert row["id"] == record["audit_action_id"] and "context" not in row
     world(scenario)
 
 
@@ -340,10 +493,24 @@ def test_two_attempts_of_one_correction_at_once_store_one_record(world, monkeypa
         row = {"id": key, "task_id": "task-feed", "barn_id": "barn-1", "completion_id": cid,
                "before": {"outcome": "done", outcomes.PROGRESS_FIELD: False},
                "after": {"outcome": "skipped", outcomes.PROGRESS_FIELD: False}, "reason": "Horse was away"}
+        row["corrected_at"] = "2026-12-20T10:00:00+00:00"
+        real_read, reads = outcomes._record_of, []
+
+        async def both_miss(db_, row_):
+            reads.append(True)
+            return None if len(reads) <= 2 else await real_read(db_, row_)   # both attempts find none
+        monkeypatch.setattr(outcomes, "_record_of", both_miss)
+        real_first, firsts = corrections._first_of_retry, []
+
+        async def first_of_retry(*args, **kwargs):
+            firsts.append(True)
+            return await real_first(*args, **kwargs)
+        monkeypatch.setattr(corrections, "_first_of_retry", first_of_retry)
         await asyncio.gather(outcomes._record_the_claim(db, task, row, GROOM, False),
                              outcomes._record_the_claim(db, task, row, GROOM, False))
         [record] = await _records(db)
         assert record["retry_key"] == key and record["audit_action_id"] == outcomes.audit_row_id(key)
+        assert firsts == [True]   # the second met the first's retry key and took it as its own
     world(scenario)
 
 
@@ -406,4 +573,127 @@ def test_a_store_that_cannot_be_read_for_the_record_refuses_the_attempt(world, m
         assert r.status_code == 503 and r.json()["detail"]["code"] == "correction_record_unavailable"
         monkeypatch.setattr(AsyncIOMotorCollection, "find_one", real_find)
         assert await _completion(db, cid) == before and (await _claim(db))["state"] == "applying"
+    world(scenario)
+
+
+def test_a_resend_after_the_author_s_role_changed_records_the_check_that_passed(world, monkeypatch):
+    """The claim keeps what allowed the correction when it was made. A trainer's first attempt stores the claim but not
+    the record (503); the trainer is then a groom, and the resend's record still says a trainer was allowed by their
+    role, as the check that passed did."""
+    _features(monkeypatch, BOTH)
+    real_insert = corrections._insert
+    tries = []
+
+    async def store_fails_once(db, row, session):
+        tries.append(row["id"])
+        if len(tries) == 1:
+            raise corrections.CorrectionRecordUnavailable()
+        return await real_insert(db, row, session)
+    monkeypatch.setattr(corrections, "_insert", store_fails_once)
+
+    async def scenario(db, as_, calls):
+        cid = await _complete(db, "task-feed", "groom-done-1", "done")
+        r = await _correct(as_(TRAINER), "task-feed", cid, "skipped", reason="Horse was at the vet clinic")
+        assert r.status_code == 503
+        demoted = {**TRAINER, "role": "groom"}
+        again = await _correct(as_(demoted), "task-feed", cid, "skipped", reason="Horse was at the vet clinic")
+        assert again.status_code == 200, again.text
+        [record] = await _records(db)
+        assert record["authority"] == {"kind": "barn_role", "ref": "trainer"}
+        assert record["operator"] == {"user_id": "trainer-1", "role": "trainer", "platform_role": None}
+    world(scenario)
+
+
+def test_a_record_another_attempt_stored_meanwhile_is_taken_as_this_one_s(world, monkeypatch):
+    """A claim made with a switch off carries no basis, so two attempts by one author whose role changed between them
+    build different records under one retry key. The second meets the first's (409 retry key reused) and takes it as
+    the claim's own record, since the key names this one correction."""
+    _features(monkeypatch, BOTH)
+
+    async def scenario(db, as_, calls):
+        cid = await _complete(db, "task-feed", "groom-done-1", "done")
+        task = await db.tasks.find_one({"id": "task-feed"}, {"_id": 0})
+        key = outcomes.correction_key("task-feed", "barn-1", "groom-1", "fix-000001")
+        row = {"id": key, "task_id": "task-feed", "barn_id": "barn-1", "completion_id": cid,
+               "before": {"outcome": "done", outcomes.PROGRESS_FIELD: False},
+               "after": {"outcome": "skipped", outcomes.PROGRESS_FIELD: False}, "reason": "Horse was away",
+               "corrected_at": "2026-12-20T10:00:00+00:00"}
+        await outcomes._record_the_claim(db, task, row, GROOM, False)
+        real_read, reads = outcomes._record_of, []
+
+        async def misses_once(db_, row_):
+            reads.append(True)
+            return None if len(reads) == 1 else await real_read(db_, row_)
+        monkeypatch.setattr(outcomes, "_record_of", misses_once)
+        await outcomes._record_the_claim(db, task, row, {**GROOM, "role": "barn_manager"}, True)
+        [record] = await _records(db)
+        assert record["operator"]["role"] == "groom"
+    world(scenario)
+
+
+def test_a_conflict_after_a_resend_applied_the_correction_keeps_its_record(world, monkeypatch):
+    """An attempt that meets another closing outcome marks its claim conflicted only while it is still applying; when
+    a resend of the same correction applied it meanwhile, the claim says applied and the record stays."""
+    _features(monkeypatch, BOTH)
+    real_write = corrections.write
+
+    async def a_resend_finishes_it_then_another_closes(db, row, **kwargs):
+        stored = await real_write(db, row, **kwargs)
+        await db[outcomes.CORRECTIONS].update_one({"_id": row["retry_key"]}, {"$set": {"state": "applied"}})
+        await db.task_completions.insert_one({
+            "id": "c-other", "task_id": "task-feed", "barn_id": "barn-1", "tenant_id": "default", "outcome": "done",
+            "completed_by_user_id": "manager-1", "voided": False, outcomes.CLAIM_FIELD: "task-feed"})
+        return stored
+    monkeypatch.setattr(corrections, "write", a_resend_finishes_it_then_another_closes)
+
+    async def scenario(db, as_, calls):
+        pid = await _complete(db, "task-feed", "groom-partial-1", "partial", notes="Half")
+        r = await _correct(as_(GROOM), "task-feed", pid, "done", reason="It was all done")
+        assert r.status_code == 409
+        assert (await _claim(db))["state"] == "applied"
+        assert await db[corrections.COLLECTION].count_documents({}) == 1
+    world(scenario)
+
+
+def test_a_conflicted_claim_whose_change_is_on_the_completion_keeps_its_record(world, monkeypatch):
+    """The record goes only when the change isn't on the completion: one that is (a resend applied it) stays, even if
+    the claim was marked conflicted."""
+    _features(monkeypatch, BOTH)
+
+    async def scenario(db, as_, calls):
+        cid = await _complete(db, "task-feed", "groom-done-1", "done")
+        key = outcomes.correction_key("task-feed", "barn-1", "groom-1", "fix-000001")
+        row = {"id": key, "barn_id": "barn-1", "completion_id": cid}
+        await db[corrections.COLLECTION].insert_one({"id": "cr-1", "kind": KIND, "retry_key": key,
+                                                     "target": {"resource_type": "task_completion", "id": cid}})
+        await db.task_completions.update_one({"id": cid}, {"$set": {"correction_ids": [key]}})
+        await outcomes._forget_the_claim(db, row)
+        assert await db[corrections.COLLECTION].count_documents({}) == 1
+        await db.task_completions.update_one({"id": cid}, {"$set": {"correction_ids": []}})
+        await outcomes._forget_the_claim(db, row)
+        assert await db[corrections.COLLECTION].count_documents({}) == 0
+    world(scenario)
+
+
+@pytest.mark.parametrize("who, authority", [
+    (MANAGER, {"kind": "barn_role", "ref": "barn_manager"}),
+    (GROOM, {"kind": "self", "ref": "groom-1"}),
+])
+def test_a_dose_s_correction_through_the_route_names_what_allowed_it(world, monkeypatch, who, authority):
+    """Founder C59 on a medication task: barn management at any time, or the person who recorded it within the day."""
+    _features(monkeypatch, BOTH)
+
+    async def scenario(db, as_, calls):
+        from datetime import datetime, timezone
+        await db.task_completions.insert_one({
+            "id": "c-med", "task_id": "task-med", "barn_id": "barn-1", "tenant_id": "default", "outcome": "done",
+            "completed_by_user_id": "groom-1", "server_received_at": datetime.now(timezone.utc).isoformat(),
+            "voided": False})
+        r = await _correct(as_(who), "task-med", "c-med", "skipped", reason="The dose was not given")
+        assert r.status_code == 200, r.text
+        [record] = await _records(db)
+        assert record["authority"] == authority
+        refused = await _correct(as_(TRAINER), "task-med", "c-med", "refused", reason="He would not take it",
+                                 ccid="fix-000002")
+        assert refused.status_code == 403 and len(await _records(db)) == 1
     world(scenario)
