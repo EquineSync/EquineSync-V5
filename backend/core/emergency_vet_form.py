@@ -27,7 +27,6 @@ NOT_AN_OWNER = {"code": "authorization_subject_not_owner",
 # The paperwork review's reasons for a horse with no form that counts (core/paperwork_review).
 FROM_AN_EARLIER_OWNERSHIP = "form_from_an_earlier_ownership"
 NAMES_NO_HORSE = "form_names_no_horse"
-OWNS_NO_HORSE_HERE = "owns_no_horse_here"
 
 
 def _live(barn_id: str) -> Dict[str, Any]:

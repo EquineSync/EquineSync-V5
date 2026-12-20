@@ -233,15 +233,12 @@ def match_by_horse(current: List[Dict[str, Any]], requests: List[Dict[str, Any]]
                    barn_renewal_days: Optional[int] = None) -> Dict[str, Any]:
     """#1588: the emergency veterinary care authorization covers one horse in one ownership period
     (core/emergency_vet_form). Each horse the member owns here is matched on its own forms by the same rules as any
-    requirement; the item takes the first horse's finding that is furthest from a match, and cites every request."""
+    requirement; the item takes the first horse's finding that is furthest from a match, and cites every request.
+    ``horses`` is never empty: a member who owns no current horse here has no item for this form (``review``)."""
     from core import emergency_vet_form as form
     cited = match(current, requests, versions, minor_status, now, barn_renewal_days=barn_renewal_days)
     item = {k: v for k, v in cited.items()
             if k not in ("finding", "reason", "uncertain", "uncertainty_messages", "superseded_versions")}
-    if not horses:
-        base = match(current, [], versions, minor_status, now, barn_renewal_days=barn_renewal_days)
-        return {**item, "uncertain": base["uncertain"], "finding": "unsettled", "reason": form.OWNS_NO_HORSE_HERE,
-                "horses": []}
     done = [r for r in requests if _status(r) == "completed"]
     per = []
     for horse in horses:
@@ -333,6 +330,8 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
                 r, subject_user_id=subject_user_id, bound_student_profile_id=bound_profile)]
         if key == emergency_vet_form.DOCUMENT_TYPE:
             horses = await emergency_vet_form.owned_horses(db, barn_id=barn_id, user_id=subject_user_id)
+            if not horses:
+                continue   # nothing for the form to authorize, and the create route refuses one: no item
             items.append(match_by_horse(required[key], mine, versions, minor_status, clock, horses,
                                         barn_renewal_days=renewal_days))
             continue

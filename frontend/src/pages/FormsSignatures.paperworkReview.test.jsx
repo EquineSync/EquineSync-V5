@@ -296,16 +296,3 @@ test("the emergency vet authorization lists each horse the member owns with its 
   expect(dasher.getByText("The horse has changed owners since this was signed. Send a new one.")).toBeVisible();
   expect(echo.getByText("Signed before forms named a horse. Send a new one.")).toBeVisible();
 });
-
-test("a member who owns no horse here is told the form covers no horse", async () => {
-  wire(async () => ({ data: { ...review, items: [{
-    document_type: "emergency_vet_authorization", display_name: "Emergency vet authorization",
-    template: { id: "vet-template", version: 1 }, finding: "unsettled", reason: "owns_no_horse_here",
-    uncertain: [], sources: [{ kind: "document_template", id: "vet-template", version: 1 }], horses: [],
-  }] } }));
-  render(<FormsSignatures />);
-  requestReview(subject);
-  expect(await screen.findByText("The member owns no current horse at this barn, so this form covers no horse."))
-    .toBeVisible();
-  expect(screen.queryByRole("list", { name: "Horses" })).toBeNull();
-});

@@ -266,13 +266,20 @@ def test_a_carried_period_still_counts(on_mongo):
     {"archived_at": "2026-11-15T00:00:00+00:00"},
     {"owner_id": "owner-2"},
 ])
-def test_a_member_who_owns_no_current_horse_here_is_unsettled(on_mongo, elsewhere):
+def test_a_member_who_owns_no_current_horse_here_has_no_emergency_form_item(on_mongo, elsewhere):
+    """The form has nothing to authorize for them, and the create route refuses one: no item, so nothing unsettled
+    that no form could clear. Once they own a horse here, the item is back, as a gap until a form counts."""
     async def scenario(db):
         if elsewhere:
             await db.horses.insert_one(horse("h1", "Comet", **elsewhere))
         await db.document_requests.insert_one(form("r1", authorization_horse_id="h1", owner_period=PERIOD))
+        result = await pr.review(db, barn_id="barn", subject_user_id=MEMBER, now=NOW)
+        assert all(item["document_type"] != EMERGENCY for item in result["items"])
+        assert result["summary"]["required"] == len(result["items"])
+        await db.horses.insert_one(horse("h-new", "Nova"))
         item = await vet_item(db)
-        assert (item["finding"], item["reason"], item["horses"]) == ("unsettled", "owns_no_horse_here", [])
+        assert (item["finding"], item["reason"]) == ("gap", "no_request")
+        assert [h["horse_id"] for h in item["horses"]] == ["h-new"]
     on_mongo(scenario)
 
 

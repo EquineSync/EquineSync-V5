@@ -40,7 +40,6 @@ const MESSAGES = {
   // #1588: the emergency veterinary care authorization covers one horse in one ownership period.
   form_from_an_earlier_ownership: "The horse has changed owners since this was signed. Send a new one.",
   form_names_no_horse: "Signed before forms named a horse. Send a new one.",
-  owns_no_horse_here: "The member owns no current horse at this barn, so this form covers no horse.",
 };
 
 const words = value => String(value ?? "").replaceAll("_", " ");
