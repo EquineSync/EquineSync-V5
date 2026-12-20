@@ -29,7 +29,8 @@ test("the check itself catches both mistakes", () => {
 
 test("every title and button label is in Title Case", () => {
   expect(names.TITLES).toEqual([names.OPEN_CHAT_LABEL, names.CHAT_TITLE, names.REPORT_ANSWER_LABEL,
-    names.MOVE_TO_LEFT_LABEL, names.MOVE_TO_RIGHT_LABEL]);
+    names.MOVE_TO_LEFT_LABEL, names.MOVE_TO_RIGHT_LABEL, names.ASK_LABEL, names.SEND_REPORT_LABEL, names.CANCEL_LABEL,
+    names.CLOSE_CHAT_LABEL, names.CHOOSE_PLAN_LABEL]);
   expect(names.TITLES.flatMap(caseProblems)).toEqual([]);
 });
 
@@ -40,4 +41,5 @@ test("each name is set in this one file", () => {
   expect(names.REPORT_ANSWER_LABEL).toBe("Report This Answer");
   expect(names.MOVE_TO_LEFT_LABEL).toBe("Move to Left Side");
   expect(names.MOVE_TO_RIGHT_LABEL).toBe("Move to Right Side");
+  expect(names.CHOOSE_PLAN_LABEL).toBe("Choose a Plan");
 });

@@ -1,0 +1,215 @@
+// The in-app AI assistant's chat: the questions and answers of one open conversation, the box to ask in, and Report
+// This Answer under each answer. Used by the side panel (AssistantPanel.jsx) and the chat's page (pages/AskStead.jsx).
+//
+// The conversation lives in this component's memory only: nothing is written to the browser's storage, nothing is
+// queued, and it is gone when the chat closes, the page changes, or the session ends (sealRecovery clears it, so a
+// session ended in another tab leaves nothing on screen). Each question goes with the turns before it that fit the
+// server's caps (conversation.js). A report sends that conversation and the answer; the server keeps the report.
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { useAuth } from "../../context/AuthContext";
+import { registerRecoveryLifecycle } from "../../lib/recoveryLifecycle";
+import { fmtTime } from "../../lib/api";
+import { useAssistantAvailability } from "./AssistantAvailability";
+import { askQuestion, PLAN_PATH, refusalOf, reportAnswer } from "./assistantApi";
+import { earlierFor, MAX_QUESTION_CHARS, REPORT_MAX_NOTE_CHARS, reportFor, sourceLinks } from "./conversation";
+import {
+  ASK_LABEL, ASSISTANT_NAME, CANCEL_LABEL, CHOOSE_PLAN_LABEL, REPORT_ANSWER_LABEL, SEND_REPORT_LABEL,
+} from "./assistantNames";
+
+export const INTRO = "Ask about your barn's feed plans and lessons. This conversation is kept only while the chat is open.";
+export const REPORT_INTRO = "This answer and the conversation before it are sent to EquineSync to check, and kept for 30 days.";
+export const REPORTED = "Thank you. This answer was reported.";
+export const WITHHELD = "Some records about young riders were left out of this answer.";
+export const ASKING = "Asking…";
+export const DAY_USED = "Today's questions are used up.";
+
+const FOCUS = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-navy";
+// A button that reads as a link: underlined words, the full 44px touch height (WCAG 2.5.8 asks 24; the app uses 44).
+const LINK_BUTTON = `min-h-[44px] rounded-lg text-sm text-equine-ink underline disabled:opacity-50 ${FOCUS}`;
+
+let nextId = 0;
+const newId = () => `turn-${(nextId += 1)}`;
+
+function leftWords({ status, left, mayAsk, resetsAt }) {
+  if (status !== "ready") return "";
+  if (!mayAsk) {
+    const time = resetsAt ? fmtTime(resetsAt) : "";
+    return time && time !== "—" ? `${DAY_USED} The daily reset is at ${time}.` : DAY_USED;
+  }
+  return left === 1 ? "1 question left today." : `${left} questions left today.`;
+}
+
+function Sources({ sources, role }) {
+  const links = sourceLinks(sources, role);
+  if (!links.length) return null;
+  return (
+    <div className="mt-2 text-sm text-equine-inkMuted" data-testid="assistant-sources">
+      <span>Read from: </span>
+      {links.map((link, index) => (
+        <React.Fragment key={link.key}>
+          {index > 0 && ", "}
+          {link.to
+            ? <Link to={link.to} className="underline text-equine-ink">{link.label}</Link>
+            : <span>{link.label}</span>}
+        </React.Fragment>
+      ))}
+    </div>
+  );
+}
+
+function ReportControl({ turn, onChange }) {
+  const noteId = useId();
+  const report = turn.report || { state: "idle" };
+  const send = async () => {
+    onChange({ ...report, state: "sending", error: null });
+    try {
+      await reportAnswer(reportFor({ sent: turn.sent, answer: turn.text, note: report.note }));
+      onChange({ state: "sent" });
+    } catch (error) {
+      onChange({ ...report, state: "open", error: refusalOf(error).message });
+    }
+  };
+  if (report.state === "sent") {
+    return <p className="mt-2 text-sm text-equine-inkMuted" role="status" data-testid="assistant-reported">{REPORTED}</p>;
+  }
+  if (report.state === "idle") {
+    return (
+      <button type="button" data-testid="assistant-report" onClick={() => onChange({ state: "open", note: "" })}
+        className={`${LINK_BUTTON} mt-1`}>
+        {REPORT_ANSWER_LABEL}
+      </button>
+    );
+  }
+  return (
+    <div className="mt-2 rounded-lg border border-equine-graphite/40 p-3" data-testid="assistant-report-form">
+      <p className="text-sm text-equine-ink">{REPORT_INTRO}</p>
+      <label htmlFor={noteId} className="mt-2 block text-sm text-equine-ink">What was wrong? (optional)</label>
+      <textarea id={noteId} rows={2} maxLength={REPORT_MAX_NOTE_CHARS} value={report.note || ""}
+        onChange={(event) => onChange({ ...report, note: event.target.value })}
+        className="input-luxe mt-1 w-full" data-testid="assistant-report-note" />
+      {report.error && <p role="alert" className="mt-1 text-sm text-equine-clay">{report.error}</p>}
+      <div className="mt-2 flex gap-2">
+        <button type="button" onClick={send} disabled={report.state === "sending"} data-testid="assistant-report-send"
+          className={`btn-secondary text-sm ${FOCUS}`}>
+          {SEND_REPORT_LABEL}
+        </button>
+        <button type="button" onClick={() => onChange({ state: "idle" })} disabled={report.state === "sending"}
+          className={`${LINK_BUTTON} px-2`}>
+          {CANCEL_LABEL}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export default function AssistantChat({ autoFocus = true }) {
+  const { user } = useAuth() || {};
+  const availability = useAssistantAvailability();
+  const { spend, dayUsed } = availability;
+  const [turns, setTurns] = useState([]);
+  const [draft, setDraft] = useState("");
+  const [sending, setSending] = useState(false);
+  const [refusal, setRefusal] = useState(null);
+  const inputId = useId();
+  const input = useRef(null);
+  const live = useRef(true);
+  // The conversation the next answer belongs to: clearing it (a sealed session) makes a late answer land nowhere.
+  const conversation = useRef(0);
+
+  const clear = useCallback(() => {
+    conversation.current += 1;
+    setTurns([]); setDraft(""); setSending(false); setRefusal(null);
+  }, []);
+  useEffect(() => {
+    live.current = true;
+    const unregister = registerRecoveryLifecycle({ seal: async () => { clear(); return true; } });
+    return () => { live.current = false; conversation.current += 1; if (typeof unregister === "function") unregister(); };
+  }, [clear]);
+  useEffect(() => { if (autoFocus) input.current?.focus(); }, [autoFocus]);
+
+  const ask = async (event) => {
+    event?.preventDefault();
+    const question = draft.trim();
+    if (!question || sending) return;
+    const mine = conversation.current;
+    const earlier = earlierFor(turns);
+    setSending(true); setRefusal(null);
+    try {
+      const { data } = await askQuestion({ question, earlier });
+      if (!live.current || mine !== conversation.current) return;
+      if (typeof data?.answer !== "string" || !data.answer) throw new Error("no answer");
+      const sent = [...earlier, { role: "user", text: question }];
+      setTurns((now) => [...now, { id: newId(), role: "user", text: question },
+        { id: newId(), role: "assistant", text: data.answer, sent, sources: data.sources, withheld: data.withheld }]);
+      setDraft((now) => (now.trim() === question ? "" : now));   // words typed while it was asked stay
+      spend(data.usage);
+    } catch (error) {
+      if (!live.current || mine !== conversation.current) return;
+      const why = refusalOf(error);
+      setRefusal(why);
+      if (why.dailyLimit) dayUsed();
+    } finally {
+      if (live.current && mine === conversation.current) setSending(false);
+    }
+  };
+  const onKeyDown = (event) => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) ask(event);
+  };
+  const changeReport = (id, report) => setTurns((now) => now.map((turn) => (turn.id === id ? { ...turn, report } : turn)));
+
+  const left = leftWords(availability);
+  const blocked = availability.status === "ready" && !availability.mayAsk;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col" data-testid="assistant-chat">
+      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
+        {turns.length === 0
+          ? <p className="text-sm text-equine-inkMuted" data-testid="assistant-intro">{INTRO}</p>
+          : (
+            <ol className="flex flex-col gap-4" aria-label="Conversation">
+              {turns.map((turn) => (
+                <li key={turn.id} data-testid={`assistant-turn-${turn.role}`}
+                  className={turn.role === "user" ? "self-end max-w-[85%]" : "max-w-full"}>
+                  <p className="text-sm font-semibold text-equine-inkMuted">{turn.role === "user" ? "You" : ASSISTANT_NAME}</p>
+                  <div className={turn.role === "user"
+                    ? "mt-1 whitespace-pre-wrap rounded-lg bg-equine-soft px-3 py-2 text-equine-ink"
+                    : "mt-1 whitespace-pre-wrap text-equine-ink"}>
+                    {turn.text}
+                  </div>
+                  {turn.role === "assistant" && (
+                    <>
+                      {turn.withheld > 0 && <p className="mt-2 text-sm text-equine-inkMuted">{WITHHELD}</p>}
+                      <Sources sources={turn.sources} role={user?.role} />
+                      <ReportControl turn={turn} onChange={(report) => changeReport(turn.id, report)} />
+                    </>
+                  )}
+                </li>
+              ))}
+            </ol>
+          )}
+        <div aria-live="polite" className="sr-only" data-testid="assistant-status">{sending ? ASKING : ""}</div>
+      </div>
+      <form onSubmit={ask} className="shrink-0 border-t border-equine-graphite/40 px-4 py-3">
+        {refusal && (
+          <p role="alert" className="mb-2 text-sm text-equine-clay" data-testid="assistant-refusal">
+            {refusal.message}
+            {refusal.choosePlan && (
+              <> <Link to={PLAN_PATH} className="underline text-equine-ink" data-testid="assistant-choose-plan">{CHOOSE_PLAN_LABEL}</Link></>
+            )}
+          </p>
+        )}
+        <label htmlFor={inputId} className="sr-only">Your question</label>
+        <textarea id={inputId} ref={input} rows={3} maxLength={MAX_QUESTION_CHARS} value={draft}
+          onChange={(event) => setDraft(event.target.value)} onKeyDown={onKeyDown} disabled={blocked}
+          placeholder="Ask a question" className="input-luxe w-full" data-testid="assistant-question" />
+        <div className="mt-2 flex items-center justify-between gap-3">
+          <span className="text-sm text-equine-inkMuted" data-testid="assistant-left">{left}</span>
+          <button type="submit" disabled={sending || blocked || !draft.trim()} data-testid="assistant-ask"
+            className={`btn-primary text-sm ${FOCUS}`}>
+            {sending ? ASKING : ASK_LABEL}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

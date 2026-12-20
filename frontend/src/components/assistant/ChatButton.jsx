@@ -27,7 +27,7 @@ const BASE_CLASSES = [
   "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-navy",
 ].join(" ");
 
-export default function ChatButton({ available, open = false, onOpen, route }) {
+export default function ChatButton({ available, open = false, onOpen, route, buttonRef }) {
   const { side, setSide } = useChatButtonPlacement();
   const writes = useWriteQueueStatus();
   // The press under way: where it began, the button's box at rest, and whether it has become a drag.
@@ -100,6 +100,7 @@ export default function ChatButton({ available, open = false, onOpen, route }) {
   return (
     <button
       type="button"
+      ref={buttonRef}
       data-testid="chat-button"
       data-side={side}
       aria-label={face ? OPEN_CHAT_LABEL : undefined}
