@@ -333,7 +333,8 @@ async def holds_guardian_link(db, user: Dict[str, Any]) -> bool:
 
 async def _reader_of(db, user: Dict[str, Any], horse_id: str, horse: Optional[Dict[str, Any]], *,
                      for_review: bool = False, linked: Optional[bool] = None) -> Tuple[Dict[str, Any], str]:
-    """``resolve_horse_for_reader``'s rule for a horse already read (``horse``: its stored row, or None for none).
+    """``resolve_horse_for_reader``'s rule for a horse already read (``horse``: its stored row or a horse answer's row,
+    which keeps every field the rule reads; None for none).
     ``linked``: whether the person holds any guardian link, when the caller has asked already (a list asks once)."""
     from core.leasee_grants import may_write_as_owner
     # The link's existence first: this runs for every reader, and most hold no guardian link.

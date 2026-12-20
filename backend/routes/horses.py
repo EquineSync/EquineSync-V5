@@ -266,11 +266,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         """FD-2026-10-02-43 item 7: staff and the horse's own people get the
         record (its emergency veterinary authorization only for that record's
         own readers); a fellow barn member gets what its owner chose to share."""
-        rows = await _records_for_their_readers(user, [await _horse_response(row) for row in rows])
-        if barn_scope.is_barn_staff(user):
-            return rows
-        own = await barn_scope.own_horse_ids(db, user, user.get("barn_id"))
-        return horse_sharing.apply(rows, full_access=False, own_ids=own)
+        rows = [await _horse_response(row) for row in rows]
+        if not barn_scope.is_barn_staff(user):
+            # Shared first: a fellow member's row (member_view) never holds the record, so the record's rule is asked
+            # only about the rows that still carry it.
+            own = await barn_scope.own_horse_ids(db, user, user.get("barn_id"))
+            rows = horse_sharing.apply(rows, full_access=False, own_ids=own)
+        return await _records_for_their_readers(user, rows)
 
     async def _records_for_their_readers(user, rows):
         """Every horse answer to a barn reader (GET /horses, GET /horses/{id}, the PATCH answer): a row keeps its

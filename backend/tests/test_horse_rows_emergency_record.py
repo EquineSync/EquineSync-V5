@@ -19,6 +19,7 @@ if str(TESTS) not in sys.path:
 from test_horse_documents_a9 import _place, _signup, world  # noqa: E402,F401
 from test_horse_documents_minor_owner import guardian  # noqa: E402
 
+from core import care_document_review  # noqa: E402
 from core.horse_scope import REMOVED_FIELD  # noqa: E402
 
 RECORD = "emergency_vet_authorization"
@@ -175,6 +176,23 @@ def test_a_rider_or_a_lessee_gets_their_horse_row_without_the_record(client, wor
     assert world["db"].horses.find_one({"id": world["hid"]})[RECORD] is not None
 
 
+def test_a_fellow_members_shared_rows_are_never_judged_for_the_record(client, world, monkeypatch):
+    """Sharing runs first: a fellow member's row is cut to what the owner shares, which never holds the record, so the
+    record's rule is not asked about it (each ask can cost a guardian several reads)."""
+    from core import horse_documents
+    _set(client, world)
+    asked, real = [], horse_documents.reads_emergency_record
+
+    async def counted(db, user, row, **kwargs):
+        asked.append(row["id"])
+        return await real(db, user, row, **kwargs)
+    monkeypatch.setattr(horse_documents, "reads_emergency_record", counted)
+    listed, one = _rows(client, world, world["other"])
+    assert listed[world["hid"]]["member_view"] is True and one["member_view"] is True
+    assert RECORD not in listed[world["hid"]] and RECORD not in one
+    assert asked == []
+
+
 @pytest.mark.parametrize("who,keeps", [("barn_owner", False), ("barn_manager", True), ("trainer", True),
                                        ("owner", True)])
 def test_the_patch_answer_carries_the_record_only_for_its_readers(client, world, who, keeps):
@@ -211,6 +229,15 @@ def _as_staff(role):
     return lambda client, world: _staff(client, world, role)[0]
 
 
+def _reviewer(client, world):
+    """A barn owner the horse's owner lets review its health documents (FF-10-R007): the route never opts into that."""
+    headers, _ = _staff(client, world, "barn_owner")
+    world["db"].horse_health_review_grants.insert_one({
+        "id": f"hrg_{uuid.uuid4().hex[:8]}", "barn_id": world["bid"], "horse_id": world["hid"], "granted": True,
+        "set_by_user_id": world["owner_id"], "version": 1})
+    return headers
+
+
 # Every kind of reader, set up after the owner sets the record. The route answers those in ADMITTED, and no others.
 READERS = {
     "owner": lambda client, world: world["owner"],
@@ -223,6 +250,7 @@ READERS = {
     "barn_owner": _as_staff("barn_owner"),
     "barn owner with a pending guardian link": lambda client, world: guardian(client, world, role="barn_owner",
                                                                               status="pending")[0],
+    "barn owner who may review its documents": _reviewer,
     "staff removed from the horse": _removed,
     "rider": lambda client, world: _rider(client, world)[0],
     "lessee": lambda client, world: _lessee(client, world)[0],
@@ -231,7 +259,13 @@ READERS = {
 ADMITTED = {"owner", "minor owner", "minor owner's guardian", "barn owner who is the guardian", "barn_manager",
             "trainer", "groom", "working_student", "admin", "barn owner who is a co-owner", "provider"}
 # Refused readers who still get the horse's row, so the test shows the record taken off it, not a row withheld.
-SEE_THE_ROW = {"barn_owner", "barn owner with a pending guardian link", "rider", "lessee"}
+SEE_THE_ROW = {"barn_owner", "barn owner with a pending guardian link", "barn owner who may review its documents",
+               "rider", "lessee"}
+# Those who edit the horse by role or as its owner (horse_profile_writes.require_profile_edit), so their PATCH answer
+# is one of those checked, whether the route answers them or not.
+EDIT_IT = {"owner", "barn owner who is the guardian", "barn_manager", "trainer", "admin",
+           "barn owner who is a co-owner", "barn_owner", "barn owner with a pending guardian link",
+           "barn owner who may review its documents"}
 
 
 def _horse_answers(client, world, headers):
@@ -248,7 +282,9 @@ def _horse_answers(client, world, headers):
 
 
 @pytest.mark.parametrize("reader", list(READERS))
-def test_a_horse_answer_carries_the_record_exactly_when_its_route_answers_that_reader(client, world, reader):
+def test_a_horse_answer_carries_the_record_exactly_when_its_route_answers_that_reader(client, world, monkeypatch,
+                                                                                     reader):
+    monkeypatch.setenv(care_document_review.ENV, "1")           # document review on, which the route never opts into
     _set(client, world)
     headers = READERS[reader](client, world)
     answers = _route_answers(client, world, headers)
@@ -260,3 +296,9 @@ def test_a_horse_answer_carries_the_record_exactly_when_its_route_answers_that_r
         assert all(row[RECORD]["preferred_vet"] == "Dr Cy Lane" for _, row in seen)
     if reader in SEE_THE_ROW:
         assert {"list", "one"} <= {name for name, _ in seen}
+    if reader in EDIT_IT:
+        assert "patch" in {name for name, _ in seen}
+    if reader == "staff removed from the horse":
+        assert seen == []
+    if reader == "fellow barn member":
+        assert seen and all(row.get("member_view") is True for _, row in seen)
