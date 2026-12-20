@@ -170,9 +170,10 @@ class _OwnAsyncio:
         return getattr(asyncio, name)
 
 
-def test_the_route_skips_its_own_pause_and_leaves_the_shared_asyncio_alone(world):
-    """The app this session runs has other sleepers (the notifications dispatcher polls every NOTIFY_POLL_SECONDS). A
-    no-op sleep on the shared module would turn that poll into a loop that never waits."""
+def test_the_route_is_given_a_pause_of_its_own_and_the_shared_asyncio_is_left_alone(world):
+    """The app this session runs has other sleepers (the notifications dispatcher polls every NOTIFY_POLL_SECONDS, and
+    startup's background loops wait between passes). A no-op sleep on the shared module would make them loop without
+    waiting while these tests run."""
     assert route.asyncio.sleep is _no_sleep
     assert asyncio.sleep is not _no_sleep
 

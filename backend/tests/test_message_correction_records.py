@@ -417,7 +417,7 @@ def test_a_write_conflict_on_every_try_is_tried_three_times_with_short_pauses(on
         mid = await compose(db, seed, "trainer-1", to_user_id="owner-1")
         before = await db.messages.find_one({"id": mid}, {"_id": 0})
         pauses.clear()
-        elsewhere = asyncio.ensure_future(asyncio.sleep(0.3))   # another coroutine pausing while the tries run
+        elsewhere = asyncio.ensure_future(asyncio.sleep(0.01))   # another coroutine pausing while the tries run
         await asyncio.sleep(0)
         r = await correct(as_("trainer-1"), mid, reason="Wrong time")
         elsewhere.cancel()
