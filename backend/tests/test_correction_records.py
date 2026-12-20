@@ -7,10 +7,14 @@ indexes itself: these tests don't run start-up), then start-up and what deletion
 """
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 import math
 import os
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import bson
@@ -621,16 +625,65 @@ def test_an_index_that_cant_be_made_is_logged_and_skips_nothing_else():
     asyncio.run(go())
 
 
-def test_no_deletion_or_clean_up_names_the_collection():
-    """The lead, point 2: rows stay as each kind's own history does today. A dose's, an expense's and a care task's
-    corrections stay with the horse's and the barn's records, a message's versions with the message, and a date of
-    birth's or a barn age's audit rows in the audit trail: deleting an account changes none of them."""
+# What removes rows of a type whose correction records follow it (corrections.FOLLOWS), by the collection's name: a
+# Motor call on the collection, or the editor's exact removal (core.transition_editor_commands.delete_many).
+_REMOVAL = re.compile(
+    r"""\.(?P<attr>\w+)\.(?:delete_one|delete_many|find_one_and_delete)\("""
+    r"""|\[\s*["'](?P<key>\w+)["']\s*\]\.(?:delete_one|delete_many|find_one_and_delete)\("""
+    r"""|delete_many\(\s*db\s*,\s*["'](?P<named>\w+)["']""")
+_BACKEND = Path(__file__).resolve().parents[1]
+# The passes that remove such rows by name. Each must call corrections.forget.
+_KNOWN_REMOVERS = {("core/horse_moves.py", "delete_retained")}
+# The one remover that takes rows of any collection without naming it, so the scan can't see it: the sample-barn
+# teardown, which removes a whole sample barn. It is the exception until PR 3b, which makes it take their records.
+_GENERIC_REMOVERS = {"scripts/sample_barn/teardown.py"}
+
+
+def _function(tree, name):
+    [found] = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name]
+    return found
+
+
+def _removals():
+    """(file, innermost function) for each removal by name of a FOLLOWS collection in core, routes and scripts."""
+    found = set()
+    for root in ("core", "routes", "scripts"):
+        for path in sorted((_BACKEND / root).rglob("*.py")):
+            text = path.read_text()
+            functions = [(node.lineno, node.end_lineno, node.name) for node in ast.walk(ast.parse(text))
+                         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            for match in _REMOVAL.finditer(text):
+                if (match.group("attr") or match.group("key") or match.group("named")) not in corrections.FOLLOWS:
+                    continue
+                line = text.count("\n", 0, match.start()) + 1
+                inside = [f for f in functions if f[0] <= line <= f[1]]
+                name = min(inside, key=lambda f: f[1] - f[0])[2] if inside else "<module>"
+                found.add((path.relative_to(_BACKEND).as_posix(), name))
+    return found
+
+
+def test_every_pass_that_removes_a_corrected_record_takes_its_correction_records():
+    """Replaces test_no_deletion_or_clean_up_names_the_collection (PR 2), as the lead asked (#2125 7869538269; #1672
+    7880609029, item 3; #2132 review 6428668774): a record goes when the record it corrects goes, so a pass that
+    removes rows of a type in FOLLOWS without calling corrections.forget fails here."""
+    # By name, in the app and its scripts: only the known passes, and each calls forget.
+    assert _removals() == _KNOWN_REMOVERS
+    for rel, name in sorted(_KNOWN_REMOVERS):
+        assert "corrections.forget(" in ast.unparse(_function(ast.parse((_BACKEND / rel).read_text()), name)), name
+    # The retention job removes such rows only through _purge_collection, which takes each one's records first.
+    purged = (set(retention.SOFT_DELETE_COLLECTIONS) | set(retention.LEGAL_RECORD_COLLECTIONS)
+              | set(retention.CLINICAL_RECORD_COLLECTIONS))
+    assert purged & set(corrections.FOLLOWS) == {"expenses", "medication_administration_logs"}
+    assert "corrections.forget(" in inspect.getsource(retention._purge_collection)
+    other = (set(retention.DELETED_ACCOUNT_COLLECTIONS) | set(retention.RIDER_HEALTH_PERSON_COLLECTIONS)
+             | set(retention.ABANDONED_UPLOAD_COLLECTIONS))
+    assert not other & set(corrections.FOLLOWS)
+    for rel in _GENERIC_REMOVERS:
+        assert (_BACKEND / rel).exists(), rel
+    # Account deletion is unchanged, as in the test this replaces: a record stays as its kind's own history does.
     assert corrections.COLLECTION not in account_lifecycle.deletion_rows()
     assert corrections.COLLECTION not in account_lifecycle._other_collections()
-    removable = (set(retention.SOFT_DELETE_COLLECTIONS) | set(retention.DELETED_ACCOUNT_COLLECTIONS)
-                 | set(retention.LEGAL_RECORD_COLLECTIONS) | set(retention.CLINICAL_RECORD_COLLECTIONS)
-                 | set(retention.RIDER_HEALTH_PERSON_COLLECTIONS) | set(retention.ABANDONED_UPLOAD_COLLECTIONS))
-    assert corrections.COLLECTION not in removable
+    assert corrections.COLLECTION not in purged | other
 
 
 def test_deleting_the_operator_or_the_person_corrected_and_the_later_clean_up_keep_the_records(monkeypatch):
