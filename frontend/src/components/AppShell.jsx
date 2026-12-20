@@ -844,8 +844,8 @@ function MembershipBanners({ user, pathname }) {
   // workspace's free period ended unpaid. Reads still work; a save is refused until a plan is chosen. The plan page is
   // role-gated (ROLE_GROUPS.subscriptionBilling, the same check as its route), so only someone who can open it is
   // offered the link; anyone else is asked to have the account owner choose one.
-  // PR F (Rian, 20 Dec 2026): the plan page says these words itself, with its own Choose a Plan button, so the banner
-  // is left out there and only there; its link would point at the page already open.
+  // PR F (the lead on #2136, 20 Dec 2026): the plan page says these words itself, with its own Choose a Plan button, so
+  // the banner is left out there and only there; its link would point at the page already open.
   if (user?.free_period_read_only === true && pathname !== "/billing/subscription") {
     const canChoose = canAccessRole(user, ROLE_GROUPS.subscriptionBilling);
     banners.push({

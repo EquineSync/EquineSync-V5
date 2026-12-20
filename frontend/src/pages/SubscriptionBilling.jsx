@@ -456,8 +456,8 @@ function SubscriptionBillingWorkspace() {
     ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-ink underline">{SUPPORT_EMAIL}</a>, part]
     : [part]));
   // A person's own account with no plan to show, or, once their free period has ended unpaid, the plan they chose
-  // offered again beside the free period's row (Rian, 20 Dec 2026: the server sends plan_awaiting_payment with a row
-  // only then), so they have a plan to pay for.
+  // offered again beside the free period's row (the lead on #2136, 20 Dec 2026: the server sends plan_awaiting_payment
+  // with a row only then), so they have a plan to pay for.
   if (ownOnly && (!sub || me?.account?.plan_awaiting_payment)) {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">

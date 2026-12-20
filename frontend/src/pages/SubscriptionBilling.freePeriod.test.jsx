@@ -170,8 +170,9 @@ test.each([
   }
 });
 
-// Rian, 20 Dec 2026: a trainer whose free period has ended is offered the plan they chose, though the free period's
-// row is still shown (the server sends plan_awaiting_payment with it only then): the page shows that plan's card.
+// PR F (the lead on #2136, 20 Dec 2026): a trainer whose free period has ended is offered the plan they chose, though
+// the free period's row is still shown (the server sends plan_awaiting_payment with it only then): the page shows that
+// plan's card.
 test("a trainer whose free period has ended sees the plan they chose, and Choose a Plan goes to it", async () => {
   const scrolled = jest.fn();
   Element.prototype.scrollIntoView = scrolled;

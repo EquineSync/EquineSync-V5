@@ -405,7 +405,7 @@ def test_a_mail_the_service_never_takes_is_tried_five_times_in_all(on_mongo):
     on_mongo(scenario, answer=answer)
 
 
-# --- a trainer can choose a plan once the free period has ended (Rian, 20 Dec 2026: in F) ---------------------------
+# --- a trainer can choose a plan once the free period has ended (the lead on #2136, 20 Dec 2026) ------------------
 # A trainer's Billing page is their own account, which offers the plan they chose (plan_awaiting_payment) only when no
 # plan row is shown and none was ever had. Once the gate says their own workspace is read-only because its free period
 # ended, that plan is offered: the free period no longer counts against it, though it still counts for the trial.

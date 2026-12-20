@@ -622,8 +622,8 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
     in_barn = bool(barn_id) and barn_id != row["id"] and bool(await find_barn_doc(db, barn_id, {"_id": 0, "id": 1}))
     awaiting = None
     chosen = normalize_plan_code(user.get("subscription_plan_code") or "")
-    # PR F (Rian, 20 Dec 2026): once the gate says this person's own workspace is read-only because its free period
-    # ended unpaid, the plan they chose is offered again, though the free period's row is still shown or was had.
+    # PR F (the lead on #2136, 20 Dec 2026): once the gate says this person's own workspace is read-only because its
+    # free period ended unpaid, the plan they chose is offered again, though the free period's row is still shown.
     over = free_period_over if free_period_over is not None else await _own_free_period_over(db, user, row)
     prior = 0
     if ((not subscription or over) and (user.get("subscription_status") or "").strip().lower() == "pending_payment"

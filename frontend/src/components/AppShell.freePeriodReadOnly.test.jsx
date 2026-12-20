@@ -76,8 +76,8 @@ test("with the switch off, or for anyone else, there is no free-period banner", 
   expect(screen.queryByTestId("free-period-read-only-banner")).not.toBeInTheDocument();
 });
 
-// PR F (Rian, 20 Dec 2026): the plan page says these words itself, with its own Choose a Plan button, so the banner is
-// left out there and only there; its link would point at the page already open.
+// PR F (the lead on #2136, 20 Dec 2026): the plan page says these words itself, with its own Choose a Plan button, so
+// the banner is left out there and only there; its link would point at the page already open.
 test.each([["/billing/subscription", false], ["/dashboard", true], ["/billing", true]])(
   "on %s the free-period banner is shown: %s", (path, shown) => {
     open({ free_period_read_only: true, payment_required: false }, "trainer", path);
