@@ -313,3 +313,40 @@ def test_a_subject_named_only_by_their_profile_is_checked_through_its_own_accoun
     assert made.status_code == 200, made.text
     row = db.document_requests.find_one({"id": made.json()["id"]}, {"_id": 0})
     assert row["authorization_horse_id"] == "h_ef" and row["subject_student_profile_id"] == "stu_ef"
+
+
+# --- a refusal from the sheet can be corrected and sent again; an amendment keeps the horse ----------------------
+
+@pytest.mark.parametrize("body,code", [
+    ({}, "authorization_horse_required"),
+    ({"authorization_horse_id": "h_nowhere"}, "authorization_horse_not_found"),
+    ({"authorization_horse_id": "h_ef", "subject_user_id": "ef_other"}, "authorization_subject_not_owner"),
+    ({"template_id": WAIVER, "authorization_horse_id": "h_ef"}, "authorization_horse_not_for_this_form"),
+])
+def test_a_horse_refusal_from_the_request_sheet_is_clean_so_it_can_be_sent_again(client, isolated_app_database,
+                                                                                 body, code):
+    """The check only reads, so its 422 releases the Quick Add claim (refusal_writes_nothing): the sheet is told the
+    attempt was rejected and may send again, rather than holding an attempt no receipt will complete."""
+    db = isolated_app_database
+    _seed(db)
+    refused = client.post("/api/document-signatures/requests",
+                          headers={**_h("ef_admin"), "X-Editor-Request-ID": "request-horse-0001"},
+                          json={"template_id": VET, "subject_user_id": "ef_owner", **body})
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["code"] == "quick_add_rejected", refused.text
+    assert refused.json()["detail"]["code"] == code
+    assert db.quick_add_command_receipts.count_documents({}) == 0
+    assert db.document_requests.count_documents({}) == 0
+
+
+def test_an_amendment_draft_keeps_the_horse_and_the_period_it_was_signed_in():
+    """An amendment changes the text for the same horse and owner: its draft names the horse and keeps the signed
+    form's period (not the horse's period now), so a later change of owners still ends it."""
+    from core import agreement_amendments
+    signed = {"id": "doc_req_signed", "barn_id": BARN, "template_id": VET, "document_type": EMERGENCY,
+              "subject_user_id": "ef_owner", "authorization_horse_id": "h_ef", "owner_period": ["tr-1", "x"]}
+    version = {"new_request_id": "doc_req_amend", "number": 1, "effective_from": "2026-12-21",
+               "terms": {"text_version_id": "tv-2", "text_version": 2}}
+    draft = agreement_amendments._draft(signed, {"id": "agr-1"}, version, {"version": 1}, "2026-12-01")
+    assert draft["authorization_horse_id"] == "h_ef" and draft["owner_period"] == ["tr-1", "x"]
+    assert "horse_id" not in draft
