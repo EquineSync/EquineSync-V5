@@ -10,6 +10,8 @@ the word rules below.
 
 ## Rules this copy follows
 
+- **Led by the approved positioning.** Each listing opens with "the operating system for the life
+  of a horse" and option A of `positioning-outline.md` (founder, 20 Dec 2026).
 - **Drawn from approved words.** The lines come from the public site
   (`frontend/src/lib/landingContent.js`, `frontend/src/lib/roleShowcaseContent.js`) and the
   approved tier 2 copy, and stay inside their claims. Every build-plan feature is written as
@@ -47,7 +49,7 @@ Shown under the name in search, so it carries the words people search for: horse
 ### Promotional text (170 characters)
 
 ```text
-Everyone who cares for your horse, on the same page. Owners, barns, trainers, vets and farriers share one record, and it works in the barn with no signal.
+The operating system for the life of a horse. Care, training, barn, billing and history in one place for owners, barns, trainers, vets and farriers, even with no signal.
 ```
 
 This line can be changed at any time without a new app review, so it is the place for later
@@ -66,9 +68,17 @@ later edit can swap them for others.
 ### Description (4,000 characters)
 
 ```text
-Everyone who cares for your horse, on the same page.
+The operating system for the life of a horse.
 
-EquineSync is one shared record of what was planned, what was done and what changed, for horse owners, riders, barns, trainers, vets, farriers and everyone else who cares for a horse. The horse comes first, and the horse's story stays whole when it moves barns or changes hands.
+EquineSync brings a horse's care, training, health records, barn operations, billing and history into one place, shared by everyone in the horse's circle: owners, riders, barns, trainers, vets and farriers. Each person sees what they need, the barn's work is recorded once, and the horse's story follows it from barn to barn and owner to owner.
+
+The horse's whole life, in one place
+• Daily care: feeding, turnout, medications and care plans
+• Training, lessons and shows
+• Health records, with vet and farrier orders kept in their words
+• Stalls, paddocks, arenas, staff, equipment and inventory
+• Invoices, lesson packages, and agreements signed on the exact version read
+• A horse passport and ledger that keep the history whole
 
 Written once in the barn
 When the barn records what was fed, given, ridden or changed, the owner's view is drawn from that same entry, not from a retelling of it. Nothing is retyped, and nothing is lost in a text thread.
@@ -132,7 +142,7 @@ the license agreement field.
 ### What's New, first release (4,000 characters)
 
 ```text
-Welcome to EquineSync: one shared record for everyone who cares for your horse.
+Welcome to EquineSync, the operating system for the life of your horse: its care, training, barn, billing and history in one place.
 ```
 
 ### Links and settings
@@ -159,7 +169,7 @@ EquineSync: Barn & Horse Care
 ### Short description (80 characters)
 
 ```text
-One shared record for owners, barns, trainers, vets and farriers. Works offline.
+The operating system for a horse's life: care, training, barn and billing.
 ```
 
 ### Full description (4,000 characters)
@@ -167,9 +177,17 @@ One shared record for owners, barns, trainers, vets and farriers. Works offline.
 The App Store description, with the Subscriptions paragraph worded for Google Play:
 
 ```text
-Everyone who cares for your horse, on the same page.
+The operating system for the life of a horse.
 
-EquineSync is one shared record of what was planned, what was done and what changed, for horse owners, riders, barns, trainers, vets, farriers and everyone else who cares for a horse. The horse comes first, and the horse's story stays whole when it moves barns or changes hands.
+EquineSync brings a horse's care, training, health records, barn operations, billing and history into one place, shared by everyone in the horse's circle: owners, riders, barns, trainers, vets and farriers. Each person sees what they need, the barn's work is recorded once, and the horse's story follows it from barn to barn and owner to owner.
+
+The horse's whole life, in one place
+• Daily care: feeding, turnout, medications and care plans
+• Training, lessons and shows
+• Health records, with vet and farrier orders kept in their words
+• Stalls, paddocks, arenas, staff, equipment and inventory
+• Invoices, lesson packages, and agreements signed on the exact version read
+• A horse passport and ledger that keep the history whole
 
 Written once in the barn
 When the barn records what was fed, given, ridden or changed, the owner's view is drawn from that same entry, not from a retelling of it. Nothing is retyped, and nothing is lost in a text thread.
@@ -229,7 +247,7 @@ Every Horse. Every Task. In Sync.
 ### Release notes, first release (500 characters)
 
 ```text
-Welcome to EquineSync: one shared record for everyone who cares for your horse.
+Welcome to EquineSync, the operating system for the life of your horse: its care, training, barn, billing and history in one place.
 ```
 
 ### Links and settings
