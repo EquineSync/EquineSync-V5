@@ -18,7 +18,8 @@ import {
 } from "./assistantNames";
 
 export const INTRO = "Ask about your barn's feed plans and lessons. This conversation is kept only while the chat is open.";
-export const REPORT_INTRO = "This answer and the conversation before it are sent to EquineSync to check, and kept for 30 days.";
+// How long a report is kept is the privacy policy's to say: its 30-day removal waits on the retention job's apply mode.
+export const REPORT_INTRO = "This answer and the conversation before it are sent to EquineSync to check.";
 export const REPORTED = "Thank you. This answer was reported.";
 export const WITHHELD = "Some records about young riders were left out of this answer.";
 export const ASKING = "Asking…";
