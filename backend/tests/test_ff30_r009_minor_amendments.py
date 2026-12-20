@@ -2436,18 +2436,21 @@ def test_a_copy_sent_before_its_guardian_was_withheld_is_voided_neutrally_once_a
 
 
 @pytest.mark.parametrize("dad", ["declined_before", "still_open"])
-def test_a_report_alone_never_voids_a_copy_or_changes_what_the_guardians_see(minor, dad):
+def test_a_report_alone_never_voids_a_copy_or_changes_the_request_its_cards_or_any_notice(minor, dad):
     # The independent review of round 6 on #2117, finding 1 (the owner's decision on Q4, "only on unrelated events"):
     # the sweep voided a
     # withheld guardian's open copy at its next pass, minutes after the report, and DocuSign emails the void. With dad's
     # copy declined, the request then turned declined on both guardians' My Documents at that moment too. Her copy now
-    # stays open, whatever runs after the report (the sweep, hourly or after any webhook; a settle of another copy).
+    # stays open, whatever runs after the report (the sweep, hourly or after any webhook; a settle of another copy),
+    # and nobody is sent a notice. (With a change waiting for the guardians, her card does lose it while she is withheld:
+    # a question for the lead, the independent review of round 7, finding 2; this test has no change waiting.)
     async def scenario(db, as_):
         dad_copy, mom_copy = fanout.child_id("req-1", "dad"), fanout.child_id("req-1", "mom")
         if dad == "declined_before":
             await db[REQUESTS].update_one({"id": dad_copy}, {"$set": {"status": "declined", "local_status": "declined"}})
             await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
         seen = {g: (await my_documents(as_, g))["req-1"] for g in ("mom", "dad")}
+        notices = await db.notifications.find({}, {"_id": 0}).sort("id", 1).to_list(None)
         request = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         envelope = (await db[REQUESTS].find_one({"id": mom_copy}))["provider_envelope_id"]
         await withhold(db, "mom", since=datetime.now(timezone.utc).isoformat())
@@ -2457,6 +2460,7 @@ def test_a_report_alone_never_voids_a_copy_or_changes_what_the_guardians_see(min
         assert envelope not in minor.voided and fanout.VOID_FIELD not in mom and mom["local_status"] == "sent", mom
         assert await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0}) == request
         assert {g: (await my_documents(as_, g))["req-1"] for g in ("mom", "dad")} == seen
+        assert await db.notifications.find({}, {"_id": 0}).sort("id", 1).to_list(None) == notices   # nobody told
     minor(scenario, counted=False)
 
 
