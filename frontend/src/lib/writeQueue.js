@@ -465,6 +465,14 @@ if (typeof window !== "undefined") {
   });
 }
 
+// A command this device's queue already finished with: synced and then purged, or dismissed. Its marker keeps no
+// outcome, so whether it was recorded is the server's to say (the daily check's held-save exit, #1700). Unreadable
+// storage answers false here; Record check then meets the queue's own refusal of that storage.
+export const SUBMISSION_RETIRED = "submission_retired";
+export const retired = (id) => {
+  try { return Boolean(id) && records().some((r) => r.id === id && r.type === "dismiss"); } catch { return false; }
+};
+
 // ── public API ─────────────────────────────────────────────────────────────
 /**
  * enqueue(kind, {method, path, body, meta}) → item id. `client_write_id` and
@@ -494,7 +502,10 @@ export const enqueue = (kind, { method = "post", path, body = {}, meta = {} }) =
     if (commandSignature(existing) !== commandSignature(item) || existing.commandCopies) throw new Error("This submission id is already attached to different input. Review the pending item.");
     return existing.id;
   }
-  if (records().some((r) => r.id === item.id && r.type === "dismiss")) throw new Error("This submission was already completed or dismissed. Review its recorded outcome before making a new command.");
+  if (records().some((r) => r.id === item.id && r.type === "dismiss")) {
+    throw Object.assign(new Error("This submission was already completed or dismissed. Review its recorded outcome "
+      + "before making a new command."), { code: SUBMISSION_RETIRED });
+  }
   append({ type: "command", id: item.id, item });
   processQueue().catch(() => {});
   return item.id;
