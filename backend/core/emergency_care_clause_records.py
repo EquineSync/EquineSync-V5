@@ -24,13 +24,18 @@ their account), or the verified guardian of a minor who owns it whose link carri
 Never their own: not a barn they manage (any barn they manage, not only the one they are working in), nor a trainer
 about their own clause. A child's own login is not asked: the age comes from their own row or the profile linked to
 their login (core/terms_prompt.load_linked_age and asked_or_not_when_unreadable), and for each barn from
-core/care_item_instructions.stopped_as_a_minor. A contract term is agreed by the child's guardian.
+core/care_item_instructions.stopped_as_a_minor. A contract term is agreed by the child's guardian, once for each child
+(the owner's decision, 20 Dec 2026): a guardian is asked for themselves (for a horse of their own) and for each child they
+answer for, and a child who becomes their ward later is asked for on their own.
 The asking first keeps only the barns and trainers with a current version this person hasn't approved, and checks
 standing only for those, stopping at the first horse or link that shows it.
 
 An approval names the exact version and the hash of its words. It counts only while that version is current: a new
-version asks everyone again. Approvals are inserted, never changed, one per person and version (the fixed _id
-"clause_id:user_id"), with the time and the IP; they are the person's own data (their account export lists them).
+version asks everyone again. Approvals are inserted, never changed, one per owner and version (the fixed _id
+"clause_id:user_id", where user_id is the owner it is for: the person themselves, or the child a guardian approved for,
+with approved_by_user_id naming who approved and on_behalf set). One guardian's approval for a child covers that child,
+so the child's other guardian isn't asked again. Each row holds the time and the IP; the account export lists the
+approvals a person gave in full, and a child's says only that a parent or guardian approved, which version and when.
 
 Each save and each approval is a required audit action (core/audit.required_action): its intent before anything is
 stored and its outcome after, each attempt with rows of its own. An error once the insert has started is logged
@@ -76,6 +81,7 @@ async def ensure_indexes(db) -> None:
     await db[VERSIONS].create_index("id", unique=True)
     await db[APPROVALS].create_index([("clause_id", 1), ("user_id", 1)], unique=True)
     await db[APPROVALS].create_index("user_id")
+    await db[APPROVALS].create_index("approved_by_user_id", sparse=True)       # the approvals a guardian gave, for export
 
 
 def enabled() -> bool:
@@ -135,10 +141,21 @@ def _client_view(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def approvals_of(db, version_id: str) -> List[Dict[str, Any]]:
-    """Who has approved this version, for the barn or trainer: names and times, never the IP."""
-    rows = await db[APPROVALS].find({"clause_id": version_id}, {"_id": 0, "user_id": 1, "user_name": 1,
-                                                                 "approved_at": 1}).sort("approved_at", 1).to_list(CAP)
-    return [{k: r.get(k) for k in ("user_id", "user_name", "approved_at")} for r in rows]
+    """Who has approved this version, for the barn or trainer: the owner each is for, who approved it (a guardian, for
+    a child) and when, never the IP."""
+    rows = await db[APPROVALS].find({"clause_id": version_id}, {"_id": 0, "user_id": 1, "user_name": 1, "approved_by_name": 1,
+                                                                 "on_behalf": 1, "approved_at": 1}).sort("approved_at", 1).to_list(CAP)
+    return [{"user_id": r.get("user_id"), "user_name": r.get("user_name"),
+             "approved_by_name": r.get("approved_by_name") or r.get("user_name"), "on_behalf": bool(r.get("on_behalf")),
+             "approved_at": r.get("approved_at")} for r in rows]
+
+
+async def _names(db, ids) -> Dict[str, Optional[str]]:
+    ids = sorted({i for i in ids if isinstance(i, str) and i})
+    if not ids:
+        return {}
+    return {u["id"]: u.get("full_name") for u in await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1,
+                                                                                            "full_name": 1}).to_list(len(ids))}
 
 
 async def provider_view(db, user: Dict[str, Any]) -> Dict[str, Any]:
@@ -219,31 +236,47 @@ async def _managed_barns(db, user: Dict[str, Any]) -> Set[str]:
             if entry.get("barn_id") and str(entry.get("role") or "").strip().lower() in BARN_ROLES}
 
 
-async def _candidate_horses(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Horses still at their barn that name this person, an owner record linked to them, or a ward of theirs: the
-    candidates whose standing is checked only for a party that has something to ask."""
+_RECORD_PEOPLE = ("user_id", "owner_user_id", "account_user_id", "linked_user_id", "user_ids")
+
+
+async def _candidate_horses(db, user: Dict[str, Any]) -> List[Tuple[Dict[str, Any], Set[str]]]:
+    """Horses still at their barn that name this person, an owner record linked to them, or a ward of theirs, each with
+    whom of them it names: the candidates whose standing is checked only for a party that has something to ask, and
+    only for the people still to approve it."""
     from core import leasee_grants as owners
     from core.care_item_instructions import guardian_ward_ids
     from core.horse_owner_needed import horse_still_here
 
     uid = user["id"]
     people = {uid} | await guardian_ward_ids(db, user)
-    linked = [r["id"] for r in await db.owners.find(
-        {"$or": [{f: {"$in": sorted(people)}} for f in ("user_id", "owner_user_id", "account_user_id", "linked_user_id",
-                                                         "user_ids")]}, {"_id": 0, "id": 1}).to_list(CAP) if r.get("id")]
+    linked: Dict[str, Set[str]] = {}            # owner record id: whom of these people it links
+    for r in await db.owners.find({"$or": [{f: {"$in": sorted(people)}} for f in _RECORD_PEOPLE]},
+                                  {"_id": 0, "id": 1, **{f: 1 for f in _RECORD_PEOPLE}}).to_list(CAP):
+        if r.get("id"):
+            linked[r["id"]] = {v for f in _RECORD_PEOPLE for v in (r[f] if isinstance(r.get(f), list) else [r.get(f)])
+                               if v in people}
     clauses = [owners.owner_clause(p) for p in sorted(people)]
     if linked:
-        clauses.append({"$or": [{"owner_id": {"$in": linked}}, {"primary_owner_id": {"$in": linked}},
-                                {"secondary_owner_ids": {"$in": linked}}]})
+        clauses.append({"$or": [{"owner_id": {"$in": sorted(linked)}}, {"primary_owner_id": {"$in": sorted(linked)}},
+                                {"secondary_owner_ids": {"$in": sorted(linked)}}]})
     fields = {"_id": 0, "id": 1, "barn_id": 1, "lifecycle_state": 1, "archived_at": 1, "life_status": 1, "status": 1,
               "trainer_id": 1, "trainer_user_id": 1, "owner_id": 1, "primary_owner_id": 1, "owner_user_id": 1,
               "secondary_owner_ids": 1, "owner_user_ids": 1}
-    return [h for h in await db.horses.find({"$or": clauses}, fields).to_list(CAP) if horse_still_here(h)]
+    out = []
+    for h in await db.horses.find({"$or": clauses}, fields).to_list(CAP):
+        if not horse_still_here(h):
+            continue
+        secondary = h.get("secondary_owner_ids") if isinstance(h.get("secondary_owner_ids"), list) else []
+        records = {h.get("owner_id"), h.get("primary_owner_id"), *secondary}
+        names = {p for p in people if owners.is_owner_of({"id": p}, h)}
+        names |= {p for rid in records if isinstance(rid, str) for p in linked.get(rid, ())}
+        out.append((h, names))
+    return out
 
 
 async def _candidates(db, user: Dict[str, Any]) -> Dict[Party, Dict[str, list]]:
-    """Each barn or trainer this person might be asked about, with the horses and trainer links that could show it.
-    Nothing here is checked yet, apart from never their own."""
+    """Each barn or trainer this person might be asked about, with the horses (and whom of them each names) and the
+    trainer links that could show it. Nothing here is checked yet, apart from never their own."""
     from core.leasee_grants import TRAINER_FIELDS
     from core.trainer_clients import ACTIVE, LINKS
 
@@ -252,11 +285,11 @@ async def _candidates(db, user: Dict[str, Any]) -> Dict[Party, Dict[str, list]]:
     def slot(party: Party) -> Dict[str, list]:
         return out.setdefault(party, {"horses": [], "links": []})
 
-    for horse in await _candidate_horses(db, user):
+    for horse, names in await _candidate_horses(db, user):
         if horse.get("barn_id"):
-            slot((clause.BARN, horse["barn_id"]))["horses"].append(horse)
+            slot((clause.BARN, horse["barn_id"]))["horses"].append((horse, names))
         for trainer_id in {horse.get(f) for f in TRAINER_FIELDS if isinstance(horse.get(f), str) and horse.get(f)}:
-            slot((clause.TRAINER, trainer_id))["horses"].append(horse)
+            slot((clause.TRAINER, trainer_id))["horses"].append((horse, names))
     for link in await db[LINKS].find({"client_user_id": user["id"], "live": True, "state": ACTIVE},
                                      {"_id": 0, "barn_id": 1, "trainer_user_id": 1}).to_list(CAP):
         if link.get("trainer_user_id") and link.get("barn_id"):
@@ -276,78 +309,105 @@ async def _asked_at_all(db, user: Dict[str, Any]) -> bool:
     return terms_prompt.asked_or_not_when_unreadable(user)
 
 
-async def _shows(db, user: Dict[str, Any], party: Party, found: Dict[str, list], minor_at: Dict[str, bool]) -> bool:
-    """Whether one of these links or horses shows that this person is asked about this party: the first that does
-    settles it."""
+async def _asked_for(db, user: Dict[str, Any], party: Party, found: Dict[str, list], minor_at: Dict[str, bool],
+                     wanted: Set[str]) -> Set[str]:
+    """Whom, of `wanted`, this person is asked to approve this party's clause for: themselves, through a trainer link
+    that counts or a horse they own (never a minor's own login); a child, through a horse the child owns that they
+    answer for as its verified guardian with signature authority. The first link or horse that shows each settles it."""
     from core import care_item_instructions as cii
     from core import minor_safety
     from core import trainer_clients
 
     kind, party_id = party
-    for link in found["links"]:
-        if await trainer_clients.relation_counts(db, link["barn_id"], party_id, user["id"]):
-            return True
-    for horse in found["horses"]:
+    uid = user["id"]
+    scope = minor_safety.AUTHORITY_SCOPE_DOCUMENT_SIGNATURE
+    asked: Set[str] = set()
+    if uid in wanted:
+        for link in found["links"]:
+            if await trainer_clients.relation_counts(db, link["barn_id"], party_id, uid):
+                asked.add(uid)
+                break
+    for horse, names in found["horses"]:
+        todo = (names & wanted) - asked
+        if not todo:
+            continue
         barn_id = horse.get("barn_id")
-        if kind == clause.TRAINER and not await trainer_clients.relation_counts(db, barn_id, party_id, user["id"]):
+        if kind == clause.TRAINER and not await trainer_clients.relation_counts(db, barn_id, party_id, uid):
             continue
-        basis = await cii.owner_side_basis(db, user, horse, barn_id,
-                                           guardian_scope=minor_safety.AUTHORITY_SCOPE_DOCUMENT_SIGNATURE)
-        if not basis:
-            continue
-        if basis != cii.OWNER_SIDE_GUARDIAN:        # their own standing: a minor's own login doesn't approve
-            if barn_id not in minor_at:
+        if uid in todo and await cii.owner_side_basis(db, user, horse, barn_id, guardian_scope=scope) in (
+                cii.OWNER_SIDE_OWNER, cii.OWNER_SIDE_RECORD):
+            if barn_id not in minor_at:                 # their own standing: a minor's own login doesn't approve
                 minor_at[barn_id] = await cii.stopped_as_a_minor(db, user, barn_id)
-            if minor_at[barn_id]:
-                continue
-        return True
-    return False
+            if not minor_at[barn_id]:
+                asked.add(uid)
+        if todo - {uid}:
+            asked |= (todo - {uid}) & set(await cii.guardian_wards_on_horse(db, user, horse, barn_id, guardian_scope=scope))
+        if wanted <= asked:
+            break
+    return asked
 
 
 async def to_approve(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The current versions this person is asked to approve and hasn't, by name. Only a party with a current version
-    they haven't approved is checked, and the first horse or link that shows it settles it."""
+    """The current versions this person is asked to approve and that aren't approved yet, one for each owner they are
+    asked for (themselves, or a child, by name). Only a party with a current version still to approve for someone is
+    checked, and only for them; the first horse or link that shows each settles it."""
     if not await _asked_at_all(db, user):
         return []
+    uid = user["id"]
     out, minor_at = [], {}
     for party, found in sorted((await _candidates(db, user)).items()):
         current = await current_version(db, *party)
-        if not current or await db[APPROVALS].find_one({"_id": f"{current['id']}:{user['id']}"}, {"_id": 1}):
+        if not current:
             continue
-        if await _shows(db, user, party, found, minor_at):
-            out.append(_client_view(current))
-    return sorted(out, key=lambda v: (str(v.get("party_name") or "").lower(), v["party"], v["party_id"]))
+        named = set().union(*(names for _, names in found["horses"])) | ({uid} if found["links"] else set())
+        wanted = {p for p in named if not await db[APPROVALS].find_one({"_id": f"{current['id']}:{p}"}, {"_id": 1})}
+        if not wanted:
+            continue
+        for person in await _asked_for(db, user, party, found, minor_at, wanted):
+            out.append({**_client_view(current), "for_user_id": person, "for_self": person == uid})
+    names = await _names(db, {v["for_user_id"] for v in out if not v["for_self"]})
+    for v in out:
+        v["for_name"] = None if v["for_self"] else names.get(v["for_user_id"])
+    return sorted(out, key=lambda v: (str(v.get("party_name") or "").lower(), v["party"], v["party_id"], not v["for_self"],
+                                      str(v["for_name"] or "").lower(), v["for_user_id"]))
 
 
-async def _asked_about(db, user: Dict[str, Any], party: Party) -> bool:
+async def _asked_about(db, user: Dict[str, Any], party: Party, person: str) -> bool:
     if not await _asked_at_all(db, user):
         return False
     found = (await _candidates(db, user)).get(party)
-    return bool(found) and await _shows(db, user, party, found, {})
+    return bool(found) and person in await _asked_for(db, user, party, found, {}, {person})
 
 
-async def approve(db, user: Dict[str, Any], clause_id: str, *, sha256: str, ip: Optional[str], request=None) -> Dict[str, Any]:
-    """Record this person's approval of the version `clause_id`, as shown (its hash): only for a barn or trainer they
-    are asked about, and only its current version. An approval already recorded is not recorded twice."""
+async def approve(db, user: Dict[str, Any], clause_id: str, *, sha256: str, ip: Optional[str],
+                  for_user_id: Optional[str] = None, request=None) -> Dict[str, Any]:
+    """Record the approval of the version `clause_id`, as shown (its hash), for `for_user_id` (by default the person
+    themselves; a guardian names the child): only for a barn or trainer they are asked about for that owner, and only
+    its current version. An approval already recorded for that owner is not recorded twice."""
+    person = for_user_id or user["id"]
     version = await db[VERSIONS].find_one({"id": clause_id}, {"_id": 0})
-    if not version or not await _asked_about(db, user, (version["party"], version["party_id"])):
+    if not version or not await _asked_about(db, user, (version["party"], version["party_id"]), person):
         raise HTTPException(404, "There is no emergency care clause here for you to approve")
     current = await current_version(db, version["party"], version["party_id"])
     if not current or current["id"] != version["id"] or sha256 != version["sha256"]:
         raise HTTPException(409, CHANGED)
-    if await db[APPROVALS].find_one({"_id": f"{clause_id}:{user['id']}"}, {"_id": 1}):
+    if await db[APPROVALS].find_one({"_id": f"{clause_id}:{person}"}, {"_id": 1}):
         return {"to_approve": await to_approve(db, user)}
-    row = {"_id": f"{clause_id}:{user['id']}", "id": str(uuid.uuid4()), "clause_id": clause_id, "party": version["party"],
+    on_behalf = person != user["id"]
+    row = {"_id": f"{clause_id}:{person}", "id": str(uuid.uuid4()), "clause_id": clause_id, "party": version["party"],
            "party_id": version["party_id"], "version": version["version"], "sha256": version["sha256"],
-           "user_id": user["id"], "user_name": user.get("full_name"), "approved_at": _now(), "ip": ip}
+           "user_id": person, "user_name": (await _names(db, {person})).get(person) if on_behalf else user.get("full_name"),
+           "approved_by_user_id": user["id"], "approved_by_name": user.get("full_name"), "on_behalf": on_behalf,
+           "approved_at": _now(), "ip": ip}
     async with audit.required_action(action="care.emergency_clause_approved", user=user, request=request,
                                      resource_type="emergency_care_clause", resource_id=clause_id,
                                      barn_id=_audit_barn(version["party"], version["party_id"]), _db=db,
                                      metadata={"party": version["party"], "party_id": version["party_id"],
-                                               "version": version["version"], "sha256": version["sha256"]}) as act:
+                                               "version": version["version"], "sha256": version["sha256"],
+                                               "for_user_id": person, "on_behalf": on_behalf}) as act:
         act.effect_started()
         try:
             await db[APPROVALS].insert_one(row)
         except DuplicateKeyError:
-            pass        # the same person's approval, recorded by a request that ran alongside this one
+            pass        # this owner's approval, recorded by a request that ran alongside this one (theirs, or a guardian's)
     return {"to_approve": await to_approve(db, user)}

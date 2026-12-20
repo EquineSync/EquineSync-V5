@@ -9,11 +9,12 @@ Behind CARE_EMERGENCY_CLAUSE_ENABLED (core/emergency_care_clause_records): with 
                                                 in based_on the party and version the page was opened on (409 if
                                                 either has changed since)
 - GET  /emergency-care-clause/to-approve       the current versions this person is asked to approve and hasn't
-- POST /emergency-care-clause/{id}/approve     approve that version as shown (its hash), with the box ticked
+- POST /emergency-care-clause/{id}/approve     approve that version as shown (its hash), with the box ticked, for
+                                                for_user_id (a guardian's child; by default themselves)
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, StrictBool
@@ -26,6 +27,7 @@ from core.client_ip import client_ip
 class ApprovalIn(BaseModel):
     sha256: str = Field(..., max_length=64)
     agreed: StrictBool
+    for_user_id: Optional[str] = Field(None, max_length=200)    # a guardian names the child; by default, themselves
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -59,6 +61,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         records.require_enabled()
         if body.agreed is not True:
             raise HTTPException(422, {"code": "clause_not_agreed", "message": "Tick the box to approve the clause."})
-        return await records.approve(db, user, clause_id, sha256=body.sha256, ip=client_ip(request), request=request)
+        return await records.approve(db, user, clause_id, sha256=body.sha256, ip=client_ip(request),
+                                     for_user_id=body.for_user_id, request=request)
 
     return router

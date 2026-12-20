@@ -247,8 +247,8 @@ def test_a_client_is_asked_for_their_barns_and_trainers_current_versions_and_app
     approved = [c for c in audit if c["action"] == "care.emergency_clause_approved.intent"]
     assert len(approved) == 1 and approved[0]["metadata"]["version"] == 1
     mine = client.get("/api/emergency-care-clause/mine", headers=world["mgr"]).json()
-    assert mine["approvals"] == [{"user_id": world["owner_id"], "user_name": "Olive Owner",
-                                  "approved_at": row["approved_at"]}]               # names and times, never the IP
+    assert mine["approvals"] == [{"user_id": world["owner_id"], "user_name": "Olive Owner", "approved_by_name": "Olive Owner",
+                                  "on_behalf": False, "approved_at": row["approved_at"]}]   # names and times, never the IP
 
 
 def test_a_new_version_asks_everyone_again(client, world):
@@ -329,8 +329,10 @@ def test_a_minors_own_login_isnt_asked_and_their_guardian_is(client, world):
     version = _save(client, world["mgr"]).json()["current"]
     assert _waiting(client, world["owner"]) == []
     assert _approve(client, world["owner"], version).status_code == 404
-    assert [v["id"] for v in _waiting(client, guardian) if v["party"] == "barn"] == [version["id"]]
-    assert _approve(client, guardian, version).status_code == 200
+    assert [(v["id"], v["for_user_id"]) for v in _waiting(client, guardian) if v["party"] == "barn"] == [
+        (version["id"], world["owner_id"])]
+    assert _approve(client, guardian, version).status_code == 404                     # not for themselves
+    assert _approve(client, guardian, version, for_user_id=world["owner_id"]).status_code == 200
 
 
 def test_the_persons_export_lists_their_approvals(client, world):
@@ -371,7 +373,7 @@ def test_a_guardian_without_signature_authority_or_a_standing_link_isnt_asked(cl
     guardian = _minor_owner_with_guardian(client, world, **link)
     version = _save(client, world["mgr"]).json()["current"]
     assert [v for v in _waiting(client, guardian) if v["party"] == "barn"] == []
-    assert _approve(client, guardian, version).status_code == 404
+    assert _approve(client, guardian, version, for_user_id=world["owner_id"]).status_code == 404
 
 
 def test_a_child_known_as_one_only_by_their_rider_profile_isnt_asked(client, world):
@@ -549,7 +551,9 @@ def test_start_up_makes_the_clauses_indexes(world):
     made = {name: (tuple(i["key"]), bool(i.get("unique")))
             for coll in (records.VERSIONS, records.APPROVALS) for name, i in db[coll].index_information().items()}
     assert set(made.values()) >= {((("party", 1), ("party_id", 1), ("version", 1)), True), ((("id", 1),), True),
-                                  ((("clause_id", 1), ("user_id", 1)), True), ((("user_id", 1),), False)}
+                                  ((("clause_id", 1), ("user_id", 1)), True), ((("user_id", 1),), False),
+                                  ((("approved_by_user_id", 1),), False)}
+
 
 def test_a_trainers_clause_is_logged_by_the_platform_not_a_clients_barn(client, world):
     db = world["db"]
@@ -564,7 +568,9 @@ def test_a_trainers_clause_is_logged_by_the_platform_not_a_clients_barn(client, 
 def test_a_client_gets_only_what_the_card_shows(client, world):
     _save(client, world["mgr"])
     waiting = _waiting(client, world["owner"])
-    assert set(waiting[0]) == {"id", "party", "party_id", "party_name", "version", "title", "paragraphs", "sha256"}
+    assert set(waiting[0]) == {"id", "party", "party_id", "party_name", "version", "title", "paragraphs", "sha256",
+                               "for_user_id", "for_self", "for_name"}
+    assert (waiting[0]["for_user_id"], waiting[0]["for_self"], waiting[0]["for_name"]) == (world["owner_id"], True, None)
 
 
 def test_not_listed_as_excluded_is_refused_until_the_vet_lists_exist(client, world):
@@ -704,6 +710,141 @@ def test_a_membership_read_that_fails_is_raised_never_read_as_none(client, world
     monkeypatch.setattr(active_barn, "_other_memberships", unreadable)
     with pytest.raises(RuntimeError, match="memberships unreadable"):
         client.get("/api/emergency-care-clause/to-approve", headers=world["owner"])
+
+
+def _child_of(client, world, guardian_id, name, **link):
+    """A minor with their own login and student profile, their guardian's standing link with signature authority, and
+    a horse of their own at the barn."""
+    db, bid = world["db"], world["bid"]
+    _, kid_id = _account(client, db, bid, "horse_owner", name, minor_status="minor_13_to_17", birthdate="2011-05-01")
+    sid = f"s_ecc_{kid_id[:12]}"
+    db.users.update_one({"id": kid_id}, {"$set": {"student_profile_id": sid}})
+    db.student_profiles.insert_one({"id": sid, "barn_id": bid, "minor_status": "minor_13_to_17", "user_id": kid_id,
+                                    TAG: True})
+    _guard(db, world, guardian_id, sid, **link)
+    db.horses.insert_one({"id": f"horse_{sid}", "barn_id": bid, "name": f"{name}'s pony", "status": "active",
+                          "owner_id": kid_id, TAG: True})
+    return kid_id, sid
+
+
+def _guard(db, world, guardian_id, sid, **link):
+    db.guardian_links.insert_one({"id": f"gl_{sid}_{guardian_id[:8]}", "barn_id": world["bid"],
+                                  "guardian_user_id": guardian_id, "student_profile_id": sid, "status": "active",
+                                  "authority_scopes": ["CARE", "DOCUMENT_SIGNATURE"], TAG: True, **link})
+
+
+def _barn_asks(client, headers):
+    return [(v["id"], v["for_user_id"], v["for_name"], v["for_self"]) for v in _waiting(client, headers)
+            if v["party"] == "barn"]
+
+
+def test_a_guardian_approves_once_for_each_child_and_a_child_added_later_is_asked_for(client, world):
+    """Each approval names the owner it is for (the owner's decision, 20 Dec): a guardian of two children is asked for
+    each, and a child who becomes their ward later is asked for even after the others were approved."""
+    db = world["db"]
+    guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
+    kid1, _ = _child_of(client, world, gid, "Kit One")
+    kid2, _ = _child_of(client, world, gid, "Kit Two")
+    version = _save(client, world["mgr"]).json()["current"]
+    assert _barn_asks(client, guardian) == [(version["id"], kid1, "Kit One", False), (version["id"], kid2, "Kit Two", False)]
+    assert _approve(client, guardian, version, for_user_id=kid1).status_code == 200
+    assert _barn_asks(client, guardian) == [(version["id"], kid2, "Kit Two", False)]
+    assert _approve(client, guardian, version, for_user_id=kid2).status_code == 200
+    assert _barn_asks(client, guardian) == []
+    kid3, _ = _child_of(client, world, gid, "Kit Three")
+    assert _barn_asks(client, guardian) == [(version["id"], kid3, "Kit Three", False)]
+
+
+def test_an_approval_for_a_child_names_the_child_and_who_approved(client, world, audit):
+    db = world["db"]
+    guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
+    kid, _ = _child_of(client, world, gid, "Kit One")
+    version = _save(client, world["mgr"]).json()["current"]
+    assert _approve(client, guardian, version, for_user_id=kid).status_code == 200
+    assert _approve(client, world["owner"], version).status_code == 200
+    rows = {r["user_id"]: r for r in db[records.APPROVALS].find({"clause_id": version["id"]}, {"_id": 0})}
+    assert {uid: (r["user_name"], r["approved_by_user_id"], r["approved_by_name"], r["on_behalf"]) for uid, r in rows.items()} == {
+        kid: ("Kit One", gid, "Gina Guardian", True),
+        world["owner_id"]: ("Olive Owner", world["owner_id"], "Olive Owner", False)}
+    mine = client.get("/api/emergency-care-clause/mine", headers=world["mgr"]).json()
+    assert sorted((a["user_name"], a["approved_by_name"], a["on_behalf"]) for a in mine["approvals"]) == [
+        ("Kit One", "Gina Guardian", True), ("Olive Owner", "Olive Owner", False)]
+    intents = [c["metadata"] for c in audit if c["action"] == "care.emergency_clause_approved.intent"]
+    assert [(m["for_user_id"], m["on_behalf"]) for m in intents] == [(kid, True), (world["owner_id"], False)]
+
+
+def test_one_guardians_approval_for_a_child_covers_the_child_for_their_other_guardian(client, world):
+    db = world["db"]
+    guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
+    other, other_id = _account(client, db, world["bid"], "parent", "Hal Guardian")
+    kid, sid = _child_of(client, world, gid, "Kit One")
+    _guard(db, world, other_id, sid)
+    version = _save(client, world["mgr"]).json()["current"]
+    assert [a[1] for a in _barn_asks(client, other)] == [kid]
+    assert _approve(client, guardian, version, for_user_id=kid).status_code == 200
+    assert _barn_asks(client, other) == []
+    assert _approve(client, other, version, for_user_id=kid).status_code == 200      # already given: nothing added
+    assert db[records.APPROVALS].count_documents({"clause_id": version["id"]}) == 1
+
+
+def test_a_guardian_who_owns_a_horse_too_is_asked_for_themselves_and_for_their_child(client, world):
+    db = world["db"]
+    guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
+    kid, _ = _child_of(client, world, gid, "Kit One")
+    db.horses.insert_one({"id": f"horse_ecc_{uuid.uuid4().hex[:8]}", "barn_id": world["bid"], "name": "Gina's",
+                          "status": "active", "owner_id": gid, TAG: True})
+    version = _save(client, world["mgr"]).json()["current"]
+    assert _barn_asks(client, guardian) == [(version["id"], gid, None, True), (version["id"], kid, "Kit One", False)]
+    assert _approve(client, guardian, version).status_code == 200                     # for themselves
+    assert _barn_asks(client, guardian) == [(version["id"], kid, "Kit One", False)]
+
+
+def test_a_guardian_approves_only_for_a_child_they_answer_for(client, world):
+    db = world["db"]
+    guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
+    kid, _ = _child_of(client, world, gid, "Kit One", authority_scopes=["CARE"])     # no signature authority
+    version = _save(client, world["mgr"]).json()["current"]
+    for someone in (kid, world["owner_id"], world["stranger_id"], "no_such_person"):
+        assert _approve(client, guardian, version, for_user_id=someone).status_code == 404
+    assert db[records.APPROVALS].count_documents({}) == 0
+    assert _approve(client, world["owner"], version, for_user_id=kid).status_code == 404   # an owner, for someone else
+
+
+def _export_of(world, user_id):
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core.account_lifecycle import export_user_data
+    name = world["db"].name
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            user = await mongo[name].users.find_one({"id": user_id}, {"_id": 0})
+            return await export_user_data(mongo[name], user)
+        finally:
+            mongo.close()
+    return asyncio.run(go())
+
+
+def test_the_export_lists_approvals_given_for_a_child_and_the_childs_says_a_guardian_approved(client, world):
+    """As guardian_terms does for the Terms: the guardian's export has the full record; the child's says only that a
+    parent or guardian approved, which version and when, not the guardian's internet address."""
+    db = world["db"]
+    guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
+    kid, _ = _child_of(client, world, gid, "Kit One")
+    version = _save(client, world["mgr"]).json()["current"]
+    assert _approve(client, guardian, version, for_user_id=kid).status_code == 200
+    given = _export_of(world, gid)
+    assert given["emergency_care_clause_approvals"] == [{
+        "party": "barn", "party_id": world["bid"], "version": 1, "sha256": version["sha256"],
+        "approved_at": given["emergency_care_clause_approvals"][0]["approved_at"], "ip": "testclient",
+        "approved_for": "Kit One"}]
+    assert "emergency_care_clause_approvals_about_me" not in given
+    about = _export_of(world, kid)
+    assert "emergency_care_clause_approvals" not in about
+    assert about["emergency_care_clause_approvals_about_me"] == [{
+        "party": "barn", "party_id": world["bid"], "version": 1,
+        "approved_at": given["emergency_care_clause_approvals"][0]["approved_at"], "approved_by": "a parent or guardian"}]
+    assert about["cut_off"]["emergency_care_clause_approvals_about_me"] is False
 
 
 def test_the_deletion_page_says_approvals_and_saved_versions_are_kept():

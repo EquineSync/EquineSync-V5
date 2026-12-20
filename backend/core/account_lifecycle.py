@@ -568,6 +568,7 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
                                           for k in ("subscriptions", "store_billing_events"))
     cut_off["owner_tack"] = cut_off["recurring_orders"] = cut_off["report_settings"] = False
     cut_off["provider_credentials"] = cut_off["emergency_care_clause_approvals"] = False
+    cut_off["emergency_care_clause_approvals_about_me"] = False
     if uid:
         # FF-48-R005: present only when the person has rider-health records.
         from core.rider_health import export_for_account
@@ -609,14 +610,27 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         if checks:
             checks = sorted(checks[:EXPORT_CAP], key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")))
             out["provider_credentials"] = [provider_credentials.export_view(r) for r in checks]
-        # #1597: the person's approvals of a barn's or trainer's emergency care clause, wherever the barn is: which version,
-        # the hash of its words, when, and the internet address they approved from. Present only when they have any.
-        approvals = await db.emergency_care_clause_approvals.find({"user_id": uid}, {"_id": 0}).to_list(EXPORT_CAP + 1)
+        # #1597: the approvals of a barn's or trainer's emergency care clause the person gave, wherever the barn is: which
+        # version, the hash of its words, when, the internet address they approved from, and the child's name for one a
+        # guardian gave for a child. A child's own export says only that a parent or guardian approved, which version
+        # and when, as guardian_terms does for the Terms. Each is present only when there is one.
+        def by_time(rows):
+            return sorted(rows[:EXPORT_CAP], key=lambda r: (str(r.get("approved_at") or ""), str(r.get("id") or "")))
+        approvals = await db.emergency_care_clause_approvals.find(
+            {"$or": [{"approved_by_user_id": uid}, {"user_id": uid, "approved_by_user_id": {"$exists": False}}]},
+            {"_id": 0}).to_list(EXPORT_CAP + 1)
         cut_off["emergency_care_clause_approvals"] = len(approvals) > EXPORT_CAP
         if approvals:
-            approvals = sorted(approvals[:EXPORT_CAP], key=lambda r: (str(r.get("approved_at") or ""), str(r.get("id") or "")))
             out["emergency_care_clause_approvals"] = [
-                _only(r, ("party", "party_id", "version", "sha256", "approved_at", "ip")) for r in approvals]
+                {**_only(r, ("party", "party_id", "version", "sha256", "approved_at", "ip")),
+                 **({"approved_for": r.get("user_name")} if r.get("on_behalf") else {})} for r in by_time(approvals)]
+        about = await db.emergency_care_clause_approvals.find({"user_id": uid, "on_behalf": True}, {"_id": 0}).to_list(
+            EXPORT_CAP + 1)
+        cut_off["emergency_care_clause_approvals_about_me"] = len(about) > EXPORT_CAP
+        if about:
+            from core.guardian_terms import ABOUT_ME
+            out["emergency_care_clause_approvals_about_me"] = [
+                {**_only(r, ("party", "party_id", "version", "approved_at")), "approved_by": ABOUT_ME} for r in by_time(about)]
     # #1587 PR 4: the agreements a guardian gave for a child are named only when the file has their sections.
     agreements = (", agreements to the Terms you gave for a child or that a guardian gave for you"
                   if "guardian_terms_agreements_given" in out else "")
