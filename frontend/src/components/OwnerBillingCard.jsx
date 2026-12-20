@@ -142,12 +142,13 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
       )}
       {open && (
         <div className="pb-3 pl-7 pr-1" data-testid={`owner-invoice-detail-${inv.id}`}>
-          {/* The notes the sender wrote to the owner on the invoice form; above the lines, as on the Billing page. */}
-          {inv.notes && (
-            <div className="mb-2 text-sm text-equine-ink" data-testid={`owner-invoice-notes-${inv.id}`}>
-              <p className="font-medium">Invoice Notes</p>
-              <p className="whitespace-pre-line break-words">{inv.notes}</p>
-            </div>
+          {/* The invoice's notes, as its PDF prints them: what the sender wrote on the invoice form, a recurring
+              charge's description, or a credit's reason. Above the lines, as on the Billing page. */}
+          {readableText(inv.notes) && (
+            <section className="mb-2 text-sm text-equine-ink" aria-label="Invoice notes" data-testid={`owner-invoice-notes-${inv.id}`}>
+              <h3 className="font-medium">Invoice Notes</h3>
+              <p className="whitespace-pre-line break-words">{readableText(inv.notes)}</p>
+            </section>
           )}
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines} />
           <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel="Original invoice total" />
