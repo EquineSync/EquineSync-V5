@@ -427,9 +427,12 @@ def test_two_links_sent_again_at_once_leave_the_later_one_working(on_mongo, monk
         assert one.status_code == two.status_code == 200, (one.text, two.text)
         assert len(api.mail) == 3
         tokens = sorted(await reset_tokens(db, first["account"]["id"]), key=lambda t: t["created_at"])
-        assert [t["used"] for t in tokens] == [True, True, False]
-        working = [m for m in api.mail[1:] if await reset_tokens_unused(db, first["account"]["id"], link_token(m))]
-        assert len(working) == 1
+        # The set-up's link, sent before both, stops working, and the link issued last always works. Whether the
+        # first of the two also still works depends on whether the second read the links before it was issued.
+        assert tokens[0]["used"] is True and tokens[-1]["used"] is False, tokens
+        from core.auth_tokens import _hash
+        later = [m for m in api.mail[1:] if _hash(link_token(m)) == tokens[-1]["token_hash"]]
+        assert len(later) == 1 and await reset_tokens_unused(db, first["account"]["id"], link_token(later[0]))
     on_mongo(scenario)
 
 
