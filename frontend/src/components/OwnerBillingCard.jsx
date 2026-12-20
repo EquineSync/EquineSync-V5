@@ -12,6 +12,7 @@ import { invoiceFinancialProjection, invoiceMoney } from "../lib/invoiceFinancia
 import PaymentRailChooser, { availablePaymentRails } from "./PaymentRailChooser";
 import InvoiceAttachments from "./InvoiceAttachments";
 import InvoiceDocumentActions from "./InvoiceDocumentActions";
+import { refusalText } from "../lib/recordWrites";
 
 const readableText = (value) => typeof value === "string" ? value.trim() : "";
 const invoiceIssueDate = (value) => {
@@ -93,7 +94,8 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
       if (data?.url) { window.location.assign(data.url); return; }
       setNotice("Checkout status is unavailable. Refresh your bills before trying again.");
     } catch (err) {
-      if (mounted.current) setNotice(err?.response?.data?.detail || "Payment status is unavailable. Refresh your bills before trying again.");
+      // An object detail (503 payment_not_recorded) is shown by its words (refusalText), never as an object.
+      if (mounted.current) setNotice(refusalText(err, "Payment status is unavailable. Refresh your bills before trying again."));
     } finally {
       if (mounted.current) setBusy(false);
     }

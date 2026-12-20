@@ -12,7 +12,13 @@ FIELDS = ('status', 'total', 'currency', 'owner_id', 'purchased_by_user_id', 'pr
           'forfeited_credits', 'refund_due_credits', 'refund_due')
 
 
-async def claim(collection, row, *, user, kind, request_id=None):
+async def claim(collection, row, *, user, kind, request_id=None, release_on_failure=False):
+    """Hold the document for this money effect.
+
+    ``release_on_failure`` (a provider checkout only, before Stripe is called; the lead on #1670, 7799748398): when
+    the hold's write fails, or lands with its answer lost, this attempt's own hold is released and the payer is told
+    the payment didn't start (``core/payment_not_recorded``). Every other effect keeps today's behaviour.
+    """
     from core.finance_editor_commands import assert_source_record
     assert_source_record('provider_invoices' if row.get('provider_user_id') else 'trainer_package_purchases', row)
     if row.get('financial_effect'):
@@ -21,7 +27,17 @@ async def claim(collection, row, *, user, kind, request_id=None):
     key = hashlib.sha256(f"{row['id']}:{user['id']}:{kind}:{request_id}".encode()).hexdigest()
     event = {'id': key, 'request_id': request_id, 'actor_id': user['id'], 'kind': kind, 'state': 'pending', 'started_at': datetime.now(timezone.utc).isoformat()}
     scope = {'id': row['id'], **{k: row[k] if k in row else {'$exists': False} for k in FIELDS}}
-    result = await collection.update_one(scope, {'$set': {'financial_effect': event}})
+    try:
+        result = await collection.update_one(scope, {'$set': {'financial_effect': event}})
+    except Exception as exc:
+        if not release_on_failure:
+            raise
+        from core import payment_not_recorded
+
+        async def release_hold():
+            await collection.update_one({'id': row['id'], 'financial_effect.id': key},
+                                        {'$set': {'financial_effect': None}})
+        raise await payment_not_recorded.released([release_hold], bill_id=row['id'], attempt_id=key) from exc
     if result.matched_count != 1: raise HTTPException(409, 'The financial source changed. Review the current record.')
     return event
 

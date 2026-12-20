@@ -32,7 +32,13 @@ class InvoiceClaimNotAcquired(HTTPException):
         self.proof = proof
 
 
-async def claim(db, invoice, *, actor_id, kind, details=None, actor=None):
+async def claim(db, invoice, *, actor_id, kind, details=None, actor=None, release_on_failure=False):
+    """Hold the invoice for this money writer, then save its receipt.
+
+    ``release_on_failure`` (a checkout only, before Stripe is called; the lead on #1670, 7799748398): when either
+    write fails, this attempt's own hold is released and the payer is told the payment didn't start
+    (``core/payment_not_recorded``). Every other writer keeps the hold on any failure, as before.
+    """
     if invoice.get("financial_command"):
         raise HTTPException(409, BUSY)
     key = str(uuid4())
@@ -42,23 +48,53 @@ async def claim(db, invoice, *, actor_id, kind, details=None, actor=None):
     # Explicit absence is part of the comparison, so a newly added partial
     # balance/session/assignment cannot pass a stale quote's claim.
     scope.update({field: invoice[field] if field in invoice else {"$exists": False} for field in FIELDS})
-    result = await db.invoices.update_one(scope, {"$set": {"financial_command": command}, "$inc": {"financial_revision": 1}})
+    try:
+        result = await db.invoices.update_one(scope, {"$set": {"financial_command": command},
+                                                      "$inc": {"financial_revision": 1}})
+    except Exception as exc:
+        if not release_on_failure:
+            raise
+        raise await _not_recorded(db, invoice, key, receipt=False) from exc
     if result.matched_count == 0 and result.acknowledged:
         raise InvoiceClaimNotAcquired({"invoice_id": invoice["id"], "barn_id": scope["barn_id"],
             "actor_id": actor_id, "kind": kind, "request_id": (details or {}).get("request_id"),
             "claim_id": key, "matched_count": 0})
     if result.matched_count != 1:
         raise HTTPException(409, BUSY)
-    # If receipt storage fails after the claim, the invoice remains held.
+    # If receipt storage fails after the claim, the invoice remains held, unless the checkout asked for its release.
     from core import financial_evidence as evidence
-    captured = evidence.envelope(invoice, action="invoice." + kind, operation_id=key,
-        user=actor if actor and actor.get("id") == actor_id else {"id": actor_id},
-        links={"command_id": key, "request_id": (details or {}).get("request_id")},
-        amount_cents=(details or {}).get("amount_cents"))
-    await db[COLLECTION].insert_one({"_id": key, **command, "invoice_id": invoice["id"],
-                                    "barn_id": invoice.get("barn_id", "primary"), "actor_id": actor_id,
-                                    "details": details or {}, "evidence": captured})
+    try:
+        captured = evidence.envelope(invoice, action="invoice." + kind, operation_id=key,
+            user=actor if actor and actor.get("id") == actor_id else {"id": actor_id},
+            links={"command_id": key, "request_id": (details or {}).get("request_id")},
+            amount_cents=(details or {}).get("amount_cents"))
+        await db[COLLECTION].insert_one({"_id": key, **command, "invoice_id": invoice["id"],
+                                        "barn_id": invoice.get("barn_id", "primary"), "actor_id": actor_id,
+                                        "details": details or {}, "evidence": captured})
+    except Exception as exc:
+        if not release_on_failure:
+            raise
+        raise await _not_recorded(db, invoice, key, receipt=True) from exc
     return command
+
+
+async def _not_recorded(db, invoice, key, *, receipt):
+    """Release this attempt's own hold after a failed write; what the payer is told (core/payment_not_recorded).
+
+    A receipt that may have landed is marked ``not_started`` first, so a hold is released only once its receipt is
+    known not to be a live attempt. Each step matches this attempt's id alone: a hold that never landed matches
+    nothing, which is as confirmed as a released one."""
+    from core import payment_not_recorded
+
+    async def mark_receipt():
+        await db[COLLECTION].update_one({"_id": key}, {"$set": {
+            "state": "not_started", "updated_at": datetime.now(timezone.utc).isoformat()}})
+
+    async def release_hold():
+        await db.invoices.update_one({"id": invoice["id"], "barn_id": invoice.get("barn_id", "primary"),
+                                      "financial_command.id": key}, {"$set": {"financial_command": None}})
+    steps = [mark_receipt, release_hold] if receipt else [release_hold]
+    return await payment_not_recorded.released(steps, bill_id=invoice["id"], attempt_id=key)
 
 
 async def finish(db, invoice, command, *, state="complete", session_id=None, release=True, only_from=None):
