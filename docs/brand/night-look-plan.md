@@ -1,6 +1,6 @@
 # Night look: plan
 
-Planned 20 Dec 2026, at the founder's request ("Plan the Night look and write the help page"). This is a plan,
+Planned 20 Dec 2026, at the founder's request. This is a plan,
 not a build. No night colors are in the app. The approved design rule `NAV-REQ-014`
 (`docs/stead/v0.3.1/EquineSync_Core_Navigation_Visual_System_PIA_Section_V0_3_1_Founder_Approved.md`) still applies:
 no dark choice is offered until every component, icon, chart, contrast and offline state has been checked in it.
