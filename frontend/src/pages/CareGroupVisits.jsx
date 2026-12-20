@@ -65,7 +65,7 @@ export function timingText(timing) {
 function Unavailable() {
   return (
     <div className="max-w-2xl mx-auto px-4 py-10" data-testid="group-visits-unavailable">
-      <p className="text-equine-inkMuted">Group provider visits are not available here.</p>
+      <p className="text-equine-inkMuted">Professional visits are not available here.</p>
     </div>
   );
 }
@@ -195,7 +195,7 @@ export function GroupVisitsList() {
   const open = (gid) => navigate(management ? `${HOME}/${gid}` : `${OWNER_HOME}/${gid}`);
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visits-page">
-      <Header eyebrow={management ? "Care" : "My horses"} title="Group provider visits" />
+      <Header eyebrow={management ? "Care" : "My horses"} title="Professional Visits" />
       <p className="text-equine-inkMuted text-sm">
         {management
           ? "Gather horses for one provider visit, open sign-up for their owners, and send the checked horses to the provider as one request."

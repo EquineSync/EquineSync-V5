@@ -125,7 +125,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not saved.matched_count:
             raise HTTPException(409, "This horse's record changed. Reload and try again.")
         await audit.record(action="horse.emergency_authorization_set", user=user, request=request, resource_type="horse", resource_id=horse_id,
-                           outcome="success", status_code=200, metadata={"authorized": clean["authorized"], "max_amount": clean["max_amount"], "call_owner_first": clean["call_owner_first"]}, _db=db)
+                           outcome="success", status_code=200, metadata={"authorized": clean["authorized"], "max_amount": clean["max_amount"], "call_owner_first": clean["call_owner_first"],
+                                                                          **({"clause_applies": clean["clause_applies"]} if "clause_applies" in clean else {})}, _db=db)
         return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": True, **sg.authorization_view({**horse, "emergency_vet_authorization": clean})}
 
     from core import care_editor_commands as editors

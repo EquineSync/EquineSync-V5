@@ -30,11 +30,11 @@ const STOPPED = "Stopped waiting for that save. It may already have been made: c
 // save, then clears this device's copy either way, so someone who has lost the horse is never stuck. When the account
 // didn't confirm, another device may still hold the save, and the person is told so.
 const ACCOUNT_NOT_UPDATED = "Your account couldn't be updated, so another device may still offer this save.";
-// A save's outcome stands when this device couldn't clear its draft: the draft may open again, and sending its save
-// again answers with the order already made (CodeRabbit on #2056).
 // What the account keeps of a save that is let go: an empty form, so no device restores the order as new input whose
 // Save would make a second order if the first was made (the independent review of the follow-up).
 const LET_GO = { form: { name: "", dosage: "", frequency: "", route: "", times: [] }, submission: null };
+// A save's outcome stands when this device couldn't clear its draft: the draft may open again, and sending its save
+// again answers with the order already made (CodeRabbit on #2056).
 const NOT_CLEARED = "Its private draft couldn't be cleared on this device, so it may open again; saving it again won't make a second order.";
 // The barn the horse is in now may be the one the order was made in, if it has come back since.
 const MOVED = "This save had already made an order before the horse moved.";

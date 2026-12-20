@@ -6,10 +6,24 @@ import { ProtectedDraftSession, recoveryError } from "../lib/protectedDraftJourn
 import { createParticipantPreparation, inspectParticipantPreparation, admitParticipantDispatch, bindParticipantCompletion } from "../lib/participantReplyDispatch";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 
+// The statuses in which a draft is never ready, whatever else holds.
+const NOT_READY = ["preparing", "unavailable", "error", "conflict", "locked", "completed"];
+
 // value contains only the adapter's registered raw fields. onSubmit must
 // return true only after its own validation/confirmation and known outcome.
 // isEmptyCopy(saved), optional: whether a kept copy holds nothing to bring back. Such a copy is not restored or
 // announced, and the kept copy then follows the form back to empty, so cleared or sent words do not return.
+// A copy that holds a submitted action whose outcome is not known, or one not yet queued to send (a daily check keeps
+// its queued command as `submission`, with no state): it is not deleted, and leaving asks about it even when nothing
+// was typed this visit, so the person checks it first. The server refuses to discard a stored copy holding any of
+// these.
+const holdsUnresolvedAction = (value) => Boolean(value?.pendingApply || value?.pendingSave || value?.pendingCreate
+  || value?.pendingConfirmation || value?.sendAttempt || Object.keys(value?.attempts || {}).length
+  || value?.submission);
+const notYetQueued = (value) => Boolean(value?.submission && !value.submission.state);
+const NOT_YET_QUEUED = "This draft holds an action that is not yet queued to send. Submit it again (the same details "
+  + "are used) or save the draft. It can't be deleted until then.";
+
 export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, draftId, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, isEmptyCopy, onDiscard, onLock }) {
   const auth = useAuth();
   const user = auth?.user;
@@ -18,6 +32,12 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   if (!registrationId.current) registrationId.current = `draft-hook-${Math.random().toString(36).slice(2)}`;
   const session = useRef(null);
   const opened = useRef(null);
+  // The session whose retained copy is being chosen (chooseConflict): until it resolves the draft is not ready and keeps
+  // no save, so a save can't be sent from one copy and answered after the form holds another (the lead on #2074).
+  const choosing = useRef(null);
+  // How many choices each session has started: keep notes it when it begins and compares it once before it hands a save
+  // back, so a choice that started (or started and finished) during any of keep's waits refuses the save (the lead).
+  const choicesStarted = useRef(new WeakMap());
   const callbacks = useRef({ value, onRestore, onSubmit, canSubmit, onDiscard, dirtyOverride, isEmptyCopy, onLock });
   callbacks.current = { value, onRestore, onSubmit, canSubmit, onDiscard, dirtyOverride, isEmptyCopy, onLock };
   const baseline = useRef(JSON.stringify(value));
@@ -26,6 +46,11 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const settled = useRef(null);
   const holding = useRef(null);
   const dirty = useRef(false);
+  // The lead on #1700 (19 Dec 2026, 7862055514): a draft restored from the account and left unchanged has nothing to
+  // lose, so leaving is silent. The first form rendered from a restored copy is that copy as the form holds it; the
+  // leave guard counts the form as unsaved only while it differs from it, unless it holds an action whose outcome is
+  // not known (holdsUnresolvedAction), which is still asked about. Writing is unchanged.
+  const restoredCopy = useRef(null), awaitingRestoredForm = useRef(false);
   const [state, setState] = useState({ status: "inactive", error: null, restored: false, ready: false });
   const [conflicts, setConflicts] = useState(null);
   const userId = user?.id || null;
@@ -66,12 +91,13 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     let alive = true;
     baseline.current = JSON.stringify(callbacks.current.value);
     dirty.current = false; lastWritten.current = null; opened.current = null; participantHandoff.current = null; settled.current = null; holding.current = null;
+    restoredCopy.current = null; awaitingRestoredForm.current = false;
     setConflicts(null);
     if (!enabled) { setState({ status: "inactive", error: null, restored: false, ready: false }); return undefined; }
     if (!adapter || !userId) { setState({ status: "unavailable", error: "Private recovery is not available for this form in the current session.", restored: false, ready: false }); return undefined; }
     const current = new ProtectedDraftSession({ api, onState: (change) => {
       if (alive && change.status === "locked") { participantHandoff.current = null; setConflicts(null); callbacks.current.onLock?.(); }
-      if (alive) setState((old) => ({ ...old, ...change, ready: opened.current === current && !["preparing", "unavailable", "error", "conflict", "locked", "completed"].includes(change.status) }));
+      if (alive) setState((old) => ({ ...old, ...change, ready: opened.current === current && choosing.current !== current && !NOT_READY.includes(change.status) }));
     } });
     session.current = current;
     setState({ status: "preparing", error: null, restored: false, ready: false });
@@ -97,6 +123,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
           current.conflicted = true; current.state("conflict", "New input and an existing private draft both exist. Keep this page open while resolving them."); return;
         }
         opened.current = current;
+        awaitingRestoredForm.current = true;
         callbacks.current.onRestore?.(result.value);
         lastWritten.current = JSON.stringify(result.value);
         dirty.current = true;
@@ -123,6 +150,11 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity]);
   useEffect(() => { update(value).catch(() => {}); }, [value, update]);
+  // The restored copy is the form as rendered by the restore's own commit, even when the form took nothing from it.
+  useEffect(() => {
+    if (!awaitingRestoredForm.current) return;
+    awaitingRestoredForm.current = false; restoredCopy.current = JSON.stringify(callbacks.current.value);
+  }, [state.restored]);
   const flush = useCallback(async () => {
     await update(callbacks.current.value);
     if (!session.current || opened.current !== session.current) throw new Error("Private recovery is still preparing or unavailable. Stay here to keep your input.");
@@ -130,7 +162,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   }, [update]);
   const keep = useCallback(async (next, { accountAcknowledgement = false, participantPreparation = false } = {}) => {
     const current = session.current;
-    if (opened.current !== current || !current?.key || current.locked || current.sealing || current.conflicted) throw new Error("Private recovery is unavailable. Keep this page open; the action has not been submitted.");
+    if (opened.current !== current || !current?.key || current.locked || current.sealing || current.conflicted || choosing.current === current) throw new Error("Private recovery is unavailable. Keep this page open; the action has not been submitted.");
+    const choices = choicesStarted.current.get(current) || 0;
     dirty.current = true;
     if (participantPreparation) {
       if (adapter !== "participant_reply") throw new Error("This preparation is not registered for this form.");
@@ -151,6 +184,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
         throw new Error("Private account preservation was not confirmed. Keep this draft; the action has not been submitted.");
       }
     }
+    // A choice of a retained copy began meanwhile, whether or not it has finished: the save is from the old copy.
+    if (choosing.current === current || (choicesStarted.current.get(current) || 0) !== choices) throw new Error("Private recovery is unavailable. Keep this page open; the action has not been submitted.");
     lastWritten.current = JSON.stringify(next);
     return true;
   }, [adapter]);
@@ -175,7 +210,12 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   }, [adapter]);
   const discard = useCallback(async () => {
     if (session.current && !session.current.conflicted && opened.current !== session.current) throw new Error("Private recovery is still preparing. Stay here until retained copies have been checked.");
-    if (callbacks.current.value?.pendingApply || callbacks.current.value?.pendingSave || callbacks.current.value?.pendingCreate || callbacks.current.value?.pendingConfirmation || callbacks.current.value?.sendAttempt || Object.keys(callbacks.current.value?.attempts || {}).length || callbacks.current.value?.submission?.state === "unknown") throw new Error("A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
+    if (holdsUnresolvedAction(callbacks.current.value)) {
+      throw new Error(notYetQueued(callbacks.current.value)
+        ? NOT_YET_QUEUED
+        : "A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
+    }
+    restoredCopy.current = null;
     if (!session.current?.id) { dirty.current = false; callbacks.current.onDiscard?.(); return true; }
     await session.current.discard(); dirty.current = false; holding.current = null;
     callbacks.current.onDiscard?.(); return true;
@@ -194,7 +234,12 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   }, [adapter]);
   useEffect(() => {
     if (!register || !enabled) return undefined;
-    return register(registrationId.current, { label, dirty: () => dirty.current,
+    // Unchanged: the form is the restored copy, and so is the last copy written (a reverted change whose save failed
+    // is still held elsewhere). A held action, or a submitted check, is still asked about.
+    const unchangedSinceRestore = () => restoredCopy.current !== null && !holdsUnresolvedAction(callbacks.current.value)
+      && lastWritten.current === restoredCopy.current
+      && JSON.stringify(callbacks.current.value) === restoredCopy.current;
+    return register(registrationId.current, { label, dirty: () => dirty.current && !unchangedSinceRestore(),
       flush, discard, submit: () => callbacks.current.onSubmit?.(),
       canSubmit: () => typeof callbacks.current.canSubmit === "function" ? callbacks.current.canSubmit() !== false : callbacks.current.canSubmit !== false });
   }, [register, enabled, label, flush, discard, canSubmit]);
@@ -210,14 +255,22 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const chooseConflict = useCallback(async (id) => {
     const current = session.current;
     const available = () => current && current === session.current && !current.locked && !current.sealing;
-    if (!available()) return;
+    if (!available() || choosing.current === current) return;   // a second click can't end the first choice's hold
+    choosing.current = current;
+    choicesStarted.current.set(current, (choicesStarted.current.get(current) || 0) + 1);
+    setState((old) => ({ ...old, ready: false }));
     try {
       const restored = await current.resolveConflict(id);
       if (!available()) return;
       opened.current = current; holding.current = null;
       callbacks.current.onRestore?.(restored); lastWritten.current = JSON.stringify(restored); dirty.current = true;
       setConflicts(null); setState((old) => ({ ...old, restored: true, ready: true, retainedCopies: true }));
-    } catch (error) { if (available()) setState((old) => ({ ...old, error: error.message || "The retained copy could not be selected." })); }
+    } catch (error) {
+      if (available()) setState((old) => ({ ...old, error: error.message || "The retained copy could not be selected.",
+        ready: opened.current === current && !current.conflicted && !NOT_READY.includes(old.status) }));
+    } finally {
+      if (choosing.current === current) choosing.current = null;
+    }
   }, []);
   return { ...state, update, preserve, flush, discard, complete, guardLeave, guardLocalLeave, leaveDialogOpen, registerLeaveDialogContainer, inspectPreparedReply, dispatchPreparedReply, conflicts, loadConflicts, chooseConflict, dirty: dirty.current };
 }

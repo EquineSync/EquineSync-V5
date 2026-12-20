@@ -220,24 +220,7 @@ def auth_rate_limit(env: Optional[Mapping[str, str]] = None) -> str:
     return "5/minute" if public_auth_service(e) else "1000/minute"
 
 
-# ---------------- Destructive seed guards (Security Patch 2E + 2E hardening) ----------------
-
-SEED_CONFIRM_TOKEN = "SEED"  # explicit confirmation required to run the seed route
-
-
-def allow_seed_route(env: Optional[Mapping[str, str]] = None) -> bool:
-    """Whether the public POST /api/seed route is reachable at all.
-
-    Defaults to **False** so the destructive wipe-and-reseed route is not
-    publicly accessible. The internal startup auto-seed does NOT use this flag
-    (it calls the seed logic directly). The route is **always blocked in
-    production** regardless of this flag (see :func:`evaluate_seed_access`).
-    """
-    e = _env(env)
-    return (e.get("ALLOW_SEED_ROUTE") or "false").strip().lower() in (
-        "1", "true", "yes", "on",
-    )
-
+# ---------------- Startup auto-seed guard (Security Patch 2E) ----------------
 
 def auto_seed_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     """Whether startup may populate local development starter data.
@@ -254,48 +237,6 @@ def auto_seed_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     if explicit in ("1", "true", "yes", "on"):
         return True
     return False
-
-
-def evaluate_seed_access(
-    *,
-    is_prod: bool,
-    allow_route: bool,
-    authenticated: bool,
-    role: Optional[str],
-    confirm_ok: bool,
-    platform_ok: Optional[bool] = None,
-):
-    """Pure decision function for the POST /api/seed route.
-
-    Returns ``(allowed: bool, status_code: Optional[int], detail: str)``.
-
-    Policy (most-restrictive first):
-    - **Production: always blocked** (404) — the destructive route is never
-      reachable in production even with ``ALLOW_SEED_ROUTE=true``.
-    - Route disabled (flag off): 404 (effectively invisible).
-    - Unauthenticated: 401.
-    - Authenticated non-admin: 403.
-    - Admin without the explicit confirmation token: 400.
-    - Admin + confirmation: allowed.
-
-    "Admin" is the barn role ``admin`` unless the route passes ``platform_ok``
-    (FF-42-R001 H1, ``IDENTITY_FEATURES=platform_role_matrix``): then it is
-    whether the caller holds the APG-01 matrix's platform role (super_admin),
-    and the barn role plays no part.
-    """
-    if is_prod:
-        return (False, 404, "Not found")
-    if not allow_route:
-        return (False, 404, "Not found")
-    if not authenticated:
-        return (False, 401, "Not authenticated")
-    if platform_ok is None and role != "admin":
-        return (False, 403, "Admin access required")
-    if platform_ok is not None and not platform_ok:
-        return (False, 403, "Super admin access required")
-    if not confirm_ok:
-        return (False, 400, f'Confirmation required (send confirm="{SEED_CONFIRM_TOKEN}")')
-    return (True, None, "")
 
 
 def user_verification_ok(user: Mapping[str, object], env: Optional[Mapping[str, str]] = None) -> bool:
@@ -415,6 +356,17 @@ def password_reset_ttl_hours(env: Optional[Mapping[str, str]] = None) -> int:
         return int(e.get("PASSWORD_RESET_TTL_HOURS") or "1")
     except ValueError:
         return 1
+
+
+def admin_setup_link_ttl_hours(env: Optional[Mapping[str, str]] = None) -> int:
+    """How long the set-password link of an account a platform administrator set up lasts (free-period slice 2; the
+    lead on #1928, 7648678475, point 3: seven days, and it can be sent again). Only the set-up and its resend pass
+    it; an ordinary reset keeps ``password_reset_ttl_hours``. Between one hour and thirty days (720 hours)."""
+    e = _env(env)
+    try:
+        return min(max(int(e.get("ADMIN_SETUP_LINK_TTL_HOURS") or "168"), 1), 720)
+    except ValueError:
+        return 168
 
 
 # ---------------- brute-force lockout (Phase 2D) ----------------

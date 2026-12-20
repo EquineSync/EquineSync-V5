@@ -646,7 +646,7 @@ function StaffHome({ user }) {
             ["Safety / Training", "Training and safety needs captured here are setup context only.", FileText],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`staff-panel-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
@@ -910,7 +910,7 @@ function ManagerHome({ user }) {
             ["Messages", "Use Messages or support channels for setup questions.", FileText],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`manager-panel-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
@@ -1044,14 +1044,14 @@ function TrainerHome({ user }) {
       </header>
 
       <div className="grid lg:grid-cols-[minmax(0,1.2fr)_minmax(320px,0.8fr)] gap-5">
-        <section className="lg:col-span-2 rounded-2xl bg-brand-slate border border-brand-lilac/25 p-5" data-testid="trainer-review-posture">
+        <section className="lg:col-span-2 rounded-2xl bg-equine-menu border border-equine-hairline p-5" data-testid="trainer-review-posture">
           <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
             <div>
-              <div className="label-eyebrow text-brand-lavender">Your trainer account</div>
-              <h2 className="font-display text-3xl text-white mt-1">{reviewTitle}</h2>
-              <p className="mt-2 max-w-3xl text-[15px] leading-relaxed text-brand-mist/80">{reviewBody}</p>
+              <div className="label-eyebrow">Your trainer account</div>
+              <h2 className="font-display text-3xl text-equine-ink mt-1">{reviewTitle}</h2>
+              <p className="mt-2 max-w-3xl text-[15px] leading-relaxed text-equine-ink">{reviewBody}</p>
             </div>
-            <div className="rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 px-4 py-3 text-sm uppercase tracking-[0.06em] text-brand-lavender">
+            <div className="rounded-xl border border-equine-hairline bg-equine-menuPanel px-4 py-3 text-sm uppercase tracking-[0.06em] text-equine-ink">
               {roleStatus || "active"}
             </div>
           </div>
@@ -1293,8 +1293,8 @@ function TrainerHome({ user }) {
             ],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`trainer-panel-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
-                <Icon className="w-5 h-5 text-brand-lilac" strokeWidth={1.5} />
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
+                <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
               <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted">{body}</p>
@@ -1579,7 +1579,7 @@ function BarnOwnerHome({ user }) {
             ["Support", "Use Messages or support channels for founder setup questions.", MessageSquare],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`barn-owner-panel-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
@@ -1807,7 +1807,7 @@ function OwnerHome({ user }) {
 
         <aside className="space-y-5">
           <section className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid="owner-panel-my-horse">
-            <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+            <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
               <Heart className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
             </div>
             <h2 className="font-display text-2xl text-equine-ivory">My Horse</h2>
@@ -1834,7 +1834,7 @@ function OwnerHome({ user }) {
             ["Messages", "Use Messages for approved conversations.", MessageSquare],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`owner-panel-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
@@ -2061,7 +2061,7 @@ function RiderHome({ user }) {
             ["Documents", "Waivers, policies, and signed forms will appear here after approved document workflows are connected.", FileText],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`rider-panel-${title.toLowerCase()}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
@@ -2347,7 +2347,7 @@ function GuardianHome({ user }) {
             ["Emergency Info", profile.emergency_contact_name || "Add emergency contact details in the intake form.", ShieldCheck],
           ].map(([title, body, Icon]) => (
             <section key={title} className="rounded-2xl bg-equine-card border border-equine-hairline p-5" data-testid={`guardian-panel-${title.toLowerCase().replace(/[^a-z]+/g, "-")}`}>
-              <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+              <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
@@ -2398,7 +2398,7 @@ export default function RoleIntake({ forcedProfile }) {
             key={title}
             className="rounded-2xl bg-equine-card border border-equine-hairline p-5"
           >
-            <div className="w-10 h-10 rounded-xl bg-equine-navy/70 flex items-center justify-center mb-4">
+            <div className="w-10 h-10 rounded-xl bg-equine-chosen flex items-center justify-center mb-4">
               <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
             </div>
             <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>

@@ -1,6 +1,6 @@
 import { invoiceAgingText } from "../lib/invoiceAging";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { api, fmtDate, money } from "../lib/api";
+import { api, fmtDate } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { Wallet, ChevronDown, CreditCard } from "lucide-react";
 import { InvoiceLineItems } from "./InvoiceLineItems";
@@ -115,7 +115,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
           <div className="text-sm text-equine-inkMuted">{issued ? `Issued ${issued}` : "Issue date unavailable"}</div>
           {horseName && horseName !== inv.horse_id && <div className="text-sm text-equine-inkMuted break-words">Horse: {horseName}</div>}
           {riderName && riderName !== inv.rider_id && <div className="text-sm text-equine-inkMuted break-words">Rider: {riderName}</div>}
-          <div className="text-[15px] text-equine-ink">{financial?.state === "payable" ? `${invoiceMoney(financial.quote.buyer_price_cents)} due` : `${money(d.total)} issued`}</div>
+          <div className="text-[15px] text-equine-ink">{financial?.state === "payable" ? `${invoiceMoney(financial.quote.buyer_price_cents)} due` : `${invoiceMoney(Math.round(d.total * 100))} issued`}</div>
           {financial?.state === "payable" && <div className="text-sm text-equine-inkMuted">Includes {invoiceMoney(financial.quote.platform_service_fee_cents)} service fee</div>}
           <div className={`text-sm ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
             Due {inv.due_date ? fmtDate(inv.due_date) : "—"}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}

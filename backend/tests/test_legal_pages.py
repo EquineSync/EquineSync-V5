@@ -18,6 +18,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from core import signup_requirements as rules  # noqa: E402
+from core import terms_prompt  # noqa: E402
 
 FRONTEND = ROOT / "frontend" / "src"
 VERSIONS = FRONTEND / "lib" / "legalVersions.js"
@@ -140,6 +141,58 @@ def test_the_privacy_policy_names_the_crm_and_what_it_holds():
             (9, "we also remove your email address from that barn's record in Attio soon afterwards"),
             (9, "Demo requests stay in Attio until we no longer need them or you ask us to delete them")):
         assert needle in section(number), (number, needle)
+
+
+def test_the_privacy_policy_says_a_facilitys_own_records_keep_a_persons_details():
+    """Founder, 17 Dec 2026: a barn's own records keep a person's name and contact details after the account is deleted,
+    and the policy says so. It used to say they were removed, which no deletion does. Section 10 names what does go."""
+    page = PAGE.read_text(encoding="utf-8")
+    privacy = page[page.index("const PRIVACY_SECTIONS"):page.index("export const sectionId")]
+    keep = privacy[privacy.index('["9. '):privacy.index('["10. ')]
+    deleting = privacy[privacy.index('["10. '):privacy.index('["11. ')]
+    for needle in ("A facility's own records, such as its client and rider records, shifts, tasks, time clock entries, "
+                   "training plans, signed forms and its change log, stay with the facility too.",
+                   "What these records say about you, such as your name and contact details, stays on them, except for "
+                   "what is listed as removed in Settings, Your data, Delete account."):
+        assert needle in keep, needle
+    assert ("Deleting your account removes your name, email address, phone number, password and photo from your account "
+            "at once and ends your sign-in.") in deleting
+    assert "identifying details" not in privacy
+
+
+def test_the_privacy_policy_says_what_is_kept_on_a_persons_device():
+    """Founder, 17 Dec 2026. It used to say the browser stored only the session token and preferences. Drafts, files,
+    waiting records and device identifiers are kept there too; drafts and files can stay after they are received."""
+    page = PAGE.read_text(encoding="utf-8")
+    privacy = page[page.index("const PRIVACY_SECTIONS"):page.index("export const sectionId")]
+    collected = privacy[privacy.index('["2. '):privacy.index('["3. ')]
+    assert ("EquineSync uses no advertising or cross-site tracking cookies. Your browser or the app keeps a few "
+            "things on your device: the session token that keeps you signed in, your preferences, and identifiers"
+            " for that device used for notifications, sign-in and saved drafts. It also keeps records waiting for"
+            " a connection, and drafts and files you attached, which can stay on your device after they reach us."
+            " If sign-up has to reload, it keeps what you typed, but never your password, in that tab.") in collected
+    assert "stores only the session token" not in page
+
+
+def test_a_new_version_reminds_people_who_agreed_to_an_earlier_one_and_never_holds_them(monkeypatch):
+    """Checked against every published pair, so each new version date is checked with the dates before it."""
+    monkeypatch.setenv("IDENTITY_FEATURES", "terms_prompt,terms_hold")
+    assert terms_prompt.hold_enabled()
+    when = {"terms_accepted_at": "2026-09-20T00:00:00Z", "privacy_accepted_at": "2026-09-20T00:00:00Z"}
+    current = (rules.TERMS_VERSION, rules.PRIVACY_VERSION)
+    seen = []
+    for terms in rules.PUBLISHED_TERMS_VERSIONS:
+        for privacy in rules.PUBLISHED_PRIVACY_VERSIONS:
+            for kept_in in terms_prompt.RECORD_FIELDS:
+                person = {"id": "person", "birthdate": "1990-01-01",
+                          kept_in: {"terms_version": terms, "privacy_version": privacy, **when}}
+                state = terms_prompt.status_for(person)["state"]
+                assert state == ("current" if (terms, privacy) == current else "older"), (terms, privacy, kept_in)
+                assert not terms_prompt.hold_blocks(person, "/api/horses"), (terms, privacy, kept_in)
+                seen.append(state)
+    assert {"older", "current"} <= set(seen)
+    # The hold is on here: it holds a person with no agreement on record.
+    assert terms_prompt.hold_blocks({"id": "nobody", "birthdate": "1990-01-01"}, "/api/horses")
 
 
 def test_the_react_pages_are_the_only_copies():

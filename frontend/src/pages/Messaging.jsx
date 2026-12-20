@@ -149,9 +149,9 @@ function MessagingWorkspace({ user, view }) {
   const recoveryStatus = draft.recovery?.status;
   const recoveryReady = Boolean(draft.recovery?.ready);
   listReadsNow.current = attachments.reads || 0;
-  // Review retained copies -> Continue with this copy: the hook reports ready while it writes the chosen copy, a moment
-  // before that copy's form reaches the page. Until it does, nothing is judged and nothing can be sent, so the form it
-  // replaces can't go.
+  // Review retained copies -> Continue with this copy: the hook reports not ready until the chosen copy is restored
+  // (useProtectedDraft), and the page holds too until that copy's form reaches it. Until then, nothing is judged and
+  // nothing can be sent, so the form it replaces can't go.
   // A second click while one copy is written is ignored, so it can't end the hold early or write another copy.
   const [choosingCopy, setChoosingCopy] = useState(false);
   const choosing = useRef(false);
@@ -352,7 +352,10 @@ function MessagingWorkspace({ user, view }) {
         onSaved={() => { setCorrecting(null); reload(); }} onStale={reload} onCancel={() => setCorrecting(null)} />}
       {(m.attachments || []).length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2" data-testid={`${scope}message-attachments-${m.id}`}>
-          {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-sm px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
+          {/* FF-31-R002 PR C: a withheld file is named in words only, with nothing to open. */}
+          {m.attachments.map((a) => a.withheld
+            ? <span key={a.id} data-testid={`${scope}message-attachment-withheld-${a.id}`} className="min-w-0 max-w-full break-words text-sm px-2 py-1 rounded border border-equine-silver/15 text-equine-ink">File withheld</span>
+            : <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-sm px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
         </div>
       )}
       {m.acknowledgment_required === true && (

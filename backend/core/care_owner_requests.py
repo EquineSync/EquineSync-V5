@@ -92,6 +92,7 @@ from fastapi import HTTPException
 
 ENV = "CARE_OWNER_REQUESTS_ENABLED"
 COLLECTION = "care_owner_requests"
+DELETED_NAME = "Deleted User"   # on a request whose sender's account was deleted
 CATEGORIES = ("care_change", "service", "visibility")
 AFTERWARD = ("return_to_current", "review")
 MAX_ATTACHMENTS = 5
@@ -160,6 +161,8 @@ def _project(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, A
     out = {k: row.get(k) for k in keep}
     if row.get("requested_as"):
         out["requested_as"] = row["requested_as"]   # C70: the barn sees a lessee's request as one
+    if (row.get("requested_by") or {}).get("name") == DELETED_NAME:
+        out["sender_deleted"] = True   # ``forget_person``: their words are gone, and nothing reaches them
     out["status_history"] = _history(row)
     out["temporary_state"] = temporary_state(row, now)
     return out
@@ -475,6 +478,69 @@ async def cancel(db, *, user, barn_id: str, horse_id: str, rid: str, body: Any, 
     reason = _text(body.get("reason"), "reason", 500)
     return await _close(db, user=user, barn_id=barn_id, horse_id=horse_id, rid=rid, status="cancelled",
                         reason=reason, now=now)
+
+
+# ---------------- when the person who asked deletes their account (core/account_lifecycle._request_modules) ----------
+
+PERSON_FIELDS = ("requested_by.user_id",)
+SYSTEM = {"user_id": None, "name": None}   # who closed a request the deletion withdrew
+
+
+def unforgotten(people: Any) -> Dict[str, Any]:
+    """The requests still to clear for ``people``, a deleted account's id or a filter on one. The name goes in the same
+    write as everything else, so one that still names them is one not cleared."""
+    return {"requested_by.user_id": people, "requested_by.name": {"$ne": DELETED_NAME}}
+
+
+def _without_the_person(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields that hold their words or name, cleared. What was asked for stays: its kind, dates, catalogue service,
+    price and documents, and all the barn wrote."""
+    cleared: Dict[str, Any] = {"requested_by.name": DELETED_NAME, "details": None}
+    if (row.get("service") or {}).get("kind") == "custom":
+        cleared["service.description"] = None
+    if row.get("visibility"):
+        cleared["visibility"] = {"what": None, "with_whom": None}
+    for signed in ("closed", "end_review"):   # a manager can close or review a request of their own
+        if ((row.get(signed) or {}).get("by") or {}).get("user_id") == row["requested_by"]["user_id"]:
+            cleared[f"{signed}.by.name"] = DELETED_NAME
+    return cleared
+
+
+def _awaits_the_barn(row: Dict[str, Any]) -> bool:
+    """A temporary change that has started and has no end review stays open, so the barn is still asked to review its
+    end (``review_required_for``). One whose dates can't be read stays open too."""
+    if row.get("duration") != "temporary" or row.get("end_review"):
+        return False
+    dates = row.get("temporary") or {}
+    try:
+        date.fromisoformat(dates["start_date"]), date.fromisoformat(dates["end_date"])
+    except (KeyError, TypeError, ValueError):
+        return True
+    return temporary_state(row)["phase"] != "upcoming"
+
+
+async def _forget(db, row: Dict[str, Any]) -> None:
+    cleared = _without_the_person(row)
+    if row.get("status") == "submitted" and not _awaits_the_barn(row):
+        stamp = datetime.now(timezone.utc).isoformat()
+        cleared.update(status="withdrawn", updated_at=stamp,
+                       closed={"status": "withdrawn", "at": stamp, "by": SYSTEM, "reason": None},
+                       status_history=[*_history(row), {"status": "withdrawn", "at": stamp, "by": None}])
+    # As _close: only while it is as it was read, so a review, a cancel or their own withdrawal at this moment is never
+    # overwritten, and a name it wrote is never missed.
+    done = await db[COLLECTION].update_one(
+        {"_id": row["_id"], "status": row.get("status"), "end_review": row.get("end_review")}, {"$set": cleared})
+    if not done.matched_count:
+        current = await db[COLLECTION].find_one({"_id": row["_id"]})
+        if current:
+            await _forget(db, current)   # that change stands; the words and the name still go
+
+
+async def forget_person(db, uid: str) -> None:
+    """Clear a person whose account is being deleted, whether or not the feature is on: their words and name go, and a
+    request still open is withdrawn by the system with nobody told (``_awaits_the_barn`` says which stay open)."""
+    for row in await db[COLLECTION].find(unforgotten(uid)).to_list(None):
+        await _forget(db, row)
 
 
 async def record_end_review(db, *, user, barn_id: str, horse_id: str, rid: str, body: Any,

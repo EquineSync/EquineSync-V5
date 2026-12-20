@@ -274,9 +274,10 @@ export default function ProviderVisits() {
   const cancelVisit = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/cancel`, body, requestConfig), "Visit cancelled.");
   const recordResult = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/results`, body, requestConfig), "Result saved.");
 
+  // FF-07-R009: a way back, not a new visit, so Home offers no Back to this page.
   const back = (
-    <Link to="/dashboard/service-provider" className="inline-flex items-center gap-1.5 text-sm text-equine-inkMuted mb-4" data-testid="provider-visits-back">
-      <ArrowLeft className="w-3.5 h-3.5" /> Service Provider Center
+    <Link to="/dashboard/service-provider" state={{ appBack: true }} className="inline-flex items-center gap-1.5 text-sm text-equine-inkMuted mb-4" data-testid="provider-visits-back">
+      <ArrowLeft className="w-3.5 h-3.5" /> Home
     </Link>
   );
   const header = <PageHeader eyebrow="Service Provider" title="Visits and requests" subtitle="Answer requests from your clients and follow the visits you've planned." />;

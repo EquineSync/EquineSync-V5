@@ -77,7 +77,8 @@ def test_official_reinstatement_orders_with_assessment(client, family, monkeypat
             return await write
 
         transport = httpx.ASGITransport(app=client.app)
-        async with httpx.AsyncClient(transport=transport, base_url=client.base_url) as api:
+        # str(): starlette's TestClient builds on httpx2 when it is installed, and httpx takes only its own URL type.
+        async with httpx.AsyncClient(transport=transport, base_url=str(client.base_url)) as api:
             with monkeypatch.context() as patch:
                 patch.setattr(AsyncIOMotorCollection, "update_one", ordered_update)
                 async with asyncio.timeout(30), asyncio.TaskGroup() as group:

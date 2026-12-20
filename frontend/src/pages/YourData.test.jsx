@@ -54,6 +54,13 @@ test("the page offers download, sign out everywhere and delete", async () => {
   expect(await confirmBox()).toBeInTheDocument();
 });
 
+test("with guardian_terms on, the download names agreements to the Terms given for a child or for you (#1587 PR 4)", async () => {
+  show({ user: { id: "o", role: "horse_owner", barn_id: "barn-a", payment_required: true, guardian_terms: true } });
+  expect(screen.getByTestId("your-data-download-contents")).toHaveTextContent(
+    "and, wherever they are kept, your bills, subscription history, rider health records, tack, recurring orders, saved report settings, agreements to the Terms you gave for a child or that a guardian gave for you and, if you are a provider, your licence checks.");
+  expect(await confirmBox()).toBeInTheDocument();
+});
+
 test("a word other than DELETE sends nothing, even when the form is submitted", async () => {
   show();
   fireEvent.change(await confirmBox(), { target: { value: "delete" } });
@@ -108,7 +115,7 @@ test("a refusal is shown in the server's words and the person stays signed in", 
   expect(await screen.findByTestId("your-data-delete-error")).toHaveTextContent("This account is the only admin/owner on its barn.");
   expect(logout).not.toHaveBeenCalled();
   expect(tokens.clear).not.toHaveBeenCalled();
-  expect(screen.queryByRole("link", { name: "Go to Billing" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Go to My Membership" })).not.toBeInTheDocument();
 });
 
 test("a plan that could not be cancelled sends the person to Billing and deletes nothing", async () => {
@@ -117,7 +124,7 @@ test("a plan that could not be cancelled sends the person to Billing and deletes
   const logout = show({ check: { ...ALLOW, plans_to_cancel: [{ plan_tier_code: "individual_owner" }] } });
   fireEvent.change(await confirmBox(), { target: { value: "DELETE" } });
   fireEvent.click(deleteButton());
-  expect(await screen.findByRole("link", { name: "Go to Billing" })).toHaveAttribute("href", "/billing/subscription");
+  expect(await screen.findByRole("link", { name: "Go to My Membership" })).toHaveAttribute("href", "/billing/subscription");
   expect(logout).not.toHaveBeenCalled();
 });
 
@@ -128,7 +135,7 @@ test("where nobody can cancel in the app, the refusal sends the person to suppor
   fireEvent.change(await confirmBox(), { target: { value: "DELETE" } });
   fireEvent.click(deleteButton());
   expect(await screen.findByTestId("your-data-delete-error")).toHaveTextContent("Email support@equine-sync.com");
-  expect(screen.queryByRole("link", { name: "Go to Billing" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Go to My Membership" })).not.toBeInTheDocument();
 });
 
 test("a barn plan the person pays for is explained before any button", async () => {

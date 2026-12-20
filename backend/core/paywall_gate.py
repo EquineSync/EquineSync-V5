@@ -12,7 +12,7 @@ lead, 12 Nov 2026); sharing a horse stays open there.
 Lead's rulings, 10 Nov 2026 (from the founder's words):
 - the horse-owner dunning carve-out (core.tenancy) is for paying customers who fall behind, not accounts that never
   paid;
-- "free" (the Invited Horse Owner Portal) is never a self-serve choice; it is for owners a barn invites, so a "free"
+- "free" (the Invited Client plan) is never a self-serve choice; it is for owners a barn invites, so a "free"
   subscription does not count as paid here.
 
 Paid status is read from the workspace's subscriptions only, never the user row: sign-up leaves the user row at
@@ -80,6 +80,7 @@ never updated after checkout, so the redirect sent paying owners to billing at e
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 from contextvars import ContextVar
@@ -268,6 +269,11 @@ async def barn_checkout_refuses_tier(db, user: Optional[Dict[str, Any]], tier: O
     return await barn_payment_required(db, user)
 
 
+# The sign-ups the gate reads as self-serve: a public sign-up, and an account a platform administrator set up with a free
+# period (free-period slice 2; the lead on #1928, 7648678475, open point 1), read exactly as a sign-up is, no wider.
+SIGN_UP_SOURCES = frozenset({"marketplace", "admin_setup"})
+
+
 def applies_to(user: Optional[Dict[str, Any]]) -> bool:
     """Whether this account is a self-serve sign-up in a role the gate covers, on a paid plan of that role's family,
     in their own workspace. Pure: no reads."""
@@ -276,7 +282,7 @@ def applies_to(user: Optional[Dict[str, Any]]) -> bool:
     plans = gated_plans_for(user.get("role"))
     if not plans:
         return False
-    if user.get("signup_source") != "marketplace" or user.get("workspace") != "private":
+    if user.get("signup_source") not in SIGN_UP_SOURCES or user.get("workspace") != "private":
         return False
     if not user.get("id") or user.get("barn_id") != personal_workspace_id(user):
         return False
@@ -441,20 +447,32 @@ async def barn_payment_required(db, user: Optional[Dict[str, Any]]) -> bool:
     there; the payments, ledger and comp reads as well otherwise); then, for a barn that has not paid, its
     creator's row for a manager who is not the creator, and the creator's own account. A manager of a barn a
     trainer made pays the reads up to the creator's row on every request: no such barn can be made while the rule
-    is on."""
+    is on. The reads are ``barn_unpaid``'s, for the barn they manage."""
     if not barn_rule_may_apply(user):
         return False
-    barn = await db.barns.find_one({"id": user["barn_id"], "source": BARN_SOURCE}, {"_id": 0, "id": 1, "created_by": 1})
+    return await barn_unpaid(db, user["barn_id"], reader=user)
+
+
+async def barn_unpaid(db, barn_id: Optional[str], *, reader: Dict[str, Any]) -> bool:
+    """The barn rule, read from the barn: it was made by self-serve sign-up, as a barn owner or a horse owner, it has no
+    paid plan in force and never paid, and no barn plan is in force on its creator's own account. While the rule is
+    off (``barn_rule_on``), never. ``barn_payment_required`` asks it for the barn a manager stands in; the in-app
+    assistant's route (routes/assistant_chat) asks it for anyone's barn, since a question spends the barn's day,
+    which is why this half reads no role. ``reader`` is the person asking: when they are the barn's creator, their
+    own row stands in for the creator's, as it always has, and saves a read."""
+    if not barn_id or not barn_rule_on():
+        return False
+    barn = await db.barns.find_one({"id": barn_id, "source": BARN_SOURCE}, {"_id": 0, "id": 1, "created_by": 1})
     creator_id = (barn or {}).get("created_by")
     if not isinstance(creator_id, str) or not creator_id:
         return False
-    is_creator = creator_id == user["id"]
-    if is_creator and not _covered_creator(user):
+    is_creator = creator_id == reader.get("id")
+    if is_creator and not _covered_creator(reader):
         return False                         # their own row says so: no further read (a barn a trainer made, say)
     # Asked before a manager's read of the creator's row: a barn that has paid, the usual one, stops here.
-    if await workspace_has_paid(db, user["barn_id"]):
+    if await workspace_has_paid(db, barn_id):
         return False
-    creator = user if is_creator else await db.users.find_one(
+    creator = reader if is_creator else await db.users.find_one(
         {"id": creator_id}, {"_id": 0, "id": 1, "role": 1, "signup_source": 1, "created_barn_as_role": 1})
     if not _covered_creator(creator):
         return False
@@ -463,9 +481,9 @@ async def barn_payment_required(db, user: Optional[Dict[str, Any]]) -> bool:
 
 
 def _covered_creator(row: Optional[Dict[str, Any]]) -> bool:
-    """Whether a barn made by this person is one the barn rule covers: a public sign-up who made it as a barn owner
-    or a horse owner. A creator whose row is gone covers nothing."""
-    return (bool(row) and row.get("signup_source") == "marketplace"
+    """Whether a barn made by this person is one the barn rule covers: a public sign-up, or an account set up as one
+    (SIGN_UP_SOURCES), who made it as a barn owner or a horse owner. A creator whose row is gone covers nothing."""
+    return (bool(row) and row.get("signup_source") in SIGN_UP_SOURCES
             and _role(row.get("created_barn_as_role")) in BARN_CREATOR_ROLES)
 
 
@@ -520,12 +538,26 @@ async def refusal(db, user: Optional[Dict[str, Any]]) -> Optional[str]:
     period that ended unpaid: it reads, it does not write, until it pays (decision 2, 15 Dec 2026). The same accounts
     either way (the lead, 15 Dec 2026): the free-period refusal is the payment refusal's other form. With the switch
     off, nothing more is read and the answer is today's."""
+    return await _answer(db, lambda: _refused_workspace(db, user))
+
+
+async def barn_refusal(db, barn_id: Optional[str], *, reader: Dict[str, Any]) -> Optional[str]:
+    """What the barn rule answers for this barn whoever asks, as ``refusal`` answers its management: None,
+    ``PAYMENT_REQUIRED`` or, with FINANCE_FEATURES=free_period on, ``FREE_PERIOD_READ_ONLY``. For the in-app
+    assistant's route, whose questions spend the barn's day (``barn_unpaid``)."""
+    async def refused_workspace():
+        return barn_id if await barn_unpaid(db, barn_id, reader=reader) else None
+    return await _answer(db, refused_workspace)
+
+
+async def _answer(db, refused_workspace) -> Optional[str]:
+    """``refusal``'s answer for the workspace ``refused_workspace()`` names (None: let in)."""
     from core import finance_features
     if not finance_features.enabled(finance_features.FREE_PERIOD):
-        return None if await _refused_workspace(db, user) is None else PAYMENT_REQUIRED
+        return None if await refused_workspace() is None else PAYMENT_REQUIRED
     token = _SEEN.set({})
     try:
-        workspace = await _refused_workspace(db, user)
+        workspace = await refused_workspace()
         if workspace is None:
             return None
         if await _last_plan_is_an_ended_free_period(db, workspace):
@@ -578,28 +610,37 @@ def _covered(barn: Optional[Mapping[str, Any]], people: Mapping[str, Any], works
     return bool(holder) and personal_workspace_id(holder) == workspace_id and applies_to(holder)
 
 
-async def workspaces_covered(db, items: Iterable[Tuple[str, Optional[str]]]) -> Dict[str, bool]:
-    """For each (workspace, holder): whether this gate refuses the workspace once it has no paid plan, so that its free
-    period's end changes something. Covered by its rules (``_covered``) and never paid: a workspace money was once
-    collected for (and kept) is let in by ``workspace_has_paid`` (``_ever_paid``), so nothing changes for it (third
-    independent review). One read of the barns, one of the people, then the payment reads for covered ones only."""
-    items = [(w, o) for w, o in items if isinstance(w, str) and w]
-    ids = sorted({w for w, _ in items})
+def coverage_item(workspace_id: Any, owner_user_id: Any) -> Tuple[Optional[str], Optional[str]]:
+    """The (workspace, holder) pair ``workspaces_covered`` answers for, as a free period's row gives them. A part that
+    is not a non-empty string (a row changed outside the routes) reads as None, so every row has a pair to look up."""
+    return (workspace_id if isinstance(workspace_id, str) and workspace_id else None,
+            owner_user_id if isinstance(owner_user_id, str) and owner_user_id else None)
+
+
+async def workspaces_covered(db, items: Iterable[Tuple[Optional[str], Optional[str]]]
+                             ) -> Dict[Tuple[Optional[str], Optional[str]], bool]:
+    """For each (workspace, holder) pair (``coverage_item``), keyed by that pair: whether this gate refuses the
+    workspace once it has no paid plan, so that its free period's end changes something. Covered by its rules
+    (``_covered``, judged by that row's own holder) and never paid: a workspace money was once collected for (and kept)
+    is let in by ``workspace_has_paid`` (``_ever_paid``), so nothing changes for it (third independent review). A row
+    that names no workspace is no workspace's plan: not covered. One read of the barns, one of the people, then the
+    payment reads for each covered workspace once, together."""
+    items = list(dict.fromkeys(coverage_item(w, o) for w, o in items))
+    named = [(w, o) for w, o in items if w]
+    ids = sorted({w for w, _ in named})
     barns = {b["id"]: b for b in await db.barns.find({"id": {"$in": ids}}, {
         "_id": 0, "id": 1, "source": 1, "created_by": 1}).to_list(length=None)} if ids else {}
-    wanted = {o for _, o in items if isinstance(o, str) and o}
+    wanted = {o for _, o in named if o}
     wanted |= {b["created_by"] for b in barns.values() if isinstance(b.get("created_by"), str)}
     people = {p["id"]: p for p in await db.users.find({"id": {"$in": sorted(wanted)}}, {
         "_id": 0, "password_hash": 0}).to_list(length=None)} if wanted else {}
-    covered: Dict[str, bool] = {}
-    for workspace, owner in items:
-        if not covered.get(workspace):
-            covered[workspace] = _covered(barns.get(workspace), people, workspace, owner)
-    for workspace in [w for w, c in covered.items() if c]:
-        covered[workspace] = not await _ever_paid(db, workspace)
-    return covered
+    by_rules = {(w, o): _covered(barns.get(w), people, w, o) for w, o in named}
+    to_read = sorted({w for (w, _), c in by_rules.items() if c})
+    paid = dict(zip(to_read, await asyncio.gather(*(_ever_paid(db, w) for w in to_read))))
+    return {item: bool(by_rules.get(item)) and not paid[item[0]] for item in items}
 
 
-async def workspace_covered(db, workspace_id: str, owner_user_id: Optional[str] = None) -> bool:
-    """``workspaces_covered`` for one workspace."""
-    return (await workspaces_covered(db, [(workspace_id, owner_user_id)])).get(workspace_id, False)
+async def workspace_covered(db, workspace_id: Any, owner_user_id: Any = None) -> bool:
+    """``workspaces_covered`` for one workspace and holder."""
+    item = coverage_item(workspace_id, owner_user_id)
+    return (await workspaces_covered(db, [item]))[item]

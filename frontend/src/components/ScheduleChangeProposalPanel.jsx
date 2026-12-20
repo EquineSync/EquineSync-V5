@@ -81,7 +81,7 @@ function Workspace({ barn, lessons, user, onLessonsChanged }) {
   const job = jobs.find(row => row.id === raw.form.job_id);
   return <section className="mb-6 border rounded p-4" aria-label="Reviewed schedule change">
     <h2 className="font-semibold">Review a proposed schedule change</h2>
-    <p>Bring a retained lesson-schedule extraction from AI Review into the scheduling workflow. Confirmation records a proposal for agreement; it does not move a lesson or contact anyone.</p>
+    <p>Bring a retained lesson-schedule extraction from AI Assistant into the scheduling workflow. Confirmation records a proposal for agreement; it does not move a lesson or contact anyone.</p>
     {!open ? <button type="button" onClick={() => setOpen(true)}>Open schedule proposal review</button> : <>
       <RecoveryStatus recovery={recovery} /><p role="status">{message}</p>
       <button type="button" disabled={busy} onClick={load}>Load sources and retained proposals</button>

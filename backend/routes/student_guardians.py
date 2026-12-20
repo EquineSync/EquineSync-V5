@@ -180,7 +180,10 @@ def _normalize_relationship(value: str) -> str:
 
 
 def _project_student(doc: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: v for k, v in doc.items() if k != "_id"}
+    """Without EquineSync support's waiting correction: until it takes effect the date recorded here is the one the app
+    uses, so barn management sees that one only (core/barn_age_corrections.WAITS_FIELD)."""
+    from core.barn_age_corrections import WAITS_FIELD
+    return {k: v for k, v in doc.items() if k not in ("_id", WAITS_FIELD)}
 
 
 async def _load_student_or_404(db, user: Dict[str, Any], student_id: str) -> Dict[str, Any]:
@@ -407,12 +410,12 @@ def build_router(
             barn_filter(user),
             {"_id": 0},
         ).sort("created_at", -1).to_list(500)
-        return rows
+        return [_project_student(row) for row in rows]
 
     @router.get("/{student_id}")
     async def get_student_profile(student_id: str, user=Depends(get_current_user)):
         _require_student_manager(user)
-        return await _load_student_or_404(db, user, student_id)
+        return _project_student(await _load_student_or_404(db, user, student_id))
 
     @router.post("/{student_id}/guardian-invites")
     async def create_guardian_invite(
@@ -602,15 +605,15 @@ def build_router(
             raise HTTPException(status_code=403, detail="Guardian user is not eligible")
         await _refuse_a_minor_guardian(db, guardian_user_id, barn_id)
 
-        existing = await db.guardian_links.find_one(
-            {
-                "barn_id": barn_id,
-                "student_profile_id": student_id,
-                "guardian_user_id": guardian_user_id,
-                "status": {"$ne": "revoked"},
-            },
-            {"_id": 0},
-        )
+        from core.adulthood import LINK_CONTINUING   # read when used: harnesses stub core modules
+        # A minor's link left at "continuing" (a guardian who stayed on for billing or horse care when the rider was
+        # recorded as 18 or over) holds no authority, so it doesn't stand in the way of a full one: it is replaced.
+        def standing(profile: Dict[str, Any]) -> Dict[str, Any]:
+            gone = ["revoked", LINK_CONTINUING] if requires_guardian(profile.get("minor_status")) else ["revoked"]
+            return {"barn_id": barn_id, "student_profile_id": student_id, "guardian_user_id": guardian_user_id,
+                    "status": {"$nin": gone}}
+
+        existing = await db.guardian_links.find_one(standing(student), {"_id": 0})
         if existing:
             return existing
 
@@ -645,7 +648,10 @@ def build_router(
         # Directive 19 finding F-19-1: Motor adds ``_id`` to the dict it inserts;
         # insert a copy so the row we return (and audit) stays JSON-serialisable.
         from core.student_contact_authority import mutate, fence, unique
+        replaced: list[str] = []
+
         async def apply(store, current_student):
+            replaced.clear()   # a retried transaction starts again
             current_guardian_id = guardian_user_id
             if invite_id:
                 invite = await unique(store, 'invites', {'id': invite_id, 'barn_id': barn_id})
@@ -668,10 +674,17 @@ def build_router(
                 raise HTTPException(409, 'The guardian membership source needs review.')
             for membership in memberships:
                 await fence(store, 'account_memberships', membership)
-            duplicate = await store.guardian_links.find_one({'barn_id': barn_id, 'student_profile_id': student_id,
-                'guardian_user_id': current_guardian_id, 'status': {'$ne': 'revoked'}}, {'_id': 0})
+            duplicate = await store.guardian_links.find_one(standing(current_student), {'_id': 0})
             if duplicate:
                 return duplicate
+            if requires_guardian(current_student.get('minor_status')):
+                # Its horse access stays as it was: the person is the child's guardian again, not gone.
+                now = _iso(_now_utc())
+                left = {**standing(current_student), 'status': LINK_CONTINUING}
+                replaced.extend(row['id'] for row in await store.guardian_links.find(left, {'_id': 0, 'id': 1}).to_list(50))
+                await store.guardian_links.update_many(left, {
+                    '$set': {'status': 'revoked', 'revoked_at': now, 'updated_at': now,
+                             'revoked_reason': 'replaced_by_new_guardian_link'}, '$inc': {'version': 1}})
             scopes = body.authority_scopes
             if requires_guardian(current_student.get('minor_status')) and scopes is not None:
                 if sorted({value.strip().upper() for value in scopes}) != _default_authority_scopes():
@@ -694,6 +707,7 @@ def build_router(
             guardian_links=[link],
             resource_type="guardian_link",
             resource_id=link["id"],
+            extra={"replaced_guardian_link_ids": replaced} if replaced else None,
         )
         await _release_held_assessment_notices(db, user, barn_id, student_id, request)
         from core import hlc_notices  # read when used: harnesses stub core modules
@@ -1146,7 +1160,7 @@ def build_router(
             guardian_links=links,
         )
         await _release_held_assessment_notices(db, user, barn_id, student_id, request)  # e.g. an archived profile reactivated
-        return updated
+        return _project_student(updated)
 
     from core.access_editor_commands import register as register_access_editors
     register_access_editors(router, db, get_current_user, "student_guardians", locals())

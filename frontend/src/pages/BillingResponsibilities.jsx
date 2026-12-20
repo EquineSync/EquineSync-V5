@@ -42,7 +42,7 @@ function ResponsibilitiesWorkspace() {
       .then(([rows, candidates, horses, riders]) => {
         if (![rows, candidates, horses, riders].every((r) => Array.isArray(r.data))) throw new Error("Invalid response");
         if (current()) setData({ context, rows: rows.data, candidates: candidates.data, horses: horses.data, riders: riders.data });
-      }).catch((err) => { if (current()) setError(errorText(err, "Billing responsibility setup is unavailable.")); });
+      }).catch((err) => { if (current()) setError(errorText(err, "Who Pays is unavailable.")); });
     return () => { mounted = false; };
   }, [context, attempt,capture,requestConfig,revokeEditor.locked]);
   const current = data?.context === context ? data : null;
@@ -98,11 +98,11 @@ function ResponsibilitiesWorkspace() {
   const input = "block w-full border rounded px-3 py-2 mt-1";
   if (revokeEditor.locked) return <p>Protected billing inputs are locked. Reopen after signing in.</p>;
   return <main className="max-w-4xl mx-auto p-6">
-    <h1 className="font-display text-3xl"><FeatureHomeTitle>Billing responsibilities</FeatureHomeTitle></h1>
+    <h1 className="font-display text-3xl"><FeatureHomeTitle>Who Pays</FeatureHomeTitle></h1>
     <Link to="/billing" className="inline-block my-3">Back to invoice management</Link>
     <p>Record a reviewed facility agreement, then the designated adult accepts it in My bills before it can be used. These responsibilities cover services billed by this facility.</p>
     {error && <div role="alert" className="my-4"><p>{error}</p>{!current && <button className="btn-secondary" onClick={() => setAttempt((v) => v + 1)}>Try again</button>}</div>}
-    {!current && !error && <p role="status">Loading responsibility setup…</p>}
+    {!current && !error && <p role="status">Loading Who Pays…</p>}
     {current && <>
       <RecoveryStatus recovery={recovery} />
       <form onSubmit={submit} className="grid gap-4 border rounded-xl p-5 my-6">

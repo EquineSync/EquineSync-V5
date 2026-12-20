@@ -50,7 +50,7 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
         </div>
         {syncState && (
           <span className={`w-1.5 h-1.5 rounded-full ${
-            syncState === "failed" ? "bg-equine-clay" : "bg-equine-lavender animate-pulse"
+            syncState === "failed" ? "bg-equine-clay" : "bg-equine-inkMuted animate-pulse"
           }`} />
         )}
         {done ? (
@@ -68,7 +68,7 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
             <button
               data-testid={`rehab-complete-${task.id}`}
               onClick={log}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-sm hover:bg-equine-navyLift active:scale-95 transition-all"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-action text-equine-onAction text-sm hover:bg-equine-actionHover active:scale-95 transition-all"
             >
               <Check className="w-3.5 h-3.5" strokeWidth={2.5} /> Log
             </button>
@@ -100,7 +100,7 @@ export default function Rehab() {
     <div data-testid="rehab-page" className="pb-20 lg:pb-8">
       <PageHeader
         eyebrow="Stall Rest & Rehab"
-        title="Today's Rehab Plan"
+        title="Rehab & Rest"
         subtitle="Hand-walking, icing and rehab sessions for every horse on restricted exercise. Every log flows through the unified care engine. Logging a session does not end stall rest or certify fitness."
         action={
           <Link
@@ -108,7 +108,7 @@ export default function Rehab() {
             data-testid="rehab-open-today"
             className="hidden lg:inline-flex items-center gap-1 text-sm text-equine-inkMuted hover:text-equine-ink"
           >
-            Open Today <ChevronRight className="w-3.5 h-3.5" />
+            Open Today's Tasks <ChevronRight className="w-3.5 h-3.5" />
           </Link>
         }
       />

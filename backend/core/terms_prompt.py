@@ -97,16 +97,63 @@ def _agreements(user: Dict[str, Any]) -> list:
     return out
 
 
+# The lead (#1587, 17 Dec, point 9): a login whose own row records no age takes the age of the profile behind it. Set
+# per request by load_linked_age, never stored, and kept out of every response (core.helpers.USER_SECRET_FIELDS).
+LINKED_AGE = "_terms_linked_age"
+LINKED_AGE_UNREADABLE = "unreadable"
+
+
+class LinkedAgeUnreadable(Exception):
+    """The account records no age of its own, and the profile behind it couldn't be read."""
+
+
+def _age_of(record: Dict[str, Any]) -> str:
+    """Its date of birth when that reads as a date, since it stays current as a person turns 18, else its band."""
+    from_date = minor_status_from_birthdate(record.get("birthdate"))
+    return from_date if from_date != MINOR_STATUS_UNKNOWN else normalize_minor_status(record.get("minor_status"))
+
+
 def recorded_age(user: Dict[str, Any]) -> str:
-    """The age the account records, read with the existing helpers (the lead, #1587, 15 Dec): its date of birth when
-    that reads as a date, since it stays current as a person turns 18, else its band."""
-    from_date = minor_status_from_birthdate(user.get("birthdate"))
-    return from_date if from_date != MINOR_STATUS_UNKNOWN else normalize_minor_status(user.get("minor_status"))
+    """The age the account records, read with the existing helpers (the lead, #1587, 15 Dec). When its own row records
+    none, the age of its linked profile, if load_linked_age read one; a read that failed raises LinkedAgeUnreadable,
+    which every reader of the status treats as status that can't be worked out."""
+    own = _age_of(user)
+    if own != MINOR_STATUS_UNKNOWN:
+        return own
+    linked = user.get(LINKED_AGE)
+    if linked == LINKED_AGE_UNREADABLE:
+        raise LinkedAgeUnreadable(user.get("id"))
+    return linked or own
+
+
+async def load_linked_age(db, user: Dict[str, Any], *, always: bool = False) -> None:
+    """With the prompt on (or ``always``, for an invitation's form under account_terms), and only for an account whose
+    own row records no age, read the age of the profile behind the login (account_lifecycle.find_linked_minor_profile)
+    onto this request's user. No other account is read for, and an account is read once per request. A read that
+    fails is marked, so the status reads as unknown (nobody held)."""
+    if (not always and not enabled()) or LINKED_AGE in user or _age_of(user) != MINOR_STATUS_UNKNOWN:
+        return
+    from core import account_lifecycle
+    try:
+        profile = await account_lifecycle.find_linked_minor_profile(db, user)
+    except Exception:
+        user[LINKED_AGE] = LINKED_AGE_UNREADABLE
+        return
+    user[LINKED_AGE] = _age_of(profile) if profile else MINOR_STATUS_UNKNOWN
 
 
 def asked(user: Dict[str, Any]) -> bool:
     """A child's own login isn't asked; adults and accounts whose age isn't known are."""
     return recorded_age(user) not in NOT_ASKED
+
+
+def asked_or_not_when_unreadable(user: Dict[str, Any]) -> bool:
+    """``asked``, except that an account whose linked profile couldn't be read is not asked: an invitation's form asks
+    nobody it can't tell is an adult, and records nothing for them. An adult among them is asked at sign-in."""
+    try:
+        return asked(user)
+    except LinkedAgeUnreadable:
+        return False
 
 
 def status_for(user: Dict[str, Any]) -> Dict[str, Any]:

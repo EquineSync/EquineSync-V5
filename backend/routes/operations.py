@@ -53,7 +53,7 @@ from core.minor_safety import (
 )
 from core.permissions import require, require_capability
 from core.horse_scope import fence_clause, fenced_horse_ids, horse_read_filter
-from core.leasee_grants import asks_from_an_owner_record, is_owner_of
+from core.leasee_grants import asks_from_an_owner_record, is_owner_of, lease_stood
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
 from core import audit, barn_grants, barn_scope, lesson_reach, service_request_fence
@@ -2937,6 +2937,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return replay(current)
         return {"attachment": {**{k: row[k] for k in ("id", "filename", "mime_type", "byte_size")}, "status": "uploaded"}}
 
+    # FF-31-R002 PR C: the uploader or barn management withholds a sent file (dormant, attachment_read_recheck).
+    from core import attachment_withholding
+    attachment_withholding.register_routes(router, db, get_current_user)
+
     @router.get("/messages/{message_id}/attachments/{attachment_id}/download")
     async def message_attachment_download(message_id: str, attachment_id: str, request: Request, user=Depends(get_current_user)):
         """A short-lived signed read for anyone who can read the message."""
@@ -2946,9 +2950,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not message or not barn_scope.message_visible_to(await with_minor_reader(db, user), message) or not any(a.get("id") == attachment_id for a in (message.get("attachments") or [])):
             raise HTTPException(404, "Attachment not found")
         from core import attachment_scan
-        row = await db.message_attachments.find_one({"id": attachment_id, "message_id": message_id, "status": "uploaded",
-                                                     **attachment_scan.clean_clause()}, {"_id": 0})
-        if not row:
+        row = await attachment_scan.readable_file(db, {"id": attachment_id, "message_id": message_id, "status": "uploaded"})
+        from core import attachment_scan_evidence
+        if not row or not await attachment_scan_evidence.still_bound(db, row):   # B34: the object scanned, still
             raise HTTPException(404, "Attachment not found")
         if message.get("participant_reply_v1"):
             from core.participant_replies import authorize_asset_read
@@ -2958,10 +2962,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             from fastapi.responses import Response
             from urllib.parse import quote
             metadata, content = await raw_file(db, row["private_draft_id"], row["private_attachment_id"])
+            if not await attachment_scan_evidence.served_bytes_hold(db, row, content):   # B34: the bytes scanned
+                raise HTTPException(404, "Attachment not found")
             if message.get("participant_reply_v1"):
                 await authorize_asset_read(db, user, message, row)
             return Response(content, media_type=metadata["type"], headers={"Cache-Control": "no-store, private", "Content-Disposition": "attachment; filename*=UTF-8''" + quote(metadata["name"])})
-        url = get_provider().prepare_read(key=row["storage_key"], ttl_minutes=15)
+        # B34: pinned to the version scanned where the store keeps versions; where it keeps none, the link can't be.
+        url = get_provider().prepare_read(key=row["storage_key"], ttl_minutes=15, **attachment_scan_evidence.pinned(row))
         await audit.record(action="message.attachment.read", user=user, request=request, resource_type="message", resource_id=message_id,
                            outcome="success", status_code=200, metadata={"attachment_id": attachment_id, "mime_type": row["mime_type"]}, _db=db)
         return {"url": url, "ttl_minutes": 15, "mime_type": row["mime_type"], "filename": row["filename"]}
@@ -3027,21 +3034,23 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # G1 A14 (V5F-068): an owner's arena request comes through this route
         # (structured, so approval books the arena) and only for a horse that
         # is theirs: owner, guardian or active lessee. Others 404, no leak.
-        # FD-2026-10-02-43 item 4: the same rule for every role that is not staff.
-        if not barn_scope.is_barn_staff(user):
-            uid = user.get("id")
-            from core import care_item_instructions as cii  # B7-5: a verified guardian, never the record alone
-            # Cheapest first: the horse's own fields, then the lease, then the guardian lookup.
-            mine = (
-                is_owner_of(user, horse)
-                or horse.get("rider_user_id") == uid
-                or uid in (horse.get("rider_user_ids") or [])
-                or await is_active_lessee(db, user, horse)  # FF-07-R004: the lease decides
-                or await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "")
-                or await asks_from_an_owner_record(db, user, horse)   # the same gate as authorize_horse, last as it can refuse
-            )
-            if not mine:
-                raise HTTPException(404, "Horse not found")
+        # FD-2026-10-02-43 item 4: the same rule for every role that is not staff. Staff may ask about any horse; whether
+        # it is theirs says if the request is their own or the barn's, which deleting their account reads.
+        staff, uid = barn_scope.is_barn_staff(user), user.get("id")
+        from core import care_item_instructions as cii  # B7-5: a verified guardian, never the record alone
+        # Cheapest first: the horse's own fields, then the lease, then the guardian lookup.
+        mine = (
+            is_owner_of(user, horse)
+            or horse.get("rider_user_id") == uid
+            or uid in (horse.get("rider_user_ids") or [])
+            or await is_active_lessee(db, user, horse)  # FF-07-R004: the lease decides
+            or (staff and await lease_stood(db, uid, horse["id"], _now_utc()))  # it gives them no access
+            or await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "")
+            # The same gate as authorize_horse, last as it can refuse. It doesn't refuse staff, who may ask either way.
+            or await asks_from_an_owner_record(db, user, horse, refuse_a_minor=not staff)
+        )
+        if not mine and not staff:
+            raise HTTPException(404, "Horse not found")
         if "lesson" in (body.type or "").lower():  # the type is free text, and a minor on the staff is still a minor
             from core import lesson_booking_requests
             await lesson_booking_requests.refuse_a_minor(db, user)
@@ -3050,6 +3059,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "id": new_id(),
             "requested_by": user["id"],
             "requester_name": user["full_name"],
+            service_request_fence.REQUESTED_AS: service_request_fence.OWNER if mine else service_request_fence.STAFF,
             "status": "pending",
             "created_at": _iso(_now_utc()),
         })
@@ -3083,7 +3093,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         command=active_command.get()
         if command:doc.update({'_id':command['id'],'id':command['id'],'recovery_request_id':command['request_id']})
         await db.service_requests.insert_one(doc)
-        return clean(doc)
+        return service_request_fence.shown(clean(doc))
 
     @router.post(
         "/service-requests/{sr_id}/approve",
@@ -3097,6 +3107,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.service_requests.find_one(scope, {"_id": 0})
         if not existing:
             raise HTTPException(404, "Service request not found")
+        # #1780 (lead, #1700, 17 Dec): the delegator's reach too, before the status is read
+        await service_request_fence.require_decision_reach(db, user, "service_request:approve", existing)
         if existing.get("status") != "pending":
             raise HTTPException(409, f"Request is already {existing.get('status')}")
         now = _iso(_now_utc())
@@ -3162,7 +3174,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         )
         approved = await db.service_requests.find_one(scope, {"_id": 0})
         from core.arena_request_notices import finish_decision
-        return await finish_decision(db, approved, "approved")
+        return service_request_fence.shown(await finish_decision(db, approved, "approved"))
 
     @router.post(
         "/service-requests/{sr_id}/decline",
@@ -3173,9 +3185,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         require(user, "service_request:decline")
         # FD-27 (lead, #1700, 29 Nov 01:38Z): as for approval, a request on a fenced horse is an id that does not exist.
         scope = barn_filter(user, {"id": sr_id, **(await service_request_fence.decision_clause(db, user))})
-        existing = await db.service_requests.find_one(scope, {"_id": 0, "status": 1})
+        existing = await db.service_requests.find_one(scope, {"_id": 0, "status": 1, "horse_id": 1})
         if not existing:
             raise HTTPException(404, "Service request not found")
+        # #1780 (lead, #1700, 17 Dec): as for approval, with decline's own delegators
+        await service_request_fence.require_decision_reach(db, user, "service_request:decline", existing)
         if existing.get("status") != "pending":
             raise HTTPException(409, f"Request is already {existing.get('status')}")
         # A decline without a note says so; no reason is invented for it.
@@ -3199,7 +3213,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         )
         declined = await db.service_requests.find_one(scope, {"_id": 0})
         from core.arena_request_notices import finish_decision
-        return await finish_decision(db, declined, "declined")
+        return service_request_fence.shown(await finish_decision(db, declined, "declined"))
 
     # ---------------- Incidents ----------------
 

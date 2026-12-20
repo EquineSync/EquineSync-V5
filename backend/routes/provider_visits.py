@@ -89,6 +89,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/service-provider/visits", status_code=201, dependencies=gated)
     async def plan(body: PlanIn, request: Request, user=Depends(get_current_user)):
         await _provider(user, request)
+        pv.refuse_server_operation(body.operation_id)   # the accept and booking paths plan under those ids (#2073)
         row, created = await pv.plan(db, user, horse_ids=body.horse_ids, category=body.category,
                                      service=body.service, timing=body.timing, operation_id=body.operation_id,
                                      visit_mode=body.visit_mode)

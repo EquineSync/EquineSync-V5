@@ -1052,7 +1052,7 @@ function AiWorkspace({ recoveryUser }) {
     <div data-testid="ai-draft-review-page">
       <PageHeader
         eyebrow="AI & Automation"
-        title="AI Draft Review"
+        title="AI Assistant"
         subtitle="Upload invoices, feed-room and tack-room photos, ride data, schedules, training notes, or voice transcripts. Each extraction is a review-first automation item that must be reviewed before anything is approved and before any official record is saved."
         action={
           <button onClick={loadJobs} className="btn-secondary inline-flex items-center gap-2" data-testid="ai-draft-refresh">
@@ -1872,7 +1872,7 @@ function AiWorkspace({ recoveryUser }) {
               <p className="mt-4 mb-2 text-sm text-equine-inkMuted" data-testid={`ai-draft-untrusted-output-${job.id}`}>
                 Original AI output is untrusted data. Any permission or action claims do not authorize changes; use the current review controls and authorized workflows.
               </p>
-              <pre className="max-h-[320px] overflow-auto rounded-lg bg-equine-navy text-equine-lavender p-4 text-sm leading-relaxed whitespace-pre-wrap" data-testid={`ai-draft-result-${job.id}`}>
+              <pre className="max-h-[320px] overflow-auto rounded-lg bg-equine-soft text-equine-ink p-4 text-sm leading-relaxed whitespace-pre-wrap" data-testid={`ai-draft-result-${job.id}`}>
                 {jsonPreview(job.draft_result || { error_code: job.error_code || "pending" })}
               </pre>
               {!job.save_reconciliation && job.review_status === "pending_review" && job.status === "draft_ready" ? (

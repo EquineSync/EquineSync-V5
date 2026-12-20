@@ -25,6 +25,8 @@ from core import runtime_state
 from core import horse_ledger_grants
 from core import identity_duplicates
 from core import agreement_texts
+from core import guardian_terms
+from core import corrections
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
@@ -190,6 +192,39 @@ async def ensure_notification_ids(db) -> None:
     runtime_state.mark_index_block("notification_ids", True)
 
 
+async def ensure_barn_ids(db) -> None:
+    """The unique index on barns.id, reported as the "barn_ids" startup block (core/tenancy.ensure_barn_id_index).
+    Rows that already share an id fail it: logged, reported as a failed block (so /api/health/ready answers 503), and
+    nothing else stops; scripts/barn_id_duplicate_inventory.py lists them, read-only."""
+    from core import tenancy
+    try:
+        await tenancy.ensure_barn_id_index(db)
+    except Exception as error:
+        # Rows sharing an id (code 11000), or an index on barns.id under another name or with other options (85, 86):
+        # the inventory lists both (the second independent review of this change).
+        logger.exception("Could not build the unique index on barns.id (code %s): rows may already share an id, or "
+                         "another index on barns.id conflicts with it; scripts/barn_id_duplicate_inventory.py lists "
+                         "both", getattr(error, "code", None))
+        runtime_state.mark_index_block("barn_ids", False)
+        return
+    runtime_state.mark_index_block("barn_ids", True)
+
+
+async def ensure_comp_collections(db) -> None:
+    """PR D (the lead, 7693571225 on #1981): every collection a comp's or a free period's transaction writes exists
+    before the first one runs. Skipped when the billing block before it ("stripe_id_uniqueness", which writes two of
+    the same collections) failed: the database was not reached, and a second wait for it would only lengthen a start
+    that cannot reach it either. A failure here is logged, and each transaction makes them first in any case
+    (core.comped_plans.ensure_collections)."""
+    if "stripe_id_uniqueness" in runtime_state.failed_index_blocks():
+        return
+    try:
+        from core import comped_plans
+        await comped_plans.ensure_collections(db)
+    except Exception:
+        logger.exception("comp transaction collections could not be ensured at startup; each transaction tries")
+
+
 def register_lifecycle(app, *, send_nudges, operations_router=None):
     """Attach startup/shutdown handlers (with background loops) to ``app``.
 
@@ -315,6 +350,19 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             except Exception:
                 logger.exception("Build-Next-5A minor safety index foundation failed")
                 runtime_state.mark_index_block("minor_safety", False)
+            # #1587 PR 4: one agreement per guardian, child and pair of versions, so a double press writes one. Its own
+            # step: the store is only written with IDENTITY_FEATURES=guardian_terms on, so a failure here is logged and
+            # neither skips the safeguarding indexes above nor fails a block readiness reads.
+            try:
+                await guardian_terms.ensure_indexes(db)
+            except Exception:
+                logger.exception("guardian_terms indexes failed; a double press can write a second agreement row")
+            # FF-43-R004 PR 2: a retried correction writes one record (core/corrections.py). Its own step, like the one
+            # above: nothing writes the store yet, so a failure here is logged and skips nothing else.
+            try:
+                await corrections.ensure_indexes(db)
+            except Exception:
+                logger.exception("correction_records indexes failed; a retried correction can write a second record")
             # Retained compatibility hook; production no longer creates templates automatically.
             admin_user = await db.users.find_one({"role": "admin"}, {"_id": 0, "id": 1})
             admin_id = admin_user.get("id") if admin_user else None
@@ -348,6 +396,10 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         # notifications.id is unique (FF-30-R009 follow-up, lead 7736942171). A block of its own: rows already
         # sharing an id fail this build, which is reported as a failed block and stops no other index or the app.
         await ensure_notification_ids(db)
+
+        # barns.id is unique (approved on #1670, 7807512970). A block of its own, as notifications.id's: rows already
+        # sharing an id fail this build, reported as a failed block, and stop no other index or the app.
+        await ensure_barn_ids(db)
 
         # Phase 9B-2 — partial unique index preventing duplicate recurring
         # invoices. Isolated from the Task Engine bootstrap above (matching
@@ -403,6 +455,11 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     partialFilterExpression={"unresolved": {"$gt": ""}})
             except Exception:
                 logger.exception("admin action claims index creation failed; the runner stays correct, only slower")
+            # An admin editor command finds its action by its receipt's id (core/admin_editor_commands). As above.
+            try:
+                await db[ADMIN_ACTION_CLAIMS].create_index("proof_key", name="proof_key_1")
+            except Exception:
+                logger.exception("admin action claims proof index creation failed; receipts stay correct, only slower")
             # FF-01-R010: one open pending purchase per buyer, package and rider, so
             # two clicks that race reuse one row and one Checkout Session.
             await db.trainer_package_purchases.create_index(
@@ -441,6 +498,13 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     await _ensure_index_on_keys(coll, keys)
                 except Exception:
                     logger.exception("transfer-history index creation failed; owner reads stay correct, only slower")
+            # #1597: a barn's or trainer's emergency care clause versions and their approvals
+            # (core/emergency_care_clause_records.ensure_indexes).
+            try:
+                from core import emergency_care_clause_records as care_clause
+                await care_clause.ensure_indexes(db)
+            except Exception:
+                logger.exception("emergency care clause index creation failed")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt
@@ -468,6 +532,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             await lesson_allowance.at_startup(db)
         except Exception:
             logger.exception("lesson allowance index creation failed; counting stays fenced, without its backstop")
+        # PR D: the collections a comp's transaction writes. Its own step, outside the blocks above.
+        await ensure_comp_collections(db)
 
         # Phase HorseOps-1A — indexes for the 8 new Ledger collections.
         # Index creation MAY create empty collections in Mongo as a
@@ -1024,8 +1090,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
         # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
         # connection that a deletion could not remove is finished on the next hourly pass, and so is an interest in a
-        # barn's opening linked to the person meanwhile, a request of theirs to a provider or a barn, or their details
-        # on the profile for their role.
+        # barn's opening linked to the person meanwhile, a request of theirs to a provider or a barn, their details
+        # on the profile for their role, or a contact block they made or are named by, or their contact gates.
         async def _deletion_removal_retry_loop():
             await asyncio.sleep(11 * 60)
             while True:
@@ -1034,7 +1100,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     removal_counts = await finish_removals_of_deleted_accounts(db)
                     if (removal_counts.get("removed") or removal_counts.get("gmail_revoked")
                             or removal_counts.get("credentials_closed") or removal_counts.get("interests_cleared")
-                            or removal_counts.get("requests_cleared") or removal_counts.get("profiles_cleared")):
+                            or removal_counts.get("requests_cleared") or removal_counts.get("profiles_cleared")
+                            or removal_counts.get("contact_blocks_cleared")):
                         logger.info("Deletion removal retry sweep: %s", removal_counts)
                     if removal_counts.get("failed"):
                         runtime_state.mark_job_failure("deletion_removal_retry")

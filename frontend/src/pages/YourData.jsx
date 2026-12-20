@@ -34,6 +34,10 @@ const saveJson = (data, name) => {
 };
 
 function DownloadCard() {
+  // #1587 PR 4: agreements to the Terms a guardian gave for a child are in the file only once guardian_terms is on (or
+  // was), so the list names them only then; /auth/me says so.
+  const { user } = useAuth();
+  const guardianTerms = Boolean(user?.guardian_terms);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const gate = useRef(false);
@@ -57,8 +61,9 @@ function DownloadCard() {
       <p className="mt-2 text-sm text-equine-inkMuted" data-testid="your-data-download-contents">
         A JSON file of your account details; the records about you in your current barn: your profile, your guardian
         links, incidents you reported, and your own activity log; and, wherever they are kept, your bills, subscription
-        history, rider health records, tack, recurring orders, saved report settings and, if you are a provider, your
-        licence checks. Messages are not included. We record that you asked for it.
+        history, rider health records, tack, recurring orders, saved report settings
+        {guardianTerms ? ", agreements to the Terms you gave for a child or that a guardian gave for you" : ""} and, if
+        you are a provider, your licence checks. Messages are not included. We record that you asked for it.
       </p>
       {native ? (
         <p className="mt-4 text-sm text-equine-inkMuted" data-testid="your-data-download-native">
@@ -193,7 +198,7 @@ function DeleteCard() {
       {error && (
         <p role="alert" className="mt-4 text-sm text-equine-clay" data-testid="your-data-delete-error">
           {error.message}
-          {error.code === "subscription_cancel_failed" && <> <Link to="/billing/subscription" className="underline">Go to Billing</Link></>}
+          {error.code === "subscription_cancel_failed" && <> <Link to="/billing/subscription" className="underline">Go to My Membership</Link></>}
         </p>
       )}
     </>;

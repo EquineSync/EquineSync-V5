@@ -16,6 +16,7 @@ import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
 import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
+import useAdminPanelFocus from "./useAdminPanelFocus";
 import { isStoreManaged, sourceLabel, storeManagedAdminNote } from "../../lib/subscriptionSource";
 
 const formatTs = (iso) => {
@@ -45,6 +46,7 @@ const Tile = ({ label, value, testid }) => (
 );
 
 export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
+  const panelTitle = useAdminPanelFocus(adminRef);
   // Parent passes `key={adminRef}` so this drawer remounts per
   // subscription. Initial state already represents "loading, no data,
   // no err" — the effect just kicks off the fetch and writes state
@@ -78,7 +80,7 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               Subscription detail · read-only
             </div>
-            <div className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
+            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
               {facility?.name || sub?.barn_id || adminRef}
             </div>
           </div>
@@ -119,6 +121,7 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
                 <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
                   <CreditCard className="w-3 h-3" />Subscription
                 </div>
+                <div className="mb-2 text-[13px] text-equinesync-graphite"><span className="text-equinesync-graphite/55">Reference:</span> <span className="font-mono text-[11.5px] break-all">{adminRef}</span></div>
                 <div className="grid grid-cols-2 gap-2.5">
                   <Tile label="Plan" value={sub.plan_tier_code} testid="admin-sub-detail-plan" />
                   <Tile label="Status" value={sub.status} testid="admin-sub-detail-status" />

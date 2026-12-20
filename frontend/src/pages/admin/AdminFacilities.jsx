@@ -13,6 +13,8 @@ import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { PLAN_ORDER } from "../../lib/subscriptionBilling";
 import UserStatusBadge from "./UserStatusBadge";
+import AdminRowOpen from "./AdminRowOpen";
+import AdminTableScroll from "./AdminTableScroll";
 import AdminFacilityDrawer from "./AdminFacilityDrawer";
 
 const TIER_OPTIONS = ["", ...PLAN_ORDER];
@@ -143,6 +145,7 @@ function AdminFacilitiesBody() {
           </div>
         )}
         {items && items.length > 0 && (
+          <AdminTableScroll label="Facilities table">
           <table className="w-full text-[13px]" data-testid="admin-facilities-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
@@ -163,8 +166,10 @@ function AdminFacilitiesBody() {
                   className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer"
                 >
                   <td className="px-4 py-3">
-                    <div className="text-equinesync-graphite font-medium">{b.name || "—"}</div>
-                    <div className="text-equinesync-graphite/55 text-[11.5px]">{b.id}</div>
+                    <AdminRowOpen record={b.id} onOpen={() => setOpenBarnId(b.id)}>
+                      <span className="block text-equinesync-graphite font-medium">{b.name || "—"}</span>{" "}
+                      <span className="block text-equinesync-graphite/55 text-[11.5px]">{b.id}</span>
+                    </AdminRowOpen>
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{b.subscription_tier_code || "—"}</td>
                   <td className="px-4 py-3 hidden md:table-cell">
@@ -181,6 +186,7 @@ function AdminFacilitiesBody() {
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         )}
         {items && items.length > 0 && (
           <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"

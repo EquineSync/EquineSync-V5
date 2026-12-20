@@ -76,6 +76,8 @@ USER_SECRET_FIELDS = frozenset({
     # #1588: agreements to the emergency vet Authorization Record disclaimer hold the IP too, returned the same way.
     "emergency_vet_disclaimer_full",
     "emergency_vet_disclaimer_short",
+    # #1587: the age of a login's linked profile, read for this request only (core.terms_prompt.load_linked_age).
+    "_terms_linked_age",
 })
 
 

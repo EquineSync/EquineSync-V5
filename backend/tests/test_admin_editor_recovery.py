@@ -7,6 +7,7 @@ from routes.admin_portal import build_router
 from core.editor_commands import COLLECTION
 from test_onboarding_recovery_commands import run_db
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
+from audit_test_support import fake_audit_store  # noqa: E402
 
 async def app_for(db,user):
     async def current():return user
@@ -18,8 +19,7 @@ def cmd(subject,data,version,key='admin-command'):
 
 @pytest.mark.requires_mongo
 def test_facility_profile_receipt_scope_stale_source_and_barn_admin_denial(_require_mongo,monkeypatch):
-    async def noop(**kwargs):pass
-    monkeypatch.setattr(audit,'record',noop)
+    fake_audit_store(monkeypatch)  # G5: the edit is a fail-closed action, so its intent row must be stored
     async def check(db):
         user={'id':'operator','barn_id':'own','role':'admin','platform_role':'super_admin','_privileged_session':proven_verdict()}
         await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before','status':'active','stripe_customer_id':'private-provider-reference'})
@@ -36,9 +36,7 @@ def test_facility_profile_receipt_scope_stale_source_and_barn_admin_denial(_requ
 
 @pytest.mark.requires_mongo
 def test_support_note_is_single_effect_and_never_enters_receipt_or_audit(_require_mongo,monkeypatch):
-    calls=[]
-    async def audit_record(**kwargs):calls.append(kwargs)
-    monkeypatch.setattr(audit,'record',audit_record)
+    rows=fake_audit_store(monkeypatch).rows
     async def check(db):
         user={'id':'support','barn_id':'own','platform_role':'support_admin','_privileged_session':proven_verdict()};await db.users.insert_one(dict(user))
         oid=ObjectId();await db.support_tickets.insert_one({'_id':oid,'id':'ticket','status':'new','internal_notes':[]})
@@ -48,15 +46,16 @@ def test_support_note_is_single_effect_and_never_enters_receipt_or_audit(_requir
             r=await c.post('/editor-commands/admin_support_editor/notes',json=b);assert r.status_code==200,r.text
             await c.post('/editor-commands/admin_support_editor/notes',json=b)
             assert len((await db.support_tickets.find_one({'id':'ticket'}))['internal_notes'])==1
-            assert 'Private ticket note' not in str(await db[COLLECTION].find_one({})) and 'Private ticket note' not in str([x.get('metadata') for x in calls])
+            assert 'Private ticket note' not in str(await db[COLLECTION].find_one({})) and 'Private ticket note' not in str(rows)
+            assert 'Private ticket note' not in str(await db.admin_action_claims.find().to_list(None))
+            assert [x['action'] for x in rows if x['action'].startswith('admin.portal.support.')]==['admin.portal.support.add_note.intent','admin.portal.support.add_note']
             await db.users.update_one({'id':'support'},{'$set':{'platform_role':'billing_admin','_privileged_session':proven_verdict()}})
             assert (await c.get('/editor-commands/admin_support_editor/notes/admin-command')).status_code==403
     run_db(check)
 
 @pytest.mark.requires_mongo
 def test_actual_admin_write_rejects_racing_new_field(_require_mongo,monkeypatch):
-    async def noop(**kwargs):pass
-    monkeypatch.setattr(audit,'record',noop)
+    fake_audit_store(monkeypatch)  # G5: the edit is a fail-closed action, so its intent row must be stored
     async def check(db):
         user={'id':'operator','barn_id':'own','platform_role':'super_admin','_privileged_session':proven_verdict()};await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before'})
         class Collection:
@@ -69,9 +68,12 @@ def test_actual_admin_write_rejects_racing_new_field(_require_mongo,monkeypatch)
             def __getattr__(self,k):return self[k]
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=await app_for(Wrapped(),user)),base_url='http://test') as c:
             b=cmd('target',{'name':'Would overwrite'},await src(c,'admin_facility_editor','target'))
-            r=await c.post('/editor-commands/admin_facility_editor/edit',json=b);assert r.status_code==409,r.text
+            # G5: the command runs under its receipt's action; its write was refused before anything was
+            # saved, so the receipt is closed as not applied and the person can send it again.
+            r=await c.post('/editor-commands/admin_facility_editor/edit',json=b);assert r.status_code==200,r.text
+            assert (r.json()['state'],r.json()['rejection_code'])==('rejected','command_not_applied'),r.text
             row=await db.barns.find_one({'id':'target'});assert row['name']=='Before' and row['concurrent_added']=='preserve'
-            assert (await c.get('/editor-commands/admin_facility_editor/edit/admin-command')).json()['state']=='pending'
+            assert (await c.get('/editor-commands/admin_facility_editor/edit/admin-command')).json()['state']=='rejected'
     run_db(check)
 
 @pytest.mark.requires_mongo
@@ -94,8 +96,7 @@ def test_invalid_admin_input_has_no_claim_and_review_contains_only_allowed_field
 
 @pytest.mark.requires_mongo
 def test_admin_lost_receipt_recovers_atomic_effect_without_duplicate_note(_require_mongo,monkeypatch):
-    async def noop(**kwargs):pass
-    monkeypatch.setattr(audit,'record',noop)
+    fake_audit_store(monkeypatch)
     async def check(db):
         user={'id':'support','barn_id':'own','platform_role':'support_admin','_privileged_session':proven_verdict()};await db.users.insert_one(dict(user))
         oid=ObjectId();subject='st_'+str(oid)
@@ -110,7 +111,9 @@ def test_admin_lost_receipt_recovers_atomic_effect_without_duplicate_note(_requi
             def __getattr__(self,k):return self[k]
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=await app_for(Wrapped(),user),raise_app_exceptions=False),base_url='http://test') as c:
             body=cmd(subject,{'body':'Must appear once'},await src(c,'admin_support_editor',subject));body['context']['record_id']='note'
-            assert (await c.post('/editor-commands/admin_support_editor/notes',json=body)).status_code==500
+            # the receipt's write was lost and read back unfinished: held, with the note saved once
+            held=await c.post('/editor-commands/admin_support_editor/notes',json=body)
+            assert held.status_code==409 and held.json()['detail']['code']=='editor_receipt_pending'
             reply=await c.get('/editor-commands/admin_support_editor/notes/admin-command')
             assert reply.status_code==200 and reply.json()['state']=='completed'
             await c.get('/editor-commands/admin_support_editor/notes/admin-command')

@@ -119,7 +119,7 @@ export default function WeightTrends() {
                 type="button"
                 onClick={() => setSelectedHorse(horse)}
                 className={`px-3 py-2 rounded-full text-sm border whitespace-nowrap ${
-                  selectedHorse === horse ? "bg-equine-navy text-white border-equine-navy" : "bg-equine-soft text-equine-inkMuted border-equine-hairline hover:text-equine-ink"
+                  selectedHorse === horse ? "bg-equine-chosen text-white border-equine-chosen" : "bg-equine-soft text-equine-inkMuted border-equine-hairline hover:text-equine-ink"
                 }`}
                 data-testid={`weight-filter-${horse.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
               >

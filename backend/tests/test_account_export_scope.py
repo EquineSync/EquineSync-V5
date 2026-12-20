@@ -11,7 +11,7 @@ import uuid
 
 import pytest
 
-from core import account_lifecycle
+from core import account_lifecycle, corrections
 from core.auth import create_token, hash_pwd
 
 
@@ -221,6 +221,38 @@ def test_messages_are_not_part_of_the_export(client, barn):
     assert "neither are messages" in body["note"]
 
 
+def test_correction_records_are_not_part_of_the_export(client, barn, isolated_app_database, monkeypatch):
+    """FF-43-R004 PR 2 (the lead, #1672): the common correction record (core/corrections.py) follows each kind's own
+    history, and the export holds none of those today: a dose's, an expense's and a care task's corrections stay with
+    the horse's and the barn's records, a message's versions with the message, and a date of birth's or a barn age's in
+    the audit rows' metadata. The person's activity log is as it was. With the switch on too."""
+    monkeypatch.setenv("IDENTITY_FEATURES", "audit_context")
+    o = barn["owner"]["id"]
+    as_owner = {"user_id": o, "role": "horse_owner", "platform_role": None}
+    common = {"reason": {"text": "Synthetic reason"}, "at": "2026-12-19T00:00:00Z", "correlation_id": None,
+              "retry_key": None, "audit_action_id": None}
+    isolated_app_database[corrections.COLLECTION].insert_many([
+        {"id": "cr_dose", "kind": "dose", "target": {"resource_type": "medication_administration_log", "id": "dose_1",
+                                                     "barn_id": barn["barn_id"]},
+         "fields": ["dose_amount"], "before": {"dose_amount": "5 ml"}, "after": {"dose_amount": "2.5 ml"},
+         "operator": as_owner, "authority": {"kind": "barn_role", "ref": "horse_owner"}, **common},
+        {"id": "cr_message", "kind": "message", "target": {"resource_type": "message", "id": "msg_1",
+                                                           "barn_id": barn["barn_id"]},
+         "fields": ["body"], "before": {"version": 1}, "after": {"version": 2}, "operator": as_owner,
+         "authority": {"kind": "self", "ref": o}, **common, "reason": None},
+        {"id": "cr_birthdate", "kind": "birthdate", "target": {"resource_type": "user", "id": o, "barn_id": None},
+         "fields": ["birthdate"], "before": None, "after": None,
+         "operator": {"user_id": "support_1", "role": "admin", "platform_role": "support"},
+         "authority": {"kind": "platform_role", "ref": "support"}, **common},
+    ])
+    body = _export(client, barn["owner"])
+    assert set(body) == {"generated_at", "account", "cut_off", "owners", "riders", "invoices", "student_profiles",
+                         "guardian_links", "guardian_workflow_consents", "incidents", "horses_owned_reference",
+                         "audit_log_about_me", "subscription_history", "note"}
+    assert corrections.COLLECTION not in body["cut_off"]
+    assert _audit_ids(body) == ["a_o", "a_o_platform"]
+
+
 def test_a_guardian_gets_the_link_and_its_state_without_staff_names_or_reasons(client, barn):
     body = _export(client, barn["guardian"])
     assert body["guardian_links"] == [{
@@ -249,7 +281,9 @@ def test_every_section_says_whether_it_reached_the_limit(client, barn, isolated_
     assert body["cut_off"] == dict.fromkeys(["owners", "riders", "invoices", "student_profiles", "guardian_links",
                                              "guardian_workflow_consents", "incidents", "horses_owned_reference",
                                              "audit_log_about_me", "subscription_history", "owner_tack",
-                                             "recurring_orders", "report_settings", "provider_credentials"], False)
+                                             "recurring_orders", "report_settings", "provider_credentials",
+                                             "emergency_care_clause_approvals",
+                                             "emergency_care_clause_approvals_about_me"], False)
     monkeypatch.setattr(account_lifecycle, "EXPORT_CAP", 1)
     isolated_app_database.incidents.insert_one({**isolated_app_database.incidents.find_one({"id": "inc_1"}, {"_id": 0}),
                                                 "id": "inc_2"})

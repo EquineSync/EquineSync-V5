@@ -20,7 +20,7 @@ import asyncio
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
@@ -56,6 +56,11 @@ from core.tenancy import resolve_barn_id
 logger = logging.getLogger("equinesync.account")
 
 
+class AccountLookBody(BaseModel):
+    # The app's colour choices (founder, 17 Dec 2026), the ids in frontend/src/lib/looks.js.
+    look: Literal["blue-grey", "lagoon", "lilac"]
+
+
 class AccountDeleteBody(BaseModel):
     reason: Optional[str] = None
     confirm: bool = False
@@ -71,8 +76,8 @@ class AccountDeleteBody(BaseModel):
 # The words never claim nothing changed: an earlier plan may already be cancelled, or Stripe may have cancelled one
 # whose answer was lost.
 CANCEL_FAILED_MESSAGE = ("Your account was not deleted. We could not confirm that your plan was cancelled: check "
-                         "Billing, or try again.")
-# Only the account holder can cancel their own plan or store subscription; another person is never sent to Billing.
+                         "My Membership, or try again.")
+# Only the account holder can cancel their own plan or store subscription; another person is never sent to My Membership.
 IN_FORCE_MESSAGE = ("This account has a plan that can still be charged, so it was not deleted. The account holder must "
                     "cancel it first, or email support@equine-sync.com.")
 STORE_IN_FORCE_MESSAGE = ("This account pays through the App Store or Google Play, which only the account holder can "
@@ -458,7 +463,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             done = await _stripe(writer.v1.invoice_items.delete, iid)
                         except Exception as exc:
                             if _stripe_says_missing(exc):
-                                continue   # this item is already gone; the list is read again until it is empty
+                                # Just read as pending, now gone: a delete whose first reply was lost and whose retry
+                                # Stripe answered "missing" (the lead on #2086, 17 Dec). The fee is waived all the
+                                # same, so it is named, with its amount, as not confirmed by Stripe; once only, however
+                                # often it is listed. The list is read again until it is empty.
+                                if all(r.get("id") != iid for r in removed):
+                                    removed.append({"id": iid, "amount": stripe_value(item, "amount"),
+                                                    "currency": stripe_value(item, "currency"),
+                                                    "description": stripe_value(item, "description"),
+                                                    "stripe_confirmed": False})
+                                continue
                             logger.exception("account deletion: pending invoice item %s could not be deleted", iid)
                             raise StripeReadFailed(str(exc)) from exc
                         if not stripe_value(done, "deleted", False):
@@ -631,6 +645,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """What deleting an account removes, ends, keeps and holds (core.account_lifecycle.DELETION_PREVIEW)."""
         return {"sections": DELETION_PREVIEW}
 
+    @router.put("/account/look")
+    async def choose_look(body: AccountLookBody, user=Depends(get_current_user)):
+        """The person's own colours for the app, on their account so every device they sign in on uses them. /auth/me
+        returns the choice as ``app_look``; an account without one shows the app's starting look."""
+        await db.users.update_one({"id": user["id"]}, {"$set": {"app_look": body.look}})
+        return {"app_look": body.look}
+
     @router.get("/account/export")
     async def export_my_data(request: Request, user=Depends(get_current_user)):
         data = await export_user_data(db, user)
@@ -715,7 +736,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ours, waived, deleted = [], [], False
 
         def _waived_record():
-            return [{k: w[k] for k in ("amount", "currency", "description")} for w in waived]
+            # A fee Stripe didn't confirm deleting (it answered "missing") says so; one it confirmed is as before.
+            return [{**{k: w[k] for k in ("amount", "currency", "description")},
+                     **({"stripe_confirmed": False} if w.get("stripe_confirmed") is False else {})} for w in waived]
 
         try:
             # Each confirmed cancel is recorded before the next plan is tried, so a later plan's failure (whose 409

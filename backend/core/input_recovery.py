@@ -15,6 +15,7 @@ import re
 import secrets
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -644,6 +645,247 @@ def held_tell(payload):
     return held if data.get("notify_owner") or any(str(key).startswith("owner_") for key in data) else None
 
 
+DECISION_ADAPTERS = ("service_decision_notice", "service_decision_portal")
+SERVICE_REQUEST_EDITOR = "service_request_editor"
+
+
+async def require_horse_here(db, user, barn, horse_id):
+    """A horse a form names: in this barn, and not one whose owner removed this person (FD-27)."""
+    horse = await db.horses.find_one({"id": horse_id, "barn_id": barn})
+    from core.horse_ledger_grants import is_removed_custodian
+    if not horse or is_removed_custodian(user, horse):
+        fail(404, "recovery_denied", "This recovery context is unavailable.")
+
+
+async def _horse_here(db, user, row, horse_id, payload=None):
+    await require_horse_here(db, user, row["barn_id"], horse_id)
+
+
+def _unavailable():
+    fail(404, "recovery_denied", "This recovery context is unavailable.")
+
+
+async def _staff_here(db, user, row, user_id, payload=None):
+    """A staff member a form names: a user of this barn who holds a staff role."""
+    from core.permissions import STAFF_ROLES
+    target = await db.users.find_one({"id": user_id, "barn_id": row["barn_id"]})
+    if not target or target.get("role") not in STAFF_ROLES:
+        _unavailable()
+
+
+async def _rider_here(db, user, row, rider_id, payload=None):
+    if not await db.riders.find_one({"id": rider_id, "barn_id": row["barn_id"]}):
+        _unavailable()
+
+
+async def _plan_trainer(db, user, row, trainer_id, payload=None):
+    """A training plan's trainer: a trainer names only themselves; anyone named is a trainer of this barn."""
+    if user.get("role") == "trainer" and trainer_id != user["id"]:
+        fail(403, "recovery_denied", "This recovery context is unavailable.")
+    from core.barn_members import members
+    barn = row["barn_id"]
+    # A home trainer who has since left still passes: the save decides, and a plan outlives its trainer.
+    if not isinstance(trainer_id, str) or (trainer_id not in await members(db, barn, {"trainer"}, only=[trainer_id])
+                                           and not await db.users.find_one({"id": trainer_id, "barn_id": barn,
+                                                                            "role": "trainer"})):
+        _unavailable()
+
+
+async def _document_template(db, user, row, template_id, payload=None):
+    from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
+    if not await db[DOCUMENT_TEMPLATES_COLLECTION].find_one({"id": template_id, "barn_id": row["barn_id"]}):
+        _unavailable()
+
+
+def _document_person(collection, key):
+    """A document request's subject, profile or countersigner: someone of this barn, or, for a boarding agreement's
+    subject, an eligible guest; a proposed edit of a boarding (or template-less) request is answered as bad input."""
+    async def check(db, user, row, value, payload=None):
+        from core import boarding_agreement_terms
+        from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
+        barn = row["barn_id"]
+        if await db[collection].find_one({"id": value, "barn_id": barn}):
+            return
+        form = (payload or {}).get("form") or {}
+        template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one(
+            {"id": form["template_id"], "barn_id": barn}) if form.get("template_id") else None
+        if form.get("template_id") and template is None:
+            _unavailable()   # as before: a template no longer here was answered first
+        boarding = (template or {}).get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
+        if boarding and key == "subject_user_id" and await boarding_agreement_terms.eligible_guest_draft_owner(
+                db, barn, form, template):
+            return
+        if (payload or {}).get("submission") is None and (boarding or template is None):
+            fail(422, "boarding_draft_input_invalid", "Check the boarding request input and try again.")
+        _unavailable()
+    return check
+
+
+async def _guardian_here(db, user, row, guardian_id, payload=None):
+    if not await db.users.find_one({"id": guardian_id, "barn_id": row["barn_id"]}):
+        _unavailable()
+
+
+# Add forms (the lead on #1700, 18 Dec 2026, 7825164368, item 2): a reference a barn-wide form's draft names is asked
+# only of a save that newly names it (it differs from the snapshot it replaces, or there is none), never on opening,
+# reading, export or restore; each command still asks on submit. One table, read by refuse_a_new_name and skipped by
+# validate_subject_fields. Horses first; staff, billing and provider follow, one PR each.
+NEW_NAME_REFERENCES = {adapter: {"horse_id": _horse_here} for adapter in (
+    "quick_add_incident", "quick_add_lesson", "quick_add_training", "quick_add_training_plans",
+    "invoice_composer", "message_composer")}
+# People (PR 3): staff, the training plan's trainer, the lesson's rider, and the document request's template and people,
+# asked in the order they were before (template first, then subject, countersigner and guardians).
+NEW_NAME_REFERENCES.update({
+    "quick_add_staff_scheduling": {"staff_user_id": _staff_here},
+    "quick_add_time_clock": {"staff_user_id": _staff_here},
+    "quick_add_handoff_reports": {"outgoing_staff_user_id": _staff_here, "incoming_staff_user_id": _staff_here},
+    "quick_add_document_request": {
+        "template_id": _document_template,
+        "subject_student_profile_id": _document_person("student_profiles", "subject_student_profile_id"),
+        "subject_user_id": _document_person("users", "subject_user_id"),
+        "facility_countersigner_user_id": _document_person("users", "facility_countersigner_user_id"),
+        "guardian_user_ids": _guardian_here},
+})
+NEW_NAME_REFERENCES["quick_add_lesson"]["rider_id"] = _rider_here
+NEW_NAME_REFERENCES["quick_add_training_plans"]["trainer_user_id"] = _plan_trainer
+
+
+# A name whose check reads other fields is asked again when they change: a document request's subject may be an eligible
+# guest only for a boarding template and an adult profile (boarding_agreement_terms.eligible_guest_draft_owner).
+ASKED_AGAIN_WITH = {"quick_add_document_request": {"subject_user_id": ("template_id", "subject_student_profile_id")}}
+
+
+def _named(snapshot, field):
+    form = (snapshot or {}).get("form")
+    return form.get(field) if isinstance(form, dict) else None
+
+
+def _names(value, field):
+    """The names a field holds: one id (none for an empty value, or a horse's "__none__"), or each of a guardian list,
+    kept as a list or typed as comma-separated ids."""
+    if field == "guardian_user_ids":
+        if isinstance(value, str):
+            return [item.strip() for item in value.split(",") if item.strip()]
+        if isinstance(value, (list, tuple, dict)):
+            return list(value)
+        return [value] if value else []
+    return [] if not value or (field == "horse_id" and value == "__none__") else [value]
+
+
+def _money(value):
+    try:
+        return None if value in (None, "") else Decimal(str(value)).normalize()
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+async def _withhold_quick_items(db, barn_id, payload):
+    """The invoice composer's own fields: a line added from the barn's quick items (``catalog_item_id``) had its
+    description and price filled from the barn's list, and the held create repeats them. A field is withheld while it
+    still reads as the barn's item (its description, or its price now or before a change, ``price_history``); one the
+    person retyped is theirs and stays. With the item gone the two can't be told apart, so both are withheld. The line
+    keeps its id, quantity and dates, the held create its request id, so a pending create is still reconciled."""
+    held = payload.get("pendingCreate")
+    body = held.get("body") if isinstance(held, dict) else None
+    rows = [*(payload.get("lines") if isinstance(payload.get("lines"), list) else []),
+            *(body.get("items") if isinstance(body, dict) and isinstance(body.get("items"), list) else [])]
+    ids = sorted({row.get("catalog_item_id") for row in rows
+                  if isinstance(row, dict) and isinstance(row.get("catalog_item_id"), str)})
+    items = {item["id"]: item for item in await db.invoice_quick_items.find(
+        {"barn_id": barn_id, "id": {"$in": ids}}, {"_id": 0, "id": 1, "description": 1, "unit_amount": 1,
+                                                    "price_history": 1}).to_list(len(ids))} if ids else {}
+
+    def own(line, blank):
+        if not isinstance(line, dict) or not line.get("catalog_item_id"):
+            return line
+        item = items.get(line["catalog_item_id"]) if isinstance(line["catalog_item_id"], str) else None
+        withheld = {"description", "unit_amount"}
+        if item is not None:
+            prices = {_money(item.get("unit_amount"))} | {_money(entry.get("unit_amount"))
+                                                         for entry in item.get("price_history") or []
+                                                         if isinstance(entry, dict)}
+            if str(line.get("description") or "").strip() != str(item.get("description") or "").strip():
+                withheld.discard("description")
+            if _money(line.get("unit_amount")) not in prices - {None}:
+                withheld.discard("unit_amount")
+        kept = {key: value for key, value in line.items() if key not in withheld}
+        return kept | {key: value for key, value in blank.items() if key in withheld}
+    released = dict(payload)
+    if isinstance(released.get("lines"), list):
+        released["lines"] = [own(line, {"description": "", "unit_amount": ""}) for line in released["lines"]]
+    held = released.get("pendingCreate")
+    body = held.get("body") if isinstance(held, dict) else None
+    if isinstance(body, dict) and isinstance(body.get("items"), list):
+        released["pendingCreate"] = {**held, "body": {**body, "items": [own(item, {}) for item in body["items"]]}}
+    return released
+
+
+# What a barn-wide draft can hold that the barn supplied, withheld once a reference it names is lost (the same ruling:
+# FD-27 lets a person keep their own input). The other adapters in NEW_NAME_REFERENCES hold only their person's input.
+# Each is ``async (db, barn_id, payload) -> payload``; every adapter here must be one in NEW_NAME_REFERENCES.
+BARN_SUPPLIED = {"invoice_composer": _withhold_quick_items}
+
+
+async def a_reference_is_lost(db, user, row, payload):
+    """Whether a reference this draft names is one its person may no longer name (the check a new save would make)."""
+    for field, check in NEW_NAME_REFERENCES.get(row["adapter"], {}).items():
+        for value in _names(_named(payload, field), field):
+            try:
+                await check(db, user, row, value, payload)
+            except HTTPException as exc:
+                if exc.status_code in (403, 404, 422):
+                    return True
+                raise
+    return False
+
+
+async def own_input(db, user, row, payload):
+    """The snapshot as it may be released: whole, or, once a reference it names is lost, without what the barn
+    supplied. Opening, reading and export release this; the stored copy is not rewritten."""
+    withhold = BARN_SUPPLIED.get(row["adapter"])
+    if withhold is None or not await a_reference_is_lost(db, user, row, payload):
+        return payload
+    return await withhold(db, row["barn_id"], payload)
+
+
+async def refuse_a_new_name(db, user, row, previous, payload):
+    """FD-27 for a save (the lead on #1700, 17 Dec, 7809720224): a new snapshot may not newly name a record the person
+    may no longer act on. Asked only when the name changes from the snapshot it replaces, so a draft from before a
+    removal still opens, keeps its own words and can be changed, settled and cleared; opening, export and restore are
+    unchanged. A decision draft's request is looked up as a decision would look it up
+    (``service_request_fence.decision_clause``), and one it can't reach is answered as an id that does not exist. The
+    service-request editor's horse is asked as it was on every save before, in the barn, unfenced and then
+    ``authorize_horse`` (a lease that ended, for one), but only when it is a new name; ``create_preflight`` still
+    refuses the request itself. The barn-wide forms in ``NEW_NAME_REFERENCES`` are asked the same way."""
+    def named(snapshot, field="target_id"):
+        return _named(snapshot, field)
+    again = ASKED_AGAIN_WITH.get(row["adapter"], {})
+    for field, check in NEW_NAME_REFERENCES.get(row["adapter"], {}).items():
+        before = _names(named(previous, field), field)
+        if any(named(payload, other) != named(previous, other) for other in again.get(field, ())):
+            before = []
+        for value in _names(named(payload, field), field):
+            if value not in before:
+                await check(db, user, row, value, payload)
+    if row["adapter"] == SERVICE_REQUEST_EDITOR:
+        horse_id = named(payload, "horse_id")
+        if not horse_id or horse_id == "__none__" or horse_id == named(previous, "horse_id"):
+            return
+        await require_horse_here(db, user, row["barn_id"], horse_id)
+        from core.service_editor_commands import authorize_horse
+        await authorize_horse(db, user, horse_id)
+        return
+    if row["adapter"] in DECISION_ADAPTERS:
+        target = named(payload)
+        if not target or target == named(previous):
+            return
+        from core import service_request_fence
+        from core.tenancy import barn_filter
+        fence = await service_request_fence.decision_clause(db, user)
+        if not await db.service_requests.find_one(barn_filter(user, {"id": target, **fence}), {"id": 1}):
+            fail(404, "recovery_denied", "This service request is unavailable.")
+
+
 async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False):
     """Editable references cannot become a shortcut around subject access."""
     barn = row["barn_id"]
@@ -652,11 +894,11 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
     if row["adapter"] in recovery_provider_editors.FIELDS:
         await recovery_provider_editors.validate_references(db, user, payload, row["adapter"])
         return
-    if horse_id and horse_id != "__none__":
-        horse = await db.horses.find_one({"id": horse_id, "barn_id": barn})
-        from core.horse_ledger_grants import is_removed_custodian
-        if not horse or is_removed_custodian(user, horse):
-            fail(404, "recovery_denied", "This recovery context is unavailable.")
+    # The service-request editor's horse, and the horse of a barn-wide form in NEW_NAME_REFERENCES, are asked only of a
+    # new name (refuse_a_new_name), never on opening.
+    if (horse_id and horse_id != "__none__" and row["adapter"] != SERVICE_REQUEST_EDITOR
+            and "horse_id" not in NEW_NAME_REFERENCES.get(row["adapter"], {})):
+        await require_horse_here(db, user, barn, horse_id)
     adapter = row["adapter"]
     if adapter == CARE_PLAN_CHANGE:
         # The B12 recheck of 93696836, correction 2: a held care-plan save that tells the owner keeps the owner's copy,
@@ -670,9 +912,6 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
     if adapter == "participant_reply":
         from core.participant_replies import validate_recovery_fields
         await validate_recovery_fields(db, user, row, payload)
-    if adapter == "service_request_editor" and horse_id:
-        from core.service_editor_commands import authorize_horse
-        await authorize_horse(db, user, horse_id)
     if adapter in {"service_decision_notice", "service_decision_portal"} and form.get("target_id"):
         from core.tenancy import barn_filter
         if not await db.service_requests.find_one(barn_filter(user, {"id": form["target_id"]}), {"id": 1}):
@@ -693,54 +932,8 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
         for invoice_id in payload.get("attempts", {}):
             if not await db.invoices.find_one({"id": invoice_id, "barn_id": barn}):
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
-    if adapter in QUICK_MODULE_ADAPTERS:
-        from core.permissions import STAFF_ROLES
-        module = QUICK_MODULE_ADAPTERS[adapter]
-        staff_fields = {
-            "staff-scheduling": ("staff_user_id",), "handoff-reports": ("outgoing_staff_user_id", "incoming_staff_user_id"),
-            "time-clock": ("staff_user_id",),
-        }
-        for field in staff_fields.get(module, ()):
-            if form.get(field):
-                target = await db.users.find_one({"id": form[field], "barn_id": barn})
-                if not target or target.get("role") not in STAFF_ROLES:
-                    fail(404, "recovery_denied", "This recovery context is unavailable.")
-        if module == "training-plans" and form.get("trainer_user_id"):
-            trainer_id = form["trainer_user_id"]
-            if user.get("role") == "trainer" and trainer_id != user["id"]:
-                fail(403, "recovery_denied", "This recovery context is unavailable.")
-            from core.barn_members import members
-            # A home trainer who has since left still passes: the save decides, and a plan outlives its trainer.
-            if not isinstance(trainer_id, str) or (trainer_id not in await members(db, barn, {"trainer"}, only=[trainer_id])
-                                                   and not await db.users.find_one({"id": trainer_id, "barn_id": barn, "role": "trainer"})):
-                fail(404, "recovery_denied", "This recovery context is unavailable.")
-    if adapter == "quick_add_lesson" and form.get("rider_id"):
-        if not await db.riders.find_one({"id": form["rider_id"], "barn_id": barn}):
-            fail(404, "recovery_denied", "This recovery context is unavailable.")
-    if adapter == "quick_add_document_request":
-        from core import boarding_agreement_terms
-        from core.document_workflows import DOCUMENT_TEMPLATES_COLLECTION
-        template = None
-        if form.get("template_id"):
-            template = await db[DOCUMENT_TEMPLATES_COLLECTION].find_one({"id": form["template_id"], "barn_id": barn})
-            if not template:
-                fail(404, "recovery_denied", "This recovery context is unavailable.")
-        boarding = (template or {}).get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE
-        for key, collection in (("subject_student_profile_id", "student_profiles"), ("subject_user_id", "users"),
-                                ("facility_countersigner_user_id", "users")):
-            if form.get(key) and not await db[collection].find_one({"id": form[key], "barn_id": barn}):
-                if boarding and key == "subject_user_id" and await boarding_agreement_terms.eligible_guest_draft_owner(
-                        db, barn, form, template):
-                    continue
-                if proposed_edit and (boarding or template is None):
-                    fail(422, "boarding_draft_input_invalid", "Check the boarding request input and try again.")
-                fail(404, "recovery_denied", "This recovery context is unavailable.")
-        guardians = form.get("guardian_user_ids") or []
-        if isinstance(guardians, str):
-            guardians = [value.strip() for value in guardians.split(",") if value.strip()]
-        for guardian in guardians:
-            if not await db.users.find_one({"id": guardian, "barn_id": barn}):
-                fail(404, "recovery_denied", "This recovery context is unavailable.")
+    # Staff, the training plan's trainer, the lesson's rider and the document request's template and people are asked
+    # only of a new name (NEW_NAME_REFERENCES, refuse_a_new_name), never on opening.
     if adapter == "care_daily_check" and payload.get("submission"):
         command = payload["submission"]
         expected_kind = "daily_check_amend" if row.get("record_id") else "daily_check"
@@ -800,11 +993,21 @@ class RecoveryStore:
         await validate_subject_fields(self.db, user, row, payload)
         from core.recovery_source_dependencies import record_snapshot_sources
         await record_snapshot_sources(self.db, row, payload)
+        snapshot = row.get("snapshot")
+        released = await own_input(self.db, user, row, payload)
+        if snapshot is not None and released != payload:
+            # Re-encrypted under the same per-draft key with a fresh nonce, as core/recovery_intake_redaction stores a
+            # redacted copy; this one is not stored, so the full copy is back once the reference is.
+            nonce = secrets.token_bytes(12)
+            cipher = AESGCM(key).encrypt(nonce, canonical(released), snapshot_aad(row, snapshot["revision"]))
+            snapshot = {**snapshot, "nonce_b64": b64(nonce), "ciphertext_b64": b64(cipher)}
         # The write the stored snapshot came from: the server may re-encrypt a snapshot it redacted
         # (core/recovery_intake_redaction), so a client recognises its own lost-response write by this id.
         last = row.get("last_write") or {}
         snapshot_write_id = last.get("write_id") if row.get("snapshot") and (last.get("receipt") or {}).get("revision") == row["snapshot"].get("revision") else None
-        return {**{k: row.get(k) for k in ("draft_id", "adapter", "subject_id", "record_id", "source_version", "schema_version", "revision", "snapshot", "updated_at")},
+        return {**{k: row.get(k) for k in ("draft_id", "adapter", "subject_id", "record_id", "source_version",
+                                           "schema_version", "revision", "updated_at")},
+                "snapshot": snapshot,
                 "snapshot_write_id": snapshot_write_id,
                 "binding": binding_for(row), "key_b64": b64(key), "retention_policy_id": row["retention_policy_id"]}
 
@@ -1090,6 +1293,7 @@ class RecoveryStore:
         payload = self._decrypt_snapshot({**row, "snapshot": snapshot}, _unwrap(row, keys))
         validate_payload(row["adapter"], payload, context=row)
         await validate_subject_fields(self.db, user, row, payload, proposed_edit=payload.get("submission") is None)
+        await refuse_a_new_name(self.db, user, row, previous, payload)
         # Barn walk notes and voice transcripts: young riders' names are withheld from the stored copy too
         # (core/recovery_intake_redaction). Re-encrypted under the same per-draft key with a fresh random nonce,
         # never the client's; a refusal stores nothing.

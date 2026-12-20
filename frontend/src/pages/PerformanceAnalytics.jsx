@@ -28,7 +28,7 @@ export default function PerformanceAnalytics() {
       setCompetitions(competitionsRes.data.records || []);
       setRides(rideRes.data.records || []);
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load performance analytics.");
+      setError(err?.response?.data?.detail || "Could not load Training Summary.");
     } finally {
       setLoading(false);
     }
@@ -100,7 +100,7 @@ export default function PerformanceAnalytics() {
     <div data-testid="performance-analytics-page">
       <PageHeader
         eyebrow="Training"
-        title="Performance Analytics"
+        title="Training Summary"
         subtitle="Trainer workload, horse progress signals, goal status, competition inputs, ride metrics, and performance trend summaries."
         action={
           <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="performance-refresh">
@@ -110,12 +110,12 @@ export default function PerformanceAnalytics() {
       />
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading performance analytics...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading Training Summary...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
-            <div className="text-equine-ink mb-2">Performance analytics unavailable</div>
+            <div className="text-equine-ink mb-2">Training Summary unavailable</div>
             <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
@@ -123,7 +123,7 @@ export default function PerformanceAnalytics() {
         <Empty>
           <BarChart3 strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No performance data yet</div>
-          <div className="text-sm text-equine-inkMuted">Log rides, plans, shows, or GPS tracks to populate analytics.</div>
+          <div className="text-sm text-equine-inkMuted">Log rides, plans, or shows to populate analytics.</div>
         </Empty>
       ) : (
         <>
@@ -132,7 +132,7 @@ export default function PerformanceAnalytics() {
             <Metric label="Avg rating" value={analytics.averageRating ? analytics.averageRating.toFixed(1) : "—"} />
             <Metric label="Active goals" value={analytics.activePlans} />
             <Metric label="Accepted shows" value={analytics.acceptedShows} />
-            <Metric label="GPS miles" value={analytics.rideMiles.toFixed(1)} />
+            <Metric label="Miles Ridden" value={analytics.rideMiles.toFixed(1)} />
           </div>
 
           <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">
@@ -178,7 +178,7 @@ export default function PerformanceAnalytics() {
                         <div className="min-w-0">
                           <div className="font-display text-2xl text-equine-ink truncate">{row.horse}</div>
                           <div className="text-sm text-equine-inkMuted">
-                            {row.sessions} sessions - {row.competitions} shows - {row.miles.toFixed(1)} GPS miles
+                            {row.sessions} sessions - {row.competitions} shows - {row.miles.toFixed(1)} miles
                           </div>
                         </div>
                         <StatusPill tone="neutral">{row.averageRating ? `${row.averageRating.toFixed(1)}/10` : "unrated"}</StatusPill>

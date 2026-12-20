@@ -1,8 +1,9 @@
 """Security Patch 2E regression tests.
 
 Covers three founder-beta security findings:
-  1. The destructive public POST /api/seed route is locked down (disabled by
-     default; not anonymously destructive).
+  1. Startup never seeds a production database, and nothing seeds by default.
+     (The public POST /api/seed route this patch locked down is removed;
+     test_reset_routes_removed.py proves it.)
   2. Public registration cannot create privileged roles (no admin escalation).
   3. Email-verification enforcement gates session issuance on registration.
 
@@ -22,9 +23,7 @@ from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 
 from core.config import (
-    allow_seed_route,
     auto_seed_enabled,
-    evaluate_seed_access,
     user_verification_ok,
 )
 from routes.auth import (
@@ -33,8 +32,6 @@ from routes.auth import (
     make_current_user_dependency,
     create_token,
 )
-
-from ._test_creds import ADMIN
 
 
 def _base_url():
@@ -62,61 +59,6 @@ def _register(role=None, password="origPass123"):
 
 
 # ---------------- 1. Seed lockdown ----------------
-
-def test_allow_seed_route_default_false():
-    # Pure-function: the guard is OFF unless explicitly enabled.
-    assert allow_seed_route({}) is False
-    assert allow_seed_route({"ALLOW_SEED_ROUTE": "false"}) is False
-    assert allow_seed_route({"ALLOW_SEED_ROUTE": "true"}) is True
-    assert allow_seed_route({"ALLOW_SEED_ROUTE": "1"}) is True
-
-
-def test_seed_route_blocked_by_default():
-    # Disabled route presents as not-found (anonymous, no auth).
-    r = requests.post(f"{API}/seed", timeout=30)
-    assert r.status_code == 404, r.text
-
-
-def test_seed_not_anonymously_destructive():
-    # Calling seed anonymously must not wipe data: demo admin still logs in
-    # and the seeded horse roster is intact afterward.
-    requests.post(f"{API}/seed", timeout=30)
-    login = requests.post(f"{API}/auth/login", json=ADMIN, timeout=30)
-    assert login.status_code == 200, login.text
-    token = login.json()["token"]
-    horses = requests.get(
-        f"{API}/horses", headers={"Authorization": f"Bearer {token}"}, timeout=30
-    )
-    assert horses.status_code == 200
-    assert len(horses.json()) >= 6
-
-
-def test_evaluate_seed_access_production_always_blocked():
-    # Production is blocked even with the flag on and an admin + confirmation.
-    allowed, code, _ = evaluate_seed_access(
-        is_prod=True, allow_route=True, authenticated=True, role="admin", confirm_ok=True
-    )
-    assert allowed is False and code == 404
-
-
-def test_evaluate_seed_access_branches():
-    # Disabled (flag off) → 404
-    assert evaluate_seed_access(is_prod=False, allow_route=False, authenticated=True,
-                                role="admin", confirm_ok=True)[:2] == (False, 404)
-    # Enabled but anonymous → 401
-    assert evaluate_seed_access(is_prod=False, allow_route=True, authenticated=False,
-                                role=None, confirm_ok=False)[:2] == (False, 401)
-    # Enabled, authenticated non-admin → 403
-    assert evaluate_seed_access(is_prod=False, allow_route=True, authenticated=True,
-                                role="groom", confirm_ok=True)[:2] == (False, 403)
-    # Enabled, admin, missing confirmation → 400
-    assert evaluate_seed_access(is_prod=False, allow_route=True, authenticated=True,
-                                role="admin", confirm_ok=False)[:2] == (False, 400)
-    # Enabled, admin, confirmed → allowed
-    allowed, code, _ = evaluate_seed_access(is_prod=False, allow_route=True,
-                                            authenticated=True, role="admin", confirm_ok=True)
-    assert allowed is True and code is None
-
 
 def test_auto_seed_enabled_policy():
     # Production is a hard no — NOT overridable by ALLOW_AUTO_SEED.
@@ -155,14 +97,11 @@ def test_escalated_registrant_cannot_reach_admin_endpoints():
     token = r.json().get("token")
     assert token  # enforcement off by default → session issued
     h = {"Authorization": f"Bearer {token}"}
-    # tenant-reset is admin-only; escalated registrant must be forbidden.
-    res = requests.post(
-        f"{API}/admin/tenant-reset",
-        json={"scope": "onboarding", "confirm": "RESET"},
-        headers=h,
-        timeout=30,
-    )
+    # The barn list is admin-only; an escalated registrant must be forbidden.
+    res = requests.get(f"{API}/admin/barns", headers=h, timeout=30)
     assert res.status_code == 403, res.text
+    # A barn admin passes this gate and is refused in the platform gate's own words instead.
+    assert res.json()["detail"] == "Admin only"
 
 
 # ---------------- 3. Email-verification enforcement gate ----------------

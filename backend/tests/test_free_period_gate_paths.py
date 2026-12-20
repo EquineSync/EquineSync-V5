@@ -63,6 +63,19 @@ class Clock:
         return self.at
 
 
+@pytest.fixture(autouse=True)
+def _no_inherited_billing_origins(monkeypatch):
+    """_past_the_gate knows checkout got past the gate by the origin allow-list's 400, and that list is read from four
+    settings (routes/subscriptions._allowed_origins). A local backend/.env copied from .env.example names
+    http://localhost:3000, which is where the test's checkout says it comes from, so an inherited one let checkout past
+    the origin check (CodeRabbit on #1981). Each test here starts with the list CI has: the test suite's own backend
+    URL (conftest's default) and nothing else. test_free_period_read_only.py imports this for its checkout test."""
+    from conftest import DEFAULT_BACKEND_URL
+    for name in ("APP_BASE_URL", "FRONTEND_URL", "ALLOWED_BILLING_ORIGINS"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("REACT_APP_BACKEND_URL", DEFAULT_BACKEND_URL)
+
+
 def _pin(monkeypatch):
     """The free-period routes are switched on and the clock is pinned; the paywall gate reads the same clock. Called
     in the test's body, not as a fixture, so a missing module fails the test rather than erroring its set-up."""

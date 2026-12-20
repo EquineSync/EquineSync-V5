@@ -15,6 +15,8 @@ import { adminReadError } from "../../lib/adminErrorText";
 import { PLAN_ORDER } from "../../lib/subscriptionBilling";
 import { sourceLabel } from "../../lib/subscriptionSource";
 import UserStatusBadge from "./UserStatusBadge";
+import AdminRowOpen from "./AdminRowOpen";
+import AdminTableScroll from "./AdminTableScroll";
 import AdminSubscriptionDrawer from "./AdminSubscriptionDrawer";
 
 const STATUS_OPTIONS = ["", "active", "trialing", "past_due", "canceled", "incomplete", "unpaid"];
@@ -164,6 +166,7 @@ export default function AdminSubscriptions() {
           </div>
         )}
         {items && items.length > 0 && (
+          <AdminTableScroll label="Subscriptions table">
           <table className="w-full text-[13px]" data-testid="admin-subscriptions-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
               <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
@@ -186,8 +189,10 @@ export default function AdminSubscriptions() {
                   className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer"
                 >
                   <td className="px-4 py-3">
-                    <div className="text-equinesync-graphite font-medium">{s.facility_name || s.barn_id || "—"}</div>
-                    <div className="text-equinesync-graphite/55 text-[11.5px] font-mono">{s.admin_ref}</div>
+                    <AdminRowOpen record={s.admin_ref} onOpen={() => setOpenRef(s.admin_ref)}>
+                      <span className="block text-equinesync-graphite font-medium">{s.facility_name || s.barn_id || "—"}</span>{" "}
+                      <span className="block text-equinesync-graphite/55 text-[11.5px] font-mono">{s.admin_ref}</span>
+                    </AdminRowOpen>
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{s.plan_tier_code || "—"}</td>
                   <td className="px-4 py-3">
@@ -204,6 +209,7 @@ export default function AdminSubscriptions() {
               ))}
             </tbody>
           </table>
+          </AdminTableScroll>
         )}
         {items && items.length > 0 && (
           <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"

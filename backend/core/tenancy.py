@@ -208,6 +208,21 @@ def make_require_active_facility(db, get_current_user):
     return _require_active_facility
 
 
+async def require_active_facility_to_write(db, user: Dict[str, Any]) -> Dict[str, Any]:
+    """The facility gate, called directly just before a write it has no request for: an AI workflow's official save
+    rechecks it inside a request the gate already admitted (core/ai_workflows.current_actor). A direct call has no
+    method to judge, so the gate lets a workspace read-only after its free period through
+    (_free_period_read_only_passes), as it must for a read or a cleanup; told it is a write, this refuses it with the
+    free period's 403, as the gate refuses a write it can see (CodeRabbit on #2036). The gate's own answer for this
+    call is read, not the payment gate again. Dunning's read-only check is left as it is for a direct call. With
+    FINANCE_FEATURES lacking free_period this is the gate alone."""
+    from core import paywall_gate
+    admitted = await make_require_active_facility(db, lambda: None)(user)
+    if _GATE_REFUSAL.get() == (user.get("id"), user.get("barn_id"), paywall_gate.FREE_PERIOD_READ_ONLY):
+        raise paywall_gate.free_period_read_only_refusal()
+    return admitted
+
+
 # FF-35-R006: what a read-only barn may still do besides GET, as (method, route template) pairs, so a
 # later PUT or DELETE on the same path is not let through. Matched on the route's template, never the URL,
 # so a path parameter cannot make one request look like another. test_nonpayment_read_only pins this list
@@ -284,9 +299,10 @@ async def read_only_refusal(db, user: Dict[str, Any], *, free_period: bool = Tru
     drafts, _OPEN_DRAFT_ADAPTERS) is not narrowed more than it is when the account is locked. The facility gate's own
     answer for this request is reused when it has one. Otherwise dunning's, as before: its switch is on, their barn is
     past due, and they're neither a horse owner nor a platform admin in session. With the free-period switch off
-    nothing more is read."""
-    from core import paywall_gate
-    if free_period:
+    nothing more is read, and nothing kept is looked at: a request the gate has not judged yet (the calendar status
+    asks before it while the switch is off) never reuses what it kept for an earlier request in the same task."""
+    from core import finance_features, paywall_gate
+    if free_period and finance_features.enabled(finance_features.FREE_PERIOD):
         known = _GATE_REFUSAL.get()
         if known is not _UNREAD and known[:2] == (user.get("id"), user.get("barn_id")):
             lapsed = known[2] == paywall_gate.FREE_PERIOD_READ_ONLY
@@ -535,6 +551,10 @@ def make_require_paid_owner_optional_auth(db, security):
         except Exception:
             return None
         user = await db.users.find_one({"id": payload.get("sub")}, {"_id": 0})
+        if user and terms_prompt.hold_enabled():
+            # #1587: the hold reads a login's linked profile when its own row records no age, and so does this mirror,
+            # or it would stand aside for a hold get_current_user doesn't apply. Only such an account is read for.
+            await terms_prompt.load_linked_age(db, user)
         if not user or _route_refuses(user, payload, request.url.path):
             return None
         requested = (request.headers.get(ACTIVE_BARN_HEADER) or "").strip()
@@ -620,6 +640,23 @@ async def find_barn_doc(db, barn_id, projection=None):
         if legacy and _has_value(legacy.get(field)):
             doc[field] = legacy[field]
     return _project(doc, projection)
+
+
+# barns.id is unique (approved on #1670, 7807512970; the lead's points on #2101, 7807824714): a person's workspace
+# created by a checkout and a comp grant in the same instant is one row, and the second insert fails (its callers read
+# the row that won, or try again). Startup builds it as a block of its own (core/lifespan.py, "barn_ids").
+# MongoDB's default name, on purpose: three saves already make this same index without a name (the barn clock's,
+# core/notification_editor_commands.py; core/onboarding_commands.cas_fields; core/care_editor_commands.py), and MongoDB
+# refuses one index under two names, so any other name would fail startup's block where a save made it first, and each
+# such save where startup did (the independent review of this change).
+BARN_ID_INDEX = "id_1"
+
+
+async def ensure_barn_id_index(db) -> None:
+    """The unique index on barns.id. Raises if rows already share an id; startup runs it as a block of its own, so that
+    failure is reported on /api/health/ready (which then answers 503) and stops nothing else. The rows are listed by
+    scripts/barn_id_duplicate_inventory.py, read-only."""
+    await db.barns.create_index([("id", 1)], unique=True, name=BARN_ID_INDEX)
 
 
 async def write_barn_profile(db, barn_id, fields, *, session=None) -> None:

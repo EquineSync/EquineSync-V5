@@ -20,11 +20,21 @@ const originalAttemptValid = attempt => attempt !== null && typeof attempt === "
 const immutableAttempt = attempt => attempt && typeof attempt === "object" && !Array.isArray(attempt)
   ? Object.freeze({ ...attempt, ...(attempt.original_scope && typeof attempt.original_scope === "object"
     ? { original_scope: Object.freeze({ ...attempt.original_scope }) } : {}) }) : attempt;
-const notAppliedMessage = "Nothing was saved by this action. Submit it again.";
+// The server's two exact messages (core/editor_commands.py). Any other text keeps the action held.
+const reviewMessage = "Nothing was saved by this action. Review the current records before another.";
+const notAppliedMessages = ["Nothing was saved by this action. Submit it again.", reviewMessage];
+// G5: an adapter's own words for an action not applied because its record changed after it was opened
+// (_CHANGED_MESSAGES in core/editor_commands.py), accepted for that adapter only.
+const adapterNotAppliedMessages = Object.freeze({
+  admin_facility_editor: "This facility was changed after you opened it, so your edit was not saved. Reload the facility and make your edit again.",
+});
+const knownNotAppliedMessage = receipt => notAppliedMessages.includes(receipt.message)
+  || (Object.prototype.hasOwnProperty.call(adapterNotAppliedMessages, receipt.adapter)
+      && adapterNotAppliedMessages[receipt.adapter] === receipt.message);
 const notAppliedEnvelope = receipt => receipt !== null && typeof receipt === "object" && !Array.isArray(receipt)
   && Object.keys(receipt).sort().join(",") === "action,adapter,message,rejection_code,request_id,retry_with_new_request,state"
   && receipt.state === "rejected" && receipt.rejection_code === "command_not_applied"
-  && receipt.retry_with_new_request === true && receipt.message === notAppliedMessage;
+  && receipt.retry_with_new_request === true && knownNotAppliedMessage(receipt);
 const usableBaseline = value => typeof value === "string" && value.length > 0 && value.length <= 256;
 const scopeHeld = "This action's original context is unavailable. Keep the saved input and check its original receipt; do not submit it again.";
 
@@ -187,7 +197,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       const clearedCurrent = () => current() && pendingRef.current === null
         && attemptGeneration.current === hold.clearedGeneration;
       await rejected();  // a callback cannot undo the confirmed no-effect receipt
-      if (clearedCurrent()) setError(notAppliedMessage);
+      if (clearedCurrent()) setError(receipt.message);
       return null;
     }
     if (receipt.state === "rejected" && adapter === "financial_reconciliation" && attempt.action === "adjust"
@@ -226,7 +236,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       if (!exactAttempt()) return null;
       assignPending(null);
       await rejected();
-      if (current()) setError(receipt.message || "Nothing was saved by this action. Review the current records before another.");
+      if (current()) setError(receipt.message || reviewMessage);
       return null;
     }
     // The action's own claim is closed, so it can never be applied (withdraw below, or an earlier one whose answer was

@@ -45,6 +45,8 @@ how many guardian copies), so a notice a minor did not get is visible.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import copy
 import hashlib
 import json
@@ -100,6 +102,23 @@ def _collection(db):
     return db.notifications
 
 
+# Guardians a caller already knows must not get a copy of the row it is about to write (a guardian withheld, under
+# HLF-115, for another of the reader's profiles than the one routing reads). Set with excluding_guardians, so the
+# writers' signatures (which tests stub) stay as they are; copies are left out before anything is written.
+_EXCLUDED_GUARDIANS: contextvars.ContextVar = contextvars.ContextVar("in_app_notices_excluded_guardians",
+                                                                    default=frozenset())
+
+
+@contextlib.contextmanager
+def excluding_guardians(guardian_ids):
+    """Within this block, routing copies no row to these guardians (birthdate corrections, #1512's review)."""
+    token = _EXCLUDED_GUARDIANS.set(frozenset(str(g) for g in guardian_ids or ()))
+    try:
+        yield
+    finally:
+        _EXCLUDED_GUARDIANS.reset(token)
+
+
 def _in_effect() -> bool:
     from core.minor_sender_policy import in_effect  # call time: harnesses stub core modules
     return in_effect()
@@ -151,8 +170,9 @@ async def _decide(db, doc: Mapping[str, Any], base: str) -> Tuple[bool, bool, Li
         return False, True, []
     item = resolved[0]
     from core.care_item_instructions import guardian_stands_for_minor
+    excluded = _EXCLUDED_GUARDIANS.get()
     guardians = [str(g) for g in item.get("guardian_user_ids") or []
-                 if g and str(g) != uid and await guardian_stands_for_minor(db, str(g), item)]
+                 if g and str(g) != uid and str(g) not in excluded and await guardian_stands_for_minor(db, str(g), item)]
     keep = item.get("rule") == RULE_GUARDIAN_COPY and bool(guardians)
     if not guardians:
         if (str(item.get("minor_status") or "") == "unknown" and doc.get("category") in ACCOUNT_AND_BILLING_CATEGORIES

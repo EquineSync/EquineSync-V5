@@ -209,7 +209,8 @@ function Workspace({ user, barnId }) {
   const input = "block w-full border rounded px-3 py-2 mt-1";
   return <main className="max-w-4xl mx-auto p-5">
     <h1 className="font-display text-3xl"><FeatureHomeTitle>Trainer agreements</FeatureHomeTitle></h1>
-    <Link to={resolveDashboardPath(user)} className="inline-block my-3">Back to dashboard</Link>
+    {/* FF-07-R009: a way back, not a new visit, so Home offers no Back to this page. */}
+    <Link to={resolveDashboardPath(user)} state={{ appBack: true }} className="inline-block my-3">Back to Home</Link>
     <p>Review the program, services, adult payer and exact agreement version. These records are separate from the host facility&apos;s billing.</p>
     <p className="my-3" role="note">Recording or accepting terms does not issue an invoice, collect payment, activate scheduled billing or grant access to earlier invoices. Program financial actions below require their own review and confirmation.</p>
     {error && <p role="alert" className="my-3">{error}</p>}

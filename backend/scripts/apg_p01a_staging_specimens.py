@@ -79,6 +79,7 @@ FORBIDDEN_RESPONSE_KEYS = frozenset({
     "terms_acceptance",  # #1587 PR 5a: an agreement given at sign-in, and its IP
     # #1588: agreements to the emergency vet Authorization Record disclaimer, and their IP
     "emergency_vet_disclaimer_full", "emergency_vet_disclaimer_short",
+    "_terms_linked_age",  # #1587: a linked profile's age, read for one request and never returned
 })
 EVIDENCE_REDACT_KEYS = {"token", "access_token", "refresh_token", "authorization", "challenge", "set-cookie"}
 

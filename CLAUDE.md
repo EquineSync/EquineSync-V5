@@ -152,17 +152,26 @@ resolved since baseline or count drift that is not caused by your change.
 The baseline must never be expanded automatically; see the expansion policy
 in the JSON file and in `backend/tests/README.md`.
 
-### Sandbox without MongoDB: fixed ~215s startup cost
+### Sandbox without MongoDB: fixed ~280s startup cost
 
 If no MongoDB is reachable at all, the first test that touches the app pays a
-fixed cost of roughly 215 seconds, even a test with no Mongo dependency of
+fixed cost of roughly 280 seconds, even a test with no Mongo dependency of
 its own. `conftest.py`'s autouse, session-scoped `app_client` /
 `keep_app_client_open` fixtures boot the real FastAPI app once per session,
 which runs `on_startup()` in `backend/core/lifespan.py`. Its independent
 index-creation and provisioning blocks each wait out Motor's default 30s
-server-selection timeout with no backoff (seven timeouts observed). This is
-documented as not fixed in `backend/tests/README.md`. With a reachable
-MongoDB the same calls finish in milliseconds and the cost does not appear.
+server-selection timeout with no backoff, so each new independent block adds
+about 30s. Measured on 17 Dec 2026 with one test and MongoDB stopped: 254s of
+pytest time on `main` at `719c78940`, and 280s once the `barn_ids` block
+(the unique index on `barns.id`) was added; seven timeouts and ~215s were
+observed earlier. Measured again on 19 Dec 2026 at `77db2f1f`: 282s of pytest
+time (286s wall) for `MONGO_URL=mongodb://localhost:27999 python -m pytest
+"backend/tests/test_guardian_terms.py::test_startup_builds_the_index" -q`, with
+nothing listening on that port. A step nested inside another block adds
+nothing: #2102's `guardian_terms` index step sits inside the Task Engine block,
+whose first index call times out and skips the rest of it. This is documented as not fixed in
+`backend/tests/README.md`. With a reachable MongoDB the same calls finish in
+milliseconds and the cost does not appear.
 
 ## Frontend
 

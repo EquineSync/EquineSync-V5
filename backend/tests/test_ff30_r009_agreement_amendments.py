@@ -24,12 +24,21 @@ from test_docusign_sending import AGREEMENT, BARN, MANAGER, ds, request_row, use
 ON = "docusign_send,agreement_amendments"
 NEWER = "Boarding agreement\n1. Board is due on the 5th.\n2. Turnout as posted.\n"
 EFFECTS = "Board moves from the 1st to the 5th of each month. Nothing else changes."
-LATER = (date.today() + timedelta(days=10)).isoformat()
+
+
+def today_utc() -> date:
+    """The day amendment dates are read against: the UTC day (core/agreement_lifecycle._today), not this machine's.
+    Worked out here rather than through core's helper, so a change to the server's day fails these tests."""
+    return datetime.now(timezone.utc).date()
+
+
+# Read once at import: it only has to be a day still to come, which it stays if the run crosses a UTC midnight.
+LATER = (today_utc() + timedelta(days=10)).isoformat()
 
 
 def years_ago(years: int) -> str:
     """Today's date that many years back; 28 Feb when today is 29 Feb and that year has none."""
-    today = date.today()
+    today = today_utc()
     try:
         return today.replace(year=today.year - years).isoformat()
     except ValueError:
@@ -135,6 +144,8 @@ def test_approval_makes_a_new_draft_for_signature_linked_to_the_agreement_it_ame
         assert new["amendment"] == {"agreement_id": r.json()["agreement_id"], "number": 2, "text_version": 2,
                                     "text_version_id": (await newer(db))["id"], "effective_from": LATER,
                                     "original_request_id": "req-1", "effects": EFFECTS,
+                                    # who approved it (CodeRabbit on #2095): send reads it, never the copied roles
+                                    "decided_by": "signer",
                                     "amends": {"request_id": "req-1", "display_name": "Boarding agreement",
                                                "text_version": 1,
                                                "signed_on": _utc_day(signed.get("provider_event_at")
@@ -189,7 +200,7 @@ def test_only_barn_management_proposes_and_only_the_signer_decides(amend):
 @pytest.mark.parametrize("change, why", [
     ({"effects": "  "}, 422),                 # what changes must be said
     ({"effects": "x" * 2001}, 422),
-    ({"effective_from": (date.today() - timedelta(days=1)).isoformat()}, 422),
+    ({"effective_from": (today_utc() - timedelta(days=1)).isoformat()}, 422),
     ({"text_sha256": "0" * 64}, 409),         # not the text reviewed
     ({"text_version_id": "nope"}, 404),
 ])
@@ -282,11 +293,13 @@ def test_staff_send_the_approved_draft_as_any_other_and_it_carries_the_text_appr
     amend(scenario)
 
 
-def test_a_minors_agreement_is_not_amended_here(amend):
+def test_a_minors_agreement_with_no_guardian_signature_counted_is_not_amended(amend):
+    # C2b: a minor's agreement is amended through its guardians, once a guardian's signature counted on it
+    # (test_ff30_r009_minor_amendments.py). One marked a minor's with none counted is refused, and nothing is written.
     async def scenario(db, as_):
         await db[REQUESTS].update_one({"id": "req-1"}, {"$set": {"minor_status": "minor"}})
         r = await propose(as_, db)
-        assert r.status_code == 422 and "minor" in r.text
+        assert r.status_code == 409 and "hasn't been counted" in r.text, r.text
         assert await db["agreement_amendments"].count_documents({}) == 0
     amend(scenario)
 
@@ -618,7 +631,7 @@ def test_an_amendment_chain_is_amended_through_its_newest_signed_request_and_nam
 def test_both_dates_are_kept_and_the_actual_one_is_the_later_of_the_date_and_the_signature(
         amend, starts_in, signed_in, at, actual_in):
     async def scenario(db, as_):
-        day = lambda n: (date.today() + timedelta(days=n)).isoformat()  # noqa: E731
+        day = lambda n: (today_utc() + timedelta(days=n)).isoformat()  # noqa: E731
         assert (await propose(as_, db, effective_from=day(starts_in))).status_code == 200
         shown = (await (await as_("owner")).get(SIGNER)).json()
         assert shown["effective_from"] == day(starts_in) and shown["effective_from_actual"] is None
@@ -646,7 +659,7 @@ def test_a_signature_with_no_recorded_time_takes_effect_from_the_day_it_is_seen_
         await db["agreement_amendments"].update_one({}, {"$set": {"versions.1.effective_from": "2026-01-05"}})
         await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "completed", "local_status": "completed"}})
         rows = (await (await as_("mgr")).get("/api/document-signatures/requests/req-1/amendments")).json()["versions"]
-        assert (rows[1]["effective_from"], rows[1]["effective_from_actual"]) == ("2026-01-05", date.today().isoformat())
+        assert (rows[1]["effective_from"], rows[1]["effective_from_actual"]) == ("2026-01-05", today_utc().isoformat())
     amend(scenario)
 
 
@@ -671,7 +684,7 @@ def test_the_decision_binds_to_both_versions_the_date_and_the_effects_as_stored(
         assert shown["terms_hash"] == version["terms_hash"] == al.terms_hash(version, record["id"])
         # Changing any one of them after it was shown breaks the decision.
         for field, value in (("terms.before_text_sha256", "0" * 64), ("terms.effects", "Nothing changes."),
-                             ("effective_from", (date.today() + timedelta(days=11)).isoformat())):
+                             ("effective_from", (today_utc() + timedelta(days=11)).isoformat())):
             await db["agreement_amendments"].update_one({}, {"$set": {f"versions.1.{field}": value}})
             if field == "terms.before_text_sha256":   # nor is a text read whose hash isn't the one recorded
                 assert (await (await as_("owner")).get(SIGNER)).status_code == 409
@@ -739,7 +752,7 @@ def test_an_untimed_signature_after_a_timed_view_is_never_back_dated(amend):
     # The completion webhook carried no status time: provider_status_changed_at keeps the view's time and only
     # provider_event_at holds the signature's. Effective day 6, viewed day 8, signed day 22: it takes effect on day 22.
     async def scenario(db, as_):
-        day = lambda n: (date.today() + timedelta(days=n)).isoformat()  # noqa: E731
+        day = lambda n: (today_utc() + timedelta(days=n)).isoformat()  # noqa: E731
         assert (await propose(as_, db, effective_from=day(6))).status_code == 200
         new_id = await approve(as_)
         await db[REQUESTS].update_one({"id": new_id}, {"$set": {
@@ -759,7 +772,7 @@ def test_a_proposal_racing_the_amendments_signature_is_refused_as_stale(amend, m
     async def scenario(db, as_):
         # Taking effect today, so a later proposal may follow it once it is signed (the library refuses to replace an
         # agreed change that hasn't taken effect yet).
-        assert (await propose(as_, db, effective_from=date.today().isoformat())).status_code == 200
+        assert (await propose(as_, db, effective_from=today_utc().isoformat())).status_code == 200
         second = await approve(as_)
         real = amendments._settle
 
@@ -1091,7 +1104,7 @@ STAFF = "/api/document-signatures/requests/req-1/amendments"
     ("boarding-term", "fixed boarding term or a lease"),
     ("lease", "fixed boarding term or a lease"),
     ("no-recorded-text", "no record of the text it was signed with"),
-    ("signer-now-a-minor", "A minor's agreement can't be amended"),
+    ("signer-now-a-minor", "now reads as a minor, who signs only through a guardian"),
     ("the-signer-as-manager", "can't open My Documents in this barn"),   # before "another manager proposes" (#2002)
 ])
 def test_the_staff_read_says_whether_a_change_may_be_proposed_and_why_not(amend, case, said):
@@ -1678,9 +1691,10 @@ def test_a_draft_made_before_the_cover_page_is_never_sent(amend, ds, missing):  
     amend(scenario)
 
 
-def test_a_minors_amendment_draft_isnt_sent_to_guardians_yet(amend, ds):  # noqa: F811
-    # Point 7: a guardian's copy has no cover yet (C2b gives it one), so the send is refused, not sent as an ordinary
-    # agreement.
+def test_a_change_its_adult_signer_approved_isnt_sent_to_guardians(amend, ds):  # noqa: F811
+    # #2009 point 7, as C2b leaves it: a change its adult signer approved goes to nobody else. A signer who now needs a
+    # guardian is refused, and the barn sends a new agreement (a guardian-decided change goes to its guardians,
+    # test_ff30_r009_minor_amendments.py).
     async def scenario(db, as_):
         assert (await propose(as_, db)).status_code == 200
         new_id = await approve(as_)
@@ -1691,7 +1705,7 @@ def test_a_minors_amendment_draft_isnt_sent_to_guardians_yet(amend, ds):  # noqa
         sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send",
                                              json={"agreement_text_version_id": v2["id"], "agreement_text_sha256": v2["sha256"]})
         assert sent.status_code == 409, sent.text
-        assert sent.json()["detail"]["code"] == "amendment_guardian_copies_not_ready"
+        assert sent.json()["detail"]["code"] == "amendment_signer_needs_guardian"
         assert len(ds.created) == 1
     amend(scenario)
 
@@ -1978,7 +1992,7 @@ async def _send_draft(as_, db, new_id):
 
 @pytest.mark.parametrize("found", [True, False], ids=["found", "none-there"])
 @pytest.mark.parametrize("kind, code", [("outdated", "amendment_draft_outdated"),
-                                        ("minor", "amendment_guardian_copies_not_ready"),
+                                        ("minor", "amendment_signer_needs_guardian"),
                                         ("printed", "reserved_marker_in_text")])
 def test_a_refused_send_looks_for_an_earlier_unconfirmed_envelope_first(amend, ds, kind, code, found):  # noqa: F811
     # Point 1: after an unknown outcome, the draft is never stuck. An earlier envelope is found and recorded; with none
@@ -2816,4 +2830,33 @@ def test_an_event_for_a_draft_voided_here_still_lets_unfinished_guardian_voids_r
         r = await _sent_event(db)
         assert r.status_code == 200 and r.json().get("outcome") == "voided_here", r.text
         assert swept != [], "no sweep of unfinished guardian voids ran"
+    amend(scenario)
+
+
+# --- the lead's review of #2095 (7823962284), point 2 ----------------------------------------------------------------
+
+def test_with_amendments_switched_off_an_approved_draft_isnt_sent(amend, ds, monkeypatch):  # noqa: F811
+    async def scenario(db, as_):
+        assert (await propose(as_, db)).status_code == 200
+        new_id = await approve(as_)
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")   # signature sending on, amendments off
+        created = len(ds.created)
+        r = await _send_draft(as_, db, new_id)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_amendments_off", r.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert len(ds.created) == created and draft["provider_envelope_id"] is None and not draft.get("docusign_send")
+    amend(scenario)
+
+
+def test_with_amendments_switched_off_an_earlier_unconfirmed_envelope_is_still_looked_up(amend, ds,  # noqa: F811
+                                                                                      monkeypatch):
+    async def scenario(db, as_):
+        new_id, attempt = await _uncertain_draft(as_, db, ds)
+        ds.existing = [{"envelope_id": "env-first-attempt", "status": "sent", "attempt_id": attempt,
+                        "created": "2026-12-15T09:00:00Z"}]
+        monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
+        created = len(ds.created)
+        await _send_draft(as_, db, new_id)
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert len(ds.created) == created and draft["provider_envelope_id"] == "env-first-attempt"
     amend(scenario)

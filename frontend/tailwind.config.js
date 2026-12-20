@@ -1,3 +1,17 @@
+// A colour a look can change (founder, 17 Dec 2026): the value below is the fallback, used wherever no look is set (the
+// public site, sign-in, the admin portal); src/index.css gives each look's own. The hex stays written in the palette.
+const LOOK_COLOURS = [
+  'black', 'soft', 'tertiary', 'hairline', 'lilac', 'lavender', 'lavenderSoft', 'lavenderDeep',
+  'icy', 'icyLight', 'steel', 'brass', 'brassLight', 'saddle', 'saddleDeep', 'champagne',
+  'ice', 'deepIce', 'action', 'actionHover', 'onAction', 'chosen', 'menu', 'menuEdge',
+  'menuPanel', 'menuActive',
+];
+const withLooks = (palette) => Object.fromEntries(Object.entries(palette).map(([name, hex]) => {
+  if (!LOOK_COLOURS.includes(name)) return [name, hex];
+  const channels = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(' ');
+  return [name, `rgb(var(--look-${name}, ${channels}) / <alpha-value>)`];
+}));
+
 /** @type {import('tailwindcss').Config} */
 module.exports = {
   darkMode: ["class"],
@@ -10,7 +24,7 @@ module.exports = {
         sans: ['var(--font-interface)'],
       },
       colors: {
-        equine: {
+        equine: withLooks({
           /* ============ SURFACES (light) ============ */
           black:       '#F7F5FA',  // primary BG — soft lavender ivory
           soft:        '#EAE7F2',  // secondary surface — lavender mist
@@ -65,7 +79,17 @@ module.exports = {
           amber:       '#B5894A',  // muted golden sand (darkened)
           clay:        '#8B5E6B',  // muted mauve
           slate:       '#666674',
-        },
+
+          /* ============ ROLES A LOOK SETS (fallbacks: today's navy, and a light menu) ============ */
+          action:      '#2E3448',  // a button you press
+          actionHover: '#3D445A',
+          onAction:    '#FFFFFF',  // words on action
+          chosen:      '#2E3448',  // switched on or selected, with white words: deep, so on and off differ by 3:1
+          menu:        '#F0EDF5',  // the side menu and banners
+          menuEdge:    '#E0DCEC',
+          menuPanel:   '#FFFFFF',  // an open section's options
+          menuActive:  '#E8E3EF',
+        }),
         // ------------------------------------------------------------------
         // Equine·Sync Admin Portal palette (Brand Guide 22 — Admin-1).
         // Used EXCLUSIVELY for /admin/* surfaces. Do not bleed into the

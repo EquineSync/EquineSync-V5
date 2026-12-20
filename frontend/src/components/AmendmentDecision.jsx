@@ -7,11 +7,17 @@ import { amendmentRefusal } from "../lib/amendmentRefusal";
 // this person signed (core/agreement_amendments.py). They read what changes and when, the changed lines and both texts,
 // then approve or decline against the exact terms shown (terms_hash). Approving changes nothing yet: the change takes
 // effect only once the updated agreement is signed, and signing is presented as live only when sending is
-// (FD-2026-09-20-21, the read's signing_live).
+// (FD-2026-09-20-21, the read's signing_live). A minor's agreement is decided by any one of its verified guardians, never
+// the minor (PR C2b, the read's by_guardian): the words say so, and that the first decision counts.
 const OUTCOME = {
   approved: "You approved this change. Nothing changes until you sign the updated agreement.",
   declined: "You declined this change. Your signed agreement stays as it is.",
   gone: "This change is no longer waiting for your decision.",
+};
+const GUARDIAN_OUTCOME = {
+  approved: "You approved this change. Nothing changes until a guardian signs the updated agreement.",
+  declined: "You declined this change. The signed agreement stays as it is.",
+  gone: "This change is no longer waiting for your decision. Another of the child's guardians may have decided it.",
 };
 const REPLACED = "The change you were deciding on was replaced. The newest proposed change is shown below.";
 const PAST_DATE = "This change can no longer be approved: its date has passed.";
@@ -132,7 +138,9 @@ export default function AmendmentDecision({ doc, onDecided, onOutcome }) {
       // Whatever changed meanwhile (decided elsewhere, withdrawn, replaced, the terms on record) is read again first.
       const message = amendmentRefusal(err, "Your decision couldn't be saved. Try again.");
       const got = await read();
-      if (got?.failed?.response?.status === 404) setOutcome({ kind: "gone", number: deciding.number });
+      if (got?.failed?.response?.status === 404) {
+        setOutcome({ kind: "gone", number: deciding.number, guardian: deciding.by_guardian });
+      }
       else if (got?.data && got.data.number !== deciding.number) setError(REPLACED);
       // Its date passed meanwhile: said in the signer's words, not the server's "propose it again".
       else if (accept && got?.data?.approvable === false) {
@@ -145,17 +153,20 @@ export default function AmendmentDecision({ doc, onDecided, onOutcome }) {
       return;
     }
     setBusy(false);
-    setOutcome({ kind: accept ? "approved" : "declined", number: deciding.number });
+    setOutcome({ kind: accept ? "approved" : "declined", number: deciding.number, guardian: deciding.by_guardian });
     toast.success(!accept ? "Declined."
-      : deciding.signing_live ? "Approved. The barn will send you the updated agreement to sign by email."
-        : "Approved. The barn will tell you how the updated agreement will be signed.");
+      : !deciding.signing_live ? "Approved. The barn will tell you how the updated agreement will be signed."
+        : deciding.by_guardian ? "Approved. The barn will send each guardian the updated agreement to sign by email."
+          : "Approved. The barn will send you the updated agreement to sign by email.");
     await onDecided?.();
   };
 
   if (outcome) {
     return (
       <div ref={root} className="mt-3">
-        <p ref={outcomeRef} tabIndex={-1} className="text-sm text-equine-ink">{OUTCOME[outcome.kind]}</p>
+        <p ref={outcomeRef} tabIndex={-1} className="text-sm text-equine-ink">
+          {(outcome.guardian ? GUARDIAN_OUTCOME : OUTCOME)[outcome.kind]}
+        </p>
       </div>
     );
   }
@@ -176,10 +187,15 @@ export default function AmendmentDecision({ doc, onDecided, onOutcome }) {
           {change && (
             <>
               <p className="font-medium text-equine-ink">A change to this agreement is proposed</p>
+              {change.by_guardian && (
+                <p className="text-sm text-equine-ink">
+                  Any of the child's guardians may decide this change, and the first decision counts.
+                </p>
+              )}
               <p className="text-sm text-equine-ink break-words whitespace-pre-wrap">{change.effects}</p>
               {change.approvable !== false && (
                 <p className="text-sm text-equine-ink">
-                  {`It would take effect ${fmtDate(change.effective_from)}, or the day you sign the updated agreement if that's later.`}
+                  {`It would take effect ${fmtDate(change.effective_from)}, or the day ${change.by_guardian ? "a guardian signs" : "you sign"} the updated agreement if that's later.`}
                 </p>
               )}
               {Array.isArray(change.changed_lines) ? (
@@ -195,7 +211,7 @@ export default function AmendmentDecision({ doc, onDecided, onOutcome }) {
                 <p className="text-sm text-equine-ink">These texts are too long, or differ in more than 400 lines, to compare line by line here. Read both in full below.</p>
               )}
               <details>
-                <summary className="cursor-pointer text-sm text-equine-ink min-h-11">The text you signed (version {change.before?.version})</summary>
+                <summary className="cursor-pointer text-sm text-equine-ink min-h-11">{change.by_guardian ? "The text signed" : "The text you signed"} (version {change.before?.version})</summary>
                 <pre className="whitespace-pre-wrap text-sm text-equine-ink">{change.before?.text}</pre>
               </details>
               <details>
@@ -203,15 +219,17 @@ export default function AmendmentDecision({ doc, onDecided, onOutcome }) {
                 <pre className="whitespace-pre-wrap text-sm text-equine-ink">{change.after?.text}</pre>
               </details>
               {change.approvable !== false && <p className="text-sm text-equine-ink">
-                {"Approving doesn't change your agreement yet. Nothing changes until you sign the updated agreement. "}
-                {change.signing_live
-                  ? "The barn will send you the updated agreement to sign by email."
-                  : "Signing isn't set up here yet: the barn will tell you how it will be signed."}
+                {change.by_guardian
+                  ? "Approving doesn't change the agreement yet. Nothing changes until a guardian signs the updated agreement. "
+                  : "Approving doesn't change your agreement yet. Nothing changes until you sign the updated agreement. "}
+                {!change.signing_live ? "Signing isn't set up here yet: the barn will tell you how it will be signed."
+                  : change.by_guardian ? "The barn will send each guardian the updated agreement to sign by email; the first signature counts."
+                    : "The barn will send you the updated agreement to sign by email."}
               </p>}
               {change.approvable === false && (
                 // An approval is refused once its date has passed (the read's approvable); a decline is still taken.
                 <p className="text-sm text-equine-ink">
-                  This change can no longer be approved: its date has passed. You can decline it; your signed agreement stands.
+                  {`This change can no longer be approved: its date has passed. You can decline it; ${change.by_guardian ? "the" : "your"} signed agreement stands.`}
                 </p>
               )}
               <div className="flex flex-wrap gap-2">

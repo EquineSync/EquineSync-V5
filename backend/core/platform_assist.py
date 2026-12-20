@@ -353,6 +353,7 @@ async def horse_view(db, horse_id: str) -> Optional[Dict[str, Any]]:
     barn = await db.barns.find_one({"id": horse.get("barn_id")}, BARN_PROJECTION) if horse.get("barn_id") else None
     grants = await db[hlg.COLLECTION].find({"horse_id": horse_id}, {"_id": 0}).to_list(500)
     removals = await db[hlg.REMOVAL_COLLECTION].find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
+    from core import service_request_fence
     requests_ = await db.service_requests.find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
     owner_minor = _is_minor_data(owner)
     return scrub({
@@ -366,7 +367,7 @@ async def horse_view(db, horse_id: str) -> Optional[Dict[str, Any]]:
                                                                 "material_records_notice", "decision")},
         "grants": grants,
         "custodian_removals": removals,
-        "service_requests": requests_,
+        "service_requests": [service_request_fence.shown(row) for row in requests_],
         "includes_minor_data": owner_minor,
     })
 

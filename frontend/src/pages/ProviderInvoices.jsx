@@ -296,8 +296,9 @@ export default function ProviderInvoices() {
   return (
     <ProviderCheckoutScope>
     <div className="max-w-6xl mx-auto pb-20 lg:pb-8" data-testid="provider-invoices-page">
-      <Link to="/dashboard/service-provider" className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ink mb-6 text-sm">
-        <ArrowLeft className="w-4 h-4" /> Provider center
+      {/* FF-07-R009: a way back, not a new visit, so Home offers no Back to this page. */}
+      <Link to="/dashboard/service-provider" state={{ appBack: true }} className="inline-flex items-center gap-2 text-equine-inkMuted hover:text-equine-ink mb-6 text-sm">
+        <ArrowLeft className="w-4 h-4" /> Home
       </Link>
       <PageHeader
         eyebrow="Provider billing"
@@ -439,7 +440,7 @@ export default function ProviderInvoices() {
               <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-sm text-equine-inkMuted" data-testid="provider-recurring-locked">
                 Recurring invoices and automatic payment reminders are part of the Provider plan.
                 {centerRead && showsPlanLink(recurringState) && (
-                  <ProviderPlanLink testid="provider-recurring-plan-link" lead="Upgrade on Membership to bill a client on a schedule and have unpaid invoices reminded under your name." />
+                  <ProviderPlanLink testid="provider-recurring-plan-link" lead="Upgrade on My Membership to bill a client on a schedule and have unpaid invoices reminded under your name." />
                 )}
               </div>
             ) : (

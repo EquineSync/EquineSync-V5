@@ -78,6 +78,13 @@ const refusalWords = (error, fallback) => {
 
 // G1 A17: the shared formatter reads a date-only value as a local day.
 const fmtDate = (iso) => (iso ? fmtDateShared(iso) : "—");
+// A free period's end, in UTC to the minute, as the set-up email and the admin screen write it ("Mar 1, 2027, 5:00 PM
+// UTC"), so the day does not move with the reader's time zone.
+const fmtUtc = (iso) => {
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? String(iso)
+    : `${at.toLocaleString("en-US", { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" })} UTC`;
+};
 
 export default function SubscriptionBilling() {
   const { user } = useAuth();
@@ -103,7 +110,7 @@ function SubscriptionBillingWorkspace() {
   const [busyAction, setBusyAction] = useState(""); // "portal" | "checkout:<tier>:<cycle>" | "store:<tier>" | "restore" | "store-manage"
   const [params, setParams] = useSearchParams();
   const { capture, requestConfig, locked } = useOperationalContext(() => { setMe(null); setOwnMe(null); setUsage(null); setPlans([]); setUsageUnread(false); setPlansUnread(false); });
-  useRefreshWhenPaid(me?.subscription?.status);
+  useRefreshWhenPaid(me?.subscription?.status, me?.subscription);
   const managesBilling = canManageBilling(user);   // booleans, so load() does not depend on the user object's identity
   const isHorseOwner = user?.role === "horse_owner";
 
@@ -368,7 +375,7 @@ function SubscriptionBillingWorkspace() {
   if (!me && !managesBilling && !isHorseOwner) {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
-        <PageHeader eyebrow="Membership" title="Subscription" subtitle="Your own EquineSync plan." action={refreshButton} />
+        <PageHeader eyebrow="Membership" title="My Membership" subtitle="Your own EquineSync plan." action={refreshButton} />
         <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">
           <div className="flex items-start gap-3 text-equine-clay">
             <AlertTriangle className="w-4 h-4 mt-0.5" />
@@ -416,7 +423,7 @@ function SubscriptionBillingWorkspace() {
   if (ownOnly && !sub) {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
-        <PageHeader eyebrow="Membership" title="Subscription" subtitle="Your own EquineSync plan." action={refreshButton} />
+        <PageHeader eyebrow="Membership" title="My Membership" subtitle="Your own EquineSync plan." action={refreshButton} />
         {err && (
           <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">
             <div className="flex items-start gap-3 text-equine-clay">
@@ -481,6 +488,11 @@ function SubscriptionBillingWorkspace() {
   // store that sold it; the Stripe portal never applies to it. A web-bought
   // subscription seen inside the shell is managed outside the app.
   const storeSourced = Boolean(sub && STORE_PROVIDERS.has(sub.billing_provider));
+  // A free period (free-period slice 2, R7): a comped plan with an end. Its end is current_period_end, which the grant
+  // sets to it and the only end /subscriptions/me returns. It never renews; "Free until" is said only while the end is
+  // ahead (nothing ends the row at its end). Display only: the row's cancel_at_period_end stays as stored.
+  const freeEnd = sub?.billing_provider === "comped" && sub?.current_period_end ? sub.current_period_end : null;
+  const freeUntil = freeEnd && new Date(freeEnd).getTime() > Date.now() ? freeEnd : null;
   const webSourcedInShell = nativeShell && Boolean(sub) && !storeSourced && !manualOrFreeSubscription;
   const canManageStripe = Boolean(sub && !manualOrFreeSubscription && !storeSourced);
   // A paid Stripe plan in force: checkout starts no second one (routes/subscriptions.py, PLAN_IN_FORCE), so nothing
@@ -534,7 +546,7 @@ function SubscriptionBillingWorkspace() {
     <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
       <PageHeader
         eyebrow="Membership"
-        title="Subscription"
+        title="My Membership"
         subtitle="Manage your EquineSync plan, billing cycle, and usage. Barn invoices and trainer payments live on the separate Billing page."
         action={refreshButton}
       />
@@ -672,7 +684,7 @@ function SubscriptionBillingWorkspace() {
                   onClick={() => launchStorePurchase(planTier)}
                   disabled={busyAction.startsWith("store:")}
                   data-testid={`subscription-store-resume-${planTier}`}
-                  className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
+                  className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
                 >
                   {busyAction === `store:${planTier}` ? "Opening…" : "Resume in the app"} <ArrowRight className="w-3.5 h-3.5" />
                 </button>
@@ -697,7 +709,7 @@ function SubscriptionBillingWorkspace() {
                         aria-describedby={ok ? resumeTermsId : undefined}
                         className={
                           i === 0
-                            ? "px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
+                            ? "px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
                             : "px-4 py-2 rounded-full text-sm tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-ink hover:bg-equine-lavenderSoft/15 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
                         }
                         title={!ok ? `${CYCLE_TITLE[c]} cycle is unavailable for this plan`
@@ -731,6 +743,11 @@ function SubscriptionBillingWorkspace() {
               <div className="font-display text-3xl text-equine-ink" data-testid="subscription-plan-tier">
                 {planLabel}
               </div>
+              {freeUntil && (
+                <div className="mt-1 text-sm text-equine-ink" data-testid="subscription-free-until">
+                  Free until {fmtUtc(freeUntil)}
+                </div>
+              )}
               <div className="mt-2 flex items-center gap-2 flex-wrap">
                 {status && (
                   <span data-testid="subscription-status-pill">
@@ -753,7 +770,7 @@ function SubscriptionBillingWorkspace() {
                     onClick={manageInStore}
                     disabled={busyAction === "store-manage"}
                     data-testid="subscription-store-manage-btn"
-                    className="inline-flex items-center gap-1.5 text-sm tracking-wide px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                    className="inline-flex items-center gap-1.5 text-sm tracking-wide px-4 py-2 rounded-full bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                   >
                     {busyAction === "store-manage" ? "Opening…" : "Manage subscription"}
                   </button>
@@ -779,7 +796,7 @@ function SubscriptionBillingWorkspace() {
                   onClick={() => openPortal()}
                   disabled={busyAction === "portal"}
                   data-testid="subscription-manage-stripe-btn"
-                  className="inline-flex items-center gap-1.5 text-sm tracking-wide px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                  className="inline-flex items-center gap-1.5 text-sm tracking-wide px-4 py-2 rounded-full bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
                   title="Manage in Stripe"
                 >
                   {busyAction === "portal" ? "Opening…" : "Manage in Stripe"}{" "}
@@ -829,7 +846,9 @@ function SubscriptionBillingWorkspace() {
               <Detail
                 label="Auto-renew"
                 value={
-                  sub?.cancel_at_period_end === true
+                  freeEnd
+                    ? "No"
+                    : sub?.cancel_at_period_end === true
                     ? `Off · ends ${fmtDate(sub.cancel_at || sub.current_period_end)}`
                     : sub?.cancel_at_period_end === false
                       ? "On"
@@ -1050,7 +1069,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
               onClick={() => onPay(awaiting, "monthly")}
               disabled={Boolean(busyAction)}
               data-testid="subscription-own-pay-store-btn"
-              className="mt-4 px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+              className="mt-4 px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
             >
               {busyAction === `store:${awaiting}` ? "Opening…" : `Choose ${planName || "this plan"}`} <ArrowRight className="w-3.5 h-3.5" />
             </button>
@@ -1065,7 +1084,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
                       disabled={Boolean(busyAction)}
                       data-testid={`subscription-own-pay-btn-${cycle}`}
                       aria-describedby={`${describedBy}-words-${cycle} ${describedBy}-terms-${cycle}`}
-                      className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+                      className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
                     >
                       {busy ? "Opening…" : `Continue to ${CYCLE_SENTENCE[cycle]} payment`} <ArrowRight className="w-3.5 h-3.5" />
                     </button>
@@ -1146,7 +1165,7 @@ function OwnPlanCard({ plan, planName, nativeShell, busy, onManage }) {
             onClick={onManage}
             disabled={busy}
             data-testid="subscription-own-plan-manage-btn"
-            className="inline-flex items-center gap-1.5 text-sm tracking-wide px-4 py-2 rounded-full bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            className="inline-flex items-center gap-1.5 text-sm tracking-wide px-4 py-2 rounded-full bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           >
             {busy ? "Opening…" : "Manage in Stripe"} <ExternalLink className="w-3.5 h-3.5" />
           </button>
@@ -1360,7 +1379,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
             ? "bg-equine-soft text-equine-inkMuted cursor-default"
             : isCurrent || contactSales
             ? "border border-equine-lavenderDeep/50 text-equine-ink hover:bg-equine-lavenderSoft/15 disabled:opacity-60 disabled:cursor-not-allowed"
-            : "bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-60 disabled:cursor-not-allowed"
+            : "bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-60 disabled:cursor-not-allowed"
         }`}
       >
         {ctaCopy} {!isCurrentCycle && checkoutable && !contactSales && <ArrowRight className="w-3.5 h-3.5" />}
