@@ -2388,3 +2388,40 @@ def test_a_withholding_that_ended_before_the_copy_existed_never_holds_back_its_s
             assert fanout.CONSENT_FIELD not in parent, parent[fanout.CONSENT_FIELD]
         assert await told_not_counted(db, "mom") == 0
     minor(scenario, counted=False)
+
+
+def test_an_abandoned_void_always_flags_staff_even_as_a_consent_lands(minor, ds, monkeypatch):  # noqa: F811
+    # The independent review of round 5 on #2117, finding 6: an abandoned void flagged the request in two writes, one
+    # for a request with a consent and one for one without. A consent landing between them made both miss: no flag, and
+    # the copy's void read final (abandoned), so staff were never told. The flag is one write now.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        await withhold(db, "mom", since="2026-12-16T08:00:00+00:00")
+        found_at_docusign(ds, copies["mom"], "env-mom")   # open: voided, which keeps failing
+
+        def void_fails(env, envelope_id, *, reason, timeout=15):
+            raise RuntimeError("DocuSign said no")
+        monkeypatch.setattr(envelopes, "void_envelope", void_fails)
+        monkeypatch.setattr(fanout, "VOID_MAX_ATTEMPTS", 1)
+        monkeypatch.setattr(fanout, "VOID_RETRY_DELAYS", (0.01, 0.01))
+        real, landed = AsyncIOMotorCollection.update_one, []
+
+        async def update_one(self, filter, update, *args, **kwargs):
+            result = await real(self, filter, update, *args, **kwargs)
+            if filter.get("id") == new_id and "provider_attention" in str(update) and not landed:
+                landed.append(True)   # another guardian's consent lands just after the first flag write
+                await real(self, {"id": new_id}, {"$set": {fanout.CONSENT_FIELD: {
+                    "guardian_user_id": "dad", "row_id": copies["dad"]["id"], "order_key": "0"}}})
+            return result
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", update_one)
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", real)
+        assert r.status_code == 200, r.text
+        assert landed == [True]
+        mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
+        assert (mom.get(fanout.VOID_FIELD) or {}).get("state") == "abandoned", mom
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft.get("provider_attention") is True, draft   # staff are told, whichever came first
+    minor(scenario)

@@ -654,11 +654,12 @@ async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]
         # before. A withheld guardian's copy is voided before any counts: its void only flags the request, so the copies
         # still to go to verified guardians go, and it never reads as ended (the independent review of
         # 5dcc52bf..67f07952, finding 4).
-        scope = {"id": row.get(PARENT_FIELD), "barn_id": row["barn_id"]}
-        await db[collection].update_one({**scope, CONSENT_FIELD: {"$exists": True}},
-                                        {"$set": {"provider_attention": True, "guardian_attention": "void_abandoned"}})
-        await db[collection].update_one({**scope, CONSENT_FIELD: {"$exists": False}},
-                                        {"$set": {"provider_attention": True}})
+        # One write, so a consent landing meanwhile never leaves it unflagged (the independent review of round 5,
+        # finding 6): staff are always told, and void_abandoned is added only beside a consent.
+        await db[collection].update_one({"id": row.get(PARENT_FIELD), "barn_id": row["barn_id"]}, [{"$set": {
+            "provider_attention": True,
+            "guardian_attention": {"$cond": [{"$eq": [{"$type": f"${CONSENT_FIELD}"}, "missing"]},
+                                             "$guardian_attention", "void_abandoned"]}}}])
     await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]},
                                     {"$set": {f"{VOID_FIELD}.state": outcome, f"{VOID_FIELD}.at": _now()}})
 
