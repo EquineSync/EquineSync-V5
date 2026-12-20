@@ -264,7 +264,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     async def _for_reader(user, rows):
         """FD-2026-10-02-43 item 7: staff and the horse's own people get the
-        record; a fellow barn member gets what its owner chose to share."""
+        record (its emergency veterinary authorization only for that record's
+        own readers); a fellow barn member gets what its owner chose to share."""
         rows = [await _horse_response(row) for row in rows]
         if barn_scope.is_barn_staff(user):
             return [await _emergency_record_for_its_readers(user, row) for row in rows]
@@ -274,7 +275,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     async def _emergency_record_for_its_readers(user, row):
         """The emergency veterinary authorization stays on a horse row only for a reader its own route answers
         (core.horse_documents.reads_emergency_record): barn staff without health:read get the rest of the row."""
-        if not row or emergency_vet_record.RECORD not in row:
+        if not row or row.get(emergency_vet_record.RECORD) is None:     # none, or one that ended: nothing to withhold
             return row
         from core.horse_documents import reads_emergency_record
         if await reads_emergency_record(db, user, row):

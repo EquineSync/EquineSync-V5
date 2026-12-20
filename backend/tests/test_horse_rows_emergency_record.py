@@ -79,6 +79,26 @@ def test_a_barn_owner_keeps_the_record_on_the_horse_they_own_and_not_on_the_othe
     assert client.get(f"/api/horses/{theirs}", headers=headers).json()[RECORD]["authorized"] is True
 
 
+@pytest.mark.parametrize("field,value", [("primary_owner_id", "uid"), ("owner_user_id", "uid"), ("secondary_owner_ids", ["uid"]),
+                                         ("owner_user_ids", ["uid"])])
+def test_a_barn_owner_named_as_a_co_owner_keeps_the_record(client, world, field, value):
+    headers, uid = _staff(client, world, "barn_owner")
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {field: [uid] if isinstance(value, list) else uid}})
+    _set(client, world)                                          # the owner sets it with the co-owner already named
+    listed, one = _rows(client, world, headers)
+    for row in (listed[world["hid"]], one):
+        assert row[RECORD]["preferred_vet"] == "Dr Cy Lane"
+    assert _route_answers(client, world, headers)
+
+
+def test_a_row_whose_record_ended_is_left_as_it_is(client, world):
+    headers, _ = _staff(client, world, "barn_owner")
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {RECORD: None}})
+    listed, one = _rows(client, world, headers)
+    for row in (listed[world["hid"]], one):
+        assert row[RECORD] is None and row["name"] == "Paper"     # nothing to withhold, so no lookup
+
+
 def test_a_barn_owner_who_is_the_minor_owners_verified_guardian_keeps_the_record(client, world):
     _set(client, world)
     headers, _ = guardian(client, world, role="barn_owner")
