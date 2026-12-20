@@ -83,8 +83,8 @@ SWEPT = ("account_memberships", "care_misses", "facility_locations", "horses", "
 #: sweep's other collections are; a test pins the name to the app's.
 CORRECTIONS = "correction_records"
 #: The types of record whose correction records the sweep takes, and the swept collection that holds each: widened as
-#: each kind moves onto the common records (PR 3b: a message's).
-CORRECTED_TYPES = {"message": "messages"}
+#: each kind moves onto the common records (PR 3b: a message's; PR 3c: a care-task outcome's task completion).
+CORRECTED_TYPES = {"message": "messages", "task_completion": "task_completions"}
 
 #: Where the app keeps an account's membership of a barn. A barn maker's own membership of a kept barn is in the keep
 #: set, and never swept, with the tag or without; another account's membership of it is swept.
@@ -260,7 +260,9 @@ def sweep(database, barns: Collection[str], keep: Mapping[str, Mapping[str, Any]
     """Take from the collections of the sweep the untagged rows that name one of ``barns``, but the rows the keep
     set ``keep`` names, and from the sessions those of ``accounts``. Returns how many, by collection."""
     taken: Dict[str, int] = {}
-    for name in sorted({*SWEPT, SESSIONS, CORRECTIONS}):
+    # The correction records go last, after the rows they correct: one saved before its row went is taken with the
+    # rest, and none can be saved after (the row it would correct is gone).
+    for name in [*sorted({*SWEPT, SESSIONS}), CORRECTIONS]:
         selector = _swept_from(name, barns, keep, accounts)
         if selector is None:
             continue

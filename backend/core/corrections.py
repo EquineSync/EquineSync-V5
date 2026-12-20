@@ -33,8 +33,9 @@ archived dose records on the clinical schedule) and the deletion of a moved hors
 the retention job, as a hold keeps every record it names. No pass in the app removes rows of the other types
 (``KEPT_WITH``), so their records are kept with them (tests/test_correction_record_retention.py). The one other remover
 is the sample-barn teardown script (scripts/sample_barn/teardown.py), which takes a whole sample barn, and with its
-messages their records (by ``target.barn_id``; ``CORRECTED_TYPES`` there, widened as each kind moves). A message
-correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b); no other kind does yet.
+messages and task completions their records (by ``target.barn_id``; ``CORRECTED_TYPES`` there, widened as each kind
+moves). A message correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b), and so does a
+care-task outcome's (core/care_task_outcomes.py, PR 3c); no other kind does yet.
 """
 from __future__ import annotations
 

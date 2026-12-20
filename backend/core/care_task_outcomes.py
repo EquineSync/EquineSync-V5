@@ -34,6 +34,10 @@ changed here. A worker's occurrence outcome never edits a standing care plan:
 this module only decides the task's status.
 
 Off unless ``CARE_TASK_OUTCOMES_ENABLED`` is true for the environment.
+
+With ``IDENTITY_FEATURES=audit_context,correction_record_care_task_outcome`` on (FF-43-R004 PR 3c), each correction
+also writes its common correction record (core/corrections.py) right after its claim row, before the change, and the
+audit row names it. Either switch off: no record, read or written.
 """
 from __future__ import annotations
 
@@ -195,6 +199,104 @@ def correction_key(task_id: str, barn_id: str, user_id: str, client_correction_i
     return "correction_" + hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
+# FF-43-R004 PR 3c (the owner, 20 Dec, #1672 7880560922, answer 3): the correction's common record. Its before, after
+# and reason are the claim's, so a resend with another reason still replays, as today; its retry key is the claim's key.
+RECORD_KIND = "care_task_outcome"
+RECORD_FIELDS = ("outcome", PROGRESS_FIELD)
+
+
+def audit_row_id(key: str) -> str:
+    """The id of a correction's audit row, which its record names before the row is written: an ObjectId's text taken
+    from the claim's key, so every attempt of one correction names one row (audit.record's ``row_id``)."""
+    return hashlib.sha256(("audit:" + key).encode()).hexdigest()[:24]
+
+
+def _authority(task: Dict[str, Any], user: Dict[str, Any], is_lead: bool) -> Dict[str, str]:
+    """What allowed the correction, as :func:`correct` checks it: barn management on a dose (founder C59), or a barn
+    lead (management or a trainer) on any other task, by their role; otherwise the person who recorded the outcome,
+    correcting their own."""
+    from core import barn_scope
+    lead = barn_scope.is_barn_management(user) if task.get("category") == MEDICATION_CATEGORY else is_lead
+    if lead:
+        return {"kind": "barn_role", "ref": barn_scope.role_of(user)}
+    return {"kind": "self", "ref": user["id"]}
+
+
+def _record_query(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {"kind": RECORD_KIND, "target.id": row["completion_id"], "retry_key": row["id"]}
+
+
+async def record_of(db, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The correction record a claim wrote, or None. With either switch off nothing is read."""
+    from core import corrections
+    if not corrections.kind_enabled(RECORD_KIND):
+        return None
+    return await db[corrections.COLLECTION].find_one(_record_query(row), {"_id": 0})
+
+
+async def _record_the_claim(db, task: Dict[str, Any], row: Dict[str, Any], user: Dict[str, Any],
+                            is_lead: bool) -> None:
+    """The claim's correction record, written before the change so a correction is never applied without it, once: a
+    resume finds it stored, and two attempts at once store one (its retry key is the claim's key). A record that can't
+    be made or stored, or a store that can't be read for it, refuses the attempt (503) before the change; the claim
+    stays applying for a resend. The record can describe a correction still applying until the change is made."""
+    from pymongo.errors import PyMongoError
+
+    from core import corrections
+    if not corrections.kind_enabled(RECORD_KIND):
+        return
+    try:
+        stored = await record_of(db, row)
+    except PyMongoError as error:
+        _log.error("care: the record of correction %s wasn't read: %s", row["id"], type(error).__name__)
+        raise corrections.CorrectionRecordUnavailable() from error
+    if stored:
+        return
+    record = corrections.build(
+        kind=RECORD_KIND,
+        target={"resource_type": "task_completion", "id": row["completion_id"], "barn_id": row["barn_id"]},
+        fields=list(RECORD_FIELDS), before=dict(row["before"]), after=dict(row["after"]),
+        reason={"text": row["reason"]}, user=user, authority=_authority(task, user, is_lead), retry_key=row["id"],
+        audit_action_id=audit_row_id(row["id"]))
+    await corrections.write(db, record)
+
+
+async def _forget_the_claim(db, row: Dict[str, Any]) -> None:
+    """A correction that ended in conflict never changed the outcome, so its record goes. A removal that fails is
+    logged; the claim still says conflict."""
+    from pymongo.errors import PyMongoError
+
+    from core import corrections
+    if not corrections.kind_enabled(RECORD_KIND):
+        return
+    try:
+        await db[corrections.COLLECTION].delete_one(_record_query(row))
+    except PyMongoError as error:
+        _log.error("care: the record of correction %s, which never applied, wasn't removed: %s", row["id"],
+                   type(error).__name__)
+
+
+async def audit_link(db, row: Dict[str, Any]):
+    """The audit row's context and id for a correction: with its record, the author's authority and the record it
+    names, under the id the record names, so a repeat of the row stores one. Either switch off: (None, None), as
+    before. A record that can't be read leaves the row without context, under its id; that is logged."""
+    from pymongo.errors import PyMongoError
+
+    from core import corrections
+    if not corrections.kind_enabled(RECORD_KIND):
+        return None, None
+    try:
+        record = await record_of(db, row)
+    except PyMongoError as error:
+        _log.warning("care: the record of correction %s wasn't read for its audit row: %s", row["id"],
+                     type(error).__name__)
+        record = None
+    if record is None:
+        return None, audit_row_id(row["id"])
+    return ({"authority": dict(record["authority"]), "after": corrections.audit_reference(record)},
+            record["audit_action_id"])
+
+
 async def _settle_status(db, engine, task: Dict[str, Any], barn_id: str, stamp: str) -> str:
     """The task's status from its live completions, written and then re-checked."""
     scope = {"id": task["id"], "barn_id": barn_id}
@@ -312,6 +414,9 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
     if row["state"] == "conflict":
         raise HTTPException(409, {"code": "care_correction_conflict",
                                   "message": "This outcome changed while you were correcting it. Reload and try again."})
+    # FF-43-R004 PR 3c: the claim's correction record, before the change (nothing is read or written with either switch
+    # off).
+    await _record_the_claim(db, task, row, user, is_lead)
 
     stamp = row["corrected_at"]
     completion = await db.task_completions.find_one({"id": row["completion_id"], "barn_id": barn_id}, {"_id": 0}) or {}
@@ -336,6 +441,7 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
                  "voided": {"$ne": True}}, change)
         except DuplicateKeyError:
             await db[CORRECTIONS].update_one({"_id": key, "state": "applying"}, {"$set": {"state": "conflict"}})
+            await _forget_the_claim(db, row)
             raise HTTPException(409, {"code": "care_correction_task_closed",
                                       "message": "Another recorded outcome already closed this task; correct that one."})
         if not moved.matched_count:
@@ -344,6 +450,7 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
                                                          {"_id": 0, "correction_ids": 1}) or {}
             if key not in (current.get("correction_ids") or []):
                 await db[CORRECTIONS].update_one({"_id": key, "state": "applying"}, {"$set": {"state": "conflict"}})
+                await _forget_the_claim(db, row)
                 raise HTTPException(409, {"code": "care_correction_conflict",
                                           "message": "This outcome changed while you were correcting it. "
                                                      "Reload and try again."})
