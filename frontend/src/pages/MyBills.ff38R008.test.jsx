@@ -107,7 +107,7 @@ test("the payer can review the issued amount and unconfirmed attempt from their 
   // ?invoice_id opens the row; its summary carries the reference, the issued amount and the status.
   const summary = within(row).getByRole("button", { expanded: true });
   expect(summary).toHaveTextContent("Invoice QA-24");
-  expect(within(summary).getByText("$24 issued")).toBeInTheDocument();
+  expect(within(summary).getByText("$24.00 issued")).toBeInTheDocument();
   expect(within(summary).getByText("Confirmation pending")).toBeInTheDocument();
   expect(within(row).getByTestId("owner-invoice-hold-qa-24")).toHaveTextContent(claimHold);
   expect(within(row).queryByTestId("owner-invoice-pay-qa-24")).toBeNull();
