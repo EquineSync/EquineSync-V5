@@ -13,6 +13,12 @@ const NOT_READY = ["preparing", "unavailable", "error", "conflict", "locked", "c
 // return true only after its own validation/confirmation and known outcome.
 // isEmptyCopy(saved), optional: whether a kept copy holds nothing to bring back. Such a copy is not restored or
 // announced, and the kept copy then follows the form back to empty, so cleared or sent words do not return.
+// A copy that holds a submitted action whose outcome is not known: it is not deleted, and leaving asks about it even when
+// nothing was typed this visit, so the person checks it first.
+const holdsUnresolvedAction = (value) => Boolean(value?.pendingApply || value?.pendingSave || value?.pendingCreate
+  || value?.pendingConfirmation || value?.sendAttempt || Object.keys(value?.attempts || {}).length
+  || value?.submission?.state === "unknown");
+
 export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, draftId, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, isEmptyCopy, onDiscard, onLock }) {
   const auth = useAuth();
   const user = auth?.user;
@@ -37,7 +43,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const dirty = useRef(false);
   // The lead on #1700 (19 Dec 2026, 7862055514): a draft restored from the account and left unchanged has nothing to
   // lose, so leaving is silent. The first form rendered from a restored copy is that copy as the form holds it; the
-  // leave guard counts the form as unsaved only while it differs from it. Writing is unchanged.
+  // leave guard counts the form as unsaved only while it differs from it, unless it holds an action whose outcome is
+  // not known (holdsUnresolvedAction), which is still asked about. Writing is unchanged.
   const restoredCopy = useRef(null), awaitingRestoredForm = useRef(false);
   const [state, setState] = useState({ status: "inactive", error: null, restored: false, ready: false });
   const [conflicts, setConflicts] = useState(null);
@@ -194,7 +201,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   }, [adapter]);
   const discard = useCallback(async () => {
     if (session.current && !session.current.conflicted && opened.current !== session.current) throw new Error("Private recovery is still preparing. Stay here until retained copies have been checked.");
-    if (callbacks.current.value?.pendingApply || callbacks.current.value?.pendingSave || callbacks.current.value?.pendingCreate || callbacks.current.value?.pendingConfirmation || callbacks.current.value?.sendAttempt || Object.keys(callbacks.current.value?.attempts || {}).length || callbacks.current.value?.submission?.state === "unknown") throw new Error("A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
+    if (holdsUnresolvedAction(callbacks.current.value)) throw new Error("A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
     restoredCopy.current = null;
     if (!session.current?.id) { dirty.current = false; callbacks.current.onDiscard?.(); return true; }
     await session.current.discard(); dirty.current = false; holding.current = null;
@@ -214,7 +221,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   }, [adapter]);
   useEffect(() => {
     if (!register || !enabled) return undefined;
-    const unchangedSinceRestore = () => restoredCopy.current !== null
+    const unchangedSinceRestore = () => restoredCopy.current !== null && !holdsUnresolvedAction(callbacks.current.value)
       && JSON.stringify(callbacks.current.value) === restoredCopy.current;
     return register(registrationId.current, { label, dirty: () => dirty.current && !unchangedSinceRestore(),
       flush, discard, submit: () => callbacks.current.onSubmit?.(),
