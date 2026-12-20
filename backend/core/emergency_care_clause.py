@@ -70,7 +70,9 @@ def validate(party: str, body: Dict[str, Any]) -> Dict[str, Any]:
     if missing:
         raise HTTPException(422, f"Fill in every blank (missing: {missing[0]})")
     amount = body["default_approval_limit"]
-    if isinstance(amount, bool) or not isinstance(amount, (int, float)) or not math.isfinite(amount):
+    # A whole number is never infinite, and one past a float's range would raise in isfinite: the range check refuses it.
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)) or (isinstance(amount, float)
+                                                                            and not math.isfinite(amount)):
         raise HTTPException(422, "default_approval_limit must be a number")
     if amount <= 0 or amount > MAX_APPROVAL_LIMIT or round(amount, 2) != amount:
         raise HTTPException(422, f"default_approval_limit must be more than $0 and at most {_money(MAX_APPROVAL_LIMIT)}, in cents at most")
