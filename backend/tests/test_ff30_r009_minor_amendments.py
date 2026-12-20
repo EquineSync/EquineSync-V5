@@ -1684,3 +1684,40 @@ def test_a_copy_whose_draft_cant_be_read_before_it_is_posted_is_taken_back(minor
         assert again.status_code == 200, again.text
         assert len(ds.created) == created + 2
     minor(scenario)
+
+
+@pytest.mark.parametrize("dad", ["sent_now", "found_declined"])
+def test_a_guardian_who_lost_standing_whose_copy_is_found_signed_is_told_only_that_it_cant_count(  # noqa: F811
+        minor, ds, dad):
+    # CodeRabbit 4986753198 on #2117, the lead's option (a): a copy only looked up is never announced as sent, but once
+    # found it is settled as any other. So a guardian who lost standing since (here, a revoked link; never one withheld,
+    # whom no notice reaches) and whose copy is found signed is told their signature can't count, as the webhook would
+    # tell them, once. With every copy ended and none counted, staff are asked to decide.
+    async def scenario(db, as_):
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        await revoke(db, "mom")
+        found_at_docusign(ds, copies["mom"], "env-mom", status="completed", changed_at="2026-12-16T10:00:00Z")
+        if dad == "found_declined":
+            found_at_docusign(ds, copies["dad"], "env-dad", status="declined", changed_at="2026-12-16T11:00:00Z")
+        r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert r.status_code == 200, r.text
+        mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
+        assert (mom["provider_envelope_id"], mom["local_status"], mom[fanout.ROLE_FIELD]) == (
+            "env-mom", "completed", fanout.NOT_COUNTED), mom
+
+        async def not_counted():
+            return sorted(n["user_id"] for n in await db.notifications.find(
+                {"event_type": "document_request.guardian_signature_not_counted", "event_id": new_id},
+                {"_id": 0}).to_list(None))
+        assert await told_sent(db, new_id) == (["dad"] if dad == "sent_now" else [])
+        assert await not_counted() == ["mom"]
+        await fanout.settle(db, collection=REQUESTS, child=mom)   # settled again, as a repeated event does
+        assert await not_counted() == ["mom"]
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert fanout.CONSENT_FIELD not in draft, draft
+        if dad == "found_declined":
+            assert (draft.get("guardian_attention"), draft.get("provider_attention")) == (
+                "signed_without_current_guardian_link", True), draft
+        else:   # dad's copy is still open
+            assert "guardian_attention" not in draft and draft["local_status"] == "sent", draft
+    minor(scenario)

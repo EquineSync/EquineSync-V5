@@ -208,8 +208,10 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     A stored copy with an attempt that may have reached DocuSign and no envelope recorded is looked up whatever its
     guardian's standing now (CodeRabbit on #2095: 4971749794, 4971749796, 4971749807): the copies of ``lookup_only``,
     guardians not verified now (withheld, refused by the guard, or not checkable), and of a guardian here whose account
-    can't sign now. Found, it is recorded; none there, its attempt is settled. It is never sent anew and its guardian
-    is never told: only ``guardians`` whose account can sign are."""
+    can't sign now. Found, it is recorded; none there, its attempt is settled. It is never sent anew, and never
+    announced to its guardian as sent: only ``guardians`` whose account can sign are. Found ended, it is settled as any
+    copy is, so a guardian who lost standing since and whose copy is found signed is told it can't count, as the
+    webhook would tell them (CodeRabbit 4986753198 on #2117; never a guardian withheld, whom _notify leaves out)."""
     refusal = await ended(db, collection=collection, parent=parent)
     if refusal:
         raise refusal
@@ -404,7 +406,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             if (found or {}).get("local_status") in TERMINAL:
                 found_ended.append(found)
         ended_ids = {str(found.get("guardian_user_id")) for found in found_ended}
-        untold = ended_ids | set(quiet)   # a copy only looked up is never announced to its guardian
+        untold = ended_ids | set(quiet)   # a copy only looked up is never announced to its guardian as sent
         # A send refused before any copy went reads no title, so the request names itself, as its other notices do.
         heading = title or str(parent.get("display_name") or "An agreement")
         await _notify(db, user_ids=[g for g in sent if str(g) not in untold], parent=parent, event="guardian_copies_sent",

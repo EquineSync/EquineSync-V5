@@ -398,9 +398,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # Every stored copy with an attempt that may have reached DocuSign and no envelope recorded is looked up on any
         # send, whoever it went to and whatever their standing now (withheld, refused by the guard, an account that
         # can't sign) or the profile's: found, it is recorded; none there, its attempt is settled, so it never holds
-        # the request (an amendment's draft can be voided). It is never sent anew, and its guardian is told only while
-        # verified now (CodeRabbit on #2095: 4971749794, 4971749796, 4971749807, and review 6403331752's finding on
-        # retry eligibility).
+        # the request (an amendment's draft can be voided). It is never sent anew, and its guardian is told it was sent
+        # only while verified now (CodeRabbit on #2095: 4971749794, 4971749796, 4971749807, and review 6403331752's
+        # finding on retry eligibility; settling a copy found ended tells its guardian as the webhook would:
+        # guardian_envelopes.fan_out).
         unconfirmed = [str(c["guardian_user_id"]) for c in await db[DOCUMENT_REQUESTS_COLLECTION].find(
             {fanout.PARENT_FIELD: doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None,
              f"{envelopes.SEND_FIELD}.uncertain.0": {"$exists": True}}, {"_id": 0, "guardian_user_id": 1}).to_list(None)
