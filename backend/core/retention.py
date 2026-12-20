@@ -47,7 +47,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from core import audit
+from core import audit, corrections
 
 RETENTION_POLICY_VERSION = "FD-2026-09-09-20"
 
@@ -627,6 +627,7 @@ async def _purge_collection(
         "objects_deleted": 0, "object_failures": 0,
     }
     purged_refs: List[str] = []
+    forgotten = 0
     store_usable = object_store_usable()
     for row in rows:
         if hold_for(row, collection, holds):
@@ -648,6 +649,10 @@ async def _purge_collection(
                 stats["object_failures"] += 1
                 continue
             stats["objects_deleted"] += 1
+        # FF-43-R004 (the owner, 20 Dec, #1672): a correction record goes when the record it corrects goes. Its records
+        # go first, so if that fails the row stays a candidate and the next run removes both.
+        if collection in corrections.FOLLOWS and row.get("id"):
+            forgotten += await corrections.forget(db, collection, [row["id"]])
         await db[collection].delete_many(_row_filter(row))
         stats["purged"] += 1
         purged_refs.append(_row_ref(row))
@@ -659,6 +664,7 @@ async def _purge_collection(
                 "run_id": run_id, "policy_version": RETENTION_POLICY_VERSION,
                 "count": len(purged_refs), "record_ids": purged_refs,
                 "objects_deleted": stats["objects_deleted"],
+                **({"correction_records": forgotten} if forgotten else {}),
             },
         )
     return stats

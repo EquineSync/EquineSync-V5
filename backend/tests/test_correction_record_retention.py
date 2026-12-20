@@ -98,11 +98,13 @@ def test_a_record_built_first_is_written_as_built_and_its_audit_row_can_name_it(
     pytest.param(lambda row: {**row, "id": ""}, id="no id"),
     pytest.param(lambda row: {**row, "at": 5}, id="a time that isn't text"),
     pytest.param(lambda row: {**row, "correlation_id": 5}, id="a correlation id that isn't text"),
-    pytest.param(lambda row: {**row, "operator": {**row["operator"], "email": "a@example.test"}}, id="an operator's email"),
+    pytest.param(lambda row: {**row, "operator": {**row["operator"], "email": "a@example.test"}},
+                 id="an operator's email"),
     pytest.param(lambda row: {**row, "operator": {**row["operator"], "user_id": ""}}, id="no operator"),
     pytest.param(lambda row: {**row, "operator": "mgr_1"}, id="an operator that isn't a record"),
     pytest.param(lambda row: {**row, "reason": None}, id="no reason for a dose"),
-    pytest.param(lambda row: {**row, "target": {**row["target"], "resource_type": "expense"}}, id="another kind's record"),
+    pytest.param(lambda row: {**row, "target": {**row["target"], "resource_type": "expense"}},
+                 id="another kind's record"),
     pytest.param(lambda row: "not a row", id="not a row"),
 ])
 def test_a_row_build_would_not_make_is_refused_before_the_store_is_touched(monkeypatch, change):
@@ -149,7 +151,8 @@ def test_each_kind_corrects_only_its_own_types_of_record():
 def test_every_type_a_kind_corrects_is_either_removed_with_its_records_or_never_removed():
     """The owner's rule (20 Dec): a record goes when the record it corrects goes. Where a pass removes rows of a type,
     it removes their records (``FOLLOWS``); every other type is in no removing pass, so its records are kept."""
-    assert corrections.FOLLOWS == {"expenses": "expense", "medication_administration_logs": "medication_administration_log",
+    assert corrections.FOLLOWS == {"expenses": "expense",
+                                   "medication_administration_logs": "medication_administration_log",
                                    "medication_logs": "medication_log"}
     assert corrections.KEPT_WITH == {"messages": "message", "task_completions": "task_completion", "users": "user",
                                      "riders": "rider"}
