@@ -676,17 +676,29 @@ def _docusign_completed_at(row: Dict[str, Any]) -> Optional[datetime]:
     return _instant(row.get("provider_status_changed_at")) if row.get("local_status") == "completed" else None
 
 
-async def _withholding_starts(db, parent: Dict[str, Any]) -> Optional[Dict[str, Optional[datetime]]]:
-    """{guardian withheld now: when that began, None if not known} for the request's student; None when the reports
-    can't be read."""
+async def _withholding_periods(db, parent: Dict[str, Any]) -> Optional[Dict[str, List[Dict[str, Any]]]]:
+    """{guardian: every period a report withheld them, ended or not} for the request's student
+    (safeguarding.guardian_notice_exception_periods); None when the reports can't be read."""
     from core import safeguarding
     try:
-        starts = await safeguarding.guardian_notice_exception_starts(db, parent.get("subject_student_profile_id"))
+        periods = await safeguarding.guardian_notice_exception_periods(db, parent.get("subject_student_profile_id"))
     except PyMongoError as error:
         log.warning("guardian copies of request %s: who is withheld wasn't read (%s), so no signature counts yet; "
                     "each is checked again once it can be", parent.get("id"), type(error).__name__)
         return None
-    return {str(g): _instant(at) for g, at in starts.items() if g}
+    return {str(g): p for g, p in periods.items() if g}
+
+
+def _outside_withholding(when: Optional[datetime], periods: List[Dict[str, Any]]) -> bool:
+    """Whether a signature made at ``when`` (DocuSign's time) falls in none of these periods: before a period's start,
+    or at or after its end, each known. A time not known, either side, fails closed."""
+    if when is None:
+        return False
+    for period in periods:
+        start, end = _instant(period.get("start")), _instant(period.get("end")) if period.get("ended") else None
+        if not ((start and when < start) or (end and when >= end)):
+            return False
+    return True
 
 
 async def _void_open(db, collection: str, rows: List[Dict[str, Any]], winner: str, env: Mapping[str, str]) -> None:
@@ -711,17 +723,17 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     not_counted = {r["id"] for r in rows if r.get("local_status") == "completed"
                    and not await _still_verified(db, parent, r.get("guardian_user_id"))}
     # The lead's ruling on #2117 (7882430142): a signature made while its guardian is withheld (HLF-115, C48) isn't
-    # consent; one made before the withholding began still is (the owner, 7862882335). It counts only when DocuSign's
-    # completion time is known and before the withholding began, also known. While the reports can't be read, no
-    # signature counts and nothing is concluded: the copy is marked, and the sweep settles it again.
+    # consent; one made before the withholding began still is (the owner, 7862882335). Judged at signing, against every
+    # period a report withheld them, whatever the reports say now (the independent review of 5dcc52bf..67f07952,
+    # finding 1): it counts only when DocuSign's completion time is known and falls in none of them. While the reports
+    # can't be read, no signature counts and nothing is concluded: the copy is marked, and the sweep settles it again.
     signed = [r for r in rows if r.get("local_status") == "completed" and r["id"] not in not_counted]
-    starts = await _withholding_starts(db, parent) if signed else {}
-    unread = {r["id"] for r in signed} if starts is None else set()
-    for r in signed if starts else ():
+    periods = await _withholding_periods(db, parent) if signed else {}
+    unread = {r["id"] for r in signed} if periods is None else set()
+    for r in signed if periods else ():
         gid = str(r.get("guardian_user_id") or "")
-        when, began = _docusign_completed_at(r), starts.get(gid)
-        if gid in starts and not (when and began and when < began):
-            not_counted.add(r["id"])   # signed while withheld, or not known to have been before
+        if gid in periods and not _outside_withholding(_docusign_completed_at(r), periods[gid]):
+            not_counted.add(r["id"])   # signed while withheld, or not known to have been outside every withholding
     # FF-30-R006 F1b (lead FQ-1): with the signed-copies switch on, a copy counts only once its own signed copy is
     # verified. One that cannot be verified never counts, and it isn't its guardian's doing, so they aren't told.
     from core import docusign_signed_copies as copies

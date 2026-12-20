@@ -670,7 +670,7 @@ def test_when_withheld_guardians_cant_be_read_no_guardian_is_told_and_no_signatu
         async def unreadable(*args, **kwargs):
             raise PyMongoError("the reports couldn't be read")
         monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable)
-        monkeypatch.setattr(safeguarding, "guardian_notice_exception_starts", unreadable, raising=False)
+        monkeypatch.setattr(safeguarding, "guardian_notice_exception_periods", unreadable)
         consent = await fanout.settle(db, collection=REQUESTS, child=await complete(db, mom, "2026-10-28T10:00:00Z"))
         assert consent is None and fanout.CONSENT_FIELD not in await db[REQUESTS].find_one({"id": "req-1"})
         assert voids.calls == []   # nothing counts, so no copy is voided

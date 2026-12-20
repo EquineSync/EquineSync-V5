@@ -427,33 +427,40 @@ async def guardian_notice_exceptions(db, student_profile_id: Optional[str]) -> S
     return {r["about_user_id"] for r in rows if r.get("about_user_id")}
 
 
-async def guardian_notice_exception_starts(db, student_profile_id: Optional[str]) -> Dict[str, Optional[str]]:
-    """The guardians guardian_notice_exceptions names, each with when their withholding began: the earliest
-    ``created_at`` of the reports withholding them now. A report's exception is set when it is made (create_report,
-    in the same write), and nothing sets it later, so it withholds from the moment it was made. A report restored by a
-    lead withholds no longer and isn't read. None for a guardian when any of those reports has no time. A failed read
-    raises, as guardian_notice_exceptions does (FF-30-R009: a guardian's signature made while withheld isn't consent,
-    the lead on #2117)."""
+async def guardian_notice_exception_periods(db, student_profile_id: Optional[str]) -> Dict[str, List[Dict[str, Any]]]:
+    """Every period in which a protected report withheld a guardian from notices about this student, whether it still
+    does or not (FF-30-R009: a signature made while withheld isn't consent, the lead on #2117). A report's exception
+    is set when it is made, in the same write as its ``created_at``, and never later, so each report with it withheld
+    its subject from ``created_at`` until:
+
+    * ``closed_at``, for a report closed with an outcome that lets the guardian back in (unsubstantiated, withdrawn);
+    * ``guardian_restored_at``, for one closed substantiated or referred externally that a lead restored;
+    * no end, while it is open, or closed substantiated or referred externally and not restored.
+
+    {guardian: [{"start", "end", "ended"}]}. A start, or an end that ``ended`` says there is, of None isn't known; a
+    report whose state isn't one of these has an end that isn't known. Read every report, closed and restored ones
+    too: no cap, as guardian_notice_exceptions reads. A failed read raises."""
     if not student_profile_id:
         return {}
     rows = await db[REPORTS_COLLECTION].find(
-        _withholding_filter(student_profile_id), {"_id": 0, "about_user_id": 1, "created_at": 1}).to_list(None)
-    def instant(value):
-        try:
-            parsed = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00")) if value else None
-        except ValueError:
-            return None
-        return parsed if parsed and parsed.tzinfo else None
-    starts: Dict[str, Optional[str]] = {}
+        {"student_profile_id": student_profile_id, "guardian_notice_exception": True, "about_user_id": {"$ne": None}},
+        {"_id": 0, "about_user_id": 1, "created_at": 1, "status": 1, "outcome": 1, "closed_at": 1,
+         "guardian_restored_at": 1}).to_list(None)
+    periods: Dict[str, List[Dict[str, Any]]] = {}
     for row in rows:
-        gid, at = row.get("about_user_id"), instant(row.get("created_at"))
-        if not gid or (gid in starts and starts[gid] is None):
-            continue
-        if at is None:
-            starts[gid] = None   # a report of theirs with no time: when they were first withheld isn't known
-        elif gid not in starts or at < instant(starts[gid]):
-            starts[gid] = str(row["created_at"]).strip()
-    return starts
+        if row.get("status") == REPORT_OPEN:
+            end, ended = None, False
+        elif row.get("status") == REPORT_CLOSED and row.get("outcome") in WITHHOLDING_CLOSE_OUTCOMES:
+            end = row.get("guardian_restored_at") or None
+            ended = end is not None
+        elif row.get("status") == REPORT_CLOSED:
+            end, ended = row.get("closed_at") or None, True   # it let them back in as it closed
+        else:
+            end, ended = None, True   # not known when, or whether, it stopped withholding
+        if row.get("about_user_id"):
+            periods.setdefault(row["about_user_id"], []).append(
+                {"start": row.get("created_at") or None, "end": end, "ended": ended})
+    return periods
 
 
 # ---- HLF-116 emergency veterinary authorization ----
