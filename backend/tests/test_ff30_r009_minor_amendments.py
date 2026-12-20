@@ -1761,3 +1761,44 @@ def test_a_verified_guardians_copy_found_on_an_earlier_text_keeps_the_rest_from_
         assert again.status_code == 409 and again.json()["detail"]["code"] == "agreement_text_changed", again.text
         assert created_for(ds, created) == []
     minor(scenario)
+
+
+def test_a_copy_found_signed_by_a_send_that_stopped_is_counted_by_the_next_send(minor, ds, monkeypatch):  # noqa: F811
+    # The independent review of #2117, item 2: a copy found already ended was settled only at the end of the send that
+    # found it. A send that stopped after recording it (here a later copy's check of the draft failing, answered 503)
+    # left it unsettled for good: no webhook comes for it (it had no envelope id when one came), and a later send counts
+    # it as sent, not found. Signed copies off. The next send settles it.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import PyMongoError
+
+    async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        new_id, copies = await unconfirmed_draft(as_, db, ds)
+        found_at_docusign(ds, copies["mom"], "env-mom", status="completed", changed_at="2026-12-16T10:00:00Z")
+        send = f"/api/document-signatures/requests/{new_id}/docusign-send"
+        real = AsyncIOMotorCollection.find_one
+
+        async def find_one(self, filter=None, *args, **kwargs):   # dad's copy's check of the draft, before he is sent
+            projection = kwargs.get("projection", args[0] if args else None) or {}
+            if (filter or {}).get("id") == new_id and amendments.VOID_CLAIM in projection:
+                raise PyMongoError("the draft couldn't be read")
+            return await real(self, filter, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", find_one)
+        r = await answered((await as_("mgr")).post(send, json={}))
+        assert r.status_code == 503 and r.json()["detail"]["code"] == "request_not_checked", r.text
+        monkeypatch.setattr(AsyncIOMotorCollection, "find_one", real)
+        mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
+        assert (mom["provider_envelope_id"], mom["local_status"]) == ("env-mom", "completed"), mom
+        assert fanout.CONSENT_FIELD not in await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        again = await (await as_("mgr")).post(send, json={})
+        assert again.status_code == 200, again.text
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        consent = draft.get(fanout.CONSENT_FIELD) or {}
+        assert (consent.get("guardian_user_id"), consent.get("completed_at")) == ("mom", "2026-12-16T10:00:00Z"), draft
+        assert draft["local_status"] == "completed", draft
+        mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
+        assert mom[fanout.ROLE_FIELD] == fanout.COUNTED, mom
+        dad = await db[REQUESTS].find_one({"id": copies["dad"]["id"]}, {"_id": 0})
+        assert (dad.get(fanout.VOID_FIELD) or {}).get("state") == "voided", dad   # posted, then voided: mom's counts
+        assert "mom" not in await told_sent(db, new_id)
+    minor(scenario)
