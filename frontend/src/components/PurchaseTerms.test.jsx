@@ -26,7 +26,7 @@ test("it names the way to cancel and links to how cancelling works", () => {
   show({ cycle: "monthly" });
   expect(screen.getByTestId("purchase-terms").textContent).toBe(
     "This plan renews automatically every month until you cancel. "
-    + "Cancel any time with Manage in Stripe on the Subscription page. How cancelling works");
+    + "Cancel any time with Manage in Stripe on the My Membership page. How cancelling works");
   const link = screen.getByRole("link", { name: "How cancelling works" });
   // The Terms' payments section holds the cancellation paragraph (LegalPage's sectionId of "4. Payments").
   expect(link).toHaveAttribute("href", "/terms#payments");
@@ -34,7 +34,7 @@ test("it names the way to cancel and links to how cancelling works", () => {
   expect(link).toHaveAttribute("target", "_blank");
 });
 
-test("on the Subscription page itself it says 'on this page', under the test id it is given", () => {
+test("on the My Membership page itself it says 'on this page', under the test id it is given", () => {
   show({ cycle: "annual", here: true, testid: "terms-here" });
   expect(screen.getByTestId("terms-here").textContent).toBe(
     "This plan renews automatically every year until you cancel. "

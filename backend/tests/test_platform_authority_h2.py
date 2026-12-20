@@ -13,6 +13,7 @@ import csv
 import importlib
 import re
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -309,7 +310,10 @@ async def _call(c, db, key: str, step: Optional[str], target: Optional[Dict[str,
         return await c.post(path, json=body)
     path = re.sub(r"\{(\w+)\}", target["id"], path)
     body = {"reason_category": reason} if _action(key) == "disable" and "/facilities/" in key else {}
-    return await c.request(method, path, json=body)
+    # G5: the facility writes run under the action runner, which needs the action's own key.
+    from core.admin_action_claims import HEADER
+    headers = {HEADER: f"h2-key-{n}-{uuid.uuid4().hex[:8]}"} if "/facilities/" in key else {}
+    return await c.request(method, path, json=body, headers=headers)
 
 
 def _patch_audit(monkeypatch, seen):

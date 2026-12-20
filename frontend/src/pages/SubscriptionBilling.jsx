@@ -368,7 +368,7 @@ function SubscriptionBillingWorkspace() {
   if (!me && !managesBilling && !isHorseOwner) {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
-        <PageHeader eyebrow="Membership" title="Subscription" subtitle="Your own EquineSync plan." action={refreshButton} />
+        <PageHeader eyebrow="Membership" title="My Membership" subtitle="Your own EquineSync plan." action={refreshButton} />
         <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">
           <div className="flex items-start gap-3 text-equine-clay">
             <AlertTriangle className="w-4 h-4 mt-0.5" />
@@ -416,7 +416,7 @@ function SubscriptionBillingWorkspace() {
   if (ownOnly && !sub) {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
-        <PageHeader eyebrow="Membership" title="Subscription" subtitle="Your own EquineSync plan." action={refreshButton} />
+        <PageHeader eyebrow="Membership" title="My Membership" subtitle="Your own EquineSync plan." action={refreshButton} />
         {err && (
           <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">
             <div className="flex items-start gap-3 text-equine-clay">
@@ -534,7 +534,7 @@ function SubscriptionBillingWorkspace() {
     <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
       <PageHeader
         eyebrow="Membership"
-        title="Subscription"
+        title="My Membership"
         subtitle="Manage your EquineSync plan, billing cycle, and usage. Barn invoices and trainer payments live on the separate Billing page."
         action={refreshButton}
       />

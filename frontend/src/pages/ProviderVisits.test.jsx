@@ -1057,15 +1057,15 @@ describe("in person or virtual", () => {
   });
 });
 
-// #1618: where the Provider plan is the reason planning is locked, the card links to Membership, where it is chosen.
+// #1618: where the Provider plan is the reason planning is locked, the card links to My Membership, where it is chosen.
 // A capability not yet available is opened by no plan, so it gets no link.
 describe("the way to the Provider plan", () => {
-  test("the free plan's locked card links to Membership", async () => {
+  test("the free plan's locked card links to My Membership", async () => {
     serve({ [CENTER]: freeCenter });
     show();
     const card = await screen.findByTestId("provider-visits-locked");
     expect(await within(card).findByTestId("provider-visits-plan-link")).toHaveAttribute("href", "/billing/subscription");
-    expect(within(card).getByTestId("provider-visits-plan-link").textContent).toBe("Choose the Provider plan on Membership");
+    expect(within(card).getByTestId("provider-visits-plan-link").textContent).toBe("Choose the Provider plan on My Membership");
   });
 
   test("a capability not yet available gets no link", async () => {
@@ -1078,7 +1078,7 @@ describe("the way to the Provider plan", () => {
   test.each([
     ["for want of the plan", "locked", true],
     ["for a capability not yet available", "disabled_pending_verification", false],
-  ])("with the center unread, a refusal %s links to Membership only when the plan is the reason", async (_name, state, linked) => {
+  ])("with the center unread, a refusal %s links to My Membership only when the plan is the reason", async (_name, state, linked) => {
     serve({ [CENTER]: refused(500, "boom"), [VISITS]: refused(403, { ...routes.premium_refusal.detail, state }) });
     show();
     await screen.findByTestId("provider-visits-locked");

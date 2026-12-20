@@ -12,10 +12,14 @@ from core.declared_routes import declared_route,endpoint_parameters
 from core import recovery_admin_editors as recovery
 from core.editor_commands import AUDIT_RECEIPT_FIELDS,register_editor_command,version,identity
 from core.editor_commands import COLLECTION as EDITOR_RECEIPTS
-from core.editor_commands import CommandEvidenceUnavailable,CommandNotApplied,_not_applied_editor_binding
+from core.editor_commands import (CommandEvidenceUnavailable,CommandNotApplied,FACILITY_EDIT_CHANGED_MESSAGE,
+                                  RECORD_CHANGED_CAUSE,_not_applied_editor_binding)
 _guard=ContextVar('admin_editor_source',default=None)
 logger=logging.getLogger(__name__)
 
+# The guard's two refusals that mean the record changed after it was read at admission.
+TARGET_CHANGED='The administration target changed.'
+RECORD_CHANGED_WHILE_SAVING='The administration record changed while this action was saving.'
 class GuardedCollection:
     def __init__(self,raw,name):self.raw,self.name=raw,name
     def __getattr__(self,key):return getattr(self.raw,key)
@@ -31,7 +35,7 @@ class GuardedCollection:
         except Exception as error:
             logger.exception('the record could not be read before its write collection=%s',self.name)
             raise HTTPException(503,'The current record could not be read, so nothing was changed.') from error
-        if not found:raise HTTPException(409,'The administration target changed.')
+        if not found:raise HTTPException(409,TARGET_CHANGED)
         update=deepcopy(update)
         # P01-E (R-420-03): the proof is written in the same atomic update as the
         # effect; stamp it with the audit action running on this task so a later
@@ -40,7 +44,7 @@ class GuardedCollection:
         if action_id:proof['audit_action_id']=action_id
         update.setdefault('$set',{})['_editor_command_proofs.'+expected['proof_key']]=proof
         result=await self.raw.update_one({'$and':[query,{'$expr':{'$eq':['$$ROOT',{'$literal':row}]}}]},update,*args,**kwargs)
-        if result.matched_count!=1:raise HTTPException(409,'The administration record changed while this action was saving.')
+        if result.matched_count!=1:raise HTTPException(409,RECORD_CHANGED_WHILE_SAVING)
         expected['row']=await self.raw.find_one({'_id':row['_id']})
         return result
 class GuardedDB:
@@ -60,11 +64,15 @@ def _specs():
 SPECS=_specs()
 
 # R-487-D07: the aliases whose canonical handler runs under core.admin_action_claims, and the
-# action and resource type it names there; its resource is the target record's own id. The facility and
-# user aliases join as their routes do. A command whose handler can raise claims.NoEffect, or answer
-# _noop, cannot join before that has its own claim state: its claim would read as refused.
-ALIAS_MAP={('admin_support_editor',alias):('admin.portal.support.'+name,'support_ticket')
-           for alias,name in (('status','status_change'),('assign','assign'),('notes','add_note'))}
+# action and resource type it names there; its resource is the target record's own id. The support
+# aliases joined with G4 and the facility aliases with G5; the user aliases join as their routes do. A
+# command whose handler can raise claims.NoEffect, or answer _noop, cannot join before that has its own
+# claim state: its claim would read as refused. No facility handler does either.
+ALIAS_MAP={**{('admin_support_editor',alias):('admin.portal.support.'+name,'support_ticket')
+              for alias,name in (('status','status_change'),('assign','assign'),('notes','add_note'))},
+           ('admin_facility_editor','edit'):('admin.facility.updated','facility'),
+           ('admin_facility_status_editor','disable'):('admin.facility.disabled','facility'),
+           ('admin_facility_status_editor','reenable'):('admin.facility.reenabled','facility')}
 
 
 # Stored on each new receipt of a mapped command. Without it, "no claim" proves nothing: the receipt may be
@@ -199,6 +207,31 @@ async def check_not_applied(db_,user,receipt_row):
     except Exception:logger.exception('closing a receipt failed adapter=%s action=%s',receipt_row.get('adapter'),receipt_row.get('action'))
 
 
+class FacilityChanged(HTTPException):
+    """G5: a facility edit's version check found the facility moved on from the version the drawer holds. Raised
+    only for admin_facility_editor; _refusal_cause keys on this type, never on its words."""
+
+
+def _stale(adapter,general,*,own_words):
+    """A version check's 409. The facility edit's is FacilityChanged, with the facility's words only where the answer
+    reaches the screen as it is (the framework's first preflight, before any receipt); inside the command its words
+    are the general ones, and the receipt's cause gives the facility's. Every other adapter keeps its plain refusal."""
+    if adapter!='admin_facility_editor':return HTTPException(409,general)
+    return FacilityChanged(409,FACILITY_EDIT_CHANGED_MESSAGE if own_words else general)
+
+
+def _refusal_cause(adapter,error):
+    """G5: RECORD_CHANGED_CAUSE when a facility edit's refusal itself shows the facility changed after it was opened:
+    either version check (FacilityChanged), the guard's two 409s and the runner's admin_action_target_changed. Any
+    other refusal (a read failure, a missing facility, a stop) has no cause, and keeps the general words."""
+    if adapter!='admin_facility_editor' or not isinstance(error,HTTPException) or error.status_code!=409:return None
+    if isinstance(error,FacilityChanged):return RECORD_CHANGED_CAUSE
+    detail=error.detail
+    if detail in (TARGET_CHANGED,RECORD_CHANGED_WHILE_SAVING):return RECORD_CHANGED_CAUSE
+    if isinstance(detail,dict) and detail.get('code')=='admin_action_target_changed':return RECORD_CHANGED_CAUSE
+    return None
+
+
 async def _closed_after(db_,user,adapter,action,context,base,request_id):
     """After the command's own handler stopped: the witness when nothing was applied, else None."""
     try:
@@ -248,12 +281,14 @@ def install(router,db,get_current_user):
             add_source(adapter);sources.add(adapter)
         def bind(adapter,action,route,target_param,fields):
             callback=route.endpoint; hints=get_type_hints(callback);model=hints.get('body')
-            async def preflight(data,user,context,base):
+            async def preflight(data,user,context,base,*,own_words=True):
+                # own_words: the framework's run, whose refusal reaches the screen as it is. perform() runs the
+                # checks again after the receipt is stored, where an unclosed refusal must not say "not saved".
                 await recovery.authorize(db,user,context,roles=command_roles(adapter,action))
                 expected_record=({'notes':'note','assign':'assignment','status':'status'}[action] if adapter=='admin_support_editor' else action if adapter in {'admin_user_action_editor','admin_facility_status_editor'} else None)
                 if context.get('record_id')!=expected_record:raise HTTPException(422,'This action does not match the administration editor.')
                 _,_,row=await recovery.target(db,context)
-                if version(row)!=base:raise HTTPException(409,'The administration record changed. Review the current record before acting.')
+                if version(row)!=base:raise _stale(adapter,'The administration record changed. Review the current record before acting.',own_words=own_words)
                 if model:model.model_validate(data)
                 if adapter=='admin_user_action_editor':
                     from routes.admin_portal.users import _check_user_mutation_allowed
@@ -271,8 +306,8 @@ def install(router,db,get_current_user):
                     if action=='disable':
                         if not isinstance(data.get('reason_category'),str) or data['reason_category'].strip() not in _FACILITY_DISABLE_REASON_CATEGORIES:raise HTTPException(422,'Choose a valid reason category.')
                         if not isinstance(data.get('reason_details',''),str) or len(data.get('reason_details','').strip())>_FACILITY_DISABLE_DETAILS_MAX_LEN:raise HTTPException(422,'Review the reason details.')
-                        if row.get('status','').strip().lower()=='disabled':raise HTTPException(409,'Facility already disabled.')
-                    elif row.get('status','').strip().lower()!='disabled':raise HTTPException(409,'Facility is not disabled.')
+                        if (row.get('status') or '').strip().lower()=='disabled':raise HTTPException(409,'Facility already disabled.')
+                    elif (row.get('status') or '').strip().lower()!='disabled':raise HTTPException(409,'Facility is not disabled.')
             mapped=(adapter,action) in ALIAS_MAP
             async def execute(data,request,user,context,base,request_id):
                 try:return await perform(data,request,user,context,base,request_id)
@@ -287,13 +322,13 @@ def install(router,db,get_current_user):
                     if witness is None:raise
                     if not isinstance(error,HTTPException):
                         logger.error('a command stopped before its write adapter=%s action=%s',adapter,action,exc_info=error)
-                    raise CommandNotApplied(witness) from error
+                    raise CommandNotApplied(witness,cause=_refusal_cause(adapter,error)) from error
             async def perform(data,request,user,context,base,request_id):
                 # The stored receipt is admitted before anything canonical runs.
                 admitted=await admit(db,user,adapter,action,context,base,request_id) if mapped else (None,None)
-                await preflight(data,user,context,base)
+                await preflight(data,user,context,base,own_words=False)
                 collection,query,row=await recovery.target(db,context)
-                if version(row)!=base:raise HTTPException(409,'The administration record changed before saving.')
+                if version(row)!=base:raise _stale(adapter,'The administration record changed before saving.',own_words=False)
                 body=json.dumps(data).encode()
                 async def receive():return {'type':'http.request','body':body,'more_body':False}
                 domain_request=Request(dict(request.scope),receive)

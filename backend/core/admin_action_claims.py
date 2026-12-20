@@ -8,7 +8,7 @@ contract; a retry must not repeat an effect (FOUNDER_DECISIONS_APPROVED.md,
 changing its request body. A route is under it once core.audit_policy lists it
 in ``_D08A_ACTION_SUBTYPE``. An editor alias is to reach it through the
 canonical handler and pass its own receipt id as the identity; the support ticket
-aliases do (core/admin_editor_commands.ALIAS_MAP), the other admin aliases not yet.
+and facility aliases do (core/admin_editor_commands.ALIAS_MAP), the user aliases not yet.
 
 Identity (R-487-D08)
     ``Idempotency-Key`` (6 to 128 of A-Z a-z 0-9 ``_`` ``-``) names the action and

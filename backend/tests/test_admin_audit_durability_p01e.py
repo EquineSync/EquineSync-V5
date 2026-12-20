@@ -86,6 +86,7 @@ for p in (BACKEND, BACKEND / "tests"):
 
 from test_owner_sees_everything import _RichDB  # noqa: E402
 
+from core import admin_action_claims as claims  # noqa: E402
 from core import audit  # noqa: E402
 from core import audit_policy as policy  # noqa: E402
 from core import platform_assist as assist_core  # noqa: E402
@@ -397,7 +398,8 @@ def test_ad13_suspend_and_facility_disable_are_refused_before_the_write(store):
     r = c.post("/api/admin/portal/users/u1/suspend")
     assert r.status_code == 503, r.text
     assert next(u for u in db.users.rows if u["id"] == "u1")["account_status"] == "active"
-    r = c.post("/api/admin/portal/facilities/b1/disable", json={"reason_category": "abuse", "operation_id": "op-test-00006"})
+    r = c.post("/api/admin/portal/facilities/b1/disable", json={"reason_category": "abuse", "operation_id": "op-test-00006"},
+               headers={claims.HEADER: "ad13-disable-key"})
     assert r.status_code in (503, 422), r.text
     if r.status_code == 422:  # the category list is the surface's own; use one it accepts
         pytest.skip("reason_category list not matched by fixture; covered by the 503 path on suspend")
@@ -828,19 +830,10 @@ def test_ad24_suspend_and_disable_landed_writes_are_uncertain_not_failed(store, 
     assert next(u for u in db.users.rows if u["id"] == "u1")["account_status"] == "suspended"
     out = store.by_action("admin.user.suspend")[0]
     assert out["outcome"] == "uncertain" and out["metadata"]["external_started_at"]
-    # facility disable, same fault
-    db2 = _db()
-    orig2 = db2.barns.update_one
-
-    async def landed2(*a, **k):
-        await orig2(*a, **k)
-        raise TimeoutError("synthetic acknowledgement lost after the write committed")
-
-    monkeypatch.setattr(db2.barns, "update_one", landed2)
-    r = _app(db2, SA, with_outside=False).post(DISABLE, json={"reason_category": "security", "reason_details": "synthetic", "operation_id": "op-test-00012"})
-    assert r.status_code == 500 and db2.barns.rows[0]["status"] == "disabled"
-    out = store.by_action("admin.facility.disabled")[0]
-    assert out["outcome"] == "uncertain" and out["metadata"]["external_started_at"]
+    # The facility disable, same fault: since G5 it runs under the action runner, whose guarded
+    # write this file's fake database cannot run. test_admin_facility_runner_g5.py proves it on
+    # MongoDB: 503 admin_action_uncertain, an uncertain outcome row, and the same key settles it
+    # with no second write.
     # a read-back failure after the write is also uncertain
     db3 = _db()
     orig_find = db3.users.find_one
@@ -860,8 +853,9 @@ def test_ad24_suspend_and_disable_landed_writes_are_uncertain_not_failed(store, 
     db4 = _db()
     db4.barns.rows[0]["status"] = "disabled"
     n_before = len(store.rows)
-    r = _app(db4, SA, with_outside=False).post(DISABLE, json={"reason_category": "security", "operation_id": "op-test-00013"})
-    assert r.status_code == 409 and len(store.rows) == n_before
+    r = _app(db4, SA, with_outside=False).post(DISABLE, json={"reason_category": "security", "operation_id": "op-test-00013"},
+                                               headers={claims.HEADER: "ad24-disabled-key"})
+    assert r.status_code == 409 and r.json()["detail"] == "Facility already disabled." and len(store.rows) == n_before
 
 
 def test_ad25_provider_void_and_legal_hold_landed_writes_are_uncertain(store, monkeypatch):
