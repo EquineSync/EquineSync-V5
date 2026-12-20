@@ -28,7 +28,7 @@ export default function PerformanceAnalytics() {
       setCompetitions(competitionsRes.data.records || []);
       setRides(rideRes.data.records || []);
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load performance analytics.");
+      setError(err?.response?.data?.detail || "Could not load Training Summary.");
     } finally {
       setLoading(false);
     }
@@ -100,7 +100,7 @@ export default function PerformanceAnalytics() {
     <div data-testid="performance-analytics-page">
       <PageHeader
         eyebrow="Training"
-        title="Performance Analytics"
+        title="Training Summary"
         subtitle="Trainer workload, horse progress signals, goal status, competition inputs, ride metrics, and performance trend summaries."
         action={
           <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="performance-refresh">
@@ -110,12 +110,12 @@ export default function PerformanceAnalytics() {
       />
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading performance analytics...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading Training Summary...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
-            <div className="text-equine-ink mb-2">Performance analytics unavailable</div>
+            <div className="text-equine-ink mb-2">Training Summary unavailable</div>
             <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>

@@ -139,7 +139,7 @@ function ReviewQueueWorkspace({ user }) {
     <div data-testid="review-queue">
       <PageHeader
         eyebrow="Owner Trust"
-        title="Review Queue"
+        title="Pending Owner Updates"
         subtitle="Sensitive and submitted owner updates waiting for a reviewer."
       />
 

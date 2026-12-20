@@ -473,7 +473,7 @@ export default function Today() {
     <div data-testid="today-page" className="pb-24 lg:pb-12 max-w-4xl mx-auto">
       <PageHeader
         eyebrow="Today"
-        title="Operational Pulse"
+        title="Today's Tasks"
         subtitle="One clean stream of what the barn needs, ordered by urgency. Swipe right to complete, left to skip, or enter bulk mode."
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">

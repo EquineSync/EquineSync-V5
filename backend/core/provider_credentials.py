@@ -146,11 +146,11 @@ SUMMARY_FIELDS = ("id", "kind", "credential_label", "jurisdiction")
 NOTICE_LINK = "/dashboard/service-provider"
 DECISION_NOTICES = {
     "verify": ("Credential verified", "Your {label} is verified."),
-    "reject": ("Credential not verified", "We could not verify your {label}. The reason is on your dashboard."),
-    "suspend": ("Credential suspended", "Your {label} is suspended. The reason is on your dashboard."),
-    "revoke": ("Credential revoked", "Your {label} is revoked. The reason is on your dashboard."),
+    "reject": ("Credential not verified", "We could not verify your {label}. The reason is on your Home page."),
+    "suspend": ("Credential suspended", "Your {label} is suspended. The reason is on your Home page."),
+    "revoke": ("Credential revoked", "Your {label} is revoked. The reason is on your Home page."),
     "reinstate": ("Credential reinstated", "Your {label} is verified again."),
-    "restrict": ("Restrictions changed", "The restrictions on your {label} changed. They are on your dashboard."),
+    "restrict": ("Restrictions changed", "The restrictions on your {label} changed. They are on your Home page."),
 }
 
 

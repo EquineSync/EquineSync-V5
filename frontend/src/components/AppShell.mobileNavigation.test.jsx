@@ -57,7 +57,7 @@ test("Close menu restores focus and leaves background controls usable", async ()
 test("owner navigation preserves canonical current selection and closes on link activation", async () => {
   show("/my-bills"); const interaction = await open(); const dialog = screen.getByRole("dialog");
   expect(within(dialog).getAllByRole("link").filter((link) => link.getAttribute("aria-current") === "page")).toHaveLength(1);
-  expect(within(dialog).queryByRole("link", { name: "Training Log", exact: true })).not.toBeInTheDocument();
+  expect(within(dialog).queryByRole("link", { name: "Training Sessions", exact: true })).not.toBeInTheDocument();
   await interaction.click(within(dialog).getByRole("link", { name: "Billing", exact: true }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument()); expect(screen.getByTestId("location")).toHaveTextContent("/my-bills");
 });
@@ -84,7 +84,7 @@ test("nested profile menu Escape closes only the menu and returns focus inside d
 });
 test("desktop retains one static role-authorized sidebar and no mobile modal", () => {
   width = 1440; auth.user = { ...auth.user, role: "trainer" }; show("/training");
-  expect(screen.getAllByTestId("sidebar")).toHaveLength(1); expect(screen.getByRole("link", { name: "Training Log", exact: true })).toHaveAttribute("aria-current", "page");
+  expect(screen.getAllByTestId("sidebar")).toHaveLength(1); expect(screen.getByRole("link", { name: "Training Sessions", exact: true })).toHaveAttribute("aria-current", "page");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument(); expect(screen.queryByRole("button", { name: "Open menu" })).not.toBeInTheDocument();
 });
 

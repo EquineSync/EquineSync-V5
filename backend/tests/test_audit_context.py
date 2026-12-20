@@ -186,15 +186,17 @@ def test_on_behalf_of_goes_with_the_operator_and_version_is_kept(on, in_request)
 
 
 @pytest.mark.parametrize("kind", ["barn_role", "platform_role", "delegation", "guardian_link", "break_glass",
-                                  "assist_case", "provider_grant", "self"])
+                                  "assist_case", "provider_grant", "trainer_link", "self"])
 def test_every_kind_on_the_list_is_an_authority(on, in_request, kind):
     row = _entry(context={"authority": {"kind": kind, "ref": "ref-1"}})
     assert row["context"]["authority"] == {"kind": kind, "ref": "ref-1"} and "context_invalid" not in row
 
 
 def test_the_list_of_authority_kinds_is_closed():
+    # FF-43-R004 PR 3a (the owner, 20 Dec, on #1672): ``trainer_link``, a trainer who reaches a rider through a
+    # trainer-client link, the link's id as ``ref``.
     assert audit.AUTHORITY_KINDS == {"barn_role", "platform_role", "delegation", "guardian_link", "break_glass",
-                                     "assist_case", "provider_grant", "self"}
+                                     "assist_case", "provider_grant", "trainer_link", "self"}
 
 
 def test_a_reference_at_the_caps_is_kept_whole(on, in_request):

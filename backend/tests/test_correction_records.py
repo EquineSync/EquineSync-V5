@@ -7,10 +7,14 @@ indexes itself: these tests don't run start-up), then start-up and what deletion
 """
 from __future__ import annotations
 
+import ast
 import asyncio
+import inspect
 import math
 import os
+import re
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import bson
@@ -50,8 +54,13 @@ def _parts(shape="dose", **over):
             "reason": dict(REASON), "user": dict(MANAGER), "authority": dict(AS_MANAGER), **over}
 
 
+# The store's switch and every kind's own (FF-43-R004 PR 3a): a kind writes only with both on.
+ALL_ON = ("audit_context,correction_record_dose,correction_record_expense,correction_record_message,"
+          "correction_record_care_task_outcome,correction_record_birthdate,correction_record_barn_age")
+
+
 def _on(monkeypatch):
-    monkeypatch.setenv("IDENTITY_FEATURES", "audit_context")
+    monkeypatch.setenv("IDENTITY_FEATURES", ALL_ON)
 
 
 class _Untouched:
@@ -155,7 +164,8 @@ def test_text_the_store_cant_hold_is_refused_wherever_it_is():
     lone = "\ud800"
     for part, value, why in (
             ("reason", {"text": "why " + lone}, "reason: a value can't be stored"),
-            ("target", {"resource_type": "expense", "id": "exp_" + lone}, "target: a value can't be stored"),
+            ("target", {"resource_type": "medication_administration_log", "id": "dose_" + lone},
+             "target: a value can't be stored"),
             ("fields", ["birthdate" + lone], "fields: a value can't be stored"),
             ("authority", {"kind": "barn_role", "ref": "barn_manager" + lone}, "authority: a value can't be stored"),
             ("on_behalf_of", {"kind": "user", "id": "owner" + lone}, "on_behalf_of: a value can't be stored"),
@@ -227,8 +237,8 @@ def test_the_target_names_one_record():
         assert corrections.problem(**_parts(target=bad)) == why, bad
     assert corrections.problem(**_parts(target={"resource_type": "expense", "id": "x" * 501})) == \
         "target: each part must be at most 500 characters"
-    assert corrections.build(**_parts(target={"resource_type": "expense", "id": "exp_1"}))["target"] == \
-        {"resource_type": "expense", "id": "exp_1", "barn_id": None}
+    assert corrections.build(**_parts(target={"resource_type": "medication_log", "id": "log_1"}))["target"] == \
+        {"resource_type": "medication_log", "id": "log_1", "barn_id": None}
 
 
 def test_the_fields_are_distinct_names():
@@ -399,7 +409,9 @@ def test_the_indexes():
         assert retry["unique"] is True
         assert retry["partialFilterExpression"] == {"retry_key": {"$type": "string"}}
         assert info["correction_id"]["key"] == [("id", 1)] and info["correction_id"]["unique"] is True
-        assert set(info) == {"_id_", "correction_id", "correction_retry_key"}
+        # FF-43-R004 PR 3a: the records a removed row takes with it are found by its type and id.
+        assert info["correction_target"]["key"] == [("target.resource_type", 1), ("target.id", 1)]
+        assert set(info) == {"_id_", "correction_id", "correction_retry_key", "correction_target"}
     run_db(check)
 
 
@@ -544,7 +556,7 @@ def test_a_reused_retry_key_on_another_correction_is_refused_and_writes_nothing(
         target = TARGETS["care_task_outcome"][0]
         for over in ({"user": other}, {"after": {"outcome": "skipped", "progress": False}},
                      {"reason": {"text": "Another reason"}}, {"authority": {"kind": "barn_role", "ref": "trainer"}},
-                     {"target": {**target, "resource_type": "task"}}, {"target": {**target, "barn_id": "barn_2"}},
+                     {"target": {**target, "barn_id": "barn_2"}},
                      {"on_behalf_of": {"kind": "user", "id": "owner_9"}},
                      # Equal in Python, but not the same value: true is not 1.
                      {"after": {"outcome": "partial", "progress": 1}}):
@@ -555,6 +567,11 @@ def test_a_reused_retry_key_on_another_correction_is_refused_and_writes_nothing(
                 "code": "correction_retry_key_reused",
                 "message": "This retry key was already used for a different correction, so nothing was stored."}
         assert await db[corrections.COLLECTION].find({}, {"_id": 0}).to_list(None) == [first]
+        # A dose corrects three types of record: the same id and key on another type is another correction.
+        dose = await corrections.record(db, **_parts(retry_key="d_1"))
+        with pytest.raises(corrections.CorrectionRetryKeyReused):
+            await corrections.record(db, **_parts(retry_key="d_1", target={**dose["target"],
+                                                                            "resource_type": "medication_log"}))
         # Names only: a date of birth's record with one more field is another correction.
         age = await corrections.record(db, **_parts("barn_age", retry_key="ba_1"))
         with pytest.raises(corrections.CorrectionRetryKeyReused):
@@ -608,16 +625,67 @@ def test_an_index_that_cant_be_made_is_logged_and_skips_nothing_else():
     asyncio.run(go())
 
 
-def test_no_deletion_or_clean_up_names_the_collection():
-    """The lead, point 2: rows stay as each kind's own history does today. A dose's, an expense's and a care task's
-    corrections stay with the horse's and the barn's records, a message's versions with the message, and a date of
-    birth's or a barn age's audit rows in the audit trail: deleting an account changes none of them."""
+# What removes rows of a type whose correction records follow it (corrections.FOLLOWS), by the collection's name: a
+# Motor call on the collection, or the editor's exact removal (core.transition_editor_commands.delete_many).
+_REMOVAL = re.compile(
+    r"""\.(?P<attr>\w+)\.(?:delete_one|delete_many|find_one_and_delete)\("""
+    r"""|\[\s*["'](?P<key>\w+)["']\s*\]\.(?:delete_one|delete_many|find_one_and_delete)\("""
+    r"""|delete_many\(\s*db\s*,\s*["'](?P<named>\w+)["']""")
+_REPO = Path(__file__).resolve().parents[2]
+# Where the scan looks: the app, its scripts, and the repository's own scripts.
+_SCANNED = ("backend/core", "backend/routes", "backend/scripts", "scripts")
+# The passes that remove such rows by name. Each must call corrections.forget.
+_KNOWN_REMOVERS = {("backend/core/horse_moves.py", "delete_retained")}
+# The one remover that takes rows of any collection without naming it, so the scan can't see it: the sample-barn
+# teardown, which removes a whole sample barn. It is the exception until PR 3b, which makes it take their records.
+_GENERIC_REMOVERS = {"backend/scripts/sample_barn/teardown.py"}
+
+
+def _function(tree, name):
+    [found] = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name]
+    return found
+
+
+def _removals():
+    """(file, innermost function) for each removal by name of a FOLLOWS collection where the scan looks."""
+    found = set()
+    for root in _SCANNED:
+        for path in sorted((_REPO / root).rglob("*.py")):
+            text = path.read_text()
+            functions = [(node.lineno, node.end_lineno, node.name) for node in ast.walk(ast.parse(text))
+                         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            for match in _REMOVAL.finditer(text):
+                if (match.group("attr") or match.group("key") or match.group("named")) not in corrections.FOLLOWS:
+                    continue
+                line = text.count("\n", 0, match.start()) + 1
+                inside = [f for f in functions if f[0] <= line <= f[1]]
+                name = min(inside, key=lambda f: f[1] - f[0])[2] if inside else "<module>"
+                found.add((path.relative_to(_REPO).as_posix(), name))
+    return found
+
+
+def test_every_pass_that_removes_a_corrected_record_takes_its_correction_records():
+    """Replaces test_no_deletion_or_clean_up_names_the_collection (PR 2), as the lead asked (#2125 7869538269; #1672
+    7880609029, item 3; #2132 review 6428668774): a record goes when the record it corrects goes, so a pass that
+    removes rows of a type in FOLLOWS without calling corrections.forget fails here."""
+    # By name, in the app and its scripts: only the known passes, and each calls forget.
+    assert _removals() == _KNOWN_REMOVERS
+    for rel, name in sorted(_KNOWN_REMOVERS):
+        assert "corrections.forget(" in ast.unparse(_function(ast.parse((_REPO / rel).read_text()), name)), name
+    # The retention job removes such rows only through _purge_collection, which takes each one's records first.
+    purged = (set(retention.SOFT_DELETE_COLLECTIONS) | set(retention.LEGAL_RECORD_COLLECTIONS)
+              | set(retention.CLINICAL_RECORD_COLLECTIONS))
+    assert purged & set(corrections.FOLLOWS) == {"expenses", "medication_administration_logs"}
+    assert "corrections.forget(" in inspect.getsource(retention._purge_collection)
+    other = (set(retention.DELETED_ACCOUNT_COLLECTIONS) | set(retention.RIDER_HEALTH_PERSON_COLLECTIONS)
+             | set(retention.ABANDONED_UPLOAD_COLLECTIONS))
+    assert not other & set(corrections.FOLLOWS)
+    for rel in _GENERIC_REMOVERS:
+        assert (_REPO / rel).exists(), rel
+    # Account deletion is unchanged, as in the test this replaces: a record stays as its kind's own history does.
     assert corrections.COLLECTION not in account_lifecycle.deletion_rows()
     assert corrections.COLLECTION not in account_lifecycle._other_collections()
-    removable = (set(retention.SOFT_DELETE_COLLECTIONS) | set(retention.DELETED_ACCOUNT_COLLECTIONS)
-                 | set(retention.LEGAL_RECORD_COLLECTIONS) | set(retention.CLINICAL_RECORD_COLLECTIONS)
-                 | set(retention.RIDER_HEALTH_PERSON_COLLECTIONS) | set(retention.ABANDONED_UPLOAD_COLLECTIONS))
-    assert corrections.COLLECTION not in removable
+    assert corrections.COLLECTION not in purged | other
 
 
 def test_deleting_the_operator_or_the_person_corrected_and_the_later_clean_up_keep_the_records(monkeypatch):

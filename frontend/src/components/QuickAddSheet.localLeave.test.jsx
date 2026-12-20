@@ -40,6 +40,7 @@ function Workspace({ initiallyOpen = true }) {
   return <>
     <input aria-label="Invoice draft" value={value.text} readOnly />
     <button onClick={() => invoice.guardLeave(mockLeave)}>Navigate away</button>
+    <button onClick={() => setValue((v) => ({ ...v, text: `${v.text} (edited)` }))}>Change invoice</button>
     <button onClick={() => setOpen(true)}>Open Quick Add</button>
     <QuickAddSheet open={open} onClose={() => setOpen(false)} title="Quick owner" endpoint="/owners" fields={fields} />
   </>;
@@ -64,10 +65,15 @@ test.each(["close", "cancel", "Escape"])("empty Quick Add %s leaves the retained
   expect(screen.queryByTestId("owners-add-sheet")).not.toBeInTheDocument();
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   parentUnchanged(); expect(api.post).not.toHaveBeenCalled();
-  // Ordinary navigation still protects the retained invoice after the local close.
+  // The retained invoice, restored and left unchanged, has nothing to lose (the lead on #1700, 7862055514): ordinary
+  // navigation goes without asking. Changed this visit, it is protected again.
+  fireEvent.click(screen.getByText("Navigate away"));
+  await waitFor(() => expect(mockLeave).toHaveBeenCalledTimes(1));
+  expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByText("Change invoice"));
   fireEvent.click(screen.getByText("Navigate away"));
   expect(screen.getByRole("alertdialog")).toHaveTextContent("Invoice has input to preserve");
-  expect(mockLeave).not.toHaveBeenCalled();
+  expect(mockLeave).toHaveBeenCalledTimes(1);
 });
 test.each([["Save draft", "flush"], ["Delete draft", "discard"], ["Submit changes", "complete"]])("local %s acts only on Quick Add", async (choice, method) => {
   await mount(); fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Quick owner name" } });
@@ -106,6 +112,7 @@ test("an unresolved local submission cannot be deleted or retried through the le
 });
 test("unscoped navigation still handles both dirty entries", async () => {
   await mount(); fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Quick owner name" } });
+  fireEvent.click(screen.getByText("Change invoice"));   // a retained invoice left unchanged would not ask
   fireEvent.click(screen.getByText("Navigate away"));
   expect(screen.getByRole("alertdialog")).toHaveTextContent("Invoice");
   expect(screen.getByRole("alertdialog")).toHaveTextContent("Quick owner");

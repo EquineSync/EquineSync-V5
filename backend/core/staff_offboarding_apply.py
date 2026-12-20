@@ -127,7 +127,7 @@ async def _move_tasks(db, barn_id, uid, replacement, reason, run_id, actor, work
     from core import care_task_reassignment as ctr
     tasks = [w for w in work if w["kind"] == "task"]
     if not ctr.enabled():
-        left.extend({**w, "how": "Reassign the task on Tasks (care reassignment is not switched on)."} for w in tasks)
+        left.extend({**w, "how": "Reassign the task on Today's Tasks (care reassignment is not switched on)."} for w in tasks)
         return
     from task_engine import DEFAULT_TENANT_ID, TERMINAL_TASK_STATUSES, ReassignBody, TaskEngine
     engine = TaskEngine(db)
