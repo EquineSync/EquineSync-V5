@@ -244,9 +244,12 @@ async def _docusign_signed_copy_retry_pass(db) -> None:
     try:
         from core import guardian_envelopes
         from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
-        swept = await guardian_envelopes.sweep_pending_voids(db, collection=DOCUMENT_REQUESTS_COLLECTION)
+        failed: list = []
+        swept = await guardian_envelopes.sweep_pending_voids(db, collection=DOCUMENT_REQUESTS_COLLECTION, failed=failed)
         if swept:
             logger.info("Guardian copy sweep: %s settled again", swept)
+        if failed:   # a copy whose settle failed is a failure of this run (the independent review of round 6, finding 8)
+            runtime_state.mark_job_failure("docusign_signed_copy_retry")
     except Exception:
         logger.exception("Guardian copy sweep failed")
         runtime_state.mark_job_failure("docusign_signed_copy_retry")
@@ -390,6 +393,14 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 await corrections.ensure_indexes(db)
             except Exception:
                 logger.exception("correction_records indexes failed; a retried correction can write a second record")
+            # FF-30-R009: the guardian copies' sweep reads withheld guardians' open copies by student and guardian
+            # (core/guardian_envelopes.ensure_indexes). Its own step, like the two above: a failure is logged, and the
+            # sweep still runs, unindexed.
+            try:
+                from core import guardian_envelopes
+                await guardian_envelopes.ensure_indexes(db)
+            except Exception:
+                logger.exception("guardian copy indexes failed; the sweep reads open copies unindexed")
             # Retained compatibility hook; production no longer creates templates automatically.
             admin_user = await db.users.find_one({"role": "admin"}, {"_id": 0, "id": 1})
             admin_id = admin_user.get("id") if admin_user else None

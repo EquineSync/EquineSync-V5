@@ -995,13 +995,24 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     return parent.get(CONSENT_FIELD)
 
 
-async def sweep_pending_voids(db, *, collection: str, limit: int = 10) -> int:
+async def ensure_indexes(db) -> None:
+    """The sweep's read of withheld guardians' open copies (option (a), VOID_WITHHELD_COPIES_AT_ONCE) is by student and
+    guardian, over guardian copies only (the independent review of round 6 on #2117, finding 8)."""
+    from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+    await db[DOCUMENT_REQUESTS_COLLECTION].create_index(
+        [("subject_student_profile_id", 1), ("guardian_user_id", 1)], name="guardian_copies_by_student_and_guardian",
+        partialFilterExpression={PARENT_FIELD: {"$exists": True}})
+
+
+async def sweep_pending_voids(db, *, collection: str, limit: int = 10, failed: Optional[List[str]] = None) -> int:
     """Settle requests with a copy whose void did not finish (DocuSign was
     unreachable, or the process stopped mid-void), or whose signature was
     checked while who is withheld couldn't be read (settle), oldest first,
     each no sooner than VOID_BACKOFF_SECONDS after its last try; then, only
     with VOID_WITHHELD_COPIES_AT_ONCE (option (a)), copies still open whose
-    guardian is withheld now. Returns how many ran."""
+    guardian is withheld now. A copy whose settle fails is logged by id,
+    added to ``failed`` (the hourly job counts it as a failure of its run),
+    and tried again on the next pass. Returns how many ran."""
     from datetime import timedelta
     now = datetime.now(timezone.utc)
     due = (now - timedelta(seconds=VOID_BACKOFF_SECONDS)).isoformat()
@@ -1026,12 +1037,16 @@ async def sweep_pending_voids(db, *, collection: str, limit: int = 10) -> int:
                         type(error).__name__)
             pairs = set()
         if pairs:
-            rows += await db[collection].find(
+            try:
+                rows += await db[collection].find(
                 {PARENT_FIELD: {"$exists": True}, "id": {"$nin": [r["id"] for r in rows]},
                  "provider_envelope_id": {"$nin": [None, ""]}, "local_status": {"$nin": sorted(TERMINAL)},
-                 f"{VOID_FIELD}.state": {"$exists": False},
-                 "$or": [{"subject_student_profile_id": sid, "guardian_user_id": gid} for sid, gid in sorted(pairs)]},
-                {"_id": 0}).limit(limit - len(rows)).to_list(limit - len(rows))
+                     f"{VOID_FIELD}.state": {"$exists": False},
+                     "$or": [{"subject_student_profile_id": sid, "guardian_user_id": gid} for sid, gid in sorted(pairs)]},
+                    {"_id": 0}).limit(limit - len(rows)).to_list(limit - len(rows))
+            except PyMongoError as error:   # the rows already read are still settled (round 6 review, finding 8)
+                log.warning("guardian copies' sweep: withheld guardians' open copies weren't read (%s); they wait",
+                            type(error).__name__)
     for row in rows:
         # Each on its own: one copy whose settle fails never stops the rest, and is tried again on the next pass (the
         # independent review of round 5 on #2117, finding 7). Logged by id only.
@@ -1040,6 +1055,8 @@ async def sweep_pending_voids(db, *, collection: str, limit: int = 10) -> int:
         except Exception as error:  # noqa: BLE001
             log.warning("guardian copies' sweep: copy %s of request %s wasn't settled (%s); tried again on the next "
                         "pass", row.get("id"), row.get(PARENT_FIELD), type(error).__name__)
+            if failed is not None:
+                failed.append(str(row.get("id")))
     return len(rows)
 
 

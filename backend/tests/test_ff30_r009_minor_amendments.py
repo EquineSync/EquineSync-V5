@@ -2285,13 +2285,14 @@ def test_an_abandoned_void_of_a_withheld_copy_never_stops_the_other_guardians_co
     minor(scenario)
 
 
-@pytest.mark.parametrize("fails", ["nothing", "the_signed_copy_retry", "the_sweep"])
+@pytest.mark.parametrize("fails", ["nothing", "the_signed_copy_retry", "the_sweep", "one_copy_in_the_sweep"])
 def test_the_hourly_signed_copy_retry_also_runs_the_guardian_copy_sweep(monkeypatch, fails):
     # The independent review of 5dcc52bf..67f07952 on #2117, finding 2: a signature checked while who is withheld
     # couldn't be read (and a void that didn't finish) was settled again only by the sweep after some later DocuSign
     # webhook, which may not come for days. The hourly signed-copy retry runs that sweep too, after its own pass,
     # whatever that pass meets, and a failure of either is logged and marks the job, never stopping the loop. The pass
-    # is run here as the loop runs it (the independent review of round 5: this test read the loop's source before).
+    # is run here as the loop runs it (the independent review of round 5: this test read the loop's source before). A
+    # copy whose settle fails is a failure of the run too, though the sweep goes on past it (round 6 review, finding 8).
     import asyncio
     import inspect
     from core import background_jobs, docusign_signed_copies, guardian_envelopes, lifespan, runtime_state
@@ -2304,11 +2305,13 @@ def test_the_hourly_signed_copy_retry_also_runs_the_guardian_copy_sweep(monkeypa
             raise RuntimeError("the retry failed")
         return {}
 
-    async def sweep(db, *, collection):
+    async def sweep(db, *, collection, failed=None):
         calls.append(("guardian sweep", collection))
         if fails == "the_sweep":
             raise RuntimeError("the sweep failed")
-        return 0
+        if fails == "one_copy_in_the_sweep" and failed is not None:
+            failed.append(fanout.child_id("req-1", "dad"))   # its settle failed; the sweep settled the rest
+        return 1
     monkeypatch.setattr(docusign_signed_copies, "retry_due", retry_due)
     monkeypatch.setattr(guardian_envelopes, "sweep_pending_voids", sweep)
     monkeypatch.setattr(runtime_state, "mark_job_failure", marked.append)
@@ -2739,3 +2742,51 @@ def test_a_withheld_guardians_void_never_ends_the_request_so_the_other_guardian_
         assert again.status_code == 200, again.text
         assert created_for(ds, created) == [fanout.child_id("req-2", "dad")]
     minor(scenario)
+
+
+
+def test_a_failed_read_of_withheld_guardians_open_copies_never_stops_the_rest_of_the_sweep(minor, monkeypatch):
+    # The independent review of round 6 on #2117, finding 8: under option (a), the sweep's read of withheld guardians'
+    # open copies wasn't caught, so when it failed the sweep settled none of the copies it had already read (a void to
+    # finish, a copy to check again).
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    from pymongo.errors import PyMongoError
+
+    async def scenario(db, as_):
+        monkeypatch.setattr(fanout, "VOID_WITHHELD_COPIES_AT_ONCE", True)
+        dad = fanout.child_id("req-1", "dad")
+        await db[REQUESTS].update_one({"id": dad}, {"$set": {fanout.WITHHELD_CHECK: {"state": "unread", "at": _ago(5)}}})
+        await withhold(db, "mom", since=_ago(2))   # so the sweep reads the open copies of a guardian withheld now
+        real = AsyncIOMotorCollection.find
+
+        def find(self, filter=None, *args, **kwargs):
+            if "subject_student_profile_id" in str((filter or {}).get("$or")):
+                raise PyMongoError("the open copies couldn't be read")
+            return real(self, filter, *args, **kwargs)
+        monkeypatch.setattr(AsyncIOMotorCollection, "find", find)
+        try:
+            ran = await fanout.sweep_pending_voids(db, collection=REQUESTS)
+        except PyMongoError as error:
+            pytest.fail(f"a failed read of the open copies stopped the sweep: {error}")
+        finally:
+            monkeypatch.setattr(AsyncIOMotorCollection, "find", real)
+        assert ran == 1
+        assert fanout.WITHHELD_CHECK not in await db[REQUESTS].find_one({"id": dad}, {"_id": 0})   # dad's was settled
+    minor(scenario, counted=False)
+
+
+def test_the_sweeps_read_of_open_copies_by_student_and_guardian_is_indexed(minor):
+    # The independent review of round 6 on #2117, finding 8: every DocuSign webhook ran that read unindexed. Declared
+    # where the startup steps declare indexes (core/lifespan), in a step of its own.
+    import inspect
+    from core import lifespan
+
+    async def scenario(db, as_):
+        await fanout.ensure_indexes(db)
+        index = (await db[REQUESTS].index_information())["guardian_copies_by_student_and_guardian"]
+        assert index["key"] == [("subject_student_profile_id", 1), ("guardian_user_id", 1)], index
+        assert index["partialFilterExpression"] == {fanout.PARENT_FIELD: {"$exists": True}}, index
+    minor(scenario)
+    source = inspect.getsource(lifespan.register_lifecycle)
+    step = source[source.index("await guardian_envelopes.ensure_indexes(db)") - 200:]
+    assert "try:" in step[:200] and "except Exception:" in step[:400], step[:400]   # a step of its own
