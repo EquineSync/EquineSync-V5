@@ -31,11 +31,19 @@ The asking first keeps only the barns and trainers with a current version this p
 standing only for those, stopping at the first horse or link that shows it.
 
 An approval names the exact version and the hash of its words. It counts only while that version is current: a new
-version asks everyone again. Approvals are inserted, never changed, one per owner and version (the fixed _id
-"clause_id:user_id", where user_id is the owner it is for: the person themselves, or the child a guardian approved for,
-with approved_by_user_id naming who approved and on_behalf set). One guardian's approval for a child covers that child,
-so the child's other guardian isn't asked again. Each row holds the time and the IP; the account export lists the
-approvals a person gave in full, and a child's says only that a parent or guardian approved, which version and when.
+version asks everyone again. Approvals are inserted, never changed, one per owner, approver and version: user_id is the
+owner it is for (the person themselves, or the child a guardian approved for), approved_by_user_id who approved, and
+on_behalf whether those differ. The fixed _id is "clause_id:user_id" for a person's own and
+"clause_id:user_id:approved_by_user_id" for one given for a child, held by the unique (clause_id, user_id,
+approved_by_user_id) index made at start-up. Which approvals count follows guardian_terms (#1587, the lead's ruling of
+20 Dec on #2135):
+- a person asked for themselves is covered only by their own approval, never by one a guardian gave for them (so a
+  child who turns 18, or is asked for themselves where their age is unknown, approves for themselves);
+- a child is covered, where a guardian is asked for them, only by an approval a guardian gave for them while that
+  guardian still counts for them here, by the check `_asked_for` makes; never by the child's own. A guardian who
+  stops counting leaves the row as history, and the child's other guardians who count are asked again.
+Each row holds the time and the IP; the account export lists the approvals a person gave in full, and a child's says
+only that a parent or guardian approved, which version and when.
 
 Each save and each approval is a required audit action (core/audit.required_action): its intent before anything is
 stored and its outcome after, each attempt with rows of its own. An error once the insert has started is logged
@@ -51,7 +59,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from fastapi import HTTPException
-from pymongo.errors import DuplicateKeyError
+from pymongo.errors import DuplicateKeyError, OperationFailure
 
 from core import audit
 from core import emergency_care_clause as clause
@@ -65,6 +73,7 @@ TRAINER_ROLE = "trainer"
 CAP = 500
 Party = Tuple[str, str]
 CHANGED = {"code": "clause_changed", "message": "This clause has changed. Reload the page to read the current version."}
+OLD_APPROVALS_INDEX = "clause_id_1_user_id_1"    # one approval per owner and version, until 20 Dec 2026
 SAVED_SINCE = {"code": "clause_saved_since",
                "message": "Someone saved a new version since you opened this page. Load it to see its answers, then "
                           "change what you need and save again."}
@@ -79,7 +88,15 @@ async def ensure_indexes(db) -> None:
     version; these serve the reads and refuse a duplicate the same way."""
     await db[VERSIONS].create_index([("party", 1), ("party_id", 1), ("version", 1)], unique=True)
     await db[VERSIONS].create_index("id", unique=True)
-    await db[APPROVALS].create_index([("clause_id", 1), ("user_id", 1)], unique=True)
+    # A second guardian's approval for the same child needs a row of its own: the index that held one approval per
+    # owner and version gives way to one per owner, approver and version. Dropped where it is there (a database made
+    # before 20 Dec); a database without it, or without the collection yet, has nothing to drop.
+    try:
+        await db[APPROVALS].drop_index(OLD_APPROVALS_INDEX)
+    except OperationFailure as exc:
+        if exc.code not in (26, 27):                # NamespaceNotFound, IndexNotFound
+            raise
+    await db[APPROVALS].create_index([("clause_id", 1), ("user_id", 1), ("approved_by_user_id", 1)], unique=True)
     await db[APPROVALS].create_index("user_id")
     await db[APPROVALS].create_index("approved_by_user_id", sparse=True)       # the approvals a guardian gave, for export
 
@@ -140,14 +157,18 @@ def _client_view(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in ("id", "party", "party_id", "party_name", "version", "title", "paragraphs", "sha256")}
 
 
-async def approvals_of(db, version_id: str) -> List[Dict[str, Any]]:
+async def approvals_of(db, version: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Who has approved this version, for the barn or trainer: the owner each is for, who approved it (a guardian, for
-    a child) and when, never the IP."""
-    rows = await db[APPROVALS].find({"clause_id": version_id}, {"_id": 0, "user_id": 1, "user_name": 1, "approved_by_name": 1,
-                                                                 "on_behalf": 1, "approved_at": 1}).sort("approved_at", 1).to_list(CAP)
+    a child) and when, never the IP. One given for a child is listed while the guardian who gave it still counts for
+    the child; after that it is history, kept but not listed."""
+    rows = await db[APPROVALS].find({"clause_id": version["id"]}, {
+        "_id": 0, "user_id": 1, "user_name": 1, "approved_by_user_id": 1, "approved_by_name": 1, "on_behalf": 1,
+        "approved_at": 1}).sort("approved_at", 1).to_list(CAP)
+    party = (version["party"], version["party_id"])
     return [{"user_id": r.get("user_id"), "user_name": r.get("user_name"),
              "approved_by_name": r.get("approved_by_name") or r.get("user_name"), "on_behalf": bool(r.get("on_behalf")),
-             "approved_at": r.get("approved_at")} for r in rows]
+             "approved_at": r.get("approved_at")} for r in rows
+            if not r.get("on_behalf") or await _guardian_counts(db, r.get("approved_by_user_id"), party, r.get("user_id"))]
 
 
 async def _names(db, ids) -> Dict[str, Optional[str]]:
@@ -162,7 +183,7 @@ async def provider_view(db, user: Dict[str, Any]) -> Dict[str, Any]:
     party, party_id = await provider_party(db, user)
     current = await current_version(db, party, party_id)
     return {"party": party, "party_id": party_id, "template_version": clause.TEMPLATE_VERSION,
-            "current": _version_view(current), "approvals": await approvals_of(db, current["id"]) if current else []}
+            "current": _version_view(current), "approvals": await approvals_of(db, current) if current else []}
 
 
 async def _party_name(db, party: str, party_id: str) -> str:
@@ -220,7 +241,7 @@ async def save_version(db, user: Dict[str, Any], body: Dict[str, Any], *, reques
             await db[VERSIONS].insert_one(row)
         except DuplicateKeyError:
             act.no_effect()             # the other save holds this number: nothing of this one was stored
-            raise HTTPException(409, "Someone else saved a new version just now. Reload to see it, then try again.")
+            raise HTTPException(409, SAVED_SINCE)
     return await provider_view(db, user)
 
 
@@ -347,6 +368,45 @@ async def _asked_for(db, user: Dict[str, Any], party: Party, found: Dict[str, li
     return asked
 
 
+def _row_id(clause_id: str, person: str, approver: str) -> str:
+    return f"{clause_id}:{person}" if person == approver else f"{clause_id}:{person}:{approver}"
+
+
+async def _given(db, row_id: str) -> bool:
+    return bool(await db[APPROVALS].find_one({"_id": row_id}, {"_id": 1}))
+
+
+async def _guardian_counts(db, guardian_id: Optional[str], party: Party, child: Optional[str]) -> bool:
+    """Whether this guardian still counts for this child at this party, by the check `_asked_for` makes for them: an
+    account that is gone, or no longer answers for the child here, doesn't."""
+    from core.tenancy import resolve_barn_id
+    if not guardian_id or not child:
+        return False
+    guardian = await db.users.find_one({"id": guardian_id}, {"_id": 0})
+    if not guardian:
+        return False
+    guardian["barn_id"] = resolve_barn_id(guardian)
+    return await _asked_about(db, guardian, party, child)
+
+
+async def _covered(db, user: Dict[str, Any], current: Dict[str, Any], person: str) -> bool:
+    """Whether an approval of this version that counts for `person` exists, as `user` is asked for them: for the person
+    themselves, only their own; for a child, only one a guardian gave for them while that guardian still counts here
+    (one the asker gave counts while they do, and they are asked only while they do)."""
+    rows = await db[APPROVALS].find({"clause_id": current["id"], "user_id": person},
+                                    {"_id": 0, "approved_by_user_id": 1, "on_behalf": 1}).to_list(CAP)
+    if person == user["id"]:
+        return any(not r.get("on_behalf") for r in rows)
+    party = (current["party"], current["party_id"])
+    for r in rows:
+        if not r.get("on_behalf"):
+            continue                                # the child's own counts only where they are asked for themselves
+        if r.get("approved_by_user_id") == user["id"] or await _guardian_counts(db, r.get("approved_by_user_id"),
+                                                                               party, person):
+            return True
+    return False
+
+
 async def to_approve(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The current versions this person is asked to approve and that aren't approved yet, one for each owner they are
     asked for (themselves, or a child, by name). Only a party with a current version still to approve for someone is
@@ -360,7 +420,7 @@ async def to_approve(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         if not current:
             continue
         named = set().union(*(names for _, names in found["horses"])) | ({uid} if found["links"] else set())
-        wanted = {p for p in named if not await db[APPROVALS].find_one({"_id": f"{current['id']}:{p}"}, {"_id": 1})}
+        wanted = {p for p in named if not await _covered(db, user, current, p)}
         if not wanted:
             continue
         for person in await _asked_for(db, user, party, found, minor_at, wanted):
@@ -391,10 +451,11 @@ async def approve(db, user: Dict[str, Any], clause_id: str, *, sha256: str, ip: 
     current = await current_version(db, version["party"], version["party_id"])
     if not current or current["id"] != version["id"] or sha256 != version["sha256"]:
         raise HTTPException(409, CHANGED)
-    if await db[APPROVALS].find_one({"_id": f"{clause_id}:{person}"}, {"_id": 1}):
+    row_id = _row_id(clause_id, person, user["id"])
+    if await _given(db, row_id):
         return {"to_approve": await to_approve(db, user)}
     on_behalf = person != user["id"]
-    row = {"_id": f"{clause_id}:{person}", "id": str(uuid.uuid4()), "clause_id": clause_id, "party": version["party"],
+    row = {"_id": row_id, "id": str(uuid.uuid4()), "clause_id": clause_id, "party": version["party"],
            "party_id": version["party_id"], "version": version["version"], "sha256": version["sha256"],
            "user_id": person, "user_name": (await _names(db, {person})).get(person) if on_behalf else user.get("full_name"),
            "approved_by_user_id": user["id"], "approved_by_name": user.get("full_name"), "on_behalf": on_behalf,
@@ -409,5 +470,8 @@ async def approve(db, user: Dict[str, Any], clause_id: str, *, sha256: str, ip: 
         try:
             await db[APPROVALS].insert_one(row)
         except DuplicateKeyError:
-            pass        # this owner's approval, recorded by a request that ran alongside this one (theirs, or a guardian's)
+            # The same approval, recorded by a request that ran alongside this one: nothing of this one was stored. The
+            # answer is still the list (the approval exists), so the outcome says so rather than an exception.
+            act.no_effect()
+            act.outcome_override = "refused"
     return {"to_approve": await to_approve(db, user)}

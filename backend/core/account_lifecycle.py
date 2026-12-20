@@ -1405,9 +1405,10 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "from. It is the evidence of the agreement: kept for at least seven years.",
         # #1597: core/emergency_care_clause_records keeps each approval (name and internet address) and each saved version
         # (the name of who saved it) as written: they are the evidence of what a barn and its client agreed.
-        "If you approved a barn's or a trainer's emergency veterinary care clause, the record of it: which version, the "
-        "date, your name and the internet address you approved from. If you filled one in for a barn or as a trainer, "
-        "your name stays on each version you saved.",
+        "If you approved a barn's or a trainer's emergency veterinary care clause, for yourself or for a child, or a "
+        "parent or guardian approved one for you, the record of it: which version, the date, your name and the internet "
+        "address it was approved from. If you filled one in for a barn or as a trainer, your name stays on each version "
+        "you saved.",
         "The rest of the profile you filled in for your role, such as goals and notes.",
         "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
         "that name, written the same way, in its own records. This covers your own rider profile and a child's name "

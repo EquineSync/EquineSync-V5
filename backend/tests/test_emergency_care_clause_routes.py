@@ -479,7 +479,7 @@ def test_each_save_attempt_has_its_own_audit_rows_and_outcome(client, world, mon
 
     monkeypatch.setattr(records, "current_version", stale)
     lost = _save(client, world["mgr"], {**BLANKS, "reimbursement_days": 7})
-    assert lost.status_code == 409
+    assert lost.status_code == 409 and lost.json()["detail"]["code"] == "clause_saved_since"   # the page's reload card
     monkeypatch.setattr(records, "current_version", real)
     assert db[records.VERSIONS].count_documents({"party_id": world["bid"]}) == 2
     intents = list(db.audit_log.find({"action": "care.emergency_clause_saved.intent", "metadata.version": 2}, {"_id": 0}))
@@ -534,6 +534,45 @@ def test_an_approval_whose_answer_is_lost_after_it_is_stored_is_logged_as_uncert
     assert _outcomes(db, "care.emergency_clause_approved") == ["uncertain"]
 
 
+def test_an_approval_that_loses_the_race_to_the_same_request_records_no_effect(client, world, monkeypatch):
+    """Two requests for the same approval: the one whose insert meets the other's row stored nothing (refused), and
+    still answers with the list."""
+    db = world["db"]
+    version = _save(client, world["mgr"]).json()["current"]
+    assert _approve(client, world["owner"], version).status_code == 200
+
+    async def not_yet(db_, row_id):                 # read before the other request's row landed
+        return False
+
+    monkeypatch.setattr(records, "_given", not_yet)
+    again = _approve(client, world["owner"], version)
+    assert again.status_code == 200 and again.json()["to_approve"] == []
+    assert db[records.APPROVALS].count_documents({"clause_id": version["id"]}) == 1
+    assert sorted(_outcomes(db, "care.emergency_clause_approved")) == ["refused", "success"]
+
+
+def test_start_up_drops_the_one_approval_per_owner_index(world):
+    """Until 20 Dec the unique (clause_id, user_id) index allowed one approval per owner and version; a second guardian's
+    approval for the same child needs a row of its own. Start-up drops that index where it exists, whatever else is
+    there, and makes the (clause_id, user_id, approved_by_user_id) one; run again, it changes nothing."""
+    from motor.motor_asyncio import AsyncIOMotorClient
+    db = world["db"]
+    db.drop_collection(records.APPROVALS)
+    db[records.APPROVALS].create_index([("clause_id", 1), ("user_id", 1)], unique=True)
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await records.ensure_indexes(mongo[db.name])
+            await records.ensure_indexes(mongo[db.name])
+        finally:
+            mongo.close()
+    asyncio.run(go())
+    keys = {tuple(i["key"]): bool(i.get("unique")) for i in db[records.APPROVALS].index_information().values()}
+    assert (("clause_id", 1), ("user_id", 1)) not in keys
+    assert keys[(("clause_id", 1), ("user_id", 1), ("approved_by_user_id", 1))] is True
+
+
 def test_start_up_makes_the_clauses_indexes(world):
     """core/lifespan calls records.ensure_indexes; the start-up harness (test_dunning_test_environment) stands in for it."""
     from motor.motor_asyncio import AsyncIOMotorClient
@@ -551,7 +590,8 @@ def test_start_up_makes_the_clauses_indexes(world):
     made = {name: (tuple(i["key"]), bool(i.get("unique")))
             for coll in (records.VERSIONS, records.APPROVALS) for name, i in db[coll].index_information().items()}
     assert set(made.values()) >= {((("party", 1), ("party_id", 1), ("version", 1)), True), ((("id", 1),), True),
-                                  ((("clause_id", 1), ("user_id", 1)), True), ((("user_id", 1),), False),
+                                  ((("clause_id", 1), ("user_id", 1), ("approved_by_user_id", 1)), True),
+                                  ((("user_id", 1),), False),
                                   ((("approved_by_user_id", 1),), False)}
 
 
@@ -716,7 +756,8 @@ def _child_of(client, world, guardian_id, name, **link):
     """A minor with their own login and student profile, their guardian's standing link with signature authority, and
     a horse of their own at the barn."""
     db, bid = world["db"], world["bid"]
-    _, kid_id = _account(client, db, bid, "horse_owner", name, minor_status="minor_13_to_17", birthdate="2011-05-01")
+    headers, kid_id = _account(client, db, bid, "horse_owner", name, minor_status="minor_13_to_17", birthdate="2011-05-01")
+    world.setdefault("headers", {})[kid_id] = headers                # the child's own login, for a test that signs in
     sid = f"s_ecc_{kid_id[:12]}"
     db.users.update_one({"id": kid_id}, {"$set": {"student_profile_id": sid}})
     db.student_profiles.insert_one({"id": sid, "barn_id": bid, "minor_status": "minor_13_to_17", "user_id": kid_id,
@@ -783,8 +824,91 @@ def test_one_guardians_approval_for_a_child_covers_the_child_for_their_other_gua
     assert [a[1] for a in _barn_asks(client, other)] == [kid]
     assert _approve(client, guardian, version, for_user_id=kid).status_code == 200
     assert _barn_asks(client, other) == []
-    assert _approve(client, other, version, for_user_id=kid).status_code == 200      # already given: nothing added
+    assert _approve(client, guardian, version, for_user_id=kid).status_code == 200   # again: recorded once
     assert db[records.APPROVALS].count_documents({"clause_id": version["id"]}) == 1
+
+
+def test_two_guardians_can_each_approve_for_the_same_child(client, world):
+    """One row per owner, approver and version: the second guardian's approval is stored beside the first's."""
+    db = world["db"]
+    guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
+    other, other_id = _account(client, db, world["bid"], "parent", "Hal Guardian")
+    kid, sid = _child_of(client, world, gid, "Kit One")
+    _guard(db, world, other_id, sid)
+    version = _save(client, world["mgr"]).json()["current"]
+    assert _approve(client, guardian, version, for_user_id=kid).status_code == 200
+    assert _approve(client, other, version, for_user_id=kid).status_code == 200
+    rows = list(db[records.APPROVALS].find({"clause_id": version["id"]}, {"_id": 1, "user_id": 1, "approved_by_user_id": 1}))
+    assert sorted((r["user_id"], r["approved_by_user_id"]) for r in rows) == sorted([(kid, gid), (kid, other_id)])
+    assert len({r["_id"] for r in rows}) == 2
+
+
+@pytest.mark.parametrize("ended", [{"status": "suspended"}, {"status": "revoked"}, {"authority_scopes": ["CARE"]}],
+                         ids=["suspended", "revoked", "no-signature-authority"])
+def test_once_the_guardian_who_approved_stops_counting_the_childs_other_guardian_is_asked_again(client, world, ended):
+    """guardian_terms' rule (#1587): an approval given for a child covers them only while the guardian who gave it still
+    counts for them. If that guardian stops counting, the row stays as history, the child's other guardians who count
+    are asked again, and the barn's list no longer names it."""
+    db = world["db"]
+    guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
+    other, other_id = _account(client, db, world["bid"], "parent", "Hal Guardian")
+    kid, sid = _child_of(client, world, gid, "Kit One")
+    _guard(db, world, other_id, sid)
+    version = _save(client, world["mgr"]).json()["current"]
+    assert _approve(client, guardian, version, for_user_id=kid).status_code == 200
+    assert _barn_asks(client, other) == []
+    mine = lambda: client.get("/api/emergency-care-clause/mine", headers=world["mgr"]).json()["approvals"]
+    assert [a["user_id"] for a in mine()] == [kid]
+    db.guardian_links.update_one({"guardian_user_id": gid, "student_profile_id": sid}, {"$set": ended})
+    assert _barn_asks(client, other) == [(version["id"], kid, "Kit One", False)]
+    assert mine() == []
+    assert db[records.APPROVALS].count_documents({"clause_id": version["id"]}) == 1         # kept as history
+    assert _approve(client, other, version, for_user_id=kid).status_code == 200
+    assert _barn_asks(client, other) == []
+    assert [a["approved_by_name"] for a in mine()] == ["Hal Guardian"]
+
+
+def test_a_guardian_whose_account_is_gone_no_longer_covers_the_child(client, world):
+    db = world["db"]
+    guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
+    other, other_id = _account(client, db, world["bid"], "parent", "Hal Guardian")
+    kid, sid = _child_of(client, world, gid, "Kit One")
+    _guard(db, world, other_id, sid)
+    version = _save(client, world["mgr"]).json()["current"]
+    assert _approve(client, guardian, version, for_user_id=kid).status_code == 200
+    db.users.delete_one({"id": gid})
+    assert _barn_asks(client, other) == [(version["id"], kid, "Kit One", False)]
+
+
+def test_a_child_who_turns_18_is_asked_for_themselves_whatever_their_guardian_approved(client, world):
+    """Once a child is asked for themselves, a guardian's approval no longer counts for them."""
+    db = world["db"]
+    guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
+    kid, sid = _child_of(client, world, gid, "Kit One")
+    kid_headers = world["headers"][kid]
+    version = _save(client, world["mgr"]).json()["current"]
+    assert _approve(client, guardian, version, for_user_id=kid).status_code == 200
+    assert _waiting(client, kid_headers) == []                                         # a child's own login
+    db.users.update_one({"id": kid}, {"$set": {"minor_status": "adult", "birthdate": "2000-01-01"}})
+    db.student_profiles.update_one({"id": sid}, {"$set": {"minor_status": "adult", "birthdate": "2000-01-01"}})
+    assert [(v["id"], v["for_self"]) for v in _waiting(client, kid_headers) if v["party"] == "barn"] == [(version["id"], True)]
+    assert _barn_asks(client, guardian) == []                                          # no longer theirs to give
+    assert _approve(client, kid_headers, version).status_code == 200
+    assert _waiting(client, kid_headers) == []
+
+
+def test_a_childs_own_approval_doesnt_count_where_a_guardian_is_asked_for_them(client, world):
+    """A child's own approval counts only where they are asked for themselves (the lead's case: asked for themselves at
+    one party, where their age is unknown, a known minor at another). The row stands in for that approval here."""
+    db = world["db"]
+    guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
+    kid, _ = _child_of(client, world, gid, "Kit One")
+    version = _save(client, world["mgr"]).json()["current"]
+    db[records.APPROVALS].insert_one({"_id": f"{version['id']}:{kid}", "id": "a_ecc_own", "clause_id": version["id"],
+                                      "party": "barn", "party_id": world["bid"], "version": 1, "sha256": version["sha256"],
+                                      "user_id": kid, "user_name": "Kit One", "approved_by_user_id": kid,
+                                      "approved_by_name": "Kit One", "on_behalf": False, "approved_at": "2026-12-20", TAG: True})
+    assert _barn_asks(client, guardian) == [(version["id"], kid, "Kit One", False)]
 
 
 def test_a_guardian_who_owns_a_horse_too_is_asked_for_themselves_and_for_their_child(client, world):
@@ -865,6 +989,7 @@ def test_the_deletion_page_says_approvals_and_saved_versions_are_kept():
     kept = next(s for s in DELETION_PREVIEW if s["kind"] == "kept")["items"]
     line = [i for i in kept if i.startswith("If you approved a barn's or a trainer's emergency veterinary care clause")]
     assert len(line) == 1 and "internet address" in line[0] and "your name stays on each version you saved" in line[0]
+    assert "or a parent or guardian approved one for you" in line[0] and "your name" in line[0]
 
 
 def test_only_a_barn_or_trainer_with_a_current_unapproved_clause_is_checked_and_one_horse_proves_it(client, world, monkeypatch):
