@@ -577,7 +577,7 @@ function SubscriptionBillingWorkspace() {
         </Card>
       )}
 
-      <BusinessReadinessPanel title="Plan and billing status" testid="subscription-business-readiness" />
+      <BusinessReadinessPanel title="Plan Status" testid="subscription-business-readiness" />
 
       <SubscriptionDebtCard
         debt={debt}
@@ -600,7 +600,7 @@ function SubscriptionBillingWorkspace() {
             busy={busyAction === "reinstatement-fee:own"}
             returnedFromPayment={paidFee === "own"}
             onPayFee={() => payReinstatementFee("own")}
-            title="Balance on your own previous plan"
+            title="Own Plan Balance"
             plansHere={false}
             nothingElseOwed={!debt}
             paidWords="The reinstatement fee on your own plan is paid."
