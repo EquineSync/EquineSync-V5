@@ -897,27 +897,39 @@ def test_a_child_who_turns_18_is_asked_for_themselves_whatever_their_guardian_ap
     assert _waiting(client, kid_headers) == []
 
 
-def test_a_childs_own_approval_doesnt_count_where_a_guardian_is_asked_for_them(client, world, monkeypatch):
-    """A child's own approval counts only where they are asked for themselves (the lead's case: asked for themselves
-    where their age is unknown, a known minor where a guardian is asked for them). The row stands in for that approval,
-    and the child is taken as asked for themselves at this party too, so their own standing can't be what refuses it."""
+def test_covered_never_counts_a_childs_own_approval_for_a_guardians_ask(world, monkeypatch):
+    """Where a guardian is asked for a child, the child's own approval never covers it. Tested on `_covered` directly,
+    as a guard of a shape no route makes at one barn and one version: the child approving for themselves while the barn
+    holds them as an adult, then recorded as a minor there with a guardian who counts for them.
+    - PUT /riders/{id}/age changes the rider row, but a guardian's link is to a student profile, and for a rider row
+      with a profile the barn's age for the child is the profile's (core/minor_communication._student_from_rider_row),
+      which that route leaves alone; a row with no profile has no guardian link to count.
+    - POST /admin/identity/birthdate-corrections/{user_id} refuses an account whose age a barn record holds
+      (barn_record_holds_age), which any profile a guardian is linked through is.
+    - POST /student-profiles makes a profile without a link to an account.
+    Every approver is taken to count here (`_guardian_counts`), so only the rule that skips the child's own row can
+    refuse it (fault R2); a guardian's row, with that guardian counting, does cover."""
+    from motor.motor_asyncio import AsyncIOMotorClient
     db = world["db"]
-    real = records._asked_about
+    current = {"id": "v_ecc_guard", "party": "barn", "party_id": world["bid"]}
+    row = {"clause_id": "v_ecc_guard", "user_id": "kid_x", TAG: True}
+    db[records.APPROVALS].insert_one({**row, "_id": "v_ecc_guard:kid_x", "approved_by_user_id": "kid_x", "on_behalf": False})
 
-    async def also_for_themselves(db_, user, party, person):
-        if user.get("id") == person and person == kid:
-            return True
-        return await real(db_, user, party, person)
+    async def everyone(*args, **kwargs):
+        return True
 
-    monkeypatch.setattr(records, "_asked_about", also_for_themselves)
-    guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
-    kid, _ = _child_of(client, world, gid, "Kit One")
-    version = _save(client, world["mgr"]).json()["current"]
-    db[records.APPROVALS].insert_one({"_id": f"{version['id']}:{kid}", "id": "a_ecc_own", "clause_id": version["id"],
-                                      "party": "barn", "party_id": world["bid"], "version": 1, "sha256": version["sha256"],
-                                      "user_id": kid, "user_name": "Kit One", "approved_by_user_id": kid,
-                                      "approved_by_name": "Kit One", "on_behalf": False, "approved_at": "2026-12-20", TAG: True})
-    assert _barn_asks(client, guardian) == [(version["id"], kid, "Kit One", False)]
+    monkeypatch.setattr(records, "_guardian_counts", everyone)
+
+    async def covered():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await records._covered(mongo[db.name], {"id": "guardian_x"}, current, "kid_x")
+        finally:
+            mongo.close()
+    assert asyncio.run(covered()) is False
+    db[records.APPROVALS].insert_one({**row, "_id": "v_ecc_guard:kid_x:guardian_y", "approved_by_user_id": "guardian_y",
+                                      "on_behalf": True})
+    assert asyncio.run(covered()) is True
 
 
 def test_a_guardian_who_owns_a_horse_too_is_asked_for_themselves_and_for_their_child(client, world):
