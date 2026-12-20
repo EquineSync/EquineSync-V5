@@ -148,7 +148,7 @@ function RequestForm({ horseId, path, refreshHistory, options, refreshOptions })
         issued.current = false;
         focusNext.current = submitButton;
         setPhase("draft");
-        setMessage("Your sign-in was renewed and the request was not sent. Select Submit request again.");
+        setMessage("Your sign-in was renewed and the request was not submitted. Select Submit request again.");
       } else if (status === 401) setPhase("signedOut");
       else if (status === 403 || status === 404) setPhase("refused");
       else if (status === 422) {

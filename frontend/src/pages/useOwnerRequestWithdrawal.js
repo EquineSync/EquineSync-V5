@@ -84,5 +84,8 @@ export default function useOwnerRequestWithdrawal(path, load) {
     finally { busy.current = false; }
   }
 
-  return { canWithdraw, withdraw, refresh, needsCheck, message: action && sameIssuer() ? messages[action.state] : null };
+  // A new value each time a withdrawal comes back renewed, so its screen can give the row's button the keyboard again.
+  const renewed = action?.state === "renewed" && sameIssuer() ? action : null;
+  return { canWithdraw, withdraw, refresh, needsCheck, renewed,
+    message: action && sameIssuer() ? messages[action.state] : null };
 }

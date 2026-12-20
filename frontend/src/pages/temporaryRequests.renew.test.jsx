@@ -52,8 +52,10 @@ const renewal = (outcome) => jest.spyOn(axios, "post").mockImplementation(async 
 const renewed = () => ({ data: { token: "token-2", refresh_token: "refresh-2" } });
 const refused = () => { throw Object.assign(new Error("refresh expired"), { response: { status: 401 } }); };
 
+let passed;   // the config each write's screen hands to api.post, before the client's interceptors fill anything in
 beforeEach(() => {
   localStorage.clear();
+  passed = jest.spyOn(api, "post");
   original = api.defaults.adapter;
   unregister = registerRecoveryLifecycle({ seal: jest.fn(async () => true) });
   activeBarn.set("b1");
@@ -67,6 +69,16 @@ afterEach(() => {
   tokens.clear();
   activeBarn.clear();
 });
+// The press that sends it again carries the screen's own session version and the renew-only flag. The client checks
+// that version before anything is sent (lib/api.js); were the screen to leave it out, the client would fill in
+// whatever version is current then.
+function expectScreenVersion() {
+  const writesPassed = passed.mock.calls.map(([, , config]) => config);
+  expect(writesPassed).toHaveLength(2);
+  for (const config of writesPassed) {
+    expect(config).toEqual(expect.objectContaining({ _renewOnly: true, _expectedSessionVersion: sessionIdentity.version() }));
+  }
+}
 function signIn(user) {
   mockUser = user;
   sessionIdentity.set(user);
@@ -93,7 +105,7 @@ test("a request refused with a 401: one renewal, nothing sent again, and Submit 
   serve((config, n) => { if (n === 1) throw unauthorized(config); listed = [pending]; return answer(config, pending, 201); });
   const form = await askForService();
   fireEvent.submit(form);
-  expect(await screen.findByRole("alert")).toHaveTextContent("Your sign-in was renewed and the request was not sent. Select Submit request again.");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Your sign-in was renewed and the request was not submitted. Select Submit request again.");
   expect(refreshing).toHaveBeenCalledTimes(1);
   expect(writes).toHaveLength(1);
   expect(tokens.getAccess()).toBe("token-2");
@@ -103,8 +115,8 @@ test("a request refused with a 401: one renewal, nothing sent again, and Submit 
   expect(await screen.findByText("Request confirmed in history.")).toBeInTheDocument();
   expect(writes).toHaveLength(2);
   expect(writes[1].data).toBe(writes[0].data);   // what was typed, sent as it was
-  expect(writes[1]._expectedSessionVersion).toBe(sessionIdentity.version());
   expect(writes[1].headers.Authorization).toBe("Bearer token-2");
+  expectScreenVersion();
   expect(refreshing).toHaveBeenCalledTimes(1);
 });
 
@@ -151,8 +163,8 @@ test("a decision refused with a 401: one renewal, nothing sent again, and Record
   expect(await screen.findByText("Recorded decision: Approved")).toBeInTheDocument();
   expect(writes).toHaveLength(2);
   expect(writes[1].data).toBe(writes[0].data);
-  expect(writes[1]._expectedSessionVersion).toBe(sessionIdentity.version());
   expect(writes[1].headers.Authorization).toBe("Bearer token-2");
+  expectScreenVersion();
 });
 
 test("a decision whose renewal the server refuses ends at sign-in, and is not sent again", async () => {
@@ -179,16 +191,20 @@ test("a withdrawal refused with a 401: one renewal, nothing sent again, and With
   listed = [pending];
   const refreshing = renewal(renewed);
   serve((config, n) => { if (n === 1) throw unauthorized(config); listed = [withdrawn]; return answer(config, withdrawn); });
-  fireEvent.click(await withdrawal());
+  const button = await withdrawal();
+  button.focus();
+  fireEvent.click(button);   // the button goes while the withdrawal sends, and focus falls to the page
   expect(await screen.findByText("Your sign-in was renewed and the request was not withdrawn. Select Withdraw request again.")).toBeInTheDocument();
   expect(refreshing).toHaveBeenCalledTimes(1);
   expect(writes).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "Withdraw request" }));
+  const again = screen.getByRole("button", { name: "Withdraw request" });
+  await waitFor(() => expect(again).toHaveFocus());
+  fireEvent.click(again);
   expect(await screen.findByText("Withdrawal confirmed in history.")).toBeInTheDocument();
   expect(writes).toHaveLength(2);
   expect(writes[1].url).toBe(`${path}/req-1/withdraw`);
-  expect(writes[1]._expectedSessionVersion).toBe(sessionIdentity.version());
   expect(writes[1].headers.Authorization).toBe("Bearer token-2");
+  expectScreenVersion();
 });
 
 test("a withdrawal whose renewal the server refuses ends at sign-in, and is not sent again", async () => {
