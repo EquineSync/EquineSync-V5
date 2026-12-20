@@ -233,9 +233,10 @@ test.each([["barn", "the barn's applies: the owner's choice."], ["trainer", "the
 test("with the clause switched off nothing about it is shown or sent", async () => {
   api.get.mockResolvedValue({ data: onFile });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  fireEvent.click(await screen.findByTestId("emergency-authorization-edit"));
-  expect(screen.queryByTestId("emergency-authorization-clause")).toBeNull();
-  expect(screen.queryByTestId("emergency-authorization-clause-barn")).toBeNull();
+  expect(await screen.findByTestId("emergency-authorization-summary")).toBeInTheDocument();
+  expect(screen.queryByTestId("emergency-authorization-clause")).toBeNull();          // the read
+  fireEvent.click(screen.getByTestId("emergency-authorization-edit"));
+  expect(screen.queryByTestId("emergency-authorization-clause-barn")).toBeNull();     // the form
   fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
   fireEvent.click(screen.getByTestId("emergency-authorization-save"));
   await waitFor(() => expect(mockCareExecute).toHaveBeenCalled());
