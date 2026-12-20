@@ -18,7 +18,8 @@ Fake DB (the private-recovery harness of test_input_recovery), the recovery rout
 import pytest
 
 from core.input_recovery import COLLECTION as DRAFTS
-from test_input_recovery import client, config, encrypted, open_draft, put  # noqa: F401  (config: recovery on, test keys)
+# config: input recovery on, with test keys (autouse).
+from test_input_recovery import client, config, encrypted, open_draft, put  # noqa: F401
 
 HELD = "/api/recovery-drafts/held-save"
 NEW = {"adapter": "care_daily_check", "subject_id": "horse", "record_id": None, "source_version": "check_type:general"}
@@ -96,21 +97,35 @@ def test_a_held_daily_check_awaiting_staff_review_as_a_possible_duplicate_is_not
     assert asked.status_code == 200 and asked.json() == {"change": "not_confirmed", "cleared": False}, asked.text
 
 
-@pytest.mark.parametrize("decision, written, change", [
-    ("keep_existing", None, "not_saved"),            # staff kept the existing record; this one was not added
-    ("write_incoming", "check-written", "saved"),    # staff wrote it from the review
-    ("both_distinct", "check-written", "saved"),
-    ("write_incoming", "check-gone", "not_confirmed"),   # named, but no such check here: not proven either way
+@pytest.mark.parametrize("decision, change", [
+    # Staff kept the existing record: this one was not added, and recording it again only opens another review, so
+    # the answer sends the person to the ledger rather than to record it again.
+    ("keep_existing", "not_confirmed"),
+    # Named by the review but no such check here (moved to another barn, or removed): not proven either way.
+    ("write_incoming", "not_confirmed"),
 ])
-def test_a_reviewed_duplicate_is_answered_by_what_staff_decided(decision, written, change):
+def test_a_reviewed_duplicate_not_on_the_ledger_is_not_confirmed(decision, change):
     c, db, actor, _ = _held()
     db.sync_conflicts.rows.append({"id": "conflict-1", "barn_id": "barn", "kind": "daily_check", "status": "resolved",
-                                   "decision": decision, "written_id": written,
+                                   "decision": decision,
+                                   "written_id": None if decision == "keep_existing" else "check-gone",
                                    "incoming_client_write_id": "command-one", "queued_by_user_id": actor["id"]})
-    db.horse_daily_check_logs.rows.append({"id": "check-written", "horse_id": "horse", "barn_id": "barn",
-                                           "written_from_sync_conflict_id": "conflict-1"})
     asked = _ask(c)
     assert asked.status_code == 200 and asked.json() == {"change": change, "cleared": False}, asked.text
+
+
+@pytest.mark.parametrize("decision", ["write_incoming", "both_distinct"])
+def test_a_check_staff_wrote_from_the_duplicate_review_is_saved(decision):
+    """As routes/sync_conflicts._write_held_daily_check writes it: the queued id and its author on the check."""
+    c, db, actor, _ = _held()
+    db.sync_conflicts.rows.append({"id": "conflict-1", "barn_id": "barn", "kind": "daily_check", "status": "resolved",
+                                   "decision": decision, "written_id": "check-written",
+                                   "incoming_client_write_id": "command-one", "queued_by_user_id": actor["id"]})
+    db.horse_daily_check_logs.rows.append({"id": "check-written", "horse_id": "horse", "barn_id": "barn",
+                                           "client_write_id": "command-one", "checked_by_user_id": actor["id"],
+                                           "written_from_sync_conflict_id": "conflict-1"})
+    asked = _ask(c)
+    assert asked.status_code == 200 and asked.json() == {"change": "saved", "cleared": False}, asked.text
 
 
 def test_someone_elses_check_or_review_under_the_same_id_is_not_this_persons_save():
@@ -132,19 +147,37 @@ def test_another_barns_check_under_the_same_id_is_not_this_persons_save():
 
 
 @pytest.mark.parametrize("where", ["last", "applied", "neither"])
-def test_a_held_amendment_is_saved_where_the_check_records_its_id(where):
+def test_a_held_amendment_is_answered_after_the_check_changed(where):
+    """As PATCH /horse-ledger/{horse}/daily-checks/{check} writes an applied amendment: a new amended_at, the id as the
+    last amendment's, and in the applied list. The drawer asks by the context it opened, the check as it was then, so
+    the exit answers although the check has changed since; opening the draft would not (recovery_source_changed)."""
     c, db, actor, _ = _held(AMEND, AMENDMENT)
     check = next(r for r in db.horse_daily_check_logs.rows if r["id"] == "check")
     if where == "last":
-        check["last_amend_client_write_id"] = "amend-one"
+        check.update(amended_at="2026-12-20T07:05:00Z", last_amend_client_write_id="amend-one",
+                     applied_amend_client_write_ids=["amend-one"])
     elif where == "applied":
-        check.update(last_amend_client_write_id="amend-later", applied_amend_client_write_ids=["amend-one", "amend-later"])
-    else:
-        check.update(last_amend_client_write_id="amend-later", applied_amend_client_write_ids=["amend-later"])
+        check.update(amended_at="2026-12-20T07:30:00Z", last_amend_client_write_id="amend-later",
+                     applied_amend_client_write_ids=["amend-one", "amend-later"])
+    else:   # another amendment changed the check; this one never applied
+        check.update(amended_at="2026-12-20T07:30:00Z", last_amend_client_write_id="amend-later",
+                     applied_amend_client_write_ids=["amend-later"])
+    assert c.post("/api/recovery-drafts/open", json=AMEND).status_code == 409   # the form itself can't open it
     asked = _ask(c, AMEND)
     expected = "not_saved" if where == "neither" else "saved"
     assert asked.status_code == 200 and asked.json() == {"change": expected, "cleared": False}, asked.text
-    _private_words_absent(asked)
+    cleared = _ask(c, AMEND, clear=True)
+    assert cleared.status_code == 200 and cleared.json() == {"change": expected, "cleared": True}, cleared.text
+    _private_words_absent(asked, cleared)
+
+
+def test_the_held_exit_still_refuses_someone_who_may_not_amend_the_check():
+    c, db, actor, _ = _held(AMEND, AMENDMENT)
+    check = next(r for r in db.horse_daily_check_logs.rows if r["id"] == "check")
+    check.update(amended_at="2026-12-20T07:05:00Z", last_amend_client_write_id="amend-one")
+    actor.update(role="groom")   # no longer management, and the check is someone else's
+    asked = _ask(c, AMEND)
+    assert asked.status_code == 404 and asked.json()["detail"]["code"] == "recovery_denied", asked.text
 
 
 def test_the_exit_is_only_for_a_daily_check_draft_that_holds_a_command():
@@ -152,7 +185,8 @@ def test_the_exit_is_only_for_a_daily_check_draft_that_holds_a_command():
     db.horses.rows.append({"id": "horse", "barn_id": "barn"})
     assert _ask(c).status_code == 404   # no draft
     opened = open_draft(c, **NEW)
-    assert put(c, opened, encrypted(opened, {"check_type": "general", "status": "ok", "notes": "typed"})).status_code == 200
+    typed = {"check_type": "general", "status": "ok", "notes": "typed"}
+    assert put(c, opened, encrypted(opened, typed)).status_code == 200
     plain = _ask(c)
     assert plain.status_code == 409 and plain.json()["detail"]["code"] == "held_check_not_held", plain.text
     assert _ask(c, clear=True).status_code == 409

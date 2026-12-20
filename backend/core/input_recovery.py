@@ -477,7 +477,7 @@ async def _check_experience(db, user, horse_id, kind):
             fail(403, "recovery_denied", "This recovery context is unavailable.")
 
 
-async def authorize(db, user, context, *, allow_historical_ai=False):
+async def authorize(db, user, context, *, allow_historical_ai=False, allow_changed_source=False):
     """Rechecked before every key release, snapshot read/write and discard."""
     adapter = context["adapter"]
     if adapter not in FIELDS:
@@ -613,8 +613,11 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             from core.barn_scope import is_barn_management
             if not check or not (is_barn_management(user) or check.get("checked_by_user_id") == user["id"]):
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
-            if (check.get("amended_at") or "original") != context.get("source_version"):
-                fail(409, "recovery_source_changed", "This check changed. Review the current record before restoring edits.")
+            # The held-save exit asks by the context its drawer opened, the check as it was then: an amendment it holds
+            # changes the check once it applies (RecoveryStore._held_check), so it may ask after the check changed.
+            if not allow_changed_source and (check.get("amended_at") or "original") != context.get("source_version"):
+                fail(409, "recovery_source_changed",
+                     "This check changed. Review the current record before restoring edits.")
             await _check_experience(db, user, subject, check.get("check_type"))
         elif role not in _daily_check_roles():
             fail(403, "recovery_denied", "This recovery context is unavailable.")
@@ -1015,7 +1018,7 @@ class RecoveryStore:
         _, keys, _ = configuration()
         if context.get("adapter") not in (CARE_PLAN_CHANGE, CARE_DAILY_CHECK):
             fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
-        await authorize(self.db, user, context)
+        await authorize(self.db, user, context, allow_changed_source=context["adapter"] == CARE_DAILY_CHECK)
         _, scope_key = self._scope(user, context)
         row = await self.rows.find_one({"scope_key": scope_key, "state": "active"})
         if row is None:
@@ -1083,9 +1086,10 @@ class RecoveryStore:
         queued command, hands it to the device's write queue, then completes the draft. A tab closed in between leaves
         the draft holding a command the queue may already have sent and retired, so Record check is refused and the
         draft cannot be deleted. What is known of it, from this barn's records and this person's own: ``saved`` where
-        their check with the command's id is on the ledger, its amendment is recorded on the check, or staff wrote it
-        from the duplicate review; ``not_confirmed`` while it is held for that review, or where the review names a check
-        that is not here; otherwise ``not_saved``. It reads only; nothing is recorded."""
+        their check with the command's id is on the ledger (staff writing it from the duplicate review records it so,
+        routes/sync_conflicts._write_held_daily_check) or its amendment is recorded on the check; ``not_confirmed``
+        where it went to that review and is not on the ledger (still held, the existing record kept, or the check it
+        wrote is not here); otherwise ``not_saved``: not on the ledger now. It reads only; nothing is recorded."""
         command = snapshot.get("submission") if isinstance(snapshot, dict) else None
         if not isinstance(command, dict) or not isinstance(command.get("id"), str) or not command["id"]:
             fail(409, "held_check_not_held", "This check holds no sent action. Open the form to continue.")
@@ -1106,15 +1110,8 @@ class RecoveryStore:
         from core import field_reliability as fr
         review = await self.db[fr.SYNC_CONFLICTS].find_one(
             {"barn_id": barn, "kind": "daily_check", "incoming_client_write_id": command_id,
-             "queued_by_user_id": user["id"]}, {"_id": 0, "status": 1, "decision": 1, "written_id": 1})
-        if review is None or review.get("decision") == "keep_existing":
-            return "not_saved"
-        if review.get("status") == "open":
-            return "not_confirmed"
-        written = review.get("written_id")
-        if isinstance(written, str) and written and await checks.find_one({"id": written, "barn_id": barn}, {"_id": 1}):
-            return "saved"
-        return "not_confirmed"
+             "queued_by_user_id": user["id"]}, {"_id": 1})
+        return "not_saved" if review is None else "not_confirmed"
 
     async def _held_change(self, user, row, held):
         """What is known of the held save's change (the lead's ruling on 6c169ce1, #1888, comment 7635444671).

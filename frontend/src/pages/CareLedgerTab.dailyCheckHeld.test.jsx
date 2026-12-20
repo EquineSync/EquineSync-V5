@@ -5,7 +5,8 @@
 import React from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "staff", barn_id: "barn", role: "barn_manager" } }) }));
+jest.mock("../context/AuthContext", () => ({
+  useAuth: () => ({ user: { id: "staff", barn_id: "barn", role: "barn_manager" } }) }));
 jest.mock("../lib/api", () => ({ api: { post: jest.fn(), get: jest.fn() } }));
 jest.mock("../lib/writeQueue", () => ({ enqueue: jest.fn(), subscribe: () => () => {}, retired: jest.fn(),
   SUBMISSION_RETIRED: "submission_retired" }));
@@ -24,12 +25,15 @@ const HELD = { check_type: "general", status: "ok", notes: "Hay net checked", su
   submission: COMMAND };
 const CONTEXT = { adapter: "care_daily_check", subject_id: "horse", record_id: null,
   source_version: "check_type:general" };
-const SENT_ALREADY = "This check was already sent or dismissed on this device, so Record check can't send it again. "
-  + "Check whether it is on the ledger.";
+const sentAlready = (button = "Record check") => "This check was already sent or dismissed on this device, so "
+  + `${button} can't send it again. Check whether it is on the ledger.`;
+const SENT_ALREADY = sentAlready();
+const USE_THE_EXIT = "Use Check recorded check to see whether this check is on the ledger.";
 const ANSWERS = {
   saved: "Saved: this check is on the ledger. Clearing the held check keeps it.",
-  not_saved: "Not saved: this check is not on the ledger. Clearing the held check discards it; you can record it again.",
-  not_confirmed: "Not confirmed: this check is held for staff review as a possible duplicate, or its outcome isn't "
+  not_saved: "Not saved: this check is not on the ledger. Clearing the held check discards it; you can record it "
+    + "again.",
+  not_confirmed: "Not confirmed: this check went to staff review as a possible duplicate, or its outcome isn't "
     + "known. Check the ledger before recording it again. Clearing the held check leaves the ledger as it is.",
 };
 const CLEARED = {
@@ -82,7 +86,8 @@ test("Record check refused by the queue as already sent or dismissed offers the 
   expect(recovery.complete).not.toHaveBeenCalled();
 });
 
-test.each(Object.keys(ANSWERS))("Check recorded check answers %s and leaves the held check as it is", async (change) => {
+test.each(Object.keys(ANSWERS))("Check recorded check answers %s and leaves the held check as it is",
+  async (change) => {
   retired.mockReturnValue(true);
   api.post.mockResolvedValue({ data: { change, cleared: false } });
   const onSaved = jest.fn();
@@ -132,22 +137,70 @@ test("an answer that is not one of the three is not trusted, and nothing is clea
 
 test("a refused check keeps the held check and says to try again", async () => {
   retired.mockReturnValue(true);
-  api.post.mockRejectedValue(Object.assign(new Error("Request failed with status code 503"), { response: { status: 503 } }));
+  api.post.mockRejectedValue(Object.assign(new Error("Request failed with status code 503"),
+    { response: { status: 503 } }));
   await drawer();
   await userEvent.click(screen.getByRole("button", { name: "Check recorded check" }));
   expect(await screen.findByText("The held check could not be checked. Try again.")).toBeInTheDocument();
   expect(lastOptions().value.submission).toEqual(COMMAND);
 });
 
+const AMEND_CHECK = { id: "check", check_type: "water", status: "needs_attention", amended_at: "2026-12-19T10:00:00Z",
+  notes: "Trough low", payload: { water: { level: "low" } } };
+const AMEND_HELD = { ...HELD, check_type: "water", submission: { ...COMMAND, kind: "daily_check_amend",
+  path: "/horse-ledger/horse/daily-checks/check" } };
 test("an amendment's exit asks by the amendment's own context", async () => {
   retired.mockReturnValue(true);
   api.post.mockResolvedValue({ data: { change: "not_saved", cleared: false } });
-  const check = { id: "check", check_type: "water", status: "ok", amended_at: "2026-12-19T10:00:00Z", notes: "" };
-  render(<DailyCheckDrawer horseId="horse" mode="amend" check={check} onClose={jest.fn()} onSaved={jest.fn()} />);
-  await act(async () => { lastOptions().onRestore({ ...HELD, check_type: "water",
-    submission: { ...COMMAND, kind: "daily_check_amend", path: "/horse-ledger/horse/daily-checks/check" } }); });
+  render(<DailyCheckDrawer horseId="horse" mode="amend" check={AMEND_CHECK} onClose={jest.fn()} onSaved={jest.fn()} />);
+  await act(async () => { lastOptions().onRestore(AMEND_HELD); });
   await userEvent.click(screen.getByRole("button", { name: "Check recorded check" }));
   await screen.findByText(ANSWERS.not_saved);
   expect(api.post).toHaveBeenCalledWith("/recovery-drafts/held-save", { adapter: "care_daily_check",
     subject_id: "horse", record_id: "check", source_version: "2026-12-19T10:00:00Z", clear: false });
+});
+
+// The review of b3144825: what the drawer says and does around the exit.
+test("an amendment's held check names its own button, Save amendment", async () => {
+  retired.mockReturnValue(true);
+  render(<DailyCheckDrawer horseId="horse" mode="amend" check={AMEND_CHECK} onClose={jest.fn()} onSaved={jest.fn()} />);
+  await act(async () => { lastOptions().onRestore(AMEND_HELD); });
+  expect(screen.getByText(sentAlready("Save amendment"))).toBeInTheDocument();
+});
+
+test("Record check while the check is held sends nothing again and points to the exit", async () => {
+  retired.mockReturnValue(true);
+  await drawer();
+  await userEvent.click(screen.getByRole("button", { name: "Record check" }));
+  expect(await screen.findByText(USE_THE_EXIT)).toBeInTheDocument();
+  expect(recovery.preserve).not.toHaveBeenCalled();
+  expect(enqueue).not.toHaveBeenCalled();
+});
+
+test("after a clear, Record check's earlier refusal is no longer shown", async () => {
+  enqueue.mockImplementation(() => { throw Object.assign(new Error("This submission was already completed or "
+    + "dismissed. Review its recorded outcome before making a new command."), { code: "submission_retired" }); });
+  api.post.mockResolvedValueOnce({ data: { change: "not_saved", cleared: false } })
+    .mockResolvedValueOnce({ data: { change: "not_saved", cleared: true } });
+  await drawer();
+  await userEvent.click(screen.getByRole("button", { name: "Record check" }));
+  expect(await screen.findByText(/already completed or dismissed/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Check recorded check" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Clear held check" }));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(CLEARED.not_saved));
+  expect(screen.queryByText(/already completed or dismissed/)).toBeNull();
+});
+
+test("after a clear, an amendment's form opens again from the check as it is", async () => {
+  retired.mockReturnValue(true);
+  api.post.mockResolvedValueOnce({ data: { change: "not_saved", cleared: false } })
+    .mockResolvedValueOnce({ data: { change: "not_saved", cleared: true } });
+  render(<DailyCheckDrawer horseId="horse" mode="amend" check={AMEND_CHECK} onClose={jest.fn()} onSaved={jest.fn()} />);
+  await act(async () => { lastOptions().onRestore({ ...AMEND_HELD, notes: "Typed then", payload: {
+    water: { level: "full" } } }); });
+  await userEvent.click(screen.getByRole("button", { name: "Check recorded check" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Clear held check" }));
+  await waitFor(() => expect(lastOptions().value.submission).toBeNull());
+  expect(lastOptions().value.notes).toBe("Trough low");
+  expect(lastOptions().value.payload.water).toEqual({ level: "low" });
 });

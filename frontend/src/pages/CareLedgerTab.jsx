@@ -1641,13 +1641,14 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
 // On amend, only `status` / `notes` / `payload` go through.
 // ---------------------------------------------------------------------
 // The held check's words (#1700, the lead's word 7883259487), as #1888's held-save exit words its three answers.
-const HELD_CHECK_SENT_ALREADY = "This check was already sent or dismissed on this device, so Record check can't "
-  + "send it again. Check whether it is on the ledger.";
+const heldCheckSentAlready = (button) => `This check was already sent or dismissed on this device, so ${button} `
+  + "can't send it again. Check whether it is on the ledger.";
+const HELD_CHECK_USE_EXIT = "Use Check recorded check to see whether this check is on the ledger.";
 const HELD_CHECK_ANSWERS = {
   saved: "Saved: this check is on the ledger. Clearing the held check keeps it.",
   not_saved: "Not saved: this check is not on the ledger. Clearing the held check discards it; you can record it "
     + "again.",
-  not_confirmed: "Not confirmed: this check is held for staff review as a possible duplicate, or its outcome isn't "
+  not_confirmed: "Not confirmed: this check went to staff review as a possible duplicate, or its outcome isn't "
     + "known. Check the ledger before recording it again. Clearing the held check leaves the ledger as it is.",
 };
 const HELD_CHECK_CLEARED = {
@@ -1667,7 +1668,8 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
   const [checkType] = useState(seedType);
   const [status,  setStatus]  = useState(seedStatus);
   const [notes,   setNotes]   = useState(seedNotes);
-  const [payload, setPayload] = useState(() => {
+  // The form's payload as it opens: an amendment's from the check it amends.
+  const seedPayload = () => {
     const seed = isAmend ? (check?.payload || {}) : {};
     return {
       hay_net:    seed.hay_net    || {},
@@ -1677,7 +1679,8 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
       bedding:    seed.bedding    || {},
       general:    seed.general    || {},
     };
-  });
+  };
+  const [payload, setPayload] = useState(seedPayload);
   const [saving, setSaving] = useState(false);
   const [error,  setError]  = useState(null);
   const [submissionId, setSubmissionId] = useState(null);
@@ -1692,8 +1695,7 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
   const draftContext = { adapter: "care_daily_check", subject_id: horseId, record_id: isAmend ? check?.id : null,
     source_version: isAmend ? (check?.amended_at || "original") : `check_type:${seedType}` };
   const resetForm = () => {
-    setStatus(seedStatus); setNotes(seedNotes);
-    setPayload({ hay_net: {}, hay_access: {}, water: {}, feed: {}, bedding: {}, general: {} });
+    setStatus(seedStatus); setNotes(seedNotes); setPayload(seedPayload());
     setSubmission(null); setSubmissionId(null);
   };
   const recovery = useProtectedDraft({ adapter: draftContext.adapter, subjectId: horseId,
@@ -1714,7 +1716,7 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
       if (!HELD_CHECK_ANSWERS[data?.change] || typeof data?.cleared !== "boolean") throw new Error("unanswered");
       if (!data.cleared) { setHeldAnswer(data.change); return; }
       // Cleared on the server: the draft reopens empty, and so does the form.
-      setRecoveryEpoch((n) => n + 1); resetForm(); setSentAlready(false); setHeldAnswer(null);
+      setRecoveryEpoch((n) => n + 1); resetForm(); setSentAlready(false); setHeldAnswer(null); setError(null);
       toast.success(HELD_CHECK_CLEARED[data.change]);
       if (data.change === "saved") onSaved();
     } catch (failure) {
@@ -1841,6 +1843,8 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
   // its client id, and a same-window duplicate is held for review rather
   // than written twice. A 4xx stays visible with its reason.
   const save = async () => {
+    // A command this device already sent or dismissed can't be sent again; the Held check region is the way on.
+    if (sentAlready) { setError(HELD_CHECK_USE_EXIT); return false; }
     setError(null); setSaving(true);
     try {
       let command = submission;
@@ -1864,7 +1868,7 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
       onSaved();
       return true;
     } catch (e) {
-      if (e?.code === SUBMISSION_RETIRED) setSentAlready(true);
+      if (e?.code && e.code === SUBMISSION_RETIRED) setSentAlready(true);
       setError(e?.message || "Could not queue the daily check.");
       return false;
     } finally { setSaving(false); }
@@ -1886,7 +1890,7 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
         <div role="region" aria-labelledby="daily-check-held-title" data-testid="daily-check-held"
           className="rounded-lg border border-equine-hairline p-3 mb-3 text-sm">
           <div id="daily-check-held-title" className="label-eyebrow mb-1">Held check</div>
-          <p className="text-equine-ink">{HELD_CHECK_SENT_ALREADY}</p>
+          <p className="text-equine-ink">{heldCheckSentAlready(isAmend ? "Save amendment" : "Record check")}</p>
           {/* Always there and empty until an answer, so a screen reader announces the answer written into it. */}
           <p role="status" className={heldAnswer ? "text-equine-ink mt-2" : undefined}>
             {heldAnswer ? HELD_CHECK_ANSWERS[heldAnswer] : ""}
