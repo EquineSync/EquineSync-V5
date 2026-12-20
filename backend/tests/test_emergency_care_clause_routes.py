@@ -691,6 +691,21 @@ def test_a_manager_working_in_another_barn_through_the_switcher_isnt_asked_about
     assert _waiting(client, world["mgr"]) == []
 
 
+def test_a_membership_read_that_fails_is_raised_never_read_as_none(client, world, monkeypatch):
+    """Nobody is asked about a barn they manage because the memberships couldn't be read."""
+    from core import active_barn
+    _save(client, world["mgr"])
+
+    async def unreadable(db, user, *, strict=False):
+        if strict:
+            raise RuntimeError("memberships unreadable")
+        return []
+
+    monkeypatch.setattr(active_barn, "_other_memberships", unreadable)
+    with pytest.raises(RuntimeError, match="memberships unreadable"):
+        client.get("/api/emergency-care-clause/to-approve", headers=world["owner"])
+
+
 def test_the_deletion_page_says_approvals_and_saved_versions_are_kept():
     from core.account_lifecycle import DELETION_PREVIEW
     kept = next(s for s in DELETION_PREVIEW if s["kind"] == "kept")["items"]
