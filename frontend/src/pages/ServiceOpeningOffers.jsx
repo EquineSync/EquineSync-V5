@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { api } from "../lib/api";
 import { refusalWords } from "../lib/refusalWords";
@@ -22,21 +22,31 @@ const writeCopy = {
 };
 
 // The steps an accepted place still waits on (core/service_openings._required_steps), in words.
-const stepLabels = new Map([["agreement", "Agreement to sign"], ["guardian", "Guardian to confirm"], ["payer", "Payer to set up"]]);
+// The guardian step stays until someone confirms it isn't needed, as for a rider whose adulthood isn't recorded.
+const stepLabels = new Map([["agreement", "Agreement to sign"], ["guardian", "Guardian or adult age to confirm"],
+  ["payer", "Payer to set up"]]);
 
-// Live while the server said so, counted down from the read on this page's own timer, which a device clock set wrong
-// does not move. secondsLeft is null for an offer with no deadline; an older server sends none, and the deadline is
-// then read against this device's clock.
-function isLiveOffer(row, readAt) {
+// Live while the server said so, counted down from the moment the read was sent. Two clocks count: the page's own
+// timer, which a device clock set wrong does not move but which can stop while the device sleeps, and the device clock,
+// which keeps counting through sleep and is only compared with itself. Whichever has run further decides, so a wrong
+// clock or a sleep can only end an offer early here, never late; the server checks the deadline again on every write.
+// secondsLeft is null for an offer with no deadline; an older server sends none, and the deadline is then read
+// against this device's clock.
+function isLiveOffer(row, read) {
   if (row.state !== "offered") return false;
   if (row.secondsLeft === null) return true;
-  if (typeof row.secondsLeft === "number") return performance.now() - readAt < row.secondsLeft * 1000;
+  if (typeof row.secondsLeft === "number") {
+    return Math.max(performance.now() - read.timer, Date.now() - read.clock) < row.secondsLeft * 1000;
+  }
   return !row.deadline || Date.parse(row.deadline) > Date.now();
 }
 
 const deadlineFormat = new Intl.DateTimeFormat(undefined, {
   year: "numeric", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short",
 });
+
+const lapsedWords = { answer: "Refresh offers to check whether this offer can still be answered.",
+  withdraw: "Refresh offers to check whether this offer is still live." };
 
 export default function ServiceOpeningOffers({ opening, onWritingChange, onAvailability }) {
   const { barnId, requestConfig, capture, locked } = useOperationalContext();
@@ -54,7 +64,19 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
   const title = useRef(null);
   const writing = useRef(false);
   const generation = useRef(0);
-  const readAt = useRef(0);
+  const readAt = useRef({ timer: 0, clock: 0 });
+  // One question at a time: its Confirm takes focus, and Cancel gives it back to the button that asked.
+  const questionId = useId();
+  const confirmButton = useRef(null);
+  const askers = useRef(new Map());
+  const returnTo = useRef(null);
+  const asker = key => node => { if (node) askers.current.set(key, node); else askers.current.delete(key); };
+  useEffect(() => {
+    if (answering || withdrawalId) { confirmButton.current?.focus(); return; }
+    const back = returnTo.current;
+    returnTo.current = null;
+    if (back) askers.current.get(back)?.focus();
+  }, [answering, withdrawalId]);
 
   const load = useCallback(async () => {
     const current = capture();
@@ -70,6 +92,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     setMessage("");
     setDetail(null);
     try {
+      const sent = { timer: performance.now(), clock: Date.now() };
       const { data } = await api.get(path, requestConfig);
       if (!accepts()) return;
       if (data?.id !== id || data.barn_id !== barnId || data.service !== service ||
@@ -78,7 +101,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
           !Array.isArray(data.queue) || !Array.isArray(data.others)) {
         throw new Error("Unexpected opening detail");
       }
-      readAt.current = performance.now();
+      readAt.current = sent;
       setDetail({
         open: data.status === "open", held: data.places_held, free: data.places_free,
         waiting: data.queue.map(row => contact(row, id, "waiting")),
@@ -136,12 +159,32 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     return record(target.id, "offer", body, "offered");
   }
 
+  // Asking checks the offer is still live, as confirming does: the panel has no timer, so an offer that lapsed while
+  // it was open still shows its buttons until one is used.
+  function ask(row, question) {
+    setAnswering(null);
+    setWithdrawalId(null);
+    if (!isLiveOffer(row, readAt.current)) {
+      setMessage(lapsedWords[question === "withdraw" ? "withdraw" : "answer"]);
+      return;
+    }
+    setMessage("");
+    if (question === "withdraw") setWithdrawalId(row.id);
+    else setAnswering({ id: row.id, accepted: question === "accept" });
+  }
+
+  function cancel(key) {
+    returnTo.current = key;
+    setAnswering(null);
+    setWithdrawalId(null);
+  }
+
   function answer(row) {
     if (answering?.id !== row.id) return;
     const { accepted } = answering;
     if (!isLiveOffer(row, readAt.current) || (accepted && !detail?.open)) {
       setAnswering(null);
-      setMessage("Refresh offers to check whether this offer can still be answered.");
+      setMessage(lapsedWords.answer);
       return;
     }
     return record(row.id, "answer", { accepted }, accepted ? "accepted_pending_steps" : "declined");
@@ -151,7 +194,7 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
     if (withdrawalId !== row.id) return;
     if (!isLiveOffer(row, readAt.current)) {
       setWithdrawalId(null);
-      setMessage("Refresh offers to check whether this offer is still live.");
+      setMessage(lapsedWords.withdraw);
       return;
     }
     return record(row.id, "withdraw-offer", {}, "waiting");
@@ -245,32 +288,35 @@ export default function ServiceOpeningOffers({ opening, onWritingChange, onAvail
                     <div className="flex flex-wrap gap-2">
                       {answering?.id === row.id ? (
                         <>
-                          <p>{answering.accepted
+                          <p id={questionId}>{answering.accepted
                             ? `Record that ${row.name} accepted this place?`
-                            : `Record that ${row.name} declined this place? The place is released.`}</p>
-                          <button type="button" className="btn-primary" onClick={() => answer(row)}>
+                            : `Record that ${row.name} declined this place? The place is released, and a decline can't be undone.`}</p>
+                          <button type="button" className="btn-primary" ref={confirmButton} aria-describedby={questionId}
+                            onClick={() => answer(row)}>
                             {answering.accepted ? "Confirm Acceptance" : "Confirm Decline"}
                           </button>
-                          <button type="button" className="btn-secondary" onClick={() => setAnswering(null)}>Cancel</button>
+                          <button type="button" className="btn-secondary"
+                            onClick={() => cancel((answering.accepted ? "accept:" : "decline:") + row.id)}>Cancel</button>
                         </>
                       ) : withdrawalId !== row.id && (
                         <>
                           {detail.open && (
-                            <button type="button" className="btn-secondary" onClick={() => { setAnswering({ id: row.id, accepted: true }); setMessage(""); }}
+                            <button type="button" className="btn-secondary" ref={asker("accept:" + row.id)} onClick={() => ask(row, "accept")}
                               aria-label={`Record acceptance for ${row.name}`}>Record acceptance</button>
                           )}
-                          <button type="button" className="btn-secondary" onClick={() => { setAnswering({ id: row.id, accepted: false }); setMessage(""); }}
+                          <button type="button" className="btn-secondary" ref={asker("decline:" + row.id)} onClick={() => ask(row, "decline")}
                             aria-label={`Record decline for ${row.name}`}>Record decline</button>
                         </>
                       )}
                       {answering?.id === row.id ? null : withdrawalId === row.id ? (
                         <>
-                          <p>Withdraw the offer for {row.name} and return this contact to the waiting queue?</p>
-                          <button type="button" className="btn-primary" onClick={() => withdraw(row)}>Confirm withdrawal</button>
-                          <button type="button" className="btn-secondary" onClick={() => setWithdrawalId(null)}>Cancel</button>
+                          <p id={questionId}>Withdraw the offer for {row.name} and return this contact to the waiting queue?</p>
+                          <button type="button" className="btn-primary" ref={confirmButton} aria-describedby={questionId}
+                            onClick={() => withdraw(row)}>Confirm withdrawal</button>
+                          <button type="button" className="btn-secondary" onClick={() => cancel("withdraw:" + row.id)}>Cancel</button>
                         </>
                       ) : (
-                        <button type="button" className="btn-secondary" onClick={() => { setWithdrawalId(row.id); setAnswering(null); }}
+                        <button type="button" className="btn-secondary" ref={asker("withdraw:" + row.id)} onClick={() => ask(row, "withdraw")}
                           aria-label={`Withdraw offer for ${row.name}`}>Withdraw offer</button>
                       )}
                     </div>

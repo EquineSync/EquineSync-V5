@@ -355,7 +355,7 @@ def test_a_live_offer_says_how_long_it_has_left_on_the_servers_clock(client, iso
     deadline = datetime(2030, 6, 12, 12, tzinfo=timezone.utc)
     now = deadline - timedelta(seconds=90)
     monkeypatch.setattr(so, "_now", lambda: now)
-    oid = opening(client, capacity=3).json()["id"]
+    oid = opening(client, capacity=4).json()["id"]
     # One waiting interest at a time: with the clock held still, the queue's first-come order can't tell them apart.
     timed = interest(client, oid).json()["id"]
     assert offer(client, oid, timed, deadline=deadline.isoformat()).json()["offer_seconds_left"] == 90
@@ -363,9 +363,13 @@ def test_a_live_offer_says_how_long_it_has_left_on_the_servers_clock(client, iso
     assert offer(client, oid, open_ended).json()["offer_seconds_left"] is None
     lapsing = interest(client, oid).json()["id"]
     assert offer(client, oid, lapsing, deadline=(now + timedelta(seconds=30)).isoformat()).status_code == 200
+    days_away = interest(client, oid).json()["id"]   # more than a day: every second counts, not only the day's
+    assert offer(client, oid, days_away, deadline=(deadline + timedelta(days=2)).isoformat()).json()["offer_seconds_left"] \
+        == 2 * 86400 + 90
 
     now = now + timedelta(seconds=60)
     rows = {row["id"]: row for row in client.get(f"/api/service-openings/{oid}", headers=MGR()).json()["others"]}
     assert (rows[timed]["state"], rows[timed]["offer_seconds_left"]) == ("offered", 30)
     assert (rows[open_ended]["state"], rows[open_ended]["offer_seconds_left"]) == ("offered", None)
     assert (rows[lapsing]["state"], rows[lapsing]["offer_seconds_left"]) == ("expired", None)
+    assert (rows[days_away]["state"], rows[days_away]["offer_seconds_left"]) == ("offered", 2 * 86400 + 30)
