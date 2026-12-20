@@ -7,11 +7,11 @@ export const PRESS = {
   eyebrow: "Press",
   headline: "EquineSync. Every Horse. Every Task. In Sync.",
   oneLine:
-    "EquineSync is one shared record for everyone who cares for a horse: owners, riders, barns, trainers, vets and farriers.",
+    "EquineSync is the operating system for the life of a horse, shared by everyone who cares for it: owners, riders, barns, trainers, vets and farriers.",
   whatItIs: {
     title: "What It Is",
     text:
-      "EquineSync keeps one record of what was planned, what was done and what changed for every horse. The barn records the day's work once, and the owner's view is drawn from that same entry. Trainers run lessons, training and shows from it. Vets and farriers see only the horses shared with them, and their orders stay in their words. It runs on iPhone, iPad, Android and the web, and it works in the barn with no signal.",
+      "EquineSync is the operating system for the life of a horse. It brings the horse's care, training, health records, barn operations, billing and history into one place, shared by everyone in the horse's circle: owners, riders, barns, trainers, vets and farriers. Each person sees what they need, the barn's work is recorded once, and the horse's story follows it from barn to barn and owner to owner. It runs on iPhone, iPad, Android and the web, and it works in the barn with no signal.",
   },
   apart: {
     title: "What Sets It Apart",
@@ -30,7 +30,7 @@ export const PRESS = {
   about: {
     title: "About EquineSync",
     text:
-      "EquineSync is one shared record for everyone who cares for a horse. Barns, owners, riders, trainers, vets and farriers record and read the same care history, on iPhone, iPad, Android and the web, even where the barn has no signal. Built by horse owners for the people who care for horses. www.equine-sync.com",
+      "EquineSync is the operating system for the life of a horse. Barns, owners, riders, trainers, vets and farriers run the horse's care, training, barn and business in one place, on iPhone, iPad, Android and the web, even where the barn has no signal. Built by horse owners for the people who care for horses. www.equine-sync.com",
   },
   // Founding year and city: the founder, 20 Dec 2026.
   facts: { title: "Fast Facts", text: "Website www.equine-sync.com · Founded 2026 · Based in Kansas City, MO" },
