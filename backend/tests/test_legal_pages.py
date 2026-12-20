@@ -189,16 +189,21 @@ def test_the_privacy_policy_describes_the_ai_assistant_as_built():
     for number, needle in (
             (2, "Questions to the in-app AI assistant, where it is turned on: what you type in its chat, sent to its AI "
                 "provider with the records it reads to answer you. The conversation itself is not kept (see section 9)."),
-            (3, "answers your questions from the records your account can already open, read with the same access checks "
-                "as the app's own screens. It does not change, save, send or delete anything."),
-            (3, "Young riders' records are left out, and their names replaced, before anything reaches the AI provider"),
+            (3, "answers your questions from records your account can already open, read with the same access checks as "
+                "the app's own screens: today, a horse's feed plan and the lessons on a given day."),
+            (3, "It does not change, send or delete your records; all it keeps is the daily count of questions and any "
+                "answer you choose to report (section 9)."),
+            (3, "Young riders' records are left out, and the names we hold for them replaced, before anything reaches the "
+                "AI provider"),
             (4, "Anthropic (the in-app AI assistant's answers, where it is turned on; under zero data retention it does "
                 "not keep what we send, and no training on your data)"),
             (8, "The in-app AI assistant is not offered to any account the platform records as under 18 or to guardians, and "
-                "young riders' records are left out, and their names replaced, before anything reaches its AI provider"),
+                "young riders' records are left out, and the names we hold for them replaced, before anything reaches "
+                "its AI provider"),
             (9, "The in-app AI assistant keeps no conversation"),
             (9, "only EquineSync platform staff can read it, and each reading is recorded"),
-            (9, "Both are in your data export and are deleted when you delete your account.")):
+            (9, "a barn's counts stay with the barn. Your reports and your own counts are in your data export and are "
+                "deleted when you delete your account.")):
         assert needle in section(number), (number, needle)
 
     # Who it is offered to is the access rule's list: a role added there is a role the page must name.
@@ -207,8 +212,17 @@ def test_the_privacy_policy_describes_the_ai_assistant_as_built():
     assert ("It is offered to barn owners, managers, facility admins, trainers and service providers, and to horse "
             "owners whose recorded date of birth shows they are adults. It is not offered to riders, working students, "
             "grooms, guardians, or any account the platform records as under 18.") in section(3)
-    # "Changes nothing" holds while every tool only reads; a tool that writes changes section 3 first.
-    assert tools.TOOLS and all(tool.method == "GET" for tool in tools.TOOLS)
+    # Section 3 names what the tools read, and that they change no record: a new tool, or one that writes, changes it.
+    assert [tool.name for tool in tools.TOOLS] == ["horse_feed", "lessons_on_day"], "name what a new tool reads"
+    assert all(tool.method == "GET" for tool in tools.TOOLS)
+    # The export and the deletion of an account carry a person's reports and own counts, by user_id. Read as text:
+    # importing core.account_lifecycle reaches for the database, and this file stays a static check.
+    lifecycle = (BACKEND / "core" / "account_lifecycle.py").read_text(encoding="utf-8")
+    for step, collection in (("ASSISTANT_REPORTS_STEP", reports.COLLECTION),
+                             ("ASSISTANT_COUNTS_STEP", "assistant_daily_counts")):
+        assert f'{step}: "{collection}",' in lifecycle and f'{step}: "user_id"' in lifecycle, step
+        assert f"await db.{collection}.delete_many({{\"user_id\": uid}})" in lifecycle, collection
+        assert f"db[{'reports' if 'REPORTS' in step else 'counters'}.COLLECTION].find(" in lifecycle, collection
     # Reports are read by platform staff, never by a barn's own people.
     assert not set(reports.STAFF_ROLES) & access.ROLES
 
@@ -228,7 +242,8 @@ def test_the_privacy_policy_describes_the_ai_assistant_as_built():
 
     # The processor is in the register the page points to.
     register = (ROOT / "docs" / "SERVICE_PROVIDER_REGISTER.md").read_text(encoding="utf-8")
-    assert "| Anthropic |" in register and "zero data retention on the account, and no training" in register
+    row = next(line for line in register.splitlines() if line.startswith("| Anthropic |"))
+    assert "the records its tools read" in row and "zero data retention on the account, and no training" in row
 
 
 def test_a_new_version_reminds_people_who_agreed_to_an_earlier_one_and_never_holds_them(monkeypatch):
