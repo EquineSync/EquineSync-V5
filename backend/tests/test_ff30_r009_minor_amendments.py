@@ -846,10 +846,8 @@ def test_a_refused_send_of_a_guardian_draft_looks_for_its_unconfirmed_copies_fir
         template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
         await texts.add_version(db, template=template, text=NEWER + "3. New.\n", created_by="mgr",
                                 expected_latest_version=2)
-        if found:
-            attempt = copies[0]["docusign_send"]["uncertain"][0]["attempt_id"]
-            ds.existing = [{"envelope_id": "env-first-attempt", "status": "sent", "attempt_id": attempt,
-                            "created": "2026-12-15T09:00:00Z"}]
+        if found:   # only this copy's (CodeRabbit's review 6422230838 on #2117: a lookup is by the copy's own id)
+            found_at_docusign(ds, copies[0], "env-first-attempt")
         created = len(ds.created)
         r = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
         assert len(ds.created) == created   # nothing new was posted
@@ -859,12 +857,16 @@ def test_a_refused_send_of_a_guardian_draft_looks_for_its_unconfirmed_copies_fir
             assert r.status_code == 200, r.text
             assert after[copies[0]["id"]]["provider_envelope_id"] == "env-first-attempt", after
             assert after[copies[0]["id"]]["docusign_send"]["uncertain"] == [], after
-            # Its guardian hears of it under the draft's name: refused before any copy went, no title was read for
-            # the send, and the notice read "None: sent to each guardian".
+            # The other copy isn't at DocuSign: its attempt is settled, with nothing recorded.
+            assert not after[copies[1]["id"]]["provider_envelope_id"], after
+            assert after[copies[1]["id"]]["docusign_send"]["uncertain"] == [], after
+            # Its guardian, and only they, hear of it under the draft's name: refused before any copy went, no title
+            # was read for the send, and the notice read "None: sent to each guardian".
             draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0, "display_name": 1})
             told = await db.notifications.find({"event_type": "document_request.guardian_copies_sent",
-                                                "event_id": new_id}, {"_id": 0, "title": 1}).to_list(None)
-            assert told and {n["title"] for n in told} == {f"{draft['display_name']}: sent to each guardian"}, told
+                                                "event_id": new_id}, {"_id": 0, "title": 1, "user_id": 1}).to_list(None)
+            assert [n["user_id"] for n in told] == [copies[0]["guardian_user_id"]], told
+            assert {n["title"] for n in told} == {f"{draft['display_name']}: sent to each guardian"}, told
         else:
             # Answered as it was raised, with what it carries (REFUSED_BEFORE_SEND in the amendments tests).
             detail = r.json()["detail"]
@@ -891,17 +893,18 @@ def test_a_guardian_withheld_since_the_first_attempt_isnt_told_when_their_copy_i
         template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
         await texts.add_version(db, template=template, text=NEWER + "3. New.\n", created_by="mgr",
                                 expected_latest_version=2)
-        attempt = copies[0]["docusign_send"]["uncertain"][0]["attempt_id"]
-        ds.existing = [{"envelope_id": "env-first-attempt", "status": "sent", "attempt_id": attempt,
-                        "created": "2026-12-15T09:00:00Z"}]
+        # Only the withheld guardian's copy is at DocuSign (CodeRabbit's review 6422230838 on #2117: a lookup is by
+        # the copy's own id, so the other copy never finds it).
+        found_at_docusign(ds, copies[0], "env-first-attempt")
         gone = copies[0]["guardian_user_id"]
         await withhold(db, gone)
         await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
         found = await db[REQUESTS].find_one({"id": copies[0]["id"]}, {"_id": 0})
         assert found["provider_envelope_id"] == "env-first-attempt", found
-        told = sorted(n["user_id"] for n in await db.notifications.find(
-            {"event_type": "document_request.guardian_copies_sent", "event_id": new_id}, {"_id": 0}).to_list(None))
-        assert told == sorted({"mom", "dad"} - {gone}), told   # the other guardian is still told
+        other = await db[REQUESTS].find_one({"id": copies[1]["id"]}, {"_id": 0})
+        assert not other["provider_envelope_id"] and other["docusign_send"]["uncertain"] == [], other
+        # Nobody is told: the copy found is a withheld guardian's, and the other copy wasn't found or sent.
+        assert await told_sent(db, new_id) == []
     minor(scenario)
 
 
