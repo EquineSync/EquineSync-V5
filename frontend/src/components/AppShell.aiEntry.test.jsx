@@ -85,7 +85,7 @@ test.each(["groom", "working_student"])("%s reaches AI Assistant from the actual
   await searchAIWithRejectedEntities(role);
   fireEvent.click(screen.getByRole("button", { name: /AI Assistant/ }));
   expect(screen.getByTestId("location")).toHaveTextContent("/ai-automation");
-  expect(screen.queryByRole("link", { name: "Manage invoices" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Manage Invoices" })).not.toBeInTheDocument();
 });
 
 test.each(["parent", "rider", "veterinarian", "farrier", "service_provider", "unknown"])("%s does not gain AI discovery", async (role) => {

@@ -31,7 +31,7 @@ export const FACILITY_ADMIN_NAVIGATION = [
       item(DASHBOARD_PATHS.facility, "Home", "dashboard", { end: true }),
       item(SETUP_ROUTE, "Setup", "sparkles"),
       item("/horses", "Horses", "horse"),
-      item("/rider-profile-links", "Rider profile links", "profile"),
+      item("/rider-profile-links", "Rider Profile Links", "profile"),
       item("/training", "Training Sessions", "training"),
       item("/owners", "Owners", "users"),
       item("/riders", "Riders", "profile"),
@@ -78,7 +78,7 @@ export const MANAGER_NAVIGATION = [
       item("/my-work", "My Tasks", "clipboard"),
       item("/horses", "Horses", "horse"),
       item("/owners", "Owners", "users"),
-      item("/rider-profile-links", "Rider profile links", "profile"),
+      item("/rider-profile-links", "Rider Profile Links", "profile"),
       item("/training", "Training Sessions", "training"),
       item("/staff", "Staff", "team"),
       item("/time-clock", "Time Clock", "tasks"),
@@ -120,7 +120,7 @@ export const TRAINER_NAVIGATION = [
       item("/today", "Today's Tasks", "tasks"),
       item("/my-work", "My Tasks", "clipboard"),
       item("/horses", "Horses", "horse"),
-      item("/rider-profile-links", "Rider profile links", "profile"),
+      item("/rider-profile-links", "Rider Profile Links", "profile"),
       item("/training", "Training Sessions", "training"),
       item("/add-people", "Add People", "users"),
       item("/horse-moves", "Move a Horse", "horse"),
@@ -154,7 +154,7 @@ export const BARN_OWNER_NAVIGATION = [
       item(DASHBOARD_PATHS.facility, "Home", "dashboard", { end: true }),
       item(SETUP_ROUTE, "Setup", "sparkles"),
       item("/horses", "Horses", "horse"),
-      item("/rider-profile-links", "Rider profile links", "profile"),
+      item("/rider-profile-links", "Rider Profile Links", "profile"),
       item("/training", "Training Sessions", "training"),
       item("/owners", "Owners", "users"),
       item("/riders", "Riders", "profile"),
@@ -263,7 +263,7 @@ export const GUARDIAN_NAVIGATION = [
       item("/barn-locations", "Barn Board", "map"),
       item(dashboardFor("guardian"), "Progress Notes", "documents"),
       // A guardian's ward's horses are on the Owner Portal too (founder C83: the guardian decides for them).
-      item("/owner-portal", "My horses", "heart"),
+      item("/owner-portal", "My Horses", "heart"),
       // Founder C104: a minor's horse is moved or transferred by their guardian's acts.
       item("/horse-moves", "Move a Horse", "horse"),
       item("/horse-transfers", "Horse Transfers", "horse"),
@@ -396,11 +396,11 @@ export const getRoleNavigation = (user) => {
   }
   if (!isMinorAccount(user)) {
     if (user?.billing_capabilities?.draft_invoices === true && !user?.billing_capabilities?.manage_invoices) {
-      nav = [...nav, { label: "Preparation", items: [item("/billing/drafts", "Invoice drafts", "billing")] }];
+      nav = [...nav, { label: "Preparation", items: [item("/billing/drafts", "Invoice Drafts", "billing")] }];
     }
     if (user?.billing_capabilities?.trainer_agreements) {
       const sectionLabel = user?.role === "trainer" ? "Program" : "Personal";
-      const agreementEntry = item("/billing/trainer-agreements", "Trainer agreements", "documents");
+      const agreementEntry = item("/billing/trainer-agreements", "Trainer Agreements", "documents");
       nav = nav.some((section) => section.label === sectionLabel)
         ? nav.map((section) => section.label === sectionLabel ? { ...section, items: [...section.items, agreementEntry] } : section)
         : [...nav, { label: sectionLabel, items: [agreementEntry] }];
@@ -409,24 +409,24 @@ export const getRoleNavigation = (user) => {
     if (personal) {
       nav = nav.map((section) => ({ ...section, items: section.items.flatMap((entry) => {
         if (["horse_owner", "parent"].includes(user?.role) && entry.label === "Billing") {
-          // The owner's requests, including arena use, stay on the Owner Portal; a guardian has "My horses" for it.
+          // The owner's requests, including arena use, stay on the Owner Portal; a guardian has "My Horses" for it.
           const portal = user?.role === "horse_owner" ? [item("/owner-portal", "Owner Portal", "requests")] : [];
           return [{ ...entry, to: "/my-bills" }, ...portal];
         }
-        return user?.billing_capabilities?.manage_invoices && entry.to === "/billing" ? [{ ...entry, label: "Manage invoices" }] : [entry];
+        return user?.billing_capabilities?.manage_invoices && entry.to === "/billing" ? [{ ...entry, label: "Manage Invoices" }] : [entry];
       }) }));
       if (!nav.some((section) => section.items.some((entry) => entry.to === "/my-bills"))) {
-        const billsEntry = item("/my-bills", "My bills", "billing");
+        const billsEntry = item("/my-bills", "My Bills", "billing");
         nav = nav.some((section) => section.label === "Personal")
           ? nav.map((section) => section.label === "Personal" ? { ...section, items: [...section.items, billsEntry] } : section)
           : [...nav, { label: "Personal", items: [billsEntry] }];
       }
     }
     if (user?.purchase_orders === true) {  // named as a purchaser here: the server sets it for this barn only
-      nav = [...nav, { label: "Purchasing", items: [item("/purchase-orders", "Purchase orders", "clipboard")] }];
+      nav = [...nav, { label: "Purchasing", items: [item("/purchase-orders", "Purchase Orders", "clipboard")] }];
     }
     if (user?.billing_capabilities?.manage_responsibilities) {
-      nav = [...nav, { label: "Billing setup", items: [item("/billing/responsibilities", "Who Pays", "billing")] }];
+      nav = [...nav, { label: "Billing Setup", items: [item("/billing/responsibilities", "Who Pays", "billing")] }];
     }
   }
   return isPlatformAdmin(user) ? [...nav, PLATFORM_RETURN_SECTION] : nav;
