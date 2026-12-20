@@ -75,7 +75,7 @@ test("each version reads in words, and an approved change is never called accept
   const items = within(list).getAllByRole("listitem").map(item => item.textContent);
   expect(items[0]).toContain("Signed agreement");
   expect(items[1]).toContain("Lapsed: its draft was voided before it was signed");
-  expect(items[2]).toContain("Lapsed: the signer declined its draft");
+  expect(items[2]).toContain("Lapsed: its draft was declined");   // nobody records who declined (the lead on #2117)
   expect(items[3]).toContain("Lapsed: its draft expired unsigned");
   expect(items[4]).toContain("Signed. Takes effect Dec 28, 2026 (proposed for Dec 24, 2026)");
   expect(items[5]).toContain("Approved, waiting for signature");
@@ -242,7 +242,7 @@ test("the form's earliest and first date is the server's day", async () => {
 
 test.each([
   ["voided", "Change 1 to a signed agreement. Lapsed: its draft was voided before it was signed. The signed agreement stands."],
-  ["declined", "Change 1 to a signed agreement. Lapsed: the signer declined its draft. The signed agreement stands."],
+  ["declined", "Change 1 to a signed agreement. Lapsed: its draft was declined. The signed agreement stands."],
   ["expired", "Change 1 to a signed agreement. Lapsed: its draft expired unsigned. The signed agreement stands."],
 ])("an amendment's %s draft says it lapsed, and why", (status, said) => {
   render(<AgreementAmendments enabled request={{ id: "doc_req_2", display_name: "Boarding agreement", local_status: status,
@@ -529,7 +529,7 @@ test("a minor's agreement says a change waits for a guardian, and proposing one 
   expect(screen.getByText("Proposed. It waits for a guardian's decision.")).toBeInTheDocument();
 });
 
-test("a minor's amendment draft says a guardian approved it, and a guardian's decline lapses it", () => {
+test("a minor's amendment draft says a guardian approved it, and lapses once declined, by whoever declined it", () => {
   const draft = { id: "doc_req_2", display_name: "Boarding agreement", local_status: "draft", amends_request_id: "req-1",
     signer_roles: ["guardian", "subject", "facility_countersigner"], amendment: { number: 2, effective_from: "2026-12-24" } };
   render(<AgreementAmendments enabled request={draft} />);
@@ -537,7 +537,7 @@ test("a minor's amendment draft says a guardian approved it, and a guardian's de
     .toBeInTheDocument();
   cleanup();
   render(<AgreementAmendments enabled request={{ ...draft, local_status: "declined" }} />);
-  expect(screen.getByText("Change 1 to a signed agreement. Lapsed: a guardian declined its draft. The signed agreement stands."))
+  expect(screen.getByText("Change 1 to a signed agreement. Lapsed: its draft was declined. The signed agreement stands."))
     .toBeInTheDocument();
 });
 
@@ -552,7 +552,7 @@ test("a draft its guardians decided says so, whatever roles the request stored",
     .toBeInTheDocument();
   cleanup();
   render(<AgreementAmendments enabled request={{ ...draft, local_status: "declined" }} />);
-  expect(screen.getByText("Change 1 to a signed agreement. Lapsed: a guardian declined its draft. The signed agreement stands."))
+  expect(screen.getByText("Change 1 to a signed agreement. Lapsed: its draft was declined. The signed agreement stands."))
     .toBeInTheDocument();
   cleanup();
   // An adult's draft records its signer as the decider, even had its request stored a guardian role.

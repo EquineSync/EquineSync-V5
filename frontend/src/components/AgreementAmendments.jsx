@@ -8,15 +8,15 @@ import { amendmentRefusal } from "../lib/amendmentRefusal";
 // Nothing here works out which version governs: the screens never use agreement_lifecycle's governing reads.
 export const EFFECTS_MAX = 2000;
 
+// A draft is declined at DocuSign by whoever declined it there, and nobody records who: its signer, a guardian, or the
+// barn's own countersigner, so it never says (the lead on #2117).
 const LAPSED = {
   voided: "Lapsed: its draft was voided before it was signed",
-  declined: "Lapsed: the signer declined its draft",
+  declined: "Lapsed: its draft was declined",
   expired: "Lapsed: its draft expired unsigned",
 };
 // A minor's agreement is decided and signed by any one of its verified guardians, never the minor (PR C2b): the staff
 // read's by_guardians, and on an amendment's own draft, its guardian signer role.
-const GUARDIAN_LAPSED = { ...LAPSED, declined: "Lapsed: a guardian declined its draft" };
-const lapsedWords = guardians => (guardians ? GUARDIAN_LAPSED : LAPSED);
 const decider = guardians => (guardians ? "a guardian" : "the signer");
 
 const approvedUnsigned = v => v.number > 1 && v.status === "accepted" && !v.effective_from_actual;
@@ -33,7 +33,7 @@ function standing(v, today, guardians = false) {
   if (signedChange(v)) return "Signed";
   if (v.status === "declined") return `Declined by ${decider(guardians)}`;
   if (v.status === "withdrawn") return "Withdrawn";
-  if (v.status === "lapsed") return lapsedWords(guardians)[v.lapsed_because] || "Lapsed before it was signed";
+  if (v.status === "lapsed") return LAPSED[v.lapsed_because] || "Lapsed before it was signed";
   return "Where it stands isn't known";
 }
 
@@ -64,10 +64,9 @@ function draftWords(request) {
   // Who decided, as the draft records it; an older draft without that reads its signer roles.
   const decidedBy = request.amendment.decided_by;
   const guardians = decidedBy ? decidedBy === "guardians" : (request.signer_roles || []).includes("guardian");
-  const lapsed = lapsedWords(guardians);
   if (request.local_status === "completed") return `Change ${shown} to an earlier signed agreement.`;
-  if (lapsed[request.local_status]) {
-    return `Change ${shown} to a signed agreement. ${lapsed[request.local_status]}. The signed agreement stands.`;
+  if (LAPSED[request.local_status]) {
+    return `Change ${shown} to a signed agreement. ${LAPSED[request.local_status]}. The signed agreement stands.`;
   }
   return `Change ${shown} to a signed agreement, approved by ${guardians ? "a guardian" : "its signer"}. Once signed, it takes effect `
     + `${fmtDate(startsOn)}, or the day it's signed if that's later.`;
