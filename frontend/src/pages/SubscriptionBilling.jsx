@@ -86,6 +86,40 @@ const fmtUtc = (iso) => {
     : `${at.toLocaleString("en-US", { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" })} UTC`;
 };
 
+// PR F (the lead on #2136, 7882733336): what the page says about a free period is the server's answer
+// (free_period_notice: the gate's own words once it has ended unpaid, the notice's words while one is due), so the page
+// and the gate cannot disagree. Nothing is drawn when the server says nothing. Choose a Plan goes to where this page
+// offers a plan: the plan grid, or the card of the plan the person chose when they signed up.
+const PLAN_CHOICES = ['[data-testid="subscription-plan-grid"]', '[data-testid="subscription-own-no-plan"]'];
+function goToPlanChoice() {
+  const where = PLAN_CHOICES.map((sel) => document.querySelector(sel)).find(Boolean);
+  where?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+}
+function FreePeriodNotice({ notice }) {
+  if (notice?.state === "ending") {
+    return (
+      <Card hover={false} className="mb-6" data-testid="subscription-free-period-ending">
+        <p className="text-[15px] text-equine-ink leading-relaxed">{notice.message}</p>
+      </Card>
+    );
+  }
+  if (notice?.state === "ended") {
+    return (
+      <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-free-period-ended">
+        <p className="text-[15px] text-equine-ink leading-relaxed">{notice.message}</p>
+        <button
+          type="button"
+          className="mt-3 px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover transition-colors inline-flex items-center gap-1.5"
+          onClick={goToPlanChoice}
+        >
+          Choose a Plan
+        </button>
+      </Card>
+    );
+  }
+  return null;
+}
+
 export default function SubscriptionBilling() {
   const { user } = useAuth();
   if (!user || isMinorAccount(user) || riderAgeUnknown(user)) return <p role="status">Billing is not available on this account.</p>;
@@ -424,6 +458,7 @@ function SubscriptionBillingWorkspace() {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
         <PageHeader eyebrow="Membership" title="My Membership" subtitle="Your own EquineSync plan." action={refreshButton} />
+        <FreePeriodNotice notice={me?.free_period_notice} />
         {err && (
           <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">
             <div className="flex items-start gap-3 text-equine-clay">
@@ -567,6 +602,8 @@ function SubscriptionBillingWorkspace() {
           <Link to="/settings/your-data" className="underline">download your data or delete your account</Link>.
         </p>
       )}
+
+      <FreePeriodNotice notice={me?.free_period_notice} />
 
       {err && (
         <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">

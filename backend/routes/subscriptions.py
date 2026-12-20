@@ -1672,6 +1672,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                              "fee_billed_elsewhere": debt["fee_billed_elsewhere"],
                              **({"fee_billed_elsewhere_words": debt["fee_billed_elsewhere_words"]}
                                 if debt["fee_billed_elsewhere"] else {})}
+        # PR F: what the page says about a free period, from the gate's answer and the notice rules
+        # (core/free_period_notices.billing_page_notice). Nothing is added when there is nothing to say, or with
+        # FINANCE_FEATURES lacking free_period.
+        from core.free_period_notices import billing_page_notice
+        notice = await billing_page_notice(db, user, sub)
+        if notice:
+            extra["free_period_notice"] = notice
         if not sub:
             return {"barn_id": barn["id"], "subscription": None, "account": account, **extra}
         # An allowlist, not a list of what to strip: the row's own id IS the raw Stripe subscription id, and rows
