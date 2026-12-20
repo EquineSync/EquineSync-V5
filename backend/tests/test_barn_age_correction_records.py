@@ -379,7 +379,7 @@ def test_supports_correction_writes_its_record_only_with_both_switches_on(switch
     assert out["rider"]["birthdate"] == _born(14)
     intent, outcome = _support_phase(support_rows, "intent"), _support_phase(support_rows, "outcome")
     if not _both_on(switches):
-        assert out["records"] == [] and [call.get("record") for call in applied] == [None]
+        assert out["records"] == [] and applied == [{}]   # called as before, with no record keyword at all
         assert (intent["context"], outcome["context"], "entry_id" in intent) == (None, None, False)
         return
     (record,) = out["records"]
