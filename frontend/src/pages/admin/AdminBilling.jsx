@@ -5,6 +5,8 @@
  *   1. Payments        — Phase 15 subscription_invoices (read-only)
  *   2. Webhook events  — billing_events table with retry states
  *   3. Dunning         — the G1 staged nonpayment roster (read-only)
+ *   Free periods       — an administrator's comped plans with an end (FreePeriodsTab), switched by
+ *                        FINANCE_FEATURES=free_period; its writes are a super admin's
  * Historical fee-tier authoring was retired by FD-2026-09-28-39.
  *
  * Strict guardrails:
@@ -18,7 +20,7 @@
  *   - NO Phase 9 invoices. NO Stripe IDs.
  */
 import React, { useCallback, useEffect, useState } from "react";
-import { Receipt, Activity, AlertTriangle, Landmark } from "lucide-react";
+import { Receipt, Activity, AlertTriangle, Landmark, CalendarClock } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
@@ -26,6 +28,7 @@ import AdminTableScroll from "./AdminTableScroll";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
 import KycPayoutHold from "./KycPayoutHold";
 import KycReviews from "./KycReviews";
+import FreePeriodsTab from "./FreePeriodsTab";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -46,6 +49,7 @@ const TABS = [
   { key: "events", label: "Webhook events", Icon: Activity },
   { key: "dunning", label: "Dunning", Icon: AlertTriangle },
   { key: "kyc", label: "KYC & payouts", Icon: Landmark },
+  { key: "free-periods", label: "Free Periods", Icon: CalendarClock },
 ];
 
 const PAY_STATUSES = ["", "paid", "open", "draft", "uncollectible", "void"];
@@ -768,6 +772,13 @@ export default function AdminBilling() {
     { ...all, [keyOf(account)]: { ...all[keyOf(account)], ...patch } })), []);
   const [changes, setChanges] = useState({});
   const [selected, setSelected] = useState(null);
+  // The free periods' writes (FreePeriodsTab), by form, and a count of their answers, after which the list and the open
+  // record are read again. Both are the page's, so an answer that comes while another tab is open is still shown.
+  const [freePeriodWrites, setFreePeriodWrites] = useState({});
+  const [freePeriodChanges, setFreePeriodChanges] = useState(0);
+  const onFreePeriodWrite = useCallback((key, patch) => setFreePeriodWrites((all) => (
+    { ...all, [key]: { ...all[key], ...patch } })), []);
+  const onFreePeriodChanged = useCallback(() => setFreePeriodChanges((n) => n + 1), []);
   const onHold = useCallback((account, patch) => setHolds((all) => (
     { ...all, [keyOf(account)]: { ...all[keyOf(account)], ...patch } })), []);
   const onChanged = useCallback((account) => setChanges((all) => (
@@ -801,7 +812,7 @@ export default function AdminBilling() {
         </div>
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Billing control center</h1>
         <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
-          Payments, webhook health, nonpayment notices and payout readiness, with reviews of payout accounts and holds on new payments to a payee. Historical provider fee tiers are retired; current payment quotes use the approved fee schedule.
+          Payments, webhook health, nonpayment notices and payout readiness, with reviews of payout accounts and holds on new payments to a payee, and the free periods administrators give. Historical provider fee tiers are retired; current payment quotes use the approved fee schedule.
         </p>
       </div>
       <TabHeader active={active} onChange={(tab) => { if (tab !== active) { select(null); setActive(tab); } }} />
@@ -810,6 +821,8 @@ export default function AdminBilling() {
         : active === "kyc" ? <KycPayoutsTab selected={selected} onSelect={select} holds={holds} onHold={onHold}
                                              onHoldAnswer={onHoldAnswer} reviews={reviews} onReview={onReview} onReviewAnswer={onReviewAnswer}
                                              resyncs={resyncs} onResync={onResync} changes={changes} onChanged={onChanged} />
+        : active === "free-periods" ? <FreePeriodsTab writes={freePeriodWrites} onWrite={onFreePeriodWrite}
+                                                      changes={freePeriodChanges} onChanged={onFreePeriodChanged} />
         : <DunningTab />}
     </div>
   );
