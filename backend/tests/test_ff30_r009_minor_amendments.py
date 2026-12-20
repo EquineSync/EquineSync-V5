@@ -2967,7 +2967,7 @@ def test_a_copy_found_open_while_the_reports_cant_be_read_is_judged_by_when_it_w
     # The independent review of round 7 on #2117, finding 3 (its probe 4): a copy found open while the reports couldn't
     # be read was judged, once they could, by who is withheld then. So a report made after the lookup had the next
     # sweep void it, and DocuSign's email followed the report, not the send. It is judged by when it was found: nothing
-    # withheld mom then, so her copy stays open.
+    # withheld mom then, so her copy stays open, also after a sweep that still couldn't read them refreshed the mark.
     import sys
     from pymongo.errors import PyMongoError
 
@@ -2988,8 +2988,15 @@ def test_a_copy_found_open_while_the_reports_cant_be_read_is_judged_by_when_it_w
         mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
         assert mom[fanout.WITHHELD_CHECK]["state"] == "unread", mom
         await withhold(db, "mom", since=datetime.now(timezone.utc).isoformat())   # a report, made after the lookup
-        await db[REQUESTS].update_one({"id": copies["mom"]["id"]}, {"$set": {f"{fanout.WITHHELD_CHECK}.at": _ago(2)}})
-        assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 1
+
+        async def unreadable(*args, **kwargs):
+            raise PyMongoError("the reports couldn't be read")
+        real_periods = safeguarding.guardian_notice_exception_periods
+        monkeypatch.setattr(fanout, "VOID_BACKOFF_SECONDS", 0)   # each sweep takes the mark as it stands
+        monkeypatch.setattr(safeguarding, "guardian_notice_exception_periods", unreadable)
+        assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 1   # still unreadable: the mark is refreshed
+        monkeypatch.setattr(safeguarding, "guardian_notice_exception_periods", real_periods)
+        assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 1   # read now, and judged by when found
         mom = await db[REQUESTS].find_one({"id": copies["mom"]["id"]}, {"_id": 0})
         assert "env-mom" not in minor.voided and fanout.VOID_FIELD not in mom, (minor.voided, mom)
         assert fanout.WITHHELD_CHECK not in mom and mom["local_status"] not in fanout.TERMINAL, mom   # settled, open
