@@ -12,6 +12,7 @@ import pytest
 
 from core import emergency_care_clause as clause
 from core import emergency_care_clause_records as records
+from core import emergency_vet_lists as vet_lists
 
 TESTS = Path(__file__).resolve().parent
 if str(TESTS) not in sys.path:
@@ -1037,3 +1038,43 @@ def test_only_a_barn_or_trainer_with_a_current_unapproved_clause_is_checked_and_
     assert _waiting(client, world["owner"]) == [] and calls == []                   # approved: nothing checked
 
 
+
+
+# ------------------------------------------------------------------ paragraph 3 and the vet lists (#1588)
+
+def test_with_the_vet_lists_on_the_page_is_offered_not_listed_as_excluded_and_a_version_takes_it(client, world,
+                                                                                                  monkeypatch):
+    monkeypatch.setenv(vet_lists.ENV, "1")
+    for who in ("mgr", "trainer"):
+        assert client.get("/api/emergency-care-clause/mine", headers=world[who]).json()["exclude_choice_offered"] is True
+    saved = _save(client, world["mgr"], {**BLANKS, "exclude_listed_providers": True})
+    assert saved.status_code == 200, saved.text
+    current = saved.json()["current"]
+    assert current["blanks"]["exclude_listed_providers"] is True and current["template_version"] == clause.TEMPLATE_VERSION
+    assert current["paragraphs"][2].endswith("licensed veterinarian not listed as excluded.")
+    trainer = _save(client, world["trainer"], {**TRAINER_BLANKS, "exclude_listed_providers": True})
+    assert trainer.status_code == 200 and trainer.json()["current"]["paragraphs"][2].endswith("not listed as excluded.")
+
+
+def test_off_the_page_is_not_offered_not_listed_as_excluded(client, world, monkeypatch):
+    monkeypatch.delenv(vet_lists.ENV, raising=False)
+    assert "exclude_choice_offered" not in client.get("/api/emergency-care-clause/mine", headers=world["mgr"]).json()
+
+
+def test_a_version_stored_with_not_listed_as_excluded_stands_once_the_vet_lists_are_off(client, world, monkeypatch):
+    """The switch gates choosing paragraph 3, never a clause already in force: its words, its approvals and a client's
+    approval of it all stand. A new save then needs the blank left out."""
+    monkeypatch.setenv(vet_lists.ENV, "1")
+    version = _save(client, world["mgr"], {**BLANKS, "exclude_listed_providers": True}).json()["current"]
+    monkeypatch.delenv(vet_lists.ENV)
+    mine = client.get("/api/emergency-care-clause/mine", headers=world["mgr"]).json()
+    assert "exclude_choice_offered" not in mine
+    assert (mine["current"]["id"], mine["current"]["paragraphs"]) == (version["id"], version["paragraphs"])
+    assert mine["current"]["blanks"]["exclude_listed_providers"] is True
+    waiting = _waiting(client, world["owner"])
+    assert [w["id"] for w in waiting] == [version["id"]]
+    assert waiting[0]["paragraphs"][2].endswith("not listed as excluded.")
+    assert _approve(client, world["owner"], waiting[0]).status_code == 200
+    assert _save(client, world["mgr"], {**BLANKS, "exclude_listed_providers": True}).status_code == 422
+    again = _save(client, world["mgr"]).json()["current"]
+    assert again["version"] == 2 and "not listed as excluded" not in again["paragraphs"][2]

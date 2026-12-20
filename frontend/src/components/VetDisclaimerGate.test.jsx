@@ -286,6 +286,40 @@ const INCIDENT = { id: "i1", title: "Colic", status: "open", horse_id: "h1", hor
   escalation_levels: ["manager"], emergency_contacts: [{ id: "c1", scope: "barn", person_name: "Dr Vet", relationship: "vet", phone: "555-0200", priority: 1 }] };
 const incidentServing = (status, record) => serve(status, (url) => (url.endsWith("/emergency-authorization") ? record : url === "/tasks" ? [] : INCIDENT));
 
+// #1588: the owner's approved vets and the vets never to call are instructions too, so they wait behind the same disclaimer.
+const LISTED = { ...RECORD, approved_vets: [{ name: "Dr Ada Hart", practice: null, phone: "555-0100" }], excluded_vets: [{ name: "Dr Bo Kerr", practice: null, phone: null }] };
+
+test("the owner's vet lists stay hidden on the card until the disclaimer is agreed", async () => {
+  serve(FULL, LISTED);
+  api.post.mockResolvedValue({ data: NONE });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-disclaimer-hidden")).toBeInTheDocument();
+  expect(screen.queryByTestId("emergency-authorization-disclaimer")).toBeNull();     // nothing opens by itself
+  expect(screen.queryByText(/Dr Ada Hart|Dr Bo Kerr/)).toBeNull();
+  fireEvent.click(screen.getByTestId("emergency-authorization-disclaimer-open"));
+  expect(await screen.findByTestId("emergency-authorization-disclaimer")).toBeInTheDocument();
+  expect(screen.queryByText(/Dr Ada Hart|Dr Bo Kerr/)).toBeNull();                    // nor while its text is open
+  fireEvent.click(screen.getByTestId("emergency-authorization-disclaimer-box"));
+  fireEvent.click(screen.getByTestId("emergency-authorization-disclaimer-agree"));
+  expect(await screen.findByTestId("emergency-authorization-approved-list")).toHaveTextContent("Dr Ada Hart · 555-0100");
+  expect(screen.getByTestId("emergency-authorization-excluded-list")).toHaveTextContent("Dr Bo Kerr");
+});
+
+test("on an incident the vet lists stay hidden with the instructions until the disclaimer is agreed", async () => {
+  incidentServing(SHORT, LISTED);
+  api.post.mockResolvedValue({ data: NONE });
+  render(<IncidentDetail incidentId="i1" />);
+  expect(await screen.findByTestId("incident-vet-disclaimer-hidden")).toBeInTheDocument();
+  expect(screen.queryByTestId("incident-approved-vets")).toBeNull();
+  expect(screen.queryByTestId("incident-excluded-vets")).toBeNull();
+  expect(screen.queryByText(/Dr Ada Hart|Dr Bo Kerr/)).toBeNull();
+  fireEvent.click(screen.getByTestId("incident-vet-disclaimer-open"));
+  fireEvent.click(await screen.findByTestId("incident-vet-disclaimer-box"));
+  fireEvent.click(screen.getByTestId("incident-vet-disclaimer-agree"));
+  expect(await screen.findByTestId("incident-approved-vets")).toHaveTextContent("Approved Vets: Dr Ada Hart · 555-0100");
+  expect(screen.getByTestId("incident-excluded-vets")).toHaveTextContent("Excluded Vets, Never Call: Dr Bo Kerr");
+});
+
 test("on an incident nothing opens by itself: who to call and escalating stay usable, the instructions open from their button", async () => {
   incidentServing(SHORT, RECORD);
   api.post.mockResolvedValue({ data: NONE });

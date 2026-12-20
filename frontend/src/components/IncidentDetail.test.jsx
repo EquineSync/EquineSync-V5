@@ -194,3 +194,30 @@ test.each([
   }
   expect(line).not.toHaveTextContent(/300|Seller vet/);
 });
+
+// #1588: staff on an incident read the owner's approved vets and the vets never to call, whenever stored.
+test("the incident names the owner's approved vets and the vets never to call", async () => {
+  useAuth.mockReturnValue({ user: { role: "groom" } });
+  api.get.mockImplementation(async url => ({ data: url.endsWith("/emergency-authorization")
+    ? { set: true, authorized: true, max_amount: 300, approved_vets: [{ name: "Dr Ada Hart", practice: "Hart Equine", phone: "555-0100" },
+      { name: "Dr Cy Lane", phone: "555-0300" }], excluded_vets: [{ name: "Dr Bo Kerr", practice: null, phone: null }] }
+    : detail({ horse_id: "horse-1" }) }));
+  render(<IncidentDetail incidentId="i1" />);
+  const approved = await screen.findByTestId("incident-approved-vets", {}, { timeout: 5000 });
+  expect(approved).toHaveTextContent("Approved Vets: Dr Ada Hart · Hart Equine · 555-0100; Dr Cy Lane · 555-0300");
+  expect(screen.getByTestId("incident-excluded-vets")).toHaveTextContent("Excluded Vets, Never Call: Dr Bo Kerr");
+});
+
+test.each([
+  ["a record with no list stored", { set: true, authorized: true, max_amount: 300 }],
+  ["a record with empty lists", { set: true, authorized: true, max_amount: 300, approved_vets: [], excluded_vets: [] }],
+  ["a lapsed record", { set: false, state: "lapsed", approved_vets: [{ name: "Seller vet", phone: "555-0999" }], excluded_vets: [{ name: "Dr Bo Kerr" }] }],
+])("%s names no vets", async (_case, read) => {
+  useAuth.mockReturnValue({ user: { role: "groom" } });
+  api.get.mockImplementation(async url => ({ data: url.endsWith("/emergency-authorization") ? read : detail({ horse_id: "horse-1" }) }));
+  render(<IncidentDetail incidentId="i1" />);
+  await screen.findByTestId("incident-vet-authorization", {}, { timeout: 5000 });
+  expect(screen.queryByTestId("incident-approved-vets")).toBeNull();
+  expect(screen.queryByTestId("incident-excluded-vets")).toBeNull();
+  expect(screen.queryByText(/Seller vet|Dr Bo Kerr/)).toBeNull();
+});
