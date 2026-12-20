@@ -1540,11 +1540,20 @@ def build_router(db) -> APIRouter:
         # Hash/time are stable across database-only transaction retries. No
         # success or all-session audit is emitted for an unconfirmed commit.
         u = await reset_sessions(db, body.token, hash_pwd(body.new_password), datetime.now(timezone.utc))
+        verified_now = bool(u.pop("verified_now", False))
+        if verified_now:
+            # An account an administrator set up, given its first password through the link mailed to its address
+            # (core/password_reset_sessions.py): that proved the inbox, so what was addressed to it binds now, as
+            # verify-email binds it. The password is already set, so a failure here is logged, not answered.
+            try:
+                await _bind_proven_inbox(u["id"])
+            except Exception:
+                logger.warning("reset-password: binding what was addressed to a proven inbox failed", exc_info=True)
         await audit.record(
             action="auth.password_reset.completed", request=request, user=u,
             actor_email=(u or {}).get("email"),
             resource_type="user", resource_id=u["id"],
-            metadata={"sessions_revoked": True},
+            metadata={"sessions_revoked": True, **({"email_verified": True} if verified_now else {})},
         )
         return {"ok": True, "message": "Password updated. Please sign in with your new password."}
 
@@ -1558,16 +1567,7 @@ def build_router(db) -> APIRouter:
         await db.users.update_one(
             {"id": rec["user_id"]}, {"$set": {"email_verified": True}}
         )
-        u = await db.users.find_one(
-            {"id": rec["user_id"]},
-            {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1, "barn_id": 1, "email_verified": 1},
-        )
-        if u:
-            # The inbox is proven now: what was addressed to this email binds to this account (FD-08, FD-27,
-            # provider requests). Each is idempotent, so a second verification binds nothing twice.
-            await leasee_grants.activate_pending_grants(db, u)
-            await horse_ledger_grants.activate_pending_grants(db, u)
-            await provider_client_requests.attach_pending_requests(db, u)
+        u = await _bind_proven_inbox(rec["user_id"])
         if u and u.get("email"):
             await _send_email_verified_app_download(u)
         await audit.record(
@@ -1575,6 +1575,21 @@ def build_router(db) -> APIRouter:
             resource_type="user", resource_id=rec["user_id"],
         )
         return {"ok": True, "message": "Email verified."}
+
+    async def _bind_proven_inbox(user_id):
+        """Verify-email's binding, and a first password's set through an administrator's set-up link (reset_password
+        above). Kept with verification: sign-up binds nothing (tests/test_email_grants_wait_for_verification.py).
+        The inbox is proven now: what was addressed to this email binds to this account (FD-08, FD-27, provider
+        requests). Each is idempotent, so a second verification binds nothing twice. Answers the account read."""
+        u = await db.users.find_one(
+            {"id": user_id},
+            {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1, "barn_id": 1, "email_verified": 1},
+        )
+        if u:
+            await leasee_grants.activate_pending_grants(db, u)
+            await horse_ledger_grants.activate_pending_grants(db, u)
+            await provider_client_requests.attach_pending_requests(db, u)
+        return u
 
     @router.post("/auth/resend-verification", dependencies=[Depends(recovery_rate_limiter)])
     async def resend_verification(request: Request, body: ResendVerificationBody, background: BackgroundTasks):
