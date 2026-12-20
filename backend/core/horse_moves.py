@@ -66,8 +66,6 @@ CARRIED_FIELDS: Dict[str, tuple] = {
 # travelled. A trainer's session records are the trainer's, not the barn's:
 # only that trainer removes them (`delete_own_training`), and a trainer never
 # touches the barn's records.
-# The most rows the editor's removal takes at once (core/transition_editor_commands.delete_many).
-_EDITOR_REMOVAL_LIMIT = 5000
 RETAINED_COLLECTIONS = tuple(CARRIED_FIELDS) + ("horse_daily_check_logs", "horse_ledger_alerts", "feed_tasks")
 
 
@@ -782,12 +780,13 @@ async def delete_retained(db, user, move_id: str) -> Dict[str, Any]:
         from core import corrections
         ids = [log["id"] for log in await db.medication_logs.find(logs, {"_id": 0, "id": 1}).to_list(None)
                if log.get("id")]
-        if te.CURRENT.get() and len(ids) > _EDITOR_REMOVAL_LIMIT:
-            # The editor's removal would refuse these (te.delete_many): refused before any record goes.
+        exact = {"$and": [logs, {"$or": [{"id": {"$in": ids}}, {"id": None}]}]}
+        if te.CURRENT.get() and await db.medication_logs.count_documents(exact) > te.REMOVAL_LIMIT:
+            # The editor's removal would refuse these (te.delete_many counts the same query, logs without an id
+            # included): refused before any record goes.
             raise HTTPException(409, "This removal requires a bounded review.")
         forgotten = await corrections.forget(db, "medication_logs", ids)
-        result = await te.delete_many(db, "medication_logs",
-                                      {"$and": [logs, {"$or": [{"id": {"$in": ids}}, {"id": None}]}]})
+        result = await te.delete_many(db, "medication_logs", exact)
         deleted["medication_logs"] = getattr(result, "deleted_count", 0)
         if forgotten:
             deleted["correction_records"] = forgotten

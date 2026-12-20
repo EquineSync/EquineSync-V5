@@ -304,6 +304,32 @@ def test_through_the_editor_more_logs_than_it_may_remove_are_refused_before_any_
     assert len([r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]) == 5001
 
 
+def test_the_editors_limit_counts_logs_without_an_id_as_the_editor_does():
+    """The lead's review of 6ea82aa4: the pre-check must count what the editor's removal counts. 5,000 logs with an id
+    and one without are 5,001 rows to the editor, which refuses them: refused before any record goes."""
+    import asyncio
+    from core import corrections
+    from core import transition_editor_commands as te
+    assert te.REMOVAL_LIMIT == 5000
+    db = _db()   # log-1, with an id
+    db.medication_logs.rows.extend({"id": f"log-x{i}", "barn_id": "barn-a", "medication_id": "med-1", "status": "given"}
+                                   for i in range(te.REMOVAL_LIMIT - 1))
+    db.medication_logs.rows.append({"barn_id": "barn-a", "medication_id": "med-1", "status": "given"})
+    db[corrections.COLLECTION].rows.append(
+        {"id": "cr-1", "kind": "dose", "target": {"resource_type": "medication_log", "id": "log-1", "barn_id": "barn-a"}})
+    mid = _client(db, OLIVE).post("/api/horse-moves/facility", json=FACILITY).json()["id"]
+    _client(db, MGR_B).post(f"/api/horse-moves/{mid}/approve")
+    token = te.CURRENT.set({"synthetic": "editor request"})
+    try:
+        with pytest.raises(hm.HTTPException) as caught:
+            asyncio.run(hm.delete_retained(db, dict(_user(db, "mgr-a")), mid))
+    finally:
+        te.CURRENT.reset(token)
+    assert caught.value.status_code == 409
+    assert [r["id"] for r in db[corrections.COLLECTION].rows] == ["cr-1"]
+    assert len([r for r in db.medication_logs.rows if r.get("barn_id") == "barn-a"]) == te.REMOVAL_LIMIT + 1
+
+
 def test_a_new_trainer_in_the_same_barn_four_ways_to_start_it():
     body = {"horse_id": "h-1", "new_trainer_user_id": "tr-a2"}
     # management, the owner, or the current trainer names the new trainer: the new trainer accepts
