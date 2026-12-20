@@ -176,7 +176,7 @@ def test_happy_path_sent_and_pulled(db, seed_user):
         assert "EquineSync" in call["subject"]
         assert call["subject"] == "EquineSync — your trial ends soon"
         assert call["variables"]["full_name"] == "Test Owner"
-        assert call["variables"]["plan_name"] == "Starter"
+        assert call["variables"]["plan_name"] == "Starter Barn"
         assert call["variables"]["subscription_url"].endswith("/billing/subscription")
     finally:
         _cleanup(db, sub_id)
@@ -393,7 +393,7 @@ def test_payment_succeeded_reads_15b_invoice_schema(db, seed_user):
             f"expected $149 from amount_cents, got {vars_['amount_friendly']!r}"
         assert vars_["invoice_ref"] == inv_id, \
             f"expected real invoice id, got {vars_['invoice_ref']!r}"
-        assert vars_["plan_name"] == "Professional"
+        assert vars_["plan_name"] == "Advanced Barn"
         assert vars_["paid_at_friendly"].startswith(("February", "Feb"))
     finally:
         _cleanup(db, sub_id)
@@ -436,7 +436,7 @@ def test_payment_failed_reads_15b_invoice_schema_with_payment_failed_at(db, seed
         vars_ = call["variables"]
         assert vars_["amount_friendly"] == "$49"
         assert vars_["invoice_ref"] == inv_id
-        assert vars_["plan_name"] == "Starter"
+        assert vars_["plan_name"] == "Starter Barn"
     finally:
         _cleanup(db, sub_id)
         db.subscription_invoices.delete_one({"stripe_invoice_id": inv_id})

@@ -471,16 +471,33 @@ def emergency_authority_enabled() -> bool:
     return str(os.environ.get(EMERGENCY_AUTHORITY_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
 
 
+# #1597 paragraph 10: where a horse's barn and its trainer both have an emergency care clause the owner approved, the
+# owner chooses here which applies (clause_applies: "barn" or "trainer"; none chosen, the trainer's), and staff read the
+# choice with the rest of the authorization. Only while CARE_EMERGENCY_CLAUSE_ENABLED is on: off, nothing of it is read
+# or stored. A sale ends it with the rest of the instruction.
+CLAUSE_APPLIES = ("barn", "trainer")
+
+
+def clause_choice_offered() -> bool:
+    from core.emergency_care_clause_records import enabled
+    return enabled()
+
+
 def authorization_view(horse: Dict[str, Any]) -> Dict[str, Any]:
     row, lapsed = emergency_vet_record.current_record(horse)
     view = {"set": bool(row), **{k: row.get(k) for k in AUTHORIZATION_FIELDS},
             "updated_at": row.get("updated_at"), "updated_by_name": row.get("updated_by_name")}
+    offered = clause_choice_offered()
+    if offered:
+        view["clause_choice_offered"] = True
     if lapsed:
         view["state"] = "lapsed"
         period = emergency_vet_record.ownership_period(horse)
         if horse.get(emergency_vet_record.RECORD) is None and period.get("ended_record") is True and period.get("owner_change_confirmed") is True:
             view.update({"owner_change_confirmed": True, "owner_changed_at": period.get("at")})
         return view
+    if offered:
+        view["clause_applies"] = row.get("clause_applies") if row.get("clause_applies") in CLAUSE_APPLIES else None
     if emergency_authority_enabled():
         view["set_as"] = row.get("set_as") if row.get("set_as") in SET_AS else None
         view["state"] = "set" if row else "not_set"
@@ -511,4 +528,9 @@ def validate_authorization(body: Dict[str, Any]) -> Dict[str, Any]:
     out["call_owner_first"] = bool(body.get("call_owner_first", True))
     for k in ("conditions", "preferred_vet", "preferred_vet_phone", "notes"):
         out[k] = (str(body.get(k) or "").strip()[:1000]) or None
+    if clause_choice_offered():
+        choice = body.get("clause_applies")
+        if choice is not None and choice != "" and not (isinstance(choice, str) and choice in CLAUSE_APPLIES):
+            raise HTTPException(422, "clause_applies is \"barn\", \"trainer\" or left empty")
+        out["clause_applies"] = choice or None
     return out

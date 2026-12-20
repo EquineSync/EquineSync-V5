@@ -62,9 +62,9 @@ const envelope = (id = "original-attempt") => ({ state: "rejected", request_id: 
   rejection_code: "command_not_applied", retry_with_new_request: true, message });
 const deferred = () => { let resolve, reject; const promise = new Promise((r,j) => { resolve=r; reject=j; }); return { promise, resolve, reject }; };
 let editor, rejected, success;
-function Harness({ subject = "subject", base = "render-baseline", domain = false }) {
+function Harness({ subject = "subject", base = "render-baseline", domain = false, adapter = "synthetic_admin" }) {
   const [form,setForm] = useState({ text:"retained" });
-  editor = useRegisteredEditor({ adapter:"synthetic_admin",subjectId:subject,baseVersion:base,form,setForm,emptyForm:{text:""},
+  editor = useRegisteredEditor({ adapter,subjectId:subject,baseVersion:base,form,setForm,emptyForm:{text:""},
     onRejected:rejected,onSuccess:success,retainOriginalScope:domain,validateDomainResult:()=>true });
   return <><input aria-label="draft" value={form.text || ""} onChange={event=>setForm({text:event.target.value})}/>
     <output data-testid="pending">{JSON.stringify(editor.pendingAttempt)}</output><output data-testid="error">{editor.error}</output>
@@ -112,6 +112,20 @@ test("U02b the answer that asks for a review of the record releases the action t
   render(<Harness/>);await restore();api.get.mockResolvedValue({data:{...envelope(),message:review}});await check();
   expect(editor.pending).toBe(false);expect(rejected).toHaveBeenCalledTimes(1);expect(editor.error).toBe(review);
   expect(screen.getByLabelText("draft")).toHaveValue("retained");expect(success).not.toHaveBeenCalled();expect(api.post).not.toHaveBeenCalled();
+});
+
+// G5: the facility edit's own words for an edit a later save overtook are accepted for that adapter only.
+const facilityWords="This facility was changed after you opened it, so your edit was not saved. Reload the facility and make your edit again.";
+test("U02c the facility edit's own words release the facility edit, and are shown",async()=>{
+  render(<Harness adapter="admin_facility_editor"/>);await restore();
+  api.get.mockResolvedValue({data:{...envelope(),adapter:"admin_facility_editor",message:facilityWords}});await check();
+  expect(editor.pending).toBe(false);expect(rejected).toHaveBeenCalledTimes(1);expect(editor.error).toBe(facilityWords);
+  expect(screen.getByLabelText("draft")).toHaveValue("retained");expect(success).not.toHaveBeenCalled();expect(api.post).not.toHaveBeenCalled();
+});
+test.each(["synthetic_admin","admin_facility_status_editor","admin_support_editor"])("U02d the facility edit's words keep another adapter's action held: %s",async adapter=>{
+  render(<Harness adapter={adapter}/>);await restore();
+  api.get.mockResolvedValue({data:{...envelope(),adapter,message:facilityWords}});await check();
+  expect(editor.pending).toBe(true);expect(rejected).not.toHaveBeenCalled();expect(mockRecovery.preserve).not.toHaveBeenCalled();
 });
 
 test.each([false,undefined,"reject"])("U03 unconfirmed preservation retains the attempt: %p",async mode=>{

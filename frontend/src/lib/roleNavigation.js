@@ -55,7 +55,7 @@ export const FACILITY_ADMIN_NAVIGATION = [
     items: [
       item("/billing", "Billing", "billing"),
       // FF-37-R009 PR A: the page has been live for the financial roles (App.js, ROLE_GROUPS.financial); now it is linked.
-      item(FINANCIAL_DASHBOARD_ROUTE, "Financial Dashboard", "reports"),
+      item(FINANCIAL_DASHBOARD_ROUTE, "Money Summary", "reports"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/forms-signatures", "Forms & Signatures", "documents"),
       item("/inventory", "Inventory", "clipboard"),
@@ -100,7 +100,7 @@ export const MANAGER_NAVIGATION = [
       item("/stall-map", "Stalls & Locations", "map"),
       item("/inventory", "Inventory", "clipboard"),
       item("/billing", "Billing", "billing"),
-      item(FINANCIAL_DASHBOARD_ROUTE, "Financial Dashboard", "reports"),
+      item(FINANCIAL_DASHBOARD_ROUTE, "Money Summary", "reports"),
       item("/forms-signatures", "Forms & Signatures", "documents"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/reports", "Reports & Downloads", "reports"),
@@ -140,7 +140,7 @@ export const TRAINER_NAVIGATION = [
       // link answered 403 for trainers. A trainer reports surface is future work.
       item("/messaging", "Messages", "messages"),
       item("/ai-automation", "AI Assistant", "sparkles"),
-      item("/billing/subscription", "Membership", "billing"),
+      item("/billing/subscription", "My Membership", "billing"),
       item("/settings", "Settings", "settings"),
       item("/support", "Support", "support"),
     ],
@@ -173,7 +173,7 @@ export const BARN_OWNER_NAVIGATION = [
       item("/inventory", "Inventory", "clipboard"),
       item("/equipment", "Equipment", "facility"),
       item("/reports", "Reports & Downloads", "reports"),
-      item(FINANCIAL_DASHBOARD_ROUTE, "Financial Dashboard", "reports"),
+      item(FINANCIAL_DASHBOARD_ROUTE, "Money Summary", "reports"),
       item("/forms-signatures", "Forms & Signatures", "documents"),
       item("/messaging", "Messages", "messages"),
       item("/community-help", "Community Help", "clipboard"),
@@ -242,7 +242,7 @@ export const INDIVIDUAL_OWNER_NAVIGATION = [
       item(dashboardFor("owner"), "Schedule", "calendar"),
       item("/my-lessons", "My Lessons", "training"),
       item("/my-horses/requests", "Requests", "requests"),
-      item("/billing/subscription", "Membership", "billing"),
+      item("/billing/subscription", "My Membership", "billing"),
       item("/community-help", "Community Help", "clipboard"),
       item("/owner-documents", "Documents", "documents"),
       item("/horse-transfers", "Horse Transfers", "horse"),   // a new owner may have no horse yet to reach it from
@@ -296,7 +296,7 @@ export const RIDER_NAVIGATION = [
       item(dashboardFor("rider"), "Barn Announcements", "messages"),
       item("/owner-documents", "Documents", "documents"),
       item("/messaging", "Messages", "messages"),
-      item("/billing/subscription", "Membership", "billing"),
+      item("/billing/subscription", "My Membership", "billing"),
       item("/settings", "Settings", "settings"),
       item("/support", "Support", "support"),
     ],
@@ -321,7 +321,7 @@ export const SERVICE_PROVIDER_NAVIGATION = [
       item(DASHBOARD_PATHS.serviceProvider, "Home", "dashboard", { end: true }),
       item(DASHBOARD_PATHS.serviceProvider, "Appointments", "calendar"),
       item(DASHBOARD_PATHS.serviceProvider, "Shared Horses", "horse"),
-      item("/billing/subscription", "Membership", "billing"),
+      item("/billing/subscription", "My Membership", "billing"),
       item("/settings", "Settings", "settings"),
       item("/support", "Support", "support"),
     ],
@@ -384,7 +384,7 @@ export const getRoleNavigation = (user) => {
   if (isMinorAccount(user)) {
     return withoutFinancialNavigation(nav);
   }
-  // A rider whose age is not on record loses the Membership link and nothing else (lib/billingAccess.riderAgeUnknown).
+  // A rider whose age is not on record loses the My Membership link and nothing else (lib/billingAccess.riderAgeUnknown).
   if (riderAgeUnknown(user)) {
     nav = nav.map((section) => ({ ...section, items: section.items.filter((entry) => entry.to !== "/billing/subscription") }))
       .filter((section) => section.items.length);
@@ -426,7 +426,7 @@ export const getRoleNavigation = (user) => {
       nav = [...nav, { label: "Purchasing", items: [item("/purchase-orders", "Purchase orders", "clipboard")] }];
     }
     if (user?.billing_capabilities?.manage_responsibilities) {
-      nav = [...nav, { label: "Billing setup", items: [item("/billing/responsibilities", "Billing responsibilities", "billing")] }];
+      nav = [...nav, { label: "Billing setup", items: [item("/billing/responsibilities", "Who Pays", "billing")] }];
     }
   }
   return isPlatformAdmin(user) ? [...nav, PLATFORM_RETURN_SECTION] : nav;

@@ -436,7 +436,7 @@ export function SubscriptionResumeBanner({ user }) {
   if (!sub || !RESUMABLE_STATUSES.has(sub.status)) return null;
   // A checkout that expired unpaid never became a membership: nothing of it is there to resume or to keep.
   const expiredCheckout = sub.status === "incomplete_expired";
-  // Inside the app the Subscription page starts no Checkout: the banner says what happened and opens the page.
+  // Inside the app the My Membership page starts no Checkout: the banner says what happened and opens the page.
   const inApp = isNativeShell();
 
   return (
@@ -450,7 +450,7 @@ export function SubscriptionResumeBanner({ user }) {
       <div className="flex-1 min-w-[200px]">
         <div className="text-equine-ink text-[15px] font-medium leading-snug">
           {/* No plan is named: this read carries the plan's code, not its name, and a code is not for a customer
-              to read (R-1c). The Subscription page it points to names the plan. A checkout that expired never
+              to read (R-1c). The My Membership page it points to names the plan. A checkout that expired never
               became a membership, so it is not called one. */}
           {expiredCheckout
             ? "Your checkout expired."
@@ -458,8 +458,8 @@ export function SubscriptionResumeBanner({ user }) {
         </div>
         <div className="text-equine-inkMuted text-sm mt-0.5">
           {expiredCheckout
-            ? (inApp ? "No plan started." : "No plan started. Start a new checkout on the Subscription page.")
-            : "Resume from the Subscription page to keep your facility features."}
+            ? (inApp ? "No plan started." : "No plan started. Start a new checkout on the My Membership page.")
+            : "Resume from the My Membership page to keep your facility features."}
         </div>
       </div>
       <Link
@@ -467,7 +467,7 @@ export function SubscriptionResumeBanner({ user }) {
         data-testid="dashboard-resume-cta"
         className="inline-flex items-center gap-1.5 text-sm tracking-wide font-medium px-4 py-2 rounded-full bg-equine-action text-equine-onAction hover:bg-equine-actionHover transition-colors"
       >
-        {expiredCheckout ? (inApp ? "Open Subscription" : "Choose a plan") : "Resume membership"} <ArrowRight className="w-3.5 h-3.5" />
+        {expiredCheckout ? (inApp ? "Open My Membership" : "Choose a plan") : "Resume membership"} <ArrowRight className="w-3.5 h-3.5" />
       </Link>
     </div>
   );
