@@ -166,6 +166,15 @@ describe("focus after a window closes", () => {
     expect(screen.getByRole("button", { name: "Suspend" })).toHaveFocus();
   });
 
+  it("goes back to the button clicked, even where a click does not focus it (Safari)", async () => {
+    await mount();
+    const u = user();
+    screen.getByRole("button", { name: "Casey's other link" }).focus();
+    fireEvent.click(screen.getByRole("button", { name: "Open Casey" }));   // a click that moves no focus
+    await u.click(within(top("Panel")).getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("button", { name: "Open Casey" })).toHaveFocus();
+  });
+
   it("goes to the window below when what opened it is gone (Suspend became Reactivate)", async () => {
     await mount();
     const u = user();

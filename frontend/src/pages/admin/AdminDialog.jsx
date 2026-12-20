@@ -18,6 +18,16 @@ const openWindows = [];   // in the order they opened; the last is on top
 // panel under it), the lowest of them places it: what opened it is below all of them.
 const closing = new Set();
 let opened = 0;
+// The control just pressed. A mouse click on a button does not focus it in Safari, so the focused element can be an
+// older control; a click (Enter and Space on a button fire one too) names the right one. React opens a window from a
+// click in the same task, so a press is forgotten once that task is over.
+let pressed = null;
+if (typeof document !== "undefined") {
+  document.addEventListener("click", (event) => {
+    pressed = event.target instanceof Element ? event.target.closest("button, a[href], [role=button], [tabindex]") : null;
+    setTimeout(() => { pressed = null; }, 0);
+  }, true);
+}
 
 const take = (el) => {
   if (!el?.isConnected || el === document.body || el.disabled) return false;
@@ -68,7 +78,7 @@ export default function AdminDialog({
   // input" dialog is drawn inside the top window, so its buttons stay inside that window's focus trap.
   const self = useRef(null);
   useLayoutEffect(() => {
-    const me = { order: ++opened, opener: document.activeElement, node: content.current, focusInto: () => focusInto(), leaveSpot,
+    const me = { order: ++opened, opener: pressed || document.activeElement, node: content.current, focusInto: () => focusInto(), leaveSpot,
       release: null };
     self.current = me;
     openWindows.push(me);
