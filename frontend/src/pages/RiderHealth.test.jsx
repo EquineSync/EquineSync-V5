@@ -142,10 +142,16 @@ test('a failed delete deletes nothing and says so',async()=>{
   page();
   const del=await screen.findByTestId('rider-health-delete');
   fireEvent.click(within(del).getByRole('button',{name:'Delete heart rate'}));
+  const keep=within(del).getByRole('button',{name:'Keep them'});
+  // While the delete is out both buttons are off. A browser drops focus from a button that turns off; jsdom keeps it, so
+  // focus leaves Keep them first: only the failure's own move (RiderHealth.jsx, the catch in run) can put it back.
+  expect(keep).toHaveFocus();
+  act(()=>keep.blur());
+  expect(document.body).toHaveFocus();
   await act(async()=>{fireEvent.click(within(del).getByRole('button',{name:'Delete'}));});
   expect(await within(del).findByRole('alert')).toHaveTextContent('Nothing was deleted. Try again.');
   expect(within(del).queryByRole('status')).not.toBeInTheDocument();   // never a success line beside the failure
-  await waitFor(()=>expect(within(del).getByRole('button',{name:'Keep them'})).toHaveFocus());
+  await waitFor(()=>expect(keep).toHaveFocus());
 });
 
 test('a very long ride says only its first readings are shown',async()=>{
