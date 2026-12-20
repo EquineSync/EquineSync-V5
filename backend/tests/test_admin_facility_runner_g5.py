@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo.errors import AutoReconnect
 
@@ -27,6 +28,7 @@ for path in (ROOT / "backend", Path(__file__).resolve().parent):
         sys.path.insert(0, str(path))
 
 from core import admin_action_claims as claims  # noqa: E402
+from core import admin_editor_commands, editor_commands  # noqa: E402
 from core.editor_commands import COLLECTION as RECEIPTS  # noqa: E402
 from routes.admin_portal._helpers import _FACILITY_DISABLE_REASON_CATEGORIES  # noqa: E402
 from test_admin_audit_p01e2 import _super_admin  # noqa: E402
@@ -475,3 +477,266 @@ def test_an_editor_command_whose_answer_was_lost_is_uncertain_and_its_receipt_co
     assert check.status_code == 200 and check.json()["state"] == "completed", check.text
     assert _row(fac) == landed
     assert fac.db.audit_log.count_documents({"action": ACTIONS[route] + ".intent"}) == 1
+
+
+# ---------------------------------------------------------------------------
+# What a late edit from the drawer says
+
+LATE_EDIT = ("This facility was changed after you opened it, so your edit was not saved. "
+             "Reload the facility and make your edit again.")
+
+
+def test_a_drawer_edit_that_a_later_save_overtook_says_the_facility_changed_and_is_released(fac, monkeypatch):
+    adapter, record, _ = COMMANDS["edit"]
+    request_id = _key("late-alias")
+    envelope = _envelope(fac, adapter, record, {"name": "G5 drawer late"}, request_id)
+    path = f"/api/editor-commands/{adapter}/edit"
+
+    async def scenario(send):
+        hold = _writes(name="G5 drawer late")
+        _install(monkeypatch, [hold])
+        transport = httpx.ASGITransport(app=fac.client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as api:
+            late = asyncio.ensure_future(api.post(path, headers=fac.headers, json=envelope))
+            await _entered(hold, late)
+            newer = await send("edit", _key("newer"), {"name": "G5 newer"})
+            hold.go.set()
+            return await late, newer
+
+    late, newer = _overlap(fac, scenario)
+    assert newer.status_code == 200, newer.text
+    assert late.status_code == 200, late.text
+    stored = fac.db[RECEIPTS].find_one({"request_id": request_id})
+    assert stored["no_effect_proof"]["reason"] == "refused_before_write"  # the guard refuses it first
+    assert stored["not_applied_cause"] == "record_changed"
+    assert {k: late.json()[k] for k in ("state", "rejection_code", "retry_with_new_request", "message")} == {
+        "state": "rejected", "rejection_code": "command_not_applied", "retry_with_new_request": True, "message": LATE_EDIT}
+    assert _row(fac)["name"] == "G5 newer"
+    check = fac.client.get(f"{path}/{request_id}", headers=fac.headers)
+    assert check.status_code == 200 and check.json()["message"] == LATE_EDIT, check.text
+
+
+GENERAL = editor_commands.MODULE_NOT_APPLIED_MESSAGE
+
+
+def _guard_refuses(monkeypatch, error):
+    """The drawer's guarded barns write raises this before anything is sent; other writes run as they are."""
+    original = admin_editor_commands.GuardedCollection.update_one
+
+    async def refuse(self, query, update, *args, **kwargs):
+        expected = admin_editor_commands._guard.get()
+        if expected and expected["collection"] == self.name:
+            raise error
+        return await original(self, query, update, *args, **kwargs)
+    monkeypatch.setattr(admin_editor_commands.GuardedCollection, "update_one", refuse)
+
+
+def _drawer_edit(fac, request_id):
+    adapter, record, _ = COMMANDS["edit"]
+    return fac.client.post(f"/api/editor-commands/{adapter}/edit", headers=fac.headers,
+                           json=_envelope(fac, adapter, record, {"name": "G5 drawer cause"}, request_id))
+
+
+def _refused(response):
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert {k: body[k] for k in ("state", "rejection_code", "retry_with_new_request")} == {
+        "state": "rejected", "rejection_code": "command_not_applied", "retry_with_new_request": True}, body
+    return body["message"]
+
+
+_RUNNER_TARGET_CHANGED = {"code": "admin_action_target_changed", "message": "The record changed before this action could be saved."}
+
+
+@pytest.mark.parametrize("error,words,cause", [
+    (HTTPException(409, admin_editor_commands.TARGET_CHANGED), LATE_EDIT, "record_changed"),
+    (HTTPException(409, admin_editor_commands.RECORD_CHANGED_WHILE_SAVING), LATE_EDIT, "record_changed"),
+    (HTTPException(409, _RUNNER_TARGET_CHANGED), LATE_EDIT, "record_changed"),
+    (HTTPException(503, "The current record could not be read, so nothing was changed."), GENERAL, None),
+    (HTTPException(404, "Facility not found."), GENERAL, None),
+    (HTTPException(409, "Facility already disabled."), GENERAL, None),
+], ids=["guard-target-changed", "guard-record-changed", "runner-target-changed", "guard-read-failed-503",
+        "not-found-404", "other-409"])
+def test_a_refused_drawer_edit_says_the_facility_changed_only_when_its_refusal_shows_it(fac, monkeypatch, error, words, cause):
+    before = _row(fac)
+    request_id = _key("cause")
+    _guard_refuses(monkeypatch, error)
+    assert _refused(_drawer_edit(fac, request_id)) == words
+    stored = fac.db[RECEIPTS].find_one({"request_id": request_id})
+    assert stored["no_effect_proof"]["reason"] == "refused_before_write"
+    assert stored.get("not_applied_cause") == cause
+    assert _row(fac) == before
+    check = fac.client.get(f"/api/editor-commands/admin_facility_editor/edit/{request_id}", headers=fac.headers)
+    assert check.status_code == 200 and check.json()["message"] == words, check.text
+
+
+def _left_pending(fac, monkeypatch, request_id):
+    """A drawer edit whose own close did not run: its receipt stays pending, as a stopped process leaves it."""
+    with monkeypatch.context() as held:
+        _guard_refuses(held, HTTPException(409, admin_editor_commands.TARGET_CHANGED))
+
+        async def unread(*args, **kwargs):
+            return None
+        held.setattr(admin_editor_commands, "_closed_after", unread)
+        first = _drawer_edit(fac, request_id)
+    assert first.status_code != 200, first.text
+    assert fac.db[RECEIPTS].find_one({"request_id": request_id})["state"] == "pending"
+
+
+def _check(fac, request_id):
+    return fac.client.get(f"/api/editor-commands/admin_facility_editor/edit/{request_id}", headers=fac.headers)
+
+
+def test_a_drawer_edit_closed_later_by_its_check_keeps_the_general_words(fac, monkeypatch):
+    """The refusal showed the facility changed, but the receipt is closed later, by its check, without the refusal
+    in hand: no cause is recorded, and the general words stand."""
+    request_id = _key("later")
+    _left_pending(fac, monkeypatch, request_id)
+    assert _refused(_check(fac, request_id)) == GENERAL
+    assert "not_applied_cause" not in fac.db[RECEIPTS].find_one({"request_id": request_id})
+
+
+def test_a_drawer_edit_that_stopped_before_its_write_is_sealed_later_with_the_general_words(fac, monkeypatch):
+    """A process that stopped while it held the claim, before its write began: the lease runs out, seal_unapplied
+    seals it at the check, and nothing changed the facility. Staged from a pending receipt and a RUNNING claim whose
+    lease has run out: an exception raised inside the effect cannot stand in for the stop, since the runner answers
+    that as 503 admin_action_uncertain and does not seal it."""
+    request_id = _key("stopped")
+    _left_pending(fac, monkeypatch, request_id)
+    claim = fac.db[claims.COLLECTION].find_one({"proof_key": fac.db[RECEIPTS].find_one({"request_id": request_id})["_id"]})
+    fac.db[claims.COLLECTION].update_one({"_id": claim["_id"]}, {
+        "$set": {"state": claims.RUNNING, "lease": "stopped-holder", "lease_until": "2000-01-01T00:00:00+00:00",
+                 "effect_started_at": None}, "$unset": {"reason": "", "sealed_at": ""}})
+    assert _refused(_check(fac, request_id)) == GENERAL
+    stored = fac.db[RECEIPTS].find_one({"request_id": request_id})
+    assert stored["no_effect_proof"]["reason"] == "refused_before_write" and "not_applied_cause" not in stored
+
+
+@pytest.mark.parametrize("adapter,reason,cause,words", [
+    ("admin_facility_editor", "superseded", None, LATE_EDIT),
+    ("admin_facility_editor", "refused_before_write", "record_changed", LATE_EDIT),
+    ("admin_facility_editor", "refused_before_write", None, GENERAL),
+    ("admin_facility_editor", "refused_before_write", "something_else", GENERAL),
+    ("admin_facility_editor", "never_recorded", "record_changed", LATE_EDIT),
+    ("admin_facility_editor", "never_recorded", None, GENERAL),
+    ("admin_facility_status_editor", "never_recorded", "record_changed", GENERAL),
+    ("admin_facility_editor", "intent_refused", "record_changed", "Nothing was saved by this action. Submit it again."),
+    ("admin_facility_status_editor", "superseded", None, GENERAL),
+    ("admin_facility_status_editor", "refused_before_write", "record_changed", GENERAL),
+    ("admin_support_editor", "superseded", None, GENERAL),
+    ("admin_support_editor", "refused_before_write", "record_changed", GENERAL),
+])
+def test_only_a_facility_edit_the_facility_overtook_has_its_own_words(monkeypatch, adapter, reason, cause, words):
+    """The receipt's words. The proof checks are the same for every adapter; only the message is chosen here."""
+    monkeypatch.setattr(editor_commands, "_not_applied_rejection", lambda row: {"reason": reason})
+    row = {"state": "rejected", "rejection_code": "command_not_applied", "request_id": "g5-words", "adapter": adapter,
+           "action": "edit", **({"not_applied_cause": cause} if cause else {})}
+    assert editor_commands.receipt_view(row, not_applied_validated=True)["message"] == words
+
+
+
+# ---------------------------------------------------------------------------
+# A drawer save over a version the facility has moved on from (admin_editor_commands.py's two version checks)
+
+def _stale_save(fac, route, request_id, body):
+    adapter, record, _ = COMMANDS[route]
+    return fac.client.post(f"/api/editor-commands/{adapter}/{route}", headers=fac.headers,
+                           json=_envelope(fac, adapter, record, body, request_id))
+
+
+def _nothing_kept(fac, request_id, row):
+    assert _row(fac) == row
+    assert fac.db[RECEIPTS].find_one({"request_id": request_id}) is None
+    assert not [c for c in _claims(fac) if c.get("idempotency_key") == request_id]
+
+
+@pytest.mark.parametrize("route,words", [
+    ("edit", LATE_EDIT),
+    ("disable", "The administration record changed. Review the current record before acting."),
+], ids=["facility-edit", "status-editor"])
+def test_a_drawer_save_after_another_save_is_answered_before_anything_with_its_own_words(fac, route, words):
+    """The first version check (in the command's preflight): someone else, or another tab, saved after this drawer
+    opened. Only the facility edit has the facility's words; the status editor keeps the general ones."""
+    adapter, record, body = COMMANDS[route]
+    request_id = _key("stale-preflight")
+    envelope = _envelope(fac, adapter, record, {"name": "G5 stale"} if route == "edit" else body, request_id)
+    newer = _send(fac, "edit", _key("newer-save"), {"name": "G5 newer save"})
+    assert newer.status_code == 200, newer.text
+    row = _row(fac)
+    r = fac.client.post(f"/api/editor-commands/{adapter}/{route}", headers=fac.headers, json=envelope)
+    assert r.status_code == 409 and r.json()["detail"] == {"code": "editor_command_rejected", "message": words}, r.text
+    _nothing_kept(fac, request_id, row)
+
+
+def _moves_on_at(monkeypatch, read):
+    """The facility moves on at one read of the record inside the command (after its receipt is stored): "target",
+    the read perform() makes for the write; "second-check", the read made by perform()'s own run of the checks."""
+    original, reads = admin_editor_commands.recovery.target, []
+
+    async def moved_on(db, context):
+        caller, outer = sys._getframe(1).f_code.co_name, sys._getframe(2).f_code.co_name
+        collection, query, found = await original(db, context)
+        here = "target" if caller == "perform" else "second-check" if (caller, outer) == ("preflight", "perform") else None
+        reads.append(here)
+        if here == read:
+            found = {**found, "name": "G5 moved on"}
+        return collection, query, found
+    monkeypatch.setattr(admin_editor_commands.recovery, "target", moved_on)
+    return reads
+
+
+@pytest.mark.parametrize("read", ["target", "second-check"])
+@pytest.mark.parametrize("route,words,cause", [
+    ("edit", LATE_EDIT, "record_changed"),
+    ("disable", GENERAL, None),
+], ids=["facility-edit", "status-editor"])
+def test_a_drawer_save_whose_facility_moves_on_after_its_receipt_is_stored_says_so(fac, monkeypatch, read, route, words, cause):
+    """Either version check inside the command, after its receipt is stored: the refusal is sealed never_recorded,
+    and only the facility edit records that the facility changed, so only it has the facility's words."""
+    adapter, record, body = COMMANDS[route]
+    request_id = _key("moved-" + read)
+    envelope = _envelope(fac, adapter, record, body, request_id)
+    row = _row(fac)
+    reads = _moves_on_at(monkeypatch, read)
+    r = fac.client.post(f"/api/editor-commands/{adapter}/{route}", headers=fac.headers, json=envelope)
+    assert reads.count(read) == 1, reads
+    assert _refused(r) == words
+    stored = fac.db[RECEIPTS].find_one({"request_id": request_id})
+    assert stored["no_effect_proof"]["reason"] == "never_recorded" and stored.get("not_applied_cause") == cause
+    assert _row(fac) == row
+    check = fac.client.get(f"/api/editor-commands/{adapter}/{route}/{request_id}", headers=fac.headers)
+    assert check.status_code == 200 and check.json()["message"] == words, check.text
+
+
+def test_a_refusal_inside_the_command_that_is_not_closed_does_not_say_the_edit_was_not_saved(fac, monkeypatch):
+    """The second run of the checks, inside the command after its receipt is stored, when the command could not close
+    the receipt itself: the action stays held, so its raw refusal must not tell the admin it was not saved."""
+    adapter, record, body = COMMANDS["edit"]
+    request_id = _key("moved-unclosed")
+    envelope = _envelope(fac, adapter, record, body, request_id)
+    _moves_on_at(monkeypatch, "second-check")
+
+    async def unread(*args, **kwargs):
+        return None
+    monkeypatch.setattr(admin_editor_commands, "_closed_after", unread)
+    r = fac.client.post(f"/api/editor-commands/{adapter}/edit", headers=fac.headers, json=envelope)
+    assert r.status_code == 409, r.text
+    assert LATE_EDIT not in r.text
+    assert fac.db[RECEIPTS].find_one({"request_id": request_id})["state"] == "pending"
+
+
+def test_a_guard_refusal_records_no_cause_for_another_adapter(fac, monkeypatch):
+    """Only the facility edit records that the record changed: the status editor's guard refusal has no cause."""
+    adapter, record, body = COMMANDS["disable"]
+    request_id = _key("status-guard")
+    envelope = _envelope(fac, adapter, record, body, request_id)
+    _guard_refuses(monkeypatch, HTTPException(409, admin_editor_commands.TARGET_CHANGED))
+    r = fac.client.post(f"/api/editor-commands/{adapter}/disable", headers=fac.headers, json=envelope)
+    assert _refused(r) == GENERAL
+    assert "not_applied_cause" not in fac.db[RECEIPTS].find_one({"request_id": request_id})
+
+
+def test_the_screen_accepts_the_same_facility_words_the_server_sends():
+    """useRegisteredEditor.js holds any not-applied receipt whose words it does not know, so its copy must match."""
+    hook = (Path(__file__).resolve().parents[2] / "frontend/src/hooks/useRegisteredEditor.js").read_text()
+    assert f'admin_facility_editor: "{editor_commands.FACILITY_EDIT_CHANGED_MESSAGE}",' in hook

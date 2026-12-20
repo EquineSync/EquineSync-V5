@@ -23,10 +23,18 @@ const immutableAttempt = attempt => attempt && typeof attempt === "object" && !A
 // The server's two exact messages (core/editor_commands.py). Any other text keeps the action held.
 const reviewMessage = "Nothing was saved by this action. Review the current records before another.";
 const notAppliedMessages = ["Nothing was saved by this action. Submit it again.", reviewMessage];
+// G5: an adapter's own words for an action not applied because its record changed after it was opened
+// (_CHANGED_MESSAGES in core/editor_commands.py), accepted for that adapter only.
+const adapterNotAppliedMessages = Object.freeze({
+  admin_facility_editor: "This facility was changed after you opened it, so your edit was not saved. Reload the facility and make your edit again.",
+});
+const knownNotAppliedMessage = receipt => notAppliedMessages.includes(receipt.message)
+  || (Object.prototype.hasOwnProperty.call(adapterNotAppliedMessages, receipt.adapter)
+      && adapterNotAppliedMessages[receipt.adapter] === receipt.message);
 const notAppliedEnvelope = receipt => receipt !== null && typeof receipt === "object" && !Array.isArray(receipt)
   && Object.keys(receipt).sort().join(",") === "action,adapter,message,rejection_code,request_id,retry_with_new_request,state"
   && receipt.state === "rejected" && receipt.rejection_code === "command_not_applied"
-  && receipt.retry_with_new_request === true && notAppliedMessages.includes(receipt.message);
+  && receipt.retry_with_new_request === true && knownNotAppliedMessage(receipt);
 const usableBaseline = value => typeof value === "string" && value.length > 0 && value.length <= 256;
 const scopeHeld = "This action's original context is unavailable. Keep the saved input and check its original receipt; do not submit it again.";
 
