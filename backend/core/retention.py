@@ -664,7 +664,7 @@ async def _purge_collection(
     store_usable = object_store_usable()
     # The correction records a legal hold names stay even as the row they correct goes (FF-43-R004 PR 3a).
     held_records = correction_record_holds(holds) if collection in corrections.FOLLOWS else []
-    # The rows removed before a failure are still audited.
+    # The rows, and the correction records, removed before a failure are still audited.
     try:
         for row in rows:
             if hold_for(row, collection, holds):
@@ -694,7 +694,7 @@ async def _purge_collection(
             stats["purged"] += 1
             purged_refs.append(_row_ref(row))
     finally:
-        if apply and purged_refs:
+        if apply and (purged_refs or forgotten):
             await audit.record(
                 action="retention.purged", user=actor, actor_role=None if actor else "system",
                 resource_type="collection", resource_id=collection,

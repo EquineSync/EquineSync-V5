@@ -2,7 +2,9 @@
  * FreePeriodsTab — an administrator's free periods on the billing page: a comped plan with an end.
  *
  * Slice 1's routes (backend/routes/admin_billing_actions.py, described on EquineSync/EquineSync-V5#1981): the list, one
- * free period's record and history, and three writes (give one, move its end, end it now).
+ * free period's record and history, and three writes (give one, move its end, end it now). Slice 2's two: set up an
+ * account with a free period, which mails it a link to set its password, and send that link again while its holder
+ * has still to set one (the record's set_up_link_pending) and the free period is in force.
  *   - The reads are the billing readers' (canSeeAdminSection("billing")). The writes are a super admin's, with step-up.
  *     The reads carry no flag saying who may write, so the write controls are drawn for a super admin only, and the
  *     server's refusal is still shown in its own words.
@@ -10,7 +12,8 @@
  *   - The writes take no idempotency key: a request sent again is matched by what it says (the same plan, end and
  *     workspace; the same end; an end already made), and answers "nothing changed". So a write whose answer was lost is
  *     sent again exactly as it was, and its fields cannot change until an answer settles it or the admin discards it. A
- *     refusal of the request sent again says nothing about the first one, which may still have been written.
+ *     refusal of the request sent again says nothing about the first one, which may still have been written. A set-up
+ *     sent again is refused if the first made the account (its address is taken); a link sent again is a new link.
  *   - Ends are instants. They are typed and shown in UTC, as the routes take them.
  */
 import React, { useEffect, useRef, useState } from "react";
@@ -36,7 +39,13 @@ const STEPS = {
   "free_period.reopen": "Reopened",
   "free_period.end": "Ended",
   "comp.end": "Ended through the comp route",
+  "free_period.set_up": "Set up with a free period",
+  "free_period.set_up_link": "Set-up link sent again",
 };
+// An account set up with a free period (POST /admin/billing/free-periods/set-up): a facility on a barn plan, or a
+// trainer on a trainer plan.
+const KINDS = [["facility", "A facility", BARN_PLANS], ["trainer", "A trainer", TRAINER_PLANS]];
+const ADDRESS = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MOVED = { extend: "The end moved later, to", shorten: "The end moved sooner, to", reopen: "Reopened: it now ends" };
 
 const planLabel = (code) => (code || "").split("_").filter(Boolean)
@@ -92,7 +101,7 @@ function formWrite(key, entry, onWrite, onChanged) {
         set(before ? { busy: false, notice: `${error.message}${still}` }
           : { busy: false, reviewing: false, body: null, notice: error.message });
       } else if (outcome === "step_up") {
-        set({ busy: false, notice: `Enter your authenticator code in the box that opened, then press Send again.${before ? still : " Nothing was sent yet."}` });
+        set({ busy: false, notice: `Enter your authenticator code in the box that opened, then press Send Again.${before ? still : " Nothing was sent yet."}` });
       } else if (outcome === "unknown") {
         set({ busy: false, unknown: true, notice: words.lost });
         onChanged();
@@ -174,7 +183,7 @@ function GrantForm({ entry, onWrite, onChanged }) {
     done: (data) => (data.noop ? "Nothing changed: this free period was already given."
       : `Given: ${planLabel(data.free_period?.plan_tier_code)} for ${body.user_id ? `user ${data.free_period?.owner_user_id || body.user_id}`
         : `barn ${data.free_period?.barn_id || body.barn_id}`}, ending ${utc(data.free_period?.ends_at)}.`),
-    lost: "The answer was lost, so it may or may not have been given. Press Send again: it sends the same request, and if it was given nothing changes.",
+    lost: "The answer was lost, so it may or may not have been given. Press Send Again: it sends the same request, and if it was given nothing changes.",
     still: "The request before may still have been given: check the list below.",
     discarded: "Not sent again. It may have been given: check the list below before giving it again.",
     refused: "The free period was not given.",
@@ -235,6 +244,129 @@ function GrantForm({ entry, onWrite, onChanged }) {
   );
 }
 
+function SetUpForm({ entry, onWrite, onChanged }) {
+  const write = formWrite("set-up", entry, onWrite, onChanged);
+  const { fields, locked, kept } = write;
+  const kind = fields.kind === "trainer" ? "trainer" : "facility";
+  const plans = KINDS.find(([value]) => value === kind)[2];
+  const plan = plans.includes(fields.plan) ? fields.plan : plans[0];
+  const field = (name) => (event) => write.set({ fields: { ...fields, [name]: event.target.value }, problem: null });
+  const name = (fields.name || "").trim();
+  const email = (fields.email || "").trim();
+
+  const review = () => {
+    const problem = !name ? "Enter the account's name."
+      : !ADDRESS.test(email) ? "Enter the account's email address."
+        : endProblem(fields.ends, "Choose when it ends.") || reasonProblem(fields.reason);
+    write.set(problem ? { problem } : { problem: null, reviewing: true, notice: null, body: null });
+  };
+  const body = kept.body || {
+    full_name: name, email, kind, plan_tier_code: plan,
+    ends_at: fields.ends ? instant(fields.ends) : "", reason: (fields.reason || "").trim(),
+  };
+  const words = {
+    done: (data) => `Set up: ${data.account?.email || body.email}, on ${planLabel(data.free_period?.plan_tier_code)} until ${utc(data.free_period?.ends_at)}. ${
+      data.account?.link_sent === false ? "The link to set a password was not sent: open its record and use Resend Set-Up Link."
+        : "A link to set a password was sent."}`,
+    lost: "The answer was lost, so it may or may not have been set up. Press Send Again: if it was set up, the server says the address already has an account.",
+    still: "The request before may still have set it up: check the list below.",
+    discarded: "Not sent again. It may have been set up: check the list below before setting it up again.",
+    refused: "The account was not set up.",
+  };
+
+  return (
+    <form className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-free-periods-set-up"
+          onSubmit={(event) => event.preventDefault()}>
+      <div className="text-[13.5px] text-equinesync-graphite mb-1">Set Up Account</div>
+      <div className="text-[12px] text-equinesync-graphite/65 mb-3">
+        A new account for a facility or a trainer, free until the end you choose. A link to set its password goes to the
+        address. The reason is kept in the billing log.
+      </div>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <div>
+          <label className={label} htmlFor="free-period-set-up-name">Name</label>
+          <input id="free-period-set-up-name" className={input} value={fields.name || ""} maxLength={120}
+                 disabled={locked || kept.reviewing} onChange={field("name")} />
+        </div>
+        <div>
+          <label className={label} htmlFor="free-period-set-up-email">Email</label>
+          <input id="free-period-set-up-email" type="email" className={input} value={fields.email || ""} maxLength={254}
+                 disabled={locked || kept.reviewing} onChange={field("email")} />
+        </div>
+        <fieldset disabled={locked || kept.reviewing}>
+          <legend className={label}>Set it up for</legend>
+          {KINDS.map(([value, text]) => (
+            <label key={value} className="block text-[13px] text-equinesync-graphite/85">
+              <input type="radio" name="free-period-set-up-kind" value={value} checked={kind === value}
+                     onChange={field("kind")} className="mr-2" />
+              {text}
+            </label>
+          ))}
+        </fieldset>
+        <div>
+          <label className={label} htmlFor="free-period-set-up-plan">Plan</label>
+          <select id="free-period-set-up-plan" className={input} value={plan} disabled={locked || kept.reviewing} onChange={field("plan")}>
+            {plans.map((code) => <option key={code} value={code}>{planLabel(code)}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className={label} htmlFor="free-period-set-up-ends">Ends (UTC)</label>
+          <input id="free-period-set-up-ends" type="datetime-local" step={60} className={input} value={fields.ends || ""}
+                 disabled={locked || kept.reviewing} onChange={field("ends")} />
+        </div>
+        <div>
+          <label className={label} htmlFor="free-period-set-up-reason">Reason</label>
+          <input id="free-period-set-up-reason" className={input} value={fields.reason || ""} maxLength={500}
+                 disabled={locked || kept.reviewing} onChange={field("reason")} />
+        </div>
+      </div>
+      {kept.reviewing && (
+        <div className="mt-3 text-[13px] text-equinesync-graphite/85">
+          {planLabel(body.plan_tier_code)} for {body.email}, {body.kind === "trainer" ? "a trainer" : "a facility"}, ending {utc(body.ends_at)}.
+        </div>
+      )}
+      <div className="mt-3">
+        <Actions write={write} review={review} sendLabel="Set Up Account" words={words}
+                 onSend={() => write.send(`${LIST}/set-up`, body, words)} />
+      </div>
+      <Problem text={kept.problem} />
+      <Notice text={kept.notice} />
+    </form>
+  );
+}
+
+function SetUpLinkForm({ period, entry, onWrite, onChanged }) {
+  const write = formWrite(`${period.id}|set-up-link`, entry, onWrite, onChanged);
+  const { kept } = write;
+  const review = () => write.set({ problem: null, reviewing: true, notice: null, body: null });
+  const body = kept.body || {};
+  const words = {
+    done: (data) => (data.account?.link_sent === false ? "The link was not sent: the mail service did not take it. The link sent before still works. Try again later."
+      : `A new link to set a password was sent to ${data.account?.email}.`),
+    lost: "The answer was lost, so a link may or may not have been sent. Press Send Again: it sends a new link, and any sent before stops working.",
+    still: "The request before may still have sent a link.",
+    discarded: "Not sent again. A link may have been sent.",
+    refused: "The link was not sent.",
+  };
+  return (
+    <form className="mt-4 border-t border-equinesync-graphite/10 pt-3" data-testid="admin-billing-free-periods-set-up-link"
+          onSubmit={(event) => event.preventDefault()}>
+      <div className="text-[13px] text-equinesync-graphite mb-2">Resend Set-Up Link</div>
+      <div className="text-[12.5px] text-equinesync-graphite/70">This account was set up here and has not set a password yet.</div>
+      {kept.reviewing && (
+        <div className="mt-3 text-[13px] text-equinesync-graphite/85">
+          A new link to set a password goes to the account's address. The one sent before stops working.
+        </div>
+      )}
+      <div className="mt-3">
+        <Actions write={write} review={review} sendLabel="Resend Set-Up Link" words={words}
+                 onSend={() => write.send(`${LIST}/${encodeURIComponent(period.id)}/set-up-link`, body, words)} />
+      </div>
+      <Notice text={kept.notice} />
+    </form>
+  );
+}
+
 function EndDateForm({ period, entry, onWrite, onChanged }) {
   const write = formWrite(`${period.id}|end-date`, entry, onWrite, onChanged);
   const { fields, locked, kept } = write;
@@ -247,7 +379,7 @@ function EndDateForm({ period, entry, onWrite, onChanged }) {
   const words = {
     done: (data) => (data.noop ? `Nothing changed: it already ends ${utc(data.free_period?.ends_at)}.`
       : `${MOVED[data.change] || "The end moved, to"} ${utc(data.free_period?.ends_at)}.`),
-    lost: "The answer was lost, so the end may or may not have moved. Press Send again: it sends the same request, and if it moved nothing changes.",
+    lost: "The answer was lost, so the end may or may not have moved. Press Send Again: it sends the same request, and if it moved nothing changes.",
     still: "The request before may still have moved the end: check the record.",
     discarded: "Not sent again. The end may have moved: check the record before moving it again.",
     refused: "The end was not moved.",
@@ -295,7 +427,7 @@ function EndForm({ period, entry, onWrite, onChanged }) {
   const words = {
     done: (data) => (data.noop ? "Nothing changed: it had already ended."
       : "Ended now. If it was still the workspace's plan, the workspace is on the free plan."),
-    lost: "The answer was lost, so it may or may not have ended. Press Send again: it sends the same request, and if it ended nothing changes.",
+    lost: "The answer was lost, so it may or may not have ended. Press Send Again: it sends the same request, and if it ended nothing changes.",
     still: "The request before may still have ended it: check the record.",
     discarded: "Not sent again. It may have ended: check the record.",
     refused: "The free period was not ended.",
@@ -398,6 +530,10 @@ function Record({ id, writer, writes, onWrite, changes, onChanged, onClose }) {
           {writer && ended(period) && writes[`${period.id}|end`]?.notice && (
             <div className="mt-3"><Notice text={writes[`${period.id}|end`].notice} /></div>
           )}
+          {writer && !ended(period) && period.state === "in_force" && shown.data.set_up_link_pending === true && (
+            <SetUpLinkForm key={`${period.id}|set-up-link`} period={period} entry={writes[`${period.id}|set-up-link`]}
+                           onWrite={onWrite} onChanged={onChanged} />
+          )}
           {writer && !ended(period) && (
             <>
               <EndDateForm key={`${period.id}|end-date`} period={period} entry={writes[`${period.id}|end-date`]}
@@ -469,9 +605,12 @@ export default function FreePeriodsTab({ writes, onWrite, changes, onChanged }) 
       {writer && !list?.off && (list || writes.grant?.busy || writes.grant?.unknown || writes.grant?.notice) && (
         <GrantForm entry={writes.grant} onWrite={onWrite} onChanged={onChanged} />
       )}
+      {writer && !list?.off && (list || writes["set-up"]?.busy || writes["set-up"]?.unknown || writes["set-up"]?.notice) && (
+        <SetUpForm entry={writes["set-up"]} onWrite={onWrite} onChanged={onChanged} />
+      )}
       {!writer && (
         <div className="mb-4 text-[12.5px] text-equinesync-graphite/70" data-testid="admin-billing-free-periods-read-only">
-          Only a super admin can give, change or end a free period.
+          Only a super admin can give, change or end a free period, or set up an account.
         </div>
       )}
 

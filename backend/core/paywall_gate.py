@@ -269,6 +269,11 @@ async def barn_checkout_refuses_tier(db, user: Optional[Dict[str, Any]], tier: O
     return await barn_payment_required(db, user)
 
 
+# The sign-ups the gate reads as self-serve: a public sign-up, and an account a platform administrator set up with a free
+# period (free-period slice 2; the lead on #1928, 7648678475, open point 1), read exactly as a sign-up is, no wider.
+SIGN_UP_SOURCES = frozenset({"marketplace", "admin_setup"})
+
+
 def applies_to(user: Optional[Dict[str, Any]]) -> bool:
     """Whether this account is a self-serve sign-up in a role the gate covers, on a paid plan of that role's family,
     in their own workspace. Pure: no reads."""
@@ -277,7 +282,7 @@ def applies_to(user: Optional[Dict[str, Any]]) -> bool:
     plans = gated_plans_for(user.get("role"))
     if not plans:
         return False
-    if user.get("signup_source") != "marketplace" or user.get("workspace") != "private":
+    if user.get("signup_source") not in SIGN_UP_SOURCES or user.get("workspace") != "private":
         return False
     if not user.get("id") or user.get("barn_id") != personal_workspace_id(user):
         return False
@@ -476,9 +481,9 @@ async def barn_unpaid(db, barn_id: Optional[str], *, reader: Dict[str, Any]) -> 
 
 
 def _covered_creator(row: Optional[Dict[str, Any]]) -> bool:
-    """Whether a barn made by this person is one the barn rule covers: a public sign-up who made it as a barn owner
-    or a horse owner. A creator whose row is gone covers nothing."""
-    return (bool(row) and row.get("signup_source") == "marketplace"
+    """Whether a barn made by this person is one the barn rule covers: a public sign-up, or an account set up as one
+    (SIGN_UP_SOURCES), who made it as a barn owner or a horse owner. A creator whose row is gone covers nothing."""
+    return (bool(row) and row.get("signup_source") in SIGN_UP_SOURCES
             and _role(row.get("created_barn_as_role")) in BARN_CREATOR_ROLES)
 
 

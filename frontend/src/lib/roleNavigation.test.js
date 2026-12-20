@@ -87,11 +87,11 @@ test.each(["parent", "rider", "veterinarian", "farrier", "service_provider", "un
 test("accepted adult payer and mixed staff have separate personal and management paths", () => {
   const { getRoleNavigation } = require("./roleNavigation");
   const rider = getRoleNavigation({ id: "r", barn_id: "barn", role: "rider", minor_status: "adult", billing_capabilities: { my_bills: true } }).flatMap((s) => s.items);
-  expect(rider.find((entry) => entry.label === "My bills")?.to).toBe("/my-bills");
+  expect(rider.find((entry) => entry.label === "My Bills")?.to).toBe("/my-bills");
   expect(rider.some((entry) => entry.to === "/billing")).toBe(false);
   const staff = getRoleNavigation({ id: "s", barn_id: "barn", role: "barn_manager", minor_status: "adult", billing_capabilities: { my_bills: true, manage_invoices: true } }).flatMap((s) => s.items);
-  expect(staff.find((entry) => entry.label === "Manage invoices")?.to).toBe("/billing");
-  expect(staff.find((entry) => entry.label === "My bills")?.to).toBe("/my-bills");
+  expect(staff.find((entry) => entry.label === "Manage Invoices")?.to).toBe("/billing");
+  expect(staff.find((entry) => entry.label === "My Bills")?.to).toBe("/my-bills");
 });
 
 test("Barn Owner discovers invoice creation only with current context capability", () => {
@@ -103,7 +103,7 @@ test("Barn Owner discovers invoice creation only with current context capability
   expect(items({ manage_invoices: false }).some(entry => entry.to === "/billing")).toBe(false);
   expect(items(undefined).some(entry => entry.to === "/billing")).toBe(false);
   const mixed = items({ manage_invoices: true, my_bills: true });
-  expect(mixed.find(entry => entry.to === "/billing")?.label).toBe("Manage invoices");
+  expect(mixed.find(entry => entry.to === "/billing")?.label).toBe("Manage Invoices");
   expect(mixed.filter(entry => entry.to === "/my-bills")).toHaveLength(1);
 });
 
@@ -129,7 +129,7 @@ test("trainer agreement discovery is separate from facility invoice and payment 
   const { getRoleNavigation } = require("./roleNavigation");
   const navFor = (role, caps = {}, minor_status = "adult") => getRoleNavigation({ id: "actor", role, barn_id: "barn", minor_status, billing_capabilities: caps });
   const trainer = navFor("trainer", { trainer_agreements: true });
-  expect(trainer.find((section) => section.label === "Program").items.find((entry) => entry.label === "Trainer agreements")?.to).toBe("/billing/trainer-agreements");
+  expect(trainer.find((section) => section.label === "Program").items.find((entry) => entry.label === "Trainer Agreements")?.to).toBe("/billing/trainer-agreements");
   expect(trainer.flatMap((section) => section.items).some((entry) => entry.to === "/billing")).toBe(false);
   const pendingPayer = navFor("rider", { trainer_agreements: true });
   expect(pendingPayer.flatMap((section) => section.items).map((entry) => entry.to)).toContain("/billing/trainer-agreements");
@@ -143,7 +143,7 @@ test("trainer agreement discovery is separate from facility invoice and payment 
 test("draft-only delegation adds its own workspace without full billing authority", () => {
   const { getRoleNavigation } = require("./roleNavigation");
   const nav = getRoleNavigation({ role: "groom", minor_status: "adult", billing_capabilities: { draft_invoices: true, manage_invoices: false } }).flatMap((group) => group.items);
-  expect(nav.find((item) => item.to === "/billing/drafts")).toEqual(expect.objectContaining({ label: "Invoice drafts" }));
+  expect(nav.find((item) => item.to === "/billing/drafts")).toEqual(expect.objectContaining({ label: "Invoice Drafts" }));
   expect(nav.some((item) => item.to === "/billing")).toBe(false);
   expect(getRoleNavigation({ role: "groom", minor_status: "adult" }).flatMap((group) => group.items).some((item) => item.to === "/billing/drafts")).toBe(false);
   expect(getRoleNavigation({ role: "groom", minor_status: "minor_13_to_17", billing_capabilities: { draft_invoices: true } }).flatMap((group) => group.items).some((item) => item.to === "/billing/drafts")).toBe(false);
@@ -184,10 +184,10 @@ describe("pages that had no way in", () => {
     expect(items.filter((entry) => entry.to === "/owner-portal")).toHaveLength(1);
   });
 
-  test("a minor owner gets no Owner Portal entry, and a guardian's stays on My horses", () => {
+  test("a minor owner gets no Owner Portal entry, and a guardian's stays on My Horses", () => {
     expect(paths({ role: "horse_owner", minor_status: "minor_13_to_17" })).not.toContain("/owner-portal");
     const guardian = getRoleNavigation({ id: "actor", barn_id: "barn-a", role: "parent", billing_capabilities: { my_bills: true } }).flatMap((section) => section.items);
-    expect(guardian.filter((entry) => entry.to === "/owner-portal").map((entry) => entry.label)).toEqual(["My horses"]);
+    expect(guardian.filter((entry) => entry.to === "/owner-portal").map((entry) => entry.label)).toEqual(["My Horses"]);
   });
 });
 

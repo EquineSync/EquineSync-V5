@@ -193,6 +193,9 @@ _CRITICAL = {
     ("POST", "/api/admin/billing/free-periods"),
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end-date"),
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end"),
+    # an account set up with a free period, and its set-password link sent again (free-period slice 2)
+    ("POST", "/api/admin/billing/free-periods/set-up"),
+    ("POST", "/api/admin/billing/free-periods/{subscription_id}/set-up-link"),
 }
 _P01E_FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
 _P01E_ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
