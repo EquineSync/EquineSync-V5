@@ -83,7 +83,7 @@ test.each(MENUS_WITH_OPENINGS.flatMap((name) => [
   expect(getRoleNavigation(mockActor).flatMap((section) => section.items.map((item) => item.to))).not.toContain(OPENINGS);
 });
 
-test.each([["admin", "Inventory"], ["barn_manager", "Inventory"], ["trainer", "Facility"], ["barn_owner", "Inventory"]])(
+test.each([["admin", "Inventory"], ["barn_manager", "Inventory"], ["trainer", "Barn Board"], ["barn_owner", "Inventory"]])(
   "with the switch on, %s is offered Service openings once, after %s", async (name, before) => {
     mockActor = actor(name);
     answerOpenings(() => Promise.resolve({ data: { available: true } }));

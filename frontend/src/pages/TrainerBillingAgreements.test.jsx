@@ -20,7 +20,7 @@ test.each([['trainer', '/dashboard/trainer'], ['rider', '/dashboard/rider']])('%
   mockUser = { ...mockUser, role };
   render(page());
   expect(screen.getByTestId('feature-home-title')).toHaveAttribute('href', '/billing/trainer-agreements');
-  expect(screen.getByRole('link', { name: 'Back to dashboard' })).toHaveAttribute('href', dashboard);
+  expect(screen.getByRole('link', { name: 'Back to Home' })).toHaveAttribute('href', dashboard);
   await screen.findByText('Recorded agreements');
 });
 

@@ -144,7 +144,7 @@ export default function SubscriptionSuccess() {
             data-testid="success-go-dashboard"
             className="inline-flex items-center gap-1.5 text-sm tracking-wide px-4 py-2 rounded-full border border-equine-graphite/40 text-equine-ink hover:border-equine-lavenderDeep/40 hover:text-equine-inkMuted transition-colors"
           >
-            Back to dashboard
+            Back to Home
           </Link>
         </div>
 

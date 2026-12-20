@@ -186,7 +186,11 @@ async def _managed_barns(db, user: Dict[str, Any]) -> Set[str]:
     async for m in db[MEMBERSHIPS].find({"user_id": user["id"], "membership_status": "active",
                                          "role": {"$in": list(BARN_ROLES)}},
                                         {"_id": 0, "barn_id": 1, "account_id": 1}).limit(CAP):
-        managed |= {m[k] for k in ("barn_id", "account_id") if isinstance(m.get(k), str) and m[k]}
+        # Placed as core/barn_members.placed_at places a membership: at its barn_id, or at its account_id only when it
+        # has no barn_id.
+        place = m.get("barn_id") if isinstance(m.get("barn_id"), str) and m.get("barn_id") else m.get("account_id")
+        if isinstance(place, str) and place:
+            managed.add(place)
     return managed
 
 

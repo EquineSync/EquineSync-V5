@@ -50,8 +50,8 @@ def test_rf17_daily_navigation_excludes_retired_shells():
         "/integrations",
     ):
         assert forbidden not in navigation
-    assert 'item("/review-queue", "Owner Requests"' in navigation
-    assert 'item("/reports", "Reports"' in navigation
+    assert 'item("/review-queue", "Pending Owner Updates"' in navigation
+    assert 'item("/reports", "Reports & Downloads"' in navigation
 
 
 def test_rf17_truth_labels_preserve_limited_claims():

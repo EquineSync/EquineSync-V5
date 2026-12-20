@@ -116,7 +116,7 @@ export const ROLES = {
             title: "Stalls, arenas and the yard",
             points: [
               "A stall map that shows which horse is where", // /stall-map ("Stalls & Locations")
-              "An arena schedule owners can see", // /arena-schedule: owners' "Barn Schedule" and the Owner Portal arena card (horse_owner); no guardian menu item links it
+              "An arena schedule owners can see", // /arena-schedule: owners' "Barn Calendar" and the Owner Portal arena card (horse_owner); no guardian menu item links it
               "Maintenance issues, equipment and inventory", // /maintenance, /equipment, /inventory
             ],
           },
@@ -251,7 +251,7 @@ export const ROLES = {
             title: "Horses and owners",
             points: [
               "Training notes the owner reads on their phone", // /my-horses/training
-              "Owner updates reviewed before they are sent, and each horse's care record", // /review-queue (trainer menu "Owner Requests": owner updates waiting for a reviewer; owner_update:review includes trainer), /horses
+              "Owner updates reviewed before they are sent, and each horse's care record", // /review-queue (trainer menu "Pending Owner Updates": owner updates waiting for a reviewer; owner_update:review includes trainer), /horses
               "A trainer plan of your own, with lesson billing", // trainer plans (/billing/subscription; pricing "Lesson billing and revenue reports")
             ],
           },

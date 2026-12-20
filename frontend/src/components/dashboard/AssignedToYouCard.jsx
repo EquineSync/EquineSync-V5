@@ -45,7 +45,7 @@ export default function AssignedToYouCard({ today, userId, onRetry }) {
       <div className="flex items-center justify-between gap-3 mb-4">
         <div className="label-eyebrow">Assigned to you</div>
         <Link to="/today" className="text-sm text-equine-inkMuted hover:text-equine-ivory inline-flex items-center gap-1">
-          Open Today <ArrowRight className="w-3 h-3" />
+          Open Today's Tasks <ArrowRight className="w-3 h-3" />
         </Link>
       </div>
       {today.status === "loading" && <p role="status" className="text-sm text-equine-inkMuted">Checking your tasks…</p>}
