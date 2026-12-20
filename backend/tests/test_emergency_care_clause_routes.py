@@ -810,6 +810,19 @@ def test_a_guardian_approves_only_for_a_child_they_answer_for(client, world):
     assert _approve(client, world["owner"], version, for_user_id=kid).status_code == 404   # an owner, for someone else
 
 
+def test_a_guardian_who_is_only_the_payer_on_a_childs_owner_record_is_asked_only_for_the_child(client, world):
+    """A guardian named on a child's owner record as the account that pays (account_user_id) isn't an owner: they are
+    asked for the child, never for themselves (owner_side_basis: a minor's record speaks only for its own people)."""
+    db = world["db"]
+    guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
+    kid, _ = _child_of(client, world, gid, "Kit One")
+    db.owners.insert_one({"id": "own_ecc_kid", "barn_id": world["bid"], "user_id": kid, "account_user_id": gid, TAG: True})
+    db.horses.update_one({"owner_id": kid}, {"$set": {"owner_id": "own_ecc_kid"}})
+    version = _save(client, world["mgr"]).json()["current"]
+    assert _barn_asks(client, guardian) == [(version["id"], kid, "Kit One", False)]
+    assert _approve(client, guardian, version).status_code == 404
+
+
 def _export_of(world, user_id):
     from motor.motor_asyncio import AsyncIOMotorClient
     from core.account_lifecycle import export_user_data
