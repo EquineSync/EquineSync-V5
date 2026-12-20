@@ -2189,8 +2189,8 @@ def test_a_signature_made_under_any_withholding_never_counts_whatever_the_report
     minor(scenario, counted=False)
 
 
-@pytest.mark.parametrize("guardian", ["withheld", "not_withheld"])
-def test_a_withheld_guardians_copy_found_open_while_the_reports_cant_be_read_is_voided_once_they_can_be(  # noqa: F811
+@pytest.mark.parametrize("guardian", ["withheld_is_voided", "not_withheld_stays_open"])
+def test_a_copy_found_open_while_the_reports_cant_be_read_is_settled_once_they_can_be(  # noqa: F811
         minor, ds, monkeypatch, guardian):
     # The independent review of 5dcc52bf..67f07952 on #2117, finding 3: a retry voids a withheld guardian's copy it
     # finds still open, but when who is withheld couldn't be read there, the copy was recorded open and nothing ever
@@ -2204,7 +2204,7 @@ def test_a_withheld_guardians_copy_found_open_while_the_reports_cant_be_read_is_
     async def scenario(db, as_):
         from core import safeguarding
         new_id, copies = await unconfirmed_draft(as_, db, ds)
-        if guardian == "withheld":
+        if guardian == "withheld_is_voided":
             await withhold(db, "mom", since="2026-12-16T08:00:00+00:00")
         else:
             await revoke(db, "mom")   # looked up only, as not verified now, but withheld by nothing
@@ -2242,7 +2242,7 @@ def test_a_withheld_guardians_copy_found_open_while_the_reports_cant_be_read_is_
         monkeypatch.setattr(safeguarding, "guardians_withheld_now", real_now)
         _, mom = await sweep_later()
         assert fanout.WITHHELD_CHECK not in mom, mom
-        if guardian == "withheld":
+        if guardian == "withheld_is_voided":
             assert (mom.get(fanout.VOID_FIELD) or {}).get("state") == "voided" and "env-mom" in minor.voided, mom
             assert minor.void_reasons["env-mom"] == fanout.WITHHELD_VOID_REASON, minor.void_reasons
         else:   # only loses the mark
@@ -2536,30 +2536,31 @@ def test_an_abandoned_void_always_flags_staff_even_as_a_consent_lands(minor, ds,
 def test_a_copy_whose_settle_fails_never_stops_the_sweep_for_the_rest(minor, monkeypatch, caplog):  # noqa: F811
     # The independent review of round 5 on #2117, finding 7: the guardian copies' sweep settled its rows one after
     # another with nothing around each, so one whose settle raised ended every pass there, and was first again on the
-    # next (an unread mark with no void sorts first). Each row is settled on its own now; a failure is logged by id.
+    # next. Each row is settled on its own now; a failure is logged by id and listed for the hourly job. Whichever row
+    # the sweep reads first fails here, so this needs no row order, and nothing may escape the sweep (the independent
+    # review of round 6: this test swallowed an escaping error, and two rows of equal sort keys fixed the order).
     async def scenario(db, as_):
         await second_request(db)
         assert (await (await as_("mgr")).post("/api/document-signatures/requests/req-2/docusign-send",
                                                 json={})).status_code == 200
-        earlier = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
-        first, then = fanout.child_id("req-1", "dad"), fanout.child_id("req-2", "dad")
-        for copy, at in ((first, earlier), (then, datetime.now(timezone.utc) - timedelta(minutes=2))):
+        copies = [fanout.child_id("req-1", "dad"), fanout.child_id("req-2", "dad")]
+        for copy in copies:
             await db[REQUESTS].update_one({"id": copy}, {"$set": {
-                fanout.WITHHELD_CHECK: {"state": "unread", "at": at if isinstance(at, str) else at.isoformat()}}})
+                fanout.WITHHELD_CHECK: {"state": "unread", "at": _ago(5)}}})
         real, settled = fanout.settle, []
 
         async def settle(db_, *, collection, child, **kwargs):
             settled.append(child["id"])
-            if child["id"] == first:
+            if len(settled) == 1:
                 raise RuntimeError("this one can't be settled")
             return await real(db_, collection=collection, child=child, **kwargs)
         monkeypatch.setattr(fanout, "settle", settle)
-        try:
-            await fanout.sweep_pending_voids(db, collection=REQUESTS)
-        except RuntimeError:
-            pass   # escaping here is the fault; what matters is whether the next row was settled
-        assert settled[:2] == [first, then], settled
-        assert first in caplog.text and "can't be settled" not in caplog.text   # logged by id, never its message
+        failed = []
+        assert await fanout.sweep_pending_voids(db, collection=REQUESTS, failed=failed) == 2
+        assert sorted(settled) == sorted(copies) and failed == settled[:1], (settled, failed)
+        assert fanout.WITHHELD_CHECK not in await db[REQUESTS].find_one({"id": settled[1]}, {"_id": 0})   # settled
+        assert fanout.WITHHELD_CHECK in await db[REQUESTS].find_one({"id": settled[0]}, {"_id": 0})   # tried again
+        assert settled[0] in caplog.text and "can't be settled" not in caplog.text   # logged by id, never its message
     minor(scenario, counted=False)
 
 
