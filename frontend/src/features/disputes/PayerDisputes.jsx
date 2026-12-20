@@ -10,13 +10,22 @@ import useFocusMoves, { into } from "./useFocusMoves";
 // payer_access says so ("payer" acts, "owner_view" reads); with it off the card
 // lists only the reader's own invoices, and the owner is the payer.
 
+// What came of a case raised here, said only while it is still so (as VisitComplaints does): a draft is sent, or the case
+// withdrawn, in Disputes below. A try with no answer may have saved it; withdrawn there, it is what the same form is
+// answered with if sent again.
+const CAME_OF_IT = {
+  draft: "Saved as a draft. Only you see it; send it from Disputes below.",
+  withdrawn: "This dispute was already withdrawn, so nothing changed. Raise another if you still need to.",
+};
+const SENT = "Sent. The provider sees it when they open their disputes.";
+
 export const canRaise = (invoice) => Boolean(invoice?.id) && !["void", "draft"].includes(invoice.status)
   && (!invoice.payer_access || invoice.payer_access.access === "payer");
 
 // Per invoice: the cases open on it, and "Raise a dispute".
 export function InvoiceDisputeControl({ invoice, disputes }) {
   const [raising, setRaising] = useState(false);
-  const [done, setDone] = useState(null);
+  const [done, setDone] = useState(null);   // the case just raised, as it was answered
   // Focus goes into the form, back to its button on Cancel, and to what came of it once it is sent.
   const { root, move } = useFocusMoves();
   const button = useRef(null);
@@ -25,6 +34,7 @@ export function InvoiceDisputeControl({ invoice, disputes }) {
   const open = disputes.items.filter((row) => row.invoice_id === invoice.id && OPEN.includes(row.status)
     && row.respondent_user_id !== disputes.uid);
   const raise = canRaise(invoice);
+  const stands = done && disputes.items.some((row) => row.id === done.id && row.status === done.status);
   if (!raise && !open.length) return null;
   return (
     <div ref={root} className="mt-1.5" data-testid={`owner-provider-invoice-disputes-${invoice.id}`}>
@@ -39,11 +49,9 @@ export function InvoiceDisputeControl({ invoice, disputes }) {
       )}
       {raise && raising && (
         <DisputeIntakeForm invoice={invoice} disputes={disputes} onCancel={() => { move(() => button.current); setRaising(false); }}
-          onDone={(row) => { move(() => said.current, undefined, null); setRaising(false); setDone(row?.status === "draft"
-            ? "Saved as a draft. Only you see it; send it from Disputes below."
-            : "Sent. The provider sees it when they open their disputes."); }} />
+          onDone={(row) => { move(() => said.current, undefined, null); setRaising(false); setDone(row); }} />
       )}
-      {done && <p ref={said} tabIndex={-1} role="status" className="text-sm text-equine-ink mt-1" data-testid={`owner-provider-invoice-dispute-done-${invoice.id}`}>{done}</p>}
+      {stands && <p ref={said} tabIndex={-1} role="status" className="text-sm text-equine-ink mt-1" data-testid={`owner-provider-invoice-dispute-done-${invoice.id}`}>{CAME_OF_IT[done.status] || SENT}</p>}
     </div>
   );
 }

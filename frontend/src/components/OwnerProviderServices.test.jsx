@@ -1,6 +1,6 @@
 // FF-46-R002: the owner side's service requests, from a horse's provider visits. Shapes as the server returns them:
 // GET /provider-menus/{id} (core.provider_service_menu.public_menu), POST .../requests and GET/withdraw under
-// /me/provider-service-requests (_request_view: the whole request without operation_id), and
+// /me/provider-service-requests (_request_view: the request without the fields in its _NEVER_SHOWN), and
 // GET /me/provider-service-requests/eligibility (request_eligibility: {horse_id, may_request: true}, or the request
 // route's own refusal).
 import React from "react";
@@ -88,11 +88,25 @@ test("asks whether this person may request for this horse, with the session's re
   expect(api.get).toHaveBeenCalledWith(ELIGIBILITY, { ...mockConfig, params: { horse_id: HORSE } });
 });
 
+test("says who can send one: an adult owner or co-owner, or a minor owner's guardian", async () => {
+  show();
+  expect(await screen.findByTestId("owner-provider-services")).toHaveTextContent("The horse's adult owner or co-owner can send one, and so can a minor owner's guardian.");
+});
+
+test("a request that ended without an answer says it is no longer open, with nothing left to withdraw", async () => {
+  mine = [request({ status: "withdrawn", revision: 2 })];
+  show();
+  const row = await screen.findByTestId("owner-provider-request-psr_1");
+  expect(row).toHaveTextContent("No longer open");
+  expect(within(row).queryByRole("button", { name: "Withdraw" })).toBeNull();
+});
+
 // The server's words for each person the request route refuses (core/provider_service_menu.py _requester_allowed
-// and _requester_horse): a guardian, a lessee or staff get "Horse not found", a minor owner and a provider a 403.
+// and _requester_horse): a lessee, staff or a guardian whose link doesn't stand get "Horse not found", a minor owner
+// and a provider a 403.
 test.each([
-  ["a guardian, lessee or staff member (404)", () => refused(404, "Horse not found")],
-  ["a minor owner (403)", () => refused(403, "A minor's request is made by a guardian, which is not built yet.")],
+  ["a lessee, a staff member or a guardian whose link doesn't stand (404)", () => refused(404, "Horse not found")],
+  ["a minor owner (403)", () => refused(403, "A minor's request is made by their guardian.")],
   ["a provider (403)", () => refused(403, "A provider does not request a provider's services here.")],
   ["no answer", () => new Error("Network Error")],
   ["a server failure", () => refused(500, "Internal Server Error")],
@@ -242,7 +256,7 @@ test("a send refused after the read said yes (the horse changed hands, or an age
   show();
   await openMenu();
   fireEvent.click(screen.getByTestId("owner-provider-service-ask-psv_1"));
-  for (const [status, detail] of [[403, "A minor's request is made by a guardian, which is not built yet."], [404, "Horse not found"]]) {
+  for (const [status, detail] of [[403, "A minor's request is made by their guardian."], [404, "Horse not found"]]) {
     api.post.mockRejectedValueOnce(refused(status, detail));
     fireEvent.click(screen.getByTestId("owner-provider-request-send"));
     await waitFor(() => expect(screen.getByTestId("owner-provider-request-notice")).toHaveTextContent(detail));
@@ -290,7 +304,7 @@ test("a retry answered with the earlier request, withdrawn since from the list, 
   api.post.mockResolvedValueOnce({ data: withdrawn });
   fireEvent.click(screen.getByTestId("owner-provider-request-send"));
   await waitFor(() => expect(screen.getByTestId("owner-provider-request-notice")).toHaveTextContent(
-    "That request was already sent, and it is now withdrawn. Send it again to make a new request."));
+    "That request was already sent, and it is no longer open. Send it again to make a new request."));
   expect(toast.success).not.toHaveBeenCalledWith("Request sent. It doesn't book a visit or charge anything.");
   const first = api.post.mock.calls[0][1].operation_id;
   expect(api.post.mock.calls[2][1].operation_id).toBe(first);
@@ -373,7 +387,7 @@ test("lists this horse's requests in words; only a waiting one can be withdrawn,
   const withdraw = screen.getByTestId("owner-provider-request-withdraw-psr_1");
   mine = [request({ status: "withdrawn", revision: 2 })];
   act(() => { fireEvent.click(withdraw); expect(withdraw).toBeEnabled(); fireEvent.click(withdraw); });
-  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("Withdrawn"));
+  await waitFor(() => expect(screen.getByTestId("owner-provider-request-psr_1")).toHaveTextContent("No longer open"));
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledWith(`${MINE}/psr_1/withdraw`, {}, mockConfig);
 });

@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import platform_authority, privileged_session
+from core import admin_action_claims as claims
 from core.admin_action_claims import matched
 from core.permissions import (
     PLATFORM_ROLES,
@@ -196,32 +197,18 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
             raise HTTPException(404, "User not found.")
         return target
 
-    async def _raise_not_applied(user_id: str, action: str) -> None:
-        """The write matched no account, so nothing was saved. Say why from a fresh read."""
-        if _is_deleted(await _fetch_target_user(user_id)):  # 404 when the account is gone
-            raise HTTPException(409, _DELETED_REFUSAL[action])
-        raise HTTPException(409, "This account changed before the action could be saved. Nothing was changed.")
-
     async def _apply_user_mutation(*, user_id: str, action: str,
                                    actor: Dict[str, Any], request: Request,
                                    set_doc: Dict[str, Any],
                                    note: Optional[str] = None,
                                    noop_when: Optional[Dict[str, Any]] = None,
-                                   required: bool = False,
                                   ) -> Dict[str, Any]:
         """Shared mutation pipeline: fetch + permission + idempotent
         early-return + update + audit + safe-return. Every mutation
         endpoint funnels through here so the audit shape stays uniform.
 
-        ``required`` (P01-E, D-08: the critical ``suspend``) makes the write
-        fail-closed: an ``admin.user.<action>.intent`` row must be acknowledged
-        before the update, and the ``admin.user.<action>`` row becomes the
-        linked outcome; the result carries ``audit_action_id`` and whether
-        that outcome row was confirmed.
-
-        An action in ``_DELETED_REFUSAL`` is written only while the account is not
-        deleted: a deletion that lands after the read below is never overwritten, and
-        the action is refused without a success row."""
+        Suspend and reactivate run under the shared runner instead (G6, ``_status_change``
+        below); approve, reject and request-info stay here."""
         before = await _fetch_target_user(user_id)
         _check_user_mutation_allowed(actor, before, action)
 
@@ -237,28 +224,7 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
             "note_present": bool(note),
             "target_email_masked": (before.get("email") or "").split("@")[0][:3] + "…",
         }
-        target = {"id": user_id}
-        if action in _DELETED_REFUSAL:
-            target["account_status"] = {"$ne": "deleted"}
-        if required:
-            async with audit.required_action(
-                action=action_name, user=actor, request=request, resource_type="user", resource_id=user_id,
-                metadata={"before": _user_status_snapshot(before), **common},
-            ) as act:
-                # R-420-02: the update can commit even if its acknowledgement is lost,
-                # so the effect boundary is before the write; the read-back after it is
-                # the proof. An exception past this point is recorded "uncertain".
-                act.effect_started()
-                result = await db.users.update_one(target, {"$set": set_doc})
-                if action in _DELETED_REFUSAL and matched(result) is False:
-                    act.no_effect()  # the store said it matched nothing: "refused", not "uncertain"
-                    await _raise_not_applied(user_id, action)
-                after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
-                act.note(before=_user_status_snapshot(before), after=_user_status_snapshot(after or {}), **common)
-            return {**(after or before), **act.summary()}
-        result = await db.users.update_one(target, {"$set": set_doc})
-        if action in _DELETED_REFUSAL and matched(result) is False:
-            await _raise_not_applied(user_id, action)
+        await db.users.update_one({"id": user_id}, {"$set": set_doc})
         after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS)
         await audit.record(
             action=action_name,
@@ -507,32 +473,83 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
             set_doc=set_doc, note=note,
         )
 
+    # Suspend and reactivate both write account_status: of the two, one that lands after a later one is
+    # refused (core/admin_action_claims.py, "Order between different keys").
+    _STATUS_ORDER = "user_account_status"
+
+    async def _status_change(*, user_id: str, action: str, actor: Dict[str, Any], request: Request,
+                             to_status: str, at_field: str, by_field: str, follow_up) -> Dict[str, Any]:
+        """G6: suspend and reactivate under the shared runner (core/admin_action_claims.py), with a durable
+        identity: a lost answer is confirmed by sending the same Idempotency-Key again, and the editor command
+        closes a refused one. Each lands only over the account_status its intent read, in one order group.
+        Its answers are as before: 404, the deleted-account 409 (also when the deletion lands after the read),
+        the no-op body with ``_noop`` (an account already in that state: nothing written, no audit row), and
+        the account's safe fields, with the runner's audit summary. ``follow_up(attempt)`` runs in
+        ``complete``, so a settled resend runs it again."""
+        common = {"note_present": False}
+
+        async def prepare() -> Dict[str, Any]:
+            before = await _fetch_target_user(user_id)
+            _check_user_mutation_allowed(actor, before, action)
+            if before.get("account_status") == to_status:
+                raise claims.NoEffect({**before, "_noop": True}, status=before.get("account_status"))
+            masked = (before.get("email") or "").split("@")[0][:3] + "…"
+            return {"intent": {"before": _user_status_snapshot(before), **common, "target_email_masked": masked},
+                    "found": {"account_status": before.get("account_status")},
+                    "now": datetime.now(timezone.utc).isoformat()}
+
+        async def effect(attempt) -> Optional[bool]:
+            applied = matched(await db.users.update_one(
+                {"id": user_id, **attempt.plan["found"], **attempt.absent()},
+                attempt.stamp({"$set": {"account_status": to_status, at_field: attempt.plan["now"],
+                                        by_field: attempt.actor.get("id")}})))
+            if applied is False:
+                # The store said nothing was written; a fresh read says why (#2058). Gone: 404. Deleted: its own
+                # words, and the account stays where the purge finds it. Anything else, or a read that fails:
+                # the account changed, and nothing was written either way.
+                try:
+                    now = await _fetch_target_user(user_id)
+                except HTTPException:
+                    raise
+                except Exception:
+                    logger.exception("admin.user.%s: the account could not be read after its write matched nothing",
+                                     action)
+                    return False
+                if _is_deleted(now):
+                    raise HTTPException(409, _DELETED_REFUSAL[action])
+            return applied
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            after = await db.users.find_one({"id": user_id}, _USER_SAFE_FIELDS) or {"id": user_id}
+            if attempt.no_change:
+                # A replayed no-op says what the action found, never today's account as its finding.
+                return {**after, "account_status": attempt.no_change_status, "_noop": True}
+            return after
+
+        async def complete(attempt) -> Dict[str, Any]:
+            await follow_up(attempt)
+            answer = await receipt(attempt)
+            attempt.note(**attempt.plan["intent"], after=_user_status_snapshot(answer))
+            return answer
+
+        return await claims.run(
+            db, request=request, user=actor, action=f"admin.user.{action}", resource_type="user",
+            resource_id=user_id, payload={"user_id": user_id}, prepare=prepare, effect=effect,
+            complete=complete, receipt=receipt, order_group=_STATUS_ORDER,
+            landed=lambda attempt: claims.landed_on(db.users, {"id": user_id}, attempt))
+
     @router.post("/admin/portal/users/{user_id}/suspend")
     async def suspend_user(user_id: str, request: Request, user=Depends(get_current_user)):
         require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/suspend"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        set_doc = {
-            "account_status": "suspended",
-            "suspended_at": datetime.now(timezone.utc).isoformat(),
-            "suspended_by": user["id"],
-        }
-        result = await _apply_user_mutation(
-            user_id=user_id, action="suspend", actor=user, request=request,
-            set_doc=set_doc,
-            noop_when={"account_status": "suspended"},
-            required=True,  # P01-E (D-08): critical user-state action, fail-closed
-        )
-        # Admin-3 (round-2 Codex blocker): suspension MUST be real, not
-        # cosmetic. Revoke every outstanding refresh token for the target
-        # so the suspended user cannot mint a new session via refresh
-        # after their current access token expires. The get_current_user
-        # gate already blocks the LIVE token on the next request — this
-        # closes the refresh window. Best-effort: if the collection is
-        # missing or the call errors we still return success on suspend.
-        if not result.get("_noop"):
+
+        async def end_sessions(attempt) -> None:
+            # Suspension is real, not cosmetic. Every privileged session of the account is revoked; if that
+            # write fails the action fails (uncertain), and the same key sent again settles it and revokes again.
+            await privileged_session.revoke_all(db, user_id, "admin.user.suspend")
+            # Admin-3: refresh tokens too, best-effort as before. A suspended account is refused on refresh and on
+            # every request whatever this write did (the PR names both lines).
             try:
-                # ``revoked`` is the field every refresh-token reader honours;
-                # the time and the reason are kept beside it for the record.
                 await db.refresh_tokens.update_many(
                     {"user_id": user_id, "revoked": {"$ne": True}},
                     {"$set": {"revoked": True,
@@ -541,29 +558,28 @@ def register(router, ctx, *, release_reinstated_notices) -> None:
                 )
             except Exception:
                 logger.exception("admin.user.suspend: refresh-token revoke failed")
-        return result
+
+        # P01-E (D-08): a critical user-state action, fail-closed.
+        return await _status_change(user_id=user_id, action="suspend", actor=user, request=request,
+                                    to_status="suspended", at_field="suspended_at", by_field="suspended_by",
+                                    follow_up=end_sessions)
 
     @router.post("/admin/portal/users/{user_id}/reactivate")
     async def reactivate_user(user_id: str, request: Request, user=Depends(get_current_user)):
         require_platform_role(user, *platform_authority.roles("POST /api/admin/portal/users/{user_id}/reactivate"))  # FF-42-R001 H2
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-        set_doc = {
-            "account_status": "active",
-            "reactivated_at": datetime.now(timezone.utc).isoformat(),
-            "reactivated_by": user["id"],
-        }
-        result = await _apply_user_mutation(
-            user_id=user_id, action="reactivate", actor=user, request=request,
-            set_doc=set_doc,
-            noop_when={"account_status": "active"},
-        )
-        # Reinstatement (lead, 2 Nov): a guardian's held and parked rider-assessment
-        # notices are looked at again once their account is active. Best-effort; it
-        # never fails the reactivation, and a no-op reactivation releases nothing.
-        if not result.get("_noop"):
+
+        async def look_again(attempt) -> None:
+            # Reinstatement (lead, 2 Nov): a guardian's held and parked rider-assessment notices are looked at
+            # again once their account is active. Best-effort, never fails the reactivation; idempotent, so a
+            # settled resend sends nothing new.
             try:
                 await release_reinstated_notices(user, user_id, request)
             except Exception:
                 logger.exception("admin.user.reactivate: held assessment notices not looked at again")
-        return result
+
+        # D-08a (G6): an access change, fail-closed.
+        return await _status_change(user_id=user_id, action="reactivate", actor=user, request=request,
+                                    to_status="active", at_field="reactivated_at", by_field="reactivated_by",
+                                    follow_up=look_again)
 

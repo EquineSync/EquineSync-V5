@@ -495,3 +495,30 @@ test("a stale pass continues from the item's latest record, keeping another tab'
   expect(api.post).toHaveBeenCalledTimes(3);                   // `other` was not sent early
   expect(wq.load().find((x) => x.id === other)).toMatchObject({ state: "queued", attempts: 2 });
 });
+
+// The daily check's held-save exit (#1700): a command this device's queue already finished with, synced then purged
+// or dismissed, is named as such, and resending its id is refused with a code the drawer can tell apart.
+test("a command the queue already finished with is retired, and sending it again is refused with its code",
+  async () => {
+  const body = { check_type: "water", status: "ok", client_write_id: "held-check-1" };
+  api.post.mockResolvedValueOnce({ status: 200, data: { ok: true, id: "hdcl_held" } });
+  const id = wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body, meta: { horse_id: "h1" } });
+  expect(wq.retired(id)).toBe(false);   // still in the queue: Record check finds it there
+  await flush();
+  wq.dismiss(id);   // as the 60-second purge of a synced item retires it
+  expect(wq.retired(id)).toBe(true);
+  expect(wq.retired("never-queued")).toBe(false);
+  let refused;
+  try { wq.enqueue("daily_check", { path: "/horse-ledger/h1/daily-checks", body, meta: { horse_id: "h1" } }); }
+  catch (error) { refused = error; }
+  expect(refused?.code).toBe(wq.SUBMISSION_RETIRED);
+  expect(refused?.message).toMatch(/already completed or dismissed/);
+  expect(api.post).toHaveBeenCalledTimes(1);   // nothing sent again
+});
+
+test("unreadable queue storage answers not retired, rather than throwing into the drawer", () => {
+  wq.__setStorageForTests(() => null);
+  let answer;
+  expect(() => { answer = wq.retired("held-check-2"); }).not.toThrow();
+  expect(answer).toBe(false);
+});

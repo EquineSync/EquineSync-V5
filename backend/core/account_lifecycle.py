@@ -405,6 +405,8 @@ _ACCOUNT_CONSENT_EXPORT_FIELDS = (
 )
 # #1587 PR 5a: an agreement given at sign-in also says where the person stood before it.
 _ACCOUNT_TERMS_ACCEPTANCE_EXPORT_FIELDS = _ACCOUNT_CONSENT_EXPORT_FIELDS + ("prior_state",)
+# #1588: an agreement to the emergency vet Authorization Record disclaimer (core/vet_authorization_disclaimer).
+_ACCOUNT_VET_DISCLAIMER_EXPORT_FIELDS = ("version", "agreed_at", "text_sha256", "ip")
 
 
 def _export_account_fields(
@@ -435,6 +437,8 @@ def _account_export_row(user: Dict[str, Any]) -> Dict[str, Any]:
         ("profile", _ACCOUNT_PROFILE_EXPORT_FIELDS, _ACCOUNT_PROFILE_EXPORT_LIST_FIELDS),
         ("signup_consent", _ACCOUNT_CONSENT_EXPORT_FIELDS, ()),
         ("terms_acceptance", _ACCOUNT_TERMS_ACCEPTANCE_EXPORT_FIELDS, ()),
+        ("emergency_vet_disclaimer_full", _ACCOUNT_VET_DISCLAIMER_EXPORT_FIELDS, ()),
+        ("emergency_vet_disclaimer_short", _ACCOUNT_VET_DISCLAIMER_EXPORT_FIELDS, ()),
     ):
         if key not in user:
             continue
@@ -1416,11 +1420,15 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         # signup_consent, given when the account was made (at sign-up or by accepting an invitation), and
         # terms_acceptance, given later (core/terms_prompt.py RECORD_FIELDS). One a guardian gave for a child's login is
         # a row in guardian_terms_agreements (core/guardian_terms.py, #1587 PR 4), which neither deletion nor any
-        # clean-up touches. The 90-day clean-up of deleted accounts (core/retention.py) must leave all of them there.
-        # The line shows whatever IDENTITY_FEATURES says: it starts with "if", and the records outlive the switch.
+        # clean-up touches. #1588: the latest agreement of each kind to the emergency vet Authorization Record's
+        # disclaimer is on the account row too, IP included: emergency_vet_disclaimer_full and _short
+        # (core/vet_authorization_disclaimer.py FIELDS). The 90-day clean-up of deleted accounts (core/retention.py)
+        # must leave all of them there. The line shows whatever IDENTITY_FEATURES says: it starts with "if", and the
+        # records outlive the switch.
         "If you agreed to the Terms of Service and the Privacy Policy, for yourself or for a child, or a parent or "
-        "guardian agreed for you, the record of it: which versions, the dates, and the internet address it was agreed "
-        "from. It is the evidence of the agreement: kept for at least seven years.",
+        "guardian agreed for you, or you agreed to the emergency vet Authorization Record's disclaimer, the record of "
+        "it: which versions, the dates, and the internet address it was agreed from. It is the evidence of the "
+        "agreement: kept for at least seven years.",
         # #1597: core/emergency_care_clause_records keeps each approval (name and internet address) and each saved version
         # (the name of who saved it) as written: they are the evidence of what a barn and its client agreed.
         "If you approved a barn's or a trainer's emergency veterinary care clause, for yourself or for a child, or a "

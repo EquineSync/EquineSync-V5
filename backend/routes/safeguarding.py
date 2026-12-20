@@ -3,13 +3,15 @@ from __future__ import annotations
 
 from core import care_editor_commands
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictBool
 
 from core import audit
 from core import safeguarding as sg
+from core import vet_authorization_disclaimer as disclaimer
+from core.client_ip import client_ip
 from core.horse_documents import VIEWER_OWNER, emergency_record_reader, resolve_horse_for_reader
 from core.leasee_grants import is_owner_of
 
@@ -26,6 +28,14 @@ class ProtectedReportIn(BaseModel):
 class CloseReportIn(BaseModel):
     outcome: str = Field(..., max_length=40)
     note: str = Field(..., min_length=1, max_length=2000)
+
+
+class VetDisclaimerAgreementIn(BaseModel):
+    """#1588: the text agreed to, as the page showed it (its version and hash), and the box, exactly true."""
+    kind: Literal["full", "short"]
+    version: str = Field(..., max_length=40)
+    text_sha256: str = Field(..., max_length=64)
+    agreed: StrictBool
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -53,6 +63,38 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def restore_protected_report_guardian(report_id: str, request: Request, user=Depends(get_current_user)):
         # C48: after a substantiated or referred close the guardian stays withheld until a lead restores them here.
         return await sg.restore_guardian_notices(db, user, report_id)
+
+    # #1588: the disclaimer a person agrees to before a page shows them the Authorization Record (the full text first,
+    # the short notice every 30 days, the full text again after 180 days). Anyone signed in reads where they stand.
+    @router.get("/emergency-authorization/disclaimer")
+    async def read_vet_disclaimer(user=Depends(get_current_user)):
+        return disclaimer.status(user)
+
+    @router.post("/emergency-authorization/disclaimer/agree")
+    async def agree_to_vet_disclaimer(body: VetDisclaimerAgreementIn, request: Request, user=Depends(get_current_user)):
+        # The text shown first: a page that showed another version or wording reloads before anything is recorded.
+        if body.version != disclaimer.VERSION or body.text_sha256 != disclaimer.text_sha256(body.kind):
+            raise HTTPException(409, {"code": "disclaimer_changed",
+                                      "message": "This disclaimer has changed. Reload the page to read it again."})
+        if body.agreed is not True:
+            raise HTTPException(422, {"code": "disclaimer_not_agreed", "message": "Tick the box to agree to the disclaimer."})
+        now = disclaimer._now()
+        was_due = disclaimer.due(user, now)
+        # The short notice never stands in for the full text when the full text is due.
+        if was_due == disclaimer.FULL and body.kind == disclaimer.SHORT:
+            raise HTTPException(409, {"code": "full_disclaimer_due",
+                                      "message": "Reload the page to read the full disclaimer."})
+        record = disclaimer.agreement_record(body.kind, agreed_at=now.isoformat(), ip=client_ip(request))
+        field = disclaimer.FIELDS[body.kind]
+        # The audit row first, and required: the user row keeps only the latest agreement of each kind, so the audit log
+        # is the history of earlier ones. If it can't be stored the answer is 503 and the agreement is not recorded.
+        # The details don't repeat the IP: core/audit.py records the request's IP in a field of its own.
+        await audit.record_required(action="safeguarding.vet_disclaimer_agreed", user=user, request=request,
+                                    resource_type="user", resource_id=user["id"], outcome="success", status_code=200,
+                                    metadata={"kind": body.kind, "version": record["version"], "was_due": was_due},
+                                    _db=db)
+        await db.users.update_one({"id": user["id"]}, {"$set": {field: record}})
+        return disclaimer.status({**user, field: record}, now)
 
     @router.get("/horses/{horse_id}/emergency-authorization")
     async def read_emergency_authorization(horse_id: str, user=Depends(get_current_user)):

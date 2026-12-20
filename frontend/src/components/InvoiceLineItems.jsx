@@ -1,11 +1,11 @@
 import React from "react";
-import { money } from "../lib/api";
+import { invoiceDollars } from "../lib/invoiceFinancialProjection";
 
 /**
  * Phase 9C — read-only invoice line-item table (shared by staff + owner).
  * Expects pre-normalized lines from normalizeInvoiceForDisplay().
  */
-export const InvoiceLineItems = ({ invoiceId, lines, showSources = false, formatMoney = money }) => {
+export const InvoiceLineItems = ({ invoiceId, lines, showSources = false, formatMoney = invoiceDollars }) => {
   if (!lines || lines.length === 0) {
     return (
       <div className="text-sm text-equine-inkMuted py-2" data-testid={`invoice-lines-empty-${invoiceId}`}>
