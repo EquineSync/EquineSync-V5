@@ -609,3 +609,32 @@ def test_with_the_switch_off_the_loop_does_not_run_the_pass_or_write_its_job_row
     loop = source[source.index("async def _subscription_email_loop"):source.index("asyncio.create_task(_subscription_email_loop())")]
     guarded = loop[loop.index("finance_features.enabled(finance_features.FREE_PERIOD)"):]
     assert 'audit.job_pass("free_period_notice_pass"' in guarded
+
+
+def test_once_money_was_collected_the_trainer_is_offered_nothing_new_after_the_end(on_mongo):
+    # Money collected on the workspace lets it in (paywall_gate.workspace_has_paid): it is not read-only, so neither
+    # the gate's words nor the plan are offered.
+    async def scenario(db, api):
+        row_id, user_id = await set_up(db, api)
+        row = await db.subscriptions.find_one({"id": row_id}, {"_id": 0})
+        await db.payments.insert_one({"id": "pay_1", "barn_id": row["barn_id"], "status": "succeeded",
+                                      "amount_cents": 5999, "subscription_id": "sub_paid_1"})
+        api.clock.at = END + MINUTE
+        answer = await as_holder(db, api, user_id)
+        assert "free_period_notice" not in answer and answer["account"]["plan_awaiting_payment"] is None
+    on_mongo(scenario)
+
+
+def test_a_facilitys_billing_page_says_the_gates_words_once_its_free_period_has_ended(on_mongo, monkeypatch):
+    # A facility's holder is the barn's management: the page shows the barn, and the gate's answer is asked for it.
+    monkeypatch.setenv("PAYWALL_GATE_ROLES", "trainer,barn_owner")
+    from core.paywall_gate import FREE_PERIOD_READ_ONLY_DETAIL
+
+    async def scenario(db, api):
+        _, user_id = await set_up(db, api, {**TRAINER, "kind": "facility", "plan_tier_code": "starter_barn",
+                                            "email": "owner@facility.com", "full_name": "Facility Owner"})
+        api.clock.at = END + MINUTE
+        answer = await as_holder(db, api, user_id)
+        assert answer["account"] == {"scope": "barn"}
+        assert answer["free_period_notice"] == {"state": "ended", "message": FREE_PERIOD_READ_ONLY_DETAIL}
+    on_mongo(scenario)
