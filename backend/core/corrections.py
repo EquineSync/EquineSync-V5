@@ -16,6 +16,10 @@ What a record holds, by kind:
 - ``birthdate`` and ``barn_age`` keep field names only (``before`` and ``after`` are null), so a minor's date of birth
   is stored once. Their values stay in the audit rows' metadata.
 
+One act is recorded under one kind, but two kinds may name one type of record: a medication task's completion
+(``task_completion``) can carry an outcome correction (``care_task_outcome``, core/care_task_outcomes.py) and its void
+(``dose``, dose C). A reader of what corrected a completion goes by the target, not the kind (the lead, #2165).
+
 A reason is required, except for a message, whose author may leave it out today. The operator comes from the
 signed-in user, and the authority and the person acted for are checked as an audit context is (core.audit,
 FF-43-R004 PR 1). A record that doesn't validate is refused before anything is written.
