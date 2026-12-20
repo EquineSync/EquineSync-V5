@@ -15,7 +15,10 @@ const HOMES = [
   "/performance-analytics", "/ai-automation", "/integrations", "/mobile-readiness",
   "/audit-log", "/reports", "/owner-portal", "/lesson-packages", "/owner-documents",
   "/profile", "/account", "/settings", "/support", "/barn-access", "/horse-moves", "/horse-transfers",
-  "/add-people", "/service-provider/invoices", "/service-provider/visits", "/setup/facility", "/horse-stays", "/maintenance", "/rider-assessments", "/rider-practice",
+  "/add-people", "/service-provider/invoices", "/service-provider/visits",
+  // FF-07-R009: the provider's own pages. Back keeps only an origin that has a home here, so a ledger share opened from
+  // Horses (MyLedgerAccessCard) had no Back, nor did any other page opened from either.
+  "/service-provider/horses", "/service-provider/recommendations", "/setup/facility", "/horse-stays", "/maintenance", "/rider-assessments", "/rider-practice",
   "/care/group-visits", "/owner/group-visits", "/care/instruction-reviews",
 ];
 const ALIASES = { "/competitions": "/shows", "/documents": "/health-documents", "/service-provider/visit-requests": "/service-provider/visits" };

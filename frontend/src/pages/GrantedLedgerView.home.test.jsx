@@ -88,6 +88,31 @@ test("a provider, who has no horse page of their own, gets no guessed link even 
   expect(screen.queryByTestId("app-back")).toBeNull();
 });
 
+// FF-07-R009 (i): a provider's own pages (ProviderHorses lists their shares, "open ledger view"; Recommendations is the
+// other one) had no feature home, so an origin there was dropped and Back did not render on the share.
+test.each(["/service-provider/horses", "/service-provider/recommendations"])(
+  "a provider who opens a share from %s gets Back to that page", async (from) => {
+    mockUser = { id: "v1", role: "veterinarian" };
+    api.get.mockReset().mockResolvedValue({ data: { ...VIEW, preview: false } });
+    render(
+      <MemoryRouter initialEntries={[from]}>
+        <NavigationOriginTracker identity="v1:veterinarian" />
+        <Routes>
+          <Route path={from} element={<Link to="/horses/h1/ledger-view?grant_id=g1">open ledger view</Link>} />
+          <Route path="/horses/:horseId/ledger-view" element={<GrantedLedgerView />} />
+        </Routes>
+        <Where />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByText("open ledger view"));
+    expect(await screen.findByRole("heading", { name: "Bella" })).toBeInTheDocument();
+    const back = screen.getByTestId("app-back");
+    expect(back).toHaveAttribute("href", from);
+    expect(back).toHaveAttribute("data-origin", "page");
+    fireEvent.click(back);
+    expect(screen.getByTestId("where")).toHaveTextContent(from);
+  });
+
 test("Pat, whose share ended or never was, sees nothing of the horse and gets a way home", async () => {
   mockUser = { id: "pat", role: "horse_owner" };
   api.get.mockReset().mockRejectedValue({ response: { status: 403 } });
