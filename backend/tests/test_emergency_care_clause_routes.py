@@ -897,10 +897,19 @@ def test_a_child_who_turns_18_is_asked_for_themselves_whatever_their_guardian_ap
     assert _waiting(client, kid_headers) == []
 
 
-def test_a_childs_own_approval_doesnt_count_where_a_guardian_is_asked_for_them(client, world):
-    """A child's own approval counts only where they are asked for themselves (the lead's case: asked for themselves at
-    one party, where their age is unknown, a known minor at another). The row stands in for that approval here."""
+def test_a_childs_own_approval_doesnt_count_where_a_guardian_is_asked_for_them(client, world, monkeypatch):
+    """A child's own approval counts only where they are asked for themselves (the lead's case: asked for themselves
+    where their age is unknown, a known minor where a guardian is asked for them). The row stands in for that approval,
+    and the child is taken as asked for themselves at this party too, so their own standing can't be what refuses it."""
     db = world["db"]
+    real = records._asked_about
+
+    async def also_for_themselves(db_, user, party, person):
+        if user.get("id") == person and person == kid:
+            return True
+        return await real(db_, user, party, person)
+
+    monkeypatch.setattr(records, "_asked_about", also_for_themselves)
     guardian, gid = _account(client, db, world["bid"], "parent", "Gina Guardian")
     kid, _ = _child_of(client, world, gid, "Kit One")
     version = _save(client, world["mgr"]).json()["current"]
