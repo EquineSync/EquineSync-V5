@@ -618,3 +618,20 @@ test("a restored copy holding a submitted check still asks on leaving, with noth
   await shapedForm({ text: KEPT, submission: { id: "check-1", kind: "daily_check", path: "/checks", body: {} } });
   expect(browserAsks()).toBe(true);
 });
+
+// Once the journal marks the session conflicted (another tab's unfinished copy, or a newer revision found on
+// mirroring), the hook writes nothing more, so the last copy written stays the restored one and only the form shows
+// the change.
+test("a restored draft whose session stopped writing still asks once a field is changed", async () => {
+  const leave = jest.fn();
+  await restoredForm(false, leave);
+  const session = mockSessions[mockSessions.length - 1];
+  session.conflicted = true;   // as the journal marks it on finding a newer revision
+  fireEvent.change(screen.getByLabelText("Private input"), { target: { value: `${KEPT}, typed while nothing saves` } });
+  await act(async () => {});
+  expect(session.write).not.toHaveBeenCalled();   // the change is held only by the form
+  expect(browserAsks()).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+  expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
+  expect(leave).not.toHaveBeenCalled();
+});
