@@ -372,7 +372,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                    "$lt": (clock - timedelta(seconds=amendments.VOID_CLAIM_SECONDS)).isoformat()}}]},
                       {"$or": [{fanout.SEND_CLAIM: {"$exists": False}},
                                {f"{fanout.SEND_CLAIM}.at": {"$lt": (clock - envelopes.CLAIM_STALE_AFTER).isoformat()}}]}]},
-            {"$set": {fanout.SEND_CLAIM: {"id": claim_id, "at": clock.isoformat()}}})
+            # A void claim taken over here is stale (the filter above): it is cleared, so the void that left it, if it
+            # only stalled, can't end the draft once copies go (its writes need its claim; the lead on #2117, change 6).
+            {"$set": {fanout.SEND_CLAIM: {"id": claim_id, "at": clock.isoformat()}},
+             "$unset": {amendments.VOID_CLAIM: ""}})
         if took.matched_count != 1:
             current = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(scope, {"_id": 0, "local_status": 1}) or {}
             if current.get("local_status") == "voided":

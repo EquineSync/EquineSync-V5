@@ -2067,3 +2067,61 @@ def test_version_1_keeps_its_day_when_the_copy_that_counts_has_no_completion_tim
         assert (after["decided_by"], after["counted_copy"]) == ("mom", fanout.child_id("req-1", "mom")), after
         assert after["terms_hash"] == al.terms_hash(after) == v1["terms_hash"], after
     minor(scenario)
+
+
+def test_a_void_that_stalled_past_its_claim_cant_end_a_draft_a_send_has_taken_over(  # noqa: F811
+        minor, ds, monkeypatch):
+    # The lead on #2117 (7882430142, change 6): a void of a guardian draft read "no copy out", then stalled past its
+    # 120-second claim; a send took the draft over and began posting copies; the void then woke and ended the draft
+    # as not sent, with a copy out. A send taking over a stale void claim now clears it, so that void can't commit.
+    import threading
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    async def scenario(db, as_):
+        from core import agreement_amendments as amendments
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        send_url = f"/api/document-signatures/requests/{new_id}/docusign-send"
+        posted, release, sends, stalled = threading.Event(), threading.Event(), [], []
+        real_create = envelopes.create_envelope
+
+        def create(env, body, timeout=30):   # the send's first copy is being posted, and waits there
+            if not posted.is_set():
+                posted.set()
+                release.wait(10)
+            return real_create(env, body, timeout)
+        monkeypatch.setattr(envelopes, "create_envelope", create)
+        real_find = AsyncIOMotorCollection.find
+
+        def find(self, filter=None, *args, **kwargs):
+            cursor = real_find(self, filter, *args, **kwargs)
+            projection = (args[0] if args else kwargs.get("projection")) or {}
+            if (filter or {}).get(fanout.PARENT_FIELD) == new_id and "docusign_send.uncertain" in projection \
+                    and not stalled:
+                stalled.append(True)
+
+                class Stalls:   # the void reads its copies (none out), then stalls past its claim
+                    async def to_list(self_, length=None):
+                        rows = await cursor.to_list(length)
+                        old = (datetime.now(timezone.utc) - timedelta(minutes=3)).isoformat()
+                        await db[REQUESTS].update_one({"id": new_id}, {"$set": {f"{amendments.VOID_CLAIM}.at": old}})
+                        sends.append(asyncio.ensure_future((await as_("mgr")).post(send_url, json={})))
+                        for _ in range(1000):
+                            if posted.is_set():
+                                break
+                            await asyncio.sleep(0.01)
+                        return rows
+                return Stalls()
+            return cursor
+        monkeypatch.setattr(AsyncIOMotorCollection, "find", find)
+        created = len(ds.created)
+        void = await (await as_("mgr2")).post(f"{STAFF}/2/void-draft")
+        monkeypatch.setattr(AsyncIOMotorCollection, "find", real_find)
+        release.set()
+        sent = await sends[0]
+        assert stalled and posted.is_set()
+        assert void.status_code == 409, void.text   # the send took the draft over: the stalled void can't end it
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "sent" and amendments.VOID_CLAIM not in draft, draft
+        assert sent.status_code == 200 and len(ds.created) == created + 2, sent.text
+    minor(scenario)
