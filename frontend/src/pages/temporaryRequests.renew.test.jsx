@@ -150,9 +150,13 @@ test("a decision refused with a 401: one renewal, nothing sent again, and Record
   const refreshing = renewal(renewed);
   serve((config, n) => { if (n === 1) throw unauthorized(config); listed = [approved]; return answer(config, approved); });
   const form = await decide();
-  within(form).getByRole("button", { name: "Record decision" }).focus();
+  const pressed = within(form).getByRole("button", { name: "Record decision" });
+  pressed.focus();
+  // A browser drops focus from the button when its fieldset is disabled for the send. jsdom keeps it there, and blur()
+  // does nothing to a disabled button, so focus leaves it just before the press, as it would just after.
+  act(() => pressed.blur());
   fireEvent.submit(form);
-  act(() => document.activeElement.blur());   // what a browser does when the button just pressed is disabled
+  expect(document.body).toHaveFocus();
   expect(await screen.findByText("Your sign-in was renewed and the decision was not recorded. Select Record decision again.")).toBeInTheDocument();
   expect(refreshing).toHaveBeenCalledTimes(1);
   expect(writes).toHaveLength(1);
