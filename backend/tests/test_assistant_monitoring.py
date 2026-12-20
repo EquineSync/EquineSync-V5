@@ -6,21 +6,24 @@ False); ``_drop_record_content`` removes any variables an event still carries, f
 modules whose frames hold a question, the chat's earlier turns, the provider's answer or its client lose their variables
 wherever they run (``core.assistant``, ``routes.assistant_chat``, the provider's SDK ``anthropic``, and ``httpx2`` and
 ``httpcore2``, the HTTP library it runs on, which the ``httpx`` and ``httpcore`` names do not cover, with ``h11``, which
-writes its requests out); and a request to the
-chat route sends no body and no frame variables from any module. The first two layers hide the third from a test of the
-whole hook, so most tests here call the third layer itself.
+writes its requests out); and a request to the chat route sends no body and no frame variables from any module. The
+first two layers hide the third from a test of the whole hook, so most tests here call the third layer itself.
 
 The end-to-end tests at the end raise a real error, inside each new module and on the chat route, and read what Sentry
 would send. They run twice: as production sets Sentry up (monitoring.init_sentry), and with the names alone (frame
-variables and request bodies collected, ``_drop_record_content`` off), where a frame outside the lists shows that
-variables were collected. Synthetic values only.
+variables and request bodies collected, ``_drop_record_content`` off). In that second run, a frame outside the lists,
+and a route at a path no rule covers, show that variables and the body were collected. The chat route is built after
+Sentry starts, as server.py builds it, because only a route built then has its body read. Synthetic values only.
 """
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 
 import pytest
 import sentry_sdk
+from fastapi import APIRouter
+from pydantic import BaseModel
 from sentry_sdk.transport import Transport
 
 from core import monitoring
@@ -159,23 +162,74 @@ def test_an_error_raised_inside_each_new_module_reaches_sentry_without_its_varia
     assert QUESTION not in _sent(capture)
 
 
+class Asked(BaseModel):
+    question: str
+    earlier: list = []
+
+
+async def neighbour(body: Asked):
+    question = body.question
+    raise RuntimeError(f"synthetic failure, {len(question)} characters")
+
+
+@contextmanager
+def _routes_built_after_sentry_starts(app):
+    """The chat route as server.py builds it, after monitoring.init_sentry(): Sentry's FastAPI integration wraps only a
+    route built after it starts, and only that wrapper reads the request body, so the session's app (built before any
+    test starts Sentry) would never show one. The new routes go first in the session's own app, so the request runs
+    through its middleware and on the event loop its database client belongs to, and are taken out after. Beside the
+    chat route, one at a path no rule covers takes the same body and fails the same way, to show what these settings
+    collect where no rule applies."""
+    import server
+    from routes import assistant_chat
+
+    api = APIRouter(prefix="/api")
+    api.include_router(assistant_chat.build_router(db=server.db, get_current_user=server.get_current_user),
+                       dependencies=[assistant_chat.SWITCH, *server.PRODUCT_FACILITY_DEPS])
+    api.add_api_route("/neighbour/chat", neighbour, methods=["POST"])
+    added = list(api.routes)
+    app.router.routes[0:0] = added
+    try:
+        yield
+    finally:
+        for route in added:
+            app.router.routes.remove(route)
+
+
 @LAYERS
-def test_an_error_on_the_chat_route_reaches_sentry_without_variables_or_the_question(client, barn, model, monkeypatch,
-                                                                                     names_only):
+def test_an_error_on_the_chat_route_reaches_sentry_without_variables_or_the_question(app, client, barn, model,
+                                                                                     monkeypatch, names_only):
     async def broken(*args, **kwargs):
         raise RuntimeError("synthetic failure")
     monkeypatch.setattr(counters, "reserve", broken)   # after the body is read and the question is in the route's frame
-    with _reporting(monkeypatch, names_only=names_only) as capture:
-        try:
-            answered = ask(client, QUESTION)
-            assert answered.status_code == 500, answered.text
-        except RuntimeError:
-            pass                                          # a test client that raises the app's errors
+    with _reporting(monkeypatch, names_only=names_only) as capture, _routes_built_after_sentry_starts(app):
+        with pytest.raises(RuntimeError, match="synthetic failure"):   # the session's client raises the app's errors
+            ask(client, QUESTION)
     event = _the_error(capture)
     frames = _all_frames(event)
     assert any(f.get("module") == "routes.assistant_chat" for f in frames), "the stack reaches the chat route"
     assert any(f.get("module", "").startswith(("fastapi.", "starlette.")) for f in frames), "framework frames too"
     assert not [f.get("module") for f in frames if "vars" in f]
     assert event["request"]["url"].endswith("/api/assistant/chat")
-    assert event["request"].get("data") in (None, "[Filtered]")
+    if names_only:
+        assert event["request"].get("data") == "[Filtered]", "the body was collected, and the path rule replaced it"
+    else:
+        assert event["request"].get("data") in (None, "", "[Filtered]")   # "": the SDK sent no body
     assert QUESTION not in _sent(capture)
+
+
+@LAYERS
+def test_the_same_settings_collect_the_body_and_variables_where_no_rule_applies(app, client, barn, model,
+                                                                                monkeypatch, names_only):
+    """The control for the test above: the same app and settings, at a path neither list covers."""
+    with _reporting(monkeypatch, names_only=names_only) as capture, _routes_built_after_sentry_starts(app):
+        with pytest.raises(RuntimeError, match="synthetic failure"):
+            client.post("/api/neighbour/chat", json={"question": QUESTION})
+    event = _the_error(capture)
+    if names_only:
+        assert QUESTION in json.dumps(event["request"].get("data")), event["request"]
+        assert [f for f in _all_frames(event) if (f.get("vars") or {}).get("question")], "the route's own frame"
+    else:
+        assert not [f for f in _all_frames(event) if "vars" in f]
+        assert event["request"].get("data") in (None, "", "[Filtered]")   # "": the SDK sent no body
+        assert QUESTION not in _sent(capture)

@@ -95,6 +95,19 @@ def asker(monkeypatch):
     return ask
 
 
+async def ask_refused_and_unanswered(db, monkeypatch, person, at):
+    """Two more questions: one the provider refused, and one whose request failed with its usage unknown, so the day
+    carries every field counters.record can write."""
+    monkeypatch.setattr(counters, "now_utc", lambda: at)
+    refused, spent = await counters.reserve(db, user_id=person["id"], barn_id=person["barn_id"]), Spent()
+    spent.add(SimpleNamespace(input_tokens=1000, output_tokens=200, cache_read_input_tokens=0,
+                              cache_creation_input_tokens=0))
+    await counters.record(db, refused, spent, refusal="cyber")
+    unanswered, spent = await counters.reserve(db, user_id=person["id"], barn_id=person["barn_id"]), Spent()
+    spent.sending(1000, 200)
+    await counters.record(db, unanswered, spent)
+
+
 async def ask_some(db, ask):
     """The asker: two questions on day two, then one on day one; the peer, one on day one."""
     await ask(db, ASKER, DAY_TWO)
@@ -122,16 +135,21 @@ def test_the_export_lists_the_persons_own_days_oldest_first_with_the_counts_only
 
     async def scenario(db):
         await ask_some(db, ask)
+        await ask_refused_and_unanswered(db, monkeypatch, ASKER, DAY_TWO)
         out = await al.export_user_data(db, await user_row(db, ASKER))
         rows = out["assistant_daily_counts"]
-        assert [(r["day"], r["questions"]) for r in rows] == [("2026-12-20", 1), ("2026-12-21", 2)]
-        # Every field the counters store for the person is exported, except what identifies the document.
+        assert [(r["day"], r["questions"]) for r in rows] == [("2026-12-20", 1), ("2026-12-21", 4)]
+        # Every field the counters store for the person is exported, except what identifies the document; the day
+        # holds every field record() writes, so a name left out of counters.EXPORT_FIELDS fails here.
         stored = await db[counters.COLLECTION].find_one({"id": counters.person_key(ASKER["id"], "2026-12-21")},
                                                          {"_id": 0})
+        assert {"refusals", "unknown_usage_requests", "unknown_usage_ceiling_microdollars"} <= set(stored), stored
         assert set(rows[1]) == set(stored) - NOT_EXPORTED, (sorted(rows[1]), sorted(stored))
         assert not any(set(r) & NOT_EXPORTED for r in rows), rows
-        assert (rows[1]["provider_responses"], rows[1]["input_tokens"], rows[1]["output_tokens"]) == (2, 2000, 400)
-        assert rows[1]["cost_microdollars"] == 2 * ONE_QUESTION
+        assert (rows[1]["provider_responses"], rows[1]["input_tokens"], rows[1]["output_tokens"]) == (3, 3000, 600)
+        assert rows[1]["cost_microdollars"] == 3 * ONE_QUESTION
+        assert (rows[1]["refusals"], rows[1]["unknown_usage_requests"]) == ({"cyber": 1}, 1)
+        assert rows[1]["unknown_usage_ceiling_microdollars"] == counters.ceiling_microdollars(1000, 200)
         assert out["cut_off"]["assistant_daily_counts"] is False
         assert "your daily counts of questions to the AI assistant" in out["note"]
         # The peer's export holds the peer's one day; the barn's counts are in no one's.
@@ -291,14 +309,19 @@ def test_the_policy_names_the_window_and_the_collection():
 
 def test_the_register_and_the_job_guide_say_what_the_code_does():
     """No test reads the retention tables against core/retention.py row by row, so the rows for the counts are held to
-    the code here: the collection and the 90 days (the runs below read the pass by its name)."""
+    the code here: the collection, the 90 days and the day they count from, and the audit row's count without ids (the
+    runs below read the pass by its name)."""
     docs = Path(__file__).resolve().parents[2] / "docs"
     register = next(line for line in (docs / "SERVICE_PROVIDER_REGISTER.md").read_text(encoding="utf-8").splitlines()
                     if line.startswith("| In-app AI assistant daily counts"))
-    assert f"`{counters.COLLECTION}`" in register and f"{retention.ASSISTANT_COUNT_RETENTION_DAYS} days after" in register
+    assert f"`{counters.COLLECTION}`" in register
+    assert f"{retention.ASSISTANT_COUNT_RETENTION_DAYS} days after the day they count" in register
     guide = next(line for line in (docs / "DATA_RETENTION_JOB.md").read_text(encoding="utf-8").splitlines()
                  if line.startswith("| AI assistant counts expired"))
-    assert f"`{counters.COLLECTION}`" in guide and f"{retention.ASSISTANT_COUNT_RETENTION_DAYS} days after" in guide
+    assert f"`{counters.COLLECTION}`" in guide and retention.ASSISTANT_COUNT_COLLECTIONS[counters.COLLECTION] == "day"
+    assert f"{retention.ASSISTANT_COUNT_RETENTION_DAYS} days after the `day` they count" in guide
+    assert f"first run dated D + {retention.ASSISTANT_COUNT_RETENTION_DAYS} days or later" in guide
+    assert "gives the count, never the record ids" in guide
 
 
 def _phase(run):
