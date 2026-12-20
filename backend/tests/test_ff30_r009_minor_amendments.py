@@ -2791,3 +2791,17 @@ def test_the_sweeps_read_of_open_copies_by_student_and_guardian_is_indexed(minor
     source = inspect.getsource(lifespan.register_lifecycle)
     step = source[source.index("await guardian_envelopes.ensure_indexes(db)") - 200:]
     assert "try:" in step[:200] and "except Exception:" in step[:400], step[:400]   # a step of its own
+
+
+def test_a_notice_is_never_written_for_a_guardian_withheld_now_whoever_asks_for_it(minor):
+    # _notify's own guard (HLF-115, C48), behind each caller's: settle now leaves out of its notices any guardian
+    # withheld since the signing (the independent review of round 6, findings 4 and 5), so its tests no longer reach
+    # this guard. It is pinned here on its own.
+    async def scenario(db, as_):
+        await withhold(db, "dad", since=_ago(1))
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        await fanout._notify(db, user_ids=["mom", "dad"], parent=parent, event="guardian_signed",
+                             title="Boarding agreement: signed by another guardian", summary="Signed.")
+        told = await db.notifications.find({"event_type": SIGNED_EVENT, "event_id": "req-1"}, {"_id": 0}).to_list(None)
+        assert sorted(n["user_id"] for n in told) == ["mom"], told
+    minor(scenario, counted=False)
