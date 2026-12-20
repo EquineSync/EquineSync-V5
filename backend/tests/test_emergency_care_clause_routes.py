@@ -550,6 +550,22 @@ def test_a_manager_working_at_another_barn_isnt_asked_about_the_barn_they_manage
     assert _waiting(client, world["mgr"]) == []
 
 
+
+def test_a_membership_counts_for_its_own_barn_and_its_account_id_only_without_one(client, world):
+    """core/barn_members.placed_at: a membership's account_id places it only when it has no barn_id. A manager's row at
+    one barn whose account_id names another doesn't make them a manager of the other."""
+    db = world["db"]
+    version = _save(client, world["other_mgr"]).json()["current"]
+    db.horses.insert_one({"id": f"horse_ecc_{uuid.uuid4().hex[:8]}", "barn_id": world["other_bid"], "name": "Elsewhere",
+                          "status": "active", "owner_id": world["owner_id"], TAG: True})
+    assert [v["id"] for v in _waiting(client, world["owner"])] == [version["id"]]
+    db.account_memberships.insert_one({"id": "m_ecc_place", "user_id": world["owner_id"], "barn_id": world["bid"],
+                                       "account_id": world["other_bid"], "account_type": "facility",
+                                       "role": "barn_manager", "membership_status": "active", TAG: True})
+    assert [v["id"] for v in _waiting(client, world["owner"])] == [version["id"]]     # manages the first barn only
+    db.account_memberships.update_one({"id": "m_ecc_place"}, {"$set": {"barn_id": None}})
+    assert _waiting(client, world["owner"]) == []                                     # now placed at the other
+
 def test_the_deletion_page_says_approvals_and_saved_versions_are_kept():
     from core.account_lifecycle import DELETION_PREVIEW
     kept = next(s for s in DELETION_PREVIEW if s["kind"] == "kept")["items"]

@@ -26,7 +26,7 @@ const labelFor = (value) => String(value || "").replace(/_/g, " ");
 // the page and cards and show "Trainer center unavailable" with the server's detail. The refusal wins in both orders"
 // ... "If a refusal has no detail or only a bare "Not Found", use the page's own line." The cards' rule (the lead, 24
 // Nov 2026): a failed read never replaces an ended sign-in or a refusal.
-const PAGE_LINE = "We couldn't load your dashboard. Refresh the page, or try again in a moment.";
+const PAGE_LINE = "We couldn't load your Home page. Refresh the page, or try again in a moment.";
 // The server's words, when it sent words: never none, a bare "Not Found", or something that is not text.
 const saidBy = (err) => {
   const detail = err?.response?.data?.detail;

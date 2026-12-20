@@ -18,7 +18,7 @@ import CareNotices from './CareNotices';
 
 const DUE={id:'task_due_reminder',kind:'due_reminder',label:'Care task due reminder',trigger:'A care task reaches its due time',
   recipient:'Nobody: no due reminder is sent',channels:[],enabled:false,automatic:null,
-  controlled_by:'Not available. Today lists what is due; no reminder cadence is defined.',quiet_hours:'Not applicable',
+  controlled_by:'Not available. Today\'s Tasks lists what is due; no reminder cadence is defined.',quiet_hours:'Not applicable',
   acknowledgement:'Not applicable',accountable_owner:'Care',missing_configuration:[]};
 const NEED_HELP={id:'staff_need_help',kind:'help_request',label:'Staff Need help',
   trigger:'A staff member asks for help with a care task or exception',
