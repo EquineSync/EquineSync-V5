@@ -78,3 +78,13 @@ test.each([
   for(const [,body] of api.post.mock.calls)expect([body.base_version,body.data]).toEqual(['source',data]);
   expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
 });
+test('while the action is being sent, Cancel, the X, Escape and the backdrop all leave the window open',async()=>{
+  const view=render(<ConfirmActionModal {...props} busy/>);await waitFor(()=>expect(api.get).toHaveBeenCalled());
+  expect(screen.getByTestId('admin-confirm-cancel')).toBeDisabled();expect(screen.getByTestId('admin-confirm-close')).toBeDisabled();
+  fireEvent.keyDown(document.activeElement,{key:'Escape'});
+  fireEvent.click(screen.getByTestId('admin-confirm-modal').querySelector('[data-admin-backdrop]'));
+  expect(props.onCancel).not.toHaveBeenCalled();expect(screen.getByRole('dialog',{name:'Reject application'})).toBeInTheDocument();
+  view.rerender(<ConfirmActionModal {...props}/>);
+  fireEvent.keyDown(document.activeElement,{key:'Escape'});
+  expect(props.onCancel).toHaveBeenCalledTimes(1);
+});
