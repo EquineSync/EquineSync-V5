@@ -756,6 +756,27 @@ def _outside_withholding(when: Optional[datetime], periods: List[Dict[str, Any]]
     return True
 
 
+def _withheld_since(when: Optional[datetime], periods: List[Dict[str, Any]],
+                    copy_made: Optional[datetime] = None) -> bool:
+    """Whether these periods withheld their guardian at ``when`` or at any time since: a period not known to have
+    ended by then. With ``when`` not known, any period does, so it fails closed; one known to have ended by the time
+    the copy was made never does (as in _outside_withholding)."""
+    for period in periods:
+        end = _instant(period.get("end")) if period.get("ended") else None
+        if end and copy_made and end <= copy_made:
+            continue
+        if when is None or end is None or end > when:
+            return True
+    return False
+
+
+def _signing_time(counted: Optional[Dict[str, Any]], consent: Dict[str, Any]) -> Optional[datetime]:
+    """The earliest known time of the counted signature: DocuSign's completion, else when its consent was recorded."""
+    known = [t for t in (_docusign_completed_at(counted) if counted else None, _instant(consent.get("completed_at")),
+                         _instant(consent.get("recorded_at"))) if t]
+    return min(known) if known else None
+
+
 async def _void_open(db, collection: str, rows: List[Dict[str, Any]], winner: str, env: Mapping[str, str], *,
                      neutral: bool = False) -> None:
     for row in rows:
@@ -776,14 +797,14 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     barn_id = child.get("barn_id")
     parent = await db[collection].find_one({"id": parent_id, "barn_id": barn_id}, {"_id": 0}) or {}
     rows = await db[collection].find({PARENT_FIELD: parent_id, "barn_id": barn_id}, {"_id": 0}).to_list(50)
-    not_counted = {r["id"] for r in rows if r.get("local_status") == "completed"
-                   and not await _still_verified(db, parent, r.get("guardian_user_id"))}
+    completed_rows = [r for r in rows if r.get("local_status") == "completed"]
+    not_counted = {r["id"] for r in completed_rows if not await _still_verified(db, parent, r.get("guardian_user_id"))}
     # The lead's ruling on #2117 (7882430142): a signature made while its guardian is withheld (HLF-115, C48) isn't
     # consent; one made before the withholding began still is (the owner, 7862882335). Judged at signing, against every
     # period a report withheld them, whatever the reports say now (the independent review of 5dcc52bf..67f07952,
     # finding 1): it counts only when DocuSign's completion time is known and falls in none of them. While the reports
     # can't be read, no signature counts and nothing is concluded: the copy is marked, and the sweep settles it again.
-    signed = [r for r in rows if r.get("local_status") == "completed" and r["id"] not in not_counted]
+    # (Every completed copy is judged so below, also one that fails the guardian check for another reason.)
     # A copy a retry found open while who is withheld couldn't be read (fan_out) is voided once they can be read and
     # show its guardian withheld now (the independent review of 5dcc52bf..67f07952, finding 3); until then it waits.
     found_open = [r for r in rows if (r.get(WITHHELD_CHECK) or {}).get("state") == "unread"
@@ -791,18 +812,24 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     # Any open copy whose guardian is withheld now owes a void with the neutral reason, whoever counts: one sent before
     # its guardian was withheld too, not only one a retry found (the independent review of round 5, finding 2).
     open_copies = [r for r in rows if r.get("local_status") not in TERMINAL and r.get("provider_envelope_id")]
-    periods = await _withholding_periods(db, parent) if signed or found_open or open_copies else {}
-    unread = {r["id"] for r in signed + found_open} if periods is None else set()
-    # Not counted because of a withholding, now or past: its guardian is never told (whatever their standing now, a
-    # notice would say something false and date when they were let back in), and staff decide, as for any signature
-    # that doesn't count (the independent review of round 5 on #2117, finding 1).
-    withheld_signed = set()
-    for r in signed if periods else ():
+    periods = await _withholding_periods(db, parent) if completed_rows or found_open or open_copies else {}
+    # While the reports can't be read no signature counts, and nobody is told one doesn't: each is checked again once
+    # they can be (the independent review of round 6, finding 4).
+    unread = {r["id"] for r in completed_rows + found_open} if periods is None else set()
+    # Whether a guardian is told is judged by when they signed, never by now (the independent review of round 6,
+    # findings 4 and 5): withheld then, or at any time since, they never are, as a notice now would date the report
+    # (whatever their standing, and whatever else keeps the signature from counting). Staff decide, as for any
+    # signature that doesn't count. A signature made in a withholding period never counts (round 5, finding 1).
+    held_since_signing = set()
+    for r in completed_rows if periods else ():
         gid = str(r.get("guardian_user_id") or "")
-        if gid in periods and not _outside_withholding(_docusign_completed_at(r), periods[gid],
-                                                       _instant(r.get("created_at"))):
+        if gid not in periods:
+            continue
+        when, made = _docusign_completed_at(r), _instant(r.get("created_at"))
+        if _withheld_since(when, periods[gid], made):
+            held_since_signing.add(r["id"])
+        if not _outside_withholding(when, periods[gid], made):
             not_counted.add(r["id"])   # signed while withheld, or not known to have been outside every withholding
-            withheld_signed.add(r["id"])
     withheld_now = {gid for gid, held in (periods or {}).items() if any(not p.get("ended") for p in held)}
     withheld_open = [r for r in open_copies if str(r.get("guardian_user_id") or "") in withheld_now]
     for r in withheld_open:
@@ -874,9 +901,9 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
             write["$unset"] = {WITHHELD_CHECK: ""}
         if write:
             await db[collection].update_one({"id": row["id"], "barn_id": barn_id}, write)
-    if not_counted - withheld_signed:
-        await _notify(db, user_ids=[r.get("guardian_user_id") for r in rows if r["id"] in not_counted - withheld_signed
-                                    and r["id"] != (parent.get(CONSENT_FIELD) or {}).get("row_id")], parent=parent,
+    told = not_counted - held_since_signing - unread - {(parent.get(CONSENT_FIELD) or {}).get("row_id")}
+    if told:
+        await _notify(db, user_ids=[r.get("guardian_user_id") for r in rows if r["id"] in told], parent=parent,
                       event="guardian_signature_not_counted",
                       title=f"{parent.get('display_name') or 'An agreement'}: signature not counted",
                       summary="You signed this agreement, but you are not currently a verified guardian for the child, "
@@ -923,7 +950,13 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     else:
         await _void_open(db, collection, rows, winner, e, neutral=neutral)
     title = str(parent.get("display_name") or "An agreement")
-    await _notify(db, user_ids=[r.get("guardian_user_id") for r in rows if r["id"] != winner], parent=parent,
+    # Judged by when the counted copy was signed, never by now (the independent review of round 6, finding 5): a
+    # guardian withheld then, or at any time since, is never told, as a later settle (a void retried, a signed-copy
+    # follow-up) would otherwise tell them once they stop being withheld. While the reports can't be read, nobody is.
+    signing = _signing_time(counted, parent.get(CONSENT_FIELD) or {})
+    others = [r for r in rows if r["id"] != winner and periods is not None and not _withheld_since(
+        signing, periods.get(str(r.get("guardian_user_id") or "")) or [], _instant(r.get("created_at")))]
+    await _notify(db, user_ids=[r.get("guardian_user_id") for r in others], parent=parent,
                   event="guardian_signed", title=f"{title}: signed by another guardian",
                   summary="Another of the child's guardians has signed this agreement, so it is complete. "
                           "You do not need to sign your copy; any copy still open is being cancelled.")

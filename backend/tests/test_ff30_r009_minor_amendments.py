@@ -2527,3 +2527,65 @@ def test_a_stale_void_reclaimed_after_its_guardian_is_withheld_is_voided_neutral
         assert copy[fanout.VOID_FIELD]["state"] == "voided" and copy[fanout.VOID_FIELD].get("why") == fanout.WITHHELD_VOID, \
             copy   # recorded as a withheld guardian's void
     minor(scenario)
+
+
+SIGNED_EVENT = "document_request.guardian_signed"
+
+
+@pytest.mark.parametrize("withheld", ["when_she_signed", "after_she_signed"])
+def test_a_signature_that_cant_count_is_never_told_once_its_guardian_was_withheld(minor, withheld):
+    # The independent review of round 6 on #2117, finding 4: a signature that fails the guardian check for another
+    # reason (her link revoked, say as a protective step) never had its withholding checked, so the first settle after
+    # the report closed told her "signature not counted", dating the close. Whether she is told is judged by when she
+    # signed: withheld then, or at any time since, she never is.
+    async def scenario(db, as_):
+        mom = fanout.child_id("req-1", "mom")
+        await db[REQUESTS].update_one({"id": mom}, {"$set": {"created_at": COPY_MADE}})
+        opened = 2 if withheld == "when_she_signed" else 4   # she signs on Dec 3
+        await db.safeguarding_reports.insert_one(_report("r1", opened))
+        await revoke(db, "mom")
+        await sign_copy(db, "req-1", "mom", "2026-12-03T10:00:00+00:00")
+        assert await told_not_counted(db, "mom") == 0   # withheld now
+        await db.safeguarding_reports.update_one({"id": "r1"}, {"$set": {
+            "status": "closed", "outcome": "unsubstantiated", "closed_at": "2026-12-05T09:00:00+00:00"}})
+        dad = fanout.child_id("req-1", "dad")
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad}, {"_id": 0}))
+        assert await told_not_counted(db, "mom") == 0   # the report has closed, and she is still never told
+        await db[REQUESTS].update_one({"id": dad}, {"$set": {"status": "declined", "local_status": "declined"}})
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad}, {"_id": 0}))
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert parent.get("guardian_attention") == "signed_without_current_guardian_link", parent   # staff decide
+        assert await told_not_counted(db, "mom") == 0
+    minor(scenario, counted=False)
+
+
+def test_a_guardian_who_lost_standing_and_was_never_withheld_is_told_her_signature_cant_count(minor):
+    # The other side of the test above: nothing withholds mom, so she is told as she signs.
+    async def scenario(db, as_):
+        await revoke(db, "mom")
+        await sign_copy(db, "req-1", "mom", datetime.now(timezone.utc).isoformat())
+        assert await told_not_counted(db, "mom") == 1
+    minor(scenario, counted=False)
+
+
+def test_a_guardian_withheld_when_another_guardian_signed_is_never_told_it_was_signed(minor, monkeypatch):
+    # The independent review of round 6 on #2117, finding 5: dad signed while mom was withheld, and she rightly wasn't
+    # told. Her copy's void kept failing, so the sweep settled the request again on each pass, and the first pass after
+    # the report closed told her "signed by another guardian", dated by that pass. Judged by when he signed, she never is.
+    async def scenario(db, as_):
+        await withhold(db, "mom", since=_ago(10))
+
+        def void_fails(env, envelope_id, *, reason, timeout=15):
+            raise RuntimeError("DocuSign unreachable")
+        monkeypatch.setattr(envelopes, "void_envelope", void_fails)
+        monkeypatch.setattr(fanout, "VOID_RETRY_DELAYS", (0.01, 0.01))
+        await sign_copy(db, "req-1", "dad", datetime.now(timezone.utc).isoformat())
+        mom = fanout.child_id("req-1", "mom")
+        assert (await db[REQUESTS].find_one({"id": mom}))[fanout.VOID_FIELD]["state"] == "void_failed"
+        assert await db.notifications.count_documents({"user_id": "mom", "event_type": SIGNED_EVENT}) == 0
+        await db.safeguarding_reports.update_one({"id": "sg-mom"}, {"$set": {
+            "status": "closed", "outcome": "unsubstantiated", "closed_at": datetime.now(timezone.utc).isoformat()}})
+        await db[REQUESTS].update_one({"id": mom}, {"$set": {f"{fanout.VOID_FIELD}.at": _ago(5)}})
+        assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 1   # the void is tried again
+        assert await db.notifications.count_documents({"user_id": "mom", "event_type": SIGNED_EVENT}) == 0
+    minor(scenario, counted=False)
