@@ -300,8 +300,10 @@ def boarding_request_matches_subject(row, *, subject_user_id, bound_student_prof
     return bool(bound_student_profile_id and row.get("subject_student_profile_id") == bound_student_profile_id)
 
 
-async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
-    """None when the subject is not a current member of this barn."""
+async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[datetime] = None,
+                 reader: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """None when the subject is not a current member of this barn. A ``reader`` who is a guardian on a request, or of
+    its student, never reads its guardian staff flags (core/guardian_envelopes.without_staff_flags)."""
     from core.account_memberships import MEMBERSHIP_COLLECTION, principal_is_current
     from core.tenancy import resolve_barn_id
 
@@ -348,6 +350,12 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
     # A guardian's own DocuSign copy (core/guardian_envelopes.py) counts only through its request.
     scope = {**review_scope, "$or": subjects, "guardian_envelope_of": {"$exists": False}}
     requests = await db[DOCUMENT_REQUESTS_COLLECTION].find(scope, {"_id": 0}).to_list(500)
+    from core import guardian_envelopes  # call time
+    guarded = await guardian_envelopes.students_guarded_by(db, reader) if reader else set()
+
+    def as_read(rows):
+        return [guardian_envelopes.without_staff_flags(r, r, reader, guarded) for r in rows] if reader else rows
+    requests = as_read(requests)
     items = []
     for key in sorted(required):
         mine = [r for r in requests if r.get("document_type") == key]
@@ -356,8 +364,8 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
             from core.barn_clock import barn_zone
             clock = now.astimezone(await barn_zone(db, barn_id))
             if len(requests) == 500:
-                mine = await db[DOCUMENT_REQUESTS_COLLECTION].find(
-                    {**scope, "document_type": key}, {"_id": 0}).to_list(None)
+                mine = as_read(await db[DOCUMENT_REQUESTS_COLLECTION].find(
+                    {**scope, "document_type": key}, {"_id": 0}).to_list(None))
             mine = [r for r in mine if boarding_request_matches_subject(
                 r, subject_user_id=subject_user_id, bound_student_profile_id=bound_profile)]
         if key == emergency_vet_form.DOCUMENT_TYPE:

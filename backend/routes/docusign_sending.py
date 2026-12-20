@@ -504,7 +504,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "guardian_copies_not_sent": len(outcome["refused"]),
                                      "guardians_not_verified": len(set(candidates) - set(verified))},
                            _db=db)
-        projected = project_document_record(doc, include_provider_refs=False)
+        projected = fanout.without_staff_flags(project_document_record(doc, include_provider_refs=False), doc, user,
+                                               await fanout.students_guarded_by(db, user))
         projected["docusign_send"] = {"state": "sent_to_guardians", "mode": outcome.get("mode") or send_mode,
                                       "guardian_copies_sent": len(outcome["sent"]),
                                       "guardian_copies_not_sent": len(outcome["refused"])}

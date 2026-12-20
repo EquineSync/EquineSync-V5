@@ -820,7 +820,9 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             {"_id": 0},
         ).sort("created_at", -1).to_list(500)
         from core import owner_document_contexts  # call time: harnesses stub core modules
-        listed = [_manager_request_row(row) for row in rows]
+        from core import guardian_envelopes  # call time: harnesses stub core modules
+        guarded = await guardian_envelopes.students_guarded_by(database, user)
+        listed = [guardian_envelopes.without_staff_flags(_manager_request_row(row), row, user, guarded) for row in rows]
         await boarding_agreement_terms.annotate_draft_offers(database, rows, listed, user)
         from core import docusign_envelopes  # call time: harnesses stub core modules
         if docusign_envelopes.enabled():
@@ -988,7 +990,9 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         doc = await _load_request_or_404(database, user, request_id)
         if (doc.get("status") or "") not in LOCAL_DOCUMENT_REQUEST_STATUSES:
             doc["local_status"] = "provider_attention"
-        return _projection(doc)
+        from core import guardian_envelopes  # call time: harnesses stub core modules
+        return guardian_envelopes.without_staff_flags(_projection(doc), doc, user,
+                                                      await guardian_envelopes.students_guarded_by(database, user))
 
     @router.post("/document-signatures/requests/{request_id}/acknowledgement-offer")
     async def offer_acknowledgement(request_id: str, request: Request, user=Depends(get_current_user)):

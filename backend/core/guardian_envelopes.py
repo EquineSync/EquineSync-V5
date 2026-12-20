@@ -98,6 +98,10 @@ TERMINAL = frozenset({"completed", "declined", "voided", "expired"})
 #   no_copy_open            no copy is open, none counted, and a withheld guardian's was voided as such: off once a
 #                           consent counts or a new copy goes.
 STAFF_FLAG = "guardian_staff_attention"
+# What staff are told of a guardian request's copies. Never shown to a staff reader who is a guardian on the request,
+# or of its student (any link): set as a withheld guardian signs, it would tell her she is withheld (the independent
+# review of round 7 on #2117, finding 6). The safer of the two readings: no need to know who is withheld to hide it.
+STAFF_ONLY_FIELDS = (STAFF_FLAG, "guardian_attention")
 NOTICE_CATEGORY = "account"
 NOTICE_LINK = "/owner-portal"
 
@@ -125,6 +129,30 @@ def child_row(parent: Dict[str, Any], guardian_user_id: str, signer_ids: List[st
             "signed_user_ids": [], "signed_count": 0, "provider_envelope_id": None,
             "status": "draft", "local_status": "draft", "requested_by_user_id": parent.get("requested_by_user_id"),
             "created_at": now, "updated_at": now, ROLE_FIELD: OPEN}
+
+
+async def students_guarded_by(db, user: Optional[Dict[str, Any]]) -> set:
+    """The student profiles this account is a guardian of, by any guardian link, whatever its state."""
+    from core.minor_safety import GUARDIAN_LINK_COLLECTION
+    uid = str((user or {}).get("id") or "")
+    if not uid:
+        return set()
+    rows = await db[GUARDIAN_LINK_COLLECTION].find({"guardian_user_id": uid},
+                                                   {"_id": 0, "student_profile_id": 1}).to_list(None)
+    return {str(r["student_profile_id"]) for r in rows if r.get("student_profile_id")}
+
+
+def without_staff_flags(shown: Dict[str, Any], doc: Dict[str, Any], user: Optional[Dict[str, Any]],
+                        guarded: set) -> Dict[str, Any]:
+    """``shown`` (a staff read of ``doc``) without STAFF_ONLY_FIELDS when its reader is a guardian on the request (named
+    on it, or one its copies were for) or of its student (``guarded``, students_guarded_by)."""
+    uid = str((user or {}).get("id") or "")
+    fan = doc.get(FANOUT_FIELD) or {}
+    on_it = {str(u) for u in [*(doc.get("required_signer_user_ids") or []), *(fan.get("guardian_user_ids") or []),
+                              *(fan.get("sent_user_ids") or [])]}
+    if uid and (uid in on_it or str(doc.get("subject_student_profile_id") or "") in guarded):
+        return {k: v for k, v in shown.items() if k not in STAFF_ONLY_FIELDS}
+    return shown
 
 
 def copy_summary(parent: Dict[str, Any]) -> Optional[Dict[str, int]]:

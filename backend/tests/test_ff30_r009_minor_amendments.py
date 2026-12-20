@@ -2683,21 +2683,93 @@ def test_an_older_staff_flag_on_a_guardian_request_never_reaches_a_guardians_own
     minor(scenario)
 
 
-@pytest.mark.parametrize("status", ["sent", "completed", "declined", "expired", "voided"])
-@pytest.mark.parametrize("flag", [(STAFF_ONLY, "void_abandoned", "guardian_copy_not_voided"),
-                                  (STAFF_ONLY, "signature_not_counted", "guardian_signature_not_counted"),
-                                  ("guardian_attention", "signed_without_current_guardian_link",
-                                   "guardian_signature_not_counted")], ids=["void", "not_counted", "ended_by_it"])
-def test_paperwork_review_shows_a_guardian_request_staff_must_look_at_whatever_its_state(status, flag):
+WAIVER = "minor_participant_liability_waiver"
+
+
+async def waiver_sent_to_both(db):
+    """req-w: the teen's waiver, which a rider must have, sent to mom and dad (one copy each). Its paperwork review, by
+    the member's own route, reads this guardian request through the teen's student profile."""
+    await db.users.update_one({"id": "teen"}, {"$set": {"student_profile_id": "sp-teen", "minor_status": "minor_13_to_17"}})
+    await db.account_memberships.insert_one({"user_id": "teen", "barn_id": BARN, "role": "rider",
+                                             "membership_status": "active"})
+    await db.document_templates.insert_one({"id": "tpl-w", "barn_id": BARN, "version": 1, "status": "active",
+                                            "document_type": WAIVER, "display_name": "Waiver",
+                                            "required_for_roles": ["rider"], "requires_guardian_signature": True})
+    parent = request_row(rid="req-w", template_id="tpl-w", document_type=WAIVER, display_name="Waiver",
+                         subject_user_id=None, subject_student_profile_id="sp-teen", minor_status="minor_13_to_17",
+                         signer_roles=["guardian", "subject"], required_signer_user_ids=["mom", "dad"], status="sent",
+                         local_status="sent", guardian_fanout={"guardian_user_ids": ["mom", "dad"],
+                                                               "sent_user_ids": ["mom", "dad"], "mode": "sandbox"})
+    await db[REQUESTS].insert_one(parent)
+    for gid in ("mom", "dad"):
+        await db[REQUESTS].insert_one({**fanout.child_row(parent, gid, [gid]), "provider_envelope_id": f"env-w-{gid}",
+                                       "status": "sent", "local_status": "sent"})
+
+
+async def reviewed(db, reader):
+    """GET /paperwork-review/teen, read by ``reader``: the waiver's item."""
+    from routes.paperwork_review import build_router
+    person = await db.users.find_one({"id": reader}, {"_id": 0})
+    app = FastAPI()
+    app.include_router(build_router(db=db, get_current_user=lambda: person), prefix="/api")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
+        r = await api.get("/api/paperwork-review/teen")
+    assert r.status_code == 200, r.text
+    return next(i for i in r.json()["items"] if i["document_type"] == WAIVER)
+
+
+def staff_codes(item):
+    return {code: (item.get("uncertainty_messages") or {}).get(code) for code in item["uncertain"]
+            if code.startswith("guardian_")}
+
+
+@pytest.mark.parametrize("state", ["open", "ended", "completed"])
+def test_paperwork_review_shows_a_guardian_request_staff_must_look_at_whatever_its_state(minor, monkeypatch, state):
     # The independent review of round 6 on #2117, finding 3: paperwork review read the flag only for a request still
-    # draft, sent or viewed.
-    field, reason, code = flag
-    row = {**request_row(subject_user_id=None, subject_student_profile_id="sp-teen", minor_status="minor_13_to_17"),
-           "status": status, "local_status": status, "guardian_fanout": {"guardian_user_ids": ["mom", "dad"]},
-           field: [reason] if field == STAFF_ONLY else reason}
-    shown = staff_sees(row)
-    assert code in shown and shown[code], shown
-    assert "request_status_needs_attention" not in shown, shown   # not the owner-facing provider flag
+    # draft, sent or viewed. Through the member's own review (its route, the barn's scope, the teen's student profile),
+    # never a row made by hand (the independent review of round 7: this test called match() on one).
+    async def scenario(db, as_):
+        await waiver_sent_to_both(db)
+        if state == "completed":   # mom's consent counts; dad's copy's void DocuSign never does
+            def void_fails(env, envelope_id, *, reason, timeout=15):
+                raise RuntimeError("DocuSign said no")
+            monkeypatch.setattr(envelopes, "void_envelope", void_fails)
+            monkeypatch.setattr(fanout, "VOID_MAX_ATTEMPTS", 1)
+            monkeypatch.setattr(fanout, "VOID_RETRY_DELAYS", (0.01, 0.01))
+            await sign_copy(db, "req-w", "mom", _ago(5))
+        else:   # mom, withheld, signs: it can't count
+            await withhold(db, "mom", since=_ago(60))
+            await sign_copy(db, "req-w", "mom", _ago(30))
+            if state == "ended":
+                dad = fanout.child_id("req-w", "dad")
+                await db[REQUESTS].update_one({"id": dad}, {"$set": {"status": "declined", "local_status": "declined"}})
+                await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad}, {"_id": 0}))
+        parent = await db[REQUESTS].find_one({"id": "req-w"}, {"_id": 0})
+        assert parent["local_status"] == {"open": "sent", "ended": "sent", "completed": "completed"}[state], parent
+        shown = staff_codes(await reviewed(db, "mgr"))
+        code = "guardian_copy_not_voided" if state == "completed" else "guardian_signature_not_counted"
+        assert set(shown) == {code} and shown[code], shown
+    minor(scenario, counted=False)
+
+
+def test_a_staff_reader_who_is_a_guardian_on_the_request_never_reads_its_staff_flags(minor):
+    # The independent review of round 7 on #2117, its finding 6: a guardian who is also barn staff could read her own
+    # flag (set as she signed while withheld) through the staff list, a request's page and paperwork review, which
+    # tells her she is withheld. A staff reader who is a guardian on the request, or of its student, never reads its
+    # staff flags; staff who aren't still do.
+    async def scenario(db, as_):
+        await waiver_sent_to_both(db)
+        await withhold(db, "mom", since=_ago(60))
+        await sign_copy(db, "req-w", "mom", _ago(30))
+        await db.users.update_one({"id": "mom"}, {"$set": {"role": "barn_manager"}})   # she is staff here too
+        for reader, sees in (("mgr", True), ("mom", False)):
+            listed = (await (await as_(reader)).get("/api/document-signatures/requests")).json()["requests"]
+            row = next(r for r in listed if r["id"] == "req-w")
+            one = (await (await as_(reader)).get("/api/document-signatures/requests/req-w")).json()
+            for shown in (row, one):
+                assert (shown.get(STAFF_ONLY) == ["signature_not_counted"]) is sees, (reader, shown)
+            assert bool(staff_codes(await reviewed(db, reader))) is sees, reader
+    minor(scenario, counted=False)
 
 
 async def voided_at_docusign(db, copy_id):
