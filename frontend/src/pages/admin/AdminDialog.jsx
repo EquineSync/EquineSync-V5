@@ -80,7 +80,11 @@ export default function AdminDialog({
   const self = useRef(null);
   useLayoutEffect(() => {
     // Development's StrictMode runs this twice at opening; focus has not moved into the window yet either time.
-    const me = { order: ++opened, opener: pressed || document.activeElement, node: content.current, focusInto: () => focusInto(), leaveSpot, release: null };
+    // A Suspense boundary above that hides the window and shows it again runs this cleanup and then this again, with
+    // no cleanup of the effect below in between: the earlier entry would stay in `closing` and stop every later
+    // window from placing focus. Shown again, it is the same window, opened by the same control.
+    if (self.current) closing.delete(self.current);
+    const me = { order: ++opened, opener: self.current ? self.current.opener : pressed || document.activeElement, node: content.current, focusInto: () => focusInto(), leaveSpot, release: null };
     self.current = me;
     openWindows.push(me);
     if (register && leaveSpot.current) me.release = register(leaveSpot.current);
@@ -99,9 +103,11 @@ export default function AdminDialog({
   useEffect(() => () => {
     const me = self.current;
     closing.delete(me);
+    // Still on the page: not a closing. Development's StrictMode runs this once at opening, to check it, before
+    // focus has moved into the window, so with nothing focused the steps below would move it out to the page.
+    if (me.node?.isConnected) return;
     if ([...closing].some((other) => other.order < me.order)) return;
-    // Focus somewhere is left there. That includes development's StrictMode, which runs this once at opening to
-    // check it: focus is already inside the window by then.
+    // Focus that has moved somewhere is left there.
     if (!focusIsNowhere()) return;
     // With a window still open, focus belongs in it: the opener counts only if it is inside that window.
     const below = openWindows[openWindows.length - 1];

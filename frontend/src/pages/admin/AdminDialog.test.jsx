@@ -228,6 +228,63 @@ describe("focus after a window closes", () => {
     expect(screen.getByRole("button", { name: "Before" })).toHaveFocus();
   });
 
+  it("leaves the page alone at opening in development's StrictMode when nothing had focus", async () => {
+    let show;
+    function Linked() {
+      const [open, setOpen] = useState(false);
+      show = setOpen;
+      return <div><h1>Page</h1>{open && <Win name="Linked" onClose={() => setOpen(false)} />}</div>;
+    }
+    await act(async () => { render(<React.StrictMode><InputRecoveryProvider><Linked /></InputRecoveryProvider></React.StrictMode>); });
+    document.activeElement?.blur();
+    const heading = screen.getByRole("heading", { level: 1, name: "Page" });
+    const focused = [];
+    heading.addEventListener("focus", () => focused.push("heading"));
+    await act(async () => { show(true); });
+    expect(screen.getByText("Linked")).toHaveFocus();
+    // StrictMode's check run at opening is not a closing: the heading was not given focus, nor a tabindex.
+    expect(focused).toEqual([]);
+    expect(heading).not.toHaveAttribute("tabindex");
+    await user().keyboard("{Escape}");
+    expect(heading).toHaveFocus();
+  });
+
+  it("still places focus after a Suspense boundary above it hid it and showed it again", async () => {
+    let finish;
+    const later = new Promise((resolve) => { finish = resolve; });
+    function Loader({ wait }) { if (wait) React.use(later); return null; }
+    function Lazy() {
+      const [open, setOpen] = useState(false);
+      const [wait, setWait] = useState(false);
+      return (
+        <div>
+          <h1>Page</h1>
+          <button type="button" onClick={() => setOpen(true)}>Open first</button>
+          <React.Suspense fallback={<p>Loading</p>}>
+            {open && (
+              <Win name="First" onClose={() => setOpen(false)}>
+                <button type="button" onClick={() => setWait(true)}>Load more</button>
+                <Loader wait={wait} />
+              </Win>
+            )}
+          </React.Suspense>
+        </div>
+      );
+    }
+    await act(async () => { render(<InputRecoveryProvider><Lazy /></InputRecoveryProvider>); });
+    const u = user();
+    await u.click(screen.getByRole("button", { name: "Open first" }));
+    // In an awaited act, so React retries once the data arrives.
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Load more" })); });
+    expect(screen.getByText("Loading")).toBeInTheDocument();
+    await act(async () => { finish(); await later; });
+    await waitFor(() => expect(screen.queryByText("Loading")).toBeNull());
+    await u.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "First" })).toBeNull();
+    // Shown again, it is the same window: focus goes back to what opened it.
+    expect(screen.getByRole("button", { name: "Open first" })).toHaveFocus();
+  });
+
   it("stays in the window still open when what opened the closing one is outside it", async () => {
     function Outside() {
       const [upper, setUpper] = useState(false);
