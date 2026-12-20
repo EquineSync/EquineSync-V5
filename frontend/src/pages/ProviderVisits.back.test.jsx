@@ -1,5 +1,5 @@
 // FF-07-R009: Visits is a feature home, so the dashboard records it as an origin. Its own "Home" link goes back, not
-// forward: Home must not then offer Back to Visits (as Recommendations' "Back to Home" does).
+// forward: Home must not then offer Back to Visits.
 import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
@@ -34,7 +34,8 @@ test("Home leaves Home with no Back to Visits", async () => {
     </MemoryRouter>,
   );
   fireEvent.click(screen.getByText("Open Visits"));
-  fireEvent.click(await screen.findByTestId("provider-visits-back"));
+  await screen.findByTestId("provider-visit-requests");   // loaded: the Home link is not remounted after the click
+  fireEvent.click(screen.getByTestId("provider-visits-back"));
   expect(await screen.findByText("Provider Home")).toBeInTheDocument();
   expect(screen.queryByTestId("app-back")).not.toBeInTheDocument();
 });

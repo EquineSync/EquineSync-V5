@@ -1,5 +1,5 @@
 // FF-07-R009: Invoices is a feature home, so the dashboard records it as an origin. Its own "Home" link goes back, not
-// forward: Home must not then offer Back to Invoices (as Recommendations' "Back to Home" does).
+// forward: Home must not then offer Back to Invoices.
 import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
