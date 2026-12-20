@@ -191,6 +191,8 @@ def test_a_fellow_members_shared_rows_are_never_judged_for_the_record(client, wo
     assert listed[world["hid"]]["member_view"] is True and one["member_view"] is True
     assert RECORD not in listed[world["hid"]] and RECORD not in one
     assert asked == []
+    _rows(client, world, world["owner"])            # the owner's own row is judged, so the count above is a real one
+    assert asked == [world["hid"], world["hid"]]
 
 
 @pytest.mark.parametrize("who,keeps", [("barn_owner", False), ("barn_manager", True), ("trainer", True),
@@ -263,7 +265,7 @@ SEE_THE_ROW = {"barn_owner", "barn owner with a pending guardian link", "barn ow
                "rider", "lessee"}
 # Those who edit the horse by role or as its owner (horse_profile_writes.require_profile_edit), so their PATCH answer
 # is one of those checked, whether the route answers them or not.
-EDIT_IT = {"owner", "barn owner who is the guardian", "barn_manager", "trainer", "admin",
+EDIT_IT = {"owner", "minor owner's guardian", "barn owner who is the guardian", "barn_manager", "trainer", "admin",
            "barn owner who is a co-owner", "barn_owner", "barn owner with a pending guardian link",
            "barn owner who may review its documents"}
 
