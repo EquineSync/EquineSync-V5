@@ -137,8 +137,10 @@ test.each(["horse", "barn", "account"])("late acknowledgement after a %s switch 
   let finish;
   api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   const view = render(page()); open(); const form = await review(); fill(form, "approve"); send(form);
-  if (dimension === "account") { mockUser = { ...mockUser, id: "staff2" }; sessionIdentity.set(mockUser); }
-  if (dimension === "barn") { activeBarn.set("b2"); sessionIdentity.set({ ...mockUser, barn_id: "b2" }); }
+  act(() => {
+    if (dimension === "account") { mockUser = { ...mockUser, id: "staff2" }; sessionIdentity.set(mockUser); }
+    if (dimension === "barn") { activeBarn.set("b2"); sessionIdentity.set({ ...mockUser, barn_id: "b2" }); }
+  });
   view.rerender(page());
   api.get.mockResolvedValue(response()); open("rowan");
   await screen.findByText("No pending service requests for this horse.");
@@ -206,6 +208,30 @@ test("the horse choice is free again when a session re-check that renders nothin
   expect(screen.getByLabelText("Horse")).toBeEnabled();
   expect(screen.queryByText(/recorded decision/i)).toBeNull();
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  ["the barn changes", () => activeBarn.set("b2")],
+  // Another tab's sign-in writes the token; this tab's barn is set again, a notice with no session change of its own.
+  ["the credentials change under it", () => { localStorage.setItem("equine_token", "another-tab"); activeBarn.set("b1"); }],
+])("a decision on its way lets go when %s, though the session version doesn't move", async (_situation, change) => {
+  let finish;
+  api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  try {
+    render(page()); open();
+    const form = await review();
+    fill(form, "approve"); send(form);
+    expect(await screen.findByText("Sending decision…")).toBeInTheDocument();
+    const version = sessionIdentity.version();
+    act(change);
+    expect(sessionIdentity.version()).toBe(version);
+    await waitFor(() => expect(screen.queryByText("Sending decision…")).toBeNull());
+    const horseChoice = screen.queryByLabelText("Horse");
+    if (horseChoice) expect(horseChoice).toBeEnabled();
+    await act(async () => finish({ status: 200, data: approved }));
+    expect(screen.queryByText(/recorded decision/i)).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  } finally { localStorage.removeItem("equine_token"); }
 });
 
 test("a decision whose answer can't be confirmed frees the horse choice", async () => {
@@ -313,8 +339,10 @@ describe("staff care-request decisions", () => {
     api.get.mockResolvedValueOnce(response(care)).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const view = render(page()); open(); refer(await reviewCare());
     await screen.findByText("Checking the recorded decision…");
-    if (dimension === "account") { mockUser = { ...mockUser, id: "staff2" }; sessionIdentity.set(mockUser); }
-    if (dimension === "barn") { activeBarn.set("b2"); sessionIdentity.set({ ...mockUser, barn_id: "b2" }); }
+    act(() => {
+      if (dimension === "account") { mockUser = { ...mockUser, id: "staff2" }; sessionIdentity.set(mockUser); }
+      if (dimension === "barn") { activeBarn.set("b2"); sessionIdentity.set({ ...mockUser, barn_id: "b2" }); }
+    });
     if (dimension === "assignment") assignment.trainer_id = "other-trainer";
     view.rerender(page());
     if (dimension === "horse") fireEvent.change(screen.getByLabelText("Horse"), { target: { value: "rowan" } });
