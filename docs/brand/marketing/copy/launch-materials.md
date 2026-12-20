@@ -246,19 +246,20 @@ Welcome to EquineSync: one shared record for everyone who cares for your horse.
 
 ## 3. Press and partner sheet (US Letter, one page)
 
-For journalists, show organizers, associations and possible partners. Laid out by the brand
-builders in the style of the sell sheets.
+For journalists, show organizers, associations and possible partners. Laid out by
+`scripts/build_brand_press_sheet.py` in `../press/`, in the lilac look; every word it draws is
+checked against this section. Labels are in Title Case.
 
 - **Headline:** EquineSync. Every Horse. Every Task. In Sync.
-- **In one line:** EquineSync is one shared record for everyone who cares for a horse:
+- **In One Line:** EquineSync is one shared record for everyone who cares for a horse:
   owners, riders, barns, trainers, vets and farriers.
-- **What it is:**
+- **What It Is:**
   EquineSync keeps one record of what was planned, what was done and what changed for every
   horse. The barn records the day's work once, and the owner's view is drawn from that same
   entry. Trainers run lessons, training and shows from it. Vets and farriers see only the
   horses shared with them, and their orders stay in their words. It runs on iPhone, iPad,
   Android and the web, and it works in the barn with no signal.
-- **Why it was built** (word for word from the approved story):
+- **Why It Was Built** (word for word from the approved story):
   > It started with me standing in the barn aisle, looking at Valencia and wishing she could
   > tell me how her training was going.
   >
@@ -270,9 +271,9 @@ builders in the style of the sell sheets.
 
   — `[Founder name]`, Founder (decision 3: the builder sets the founder's name here on the
   laid-out sheet; it is not written into this public file)
-- **Who it is for:** barn owners and managers · barn staff · horse owners · riders and
+- **Who It Is For:** barn owners and managers · barn staff · horse owners · riders and
   their families · trainers and instructors · vets, farriers and other service providers
-- **What sets it apart:**
+- **What Sets It Apart:**
   - **The horse comes first.** A vet's or farrier's order stays theirs, and wellness notes
     are observations, never a score or a diagnosis.
   - **Owners and barns read the same record.** One entry, two views.
@@ -281,12 +282,12 @@ builders in the style of the sell sheets.
   - **Built for real barn life.** It works with no signal, and work is never recorded twice.
   - **AI proposes. A person decides.** Drafts show their evidence, and nothing is saved
     until someone reviews it.
-- **Available on:** the App Store and Google Play `[store links: to come]`, and on the web
+- **Available On:** the App Store and Google Play `[store links: to come]`, and on the web
   at www.equine-sync.com
-- **Fast facts:** Website www.equine-sync.com · Founded `[Year]` · Based in
+- **Fast Facts:** Website www.equine-sync.com · Founded `[Year]` · Based in
   `[City, State]`
-- **Press contact:** press@equine-sync.com (decision 4)
-- **Logos and screenshots:** `[Press kit address: to come]`
+- **Press Contact:** press@equine-sync.com (decision 4)
+- **Logos and Screenshots:** `[Press kit address: to come]`
 - **About EquineSync** (the boilerplate, for the end of a press release):
   EquineSync is one shared record for everyone who cares for a horse. Barns, owners,
   riders, trainers, vets and farriers record and read the same care history, on iPhone,
