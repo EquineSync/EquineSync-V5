@@ -638,3 +638,18 @@ def test_a_facilitys_billing_page_says_the_gates_words_once_its_free_period_has_
         assert answer["account"] == {"scope": "barn"}
         assert answer["free_period_notice"] == {"state": "ended", "message": FREE_PERIOD_READ_ONLY_DETAIL}
     on_mongo(scenario)
+
+
+def test_a_claim_left_sending_on_its_last_try_is_not_taken_back(on_mongo):
+    # Five tries in all, whichever way they ended: one a stopped process left on its fifth is not tried a sixth time.
+    async def scenario(db, api):
+        row_id, _ = await set_up(db, api)
+        at = END - timedelta(days=14) + MINUTE
+        row = await db.subscriptions.find_one({"id": row_id}, {"_id": 0})
+        await db[notices().COLLECTION].insert_one({
+            "_id": f"{row_id}|{row['free_period_ends_at']}|days_14", "subscription_id": row_id, "kind": "days_14",
+            "ends_at": row["free_period_ends_at"], "status": "sending", "attempts": notices().MAX_ATTEMPTS,
+            "in_app_at": at.isoformat(), "emailed_to": [], "created_at": at.isoformat(), "updated_at": at.isoformat()})
+        await pass_at(db, api, at + notices().LEASE + MINUTE)
+        assert await notice_mail(api) == []
+    on_mongo(scenario)
