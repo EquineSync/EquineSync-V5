@@ -103,8 +103,25 @@ test("the shell's header stays above a page's menus, and under a page's drawers"
   expect(z[0]).toBeLessThan(50);
 });
 
+test("no menu placed inside a page sits above the shell's header", () => {
+  // With no stacking context on the page area, a page's absolute, relative or sticky element at z-40 or more would paint
+  // over the header's search and bell panels. The header's own files are skipped (their panels sit inside its z-40), as
+  // is components/ui, whose Radix content is portaled into the body.
+  const own = new Set(["components/AppShell.jsx", "components/NotificationsBell.jsx"].map((name) => path.join(__dirname, name)));
+  const offenders = sources(__dirname).filter((file) => !own.has(file) && !file.includes(`${path.sep}components${path.sep}ui${path.sep}`))
+    .flatMap((file) => [...fs.readFileSync(file, "utf8").matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`/g)]
+      .map((m) => m[1] ?? m[2] ?? m[3]).filter((value) => {
+        const names = value.split(/\s+/).map(utility);
+        const placed = names.some((name) => ["absolute", "relative", "sticky"].includes(name)) && !names.includes("fixed");
+        return placed && names.some((name) => Number((name.match(/^z-\[?(\d+)\]?$/) || [])[1]) >= 40);
+      })
+      .map((value) => `${path.relative(__dirname, file)}: ${value}`));
+  expect(offenders).toEqual([]);
+});
+
 test("an element that fades in has no transform of its own, which the fade would replace while it runs", () => {
-  // Every string in the source that names the fade, so a className, a cn()/clsx() argument or a {"..."} all count.
+  // Every string in the source that names the fade, so a className, a {"..."} or one cn()/clsx() argument counts; each
+  // string is read alone, so classes split across two arguments are not joined.
   const offenders = sources(__dirname).flatMap((file) => [...fs.readFileSync(file, "utf8").matchAll(/"([^"\n]*)"|'([^'\n]*)'|`([^`]*)`/g)]
     .map((m) => m[1] ?? m[2] ?? m[3]).filter((value) => /\banimate-fade-in/.test(value))
     .filter((value) => value.split(/\s+/).some((name) => /^(transform|translate|scale|rotate|skew)/.test(utility(name))))
