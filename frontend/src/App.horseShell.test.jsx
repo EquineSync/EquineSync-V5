@@ -64,14 +64,42 @@ test.each([["veterinarian", "Provider"], ["horse_owner", "My Horse"]])(
 // The shell's page area fades in. An animation that holds its last frame keeps a transform on that area, and a page's
 // fixed drawer (the owner's horse page has two) is then placed in the scrolled page area rather than over the window,
 // so it opens out of view. The fade must leave nothing behind once it ends.
-test("the fade-in on the shell's page area leaves no transform behind once it ends", () => {
-  const fs = require("fs");
-  const path = require("path");
-  const css = fs.readFileSync(path.join(__dirname, "index.css"), "utf8");
-  const tailwind = fs.readFileSync(path.join(__dirname, "..", "tailwind.config.js"), "utf8");
-  const fades = [...css.matchAll(/animation:\s*fadeInUp[^;}]*/g), ...tailwind.matchAll(/'fade-in':\s*'[^']*'/g)].map((m) => m[0]);
-  expect(fades.length).toBeGreaterThanOrEqual(5);
-  expect(fades.filter((rule) => /\b(both|forwards)\b/.test(rule))).toEqual([]);
-  expect(fs.readFileSync(path.join(__dirname, "components", "AppShell.jsx"), "utf8"))
-    .toMatch(/<main className="[^"]*\banimate-fade-in\b/);
+// The shell's page area fades in. Holding the fade's last frame ("both") kept a transform on it, which made it the
+// containing block of every fixed drawer inside it, so a drawer sat in the scrolled area, out of view.
+const fs = require("fs");
+const path = require("path");
+const read = (...parts) => fs.readFileSync(path.join(__dirname, ...parts), "utf8");
+const sources = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+  const full = path.join(dir, entry.name);
+  if (entry.isDirectory()) return sources(full);
+  return /\.(js|jsx)$/.test(entry.name) && !/\.test\.(js|jsx)$/.test(entry.name) ? [full] : [];
+});
+const utility = (name) => name.split(":").pop().replace(/^-/, "");
+
+test("every fade-in rule ends without holding its last frame", () => {
+  const rules = [...read("index.css").matchAll(/\.animate-fade-in[^{]*\{[^}]*\}/g)].map((m) => m[0]);
+  const tailwind = [...read("..", "tailwind.config.js").matchAll(/'fade-in':\s*'[^']*'/g)].map((m) => m[0]);
+  expect(rules.length).toBeGreaterThanOrEqual(4);
+  expect(tailwind).toHaveLength(1);
+  expect([...rules, ...tailwind].filter((rule) => /\b(both|forwards)\b/.test(rule))).toEqual([]);
+});
+
+test("the shell's page area holds what is placed inside it, with no transform of its own", () => {
+  const shell = read("components", "AppShell.jsx");
+  const mains = [...shell.matchAll(/<main className="([^"]*)"/g)];
+  expect(mains).toHaveLength(1);
+  const classes = mains[0][1].split(/\s+/);
+  // relative: an absolutely placed element inside a page (a screen-reader label, a hidden radio) is placed and clipped
+  // within the scrolled page area, not against the window, where it would lengthen the whole document.
+  expect(classes).toContain("relative");
+  expect(classes.filter((name) => /^(transform|translate|scale|rotate|skew|perspective|filter|blur|brightness|contrast|drop-shadow|grayscale|hue-rotate|invert|saturate|sepia|backdrop|will-change)/
+    .test(utility(name)))).toEqual([]);
+});
+
+test("an element that fades in has no transform of its own, which the fade would replace while it runs", () => {
+  const offenders = sources(__dirname).flatMap((file) => [...fs.readFileSync(file, "utf8").matchAll(/className=(?:"([^"]*)"|\{`([^`]*)`\})/g)]
+    .map((m) => m[1] ?? m[2]).filter((value) => /\banimate-fade-in/.test(value))
+    .filter((value) => value.split(/\s+/).some((name) => /^(transform|translate|scale|rotate|skew)/.test(utility(name))))
+    .map((value) => `${path.relative(__dirname, file)}: ${value}`));
+  expect(offenders).toEqual([]);
 });

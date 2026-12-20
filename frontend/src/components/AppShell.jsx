@@ -662,7 +662,9 @@ export default function AppShell() {
         {user?.choose_look && !user.payment_required && !holdsLookChoice(location.pathname) && <LookFirstChoice key={user.id} onTry={setTrying} />}
         <ConnectionBanner />
 
-        <main className="flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
+        {/* relative: an absolutely placed element inside a page (a screen-reader label, a hidden radio) stays in this
+            scrolled area; the fade leaves no transform behind to hold it (see the fade-in rules in src/index.css). */}
+        <main className="relative flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
           <Outlet />
         </main>
         {!desktop && (

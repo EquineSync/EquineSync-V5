@@ -774,8 +774,10 @@
   [data-debug-wrapper="true"] { display: contents !important; }
 }
 
-/* "backwards", not "both": the last frame is each element's own look, and holding it would keep a transform on the
-   element, so a fixed drawer inside it (the shell's page area fades in) would sit in the scrolled area, out of view. */
+/* "backwards", not "both": holding the last frame would keep a transform on the element, which makes it the containing
+   block of every fixed element inside it, so a fixed drawer inside the shell's page area (which fades in) would sit in
+   the scrolled area, out of view. While the fade runs its transform replaces the element's own, so an element with its
+   own transform fades an inner wrapper instead (the Today bulk bar). */
 @keyframes fadeInUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
 .animate-fade-in { animation: fadeInUp 0.5s ease-out backwards; }
 .animate-fade-in-delay-1 { animation: fadeInUp 0.5s ease-out 0.05s backwards; }
