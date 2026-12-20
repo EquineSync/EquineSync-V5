@@ -121,6 +121,8 @@ def test_a_correction_writes_its_record_only_with_both_switches_on(switches, mon
         assert rows["intent"]["_id"] != f"{action_id}:intent"
         if "audit_context" in switches:
             assert rows["intent"]["context"]["after"] == _account_reference(OLDER_FIELDS)
+        else:
+            assert ["context" in row for row in rows.values()] == [False, False]
         return
     assert len(together) == 1
     (record,) = out["records"]
@@ -228,3 +230,59 @@ def test_the_audit_rows_still_validate_with_the_record_named(monkeypatch):
         assert "context_invalid" not in row
         given = {part: row["context"][part] for part in ("authority", "reason", "before", "after")}
         assert audit.context_problem(given, SUPPORT) is None
+
+
+def test_an_account_with_no_barn_of_its_own_is_corrected_with_a_record_naming_no_barn(monkeypatch):
+    """The app reads a blank barn_id on an account as none (core/barn_joining.py, core/onboarding_progress.py)."""
+    _switch(monkeypatch, ON)
+
+    async def blank_barn(db):
+        await db.users.update_one({"id": "kid-1"}, {"$set": {"barn_id": " "}})
+    out = _correct(monkeypatch, OLDER, prepare=blank_barn)
+    assert _answered(out["answer"])[0] == 200, _answered(out["answer"])
+    assert [record["target"] for record in out["records"]] == [
+        {"resource_type": "user", "id": "kid-1", "barn_id": None}]
+
+
+def test_a_profile_the_coming_of_age_step_cant_finish_leaves_the_correction_and_its_record_stored(monkeypatch):
+    _switch(monkeypatch, ON)
+
+    async def unfinished(_db, _target, **_kwargs):
+        return [{"student_profile_id": "stu-1", "error": "RuntimeError"}]
+    monkeypatch.setattr(dates, "come_of_age", unfinished)
+    out = _correct(monkeypatch, TO_ADULT)
+    assert _answered(out["answer"])[0] == 200
+    assert out["user"]["birthdate"] == "1979-08-15" and len(out["records"]) == 1
+    assert out["rows"]["outcome"]["outcome"] == "uncertain"
+
+
+def test_a_write_conflict_then_an_account_changed_meanwhile_is_refused_with_no_record(monkeypatch):
+    """The first try meets another write (a transient error, tried again by the driver); by the second the account has
+    changed, so its guarded update matches nothing: refused, nothing stored."""
+    _switch(monkeypatch, ON)
+    real = records.write
+    tries = []
+
+    async def conflicted_once(db, row, *, session=None):
+        tries.append(1)
+        if len(tries) == 1:
+            await db.users.update_one({"id": "kid-1"}, {"$set": {"minor_status": "minor_13_to_17"}})   # outside it
+            error = OperationFailure("synthetic write conflict", code=112)
+            error._add_error_label("TransientTransactionError")
+            raise error
+        return await real(db, row, session=session)
+    monkeypatch.setattr(records, "write", conflicted_once)
+    out = _correct(monkeypatch, OLDER)
+    assert _answered(out["answer"])[0] == 409
+    assert tries == [1]   # the second try's update matched nothing, so it wrote no record
+    assert out["user"]["birthdate"] == "2019-08-15" and out["records"] == []
+    assert out["rows"]["outcome"]["outcome"] == "refused"
+
+
+def test_a_failure_is_logged_by_its_own_kind_s_module_without_the_error_s_words(monkeypatch, caplog):
+    _switch(monkeypatch, ON)
+    monkeypatch.setattr(records, "write", _failing_write(OperationFailure("synthetic secret words", code=2), []))
+    with caplog.at_level("ERROR"):
+        _correct(monkeypatch, OLDER)
+    lines = [(r.name, r.getMessage()) for r in caplog.records if "correction not" in r.getMessage()]
+    assert lines == [("core.birthdate_corrections", "date of birth correction not saved (OperationFailure code=2)")]
