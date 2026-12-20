@@ -270,6 +270,7 @@ export function SiteFooter() {
           ))}
           <Link to="/join" className="hover:underline underline-offset-4" data-testid="footer-join">Join</Link>
           <Link to="/login" className="hover:underline underline-offset-4" data-testid="footer-signin">Sign in</Link>
+          <Link to="/press" className="hover:underline underline-offset-4" data-testid="footer-press">Press</Link>
           <Link to="/terms" className="hover:underline underline-offset-4">Terms</Link>
           <Link to="/privacy" className="hover:underline underline-offset-4">Privacy</Link>
         </nav>
