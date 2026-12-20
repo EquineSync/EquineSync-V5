@@ -116,8 +116,16 @@ def _attempts():
 @pytest.mark.parametrize("path", sorted(_attempts()))
 def test_an_outbound_call_is_refused_and_counted(path):
     with sends.nothing_leaves() as held:
-        with pytest.raises(sends.SendRefused):
+        # Caught and named here rather than by pytest.raises: a way out the block misses fails with another error (a
+        # closed local port refuses it, or another guard's refusal comes back wrapped by its library), which
+        # pytest.raises would let through before this test's check.
+        try:
             _attempts()[path]()
+        except Exception as error:
+            raised = error
+        else:
+            raised = None
+    assert isinstance(raised, sends.SendRefused), f"{path} was not refused by the block: {raised!r}"
     assert held.attempts == [path]
     assert held.summary()["refused"] == [path]
 
