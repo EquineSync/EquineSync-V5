@@ -42,7 +42,7 @@ test("an idle editor with its draft off shows no line", async () => {
 
 test.each([
   ["a lock", { locked: true }, "Sign in again and reopen this form to continue."],
-  ["an action held for confirmation", { pending: { action: "decline" } }, "The outcome of this action needs confirmation."],
+  ["an action held for confirmation", { pending: true }, "The outcome of this action needs confirmation."],
   ["an editor error", { error: "That decision could not be sent." }, "That decision could not be sent."],
 ])("%s shows the line on its own", async (_, state, text) => {
   mockEditor = { ...idle, ...state };
