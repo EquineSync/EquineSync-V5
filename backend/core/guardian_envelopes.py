@@ -633,9 +633,18 @@ async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]
         projection={"_id": 0, VOID_FIELD: 1}, return_document=ReturnDocument.AFTER)
     if claimed is None:
         return  # another settle is voiding it, or it is done
-    # The reason DocuSign shows the recipient, read with the claim, never from the caller's earlier read of the copy: a
-    # withheld guardian's copy marked since then is voided neutrally (the independent review of round 5, finding 3).
-    neutral = neutral or (claimed.get(VOID_FIELD) or {}).get("why") == WITHHELD_VOID
+    # The reason DocuSign shows the recipient is chosen now, as the void runs, never from the caller's earlier read of
+    # the copy: a copy marked for a withheld guardian's void since (the independent review of round 5, finding 3), or
+    # one whose holder is withheld now, as a stale claim reclaimed after they were withheld (the independent review of
+    # round 6, finding 6), is voided neutrally. So is every copy while who is withheld can't be read.
+    if not neutral and (claimed.get(VOID_FIELD) or {}).get("why") != WITHHELD_VOID:
+        held = await _holder_withheld(db, row)
+        if held:
+            await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]},
+                                            {"$set": {f"{VOID_FIELD}.why": WITHHELD_VOID}})
+        neutral = held is not False
+    else:
+        neutral = True
     outcome = "void_failed"
     for delay in (0.0, *VOID_RETRY_DELAYS):
         if delay:
@@ -662,6 +671,20 @@ async def _void(db, collection: str, row: Dict[str, Any], env: Mapping[str, str]
                                              "$guardian_attention", "void_abandoned"]}}}])
     await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]},
                                     {"$set": {f"{VOID_FIELD}.state": outcome, f"{VOID_FIELD}.at": _now()}})
+
+
+async def _holder_withheld(db, row: Dict[str, Any]) -> Optional[bool]:
+    """Whether this copy's guardian is withheld now from notices about its student (safeguarding.
+    guardian_notice_exceptions); None when that can't be read."""
+    from core import safeguarding
+    try:
+        withheld = {str(g) for g in await safeguarding.guardian_notice_exceptions(
+            db, row.get("subject_student_profile_id")) if g}
+    except PyMongoError as error:
+        log.warning("guardian copy %s: who is withheld wasn't read (%s), so it is voided with the neutral reason",
+                    row.get("id"), type(error).__name__)
+        return None
+    return str(row.get("guardian_user_id") or "") in withheld
 
 
 async def _void_withheld_copy(db, collection: str, copy_id: str, barn_id: str,

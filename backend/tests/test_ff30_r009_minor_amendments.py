@@ -2501,3 +2501,29 @@ def test_a_copy_whose_settle_fails_never_stops_the_sweep_for_the_rest(minor, mon
         assert settled[:2] == [first, then], settled
         assert first in caplog.text and "can't be settled" not in caplog.text   # logged by id, never its message
     minor(scenario, counted=False)
+
+
+# ------------------------------------------------------------------ the independent review of round 6 (to faaa2d10)
+
+def _ago(minutes):
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat()
+
+
+def test_a_stale_void_reclaimed_after_its_guardian_is_withheld_is_voided_neutrally(minor):
+    # The independent review of round 6 on #2117, finding 6: mom's consent counted and dad's copy's void was claimed,
+    # then the process stopped before DocuSign voided it. Dad was withheld before the sweep reclaimed it, and the
+    # reclaimed void told him "Another guardian signed this agreement.": only a void marked for a withheld guardian was
+    # neutral. The reason is chosen as the void runs, from who is withheld then.
+    async def scenario(db, as_):
+        dad = fanout.child_id("req-1", "dad")
+        envelope = (await db[REQUESTS].find_one({"id": dad}))["provider_envelope_id"]
+        minor.void_reasons.pop(envelope, None)
+        await db[REQUESTS].update_one({"id": dad}, {"$set": {
+            fanout.VOID_FIELD: {"state": "voiding", "at": _ago(10), "attempts": 1}}})   # stopped mid-void
+        await withhold(db, "dad", since=_ago(2))
+        assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 1
+        assert minor.void_reasons.get(envelope) == fanout.WITHHELD_VOID_REASON, minor.void_reasons
+        copy = await db[REQUESTS].find_one({"id": dad}, {"_id": 0})
+        assert copy[fanout.VOID_FIELD]["state"] == "voided" and copy[fanout.VOID_FIELD].get("why") == fanout.WITHHELD_VOID, \
+            copy   # recorded as a withheld guardian's void
+    minor(scenario)
