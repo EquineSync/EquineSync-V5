@@ -364,9 +364,9 @@ def _money(cents: Optional[int]) -> str:
 
 def _plan_name(plan_code: Any) -> str:
     """The plan's name as the screens show it: its name in the catalog (core/billing_provisioning.PLAN_CATALOG, which
-    start-up writes to the plans collection), never its stored code ("starter_barn"). Every template says
-    "EquineSync {plan_name} plan", so a row with no code, or a code the catalog does not know, names no plan and the
-    sentence reads "EquineSync plan"."""
+    start-up writes to the plans collection), never its stored code ("starter_barn"). The templates say
+    "EquineSync {plan_name} plan" (the trial reminder: "EquineSync {plan_name} trial"), so a row with no code, or a code
+    the catalog does not know, names no plan and the sentence reads "EquineSync plan" ("EquineSync trial")."""
     if not isinstance(plan_code, str) or not plan_code.strip():
         return ""
     try:

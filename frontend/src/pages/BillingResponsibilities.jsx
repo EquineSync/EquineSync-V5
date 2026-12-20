@@ -102,7 +102,7 @@ function ResponsibilitiesWorkspace() {
     <Link to="/billing" className="inline-block my-3">Back to invoice management</Link>
     <p>Record a reviewed facility agreement, then the designated adult accepts it in My bills before it can be used. These responsibilities cover services billed by this facility.</p>
     {error && <div role="alert" className="my-4"><p>{error}</p>{!current && <button className="btn-secondary" onClick={() => setAttempt((v) => v + 1)}>Try again</button>}</div>}
-    {!current && !error && <p role="status">Loading responsibility setup…</p>}
+    {!current && !error && <p role="status">Loading Who Pays…</p>}
     {current && <>
       <RecoveryStatus recovery={recovery} />
       <form onSubmit={submit} className="grid gap-4 border rounded-xl p-5 my-6">

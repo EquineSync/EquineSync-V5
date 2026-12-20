@@ -598,7 +598,7 @@ def _held_for_review(user: dict) -> bool:
 
 
 async def _own_account_view(db, user: dict, row: dict, subscription: Optional[dict]) -> dict:
-    """What the Billing page needs to word a person's own account truthfully when there is no plan to show."""
+    """What the My Membership page needs to word a person's own account truthfully when there is no plan to show."""
     # barn_id is never empty on a signed-in user (a legacy account with none reads "primary"), so being in a barn
     # means that barn exists, not merely that the id differs from their own account's. find_barn_doc is the one
     # existence check: it also finds a barn whose profile still lives in the older collection.
