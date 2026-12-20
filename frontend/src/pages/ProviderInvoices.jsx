@@ -300,7 +300,7 @@ export default function ProviderInvoices() {
         <ArrowLeft className="w-4 h-4" /> Home
       </Link>
       <PageHeader
-        eyebrow="Provider billing"
+        eyebrow="Provider Billing"
         title="Invoices"
         subtitle="Invoice a horse's owner for a visit. Payment collects through Stripe Checkout to the account that bills the invoice."
       />
@@ -317,8 +317,8 @@ export default function ProviderInvoices() {
         <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">
           <Card hover={false} className="xl:col-span-2">
             <form onSubmit={submit} data-testid="provider-invoice-form">
-              <div className="label-eyebrow mb-2">New invoice</div>
-              <h2 className="font-display text-3xl text-equine-ink mb-5">Bill a visit</h2>
+              <div className="label-eyebrow mb-2">New Invoice</div>
+              <h2 className="font-display text-3xl text-equine-ink mb-5">Bill a Visit</h2>
 
               <label className="block mb-4">
                 <div className="label-eyebrow-muted mb-1.5">Horse</div>
@@ -432,7 +432,7 @@ export default function ProviderInvoices() {
 
           <Card hover={false} className="xl:col-span-3" data-testid="provider-recurring-invoices" data-recurring-invoices-state={recurringState}>
             <div className="flex items-center justify-between gap-3 flex-wrap mb-2">
-              <div className="label-eyebrow">Recurring invoices</div>
+              <div className="label-eyebrow">Recurring Invoices</div>
               <StatusPill tone={recurringState === "granted" ? "success" : "neutral"}>{recurringState === "granted" ? "Included in the Provider plan" : labelFor(recurringState)}</StatusPill>
             </div>
             {recurringState !== "granted" ? (
@@ -494,8 +494,8 @@ export default function ProviderInvoices() {
           </Card>
 
           <Card hover={false} className="xl:col-span-3">
-            <div className="label-eyebrow mb-2">Your invoices</div>
-            <h2 className="font-display text-3xl text-equine-ink mb-5">Issued by you</h2>
+            <div className="label-eyebrow mb-2">Your Invoices</div>
+            <h2 className="font-display text-3xl text-equine-ink mb-5">Issued by You</h2>
             {invoices.length === 0 ? (
               <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 py-8 px-5 text-center text-sm text-equine-inkMuted">
                 Invoices you issue will appear here with who billed them and their payment state.

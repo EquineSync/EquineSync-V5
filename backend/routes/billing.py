@@ -651,11 +651,11 @@ async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[
         fee = f"${Decimal(pricing['platform_service_fee_cents']) / 100:,.2f}"
         summary = (f"{buyer} due {invoice.get('due_date')} "
                    f"(regular price including {fee} platform service fee). "
-                   "Open My bills to review current payment options.")
+                   "Open My Bills to review current payment options.")
     elif not projected.get("collection_hold") and projected.get("remaining_service_amount_cents") == 0:
-        summary = "No remaining service balance. Open My bills to view this invoice."
+        summary = "No remaining service balance. Open My Bills to view this invoice."
     else:
-        summary = "Payment amount requires issuer review. Open My bills to view this invoice."
+        summary = "Payment amount requires issuer review. Open My Bills to view this invoice."
     attempt, fresh = await invoice_notices.begin(db, invoice, actor, request_id or f"recurring:{invoice['id']}")
     if not fresh:
         return attempt.get('original_delivery') or invoice_notices.projection(attempt)

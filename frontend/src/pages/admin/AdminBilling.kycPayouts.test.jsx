@@ -1,4 +1,4 @@
-// FD-2026-09-19-01: the KYC & payouts tab shows each account's payout
+// FD-2026-09-19-01: the KYC & Payouts tab shows each account's payout
 // summary, flags a failed first payout, and lists one account's payouts.
 import React from "react";
 import { act, render, screen, waitFor } from "@testing-library/react";
