@@ -279,6 +279,31 @@ test("Try again on a page that may be out of date: once the read succeeds, focus
   expect(elsewhere).toHaveFocus();
 });
 
+test("Try again whose read fails again: a later read that clears the line leaves focus where it is", async () => {
+  serve();
+  api.post.mockResolvedValueOnce({ data: routes.share });
+  show();
+  fireEvent.click(await screen.findByTestId(`owner-visit-share-${shareable.id}`));
+  api.get.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(screen.getByTestId(`owner-visit-share-yes-${shareable.id}`));
+  await screen.findByTestId("owner-visits-stale");
+  const reads = api.get.mock.calls.length;
+  api.get.mockRejectedValueOnce(new Error("Network Error"));
+  const again = within(screen.getByTestId("owner-visits-stale")).getByText("Try again");
+  press(again);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(reads + 1));
+  await act(settle);
+  expect(again).toHaveFocus();
+  act(() => again.blur());   // a click on the page's text: focus is on the page
+  // Share again, by mouse clicks that take no focus (as in Safari); its read clears the line.
+  api.post.mockResolvedValueOnce({ data: routes.share });
+  fireEvent.click(screen.getByTestId(`owner-visit-share-${shareable.id}`));
+  fireEvent.click(screen.getByTestId(`owner-visit-share-yes-${shareable.id}`));
+  await waitFor(() => expect(screen.queryByTestId("owner-visits-stale")).toBeNull());
+  expect(document.body).toHaveFocus();
+  expect(title()).not.toHaveFocus();
+});
+
 test("a retry of the same approval reuses its id", async () => {
   serve();
   api.post.mockRejectedValue(new Error("Network Error"));

@@ -25,6 +25,16 @@ test.each([
   expect(screen.getByTestId(`links-type-${focused}`)).toHaveFocus();
 });
 
+test("after Remove, typing in a row's record reference keeps focus in that field: the move happens once", () => {
+  render(<Editor ids={["a", "b", "c"]} />);
+  press(removes()[2]);
+  const field = screen.getByTestId("links-id-0");
+  field.focus();
+  fireEvent.change(field, { target: { value: "a2" } });
+  expect(ids()).toEqual(["a2", "b"]);
+  expect(field).toHaveFocus();
+});
+
 test("Remove on the only row: focus goes to Link a record", () => {
   render(<Editor ids={["a"]} />);
   press(removes()[0]);

@@ -256,6 +256,25 @@ test("a dispute sent here and then withdrawn below is not still said to be with 
   expect(screen.queryByTestId("owner-provider-invoice-dispute-done-pinv-1")).toBeNull();
 });
 
+test("a dispute sent here is still said to be with the provider once evidence is added below: a newer version, still sent", async () => {
+  api.post.mockResolvedValueOnce({ data: SENT("service_complaint") });
+  await openIntake();
+  fireEvent.click(id("kind-service_complaint"));
+  summary("The farrier left early");
+  fireEvent.click(id("send"));
+  expect(await screen.findByTestId("owner-provider-invoice-dispute-done-pinv-1")).toHaveTextContent("Sent.");
+  fireEvent.click(screen.getByTestId("payer-dispute-toggle-dsp-new"));
+  fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-new"));
+  fireEvent.change(screen.getByTestId("dispute-evidence-dsp-new-note"), { target: { value: "Photo of the gate" } });
+  api.post.mockResolvedValueOnce({ data: caseRow({ id: "dsp-new", kind: "service_complaint", status: "submitted", version: 3 }) });
+  fireEvent.click(screen.getByTestId("dispute-evidence-dsp-new-send"));
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/disputes/dsp-new/evidence",
+    { note: "Photo of the gate", links: [], request_id: expect.any(String) }, mockConfig));
+  await waitFor(() => expect(screen.getByTestId("dispute-evidence-open-dsp-new")).toBeInTheDocument());
+  await act(async () => {});
+  expect(screen.getByTestId("owner-provider-invoice-dispute-done-pinv-1")).toHaveTextContent("Sent. The provider sees it when they open their disputes.");
+});
+
 test("a draft whose answer was lost, withdrawn below, is not said to be sent when the form is sent again", async () => {
   await openIntake();
   fireEvent.click(id("kind-service_complaint"));

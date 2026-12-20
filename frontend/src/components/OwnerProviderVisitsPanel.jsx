@@ -90,13 +90,23 @@ export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
   const attempts = useRef({});
   const panel = useRef(null);
   const title = useRef(null);
-  // Each Try again sits in the line that says what could not be read, which goes once a read succeeds, and the browser
-  // then drops focus to the page. Focus goes to the panel's title instead, unless it has gone somewhere else.
+  // Each Try again sits in the line that says what could not be read, which goes once its read answers that it can be
+  // read (or that it is not shown), and the browser then drops focus to the page. Focus goes to the panel's title
+  // instead, unless it has gone somewhere else. A press is followed until the first render after its read answers: a
+  // button still there then means the read failed again, and a later read that clears the line is not this press's.
   const retried = useRef(null);
-  const retry = (read) => (event) => { retried.current = event.currentTarget; read(); };
+  const retry = (read) => async (event) => {
+    const press = { button: event.currentTarget, answered: false };
+    retried.current = press;
+    try { await read(); } finally { press.answered = true; }
+  };
   useLayoutEffect(() => {
-    const pressed = retried.current;
-    if (!pressed || pressed.isConnected) return;
+    const press = retried.current;
+    if (!press) return;
+    if (press.button.isConnected) {
+      if (press.answered) retried.current = null;
+      return;
+    }
     retried.current = null;
     const active = document.activeElement;
     if (!active || active === document.body) title.current?.focus();
