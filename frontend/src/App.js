@@ -14,6 +14,7 @@ import { TOAST_TEXT } from "./lib/toastText";
 import { ROLE_GROUPS, canAccessRole, OWNER_HORSE_LIST_ROLES, OWNER_HORSE_ROLES, CARE_WORKFLOW_ROLES } from "./lib/permissions";
 
 import AppShell from "./components/AppShell";
+import { AssistantPage } from "./components/assistant";
 import Login from "./pages/Login";
 import LoginRedirect from "./components/LoginRedirect";
 import Landing from "./pages/Landing";
@@ -569,6 +570,9 @@ function App() {
               <Route path="/ride-gps" element={permit(<RideGps />, ROLE_GROUPS.training)} />
               <Route path="/performance-analytics" element={permit(<PerformanceAnalytics />, ROLE_GROUPS.training)} />
               <Route path="/ai-automation" element={permit(<AiAutomation />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />
+              {/* The in-app AI assistant's chat (step 1d): the server decides who may use it, so the page shows what the
+                  availability read answers, for any role. */}
+              <Route path="/assistant" element={<AssistantPage />} />
               <Route path="/integrations" element={permit(<Integrations />, ROLE_GROUPS.integrations)} />
               <Route path="/mobile-readiness" element={permit(<MobileReadiness />, ROLE_GROUPS.integrations)} />
               <Route path="/advanced-reports" element={<Navigate to="/reports" replace />} />

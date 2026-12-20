@@ -9,9 +9,10 @@ const ROUTES = [...APP.matchAll(/<Route path="([^"]+)"/g)].map((found) => found[
 
 test("each entry names a screen the app has", () => {
   expect(ROUTES.length).toBeGreaterThan(100);
-  const missing = [...HIDDEN_PREFIXES.filter((entry) => entry !== ASSISTANT_PATH), ...HIDDEN_EXACT]
+  const missing = [...HIDDEN_PREFIXES, ...HIDDEN_EXACT]
     .filter((entry) => !ROUTES.some((route) => route === entry || route.startsWith(`${entry}/`)));
   expect(missing).toEqual([]);
+  expect(ROUTES).toContain(ASSISTANT_PATH);
 });
 
 test.each([
