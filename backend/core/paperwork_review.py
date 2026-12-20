@@ -14,7 +14,7 @@ follow-up is a person's choice through the existing document request flow.
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from core import boarding_agreement_terms
+from core import boarding_agreement_terms, emergency_vet_form
 from core.document_workflows import (
     ACKNOWLEDGEMENT_DOCUMENT_TYPES, DOCUMENT_REQUESTS_COLLECTION, DOCUMENT_TEMPLATES_COLLECTION,
 )
@@ -225,6 +225,42 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
     return {**item, "finding": "gap", "reason": "no_request"}
 
 
+RANK = {"gap": 0, "unsettled": 1, "match": 2}
+
+
+def match_by_horse(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], versions: Dict[str, int],
+                   minor_status: str, now: datetime, horses: List[Dict[str, Any]], *,
+                   barn_renewal_days: Optional[int] = None) -> Dict[str, Any]:
+    """#1588: the emergency veterinary care authorization covers one horse in one ownership period
+    (core/emergency_vet_form). Each horse the member owns here is matched on its own forms by the same rules as any
+    requirement; the item takes the first horse's finding that is furthest from a match, and cites every request.
+    ``horses`` is never empty: a member who owns no current horse here has no item for this form (``review``)."""
+    from core import emergency_vet_form as form
+    cited = match(current, requests, versions, minor_status, now, barn_renewal_days=barn_renewal_days)
+    item = {k: v for k, v in cited.items()
+            if k not in ("finding", "reason", "uncertain", "uncertainty_messages", "superseded_versions")}
+    done = [r for r in requests if _status(r) == "completed"]
+    per = []
+    for horse in horses:
+        found = match(current, [r for r in requests if form.counts_for(r, horse)], versions, minor_status, now,
+                      barn_renewal_days=barn_renewal_days)
+        reason = found["reason"]
+        if found["finding"] == "gap" and reason == "no_request":
+            reason = form.why_none_counts(done, horse) or reason
+        per.append({"horse_id": horse.get("id"), "horse_name": horse.get("name"), "finding": found["finding"],
+                    "reason": reason, "uncertain": found["uncertain"],
+                    **{k: found[k] for k in ("uncertainty_messages", "superseded_versions") if k in found}})
+    worst = min(per, key=lambda h: RANK.get(h["finding"], 0))
+    uncertain, messages = [], {}
+    for entry in per:
+        uncertain.extend(code for code in entry["uncertain"] if code not in uncertain)
+        messages.update(entry.get("uncertainty_messages") or {})
+    return {**item, "finding": worst["finding"], "reason": worst["reason"], "uncertain": uncertain,
+            **({"uncertainty_messages": messages} if messages else {}),
+            **({"superseded_versions": worst["superseded_versions"]} if "superseded_versions" in worst else {}),
+            "horses": per}
+
+
 def boarding_request_matches_subject(row, *, subject_user_id, bound_student_profile_id):
     named = row.get("subject_user_id")
     if named not in (None, ""):
@@ -292,6 +328,13 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
                     {**scope, "document_type": key}, {"_id": 0}).to_list(None)
             mine = [r for r in mine if boarding_request_matches_subject(
                 r, subject_user_id=subject_user_id, bound_student_profile_id=bound_profile)]
+        if key == emergency_vet_form.DOCUMENT_TYPE:
+            horses = await emergency_vet_form.owned_horses(db, barn_id=barn_id, user_id=subject_user_id)
+            if not horses:
+                continue   # nothing for the form to authorize, and the create route refuses one: no item
+            items.append(match_by_horse(required[key], mine, versions, minor_status, clock, horses,
+                                        barn_renewal_days=renewal_days))
+            continue
         items.append(match(required[key], mine, versions, minor_status, clock, barn_renewal_days=renewal_days))
     uncertain = []
     if minor_status == MINOR_STATUS_UNKNOWN:
