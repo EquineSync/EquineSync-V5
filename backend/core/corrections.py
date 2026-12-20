@@ -3,7 +3,7 @@
 One append-only row per correction in ``correction_records``, whatever was corrected: the kind, the record, the fields
 that changed, their values before and after where the kind already keeps them, the reason, the signed-in operator and
 exactly what allowed it. Each kind keeps its own history for its own screens; this record is what can be read across
-kinds. Nothing calls it yet: PR 3 moves each kind onto it. A kind writes here only when both its own switch,
+kinds. PR 3 moves each kind onto it, a message first (PR 3b). A kind writes here only when both its own switch,
 ``IDENTITY_FEATURES=correction_record_<kind>``, and ``audit_context`` are on (the owner, 20 Dec, #1672). With either
 off, :func:`record` and :func:`write` read, check and write nothing. A caller can :func:`build` a record first, name it
 in its audit row (:func:`audit_reference`), then :func:`write` it, inside its own transaction where it has one.
@@ -32,8 +32,9 @@ archived dose records on the clinical schedule) and the deletion of a moved hors
 (core/horse_moves.delete_retained). A legal hold that names a record, the person who made it or its barn keeps it in
 the retention job, as a hold keeps every record it names. No pass in the app removes rows of the other types
 (``KEPT_WITH``), so their records are kept with them (tests/test_correction_record_retention.py). The one other remover
-is the sample-barn teardown script (scripts/sample_barn/teardown.py), which takes a whole sample barn and does not yet
-take its records; nothing writes a record yet.
+is the sample-barn teardown script (scripts/sample_barn/teardown.py), which takes a whole sample barn, and with its
+messages their records (by ``target.barn_id``; ``CORRECTED_TYPES`` there, widened as each kind moves). A message
+correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b); no other kind does yet.
 """
 from __future__ import annotations
 
@@ -79,7 +80,7 @@ KIND_TARGETS = {
 # Collection -> the type of record its rows are. A pass removes rows of these, and their records go with them.
 FOLLOWS = {"expenses": "expense", "medication_administration_logs": "medication_administration_log",
            "medication_logs": "medication_log"}
-# No pass in the app removes rows of these, so their records are kept (the sample-barn teardown script aside).
+# No pass in the app removes rows of these, so their records are kept (the sample-barn teardown takes a sample barn's).
 KEPT_WITH = {"messages": "message", "task_completions": "task_completion", "users": "user", "riders": "rider"}
 # MongoDB's largest document: a record over it is refused before anything is written.
 MAX_RECORD_BYTES = 16 * 1024 * 1024
@@ -262,7 +263,7 @@ class CorrectionRecordInvalid(HTTPException):
     def __init__(self, why: str):
         super().__init__(status_code=503, detail={
             "code": "correction_record_invalid", "why": why,
-            "message": "The record of this correction was incomplete, so it was not stored."})
+            "message": "The record of this correction was incomplete, so the correction wasn't saved."})
         self.why = why
 
 
@@ -289,12 +290,13 @@ def build(*, kind: str, target: Dict[str, Any], fields: List[str], before: Any, 
           reason: Optional[Dict[str, str]], user: Dict[str, Any], authority: Dict[str, str],
           on_behalf_of: Optional[Dict[str, str]] = None, retry_key: Optional[str] = None,
           audit_action_id: Optional[str] = None) -> Dict[str, Any]:
-    """The row :func:`record` writes (pure). Raises :class:`CorrectionRecordInvalid` for one that doesn't validate. The
-    row keeps its own copies of what it is given."""
+    """The row :func:`record` writes (pure, but for its log). Raises :class:`CorrectionRecordInvalid` for one that
+    doesn't validate, logged naming the part, never a value. The row keeps its own copies of what it is given."""
     why = problem(kind=kind, target=target, fields=fields, before=before, after=after, reason=reason, user=user,
                   authority=authority, on_behalf_of=on_behalf_of, retry_key=retry_key,
                   audit_action_id=audit_action_id)
     if why:
+        logger.error("correction record refused (%s)", why)
         raise CorrectionRecordInvalid(why)
     return _row(kind, target, fields, copy.deepcopy(before), copy.deepcopy(after), reason,
                 _operator(user, on_behalf_of), authority, retry_key, audit_action_id, row_id=uuid.uuid4().hex,
@@ -360,13 +362,8 @@ async def record(db, *, kind: str, target: Dict[str, Any], fields: List[str], be
     :data:`KINDS` is refused, so a mistyped kind never drops its record."""
     if not enabled() or _switched_off(kind):
         return None
-    try:
-        row = build(kind=kind, target=target, fields=fields, before=before, after=after, reason=reason, user=user,
-                    authority=authority, on_behalf_of=on_behalf_of, retry_key=retry_key,
-                    audit_action_id=audit_action_id)
-    except CorrectionRecordInvalid as refused:
-        logger.error("correction record refused (%s)", refused.why)
-        raise
+    row = build(kind=kind, target=target, fields=fields, before=before, after=after, reason=reason, user=user,
+                authority=authority, on_behalf_of=on_behalf_of, retry_key=retry_key, audit_action_id=audit_action_id)
     return await _insert(db, row, session)
 
 
@@ -429,9 +426,9 @@ async def write(db, row: Any, *, session: Any = None) -> Optional[Dict[str, Any]
     correction (the same ``retry_key``, kind and record, and the same content) writes nothing and returns the first
     row; the key reused for another correction raises :class:`CorrectionRetryKeyReused`.
 
-    With ``session`` inside a transaction, the row is written in it, and any error of the store's is raised unchanged:
-    with_transaction retries by the error's labels, and for a repeated retry key the server has already ended the
-    transaction, so the caller settles it. A session with no transaction open is treated as none."""
+    With ``session`` inside a transaction, the row is written in it, and any error of the store's is raised unchanged
+    for the caller's transaction to settle (core/message_corrections.py tries a write conflict again; for a repeated
+    retry key the server has already ended the transaction). A session with no transaction open is treated as none."""
     if not enabled() or _switched_off(row.get("kind") if isinstance(row, dict) else None):
         return None
     why = _row_problem(row) if isinstance(row, dict) else "the row is not a record"

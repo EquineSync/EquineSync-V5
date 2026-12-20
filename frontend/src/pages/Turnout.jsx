@@ -179,7 +179,7 @@ function TurnoutRecoveryEntry({ taskId, sourceVersion, horses, onComplete, onSki
     }).catch(() => { if (current()) setMessage('The original turnout occurrence could not be checked. Your retained input has not been removed.'); });
     // Exact task/source/context changes remount this entry; late reads are fenced.
   }, [taskId, sourceVersion, capture, requestConfig]);
-  return <Card className="mb-4" data-testid="turnout-recovery-entry"><h2>Retained turnout record</h2>
+  return <Card className="mb-4" data-testid="turnout-recovery-entry"><h2>Retained Turnout Record</h2>
     <div className="flex gap-3"><Link className="underline" to="/account/private-drafts">Back to Private drafts</Link><Link className="underline" to="/turnout">Today’s turnout</Link></div>
     {message && <p role="status" className="mt-2">{message}</p>}
     {task && !locked && <><p className="text-sm mt-2">{task.title} · {new Date(task.scheduled_at).toLocaleString()}</p>

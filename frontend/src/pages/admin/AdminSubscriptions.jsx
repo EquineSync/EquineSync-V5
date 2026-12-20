@@ -93,7 +93,7 @@ export default function AdminSubscriptions() {
         <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           Admin Portal · Subscriptions
         </div>
-        <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Subscription roster</h1>
+        <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Subscription Roster</h1>
         <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
           Read-only Phase 15 subscriptions. Stripe IDs are omitted by design.
           Mutations (cancel / refund / comp) are deferred to a separately-gated phase.

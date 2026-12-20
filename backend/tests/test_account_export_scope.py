@@ -283,7 +283,8 @@ def test_every_section_says_whether_it_reached_the_limit(client, barn, isolated_
                                              "audit_log_about_me", "subscription_history", "owner_tack",
                                              "recurring_orders", "report_settings", "provider_credentials",
                                              "emergency_care_clause_approvals",
-                                             "emergency_care_clause_approvals_about_me"], False)
+                                             "emergency_care_clause_approvals_about_me",
+                                             "assistant_daily_counts"], False)
     monkeypatch.setattr(account_lifecycle, "EXPORT_CAP", 1)
     isolated_app_database.incidents.insert_one({**isolated_app_database.incidents.find_one({"id": "inc_1"}, {"_id": 0}),
                                                 "id": "inc_2"})

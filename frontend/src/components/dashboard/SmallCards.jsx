@@ -9,7 +9,7 @@ export const OperationsCard = ({ summary }) => (
     <div className="flex items-start justify-between mb-4">
       <div>
         <div className="label-eyebrow">Operations</div>
-        <h3 className="font-display text-2xl text-equine-ivory mt-1">Today&apos;s flow</h3>
+        <h3 className="font-display text-2xl text-equine-ivory mt-1">Today&apos;s Flow</h3>
       </div>
       <GraduationCap strokeWidth={1.4} className="text-equine-lavender" />
     </div>
@@ -46,8 +46,8 @@ export const UpcomingCareCard = ({
     <Card data-testid="upcoming-care-card">
       <div className="flex items-start justify-between mb-4">
         <div>
-          <div className="label-eyebrow">Care · Overdue and next 7 days</div>
-          <h3 className="font-display text-2xl text-equine-ivory mt-1">Care visits</h3>
+          <div className="label-eyebrow">Overdue & Upcoming</div>
+          <h3 className="font-display text-2xl text-equine-ivory mt-1">Care Visits</h3>
         </div>
       </div>
       {checkedAt && (

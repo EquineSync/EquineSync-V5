@@ -68,7 +68,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   useEffect(() => { load(); }, [load]);
   if (!data && unloaded) return (
     <Card className={className} data-testid="emergency-authorization-unloaded">
-      <div className="label-eyebrow mb-1">Emergency vet</div>
+      <div className="label-eyebrow mb-1">Emergency Vet</div>
       <p role="alert" className="text-[15px] text-equine-clay">
         Your emergency authorization could not be loaded, so it may still be on file. Check your connection and try again.
       </p>
@@ -92,7 +92,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   return (
     <Card className={className} data-testid="emergency-authorization-card">
       <div className="flex items-start justify-between gap-3">
-        <div><div className="label-eyebrow mb-1">Emergency vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Authorization Record</h3></div>
+        <div><div className="label-eyebrow mb-1">Emergency Vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Authorization Record</h3></div>
         {data.set && <StatusPill tone={data.authorized ? "success" : "warning"}>{data.authorized ? "authorized" : "reach owner first"}</StatusPill>}
       </div>
       {!settled && <CareEditorStatus editor={editor} />}

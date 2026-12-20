@@ -57,7 +57,7 @@ export default function TrainerPackagePurchase() {
 
   return (
     <div data-testid="trainer-package-purchase-page">
-      <PageHeader eyebrow="Billing" title="Lesson package" subtitle={headline(row, paid)} />
+      <PageHeader eyebrow="Billing" title="Lesson Package" subtitle={headline(row, paid)} />
       <Card>
         {row === undefined && <div className="text-sm text-equine-inkMuted">Loading…</div>}
         {row === null && <div className="text-sm text-equine-inkMuted" data-testid="trainer-package-purchase-missing">We could not find this purchase on your account.</div>}

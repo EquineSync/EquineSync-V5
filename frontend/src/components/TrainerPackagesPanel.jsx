@@ -124,7 +124,7 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
     <Card className={className} data-testid="trainer-packages-panel">
       <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
         <div>
-          <h2 className="font-display text-2xl">Lesson packages</h2>
+          <h2 className="font-display text-2xl">Lesson Packages</h2>
           <p className="text-sm text-equine-inkMuted mt-1">
             Clients buy a block of lesson credits; one credit comes off each time you complete a lesson for that rider.
           </p>

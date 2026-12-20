@@ -104,7 +104,7 @@ export default function OwnerProviderInvoicesCard({ className = "", endpoint = "
           <Stethoscope strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
         </div>
         <div>
-          <h2 className="font-display text-2xl text-equine-ink">Provider invoices</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Provider Invoices</h2>
           <div className="text-sm text-equine-inkMuted">From your vets, farriers and other providers. The price you pay includes the platform service fee.</div>
         </div>
       </div>

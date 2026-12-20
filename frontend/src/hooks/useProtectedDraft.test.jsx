@@ -635,3 +635,63 @@ test("a restored draft whose session stopped writing still asks once a field is 
   expect(await screen.findByRole("alertdialog")).toBeInTheDocument();
   expect(leave).not.toHaveBeenCalled();
 });
+
+// Delete draft in the leave dialog, for a draft holding a submission. A daily check awaiting its queue handoff keeps
+// the queued command as `submission`, with no state (CareLedgerTab). The server refuses to discard a stored copy
+// holding any submission (recovery_submission_unresolved), so the hook refuses first, in words that fit, and sends
+// nothing. Submitting again stays open: for the daily check it re-sends the same command.
+let handoffSubmit;
+function HandoffForm({ leave }) {
+  const [value, setValue] = useState({ text: "" });
+  const draft = useProtectedDraft({ adapter: "care_daily_check", value, onRestore: setValue, onSubmit: handoffSubmit });
+  return <><input aria-label="Private input" value={value.text}
+    onChange={(e) => setValue({ ...value, text: e.target.value })} />
+    <button onClick={() => draft.guardLeave(leave).catch(() => {})}>Leave</button></>;
+}
+const AWAITING_HANDOFF = { text: KEPT, submission: { id: "check-1", kind: "daily_check",
+  path: "/horse-ledger/h1/daily-checks", body: { status: "ok", client_write_id: "check-1" } } };
+const NOT_QUEUED = "This draft holds an action that is not yet queued to send. Submit it again (the same details are "
+  + "used) or save the draft. It can't be deleted until then.";
+const UNRESOLVED = "A submitted action has an unresolved outcome. Reconcile it before deleting this draft.";
+const deleteDraftOf = async (saved, hasId) => {
+  const leave = jest.fn();
+  handoffSubmit = jest.fn(async () => true);
+  mockOpen = async () => ({ restored: true, value: saved });
+  render(<InputRecoveryProvider><HandoffForm leave={leave} /></InputRecoveryProvider>);
+  await screen.findByDisplayValue(KEPT);
+  await act(async () => {});
+  const session = mockSessions[mockSessions.length - 1];
+  if (hasId) session.id = "draft-1";   // the real session always has one once open; the hook also has a branch without
+  session.discard = jest.fn(async () => {   // what the server answers: a 409 the API client passes through unread
+    throw Object.assign(new Error("Request failed with status code 409"), { response: { status: 409 } });
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Leave" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete draft" }));
+  await act(async () => {}); await act(async () => {});
+  return { leave, session };
+};
+test.each([["with a draft id", true], ["before the draft has an id", false]])(
+  "Delete draft for a daily check awaiting its queue handoff is refused in words, and nothing is deleted (%s)",
+  async (_where, hasId) => {
+    const { leave, session } = await deleteDraftOf(AWAITING_HANDOFF, hasId);
+    expect(leave).not.toHaveBeenCalled();
+    expect(session.discard).not.toHaveBeenCalled();
+    expect(screen.getByRole("alertdialog")).toHaveTextContent(NOT_QUEUED);
+    expect(screen.getByDisplayValue(KEPT)).toBeInTheDocument();
+  });
+
+test("after Delete draft is refused for a daily check awaiting its handoff, Submit changes still sends it",
+  async () => {
+  const { leave } = await deleteDraftOf(AWAITING_HANDOFF, true);
+  fireEvent.click(screen.getByRole("button", { name: "Submit changes" }));
+  await waitFor(() => expect(leave).toHaveBeenCalledTimes(1));
+  expect(handoffSubmit).toHaveBeenCalledTimes(1);
+});
+
+test("Delete draft for a submission whose outcome is not known is refused with the words to check it", async () => {
+  const { leave, session } = await deleteDraftOf({ text: KEPT, submission: { state: "unknown", request_id: "req-1" } },
+    true);
+  expect(leave).not.toHaveBeenCalled();
+  expect(session.discard).not.toHaveBeenCalled();
+  expect(screen.getByRole("alertdialog")).toHaveTextContent(UNRESOLVED);
+});

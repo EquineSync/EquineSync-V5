@@ -156,7 +156,7 @@ export default function CareNotices() {
 
   return (
     <div className="max-w-4xl mx-auto pb-16" data-testid="care-notices-page">
-      <PageHeader eyebrow="Care" title="Care notices"
+      <PageHeader eyebrow="Care" title="Care Notices"
         subtitle="How care reminders, help requests, escalations and status notices are set up for this barn, as the server reports them. Nothing here can be changed." />
       {read.state === "loading" && <p role="status" className="text-sm text-equine-inkMuted">Loading…</p>}
       {read.state === "forbidden" && <p role="alert" className="text-[15px] text-equine-ink" data-testid="care-notices-forbidden">You don't have access.</p>}

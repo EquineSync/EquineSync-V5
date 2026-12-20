@@ -41,7 +41,7 @@ function DraftWorkspace() {
   }, [revision, capture, requestConfig, locked, lock]);
   if (locked) return <p role="alert">This private workspace is locked. Reopen it after your current access is verified.</p>;
   return <div className="max-w-5xl mx-auto space-y-6">
-    <PageHeader eyebrow="Preparation" title="Invoice drafts" subtitle="Prepare your own drafts for an authorized issuer to review and send." />
+    <PageHeader eyebrow="Preparation" title="Invoice Drafts" subtitle="Prepare your own drafts for an authorized issuer to review and send." />
     <p className="text-sm">Saving here creates an unsent draft. It does not notify a payer or record a payment.</p>
     <NewInvoiceForm draftOnly draftScope={scope} onAccessDenied={lock} onCreated={() => setRevision((n) => n + 1)} />
     {error && <div role="alert">{error}<button type="button" className="btn-secondary ml-2" onClick={() => setRevision((n) => n + 1)}>Check draft list</button></div>}

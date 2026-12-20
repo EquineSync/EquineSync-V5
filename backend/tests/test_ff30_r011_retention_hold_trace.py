@@ -339,7 +339,7 @@ def test_two_holds_stored_with_the_same_id_are_counted_apart(on, storage, monkey
 # who reads a run may know. A rider's ride entries are rider health (an entry comes only from a saved ride): left out,
 # never here.
 TRACED_COLLECTIONS = frozenset({
-    "arena_schedule_blocks", "audit_log", "automation_suggestions", "billing_actions", "digital_forms",
+    "arena_schedule_blocks", "assistant_daily_counts", "audit_log", "automation_suggestions", "billing_actions", "digital_forms",
     "document_scan_jobs", "emergency_contacts", "emergency_workflows", "equipment_items", "expenses", "farrier_history",
     "financial_import_observations", "group_messages", "health_documents", "health_reminders", "horse_documents",
     "injury_lameness_cases", "integration_connections", "lease_agreement_copies", "media_attachments",

@@ -739,6 +739,38 @@ def test_each_collection_of_the_sweep_loses_the_rows_that_name_a_kept_barn_too(m
         "row_elsewhere"]
 
 
+@pytest.mark.parametrize("everything", [False, True], ids=["refresh", "everything"])
+def test_the_sweep_takes_the_correction_records_of_a_sample_barns_records(mongo_db, everything):
+    """FF-43-R004 PR 3b: a correction record goes when the record it corrects goes (the owner, 20 Dec, #1672). The
+    sweep takes a sample barn's messages, so it takes the correction records of its messages too: those whose message
+    is in the barn (``target.barn_id``), kept or not. Another barn's stay, and so do the records of a type the sweep
+    doesn't take (an expense). A tagged record goes with the tagged rows, not by the sweep."""
+    _made_barn(mongo_db)
+    mongo_db[teardown.CORRECTIONS].insert_many([
+        {"id": "cr_in_the_barn", "kind": "message", "target": {"resource_type": "message", "id": "m1", "barn_id": BARN}},
+        {"id": "cr_elsewhere", "kind": "message",
+         "target": {"resource_type": "message", "id": "m2", "barn_id": "barn_lookalike"}},
+        {"id": "cr_an_expense", "kind": "expense", "target": {"resource_type": "expense", "id": "e1", "barn_id": BARN}},
+        {"id": "cr_tagged", "kind": "message", tags.TAG_FIELD: True,
+         "target": {"resource_type": "message", "id": "m3", "barn_id": BARN}}])
+    would = teardown.teardown(mongo_db, delete_file=lambda key: None, everything=everything, dry_run=True)
+    assert would["swept"].get(teardown.CORRECTIONS) == 1
+    assert mongo_db[teardown.CORRECTIONS].count_documents({}) == 4
+    removed = teardown.teardown(mongo_db, delete_file=lambda key: None, everything=everything)
+    assert removed["swept"].get(teardown.CORRECTIONS) == 1
+    assert sorted(row["id"] for row in mongo_db[teardown.CORRECTIONS].find({})) == ["cr_an_expense", "cr_elsewhere"]
+
+
+def test_the_teardown_names_the_correction_records_as_the_app_does():
+    from core import corrections
+    assert teardown.CORRECTIONS == corrections.COLLECTION
+    assert teardown.CORRECTIONS not in teardown.SWEPT   # swept by the barn of the record it corrects, not its own
+    # The types whose records the sweep takes: a type whose rows it takes, widened as each kind moves (3b: messages).
+    assert teardown.CORRECTED_TYPES == {"message": "messages"}
+    assert set(teardown.CORRECTED_TYPES.values()) <= set(teardown.SWEPT)
+    assert set(teardown.CORRECTED_TYPES) <= set(corrections.KIND_TARGETS["message"])
+
+
 def test_a_refresh_sweeps_an_outside_accounts_membership_and_keeps_its_account_and_the_makers_sessions(mongo_db):
     _made_barn(mongo_db)
     _the_rest(mongo_db)

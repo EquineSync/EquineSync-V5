@@ -739,7 +739,7 @@ function SubscriptionBillingWorkspace() {
         <Card className="lg:col-span-2">
           <div className="flex items-start justify-between gap-4 flex-wrap mb-5">
             <div>
-              <div className="label-eyebrow mb-2">Current plan</div>
+              <div className="label-eyebrow mb-2">Current Plan</div>
               <div className="font-display text-3xl text-equine-ink" data-testid="subscription-plan-tier">
                 {planLabel}
               </div>
@@ -862,7 +862,7 @@ function SubscriptionBillingWorkspace() {
 
         {/* Quick facts card */}
         {!ownOnly && <Card className="bg-equine-card">
-          <div className="label-eyebrow mb-3">Why this matters</div>
+          <div className="label-eyebrow mb-3">Why This Matters</div>
           <ul className="space-y-3 text-sm text-equine-inkMuted leading-relaxed">
             <li className="flex items-start gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 mt-0.5 text-equine-lavenderDeep flex-shrink-0" />
@@ -1049,7 +1049,7 @@ function OwnNoPlanCard({ account, plan, plansUnread, barnName, nativeShell, rest
   };
   return (
     <Card hover={false} className="mb-10 max-w-2xl" data-testid="subscription-own-no-plan">
-      <div className="label-eyebrow mb-2">Your plan</div>
+      <div className="label-eyebrow mb-2">Your Plan</div>
       {awaiting ? (
         <>
           <div className="font-display text-2xl text-equine-ink" data-testid="subscription-own-awaiting-payment">
@@ -1139,7 +1139,7 @@ function OwnPlanCard({ plan, planName, nativeShell, busy, onManage }) {
     <Card hover={false} className="mb-10" data-testid="subscription-own-plan-card">
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>
-          <div className="label-eyebrow mb-2">Your own plan</div>
+          <div className="label-eyebrow mb-2">Your Own Plan</div>
           <div className="font-display text-2xl text-equine-ink" data-testid="subscription-own-plan-tier">
             {planName || NO_PLAN_NAME}
           </div>

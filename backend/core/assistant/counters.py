@@ -20,6 +20,11 @@ so the question counts, and a ceiling on that request's cost is recorded beside 
 (``unknown_usage_requests``, ``unknown_usage_ceiling_microdollars``): the day's spend is at most the two together.
 A refusal or a stop at the token limit counts: tokens were spent. Tokens and their cost are added to both documents
 after the call, with the refusal's category (never its text) when the model declined.
+
+Step 1c: a person's own documents (``kind`` "person", the only ones with a ``user_id``) are in their account export
+(``export_view``) and are removed when their account is deleted (core/account_lifecycle). Every document, a person's
+or a barn's, is removed by the retention job 90 days after the ``day`` it counts (core/retention,
+ASSISTANT_COUNT_RETENTION_DAYS).
 """
 from __future__ import annotations
 
@@ -129,6 +134,17 @@ def ceiling_microdollars(input_tokens: int, output_tokens: int) -> int:
     cache write) and every output token the request allowed."""
     total = PRICE_PER_MILLION["cache_write"] * input_tokens + PRICE_PER_MILLION["output"] * output_tokens
     return int(total.to_integral_value(rounding=ROUND_CEILING))
+
+
+# What a person's export shows of each of their days: the counts, never the document's id or kind (which only repeat
+# the day and the person).
+EXPORT_FIELDS = ("day", "questions", "provider_responses", "input_tokens", "output_tokens", "cache_read_tokens",
+                 "cache_write_tokens", "cost_microdollars", "unknown_usage_requests",
+                 "unknown_usage_ceiling_microdollars", "refusals", "created_at")
+
+
+def export_view(row: dict) -> dict:
+    return {field: row[field] for field in EXPORT_FIELDS if field in row}
 
 
 def refusal_category(value) -> str:

@@ -46,9 +46,9 @@ const formatMoney = (cents) => {
 
 const TABS = [
   { key: "payments", label: "Payments", Icon: Receipt },
-  { key: "events", label: "Webhook events", Icon: Activity },
+  { key: "events", label: "Webhook Events", Icon: Activity },
   { key: "dunning", label: "Dunning", Icon: AlertTriangle },
-  { key: "kyc", label: "KYC & payouts", Icon: Landmark },
+  { key: "kyc", label: "KYC & Payouts", Icon: Landmark },
   { key: "free-periods", label: "Free Periods", Icon: CalendarClock },
 ];
 
@@ -810,7 +810,7 @@ export default function AdminBilling() {
         <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           Admin Portal · Billing
         </div>
-        <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Billing control center</h1>
+        <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Billing Control Center</h1>
         <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
           Payments, webhook health, nonpayment notices and payout readiness, with reviews of payout accounts and holds on new payments to a payee, and the free periods administrators give. Historical provider fee tiers are retired; current payment quotes use the approved fee schedule.
         </p>

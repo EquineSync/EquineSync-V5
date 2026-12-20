@@ -94,7 +94,7 @@ function Received({ horseId, testid = "document-handoffs-received", className = 
   if (!shown.length) return null;
   return (
     <section className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 ${className}`} data-testid={testid}>
-      <div className="label-eyebrow">Documents handed to you</div>
+      <div className="label-eyebrow">Documents From Providers</div>
       <p className="text-sm text-equine-inkMuted mt-1">
         Documents a provider chose to hand to you, with what they are for. A handoff stays here only while the provider
         keeps it, the horse is still at the barn it was at when the handoff was made, and you are still the horse's

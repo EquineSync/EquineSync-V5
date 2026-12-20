@@ -609,7 +609,7 @@ test("a press on plain text while a hold is awaited keeps its answer from moving
   await review();
   api.post.mockReturnValueOnce(answer.promise);
   await userEvent.click(screen.getByTestId(id("send")));
-  await userEvent.click(screen.getByRole("heading", { name: "Billing control center" }));
+  await userEvent.click(screen.getByRole("heading", { name: "Billing Control Center" }));
   await act(async () => { answer.resolve({ data: { ok: true } }); await answer.promise; });
   await waitFor(() => expect(notice()).toHaveTextContent("Your hold was placed."));
   expect(document.body).toHaveFocus();

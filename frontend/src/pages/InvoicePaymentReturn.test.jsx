@@ -36,7 +36,7 @@ test("a paid barn invoice shows the itemised receipt", async () => {
   expect(receipt).toHaveTextContent("You paid$823.20");
   expect(api.get).toHaveBeenCalledWith("/billing/my-invoices");
   expect(api.get).not.toHaveBeenCalledWith("/invoices");
-  expect(screen.getByRole("link", { name: "Back to My bills" })).toHaveAttribute("href", "/my-bills");
+  expect(screen.getByRole("link", { name: "Back to My Bills" })).toHaveAttribute("href", "/my-bills");
   expect(screen.getByRole("link", { name: "Barn invoice" })).toHaveAttribute("href", "/my-bills");
 });
 
@@ -69,7 +69,7 @@ test("a failed personal read is unavailable with retry, not an absent or paid in
   expect(await screen.findByRole("alert")).toHaveTextContent("could not load the current invoice status");
   expect(screen.queryByTestId("invoice-payment-missing")).not.toBeInTheDocument();
   expect(screen.queryByText("Paid — thank you.")).not.toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Back to My bills" })).toHaveAttribute("href", "/my-bills");
+  expect(screen.getByRole("link", { name: "Back to My Bills" })).toHaveAttribute("href", "/my-bills");
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByText("Paid — thank you.")).toBeInTheDocument();
 });
@@ -79,7 +79,7 @@ test("an invoice withheld by current payer authorization exposes no receipt and 
   render(view("barn", "inv-1"));
   await screen.findByTestId("invoice-payment-missing");
   expect(screen.queryByTestId("invoice-payment-inv-1")).not.toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "Back to My bills" })).toHaveAttribute("href", "/my-bills");
+  expect(screen.getByRole("link", { name: "Back to My Bills" })).toHaveAttribute("href", "/my-bills");
 });
 
 test.each(["barn_id", "primary_barn_id"])("a prior facility response cannot replace the current %s result", async (facilityField) => {
