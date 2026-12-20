@@ -37,15 +37,16 @@ never outlive their source. Each kind corrects only its own types of record (``K
 rows of a type (``FOLLOWS``), it removes their records with :func:`forget`, before the rows, so a failure leaves the
 rows for the next try: the retention job's purges (core/retention.py: soft-deleted rows, expenses after seven years,
 archived dose records on the clinical schedule) and the deletion of a moved horse's medication logs at its old barn
-(core/horse_moves.delete_retained). A legal hold that names a record, the person who made it or its barn keeps it in
-the retention job, as a hold keeps every record it names. No pass in the app removes rows of the other types
+(core/horse_moves.delete_retained). A legal hold that names a record, the person who made it or its barn keeps it in the
+retention job, as a hold keeps every record it names. No pass in the app removes rows of the other types
 (``KEPT_WITH``), so their records are kept with them (tests/test_correction_record_retention.py). The one other remover
 is the sample-barn teardown script (scripts/sample_barn/teardown.py), which takes a whole sample barn, and with its
 messages and task completions their records (by ``target.barn_id``; ``CORRECTED_TYPES`` there, widened as each kind
-moves). A message correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b), and so do a
-care-task outcome's (core/care_task_outcomes.py, PR 3c), a rider's barn age, on the barn's route and support's rider
-route (core/barn_age_corrections.py, PR 3d), and an account's date of birth (core/birthdate_corrections.py, PR 3e); no
-other kind does yet.
+moves), and with its tagged riders and accounts theirs (by ``target.id``; ``TAGGED_TARGETS``, PR 3e). A message
+correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b), and so do a care-task outcome's
+(core/care_task_outcomes.py, PR 3c), a rider's barn age, on the barn's route and support's rider route
+(core/barn_age_corrections.py, PR 3d), and an account's date of birth (core/birthdate_corrections.py, PR 3e); no other
+kind does yet.
 """
 from __future__ import annotations
 

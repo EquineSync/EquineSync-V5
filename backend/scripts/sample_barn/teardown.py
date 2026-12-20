@@ -85,6 +85,11 @@ CORRECTIONS = "correction_records"
 #: The types of record whose correction records the sweep takes, and the swept collection that holds each: widened as
 #: each kind moves onto the common records (PR 3b: a message's; PR 3c: a care-task outcome's task completion).
 CORRECTED_TYPES = {"message": "messages", "task_completion": "task_completions"}
+#: The types of record the teardown removes only as tagged rows, and the collection that holds each: the riders the
+#: lessons pack makes (a barn age's, PR 3d) and the sample accounts (a date of birth's, PR 3e). Their correction records
+#: go with them, matched by the target's type and id, before the rows (the lead, #1672): a run that stops part-way
+#: still finds the tagged rows, and their ids, the next time. A row a refresh keeps keeps its records.
+TAGGED_TARGETS = {"rider": "riders", "user": "users"}
 
 #: Where the app keeps an account's membership of a barn. A barn maker's own membership of a kept barn is in the keep
 #: set, and never swept, with the tag or without; another account's membership of it is swept.
@@ -274,6 +279,19 @@ def sweep(database, barns: Collection[str], keep: Mapping[str, Mapping[str, Any]
     return taken
 
 
+def _tagged_target_records(database, removing: Callable[[str], Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The untagged correction records of the tagged rows of ``TAGGED_TARGETS`` the teardown is about to remove
+    (``removing`` gives its selector for a collection), or None when it removes none. A tagged record goes with the
+    tagged rows."""
+    clauses = []
+    for kind, name in sorted(TAGGED_TARGETS.items()):
+        ids = sorted({row["id"] for row in database[name].find(removing(name), {"id": 1})
+                      if isinstance(row.get("id"), str) and row["id"]})
+        if ids:
+            clauses.append({"target.resource_type": kind, "target.id": {"$in": ids}})
+    return {TAG_FIELD: {"$ne": True}, "$or": clauses} if clauses else None
+
+
 def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
              dry_run: bool = False, everything: bool = False) -> Dict[str, Any]:
     """Remove every tagged row from ``database`` and every file those rows
@@ -290,7 +308,9 @@ def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
 
     The sweep (``sweep``) runs for every barn the seed made, kept or not. It
     takes the sessions of the accounts removed; a kept barn maker's are left
-    to expire.
+    to expire. Before the tagged rows go, the correction records of the
+    tagged riders and accounts among them go (``TAGGED_TARGETS``), counted
+    with the sweep's.
 
     ``left`` counts the untagged rows that name a barn or an account of the
     sample's and that this removal does not take (``count_left``), and
@@ -334,19 +354,31 @@ def teardown(database, *, delete_file: Optional[Callable[[str], Any]] = None,
 
     rows: Dict[str, int] = {}
 
-    def remove(name: str) -> None:
+    def removing(name: str) -> Dict[str, Any]:
         selector: Dict[str, Any] = _removed(name, keep)
         if kept_keys:
             selector = {"$and": [selector, {field: {"$nin": kept_keys} for field in STORAGE_KEY_FIELDS}]}
+        return selector
+
+    def remove(name: str) -> None:
+        selector = removing(name)
         found = (database[name].count_documents(selector) if dry_run
                  else database[name].delete_many(selector).deleted_count)
         if found:
             rows[name] = found
 
+    # The correction records of the tagged riders and accounts about to go (TAGGED_TARGETS), before those rows.
+    corrected = _tagged_target_records(database, removing)
+    taken = 0
+    if corrected is not None:
+        taken = (database[CORRECTIONS].count_documents(corrected) if dry_run
+                 else database[CORRECTIONS].delete_many(corrected).deleted_count)
     for name in _collections(database):
         if name != kept.COLLECTION:
             remove(name)
     swept = sweep(database, barns, keep, accounts, dry_run=dry_run)
+    if taken:
+        swept[CORRECTIONS] = swept.get(CORRECTIONS, 0) + taken
     remove(kept.COLLECTION)                        # last: until here it says which barns and accounts were the sample's
     return {"rows": rows, "swept": swept, "kept": staying, "files": len(keys) if dry_run else removed_files,
             "files_failed": len(kept_keys), "left": left, "plans": plans}
