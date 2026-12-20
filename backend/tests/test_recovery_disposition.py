@@ -166,3 +166,32 @@ def test_inventory_pages_past_current_or_held_prefix_and_never_ignores_old_hold(
         asyncio.run(disposition.rewrap_batch(db, apply=True))
     assert failure.value.status_code == 503
     assert before == db.private_input_recovery.rows
+
+
+def test_rotation_begins_once_just_before_its_first_row_write_and_never_when_nothing_is_written(monkeypatch):
+    """G7: the action runner's ``begin`` marks where a failure stops meaning that nothing changed."""
+    c, db, _ = client()
+    for notes in ("first", "second"):
+        opened = open_draft(c)
+        assert put(c, opened, encrypted(opened, {"form": {"notes": notes}})).status_code == 200
+        db.private_input_recovery.rows[-1]["scope_key"] = f"g7-{notes}"  # two drafts, so two writes
+    install_find(db)
+    monkeypatch.setenv('INPUT_RECOVERY_ACTIVE_KEY_ID', 'new')
+    monkeypatch.setenv('INPUT_RECOVERY_KEYRING_JSON', json.dumps({'old': recovery.b64(bytes(range(32))), 'new': recovery.b64(bytes(reversed(range(32))))}))
+    events = []
+    update = db.private_input_recovery.update_one
+
+    async def writing(query, change):
+        events.append("write")
+        return await update(query, change)
+    db.private_input_recovery.update_one = writing
+
+    async def begin():
+        events.append("begin")
+    assert asyncio.run(disposition.rewrap_batch(db, begin=begin))['counts'] == {'would_rewrap': 2}
+    assert events == []  # a dry run writes nothing and never begins
+    assert asyncio.run(disposition.rewrap_batch(db, apply=True, begin=begin))['counts'] == {'rewrapped': 2}
+    assert events == ["begin", "write", "write"]
+    events.clear()
+    assert asyncio.run(disposition.rewrap_batch(db, apply=True, begin=begin))['counts'] == {'already_current': 2}
+    assert events == []  # nothing to rewrap: nothing begun
