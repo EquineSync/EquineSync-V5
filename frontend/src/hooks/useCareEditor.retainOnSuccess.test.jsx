@@ -68,6 +68,16 @@ test("a copy that is not kept takes its fingerprints with it, so the next copy c
   expect(options.value).toEqual(expect.objectContaining({ form: { note: "new words" }, acknowledged: null, submittedAction: null }));
 });
 
+test("a copy that is not kept also drops the fingerprint of the kept action before it", async () => {
+  render(<Harness retainOnSuccess={(result, action) => action !== "create"} />);
+  await send("Revoke", "reason words");
+  await waitFor(() => expect(options.value.acknowledged).toEqual(expect.objectContaining({ action: "revoke" })));
+  await send("Create", "sent words");
+  await waitFor(() => expect(complete).toHaveBeenCalledTimes(1));
+  fireEvent.change(screen.getByLabelText("note"), { target: { value: "new words" } });
+  expect(options.value).toEqual(expect.objectContaining({ form: { note: "new words" }, acknowledged: null, submittedAction: null }));
+});
+
 test("the same editor keeps its copy for an action it does not opt out of", async () => {
   render(<Harness retainOnSuccess={(result, action) => action !== "create"} />);
   await send("Revoke", "reason words");
