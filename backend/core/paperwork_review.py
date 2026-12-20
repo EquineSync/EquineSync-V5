@@ -52,11 +52,14 @@ GUARDIAN_STAFF_CODES = {
     "signed_without_current_guardian_link": "guardian_signature_not_counted",
     "void_abandoned": "guardian_copy_not_voided",
     "signed_copy_not_verified": "guardian_signed_copy_not_verified",
+    "no_copy_open": "guardian_copy_none_open",
 }
 GUARDIAN_STAFF_MESSAGES = {
     "guardian_signature_not_counted": "A guardian signed, but the signature can’t count. Staff decide what happens next.",
     "guardian_copy_not_voided": "A guardian’s copy couldn’t be cancelled at DocuSign. Void it there.",
     "guardian_signed_copy_not_verified": "A guardian’s signed copy couldn’t be verified.",
+    "guardian_copy_none_open": "No guardian’s copy of this request is open, and none counted. Send it again once a "
+                               "guardian can be sent one.",
     "guardian_copy_needs_staff": "A guardian’s copy needs staff attention.",
 }
 

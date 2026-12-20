@@ -2797,3 +2797,90 @@ def test_every_reason_staff_are_flagged_for_is_kept_and_each_clears_on_its_own(m
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
         assert draft.get(STAFF_ONLY) == ["signature_not_counted"], draft
     minor(scenario)
+
+
+async def ends(db, how):
+    """The report about mom ends: closed unsubstantiated, or closed substantiated and then restored by a lead."""
+    now = datetime.now(timezone.utc).isoformat()
+    await db.safeguarding_reports.update_one({"id": "sg-mom"}, {"$set": {
+        "status": "closed", "closed_at": now, **({"outcome": "unsubstantiated"} if how == "closed" else
+                                                 {"outcome": "substantiated", "guardian_restored_at": now})}})
+
+
+async def her_copy_found_open_and_voided(as_, db, ds, send, copy_id):  # noqa: F811
+    """Mom's copy, whose send timed out, is found open by a retry once she is withheld, and voided."""
+    await db[REQUESTS].update_one({"id": copy_id}, {"$set": {"docusign_send.claimed_at": _ago(11)}})
+    copy = await db[REQUESTS].find_one({"id": copy_id}, {"_id": 0})
+    await withhold(db, "mom", since=_ago(5))
+    found_at_docusign(ds, copy, "env-mom-2")
+    await (await as_("mgr")).post(send, json={})
+    await voided_at_docusign(db, copy_id)
+
+
+@pytest.mark.parametrize("dad, end", [("never_linked", "closed"), ("never_linked", "restored"),
+                                      ("has_no_email", "closed")])
+def test_with_no_copy_left_a_withheld_void_flags_staff_and_a_send_once_the_report_ends_gives_her_a_new_copy(  # noqa: F811
+        minor, ds, dad, end):
+    # The independent review of round 7 on #2117, finding 1 (its probes 1 and 1b): when no other guardian could be sent
+    # a copy (dad never linked to the student, or with no email), a withheld guardian's void left the request "sent"
+    # for good: no copy open, nothing for staff, and once the report ended, Send answered "1 copy sent" (or 409) and
+    # sent nothing, as her voided copy counted as sent. Staff are flagged now, and a send once she is a verified
+    # guardian again gives her a new copy, on a new envelope.
+    async def scenario(db, as_):
+        if dad == "never_linked":
+            await revoke(db, "dad")
+        send = await second_request(db)
+        if dad == "has_no_email":
+            await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        ds.create_result = RuntimeError("timed out")
+        await (await as_("mgr")).post(send, json={})
+        ds.create_result = None
+        mom_copy = fanout.child_id("req-2", "mom")
+        assert [r["guardian_user_id"] for r in await db[REQUESTS].find({fanout.PARENT_FIELD: "req-2"}).to_list(None)] \
+            == ["mom"]
+        await her_copy_found_open_and_voided(as_, db, ds, send, mom_copy)
+        assert minor.void_reasons.get("env-mom-2") == fanout.WITHHELD_VOID_REASON, minor.void_reasons
+        parent = await db[REQUESTS].find_one({"id": "req-2"}, {"_id": 0})
+        assert parent["local_status"] == "sent" and "guardian_attention" not in parent, parent   # never ended by her void
+        assert parent.get(STAFF_ONLY) == ["no_copy_open"], parent
+        assert "guardian_copy_none_open" in staff_sees(parent), staff_sees(parent)
+        await ends(db, end)
+        created = len(ds.created)
+        again = await (await as_("mgr")).post(send, json={})
+        assert again.status_code == 200, again.text
+        assert created_for(ds, created) == [mom_copy]
+        copy = await db[REQUESTS].find_one({"id": mom_copy}, {"_id": 0})
+        assert copy["provider_envelope_id"] not in (None, "env-mom-2") and copy["local_status"] == "sent", copy
+        assert [h["envelope_id"] for h in copy.get(fanout.COPY_HISTORY, [])] == ["env-mom-2"], copy
+        assert "no_copy_open" not in ((await db[REQUESTS].find_one({"id": "req-2"}))[STAFF_ONLY] or [])
+    minor(scenario)
+
+
+@pytest.mark.parametrize("dad", ["no_copy", "a_copy_never_sendable"])
+def test_a_draft_whose_only_open_copy_was_a_withheld_guardians_can_be_voided_and_a_new_change_proposed(  # noqa: F811
+        minor, ds, dad):
+    # The same review, finding 1 (its probes 2 and 2b): an approved change's draft whose only copy that went was a
+    # withheld guardian's, voided, read "sent" for good: staff's void was refused (a copy has an envelope) and every new
+    # proposal was refused ("waiting to be signed"). Dad's copy there was never made (his link ended first), or was a
+    # row that could never go (he was no longer a guardian). Staff are flagged, and can end the draft now.
+    async def scenario(db, as_):
+        if dad == "no_copy":
+            assert (await propose(as_, db)).status_code == 200
+            new_id = (await decide(as_, "mom")).json()["new_request_id"]
+            await revoke(db, "dad")
+            ds.create_result = RuntimeError("timed out")
+            await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+            ds.create_result = None
+        else:
+            new_id, _ = await unconfirmed_draft(as_, db, ds)
+            await revoke(db, "dad")   # his copy is only looked up, and none is there: a row that never goes
+        send = f"/api/document-signatures/requests/{new_id}/docusign-send"
+        await her_copy_found_open_and_voided(as_, db, ds, send, fanout.child_id(new_id, "mom"))
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert draft["local_status"] == "sent" and draft.get(STAFF_ONLY) == ["no_copy_open"], draft
+        void = await (await as_("mgr")).post(f"{STAFF}/2/void-draft")
+        assert void.status_code == 200, void.text
+        assert (await db[REQUESTS].find_one({"id": new_id}))["local_status"] == "voided"
+        await ends(db, "closed")
+        assert (await propose(as_, db)).status_code == 200
+    minor(scenario)

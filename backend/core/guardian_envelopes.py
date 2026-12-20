@@ -82,6 +82,10 @@ WITHHELD_VOID_REASON = "This copy is no longer needed."   # DocuSign shows it to
 # #2117, finding 2). The request stays open, so the copies still to go to the other guardians go, as for an abandoned
 # void of that copy (round 5, finding 4); it reads as staff ended it only when they did.
 WITHHELD_VOIDED = {"local_status": "voided", f"{VOID_FIELD}.why": WITHHELD_VOID}
+# Such a copy is never counted as sent: once its guardian is a verified guardian again, a send gives them a new copy,
+# on a new envelope, in its place. The voided copy's envelope is kept here (the independent review of round 7 on
+# #2117, finding 1).
+COPY_HISTORY = "guardian_copy_history"
 TERMINAL = frozenset({"completed", "declined", "voided", "expired"})
 # For staff only: a guardian request staff must look at (a signature that can't count, a copy DocuSign never voided).
 # Never on a guardian's own page, which lists its fields (routes/document_signatures._owner_document_projection), and
@@ -201,6 +205,27 @@ def _withheld_voided(row: Dict[str, Any]) -> bool:
     return row.get("local_status") == "voided" and (row.get(VOID_FIELD) or {}).get("why") == WITHHELD_VOID
 
 
+def copies_out(rows: List[Dict[str, Any]]) -> bool:
+    """Whether any of these copies is out: open at DocuSign, or with a send that may have reached it. A copy row that
+    never went (no envelope, no such send) isn't."""
+    return any((r.get("provider_envelope_id") and r.get("local_status") not in TERMINAL)
+               or (r.get(envelopes.SEND_FIELD) or {}).get("uncertain") for r in rows)
+
+
+async def _renew_withheld_voided(db, collection: str, row: Dict[str, Any]) -> None:
+    """A copy voided as a withheld guardian's, about to be sent again to that guardian (verified now): replaced by
+    ``row``, a new copy, which keeps the voided copy's envelope in its history (COPY_HISTORY). Only while it is still
+    that voided copy, so a send that renewed it meanwhile wins."""
+    old = await db[collection].find_one({"id": row["id"], "barn_id": row["barn_id"], **WITHHELD_VOIDED}, {"_id": 0})
+    if not old:
+        return
+    history = [*(old.get(COPY_HISTORY) or []), {"envelope_id": old.get("provider_envelope_id"), "ended": "voided",
+                                                "why": WITHHELD_VOID, "replaced_at": _now()}]
+    await db[collection].replace_one({"id": row["id"], "barn_id": row["barn_id"], **WITHHELD_VOIDED,
+                                      "provider_envelope_id": old.get("provider_envelope_id")},
+                                     {**row, COPY_HISTORY: history})
+
+
 async def ended(db, *, collection: str, parent: Dict[str, Any]) -> Optional[envelopes.SendRefused]:
     """Why a guardian request can't be sent again: a guardian signed it, or every copy has ended. None otherwise."""
     if parent.get(CONSENT_FIELD) or parent.get("local_status") == "completed":
@@ -247,8 +272,10 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         # A guardian whose copy already went counts as sent, however their account has changed since: their copy
         # is never sent again, so checking them again could only miscount it as not sent.
         earlier = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
-                                                {"_id": 0, "provider_envelope_id": 1, "local_status": 1})
-        if (earlier or {}).get("provider_envelope_id"):
+                                                {"_id": 0, "provider_envelope_id": 1, "local_status": 1,
+                                                 f"{VOID_FIELD}.why": 1})
+        # Never one voided as a withheld guardian's: it is missing, and goes again once they are verified (COPY_HISTORY).
+        if (earlier or {}).get("provider_envelope_id") and not _withheld_voided(earlier):
             if new_envelope_refused is None or earlier.get("local_status") not in TERMINAL:
                 sent.append(gid)
             else:
@@ -428,6 +455,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             errors[gid] = stopped
             continue
         row = child_row(parent, gid, [s["user_id"] for s in signers])
+        await _renew_withheld_voided(db, collection, row)
         await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]}, {"$setOnInsert": row}, upsert=True)
         child = await db[collection].find_one({"id": row["id"], "barn_id": row["barn_id"]}, {"_id": 0})
         if child.get("provider_envelope_id"):   # another send of this request sent it meanwhile
@@ -476,7 +504,9 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                       f"{FANOUT_FIELD}.mode": mode, f"{FANOUT_FIELD}.updated_at": now, "updated_at": now,
                       **extra_update},
              # Added to, never replaced: a concurrent send that saw a copy still being sent must not undo it.
-             "$addToSet": {f"{FANOUT_FIELD}.sent_user_ids": {"$each": sent + went_ended}}})
+             "$addToSet": {f"{FANOUT_FIELD}.sent_user_ids": {"$each": sent + went_ended}},
+             # a new copy is out: no longer "no copy open" (STAFF_FLAG)
+             **({"$pull": {STAFF_FLAG: "no_copy_open"}} if new else {})})
         # Sent, unless a guardian signed meanwhile: with signed copies on, a request reads completed before its
         # consent counts, and a send still going out must not set it back (CodeRabbit on #1690). Off, a request is
         # completed only with its consent, which the filter above already excludes.
@@ -972,6 +1002,12 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
                 update = {"status": outcome, "local_status": outcome, "updated_at": _now()}
             await db[collection].update_one({"id": parent_id, "barn_id": barn_id, CONSENT_FIELD: {"$exists": False},
                                              "local_status": {"$ne": "voided"}}, {"$set": update})
+        elif not awaiting and not unread and any(_withheld_voided(r) for r in rows) and not copies_out(rows):
+            # Her void left no copy out and none counted, and it ends nothing (the independent review of round 7,
+            # finding 1): staff are flagged, with no reason given, at the void's own time (a send's, never the report's).
+            # A send gives her a new copy once she is a verified guardian again, and a draft can be ended by staff.
+            await db[collection].update_one({"id": parent_id, "barn_id": barn_id, CONSENT_FIELD: {"$exists": False}},
+                                            {"$addToSet": {STAFF_FLAG: "no_copy_open"}})
         return None
     e = env if env is not None else os.environ
     # Durable before any DocuSign call: every open copy owes a void, so a

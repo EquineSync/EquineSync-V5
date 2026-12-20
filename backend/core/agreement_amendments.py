@@ -714,10 +714,12 @@ async def _void_guardian_draft(db, request: Dict[str, Any], record: Dict[str, An
         copies = await requests.find(
             {fanout.PARENT_FIELD: scope["id"], "barn_id": scope["barn_id"]},
             {"_id": 0, "local_status": 1, "provider_envelope_id": 1, "docusign_send.uncertain": 1}).to_list(None)
-        if draft.get("guardian_attention") and not draft.get(fanout.CONSENT_FIELD) and copies \
-                and all(c.get("local_status") in fanout.TERMINAL for c in copies):
-            ended = await requests.update_one(
-                {**mine, "guardian_attention": {"$exists": True}, fanout.CONSENT_FIELD: {"$exists": False}}, voiding)
+        # Also a draft none of whose copies is out, of which one went (a withheld guardian's, voided as such, beside a
+        # copy that never went or none): nothing can complete it, so staff end it here (the independent review of
+        # round 7 on #2117, finding 1).
+        if not draft.get(fanout.CONSENT_FIELD) and copies and not fanout.copies_out(copies) and (
+                draft.get("guardian_attention") or any(c.get("provider_envelope_id") for c in copies)):
+            ended = await requests.update_one({**mine, fanout.CONSENT_FIELD: {"$exists": False}}, voiding)
             if ended.matched_count != 1:
                 raise HTTPException(409, "This draft changed while it was being ended. Reload it.")
             committed = True
