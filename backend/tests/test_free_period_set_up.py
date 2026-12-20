@@ -228,12 +228,17 @@ def test_an_end_the_grant_refuses_is_refused_here_too(on_mongo):
 
 
 @pytest.mark.parametrize("who,status", [(BILLING_ADMIN, 403), (STALE_STEP_UP, 403)], ids=["billing_admin", "stale"])
-def test_only_a_super_admin_with_step_up_sets_one_up(on_mongo, who, status):
+def test_only_a_super_admin_with_step_up_sets_one_up_or_sends_its_link_again(on_mongo, who, status):
     async def scenario(db, api):
-        answer = await api.post(SET_UP, json=FACILITY)
+        first = (await api.post(SET_UP, json=FACILITY)).json()
+        api.who["user"] = who
+        answer = await api.post(SET_UP, json=TRAINER)
         assert answer.status_code == status, answer.text
-        assert await db.users.count_documents({}) == 1 and api.mail == []
-    on_mongo(scenario, user=who)
+        answer = await api.post(link_route(first["free_period"]["id"]))
+        assert answer.status_code == status, answer.text
+        assert await db.users.count_documents({}) == 2 and len(api.mail) == 1
+        assert [t["used"] for t in await reset_tokens(db, first["account"]["id"])] == [False]
+    on_mongo(scenario)
 
 
 def test_with_the_switch_off_neither_route_exists(on_mongo, monkeypatch):
@@ -312,6 +317,26 @@ def test_no_link_is_sent_once_a_password_is_set_or_to_an_account_not_set_up_here
         assert answer.status_code == 409 and code(answer) == "free_period_set_up_link_not_needed"
         assert (await api.post(link_route("comp_nowhere"))).status_code == 404
         assert len(api.mail) == 1
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("how", ["ended", "past_its_end"])
+def test_no_link_is_sent_for_a_free_period_not_in_force_whose_end_the_email_would_name(on_mongo, how):
+    # The email says the plan is free until the free period's end, so it is not sent once that is not so. The holder
+    # still has "Forgot your password?" on the sign-in page.
+    async def scenario(db, api):
+        first = (await api.post(SET_UP, json=FACILITY)).json()
+        row_id = first["free_period"]["id"]
+        if how == "ended":
+            ended = await api.post(f"/api/admin/billing/free-periods/{row_id}/end", json={"reason": WHY})
+            assert ended.status_code == 200, ended.text
+        else:
+            api.clock.at = END + timedelta(minutes=1)
+        answer = await api.post(link_route(row_id))
+        assert answer.status_code == 409 and code(answer) == "free_period_set_up_link_not_in_force", answer.text
+        assert "Forgot your password?" in answer.json()["detail"]["message"]
+        assert len(api.mail) == 1
+        assert [t["used"] for t in await reset_tokens(db, first["account"]["id"])] == [False]
     on_mongo(scenario)
 
 

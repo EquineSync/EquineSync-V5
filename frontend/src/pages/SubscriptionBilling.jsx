@@ -481,6 +481,9 @@ function SubscriptionBillingWorkspace() {
   // store that sold it; the Stripe portal never applies to it. A web-bought
   // subscription seen inside the shell is managed outside the app.
   const storeSourced = Boolean(sub && STORE_PROVIDERS.has(sub.billing_provider));
+  // A free period (free-period slice 2, R7): a comped plan with an end. Its end is current_period_end, which the grant
+  // sets to it and the only end /subscriptions/me returns. Display only: the row's cancel_at_period_end stays as stored.
+  const freeUntil = sub?.billing_provider === "comped" && sub?.current_period_end ? sub.current_period_end : null;
   const webSourcedInShell = nativeShell && Boolean(sub) && !storeSourced && !manualOrFreeSubscription;
   const canManageStripe = Boolean(sub && !manualOrFreeSubscription && !storeSourced);
   // A paid Stripe plan in force: checkout starts no second one (routes/subscriptions.py, PLAN_IN_FORCE), so nothing
@@ -731,6 +734,11 @@ function SubscriptionBillingWorkspace() {
               <div className="font-display text-3xl text-equine-ink" data-testid="subscription-plan-tier">
                 {planLabel}
               </div>
+              {freeUntil && (
+                <div className="mt-1 text-sm text-equine-ink" data-testid="subscription-free-until">
+                  Free until {fmtDate(freeUntil)}
+                </div>
+              )}
               <div className="mt-2 flex items-center gap-2 flex-wrap">
                 {status && (
                   <span data-testid="subscription-status-pill">
@@ -829,7 +837,9 @@ function SubscriptionBillingWorkspace() {
               <Detail
                 label="Auto-renew"
                 value={
-                  sub?.cancel_at_period_end === true
+                  freeUntil
+                    ? "No"
+                    : sub?.cancel_at_period_end === true
                     ? `Off · ends ${fmtDate(sub.cancel_at || sub.current_period_end)}`
                     : sub?.cancel_at_period_end === false
                       ? "On"
