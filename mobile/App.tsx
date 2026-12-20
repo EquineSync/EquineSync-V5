@@ -776,7 +776,7 @@ export default function App() {
           {session ? (
             <View style={styles.panel} testID="ai-draft-review-panel">
               <View style={styles.statusHeader}>
-                <Text style={styles.panelLabel}>AI Draft Review</Text>
+                <Text style={styles.panelLabel}>AI Assistant</Text>
                 {aiDraftBusy ? <ActivityIndicator /> : <View style={[styles.statusDot, { backgroundColor: aiDraftCount !== null ? '#1f8a5b' : '#9aa3a0' }]} />}
               </View>
               <Text style={styles.healthMessage}>Mobile-Safe Review Path</Text>
@@ -905,7 +905,7 @@ const styles = StyleSheet.create({
   },
   kicker: {
     color: '#5d6f64',
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
     letterSpacing: 0,
     textTransform: 'uppercase',
@@ -934,7 +934,7 @@ const styles = StyleSheet.create({
   },
   panelLabel: {
     color: '#536158',
-    fontSize: 13,
+    fontSize: 14,
     fontWeight: '700',
     letterSpacing: 0,
     textTransform: 'uppercase',
@@ -1072,7 +1072,7 @@ const styles = StyleSheet.create({
   },
   statusPill: {
     borderRadius: 999,
-    fontSize: 11,
+    fontSize: 14,
     fontWeight: '800',
     overflow: 'hidden',
     paddingHorizontal: 9,

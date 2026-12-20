@@ -11,6 +11,7 @@ import { Logo } from "./Logo";
 import HorseshoeIcon from "./icons/HorseshoeIcon";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
+import { useLook } from "../lib/looks";
 import { activeNavigationItem } from "../lib/navigationItems";
 import { useSidebarNavigation } from "./useSidebarNavigation";
 import ProfileMenu from "./ProfileMenu";
@@ -53,12 +54,10 @@ export {
 } from "./useSidebarNavigation";
 
 // Expandable section headers (founder, 1 Nov 2026): selecting a header shows
-// its options beneath it in an alternate approved colour. The three open
-// choices are one constant each (founder question C21).
+// its options beneath it on a panel in the look's colours (lib/looks.js). The two
+// open choices are one constant each (founder question C21).
 export const NAV_START_OPEN = "current";   // "current": only the current page's section; "all": every section
 export const NAV_ONE_AT_A_TIME = false;    // true: opening a header closes the others
-export const NAV_SUBMENU_TONE = "ice";     // "ice" (Ice Blue) or "glacier" (Glacier Silver Blue)
-const SUBMENU_TONES = { ice: "bg-equine-ice", glacier: "bg-equine-glacier" };
 const OPEN_KEY = "es.nav.open.v1";
 
 export function navStorageKey(user) {
@@ -103,6 +102,7 @@ function SidebarWithNavigation({ onNavigate }) {
 
 function SidebarView({ navigation, onNavigate }) {
   const { user } = useAuth();
+  const look = useLook(user);
   const canReview = REVIEW_ROLES.includes(user?.role);
   const [pendingCount, setPendingCount] = useState(0);
   const { pathname, key: locationKey } = useLocation();
@@ -174,7 +174,6 @@ function SidebarView({ navigation, onNavigate }) {
     if (label !== currentSection) toggle(label);
     headerRefs.current[label]?.focus();
   };
-  const tone = SUBMENU_TONES[NAV_SUBMENU_TONE] || SUBMENU_TONES.ice;
 
   const refreshPending = useCallback(() => {
     if (!canReview) return;
@@ -198,10 +197,10 @@ function SidebarView({ navigation, onNavigate }) {
   }, [canReview, refreshPending]);
 
   return (
-    <aside className="h-full w-[290px] bg-equine-navy border-r border-equine-navyDeep flex flex-col text-equine-lavender" data-testid="sidebar">
+    <aside className="h-full w-[290px] bg-equine-menu border-r border-equine-menuEdge flex flex-col text-equine-ink" data-testid="sidebar">
       {/* Header */}
-      <div className="px-6 pt-7 pb-5 border-b border-white/[0.08]" style={{ paddingTop: "max(1.75rem, env(safe-area-inset-top))" }}>
-        <Logo onNavy />
+      <div className="px-6 pt-7 pb-5 border-b border-equine-menuEdge" style={{ paddingTop: "max(1.75rem, env(safe-area-inset-top))" }}>
+        <Logo circuits={look} />
       </div>
 
       {/* Nav sections */}
@@ -220,7 +219,7 @@ function SidebarView({ navigation, onNavigate }) {
                 aria-controls={panelId}
                 onClick={() => toggle(sec.label)}
                 data-testid={`${panelId}-header`}
-                className={`nav-section-header w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl tap-44 text-left text-[12.5px] font-medium tracking-[0.12em] uppercase text-brand-frost focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-lilac ${open ? "bg-white/[0.08]" : "hover:bg-white/[0.04]"}`}
+                className={`nav-section-header w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl tap-44 text-left text-sm font-medium tracking-[0.06em] uppercase text-equine-ink focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy ${open ? "bg-equine-menuActive" : "hover:bg-equine-menuActive"}`}
               >
                 <span>{sec.label}{current && <span className="sr-only"> (current section)</span>}</span>
                 <ChevronDown aria-hidden="true" strokeWidth={1.75} className={`w-4 h-4 shrink-0 motion-safe:transition-transform ${open ? "rotate-180" : ""}`} />
@@ -233,7 +232,7 @@ function SidebarView({ navigation, onNavigate }) {
               role="list"
               onKeyDown={(event) => closeFromPanel(event, sec.label)}
               data-testid={`${panelId}-panel`}
-              className={`list-none mt-1 mb-2 mx-1 p-1.5 rounded-xl ${tone} space-y-0.5`}
+              className={`list-none mt-1 mb-2 mx-1 p-1.5 rounded-xl bg-equine-menuPanel space-y-0.5`}
             >
             {sec.items.map((item) => {
               const Icon = ICONS[item.icon] || LayoutDashboard;
@@ -249,22 +248,22 @@ function SidebarView({ navigation, onNavigate }) {
                   className={
                     `relative group flex items-center gap-3.5 px-3.5 py-2.5 rounded-lg transition-colors duration-200 tap-44 focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-navy ${
                       isActive
-                        ? "nav-active-rail nav-active-rail-on-submenu bg-white/70 text-equine-navy font-semibold border border-equine-navy/15"
-                        : "text-equine-ink hover:bg-white/50 border border-transparent"
+                        ? "nav-active-rail nav-active-rail-on-submenu bg-equine-menuActive text-equine-navy font-semibold border border-equine-menuEdge"
+                        : "text-equine-ink hover:bg-equine-menuActive/60 border border-transparent"
                     }`
                   }
                 >
                       <Icon strokeWidth={1.5} className={`w-[18px] h-[18px] text-equine-navy ${isActive ? "" : "opacity-80 group-hover:opacity-100"}`} />
-                      <span className="text-[13.5px] tracking-wide flex-1">{item.label}</span>
+                      <span className="text-[15px] tracking-wide flex-1">{item.label}</span>
                       {item.reviewBadge && pendingCount > 0 && (
                         <span
                           data-testid="review-queue-badge"
-                          className="min-w-[18px] h-[18px] px-1.5 rounded-full bg-equine-lavender text-equine-navy text-[10.5px] font-semibold flex items-center justify-center"
+                          className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-equine-chosen text-white text-[12px] font-semibold flex items-center justify-center"
                         >
                           {pendingCount > 9 ? "9+" : pendingCount}
                         </span>
                       )}
-                      {isActive && <span className="w-1.5 h-1.5 rounded-full bg-equine-navy" aria-hidden="true" />}
+                      {isActive && <span className="w-1.5 h-1.5 rounded-full bg-equine-chosen" aria-hidden="true" />}
                 </Link>
                 </li>
               );
@@ -278,7 +277,7 @@ function SidebarView({ navigation, onNavigate }) {
           Estimate reviews</Link>}
       </nav>
 
-      <div className="px-3 pb-5 pt-4 border-t border-white/[0.08]">
+      <div className="px-3 pb-5 pt-4 border-t border-equine-menuEdge">
         <ProfileMenu onNavigate={onNavigate} />
       </div>
     </aside>

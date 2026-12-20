@@ -81,7 +81,7 @@ export function FamilySettings({ family, choice, onChange, disabled, onPreview, 
         <input type="radio" name={id("view")} value={value} checked={choice.view === value}
           onChange={() => set({ view: value })} /> {label}
       </label>)}
-      <p className="text-xs text-equine-inkMuted">Detail lists each record. Summary groups records by one column.</p>
+      <p className="text-sm text-equine-inkMuted">Detail lists each record. Summary groups records by one column.</p>
     </fieldset>
     {choice.view === "summary" && <label className="mt-2 block text-sm">Group by{" "}
       <select value={choice.groupBy} disabled={disabled} onChange={(event) => set({ groupBy: event.target.value })}>
@@ -101,12 +101,12 @@ export function FamilySettings({ family, choice, onChange, disabled, onPreview, 
       <label>To <input type="date" value={choice.end} disabled={disabled}
         onChange={(event) => set({ end: event.target.value })} /></label>
     </div>}
-    <p className="mt-1 text-xs text-equine-inkMuted">Dates are read in this facility's time zone. The preview shows which.
+    <p className="mt-1 text-sm text-equine-inkMuted">Dates are read in this facility's time zone. The preview shows which.
       {undatedNote(family)}</p>
     {readable.map((source) => (source.permitted_columns || []).length > 0 && <fieldset key={source.key} className="mt-2" disabled={disabled}>
       <legend className="text-sm text-equine-ink">{source.label} columns</legend>
       <div className="flex flex-wrap gap-x-4">
-        {source.permitted_columns.map((column) => <label key={column} className="text-xs">
+        {source.permitted_columns.map((column) => <label key={column} className="text-sm">
           <input type="checkbox" checked={(choice.columns[source.key] || source.permitted_columns).includes(column)}
             onChange={() => toggleColumn(source, column)} /> {column}
         </label>)}
@@ -122,7 +122,7 @@ export function FamilySettings({ family, choice, onChange, disabled, onPreview, 
         onClick={() => onSave(name.trim(), () => setName(""))} aria-label={`Save ${family.label} report setting`}>
         Save setting</button>
     </div>
-    {incomplete && <p className="mt-1 text-xs" role="status">{incomplete}</p>}
+    {incomplete && <p className="mt-1 text-sm" role="status">{incomplete}</p>}
   </details>;
 }
 
@@ -148,7 +148,7 @@ export function PreviewResult({ preview }) {
     {preview.skipped_sources?.length > 0 && <p>Sources you cannot access are left out.</p>}
     {(preview.sections || []).map((section) => <div key={section.title} className="mt-2 overflow-x-auto">
       <p className="text-equine-ink">{section.title}: {section.row_count} rows{section.row_count > (section.rows || []).length ? `, first ${(section.rows || []).length} shown` : ""}</p>
-      {(section.rows || []).length > 0 && <table className="mt-1 text-xs">
+      {(section.rows || []).length > 0 && <table className="mt-1 text-sm">
         <thead><tr>{section.columns.map((column) => <th key={column} scope="col" className="pr-3 text-left">{column}</th>)}</tr></thead>
         <tbody>{section.rows.map((row, index) => <tr key={index}>{section.columns.map((column) => <td key={column} className="pr-3">{formatCell(row[column])}</td>)}</tr>)}</tbody>
       </table>}
@@ -167,23 +167,23 @@ export function SavedSettings({ items, families, disabled, onUse, onDelete }) {
   const label = (key) => families.find((family) => family.key === key)?.label || key;
   return <section className="mt-4 rounded-xl border border-equine-hairline p-4" aria-labelledby="saved-report-settings-title">
     <h3 id="saved-report-settings-title" className="font-semibold text-equine-ink">Saved report settings</h3>
-    <p className="mt-1 text-xs text-equine-inkMuted">A saved setting keeps your choices, never the records. Each run uses your access at that time. Only you can see your saved settings for this facility.</p>
+    <p className="mt-1 text-sm text-equine-inkMuted">A saved setting keeps your choices, never the records. Each run uses your access at that time. Only you can see your saved settings for this facility.</p>
     {items.length === 0 ? <p className="mt-2 text-sm">No saved settings yet.</p>
       : <ul className="mt-2 space-y-2">{items.map((item) => <li key={item.id} className="flex flex-wrap items-center gap-2 text-sm">
         <span className="text-equine-ink">{item.name}</span>
         <span className="text-equine-inkMuted">{label(item.definition?.family)}</span>
         {!item.readable && <span className="text-equine-inkMuted">(no sources you can read now)</span>}
         {item.readable && !applicableHere(item.definition) && <span className="text-equine-inkMuted">(has filters this page cannot apply)</span>}
-        <button type="button" className="btn-secondary text-xs" disabled={disabled || !item.readable || !applicableHere(item.definition)}
+        <button type="button" className="btn-secondary text-sm" disabled={disabled || !item.readable || !applicableHere(item.definition)}
           onClick={() => onUse(item)} aria-label={`Use report setting ${item.name}`}>Use</button>
         {confirming === item.id
           ? <>
-            <button type="button" className="btn-secondary text-xs" disabled={disabled}
+            <button type="button" className="btn-secondary text-sm" disabled={disabled}
               onClick={() => { setConfirming(null); onDelete(item); }} aria-label={`Confirm delete ${item.name}`}>Confirm delete</button>
-            <button type="button" className="btn-secondary text-xs" onClick={() => setConfirming(null)}
+            <button type="button" className="btn-secondary text-sm" onClick={() => setConfirming(null)}
               aria-label={`Keep report setting ${item.name}`}>Keep</button>
           </>
-          : <button type="button" className="btn-secondary text-xs" disabled={disabled}
+          : <button type="button" className="btn-secondary text-sm" disabled={disabled}
             onClick={() => setConfirming(item.id)} aria-label={`Delete report setting ${item.name}`}>Delete</button>}
       </li>)}</ul>}
   </section>;

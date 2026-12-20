@@ -131,7 +131,7 @@ export default function SupplyInventory() {
                 key={item}
                 type="button"
                 onClick={() => setCategory(item)}
-                className={`px-3 py-2 rounded-lg text-[12px] border capitalize ${category === item ? "bg-equine-navy text-white border-equine-navy" : "bg-white text-equine-inkMuted border-equine-hairline"}`}
+                className={`px-3 py-2 rounded-lg text-sm border capitalize ${category === item ? "bg-equine-chosen text-white border-equine-chosen" : "bg-white text-equine-inkMuted border-equine-hairline"}`}
                 data-testid={`supply-category-${item}`}
               >
                 {labelFor(item)}
@@ -142,20 +142,20 @@ export default function SupplyInventory() {
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading supplies...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading supplies...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Supply inventory unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <Package strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No supply records</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add hay, feed, bedding, or supplement stock.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add hay, feed, bedding, or supplement stock.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="supply-inventory-empty-add">
             <Plus className="w-4 h-4" /> Add first supply
           </button>
@@ -164,7 +164,7 @@ export default function SupplyInventory() {
         <Empty>
           <Package strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No matching supplies</div>
-          <div className="text-[13px] text-equine-inkMuted">Try another category or search term.</div>
+          <div className="text-sm text-equine-inkMuted">Try another category or search term.</div>
         </Empty>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
@@ -176,29 +176,29 @@ export default function SupplyInventory() {
                 <div className="flex items-start justify-between gap-3 mb-4">
                   <div className="min-w-0">
                     <div className="font-display text-2xl text-equine-ink truncate">{data.name}</div>
-                    <div className="text-[12.5px] text-equine-inkMuted capitalize">{labelFor(data.category || "other")} - {data.location || "No location"}</div>
+                    <div className="text-sm text-equine-inkMuted capitalize">{labelFor(data.category || "other")} - {data.location || "No location"}</div>
                   </div>
                   <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
                 </div>
                 <div className="grid grid-cols-3 gap-3 mb-4">
                   <div>
                     <div className="label-eyebrow-muted mb-1">On hand</div>
-                    <div className="text-[14px] text-equine-ink">{fmtQuantity(data.quantity, data.unit)}</div>
+                    <div className="text-[15px] text-equine-ink">{fmtQuantity(data.quantity, data.unit)}</div>
                   </div>
                   <div>
                     <div className="label-eyebrow-muted mb-1">Reorder</div>
-                    <div className="text-[14px] text-equine-ink">{data.reorder_at || "None"}</div>
+                    <div className="text-[15px] text-equine-ink">{data.reorder_at || "None"}</div>
                   </div>
                   <div>
                     <div className="label-eyebrow-muted mb-1">Vendor</div>
-                    <div className="text-[14px] text-equine-ink truncate">{data.vendor || "TBD"}</div>
+                    <div className="text-[15px] text-equine-ink truncate">{data.vendor || "TBD"}</div>
                   </div>
                 </div>
-                {data.notes && <div className="text-[13px] text-equine-inkMuted mb-4">{data.notes}</div>}
+                {data.notes && <div className="text-sm text-equine-inkMuted mb-4">{data.notes}</div>}
                 <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
-                  {status !== "ordered" && <button type="button" onClick={() => setStatus(record, "ordered")} className="btn-secondary text-[12px] py-2 px-4">Ordered</button>}
-                  {status !== "in_stock" && <button type="button" onClick={() => setStatus(record, "in_stock")} className="btn-primary text-[12px] py-2 px-4">Restocked</button>}
-                  <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">Archive</button>
+                  {status !== "ordered" && <button type="button" onClick={() => setStatus(record, "ordered")} className="btn-secondary text-sm py-2 px-4">Ordered</button>}
+                  {status !== "in_stock" && <button type="button" onClick={() => setStatus(record, "in_stock")} className="btn-primary text-sm py-2 px-4">Restocked</button>}
+                  <button type="button" onClick={() => archiveRecord(record)} className="ml-auto text-sm text-equine-clay hover:text-equine-ink">Archive</button>
                 </div>
               </Card>
             );

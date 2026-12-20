@@ -141,9 +141,9 @@ export default function CalendarImport(props) {
     <Card hover={false}>
       <h2 className="font-display text-2xl mb-3">Import calendar</h2>
       {file && link && <div className="flex flex-wrap items-center gap-2 mb-4" role="group" aria-label="Calendar source">
-        <button type="button" className={showFile ? "btn-primary" : "btn-secondary"} aria-pressed={showFile} disabled={writing}
+        <button type="button" className={showFile ? "btn-chosen" : "btn-secondary"} aria-pressed={showFile} disabled={writing}
           onClick={() => setSource("file")}>File</button>
-        <button type="button" className={!showFile ? "btn-primary" : "btn-secondary"} aria-pressed={!showFile} disabled={writing}
+        <button type="button" className={!showFile ? "btn-chosen" : "btn-secondary"} aria-pressed={!showFile} disabled={writing}
           onClick={() => setSource("link")}>Private link</button>
       </div>}
       {offered.trainerListFailed && <div className="mb-3">
@@ -151,7 +151,7 @@ export default function CalendarImport(props) {
         <button type="button" className="btn-secondary" onClick={retryTrainers}>Retry trainer list</button>
       </div>}
       {unconfirmed && <p role="status" className="mb-3 text-sm">
-        An import could not be confirmed. Some rows may have been saved. Check Lessons and Training Log before importing again.
+        An import could not be confirmed. Some rows may have been saved. Check Lessons and Training Sessions before importing again.
       </p>}
       <Source {...props} trainers={offered.trainers} onMutationPending={setWriting}
         onTargetRefused={retryTrainers} onUnconfirmed={() => setUnconfirmed(true)} />

@@ -510,11 +510,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # pointed at another profile or account, between the check and the write matches nothing, and the 409 below
         # refuses it. A change on the linked profile or account itself, or a trainer-client link ended meanwhile, is
         # not caught here.
-        from core.minor_communication import _RIDER_USER_FIELDS as _CHECKED_ACCOUNT_FIELDS
-        guarded = ("age", "birthdate", "minor_status", "account_user_id", "trainer_id", "student_profile_id",
-                   *(f for f in _CHECKED_ACCOUNT_FIELDS if f != "id"))
-        guard = {**barn_filter(user, {"id": rider_id}), **{key: rider[key] if key in rider else {"$exists": False}
-                                                           for key in guarded}}
+        guard = corrections.write_guard(rider, barn_filter(user, {"id": rider_id}))
 
         if reason is None:
             changed = await db.riders.update_one(guard, proven_update({"$set": update}))
@@ -643,10 +639,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         return await _authors_for_readers(user, without_snapshot(await list_collection("medications", await care_read_filter(db, user, horse_id=horse_id), sort_field="created_at")))
 
     @router.post("/medications")
-    async def create_med(body: MedicationIn, user=Depends(get_current_user)):
+    async def create_med(body: medication_orders.MedicationOrderIn, user=Depends(get_current_user)):
         # The one order path (core/medication_orders.py); an accepted provider recommendation uses it too (20b).
+        # request_id: FF-10-R010's retry, read there only while CARE_ORDER_OPERATIONS_ENABLED is on.
         return await medication_orders.create_medication_order(
-            db, user, horse={"id": body.horse_id}, fields=body.model_dump(exclude={"horse_id"}))
+            db, user, horse={"id": body.horse_id}, fields=body.model_dump(exclude={"horse_id", "request_id"}),
+            request_id=body.request_id)
 
     @router.get("/care/order-entry")
     async def order_entry(horse_id: str, user=Depends(get_current_user)):

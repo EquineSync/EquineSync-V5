@@ -149,9 +149,6 @@ export default function AdminSettings() {
             <Row label="Rate limiting enabled">
               <Pill truthy={data.feature_flags.rate_limit_enabled} testid="flag-rate-limit" />
             </Row>
-            <Row label="Public seed route">
-              <Pill truthy={data.feature_flags.allow_seed_route} trueLabel="Enabled" falseLabel="Blocked" testid="flag-seed-route" />
-            </Row>
             <Row label="Auto-seed on startup">
               <Pill truthy={data.feature_flags.auto_seed_enabled} testid="flag-auto-seed" />
             </Row>

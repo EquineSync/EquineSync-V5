@@ -47,6 +47,12 @@ class InviteAccept(BaseModel):
     # FF-04-R008: a rider invite records the rider's date of birth, as rider
     # sign-up does, so the account never reaches messaging without an age.
     birthdate: Optional[str] = None
+    # #1587 PR 3: the agreement on the invitation form, as on sign-up: each document's yes and the two versions the form
+    # showed. Typed Any so the model doesn't read "true" or 1 as a yes; only an exact true is one.
+    accept_terms: Any = None
+    accept_privacy: Any = None
+    terms_version: Any = None
+    privacy_version: Any = None
 
 
 def _now_utc() -> datetime:
@@ -421,6 +427,9 @@ def build_router(
             from core import signup_birthdate
             inv["birthdate_required"] = signup_birthdate.enabled() and not await db.users.find_one(
                 {"email": inv.get("email")}, {"_id": 0, "id": 1})
+            # #1587 PR 3 (IDENTITY_FEATURES=account_terms): the form asks for the agreement, new account or existing.
+            from core import signup_requirements as signup_rules
+            inv["terms_required"] = signup_rules.account_terms_enabled()
             return inv
 
         @router.post("/accept")
@@ -472,6 +481,41 @@ def build_router(
             # otherwise asked at its next sign-in. A recorded age is never replaced.
             from core import signup_birthdate
             birthdate_required = signup_birthdate.enabled()
+            # #1587 PR 3: the agreement on the invitation form, checked as sign-up checks it (IDENTITY_FEATURES=
+            # account_terms): the versions shown first (a stale page reloads before anything else), then each
+            # document's own yes. A new account is checked before the age gate, an existing one after its password, so
+            # the link alone learns nothing; a child's own login isn't asked here. Nothing is written before either
+            # refusal, so the invitation can still be accepted.
+            from core import signup_requirements as signup_rules
+            from core import terms_prompt
+            agreement = body.model_dump()
+            # An existing account's agreement sent on the form is kept below whatever the switch (#2084): both yeses,
+            # exactly true, and the current versions shown. The one name for it, so the linked-age read (only when its
+            # answer is used) and the record can't drift apart (#1587, 7806935640).
+            agreement_to_keep = (not signup_rules.missing_agreements(agreement)
+                                 and signup_rules.versions_refusal(agreement, required=True) is None)
+            terms_required = signup_rules.account_terms_enabled()
+
+            async def agreement_gate(account=None):
+                if not terms_required:
+                    return
+                refusal = signup_rules.versions_refusal(agreement, required=True)
+                missing = [] if refusal else signup_rules.missing_agreements(agreement)
+                if not refusal and not missing:
+                    return
+                code = "legal_versions_changed" if refusal else "agreements_required"
+                # Under the platform's own audit barn, never the inviting barn or the person's home barn. An existing
+                # account's refusal (after its password) is the person's own row, so their export reads it, as
+                # _record_accept_blocked's is.
+                await audit.record(
+                    action="invite.accept_blocked", request=request, barn_id=audit.PLATFORM_AUDIT_BARN_ID,
+                    **({"user": account} if account else {"actor_email": inv["email"]}),
+                    resource_type="invite", resource_id=inv["id"], outcome="denied", status_code=409 if refusal else 422,
+                    metadata={"reason_code": code, "role": inv.get("role")},
+                )
+                if refusal:
+                    raise HTTPException(409, refusal)
+                raise HTTPException(422, signup_rules.agreements_refusal(missing))
 
             async def rider_age_gate(account):
                 becomes_rider = inv.get("role") == "rider" and (
@@ -502,6 +546,8 @@ def build_router(
                                         else {"code": gate["reason_code"], "message": gate["message"]})
                 return {"birthdate": body.birthdate, "minor_status": rider_minor_status}
 
+            if not existing_user:
+                await agreement_gate()
             rider_age = None if existing_user else await rider_age_gate(None)
             if existing_user:
                 if not verify_pwd(body.password, existing_user.get("password_hash", "")):
@@ -513,6 +559,13 @@ def build_router(
                     if await guardian_managed(db, existing_user):
                         await _record_accept_blocked(existing_user, request, inv["id"])
                         raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
+                # A login whose own row records no age takes its linked profile's age (#1587, point 9), read only when
+                # the answer is used: the form asks (account_terms), or an agreement on the request would be kept. A
+                # plain acceptance with the switch off reads nothing.
+                if terms_required or agreement_to_keep:
+                    await terms_prompt.load_linked_age(db, existing_user, always=True)
+                if terms_prompt.asked_or_not_when_unreadable(existing_user):
+                    await agreement_gate(existing_user)
                 accepted_user = existing_user
                 accepted_existing_user = True
             else:
@@ -531,6 +584,12 @@ def build_router(
                     "via_invite_id": inv["id"],
                     **(rider_age or {}),
                 }
+                # #1587 PR 3: the versions shown, kept as sign-up keeps them, whatever the switch (nothing without both
+                # yeses). USER_SECRET_FIELDS keeps it out of every response.
+                consent = signup_rules.consent_record(agreement, now_iso=accepted_user["created_at"],
+                                                      ip=(await client_meta(request))[1], source="invitation")
+                if consent:
+                    accepted_user["signup_consent"] = consent
                 await acceptance.granting(accepted_user["id"])   # FF-04-R001: a new account in the barn is access
                 await db.users.insert_one(accepted_user)
                 accepted_existing_user = False
@@ -545,6 +604,25 @@ def build_router(
                     accepted_user = {**accepted_user, **rider_age}
 
             await acceptance.granting(accepted_user["id"])   # FF-04-R001: from here a failure is settled on what it wrote
+            # #1587 PR 3: an existing account that agreed on this form, to the current pair, keeps it as the agreement at
+            # sign-in keeps one, whatever the switch. A pair that isn't current isn't recorded: that record names the
+            # current pair. A child's own login isn't asked, so nothing is recorded for it.
+            if (accepted_existing_user and agreement_to_keep
+                    and terms_prompt.asked_or_not_when_unreadable(accepted_user)):
+                prior_state = terms_prompt.status_for(accepted_user)["state"]
+                record = terms_prompt.acceptance_record(now_iso=_iso(_now_utc()), ip=(await client_meta(request))[1],
+                                                        prior_state=prior_state, source="invitation")
+                await db.users.update_one({"id": accepted_user["id"]}, {"$set": {"terms_acceptance": record}})
+                accepted_user = {**accepted_user, "terms_acceptance": record}
+                # Filed under the platform's own audit barn, as a refused accept is (_record_accept_blocked): under the
+                # person's home barn it would tell those managers their member accepted an invitation elsewhere (the
+                # lead's ruling A, 13 Nov 2026). The person's own export still reads it.
+                await audit.record(
+                    action="auth.terms_accepted", user=accepted_user, request=request,
+                    barn_id=audit.PLATFORM_AUDIT_BARN_ID, resource_type="user", resource_id=accepted_user["id"],
+                    metadata={"terms_version": record["terms_version"], "privacy_version": record["privacy_version"],
+                              "prior_state": prior_state, "source": "invitation"},
+                )
             # FD-2026-10-05-47: an account added by a barn belongs to that barn.
             # An existing account already in a barn is never overwritten (the
             # BN4 rule above stands). One that signed up on its own and is

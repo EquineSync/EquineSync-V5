@@ -6,7 +6,7 @@ import InboxGmail, { InboxGmailCallback } from "./InboxGmail";
 import InboxGmailEntry from "../components/InboxGmailEntry";
 import { api } from "../lib/api";
 import { draftKey, importRequestId, parseSenders } from "../lib/inboxGmail";
-import { redactOAuthUrl } from "../monitoring";
+import { cleanUrl } from "../lib/monitoringContent";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn(), delete: jest.fn() } }));
 
@@ -41,7 +41,7 @@ test("off or unknown: says why, offers the upload path and makes no other reques
   renderAt(<InboxGmail />);
   expect(await screen.findByText(/not switched on/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /connect gmail/i })).not.toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "AI drafts" })).toHaveAttribute("href", "/ai-automation");
+  expect(screen.getByRole("link", { name: "AI Assistant" })).toHaveAttribute("href", "/ai-automation");
   expect(api.get).toHaveBeenCalledTimes(1); expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -293,9 +293,9 @@ test("sign-in goes only to Google", async () => {
 });
 
 test("monitoring drops the sign-in code and state from callback addresses", () => {
-  expect(redactOAuthUrl("https://www.equine-sync.com/settings/inbox/gmail/callback?code=abc&state=x")).toBe("https://www.equine-sync.com/settings/inbox/gmail/callback");
-  expect(redactOAuthUrl("/settings/inbox/gmail/callback?code=abc")).toBe("/settings/inbox/gmail/callback");
-  expect(redactOAuthUrl("/billing?session=1")).toBe("/billing?session=1");
+  expect(cleanUrl("https://www.equine-sync.com/settings/inbox/gmail/callback?code=abc&state=x")).toBe("https://www.equine-sync.com/settings/inbox/gmail/callback");
+  expect(cleanUrl("/settings/inbox/gmail/callback?code=abc")).toBe("/settings/inbox/gmail/callback");
+  expect(cleanUrl("/billing?session=1")).toBe("/billing");
 });
 
 // FF-40-R002: the importer opens the exact PDF the import kept, before any draft. The real openProtectedFile runs: one
@@ -496,7 +496,7 @@ test.each([
   } else if (outcome === "removed") {
     expect(await screen.findByText("The earlier draft output was removed.")).toBeVisible();
     expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
-    expect(screen.queryByRole("link", { name: /Review it in AI drafts/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Review it in AI Assistant/ })).toBeNull();
   } else {
     fireEvent.click(await screen.findByText("Check earlier draft receipt"));
     expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();

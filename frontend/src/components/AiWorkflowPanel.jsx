@@ -223,7 +223,19 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       if (!reserved || epoch !== generation.current) return;
       const { data } = await api.post(action === "create" ? "/ai/workflows" : `/ai/workflows/${encodeURIComponent(workflowId)}/commands`, entry.body);
       await accept(data, entry, slot, epoch);
-    } catch (_) {
+    } catch (error) {
+      // The workspace is read-only after its free period: refused before anything was written, with the receipt beside
+      // the refusal's words (403, its code in X-Refusal-Code). A known rejection, so the receipt is accepted and the
+      // attempt released, and the server's words are shown. Read as an unknown outcome, it kept the attempt held and
+      // never showed why.
+      const refusal = error?.response;
+      if (reserved && refusal?.status === 403 && refusal?.headers?.["x-refusal-code"] === "free_period_read_only" && refusal?.data?.command) {
+        try {
+          await accept(refusal.data, entry, slot, epoch);
+          if (epoch === generation.current && typeof refusal.data.detail === "string") setMessage(refusal.data.detail);
+          return;
+        } catch (_) { /* an unverified receipt: its outcome stays held, as below */ }
+      }
       if (epoch === generation.current) setMessage(reserved ? "The outcome could not be confirmed. Keep this exact request and check its receipt. No automatic retry will occur." : "Private recovery could not preserve this action. Nothing was submitted; keep this page open.");
     } finally { busyRef.current.delete(slot); if (epoch === generation.current) setBusy((old) => ({ ...old, [slot]: false })); }
   };
@@ -496,7 +508,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
           </fieldset>}
         </>}
         {source.source_type === "barn_walk" && source.job?.id && ["draft_ready", "draft_needs_manual_review"].includes(source.job.status) && <BarnWalkCarePanel jobId={source.job.id} />}
-        {source.job && <details><summary>Private source result</summary><pre className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(source.job.draft_result || {}, null, 2)}</pre></details>}
+        {source.job && <details><summary>Private source result</summary><pre className="whitespace-pre-wrap break-words text-sm">{JSON.stringify(source.job.draft_result || {}, null, 2)}</pre></details>}
       </section>; })}
       <h4 ref={itemsHeadingRef} tabIndex={-1} className="font-semibold">Review individual items</h4>
       {!units.length && <p>No candidate items are available yet. Source failures remain visible above.</p>}
@@ -531,7 +543,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
           </div>}
           <label className="block">Review notes<textarea className={input} value={Array.isArray(fields.notes) ? fields.notes.join("\n") : fieldValue(fields.notes)} onChange={(event) => edit(unit, "notes", event.target.value.split("\n"))} /></label>
           {unit.lane === "work_task_repair" && <label className="block">Priority<select className={input} value={fields.priority || "standard"} onChange={(event) => edit(unit, "priority", event.target.value)}>{["critical", "standard", "informational"].map((priority) => <option key={priority}>{priority}</option>)}</select></label>}
-          {edits[unit.id] && edits[unit.id].version !== unit.version && <div><p role="alert">This item changed after your edits. Your private edits remain above. Compare the current version before reviewing.</p><pre className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(unit.fields, null, 2)}</pre><button className={button} onClick={() => { clearReview(); setEdits((old) => { const next = { ...old }; delete next[unit.id]; return next; }); }}>Replace private edits with current version</button></div>}
+          {edits[unit.id] && edits[unit.id].version !== unit.version && <div><p role="alert">This item changed after your edits. Your private edits remain above. Compare the current version before reviewing.</p><pre className="whitespace-pre-wrap break-words text-sm">{JSON.stringify(unit.fields, null, 2)}</pre><button className={button} onClick={() => { clearReview(); setEdits((old) => { const next = { ...old }; delete next[unit.id]; return next; }); }}>Replace private edits with current version</button></div>}
           <button className={button} disabled={!assignmentReady(unit) || Boolean(edits[unit.id] && edits[unit.id].version !== unit.version)} onClick={() => reviewUnit(unit)}>Save private review for {unit.fields?.name || unit.id}</button>
         </fieldset>}
         {unit.receipt && <div><p>{unit.state === "duplicate_skipped" ? "Existing record retained; no new record created." : "Saved outcome recorded."}</p>{receiptId && <a href={`#ai-official-record-${encodeURIComponent(receiptId)}`}>View recorded {unit.fields?.name || "item"}</a>}</div>}

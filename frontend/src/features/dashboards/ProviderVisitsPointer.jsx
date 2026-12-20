@@ -4,7 +4,7 @@ import { api } from "../../lib/api";
 import { Card } from "../../components/Primitives";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 
-// The way in to /service-provider/visits from the Service Provider Center. It shows only after the request list
+// The way in to /service-provider/visits from the provider's Home page. It shows only after the request list
 // has answered, so a switch that is off never leaves a link to an empty page. It reads that list alone: the visit
 // list is a Premium capability, and each refusal writes an audit row, so a free-plan provider would log a denial
 // on every look at their dashboard.
@@ -29,11 +29,11 @@ export default function ProviderVisitsPointer() {
       <div className="flex items-center justify-between gap-3 flex-wrap">
         <div>
           <h2 className="font-display text-2xl text-equine-ink">Visits and requests</h2>
-          <p className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="provider-visits-pointer-count">
+          <p className="text-sm text-equine-inkMuted mt-1" data-testid="provider-visits-pointer-count">
             {waiting === 0 ? "Answer requests from your clients and follow your visits." : `${waiting} ${waiting === 1 ? "request needs" : "requests need"} your answer.`}
           </p>
         </div>
-        <Link to="/service-provider/visits" className="btn-secondary text-[12px]" data-testid="provider-visits-pointer-link">Open visits</Link>
+        <Link to="/service-provider/visits" className="btn-secondary text-sm" data-testid="provider-visits-pointer-link">Open visits</Link>
       </div>
     </Card>
   );

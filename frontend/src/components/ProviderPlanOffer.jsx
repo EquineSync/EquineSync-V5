@@ -123,20 +123,20 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
     // Checkout refuses an account awaiting review, and the plan list is refused to it, so no button is offered and
     // the unread list is not called a failure.
     body = (
-      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-after-review">
+      <p className="mt-2 text-sm text-equine-inkMuted" data-testid="subscription-provider-plan-after-review">
         You can choose the {name} plan once your account has been approved.
       </p>
     );
   } else if (!plan && plansUnread) {
     body = (
-      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-unread">
+      <p className="mt-2 text-sm text-equine-inkMuted" data-testid="subscription-provider-plan-unread">
         The Provider plan could not be loaded. Refresh to try again.
       </p>
     );
   } else if (nativeShell && !storeBilling) {
     // The app without store billing: the same note the plan grid gives, never a button that can only refuse.
     body = (
-      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-store-unavailable">
+      <p className="mt-2 text-sm text-equine-inkMuted" data-testid="subscription-provider-plan-store-unavailable">
         {STORE_BILLING_UNAVAILABLE_NOTE}
       </p>
     );
@@ -148,7 +148,7 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
         onClick={() => onPay(PROVIDER_PLAN, "monthly")}
         disabled={Boolean(busyAction)}
         data-testid="subscription-provider-plan-store-btn"
-        className="mt-4 px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+        className="mt-4 px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
       >
         {busyAction === `store:${PROVIDER_PLAN}` ? "Opening…" : `Choose ${name}`} <ArrowRight className="w-3.5 h-3.5" />
       </button>
@@ -156,7 +156,7 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
   } else if (cycles.length > 0) {
     body = (
       <>
-        <p className="mt-2 text-[13.5px] text-equine-inkMuted leading-relaxed">
+        <p className="mt-2 text-[15px] text-equine-inkMuted leading-relaxed">
           Choosing it starts a Stripe Checkout. Checkout shows what you pay today before you confirm.
         </p>
         <div className="mt-4 space-y-3" data-testid="subscription-provider-plan-cycles">
@@ -170,19 +170,19 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
                   disabled={Boolean(busyAction)}
                   data-testid={`subscription-provider-plan-btn-${cycle}`}
                   aria-describedby={`${describedBy}-price-${cycle} ${describedBy}-terms-${cycle}`}
-                  className="px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
+                  className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2"
                 >
                   {busyAction === `checkout:${PROVIDER_PLAN}:${cycle}` ? "Opening…" : `Continue to ${CYCLE_SENTENCE[cycle]} payment`}
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
                 {price != null && (
-                  <span id={`${describedBy}-price-${cycle}`} className="text-[13px] text-equine-inkMuted" data-testid={`subscription-provider-plan-price-${cycle}`}>
+                  <span id={`${describedBy}-price-${cycle}`} className="text-sm text-equine-inkMuted" data-testid={`subscription-provider-plan-price-${cycle}`}>
                     {formatCents(price)} {CYCLE_SUFFIX[cycle]}
                   </span>
                 )}
                 {/* Terms 4.8 (#1594): beside each button, before it is pressed. */}
                 <PurchaseTerms cycle={cycle} here id={`${describedBy}-terms-${cycle}`} testid={`subscription-provider-plan-terms-${cycle}`}
-                  className="basis-full text-[12.5px] text-equine-inkMuted leading-relaxed" linkClassName="underline text-equine-ink" />
+                  className="basis-full text-sm text-equine-inkMuted leading-relaxed" linkClassName="underline text-equine-ink" />
               </div>
             );
           })}
@@ -191,7 +191,7 @@ export default function ProviderPlanOffer({ plan, plansUnread, nativeShell, stor
     );
   } else {
     body = (
-      <p className="mt-2 text-[13px] text-equine-inkMuted" data-testid="subscription-provider-plan-unavailable">
+      <p className="mt-2 text-sm text-equine-inkMuted" data-testid="subscription-provider-plan-unavailable">
         This plan can&apos;t be paid for online yet. Contact EquineSync support and we&apos;ll set it up.
       </p>
     );

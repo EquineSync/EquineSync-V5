@@ -22,7 +22,7 @@ import RehabObservationForm, { emptyObservation } from "../RehabObservationForm"
 function InstructionsLink({ horseId, label }) {
   const routed = useInRouterContext();
   const to = `/horses/${encodeURIComponent(horseId)}?tab=care#care-plan`;
-  const props = { className: "min-h-[44px] inline-flex items-center text-[12.5px] underline mr-3",
+  const props = { className: "min-h-[44px] inline-flex items-center text-sm underline mr-3",
                   "data-testid": `task-instructions-link-${horseId}` };
   return routed ? <Link to={to} {...props}>View current instructions{label}</Link> : <a href={to} {...props}>View current instructions{label}</a>;
 }
@@ -126,13 +126,13 @@ const TaskCard = ({
         <div className="absolute inset-y-0 left-0 right-0 rounded-2xl bg-equine-sage/15 flex items-center pl-5 pointer-events-none"
              style={{ opacity: swipeOpacity }}>
           <Check strokeWidth={2} className="w-5 h-5 text-equine-sage" />
-          <span className="ml-2 text-[12px] text-equine-ink font-medium tracking-wide">Complete</span>
+          <span className="ml-2 text-sm text-equine-ink font-medium tracking-wide">Complete</span>
         </div>
       )}
       {dx < -4 && (
         <div className="absolute inset-y-0 left-0 right-0 rounded-2xl bg-equine-clay/15 flex items-center justify-end pr-5 pointer-events-none"
              style={{ opacity: swipeOpacity }}>
-          <span className="mr-2 text-[12px] text-equine-clay font-medium tracking-wide">Skip</span>
+          <span className="mr-2 text-sm text-equine-clay font-medium tracking-wide">Skip</span>
           <X strokeWidth={2} className="w-5 h-5 text-equine-clay" />
         </div>
       )}
@@ -146,13 +146,13 @@ const TaskCard = ({
         onTouchMove={onTouchMove}
         onTouchEnd={onTouchEnd}
       >
-        <div className="flex items-center gap-3.5">
+        <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1">
           {bulkMode ? (
             <button
               onClick={() => onSelectToggle(task.id)}
               data-testid={`bulk-toggle-${task.id}`}
               className={`flex-shrink-0 w-6 h-6 rounded-md border-2 flex items-center justify-center transition-colors
-                ${selected ? "bg-equine-navy border-equine-navy text-white" : "border-equine-graphite hover:border-equine-navy"}`}
+                ${selected ? "bg-equine-chosen border-equine-chosen text-white" : "border-equine-graphite hover:border-equine-navy"}`}
               aria-label={selected ? "Deselect" : "Select"}
             >
               {selected && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
@@ -162,16 +162,16 @@ const TaskCard = ({
               <Icon strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
             </div>
           )}
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 mb-0.5">
-              <div className="text-[14px] text-equine-ink font-medium truncate">{task.title}</div>
+          <div className="flex-1 min-w-[10rem]">
+            <div className="flex flex-wrap items-center gap-x-2 mb-0.5">
+              <div className="text-[15px] text-equine-ink font-medium break-words min-w-0">{task.title}</div>
               {task.priority === "critical" && (
-                <span className="inline-flex items-center gap-1 text-[10px] uppercase tracking-[0.18em] text-equine-clay font-semibold">
+                <span className="inline-flex items-center gap-1 text-sm uppercase tracking-[0.06em] text-equine-clay font-semibold">
                   <AlertTriangle className="w-3 h-3" /> Critical
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-2 text-[12px] text-equine-inkMuted flex-wrap">
+            <div className="flex items-center gap-2 text-sm text-equine-inkMuted flex-wrap">
               <Clock className="w-3 h-3" />
               <span>{fmtTime(task.scheduled_at)}</span>
               <span className="text-equine-inkMuted">·</span>
@@ -185,10 +185,10 @@ const TaskCard = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 flex-shrink-0">
+          <div className="ml-auto flex items-center gap-1.5 flex-shrink-0">
             {sync && <SyncDot state={sync} />}
             {completed ? (
-              <span className={`inline-flex items-center gap-1.5 text-[11px] ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-ink"}`}>
+              <span className={`inline-flex items-center gap-1.5 text-sm ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-ink"}`}>
                 {task.status === "skipped" ? <X aria-hidden="true" className="w-5 h-5" /> : <CheckCircle2 aria-hidden="true" className="w-5 h-5" />}
                 <span>{task.status === "skipped" ? "Not completed" : "Recorded complete"}</span>
               </span>
@@ -222,7 +222,7 @@ const TaskCard = ({
                   onClick={startComplete}
                   disabled={files.busy || editor.locked || !feedReview.ready}
                   data-testid={`complete-btn-${task.id}`}
-                  className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-equine-navy text-white shadow-sm hover:bg-equine-navyLift active:scale-95 transition-all"
+                  className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-equine-action text-equine-onAction shadow-sm hover:bg-equine-actionHover active:scale-95 transition-all"
                   aria-label="Complete task"
                 >
                   <Check className="w-5 h-5" strokeWidth={2.2} />
@@ -234,7 +234,7 @@ const TaskCard = ({
         <FeedTaskInstructions task={task} horses={horses} onReviewChange={reportFeedReview}/>
         {limits.length > 0 && (
           <div className="mt-2 ml-[54px] space-y-0.5" data-testid={`task-limits-${task.id}`}>
-            {limits.map((l) => <div key={l.key} className="text-[12px] text-equine-inkMuted">{l.text}{l.notes ? ` · ${l.notes}` : ""}</div>)}
+            {limits.map((l) => <div key={l.key} className="text-sm text-equine-inkMuted">{l.text}{l.notes ? ` · ${l.notes}` : ""}</div>)}
           </div>
         )}
         {!completed && !bulkMode && observing && (
@@ -254,7 +254,7 @@ const TaskCard = ({
         {!completed && !bulkMode && evidence.length > 0 && (
           <div
             data-testid={`task-evidence-summary-${task.id}`}
-            className="mt-3 ml-[54px] rounded-lg border border-equine-lilac/25 bg-equine-lilac/10 px-3 py-2 text-[12px] text-equine-inkMuted"
+            className="mt-3 ml-[54px] rounded-lg border border-equine-lilac/25 bg-equine-lilac/10 px-3 py-2 text-sm text-equine-inkMuted"
           >
             {evidence.length} evidence file{evidence.length === 1 ? "" : "s"} preserved privately; bound to the task only after completion is recorded
           </div>

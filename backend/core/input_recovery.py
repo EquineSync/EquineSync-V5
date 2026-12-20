@@ -15,6 +15,7 @@ import re
 import secrets
 import uuid
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -49,6 +50,8 @@ FIELDS = {
     "quick_add_horse": {"form"}, "quick_add_incident": {"form"},
     "care_daily_check": {"check_type", "status", "notes", "payload", "submission_id", "submission"},
     "owner_request": {"request_type", "preferred_contact", "message", "submission"},
+    # FF-10-R010: the horse profile's medication order form (C54), and the save it sent whose outcome isn't known yet.
+    "medication_order": {"form", "submission"},
 }
 FORM_FIELDS = {
     "billing_age_confirmation": {"birthdate", "confirm_accuracy", "policy_id"},
@@ -60,6 +63,7 @@ FORM_FIELDS = {
     "quick_add_rider": {"full_name", "age", "skill_level", "goals", "emergency_contact"},
     "quick_add_horse": {"name", "barn_name", "owner_id", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "status", "feed_plan", "turnout_schedule"},
     "quick_add_incident": {"type", "severity", "horse_id", "medication_name", "dose_given", "dose_expected", "route", "last_seen_location", "containment", "title", "occurred_at", "description", "follow_up"},
+    "medication_order": {"name", "dosage", "frequency", "route", "times"},   # the horse is the draft's subject
 }
 # Per-feature allowlists and current-authority checks remain with their owners.
 from core import recovery_profiles, recovery_communications, recovery_onboarding
@@ -260,6 +264,15 @@ def configuration():
         fail(503, "recovery_unavailable", "Protected recovery is not configured. Keep this screen open to retain unsaved input.")
 
 
+def configured():
+    """Whether configuration() succeeds, as one boolean for GET /api/health/ready: no key ID, policy ID or value."""
+    try:
+        configuration()
+    except HTTPException:
+        return False
+    return True
+
+
 def binding_for(row):
     return {key: row.get(key) for key in (
         "user_id", "barn_id", "adapter", "subject_id", "record_id", "source_version", "draft_id", "schema_version",
@@ -370,12 +383,26 @@ def validate_payload(adapter, payload, context=None):
             _object(payload["submission"], {"state", "request_id", "body"})
             if "body" in payload["submission"]:
                 _object(payload["submission"]["body"], {"request_type", "message", "preferred_contact", "service_type"})
+        elif adapter == "medication_order":
+            # The exact order a recovery sends again (FF-10-R010): its request id and the form's own fields, never a
+            # horse, which is the draft's subject. The server's replay rechecks authority before it returns anything.
+            submission = payload["submission"]
+            _object(submission, {"state", "request_id", "body"})
+            _object(submission.get("body"), FORM_FIELDS["medication_order"])
+            from core.medication_orders import valid_request_id
+            if submission.get("state") != "unknown" or not valid_request_id(submission.get("request_id")):
+                fail(422, "recovery_schema_invalid", "Invalid pending order reference.")
         elif adapter == "engine_turnout":
             # Exact complete/skip bodies and source binding are checked by
             # the owning registered module above; this is not a generic send.
             pass
         else:
             _object(payload["submission"], {"state", "request_id", "started_at"})
+    if adapter == "medication_order":   # each value's type and length (CodeRabbit on #2056): core/medication_orders
+        from core.medication_orders import draft_problem
+        problem = draft_problem(payload)
+        if problem:
+            fail(422, "recovery_schema_invalid", problem)
     if adapter == "invoice_send_attempts" and "attempts" in payload:
         if not isinstance(payload["attempts"], dict):
             fail(422, "recovery_schema_invalid", "Invoice send attempts must be an object.")
@@ -555,6 +582,16 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
         # Bound to the current web careWorkflow route, not a new grant.
         if role not in {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}:
             fail(403, "recovery_denied", "This recovery context is unavailable.")
+    elif adapter == "medication_order":
+        # FF-10-R010: the order form's draft is kept exactly where the form is offered, decided as the write decides it
+        # (core/medication_orders.quick_entry), and only while both the form and its request ids are switched on.
+        from core import medication_orders
+        if not (medication_orders.operations_enabled() and medication_orders.quick_entry_enabled()):
+            fail(422, "recovery_adapter_unknown", "This form does not support protected recovery yet.")   # as before
+        if record is not None or context.get("source_version") is not None:
+            fail(422, "recovery_context_invalid", "A medication order draft belongs to its horse alone.")
+        if not (await medication_orders.quick_entry(db, user, subject)).get("can_order"):
+            fail(404, "recovery_denied", "This recovery context is unavailable.")
     elif adapter in {"care_daily_check", "owner_request"}:
         horse = await db.horses.find_one({"id": subject, "barn_id": barn})
         from core.horse_ledger_grants import is_removed_custodian
@@ -608,6 +645,147 @@ def held_tell(payload):
     return held if data.get("notify_owner") or any(str(key).startswith("owner_") for key in data) else None
 
 
+DECISION_ADAPTERS = ("service_decision_notice", "service_decision_portal")
+SERVICE_REQUEST_EDITOR = "service_request_editor"
+
+
+async def require_horse_here(db, user, barn, horse_id):
+    """A horse a form names: in this barn, and not one whose owner removed this person (FD-27)."""
+    horse = await db.horses.find_one({"id": horse_id, "barn_id": barn})
+    from core.horse_ledger_grants import is_removed_custodian
+    if not horse or is_removed_custodian(user, horse):
+        fail(404, "recovery_denied", "This recovery context is unavailable.")
+
+
+async def _horse_here(db, user, row, horse_id):
+    await require_horse_here(db, user, row["barn_id"], horse_id)
+
+
+# Add forms (the lead on #1700, 18 Dec 2026, 7825164368, item 2): a reference a barn-wide form's draft names is asked
+# only of a save that newly names it (it differs from the snapshot it replaces, or there is none), never on opening,
+# reading, export or restore; each command still asks on submit. One table, read by refuse_a_new_name and skipped by
+# validate_subject_fields. Horses first; staff, billing and provider follow, one PR each.
+NEW_NAME_REFERENCES = {adapter: {"horse_id": _horse_here} for adapter in (
+    "quick_add_incident", "quick_add_lesson", "quick_add_training", "quick_add_training_plans",
+    "invoice_composer", "message_composer")}
+
+
+def _named(snapshot, field):
+    form = (snapshot or {}).get("form")
+    return form.get(field) if isinstance(form, dict) else None
+
+
+def _money(value):
+    try:
+        return None if value in (None, "") else Decimal(str(value)).normalize()
+    except (InvalidOperation, ValueError, TypeError):
+        return None
+
+
+async def _withhold_quick_items(db, barn_id, payload):
+    """The invoice composer's own fields: a line added from the barn's quick items (``catalog_item_id``) had its
+    description and price filled from the barn's list, and the held create repeats them. A field is withheld while it
+    still reads as the barn's item (its description, or its price now or before a change, ``price_history``); one the
+    person retyped is theirs and stays. With the item gone the two can't be told apart, so both are withheld. The line
+    keeps its id, quantity and dates, the held create its request id, so a pending create is still reconciled."""
+    held = payload.get("pendingCreate")
+    body = held.get("body") if isinstance(held, dict) else None
+    rows = [*(payload.get("lines") if isinstance(payload.get("lines"), list) else []),
+            *(body.get("items") if isinstance(body, dict) and isinstance(body.get("items"), list) else [])]
+    ids = sorted({row.get("catalog_item_id") for row in rows
+                  if isinstance(row, dict) and isinstance(row.get("catalog_item_id"), str)})
+    items = {item["id"]: item for item in await db.invoice_quick_items.find(
+        {"barn_id": barn_id, "id": {"$in": ids}}, {"_id": 0, "id": 1, "description": 1, "unit_amount": 1,
+                                                    "price_history": 1}).to_list(len(ids))} if ids else {}
+
+    def own(line, blank):
+        if not isinstance(line, dict) or not line.get("catalog_item_id"):
+            return line
+        item = items.get(line["catalog_item_id"]) if isinstance(line["catalog_item_id"], str) else None
+        withheld = {"description", "unit_amount"}
+        if item is not None:
+            prices = {_money(item.get("unit_amount"))} | {_money(entry.get("unit_amount"))
+                                                         for entry in item.get("price_history") or []
+                                                         if isinstance(entry, dict)}
+            if str(line.get("description") or "").strip() != str(item.get("description") or "").strip():
+                withheld.discard("description")
+            if _money(line.get("unit_amount")) not in prices - {None}:
+                withheld.discard("unit_amount")
+        kept = {key: value for key, value in line.items() if key not in withheld}
+        return kept | {key: value for key, value in blank.items() if key in withheld}
+    released = dict(payload)
+    if isinstance(released.get("lines"), list):
+        released["lines"] = [own(line, {"description": "", "unit_amount": ""}) for line in released["lines"]]
+    held = released.get("pendingCreate")
+    body = held.get("body") if isinstance(held, dict) else None
+    if isinstance(body, dict) and isinstance(body.get("items"), list):
+        released["pendingCreate"] = {**held, "body": {**body, "items": [own(item, {}) for item in body["items"]]}}
+    return released
+
+
+# What a barn-wide draft can hold that the barn supplied, withheld once a reference it names is lost (the same ruling:
+# FD-27 lets a person keep their own input). The other adapters in NEW_NAME_REFERENCES hold only their person's input.
+# Each is ``async (db, barn_id, payload) -> payload``; every adapter here must be one in NEW_NAME_REFERENCES.
+BARN_SUPPLIED = {"invoice_composer": _withhold_quick_items}
+
+
+async def a_reference_is_lost(db, user, row, payload):
+    """Whether a reference this draft names is one its person may no longer name (the check a new save would make)."""
+    for field, check in NEW_NAME_REFERENCES.get(row["adapter"], {}).items():
+        value = _named(payload, field)
+        if value and value != "__none__":
+            try:
+                await check(db, user, row, value)
+            except HTTPException as exc:
+                if exc.status_code in (403, 404):
+                    return True
+                raise
+    return False
+
+
+async def own_input(db, user, row, payload):
+    """The snapshot as it may be released: whole, or, once a reference it names is lost, without what the barn
+    supplied. Opening, reading and export release this; the stored copy is not rewritten."""
+    withhold = BARN_SUPPLIED.get(row["adapter"])
+    if withhold is None or not await a_reference_is_lost(db, user, row, payload):
+        return payload
+    return await withhold(db, row["barn_id"], payload)
+
+
+async def refuse_a_new_name(db, user, row, previous, payload):
+    """FD-27 for a save (the lead on #1700, 17 Dec, 7809720224): a new snapshot may not newly name a record the person
+    may no longer act on. Asked only when the name changes from the snapshot it replaces, so a draft from before a
+    removal still opens, keeps its own words and can be changed, settled and cleared; opening, export and restore are
+    unchanged. A decision draft's request is looked up as a decision would look it up
+    (``service_request_fence.decision_clause``), and one it can't reach is answered as an id that does not exist. The
+    service-request editor's horse is asked as it was on every save before, in the barn, unfenced and then
+    ``authorize_horse`` (a lease that ended, for one), but only when it is a new name; ``create_preflight`` still
+    refuses the request itself. The barn-wide forms in ``NEW_NAME_REFERENCES`` are asked the same way."""
+    def named(snapshot, field="target_id"):
+        return _named(snapshot, field)
+    for field, check in NEW_NAME_REFERENCES.get(row["adapter"], {}).items():
+        value = named(payload, field)
+        if value and value != "__none__" and value != named(previous, field):
+            await check(db, user, row, value)
+    if row["adapter"] == SERVICE_REQUEST_EDITOR:
+        horse_id = named(payload, "horse_id")
+        if not horse_id or horse_id == "__none__" or horse_id == named(previous, "horse_id"):
+            return
+        await require_horse_here(db, user, row["barn_id"], horse_id)
+        from core.service_editor_commands import authorize_horse
+        await authorize_horse(db, user, horse_id)
+        return
+    if row["adapter"] in DECISION_ADAPTERS:
+        target = named(payload)
+        if not target or target == named(previous):
+            return
+        from core import service_request_fence
+        from core.tenancy import barn_filter
+        fence = await service_request_fence.decision_clause(db, user)
+        if not await db.service_requests.find_one(barn_filter(user, {"id": target, **fence}), {"id": 1}):
+            fail(404, "recovery_denied", "This service request is unavailable.")
+
+
 async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False):
     """Editable references cannot become a shortcut around subject access."""
     barn = row["barn_id"]
@@ -616,11 +794,11 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
     if row["adapter"] in recovery_provider_editors.FIELDS:
         await recovery_provider_editors.validate_references(db, user, payload, row["adapter"])
         return
-    if horse_id and horse_id != "__none__":
-        horse = await db.horses.find_one({"id": horse_id, "barn_id": barn})
-        from core.horse_ledger_grants import is_removed_custodian
-        if not horse or is_removed_custodian(user, horse):
-            fail(404, "recovery_denied", "This recovery context is unavailable.")
+    # The service-request editor's horse, and the horse of a barn-wide form in NEW_NAME_REFERENCES, are asked only of a
+    # new name (refuse_a_new_name), never on opening.
+    if (horse_id and horse_id != "__none__" and row["adapter"] != SERVICE_REQUEST_EDITOR
+            and "horse_id" not in NEW_NAME_REFERENCES.get(row["adapter"], {})):
+        await require_horse_here(db, user, barn, horse_id)
     adapter = row["adapter"]
     if adapter == CARE_PLAN_CHANGE:
         # The B12 recheck of 93696836, correction 2: a held care-plan save that tells the owner keeps the owner's copy,
@@ -634,9 +812,6 @@ async def validate_subject_fields(db, user, row, payload, *, proposed_edit=False
     if adapter == "participant_reply":
         from core.participant_replies import validate_recovery_fields
         await validate_recovery_fields(db, user, row, payload)
-    if adapter == "service_request_editor" and horse_id:
-        from core.service_editor_commands import authorize_horse
-        await authorize_horse(db, user, horse_id)
     if adapter in {"service_decision_notice", "service_decision_portal"} and form.get("target_id"):
         from core.tenancy import barn_filter
         if not await db.service_requests.find_one(barn_filter(user, {"id": form["target_id"]}), {"id": 1}):
@@ -764,11 +939,21 @@ class RecoveryStore:
         await validate_subject_fields(self.db, user, row, payload)
         from core.recovery_source_dependencies import record_snapshot_sources
         await record_snapshot_sources(self.db, row, payload)
+        snapshot = row.get("snapshot")
+        released = await own_input(self.db, user, row, payload)
+        if snapshot is not None and released != payload:
+            # Re-encrypted under the same per-draft key with a fresh nonce, as core/recovery_intake_redaction stores a
+            # redacted copy; this one is not stored, so the full copy is back once the reference is.
+            nonce = secrets.token_bytes(12)
+            cipher = AESGCM(key).encrypt(nonce, canonical(released), snapshot_aad(row, snapshot["revision"]))
+            snapshot = {**snapshot, "nonce_b64": b64(nonce), "ciphertext_b64": b64(cipher)}
         # The write the stored snapshot came from: the server may re-encrypt a snapshot it redacted
         # (core/recovery_intake_redaction), so a client recognises its own lost-response write by this id.
         last = row.get("last_write") or {}
         snapshot_write_id = last.get("write_id") if row.get("snapshot") and (last.get("receipt") or {}).get("revision") == row["snapshot"].get("revision") else None
-        return {**{k: row.get(k) for k in ("draft_id", "adapter", "subject_id", "record_id", "source_version", "schema_version", "revision", "snapshot", "updated_at")},
+        return {**{k: row.get(k) for k in ("draft_id", "adapter", "subject_id", "record_id", "source_version",
+                                           "schema_version", "revision", "updated_at")},
+                "snapshot": snapshot,
                 "snapshot_write_id": snapshot_write_id,
                 "binding": binding_for(row), "key_b64": b64(key), "retention_policy_id": row["retention_policy_id"]}
 
@@ -1054,6 +1239,7 @@ class RecoveryStore:
         payload = self._decrypt_snapshot({**row, "snapshot": snapshot}, _unwrap(row, keys))
         validate_payload(row["adapter"], payload, context=row)
         await validate_subject_fields(self.db, user, row, payload, proposed_edit=payload.get("submission") is None)
+        await refuse_a_new_name(self.db, user, row, previous, payload)
         # Barn walk notes and voice transcripts: young riders' names are withheld from the stored copy too
         # (core/recovery_intake_redaction). Re-encrypted under the same per-draft key with a fresh random nonce,
         # never the client's; a refusal stores nothing.

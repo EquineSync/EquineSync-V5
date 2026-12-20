@@ -53,8 +53,11 @@ function Files({ request }) {
   if (!files.length) return null;
   return (
     <div className="flex flex-wrap gap-2">
-      {files.map((file) => (
-        <button key={file.id} type="button" className="text-equine-navy underline min-h-11 px-1" onClick={() => openFile(request, file)}
+      {files.map((file) => (file.withheld
+        // FF-31-R002 PR C: a withheld file is named in words only, with nothing to open.
+        ? <span key={file.id} className="text-equine-ink min-h-11 px-1 inline-flex items-center"
+          data-testid={`correction-request-file-withheld-${file.id}`}>File withheld</span>
+        : <button key={file.id} type="button" className="text-equine-navy underline min-h-11 px-1" onClick={() => openFile(request, file)}
           data-testid={`correction-request-file-${file.id}`}>{file.filename || "Evidence"}</button>
       ))}
     </div>
@@ -122,7 +125,7 @@ function AskedLine({ request, onChanged }) {
     } finally { setBusy(false); }
   };
   return (
-    <div className="mt-1.5 text-[12px] text-equine-inkMuted" data-testid={`correction-asked-${request.record_id}`}>
+    <div className="mt-1.5 text-sm text-equine-inkMuted" data-testid={`correction-asked-${request.record_id}`}>
       <span>Correction asked · {request.words}</span>
       {request.status === "pending" && (
         <button type="button" className="ml-2 text-equine-navy underline min-h-11 px-1" disabled={busy} onClick={withdraw}
@@ -170,7 +173,7 @@ function AskForm({ row: current, collection, resultVersion, horseId, onDone, onC
     } finally { setBusy(false); }
   };
   return (
-    <form onSubmit={submit} className="mt-2 space-y-2 text-[12px]" data-testid={`correction-ask-form-${row.id}`}>
+    <form onSubmit={submit} className="mt-2 space-y-2 text-sm" data-testid={`correction-ask-form-${row.id}`}>
       {!provider && (
         <label className="block text-equine-inkMuted">What's wrong with it?
           <select className="input-field mt-1 w-full" value={kind} onChange={(e) => setKind(e.target.value)} data-testid="correction-ask-kind">
@@ -226,7 +229,7 @@ export function AskForCorrection({ row, collection, resultVersion }) {
       {open
         ? <AskForm row={row} collection={collection} resultVersion={resultVersion} horseId={ctx.horseId}
           onDone={() => { setOpen(false); ctx.reload(); }} onCancel={() => setOpen(false)} />
-        : <button type="button" className="mt-1.5 text-[12px] text-equine-navy underline min-h-11 px-1" onClick={() => setOpen(true)}
+        : <button type="button" className="mt-1.5 text-sm text-equine-navy underline min-h-11 px-1" onClick={() => setOpen(true)}
           data-testid={`correction-ask-${row.id}`}>{unresolved ? "Ask for another correction" : "Ask for a correction"}</button>}
     </>
   );
@@ -308,7 +311,8 @@ function StaffRequest({ request, row, kind, fields, replacements, onSaved }) {
     <li className="rounded border border-equine-hairline p-2 space-y-1" data-testid={`correction-request-${request.id}`}>
       <div className="text-equine-ink">Correction asked by {request.requested_by_name || "the owner"} ({AS[request.requested_as] || "owner"}) · {fmtDate(request.created_at)}</div>
       <AskedFor request={request} fields={fields} />
-      <div>Their reason: {request.reason}</div>
+      {request.reason ? <div>Their reason: {request.reason}</div>
+        : <div className="text-equine-inkMuted">Their reason was removed when their account was deleted.</div>}
       <Files request={request} />
       {!request.can_decide && <div data-testid={`correction-request-words-${request.id}`}>{request.words}</div>}
       {request.can_decide && request.changed_since && <div>This entry changed since it was asked, so this request can't be applied. Declining tells the owner why; they may ask again.</div>}
@@ -337,7 +341,7 @@ export function RowCorrectionRequests({ row, kind, fields, replacements, onSaved
   if (!items.length) return null;
   const saved = () => { ctx.reload(); onSaved?.(); };
   return (
-    <ul className="mt-1.5 space-y-2 text-[12px] text-equine-inkMuted" data-testid={`correction-requests-${row.id}`}>
+    <ul className="mt-1.5 space-y-2 text-sm text-equine-inkMuted" data-testid={`correction-requests-${row.id}`}>
       {items.map((request) => <StaffRequest key={request.id} request={request} row={row} kind={kind} fields={fields}
         replacements={replacements} onSaved={saved} />)}
     </ul>

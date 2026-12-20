@@ -92,20 +92,20 @@ export default function WeightTrends() {
       />
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading trends…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading trends…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Weight trends unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <Activity strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No measurements yet</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add a weight or body-condition entry to start the trend line.</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Add a weight or body-condition entry to start the trend line.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="weight-trends-empty-add">
             <Plus className="w-4 h-4" /> Add first entry
           </button>
@@ -118,8 +118,8 @@ export default function WeightTrends() {
                 key={horse}
                 type="button"
                 onClick={() => setSelectedHorse(horse)}
-                className={`px-3 py-2 rounded-full text-[12px] border whitespace-nowrap ${
-                  selectedHorse === horse ? "bg-equine-navy text-white border-equine-navy" : "bg-equine-soft text-equine-inkMuted border-equine-hairline hover:text-equine-ink"
+                className={`px-3 py-2 rounded-full text-sm border whitespace-nowrap ${
+                  selectedHorse === horse ? "bg-equine-chosen text-white border-equine-chosen" : "bg-equine-soft text-equine-inkMuted border-equine-hairline hover:text-equine-ink"
                 }`}
                 data-testid={`weight-filter-${horse.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
               >
@@ -134,7 +134,7 @@ export default function WeightTrends() {
                 <div className="flex items-start justify-between gap-3 mb-4">
                   <div>
                     <div className="font-display text-2xl text-equine-ink leading-none">{horse}</div>
-                    <div className="text-[12px] text-equine-inkMuted mt-1">{rows.length} measurement{rows.length === 1 ? "" : "s"}</div>
+                    <div className="text-sm text-equine-inkMuted mt-1">{rows.length} measurement{rows.length === 1 ? "" : "s"}</div>
                   </div>
                   <StatusPill tone="info">{latestByDate(rows)[0]?.data?.body_condition || "—"} BCS</StatusPill>
                 </div>
@@ -152,14 +152,14 @@ export default function WeightTrends() {
                     <div className="flex flex-col lg:flex-row lg:items-center gap-3">
                       <div className="flex-1 min-w-0">
                         <div className="font-display text-2xl text-equine-ink leading-none">{data.horse_name}</div>
-                        <div className="text-[12.5px] text-equine-inkMuted mt-1">{fmtDate(data.recorded_at)}</div>
-                        {data.notes && <div className="mt-2 text-[13px] text-equine-inkMuted">{data.notes}</div>}
+                        <div className="text-sm text-equine-inkMuted mt-1">{fmtDate(data.recorded_at)}</div>
+                        {data.notes && <div className="mt-2 text-sm text-equine-inkMuted">{data.notes}</div>}
                       </div>
                       <div className="grid grid-cols-2 gap-3 min-w-[220px]">
                         <Metric label="Weight" value={data.weight_lbs ? `${data.weight_lbs} lb` : "—"} />
                         <Metric label="Body condition" value={data.body_condition ?? "—"} />
                       </div>
-                      <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink lg:ml-2">
+                      <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink lg:ml-2">
                         Archive
                       </button>
                     </div>
@@ -202,7 +202,7 @@ const TrendChart = ({ rows }) => {
     .sort((a, b) => String(a.date).localeCompare(String(b.date)));
 
   if (points.length < 2) {
-    return <div className="h-28 rounded-xl bg-equine-soft border border-equine-hairline flex items-center justify-center text-[12px] text-equine-inkMuted">Add another weight entry for a trend line.</div>;
+    return <div className="h-28 rounded-xl bg-equine-soft border border-equine-hairline flex items-center justify-center text-sm text-equine-inkMuted">Add another weight entry for a trend line.</div>;
   }
 
   const weights = points.map((p) => p.weight);
@@ -216,6 +216,7 @@ const TrendChart = ({ rows }) => {
   }).join(" ");
 
   return (
+    <div className="relative">
     <svg viewBox="0 0 300 112" className="w-full h-28 rounded-xl bg-equine-soft border border-equine-hairline" role="img" aria-label="Weight trend">
       <line x1="12" y1="96" x2="288" y2="96" stroke="#E0DCEC" strokeWidth="1" />
       <line x1="12" y1="24" x2="288" y2="24" stroke="#E0DCEC" strokeWidth="1" />
@@ -224,8 +225,9 @@ const TrendChart = ({ rows }) => {
         const [x, y] = pair.split(",");
         return <circle key={pair} cx={x} cy={y} r={4} fill={i === coords.split(" ").length - 1 ? "#6E5A99" : "#A7B7E7"} />;
       })}
-      <text x="12" y="14" fontSize="10" fill="#666674">{max} lb</text>
-      <text x="12" y="108" fontSize="10" fill="#666674">{min} lb</text>
     </svg>
+    <span className="absolute left-3 top-0 text-sm leading-6 text-equine-inkMuted">{max} lb</span>
+    <span className="absolute left-3 bottom-0 text-sm leading-none text-equine-inkMuted">{min} lb</span>
+    </div>
   );
 };

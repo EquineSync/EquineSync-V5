@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
 from typing import Literal
 from pymongo.errors import DuplicateKeyError
-from core.tenancy import resolve_barn_id, make_require_active_facility
+from core.tenancy import resolve_barn_id, make_require_active_facility, require_active_facility_to_write
 from core.active_barn import apply_active_barn
 from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES, can
 from core.ai_minor_names import INTAKE_REDACTED
@@ -55,6 +55,41 @@ def digest(value):
 
 def fail(code, message, status=409):
     raise HTTPException(status, {"code": code, "message": message})
+
+
+def refusal_code(exc, default):
+    """A refusal's code for the command's receipt: a dict detail's own, or the code a refusal whose words are a plain
+    string carries in its header (the free period's read-only refusal, core/paywall_gate.REFUSAL_CODE_HEADER). Read
+    from the detail alone, that refusal took the generic default, and the receipt hid why the command was refused."""
+    if isinstance(exc, HTTPException):
+        if isinstance(exc.detail, dict):
+            return exc.detail.get("code")
+        from core import paywall_gate
+        code = (exc.headers or {}).get(paywall_gate.REFUSAL_CODE_HEADER)
+        if code:
+            return code
+    return default
+
+
+class ReadOnlyRejection(Exception):
+    """A command this request saw rejected because the workspace is read-only after its free period: the route answers
+    the free period's 403 (its words, its code in X-Refusal-Code) with the receipt and the workflow beside them, so the
+    client reads a known rejection, nothing written, not an unknown outcome."""
+
+    def __init__(self, result):
+        super().__init__("free_period_read_only")
+        self.result = result
+
+
+class PreWriteRefusal(Exception):
+    """An official save's own recheck of its actor refused it: raised before the save writes anything, so the
+    confirmation is settled as rejected. Before, the bare refusal reached apply_plan's catch-all, which stops without
+    settling: the confirmation stayed running and its unit pending, and the same request sent again could not resume
+    it."""
+
+    def __init__(self, refusal):
+        super().__init__(str(refusal))
+        self.refusal = refusal
 
 
 class Strict(BaseModel):
@@ -187,9 +222,13 @@ async def current_actor(db, user, *, lane=None, session=None, background=False):
     fresh["barn_id"] = resolve_barn_id(fresh)
     await apply_active_barn(db, fresh, resolve_barn_id(user))
     policy()._require_ai_draft_role(fresh)
-    await make_require_active_facility(db, lambda: None)(fresh)
     if lane:
+        # An official save: the recheck is a write's, so a workspace read-only after its free period is refused
+        # here as the gate refuses a write it can see (free period slice 1b's follow-up). Otherwise the gate as before.
+        await require_active_facility_to_write(db, fresh)
         policy()._require_ai_official_save_role(fresh, lane)
+    else:
+        await make_require_active_facility(db, lambda: None)(fresh)
     return fresh
 
 
@@ -741,12 +780,7 @@ class Coordinator:
                 c.update(
                     state="rejected",
                     outcomes=[],
-                    error_code=(
-                        exc.detail.get("code")
-                        if isinstance(exc, HTTPException)
-                        and isinstance(exc.detail, dict)
-                        else "workflow_input_rejected"
-                    ),
+                    error_code=refusal_code(exc, "workflow_input_rejected"),
                 )
             w["command_count"] += 1
             await self.persist(w, session)
@@ -758,7 +792,17 @@ class Coordinator:
             await self.generate(workflow_id, c, request, user)
         elif fresh and c["state"] == "running" and action == "confirm":
             await self.apply_plan(workflow_id, c, user)
-        return await self.response(workflow_id, user, c)
+        result = await self.response(workflow_id, user, c)
+        from core import paywall_gate
+        if fresh and (result.get("command") or {}).get("state") == "rejected" and (
+                result["command"].get("error_code") == paywall_gate.FREE_PERIOD_READ_ONLY):
+            # Refused, nothing written, because the workspace is read-only after its free period: answered as every
+            # other write there is (403, its words, its code in X-Refusal-Code), with the receipt. A 200 hid the
+            # refusal behind a generic receipt. Only the request that ran the command answers 403: the same request
+            # sent again answers its stored receipt, as any replay does: by then the workspace may be paid for, and a
+            # 403 would tell it again that it is read-only.
+            raise ReadOnlyRejection(result)
+        return result
 
     async def validate_unit(self, w, u, user, session):
         await current_actor(self.db, user, lane=u["lane"], session=session)
@@ -1345,18 +1389,12 @@ class Coordinator:
                     )
                     await self.finish_plan(w, command, session)
                     return False
-                try:
-                    self.expect(u, selected["expected_unit_version"])
-                    job, sha = await self.validate_unit(w, u, user, session)
-                except HTTPException as exc:
+
+                async def refused(exc):
                     u["state"] = "conflict"
                     bump(u)
                     command["state"] = "partial" if command["outcomes"] else "rejected"
-                    command["error_code"] = (
-                        exc.detail.get("code")
-                        if isinstance(exc.detail, dict)
-                        else "workflow_unit_rejected"
-                    )
+                    command["error_code"] = refusal_code(exc, "workflow_unit_rejected")
                     command["outcomes"].append(
                         {
                             "unit_id": u["id"],
@@ -1366,7 +1404,18 @@ class Coordinator:
                     )
                     await self.finish_plan(w, command, session)
                     return False
-                receipt = await self.write_unit(w, u, job, sha, command, user, session)
+
+                try:
+                    self.expect(u, selected["expected_unit_version"])
+                    job, sha = await self.validate_unit(w, u, user, session)
+                except HTTPException as exc:
+                    return await refused(exc)
+                try:
+                    receipt = await self.write_unit(w, u, job, sha, command, user, session)
+                except PreWriteRefusal as pre_write:
+                    # The save's own recheck refused it (the free period ended after validation, say) before it wrote
+                    # anything: settled as a refusal at validation is, not left running.
+                    return await refused(pre_write.refusal)
                 u.update(state=receipt["state"], receipt=receipt)
                 bump(u)
                 command["outcomes"].append(
@@ -1406,7 +1455,10 @@ class Coordinator:
         await self.db[COMMANDS].replace_one({"_id": c["_id"]}, c, session=session)
 
     async def write_unit(self, w, u, job, source_hash, command, user, session):
-        user = await current_actor(self.db, user, lane=u["lane"], session=session)
+        try:
+            user = await current_actor(self.db, user, lane=u["lane"], session=session)
+        except HTTPException as refusal:
+            raise PreWriteRefusal(refusal) from refusal   # its first step, so nothing is written yet
         p = policy()
         item = u["fields"]
         lane = u["lane"]

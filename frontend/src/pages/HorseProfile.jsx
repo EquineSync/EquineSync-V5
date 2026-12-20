@@ -40,7 +40,7 @@ import HorseVisitPrepPanel, { mayAnswerVisitPrep } from "../components/HorseVisi
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 import TrainingWeekPanel from "../components/TrainingWeekPanel";
 import RiderRideEntriesPanel from "../components/RiderRideEntriesPanel";
-import MedicationOrderEntry from "../components/MedicationOrderEntry";
+import MedicationOrderEntry, { withOrder } from "../components/MedicationOrderEntry";
 import { CorrectionActions, CorrectionHistory, CorrectionLabel, INJURY_FIELDS, REMOVED_LINE, VET_FIELDS, isRemoved } from "../components/ClinicalCorrection";
 import { RowCorrectionRequests, StaffCorrectionRequestsProvider } from "../components/ClinicalCorrectionRequests";
 
@@ -197,9 +197,9 @@ function HorseProfileBody({id,user}) {
               {/* Founder C66 (b): management sees that this horse still needs an owner. */}
               {seesOwnerNeeded(user) && ownerNeeded(horse)
                 && <span data-testid="horse-owner-needed-pill"><StatusPill tone="warning">owner needed</StatusPill></span>}
-              {/* FF-18-R009: where the horse is lives on the facility board. */}
+              {/* FF-18-R009: where the horse is lives on the Barn Board. */}
               {ROLE_GROUPS.locationBoard.includes(user?.role)
-                ? <Link to="/barn-locations" data-testid="horse-location-link" title="Open the facility board"><StatusPill tone="neutral">{horse.stall || "Location"}</StatusPill></Link>
+                ? <Link to="/barn-locations" data-testid="horse-location-link" title="Open the Barn Board"><StatusPill tone="neutral">{horse.stall || "Location"}</StatusPill></Link>
                 : <StatusPill tone="neutral">{horse.stall}</StatusPill>}
               {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">Behavior: {String(f).replace(/_/g, " ")}</StatusPill>)}
             </div>
@@ -250,7 +250,7 @@ function HorseProfileBody({id,user}) {
                 ref={tab === t ? chosenTab : undefined}
                 onClick={() => chooseTab(t)}
                 data-testid={`tab-${t.toLowerCase()}`}
-                className={`shrink-0 px-4 py-3 rounded-lg text-[13px] tracking-wide transition-all tap-44 whitespace-nowrap ${tab === t ? "bg-equine-steel/30 text-equine-ivory border border-equine-steel/40" : "text-equine-inkMuted hover:bg-equine-soft hover:text-equine-ivory"}`}
+                className={`shrink-0 px-4 py-3 rounded-lg text-sm tracking-wide transition-all tap-44 whitespace-nowrap ${tab === t ? "bg-equine-steel/30 text-equine-ivory border border-equine-steel/40" : "text-equine-inkMuted hover:bg-equine-soft hover:text-equine-ivory"}`}
               >{t}</button>
             ))}
           </div>
@@ -262,14 +262,14 @@ function HorseProfileBody({id,user}) {
 
       {tabRefused && (
         <Card hover={false} className="mb-4 flex items-center gap-3 flex-wrap" data-testid="horse-tab-unavailable">
-          <div role="status" className="text-[13px] text-equine-inkMuted">That part of this horse's page isn't available to you.</div>
+          <div role="status" className="text-sm text-equine-inkMuted">That part of this horse's page isn't available to you.</div>
           <button type="button" className="btn-secondary min-h-[44px]" onClick={() => chooseTab("Overview")}
             data-testid="horse-tab-unavailable-overview">Show the overview</button>
         </Card>
       )}
       {tabFailed && (
         <Card hover={false} className="mb-4 flex items-center gap-3 flex-wrap" data-testid="horse-tab-failed">
-          <div role="alert" className="text-[13px] text-equine-inkMuted">That part of this horse's page couldn't be loaded.</div>
+          <div role="alert" className="text-sm text-equine-inkMuted">That part of this horse's page couldn't be loaded.</div>
           <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setTrainerAttempt((n) => n + 1)}
             data-testid="horse-tab-failed-retry">Try again</button>
         </Card>
@@ -290,17 +290,17 @@ function HorseProfileBody({id,user}) {
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* G1 WS-E (ES-FEAT-CARE-007): stall rest with reason, restrictions and review date */}
           <StallRestPanel key={id} horseId={id} canManage={can(user, "stall_rest:manage")} className="md:col-span-2" />
-          <Card><h3 className="font-display text-2xl mb-3">Feed Plan</h3><p className="text-equine-silver/80 text-[14px] leading-relaxed">{horse.feed_plan}</p></Card>
+          <Card><h3 className="font-display text-2xl mb-3">Feed Plan</h3><p className="text-equine-silver/80 text-[15px] leading-relaxed">{horse.feed_plan}</p></Card>
           <Card><h3 className="font-display text-2xl mb-3">Recent Wellness</h3>
             <ListBody items={wellness?.slice(0, 3)} failed={failedLists.wellness} onRetry={retry} render={(w) => (
-              <div className="py-2 hairline flex justify-between text-[14px]"><span>{fmtDate(w.created_at)}</span><StatusPill tone={w.status === "normal" ? "success" : w.status === "watch" ? "warning" : "critical"}>{w.status}</StatusPill></div>
+              <div className="py-2 hairline flex justify-between text-[15px]"><span>{fmtDate(w.created_at)}</span><StatusPill tone={w.status === "normal" ? "success" : w.status === "watch" ? "warning" : "critical"}>{w.status}</StatusPill></div>
             )} />
           </Card>
         </div>
       )}
       {/* C54 quick entry: offered only where the server says this person may order for this horse. */}
       {tab === "Medications" && <MedicationOrderEntry key={id} horseId={horse.id || id} requestConfig={requestConfig}
-        onCreated={(order) => setMeds((m) => [order, ...(m || [])])} />}
+        onCreated={(order) => setMeds((m) => withOrder(m, order))} />}
       {tab === "Medications" && <List items={meds} failed={failedLists.meds} onRetry={retry} render={(m) => <Row title={m.name} sub={[m.dosage, m.frequency, m.route].filter(Boolean).join(" · ")} right={m.prescribing_vet} />} />}
       {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
       {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}
@@ -354,7 +354,7 @@ function HorseProfileBody({id,user}) {
 const Mini = ({ label, value, accent, small }) => (
   <div>
     <div className="label-eyebrow">{label}</div>
-    <div className={`mt-2 ${small ? "text-[14px] text-equine-silver" : "font-display text-3xl text-equine-ivory"} ${accent === "sage" ? "text-equine-ink" : ""}`}>{value}</div>
+    <div className={`mt-2 ${small ? "text-[15px] text-equine-silver" : "font-display text-3xl text-equine-ivory"} ${accent === "sage" ? "text-equine-ink" : ""}`}>{value}</div>
   </div>
 );
 
@@ -362,10 +362,10 @@ const Row = ({ title, sub, right, children }) => (
   <div className="py-4 hairline">
     <div className="flex items-center justify-between gap-4">
       <div className="flex-1 min-w-0">
-        <div className="text-equine-ivory text-[14.5px]">{title}</div>
-        <div className="text-equine-inkMuted text-[12.5px] mt-0.5 truncate">{sub}</div>
+        <div className="text-equine-ivory text-[15px]">{title}</div>
+        <div className="text-equine-inkMuted text-sm mt-0.5 truncate">{sub}</div>
       </div>
-      <div className="text-equine-silver/80 text-[13px]">{right}</div>
+      <div className="text-equine-silver/80 text-sm">{right}</div>
     </div>
     {children}
   </div>

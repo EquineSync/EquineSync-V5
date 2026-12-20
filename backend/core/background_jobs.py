@@ -164,8 +164,9 @@ JOBS: Tuple[JobSpec, ...] = (
             "Finishes removing a deleted account's tack list, recurring orders and saved report settings, and "
             "revoking its Gmail connection, when the deletion's own step failed (FF-43-R002: the deletion preview "
             "promises it). It also closes a deleted provider's licence checks the deletion could not (board #1708), "
-            "and clears a deleted person from an interest in a barn's opening linked to them meanwhile and from the "
-            "requests they made to a provider or a barn, withdrawing one still waiting.",
+            "and clears a deleted person from an interest in a barn's opening linked to them meanwhile, from the "
+            "requests they made to a provider or a barn, withdrawing one still waiting, and their details, with a "
+            "child's, from the profile they filled in for their role.",
             "Identity owner", (DATA_DELETE, DATA_WRITE, PROVIDER_CALL), "hourly after an 11 min warm-up"),
     JobSpec("provider_credential_queue_notices", "_provider_credential_queue_notice_loop",
             "DISABLE_PROVIDER_CREDENTIAL_QUEUE_NOTICES", True,
@@ -230,6 +231,7 @@ PROVIDER_CREDENTIALS: Tuple[Tuple[str, str], ...] = (
     ("TWILIO_API_KEY_SECRET", OUTBOUND_MESSAGE),
     ("FCM_SERVICE_ACCOUNT_FILE", OUTBOUND_MESSAGE),
     ("OPENAI_API_KEY", PROVIDER_CALL),
+    ("ANTHROPIC_API_KEY", PROVIDER_CALL),   # the in-app AI assistant (core/assistant/provider), with AI_FEATURES
     ("GOOGLE_INBOX_CLIENT_SECRET", PROVIDER_CALL),
     ("ATTIO_API_KEY", PROVIDER_CALL),
 )

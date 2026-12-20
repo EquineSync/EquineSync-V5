@@ -4,7 +4,7 @@
 // version of either document is one change here and two there: the constant,
 // and the new date appended to its PUBLISHED_* list, keeping the earlier ones.
 export const TERMS_VERSION = "2026-09-14";
-export const PRIVACY_VERSION = "2026-12-15";
+export const PRIVACY_VERSION = "2026-12-17";
 
 // Draft status: the text is engineering's draft pending legal review. Both
 // pages say so on screen until the founder records legal approval and

@@ -51,17 +51,17 @@ export const UpcomingCareCard = ({
         </div>
       </div>
       {checkedAt && (
-        <p className="text-[12.5px] text-equine-inkMuted mb-2">
+        <p className="text-sm text-equine-inkMuted mb-2">
           Visits last checked: <time dateTime={checkedAt.toISOString()}>{checkedAt.toLocaleString()}</time>
         </p>
       )}
       <div role="status">
         {loading ? (
-          <p className="text-[12.5px] text-equine-inkMuted py-3">
+          <p className="text-sm text-equine-inkMuted py-3">
             Checking upcoming visits…{checkedAt && " Showing last successful visit data while checking."}
           </p>
         ) : failed ? (
-          <p className="text-[12.5px] text-equine-inkMuted py-3">
+          <p className="text-sm text-equine-inkMuted py-3">
             {checkedAt
               ? "Couldn't refresh upcoming visits. Last successful visit data may be out of date."
               : "Upcoming visits unavailable. We couldn't load scheduled care."}
@@ -74,20 +74,20 @@ export const UpcomingCareCard = ({
         </button>
       )}
       {!loading && !failed && checkedAt && items.length === 0 && (
-        <div className="text-[12.5px] text-equine-inkMuted py-3 leading-relaxed">
+        <div className="text-sm text-equine-inkMuted py-3 leading-relaxed">
           No overdue vet, farrier or rehab visits, and none in the next 7 days. A quiet stretch.
         </div>
       )}
       {items.length > 0 && (
         <ul className="space-y-2.5">
           {items.map((t) => (
-            <li key={t.id} data-testid={`care-visit-${t.id}`} className="flex items-start gap-3 text-[13px]">
-              <span className="uppercase tracking-[0.18em] text-[10px] text-equine-ink mt-0.5 w-14 flex-shrink-0">
+            <li key={t.id} data-testid={`care-visit-${t.id}`} className="flex items-start gap-3 text-sm">
+              <span className="uppercase tracking-[0.06em] text-sm text-equine-ink w-20 break-words flex-shrink-0">
                 {t.category}
               </span>
               <div className="flex-1 min-w-0">
-                <div className="text-equine-ivory truncate">{t.title}</div>
-                <div className="text-equine-inkMuted text-[11.5px] truncate">
+                <div className="text-equine-ivory break-words">{t.title}</div>
+                <div className="text-equine-inkMuted text-sm truncate">
                   {fmtDay(t.scheduled_at)}
                 </div>
                 {/* FF-01-R003 (AC003): each visit's own due state, in words; the task engine decides it. */}
@@ -102,7 +102,7 @@ export const UpcomingCareCard = ({
         </ul>
       )}
       {items.length > 0 && more > 0 && (
-        <p className="text-[12.5px] text-equine-inkMuted mt-3" data-testid="care-visits-more">
+        <p className="text-sm text-equine-inkMuted mt-3" data-testid="care-visits-more">
           and {more} more open {more === 1 ? "visit" : "visits"}
         </p>
       )}

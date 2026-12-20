@@ -25,12 +25,12 @@ export default function MonitoringProof() {
     <main className="min-h-screen bg-equinesync-frost text-equinesync-graphite flex items-center justify-center p-6">
       <section className="w-full max-w-xl bg-white border border-equinesync-graphite/10 rounded-xl p-6 space-y-4">
         <div>
-          <p className="text-[11px] uppercase tracking-[0.28em] text-equinesync-graphite/55">
+          <p className="text-sm uppercase tracking-[0.06em] text-equinesync-graphite/55">
             <span className="normal-case">EquineSync</span> Monitoring
           </p>
           <h1 className="font-display text-3xl font-medium mt-2">Proof Event</h1>
         </div>
-        <dl className="grid gap-2 text-[13px]">
+        <dl className="grid gap-2 text-sm">
           <div className="flex justify-between gap-4">
             <dt>Sentry SDK</dt>
             <dd data-testid="monitoring-proof-sentry-enabled">{sentryEnabled ? "enabled" : "disabled"}</dd>
@@ -49,13 +49,13 @@ export default function MonitoringProof() {
           disabled={!canSend}
           onClick={sendProof}
           data-testid="monitoring-proof-send"
-          className="px-4 py-2 rounded-lg bg-equinesync-graphite text-white text-[13px] disabled:opacity-45 disabled:cursor-not-allowed"
+          className="px-4 py-2 rounded-lg bg-equinesync-graphite text-white text-sm disabled:opacity-45 disabled:cursor-not-allowed"
         >
           Send Proof Event
         </button>
         {result && (
           <div
-            className="rounded-lg border border-equinesync-graphite/10 bg-equinesync-frost p-3 text-[13px]"
+            className="rounded-lg border border-equinesync-graphite/10 bg-equinesync-frost p-3 text-sm"
             data-testid="monitoring-proof-result"
           >
             {result.sent ? `sent proof_hash=${result.proofHash}` : `not sent: ${result.reason}`}

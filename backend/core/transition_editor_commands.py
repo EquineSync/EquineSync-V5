@@ -6,6 +6,8 @@ from core import recovery_transition_editors as recovery
 from core.editor_commands import identity,receipt_view,validate_projection
 
 CURRENT=ContextVar('transition_editor_request',default=None)
+# The most rows one exact removal takes (delete_many). A caller that must check first counts with the same query.
+REMOVAL_LIMIT=5000
 COMMAND_CONTEXT=ContextVar('transition_command_context',default=None)
 
 async def update_one(db,collection,query,updates,**kwargs):
@@ -62,8 +64,8 @@ async def delete_many(db,collection,query):
     if not CURRENT.get():return await db[collection].delete_many(query)
     # Bind deletions to the exact records selected now; changed/new rows cannot
     # be swept up by a previously prepared deletion operation.
-    rows=await db[collection].find(query).to_list(5001)
-    if len(rows)>5000:raise HTTPException(409,'This removal requires a bounded review.')
+    rows=await db[collection].find(query).to_list(REMOVAL_LIMIT+1)
+    if len(rows)>REMOVAL_LIMIT:raise HTTPException(409,'This removal requires a bounded review.')
     if not rows:
         from pymongo.results import DeleteResult
         return DeleteResult({'n':0},True)
@@ -148,7 +150,10 @@ def register_barn(router,db,get_current_user,namespace):
                 if name=='barn_create':return {'id':result['barn']['id'],'role':result['role'],'status':'created'}
                 return {'id':result['id'],'status':result['status']}
             finally:CURRENT.reset(token);COMMAND_CONTEXT.reset(context_token)
-        ce.register(router,db,actor_user if name=='barn_create' else get_current_user,name,action,execute,validator=validate,project_result=lambda row:row,reconcile=lambda user,context,claim: reconcile(db,user,context,claim))
+        ce.register(router,db,actor_user if name=='barn_create' else get_current_user,name,action,execute,validator=validate,project_result=lambda row:row,reconcile=lambda user,context,claim: reconcile(db,user,context,claim),
+                    # Barn creation is claimed under the person's private workspace, not the barn the page names, and the
+                    # list below would show a withdrawn one as a creation still awaiting confirmation.
+                    withdrawable=name!='barn_create')
     # The original actor can find the exact creation receipt after changing
     # facility. This exposes acknowledgements only, never the old private draft.
     @router.get('/barn-access/creation-receipts')

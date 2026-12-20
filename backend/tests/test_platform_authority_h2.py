@@ -217,10 +217,10 @@ def _refusal(key: str, step: Optional[str], on: bool, user: Optional[Dict[str, A
         return 403, "Platform role required: " + ", ".join(sorted(allowed))
     if kind.startswith("alias"):
         adapter = ADAPTER_ROLES[key.split("/")[3]]
-        if role not in adapter:  # the adapter's own gate, before anything else
-            return 403, "Platform role required: " + ", ".join(sorted(adapter))
-        # Past the adapter, the command's own checks run before any claim: their refusals come back wrapped.
-        if on:
+        # The adapter's own gate, then the command's own checks, all run before any claim: a refusal comes back wrapped.
+        if role not in adapter:
+            message = "Platform role required: " + ", ".join(sorted(adapter))
+        elif on:
             message = "Platform role required: super_admin"
         else:
             message = f"Your platform role cannot {_action(key)} users."

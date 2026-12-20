@@ -46,6 +46,8 @@ INDEX_BLOCKS = (
     "minor_safety",         # Build-Next-5A minor-safety / guardian safeguarding indexes
     "barn_id_backfill",     # Phase 4A/4B-7 barn_id stamp on legacy + null documents
     "billing_dedup",        # Phase 9B-2 recurring-invoice partial unique index
+    "notification_ids",     # a notice written once by a fixed id is one row (notifications.id is unique)
+    "barn_ids",             # a barn or person's workspace is one row (barns.id is unique)
     "stripe_id_uniqueness", # Phase 15.B / 15R-C unique indexes on Stripe-keyed collections
     "horse_ledger",         # HorseOps-1A ledger indexes
     "estimate_review",      # FF-36-R001 event estimate review indexes

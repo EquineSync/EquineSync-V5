@@ -346,13 +346,13 @@ export default function HealthCareLogs() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading health care logs...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading health care logs...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Health care logs unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : (
@@ -513,13 +513,13 @@ const LogColumn = ({ title, icon: Icon, records, emptyText, onAdd, render }) => 
         <Icon className="w-4 h-4 text-equine-lilac" />
         <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
       </div>
-      <button type="button" onClick={onAdd} className="btn-secondary text-[12px] py-2 px-4">
+      <button type="button" onClick={onAdd} className="btn-secondary text-sm py-2 px-4">
         Add
       </button>
     </div>
     <div className="space-y-3">
       {records.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
+        <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-sm text-equine-inkMuted">
           {emptyText}
         </div>
       ) : records.map(render)}
@@ -533,21 +533,21 @@ const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary
     <div className="flex items-start justify-between gap-3 mb-2">
       <div className="min-w-0">
         <div className="font-display text-xl text-equine-ink truncate">{title}</div>
-        <div className="text-[12.5px] text-equine-inkMuted">{subtitle}</div>
+        <div className="text-sm text-equine-inkMuted">{subtitle}</div>
       </div>
       <div className="flex flex-wrap justify-end gap-1.5">
         {urgent && <StatusPill tone="urgent">urgent</StatusPill>}
         <StatusPill tone={tone || STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
       </div>
     </div>
-    <div className="text-[12px] text-equine-inkMuted">{meta}</div>
-    {notes && <div className="text-[13px] text-equine-inkMuted mt-2">{notes}</div>}
+    <div className="text-sm text-equine-inkMuted">{meta}</div>
+    {notes && <div className="text-sm text-equine-inkMuted mt-2">{notes}</div>}
     {extra}
     {conflict && <ChangedSinceOpened {...conflict} />}
     {held && <NotConfirmed {...held} busy={busy} />}
     <div className="hairline mt-3 pt-3 flex items-center gap-2">
-      {onPrimary && <button type="button" onClick={onPrimary} disabled={busy} className="btn-primary text-[12px] py-2 px-4 disabled:opacity-50">{primaryLabel}</button>}
-      <button type="button" onClick={onArchive} disabled={busy} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink disabled:opacity-50">Archive</button>
+      {onPrimary && <button type="button" onClick={onPrimary} disabled={busy} className="btn-primary text-sm py-2 px-4 disabled:opacity-50">{primaryLabel}</button>}
+      <button type="button" onClick={onArchive} disabled={busy} className="ml-auto text-sm text-equine-clay hover:text-equine-ink disabled:opacity-50">Archive</button>
     </div>
   </div>
 );
@@ -555,7 +555,7 @@ const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary
 // FF-10-R010: the answer to a write was lost on its way back. Check again sends the same write under the same request
 // id: the server answers it as the first if it was saved, and saves it if it was not.
 const NotConfirmed = ({ onCheck, busy }) => (
-  <div role="status" className="mt-3 flex items-start gap-2 rounded-lg border border-equine-hairline bg-white p-3 text-[12.5px] text-equine-ink">
+  <div role="status" className="mt-3 flex items-start gap-2 rounded-lg border border-equine-hairline bg-white p-3 text-sm text-equine-ink">
     <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-equine-clay" aria-hidden="true" />
     <div className="min-w-0 flex-1">
       Not confirmed. The connection dropped before the answer came back, so this change may already be saved. Check again
@@ -567,7 +567,7 @@ const NotConfirmed = ({ onCheck, busy }) => (
 
 // FF-10-R010: stays on the row until the person acts on the entry again or dismisses it.
 const ChangedSinceOpened = ({ fields, onDismiss }) => (
-  <div role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-equine-hairline bg-white p-3 text-[12.5px] text-equine-ink">
+  <div role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-equine-hairline bg-white p-3 text-sm text-equine-ink">
     <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-equine-clay" aria-hidden="true" />
     <div className="min-w-0 flex-1">
       This entry was changed after you opened it, so your change was not saved.
@@ -592,7 +592,7 @@ const DoseCorrections = ({ record }) => {
   const corrections = Array.isArray(record.corrections) ? record.corrections : [];
   if (corrections.length === 0) return null;
   return (
-    <div className="mt-2 text-[12.5px] text-equine-inkMuted" data-testid={`dose-corrections-${record.id}`}>
+    <div className="mt-2 text-sm text-equine-inkMuted" data-testid={`dose-corrections-${record.id}`}>
       <span>Corrected {corrections.length === 1 ? "once" : `${corrections.length} times`}</span>
       <button type="button" className="ml-2 underline min-h-11 sm:min-h-0" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
         {open ? "Hide changes" : "Show changes"}
@@ -624,17 +624,17 @@ const CorrectionReason = ({ recordId, onSubmit, onCancel, question = "Why is thi
   };
   return (
     <form onSubmit={submit} className="mt-3 space-y-2" data-testid={`dose-correction-form-${recordId}`}>
-      <label className="block text-[12px] text-equine-ink">
+      <label className="block text-sm text-equine-ink">
         {question}
         <input value={reason} maxLength={500} disabled={busy} onChange={(e) => setReason(e.target.value)}
           className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
       </label>
-      <p className="text-[12px] text-equine-inkMuted">{note}</p>
+      <p className="text-sm text-equine-inkMuted">{note}</p>
       <div className="flex gap-2">
-        <button className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-50" disabled={busy || !reason.trim()}>
+        <button className="btn-primary text-sm !py-1.5 !px-3 disabled:opacity-50" disabled={busy || !reason.trim()}>
           {action}
         </button>
-        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy} onClick={onCancel}>Cancel</button>
+        <button type="button" className="btn-secondary text-sm !py-1.5 !px-3" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>
     </form>
   );

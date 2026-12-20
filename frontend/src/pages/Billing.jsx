@@ -23,6 +23,7 @@ import AiInvoiceDraftPanel from "../components/AiInvoiceDraftPanel";
 import { invoiceDraftSubtotal, validateInvoiceDraftLine } from "../lib/invoiceDraftLines";
 import { invoiceFinancialProjection, invoiceMoney, recordedPaymentSummary } from "../lib/invoiceFinancialProjection";
 import { useAuth } from "../context/AuthContext";
+import { useLook } from "../lib/looks";
 import { isMinorAccount } from "../lib/billingAccess";
 import InvoiceDraftAttachments from "../components/InvoiceDraftAttachments";
 import InvoiceAttachments, { InvoiceAttachmentReview, invoiceAttachmentList } from "../components/InvoiceAttachments";
@@ -50,7 +51,7 @@ const outstandingSummary = (invoices, { requireAging = false } = {}) => invoices
 
 function OutstandingBalance({ summary, testId }) {
   return <div data-testid={testId}>
-    {summary.reviewCount ? <><span>{summary.agingReviewCount ? "Overdue status unavailable" : "Needs review"}</span><div className="text-[12px] font-sans text-equine-inkMuted">{summary.reviewCount} invoice{summary.reviewCount === 1 ? "" : "s"} need{summary.reviewCount === 1 ? "s" : ""} review{summary.cents > 0 ? ` · Verified remaining ${invoiceMoney(summary.cents)}` : ""}</div></> : invoiceMoney(summary.cents)}
+    {summary.reviewCount ? <><span>{summary.agingReviewCount ? "Overdue status unavailable" : "Needs review"}</span><div className="text-sm font-sans text-equine-inkMuted">{summary.reviewCount} invoice{summary.reviewCount === 1 ? "" : "s"} need{summary.reviewCount === 1 ? "s" : ""} review{summary.cents > 0 ? ` · Verified remaining ${invoiceMoney(summary.cents)}` : ""}</div></> : invoiceMoney(summary.cents)}
   </div>;
 }
 
@@ -196,50 +197,50 @@ function InvoiceRow({ inv, onSend, onRecover, pendingRequest, sending, onChanged
           <ChevronDown strokeWidth={1.5} className={`w-4 h-4 mt-1 shrink-0 text-equine-inkMuted transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
           <div className="flex-1 min-w-0">
             <div className="text-equine-ink truncate">
-              <span className="text-equine-inkMuted text-[12.5px] mr-2" data-testid={`invoice-number-${inv.id}`}>{inv.invoice_number || "—"}</span>
+              <span className="text-equine-inkMuted text-sm mr-2" data-testid={`invoice-number-${inv.id}`}>{inv.invoice_number || "—"}</span>
               {labels || "Invoice"} to {who}{horse ? ` (${horse})` : ""}
             </div>
-            <div className={`text-[11.5px] mt-0.5 ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
+            <div className={`text-sm mt-0.5 ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
               <span>{isInvoiceDate(inv.issue_date) ? `Invoice date ${fmtDate(inv.issue_date)}` : "Invoice date unavailable"}</span>
               {inv.sent_at && <> · <span>Send requested {fmtDate(inv.sent_at)}</span></>} · Due {fmtDate(inv.due_date)}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}
             </div>
           </div>
         </button>
-        <div className="font-display text-2xl text-equine-ink w-36 text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-[11.5px] font-sans text-equine-inkMuted">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
+        <div className="font-display text-2xl text-equine-ink w-36 text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-sm font-sans text-equine-inkMuted">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
         <StatusPill tone={deliveryTone(inv)}>{deliveryLabel(inv)}</StatusPill>
         {pendingRequest && (
           <button type="button" disabled={sending} onClick={() => onRecover(inv, { action: "check", requestId: pendingRequest })}
-            className="btn-secondary !py-1.5 !px-4 text-[12.5px] shrink-0 disabled:opacity-50">{sending ? "Working…" : "Check original Send receipt"}</button>
+            className="btn-secondary !py-1.5 !px-4 text-sm shrink-0 disabled:opacity-50">{sending ? "Working…" : "Check original Send receipt"}</button>
         )}
         {pendingRequest && sendable && (
           <div>
             <button type="button" disabled={sending} aria-describedby={`retry-description-${inv.id}`}
               onClick={() => onRecover(inv, { action: "retry", requestId: pendingRequest })}
-              className="btn-primary !py-1.5 !px-4 text-[12.5px] disabled:opacity-50">Retry original Send</button>
-            <p id={`retry-description-${inv.id}`} className="text-[12.5px] text-equine-inkMuted">
+              className="btn-primary !py-1.5 !px-4 text-sm disabled:opacity-50">Retry original Send</button>
+            <p id={`retry-description-${inv.id}`} className="text-sm text-equine-inkMuted">
               {inv.status === "draft" ? "Retrying may issue this invoice and notify the payer." : "Retrying may notify the payer."}
             </p>
           </div>
         )}
         {!pendingRequest && sendable && (
-          <button disabled={sending} onClick={() => onSend(inv)} data-testid={`send-${inv.id}`} className="btn-primary !py-1.5 !px-4 text-[12.5px] shrink-0 disabled:opacity-50">
+          <button disabled={sending} onClick={() => onSend(inv)} data-testid={`send-${inv.id}`} className="btn-primary !py-1.5 !px-4 text-sm shrink-0 disabled:opacity-50">
             {sending ? "Working…" : inv.sent_at ? "Send again" : "Send"}
           </button>
         )}
         {!inv.financial_ledger && inv.status !== "paid" && inv.status !== "draft" && (
-          <button onClick={() => { setOpen(true); setReviewRequest(value => value + 1); }} data-testid={`pay-${inv.id}`} className="btn-secondary !py-1.5 !px-4 text-[12.5px] shrink-0">Record payment</button>
+          <button onClick={() => { setOpen(true); setReviewRequest(value => value + 1); }} data-testid={`pay-${inv.id}`} className="btn-secondary !py-1.5 !px-4 text-sm shrink-0">Record payment</button>
         )}
       </div>
       {open && (
         <div className="pb-4 pl-7 pr-2" data-testid={`invoice-detail-${inv.id}`}>
-          {inv.last_delivery && <p className="text-[12.5px] mb-2" data-testid={`invoice-notice-${inv.id}`}>{invoiceNoticeSummary(inv.last_delivery, inv.email_delivery)}</p>}
+          {inv.last_delivery && <p className="text-sm mb-2" data-testid={`invoice-notice-${inv.id}`}>{invoiceNoticeSummary(inv.last_delivery, inv.email_delivery)}</p>}
           {inv.last_delivery?.inbox_reconciliation_available && <button type="button"
             className="btn-secondary mb-2" disabled={repairBusy} data-testid={`repair-inbox-${inv.id}`} onClick={repairInbox}>
             {repairBusy ? 'Checking in-app notice…' : 'Repair in-app notice'}
           </button>}
           {inv.last_delivery?.inbox_reconciliation_available && <p className="text-sm mb-2">Checks or creates only this original in-app notice. Email is not resent.</p>}
           {repairMessage && <p role="status" data-testid={`repair-inbox-result-${inv.id}`}>{repairMessage}</p>}
-          {inv.notes && <div className="text-[12.5px] text-equine-inkMuted mb-2">{inv.notes}</div>}
+          {inv.notes && <div className="text-sm text-equine-inkMuted mb-2">{inv.notes}</div>}
           <InvoiceLineItems invoiceId={inv.id} lines={d.lines.map((line, index) => ({ ...line, sourceLabel: inv.items[index]?.catalog_item_id ? "Catalogue item" : "No catalogue link" }))} showSources />
           <InvoiceBreakdown invoiceId={inv.id} {...d} totalLabel={inv.status === "draft" ? "Draft total" : "Original invoice total"} />
           {inv.status !== "draft" && inv.created_by_role !== "trainer" && <InvoiceTaxDetails details={inv.tax_details} />}
@@ -324,8 +325,8 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
   };
   return (
     <div className="rounded-xl border border-equine-hairline p-4 mb-4 flex flex-wrap items-center gap-3" role="dialog" ref={promptRef} tabIndex={-1} aria-labelledby={`send-date-title-${inv.id}`} data-testid={`send-date-prompt-${inv.id}`}>
-      <h2 id={`send-date-title-${inv.id}`} className="w-full text-[14px] font-medium">Review invoice {inv.invoice_number || ""} before sending</h2>
-      <div className="text-[13px] text-equine-ink flex-1 min-w-[200px]">
+      <h2 id={`send-date-title-${inv.id}`} className="w-full text-[15px] font-medium">Review invoice {inv.invoice_number || ""} before sending</h2>
+      <div className="text-sm text-equine-ink flex-1 min-w-[200px]">
         {oldDraft ? `${inv.invoice_number} is dated ${fmtDate(originalIssue)}. Change the invoice date to today, the send date?` : needsDueDate ? `${inv.invoice_number} needs a due date before sending.` : `Review invoice ${inv.invoice_number || ""} before sending.`}
       </div>
       <RecoveryStatus recovery={recovery} />
@@ -354,9 +355,9 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
           : tax?.error ? <><p role="alert">{tax.error}</p><button type="button" onClick={() => setBasisAttempt(n => n + 1)}>Retry tax review</button></>
           : <p role="status">Loading tax details…</p>}
       </div>}
-      {oldDraft && !taxRequired && <button disabled={sendDisabled} type="button" className="btn-primary text-[12.5px]" onClick={() => choose(todayIso(), dueDate || null)} data-testid={`send-date-today-${inv.id}`}>Date it today</button>}
-      <button disabled={sendDisabled} type="button" className="btn-secondary text-[12.5px]" onClick={() => choose(taxRequired ? selectedIssue : null, dueDate || null)} data-testid={`send-date-keep-${inv.id}`}>{oldDraft && !taxRequired ? `Keep ${fmtDate(inv.issue_date)}` : "Send invoice"}</button>
-      <button type="button" className="text-[12.5px] text-equine-inkMuted underline" onClick={() => recovery.guardLeave(onCancel)}>Cancel</button>
+      {oldDraft && !taxRequired && <button disabled={sendDisabled} type="button" className="btn-primary text-sm" onClick={() => choose(todayIso(), dueDate || null)} data-testid={`send-date-today-${inv.id}`}>Date it today</button>}
+      <button disabled={sendDisabled} type="button" className="btn-secondary text-sm" onClick={() => choose(taxRequired ? selectedIssue : null, dueDate || null)} data-testid={`send-date-keep-${inv.id}`}>{oldDraft && !taxRequired ? `Keep ${fmtDate(inv.issue_date)}` : "Send invoice"}</button>
+      <button type="button" className="text-sm text-equine-inkMuted underline" onClick={() => recovery.guardLeave(onCancel)}>Cancel</button>
     </div>
   );
 }
@@ -413,35 +414,35 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = t
       return false;
     } finally { setBusy(false); }
   };
-  const input = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[13px]";
+  const input = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-sm";
   return (
     <div className="relative" data-testid="quick-add">
-      <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-[12.5px]" aria-expanded={open} data-testid="quick-add-toggle">Quick add{picked.length ? ` (${picked.length})` : ""}</button>
+      <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-sm" aria-expanded={open} data-testid="quick-add-toggle">Quick add{picked.length ? ` (${picked.length})` : ""}</button>
       {open && (
         <div className="absolute z-20 mt-2 w-[min(92vw,420px)] rounded-xl border border-equine-hairline bg-equine-card shadow-lg p-3" data-testid="quick-add-menu">
           <RecoveryStatus recovery={recovery} />
           {error && <p role="alert" className="text-sm">{error}</p>}
           {pendingCreate && <p className="text-sm">Confirm this item’s creation before making another change.</p>}
-          {items.length === 0 && <div className="text-[12.5px] text-equine-inkMuted px-1 pb-2">No quick items yet. Add one below.</div>}
+          {items.length === 0 && <div className="text-sm text-equine-inkMuted px-1 pb-2">No quick items yet. Add one below.</div>}
           <ul className="max-h-56 overflow-auto" role="listbox" aria-multiselectable="true">
             {items.map((i) => (
               <li key={i.id} className="flex items-center gap-2 px-1 py-1.5">
-                <label className="flex-1 flex items-center gap-2 text-[13px] text-equine-ink cursor-pointer">
+                <label className="flex-1 flex items-center gap-2 text-sm text-equine-ink cursor-pointer">
                   <input type="checkbox" disabled={!editable} checked={picked.includes(i.id)} onChange={() => toggle(i.id)} data-testid={`quick-item-${i.id}`} />
                   <span className="flex-1">{i.description}</span>
                   <span className="text-equine-inkMuted">{money(i.unit_amount)}</span>
                 </label>
-                <button type="button" disabled={!editable} onClick={() => onDelete(i.id)} className="text-[11.5px] text-equine-inkMuted underline" aria-label={`Remove ${i.description}`}>remove</button>
+                <button type="button" disabled={!editable} onClick={() => onDelete(i.id)} className="text-sm text-equine-inkMuted underline" aria-label={`Remove ${i.description}`}>remove</button>
               </li>
             ))}
           </ul>
           <div className="flex items-center gap-2 pt-2 border-t border-equine-hairline mt-2">
             <input disabled={!editable} value={draft.description} onChange={(e) => setDraft({ ...draft, description: e.target.value })} placeholder="New quick item" className={`${input} flex-1 min-w-0`} data-testid="quick-item-new-desc" />
             <input disabled={!editable} type="text" inputMode="decimal" value={draft.unit_amount} onChange={(e) => setDraft({ ...draft, unit_amount: e.target.value })} placeholder="USD" className={`${input} w-24`} data-testid="quick-item-new-amount" />
-            <button type="button" disabled={busy || (!pendingCreate && (!parentReady || !recovery.ready))} onClick={create} className="text-[12.5px] text-equine-inkMuted underline" data-testid="quick-item-create">{pendingCreate ? "Check saved item" : "Save"}</button>
+            <button type="button" disabled={busy || (!pendingCreate && (!parentReady || !recovery.ready))} onClick={create} className="text-sm text-equine-inkMuted underline" data-testid="quick-item-create">{pendingCreate ? "Check saved item" : "Save"}</button>
           </div>
           <div className="pt-3 flex justify-end">
-            <button type="button" onClick={add} disabled={!editable || picked.length === 0} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="quick-add-selected">Add {picked.length || ""} selected</button>
+            <button type="button" onClick={add} disabled={!editable || picked.length === 0} className="btn-primary text-sm disabled:opacity-50" data-testid="quick-add-selected">Add {picked.length || ""} selected</button>
           </div>
         </div>
       )}
@@ -665,11 +666,11 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
     return false;
   };
 
-  const input = "w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none text-[14px] min-h-[44px]";
-  const label = "text-[10.5px] uppercase tracking-[0.22em] text-equine-inkMuted mb-1 block";
+  const input = "w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none text-[15px] min-h-[44px]";
+  const label = "text-sm uppercase tracking-[0.06em] text-equine-inkMuted mb-1 block";
   return (
     <div className="mb-8" data-testid="new-invoice">
-      <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-[12.5px]" data-testid="new-invoice-toggle">{open ? "Close" : "New invoice"}</button>
+      <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-sm" data-testid="new-invoice-toggle">{open ? "Close" : "New invoice"}</button>
       {open && (
         <form noValidate onSubmit={(e) => { e.preventDefault(); submit(draftOnly ? "draft" : "send"); }} className="mt-4 grid grid-cols-1 md:grid-cols-4 gap-3 rounded-xl border border-equine-hairline p-4" data-testid="new-invoice-form">
           <RecoveryStatus recovery={recovery} className="md:col-span-4" />
@@ -685,7 +686,7 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
               {missingPayerSelection && <option value={selectedPayerKey} disabled>Saved payer selection (not currently available)</option>}
               {payers.map((p) => <option key={payerKey(p)} value={payerKey(p)}>{payerDisplay(p.full_name, p.email)}{p.payer_assignment_id ? ` · ${p.reviewed_terms || "Designated payer"}` : ""}</option>)}
             </select>
-            <div id="new-invoice-payer-status" className="mt-2 text-[12.5px] text-equine-inkMuted" role={payerStatus === "error" ? "alert" : "status"}>
+            <div id="new-invoice-payer-status" className="mt-2 text-sm text-equine-inkMuted" role={payerStatus === "error" ? "alert" : "status"}>
               {payerStatus === "loading" && <p>Loading eligible payers. You can keep editing this invoice.</p>}
               {payerStatus === "error" && <p>Could not load eligible payers. Retry to check who can be billed. Your invoice inputs have not been changed.</p>}
               {heldPayers && <p>Some payer choices lack distinguishing details or have the same label. Review their names and contact details, then retry the payer list.</p>}
@@ -693,7 +694,7 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
               {payersAvailable && missingPayerSelection && <p>The saved payer selection is not in the current eligible list. Choose an available payer before creating or sending the invoice. Your other invoice inputs have not been changed.</p>}
             </div>
             {(payerStatus === "error" || (payerStatus === "ready" && (!payers.length || heldPayers))) &&
-              <button type="button" className="text-[12.5px] underline min-h-[44px]" onClick={() => setPayerRetry((value) => value + 1)}>Retry payer list</button>}
+              <button type="button" className="text-sm underline min-h-[44px]" onClick={() => setPayerRetry((value) => value + 1)}>Retry payer list</button>}
           </div>
           <div className="md:col-span-2">
             <span className={label}>Horse (optional)</span>
@@ -711,13 +712,13 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
             <input type="date" value={form.due_date} onChange={(e) => setForm({ ...form, due_date: e.target.value })} className={input} aria-label="Due date" data-testid="new-invoice-due" />
           </div>
           <div className="md:col-span-4 grid grid-cols-1 md:grid-cols-2 gap-3 rounded-lg border border-equine-hairline p-3">
-            <p className="md:col-span-2 text-[12.5px] text-equine-inkMuted">Service dates (optional). These dates apply to every line unless that line has its own dates. Use YYYY-MM-DD; a start date alone means one day.</p>
+            <p className="md:col-span-2 text-sm text-equine-inkMuted">Service dates (optional). These dates apply to every line unless that line has its own dates. Use YYYY-MM-DD; a start date alone means one day.</p>
             {[['service_from', 'Service from'], ['service_through', 'Service through']].map(([field, title]) => {
               const dateError = showLineErrors && defaultServicePeriod.errors[field];
               return <label key={field}><span className={label}>{title}</span>
                 <input type="text" placeholder="YYYY-MM-DD" value={form[field] || ""} onChange={(e) => setForm({ ...form, [field]: e.target.value })} className={input}
                   aria-label={title} aria-invalid={Boolean(dateError)} aria-describedby={dateError ? `invoice-${field}-error` : undefined} data-testid={`new-invoice-${field}`} />
-                {dateError && <span id={`invoice-${field}-error`} className="text-equine-clay text-[12px]">{dateError}</span>}
+                {dateError && <span id={`invoice-${field}-error`} className="text-equine-clay text-sm">{dateError}</span>}
               </label>;
             })}
           </div>
@@ -734,50 +735,50 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
             const errors = showLineErrors ? result.errors : {};
             return (
               <fieldset key={l.id} className="md:col-span-4 grid grid-cols-2 md:grid-cols-6 gap-3 border border-equine-hairline rounded-lg p-3" data-testid={`new-invoice-line-${i}`}>
-                <legend className="text-[12px] px-1">Line {i + 1} · <span>{l.catalog_item_id ? "Catalogue item" : "Manual entry"}</span></legend>
+                <legend className="text-sm px-1">Line {i + 1} · <span>{l.catalog_item_id ? "Catalogue item" : "Manual entry"}</span></legend>
                 <label className="col-span-2 md:col-span-3"><span className={label}>Description</span>
                   <input aria-label={`Line ${i + 1} description`} aria-invalid={Boolean(errors.description)} aria-describedby={errors.description ? `line-${l.id}-description-error` : undefined} value={l.description} onChange={(e) => editLine(l.id, "description", e.target.value)} placeholder="Board, October" className={input} data-testid={`new-invoice-line-desc-${i}`} />
-                  {errors.description && <span id={`line-${l.id}-description-error`} className="text-equine-clay text-[12px]">{errors.description}</span>}
+                  {errors.description && <span id={`line-${l.id}-description-error`} className="text-equine-clay text-sm">{errors.description}</span>}
                 </label>
                 <label><span className={label}>Quantity</span>
                   <input aria-label={`Line ${i + 1} quantity`} aria-invalid={Boolean(errors.quantity)} aria-describedby={errors.quantity ? `line-${l.id}-quantity-error` : undefined} type="text" inputMode="decimal" value={l.quantity} onChange={(e) => editLine(l.id, "quantity", e.target.value)} className={input} data-testid={`new-invoice-line-quantity-${i}`} />
-                  {errors.quantity && <span id={`line-${l.id}-quantity-error`} className="text-equine-clay text-[12px]">{errors.quantity}</span>}
+                  {errors.quantity && <span id={`line-${l.id}-quantity-error`} className="text-equine-clay text-sm">{errors.quantity}</span>}
                 </label>
                 <label><span className={label}>Unit price (USD)</span>
                   <input aria-label={`Line ${i + 1} unit price in USD`} aria-invalid={Boolean(errors.unit_amount)} aria-describedby={errors.unit_amount ? `line-${l.id}-price-error` : undefined} type="text" inputMode="decimal" value={l.unit_amount} onChange={(e) => editLine(l.id, "unit_amount", e.target.value)} className={input} data-testid={`new-invoice-line-amount-${i}`} />
-                  {errors.unit_amount && <span id={`line-${l.id}-price-error`} className="text-equine-clay text-[12px]">{errors.unit_amount}</span>}
+                  {errors.unit_amount && <span id={`line-${l.id}-price-error`} className="text-equine-clay text-sm">{errors.unit_amount}</span>}
                 </label>
                 <div className="col-span-2 md:col-span-1"><span className={label}>Line total</span>
                   <output aria-label={`Line ${i + 1} total`} className="block py-2.5" data-testid={`new-invoice-line-total-${i}`}>{result.cents === null ? "—" : money(result.cents / 100)}</output>
-                  <button type="button" onClick={() => setLines((prev) => prev.filter((line) => line.id !== l.id))} className="text-[12px] underline min-h-[44px]" aria-label={`Remove line ${i + 1}`} data-testid={`new-invoice-remove-line-${i}`}>Remove line</button>
+                  <button type="button" onClick={() => setLines((prev) => prev.filter((line) => line.id !== l.id))} className="text-sm underline min-h-[44px]" aria-label={`Remove line ${i + 1}`} data-testid={`new-invoice-remove-line-${i}`}>Remove line</button>
                 </div>
-                {errors.amount && <p className="col-span-2 md:col-span-6 text-equine-clay text-[12px]">{errors.amount}</p>}
+                {errors.amount && <p className="col-span-2 md:col-span-6 text-equine-clay text-sm">{errors.amount}</p>}
                 {[['service_from', 'Service from (optional override)'], ['service_through', 'Service through (optional override)']].map(([field, title]) => {
                   const dateError = showLineErrors && lineServicePeriods[i].errors[field];
                   return <label key={field} className="col-span-2"><span className={label}>{title}</span>
                     <input type="text" placeholder="YYYY-MM-DD" value={l[field] || ""} onChange={(e) => editLine(l.id, field, e.target.value)} className={input}
                       aria-label={`Line ${i + 1} ${title.toLowerCase()}`} aria-invalid={Boolean(dateError)} aria-describedby={dateError ? `line-${l.id}-${field}-error` : undefined} data-testid={`new-invoice-line-${field}-${i}`} />
-                    {dateError && <span id={`line-${l.id}-${field}-error`} className="text-equine-clay text-[12px]">{dateError}</span>}
+                    {dateError && <span id={`line-${l.id}-${field}-error`} className="text-equine-clay text-sm">{dateError}</span>}
                   </label>;
                 })}
-                <p className="col-span-2 text-[12px] text-equine-inkMuted self-center" data-testid={`new-invoice-line-service-period-${i}`}>{invoiceServicePeriodText(l, form)}</p>
+                <p className="col-span-2 text-sm text-equine-inkMuted self-center" data-testid={`new-invoice-line-service-period-${i}`}>{invoiceServicePeriodText(l, form)}</p>
               </fieldset>
             );
           })}
           <div className="md:col-span-4 flex items-center justify-between gap-3 flex-wrap">
-            <button type="button" onClick={() => setLines([...lines, emptyLine()])} className="text-[12.5px] text-equine-inkMuted underline" data-testid="new-invoice-add-line">Add a line</button>
-            <div className="text-[13px] text-equine-inkMuted" data-testid="new-invoice-subtotal">Line subtotal {subtotal === null ? "—" : money(subtotal)}</div>
+            <button type="button" onClick={() => setLines([...lines, emptyLine()])} className="text-sm text-equine-inkMuted underline" data-testid="new-invoice-add-line">Add a line</button>
+            <div className="text-sm text-equine-inkMuted" data-testid="new-invoice-subtotal">Line subtotal {subtotal === null ? "—" : money(subtotal)}</div>
           </div>
           <textarea value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Notes to the owner (optional)" rows={2} className={`${input} md:col-span-4`} data-testid="new-invoice-notes" />
           </fieldset>
           {user && !draftOnly && <InvoiceDraftAttachments selected={attachmentRefs} onChange={changeAttachments} onStatus={setFileStatus}
             disabled={!recovery.ready || saving || Boolean(pendingCreate)} />}
-          {error && <div className="md:col-span-4 text-[12.5px] text-equine-clay" role="alert" data-testid="new-invoice-error">{error}</div>}
+          {error && <div className="md:col-span-4 text-sm text-equine-clay" role="alert" data-testid="new-invoice-error">{error}</div>}
           <div className="md:col-span-4 flex flex-wrap items-center gap-3">
-            {!draftOnly && <button type="submit" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-send">{saving ? "Working…" : "Send invoice"}</button>}
-            <button type="button" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} onClick={() => submit("draft")} className="btn-secondary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-submit">Save draft</button>
+            {!draftOnly && <button type="submit" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} className="btn-primary text-sm disabled:opacity-50" data-testid="new-invoice-send">{saving ? "Working…" : "Send invoice"}</button>}
+            <button type="button" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} onClick={() => submit("draft")} className="btn-secondary text-sm disabled:opacity-50" data-testid="new-invoice-submit">Save draft</button>
             {!draftOnly && attachmentRefs.length > 0 && <p className="text-sm basis-full">Send saves this draft first, then asks you to review its attachments and recipient. Nothing is shared before you approve.</p>}
-            <span className="text-[12px] text-equine-inkMuted basis-full sm:basis-auto">{draftOnly ? "Preparation only. An authorized issuer must review and send this draft; it is not visible to the payer yet." : "A draft is not visible to the owner until you send it."}</span>
+            <span className="text-sm text-equine-inkMuted basis-full sm:basis-auto">{draftOnly ? "Preparation only. An authorized issuer must review and send this draft; it is not visible to the payer yet." : "A draft is not visible to the owner until you send it."}</span>
           </div>
         </form>
       )}
@@ -800,6 +801,7 @@ export default function Billing() {
 }
 
 function BillingWorkspace({ user }) {
+  const look = useLook(user);
   const [invoices, setInvoices] = useState([]);
   const [invoiceLoadStatus, setInvoiceLoadStatus] = useState("loading");
   const [draftFocus, setDraftFocus] = useState(null);
@@ -925,7 +927,7 @@ function BillingWorkspace({ user }) {
 
   return (
     <div data-testid="billing-page">
-      <div className="mb-4"><Logo size={68} /></div>
+      <div className="mb-4"><Logo size={68} circuits={look} /></div>
       <PageHeader eyebrow="Finance" title="Billing & Revenue" subtitle="Invoice status, overdue alerts and revenue per owner and horse." />
       <Link className="btn-secondary inline-block my-3" to="/billing/trainer-agreements">Trainer agreements</Link>
 
@@ -959,7 +961,7 @@ function BillingWorkspace({ user }) {
                 {totals.payments.refunds > 0 && <p className="text-sm">Recorded refunds {invoiceMoney(totals.payments.refunds)}</p>}
                 {totals.payments.returns > 0 && <p className="text-sm">Recorded returned payments {invoiceMoney(totals.payments.returns)}</p>}
               </>}
-              <p className="text-xs mt-2">From available payment allocations in the invoices shown. Credits are excluded; refunds and returns are separate. This is not a processor settlement or net revenue report.</p>
+              <p className="text-sm mt-2">From available payment allocations in the invoices shown. Credits are excluded; refunds and returns are separate. This is not a processor settlement or net revenue report.</p>
             </>}
           </div>
         </Card>
@@ -969,10 +971,10 @@ function BillingWorkspace({ user }) {
       <Card>
         <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
           <h2 className="font-display text-2xl">All Invoices</h2>
-          <div className="flex items-center gap-2 text-[12.5px]" role="radiogroup" aria-label="Group invoices">
+          <div className="flex items-center gap-2 text-sm" role="radiogroup" aria-label="Group invoices">
             <span className="text-equine-inkMuted">Group by</span>
             {["owner", "horse"].map((by) => (
-              <button key={by} type="button" role="radio" aria-checked={groupBy === by} onClick={() => setGroupBy(by)} className={groupBy === by ? "btn-primary !py-1 !px-3 text-[12px]" : "btn-secondary !py-1 !px-3 text-[12px]"} data-testid={`group-by-${by}`}>{by === "owner" ? "Owner" : "Horse"}</button>
+              <button key={by} type="button" role="radio" aria-checked={groupBy === by} onClick={() => setGroupBy(by)} className={groupBy === by ? "btn-chosen !py-1 !px-3 text-sm" : "btn-secondary !py-1 !px-3 text-sm"} data-testid={`group-by-${by}`}>{by === "owner" ? "Owner" : "Horse"}</button>
             ))}
           </div>
         </div>
@@ -984,7 +986,7 @@ function BillingWorkspace({ user }) {
         {pendingSend && <SendDatePrompt key={pendingSend.id} inv={pendingSend} onChoose={(issueDate, dueDate, agingBasisVersion, taxReviewVersion) =>
           doSend(pendingSend, { issueDate, dueDate, agingBasisVersion, taxReviewVersion, attachmentReviewHash: pendingSend.attachment_review_hash })} onCancel={() => setPendingSend(null)} />}
         {invoices.length === 0 && (
-          <div className="py-8 text-center text-equine-inkMuted text-[13px]">No invoices yet.</div>
+          <div className="py-8 text-center text-equine-inkMuted text-sm">No invoices yet.</div>
         )}
         {groups.map((g) => {
           const isOpen = expanded[g.key] ?? false;
@@ -992,8 +994,8 @@ function BillingWorkspace({ user }) {
             <div key={g.key} className="hairline" data-testid={`invoice-group-${g.key}`}>
               <button type="button" onClick={() => setExpanded({ ...expanded, [g.key]: !isOpen })} aria-expanded={isOpen} className="w-full py-3 flex items-center gap-3 text-left" data-testid={`invoice-group-toggle-${g.key}`}>
                 <ChevronDown strokeWidth={1.5} className={`w-4 h-4 shrink-0 text-equine-inkMuted transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`} />
-                <div className="flex-1 text-equine-ink">{g.name} <span className="text-[12px] text-equine-inkMuted">· {g.rows.length} invoice{g.rows.length === 1 ? "" : "s"}</span></div>
-                <div className="text-[12.5px] text-equine-inkMuted">Outstanding service</div>
+                <div className="flex-1 text-equine-ink">{g.name} <span className="text-sm text-equine-inkMuted">· {g.rows.length} invoice{g.rows.length === 1 ? "" : "s"}</span></div>
+                <div className="text-sm text-equine-inkMuted">Outstanding service</div>
                 <div className="font-display text-xl text-equine-ink min-w-24 text-right"><OutstandingBalance summary={g.outstanding} testId={`invoice-group-balance-${g.key}`} /></div>
               </button>
               {isOpen && <div className="pl-4">{g.rows.map((inv) => <InvoiceRow key={inv.id} inv={inv} onChanged={load} onSend={send} onRecover={doSend} pendingRequest={sendDraft[inv.id]?.request_id} sending={sending[inv.id]} focusRequest={draftFocus?.id === inv.id ? draftFocus.request : null} onFocused={() => setDraftFocus(null)} />)}</div>}

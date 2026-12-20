@@ -46,7 +46,7 @@ A member who tries to report an ineligible task gets a 403 and an audited denial
 Review (`GET /community-help/review-queue`, trainer / barn manager / barn admin):
 
 - **Approve** (`POST /community-help/reports/{id}/approve`) runs the ordinary `TaskEngine.complete_task` **as the reviewer**, with `client_completion_id = community-help:<report id>`, `completed_at` = the member's reported time, the member's outcome and notes, and a `payload_actual.community_help` block naming who reported and who approved. This is the only place community help writes to the task record. If staff had already completed the task, the engine keeps the staff completion and the report records `superseded_by_staff_completion`.
-- **Reject** (`POST /community-help/reports/{id}/reject`, optional note) clears the task's pending state; nothing was written, so the task is simply back on the board.
+- **Reject** (`POST /community-help/reports/{id}/reject`, note required) clears the task's pending state; nothing was written, so the task is simply back on the board. The member reads the note in their own list of reports, also while an appeal of it waits. An approval's note is not shown to them there.
 
 The member is notified either way.
 

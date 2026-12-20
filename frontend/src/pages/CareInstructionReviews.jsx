@@ -9,7 +9,7 @@ import { INSTRUCTION_REVIEW_LEAD_ROLES, MINE, REVIEWS_HOME, reviewVersion } from
 // Barn leads read who has reviewed the current version of a horse's instructions. The server decides who must
 // review, which version is current, what was changed and whether "done" is held (C65); this page shows what it says.
 
-const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-ink hover:text-equine-silver hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
+const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/20 text-equine-ink hover:text-equine-silver hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
 const card = "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
 const SOURCES = { care_plan_change: "Care plan change", care_profile_edit: "Care profile edit",
   stall_rest_started: "Stall rest started", stall_rest_ended: "Stall rest ended" };
@@ -71,13 +71,13 @@ function ChangeList({ changes }) {
     <ol className="space-y-3 mt-3">
       {(changes || []).map((c) => (
         <li key={c.id} className="border-l-2 border-equine-silver/20 pl-3" data-testid={`instruction-change-${c.version}`}>
-          <div className="text-[12px] text-equine-inkMuted">
+          <div className="text-sm text-equine-inkMuted">
             Version {c.version} · {SOURCES[c.source] || c.source}
             {c.urgent ? <span className="ml-2 uppercase tracking-[0.16em] text-equine-clay">Urgent</span> : null}
             {c.created_by_name ? ` · ${c.created_by_name}` : ""}{c.created_at ? ` · ${fmtDateTime(c.created_at)}` : ""}
           </div>
-          <div className="text-[13px] text-equine-ink mt-1">{(c.paths || []).map(pathLabel).join(", ")}</div>
-          {c.reason ? <p className="text-[13px] text-equine-ink mt-1">{c.reason}</p> : null}
+          <div className="text-sm text-equine-ink mt-1">{(c.paths || []).map(pathLabel).join(", ")}</div>
+          {c.reason ? <p className="text-sm text-equine-ink mt-1">{c.reason}</p> : null}
         </li>
       ))}
     </ol>
@@ -126,32 +126,32 @@ function ReviewCard({ item, lead, onDone }) {
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <div className="text-equine-silver font-serif text-lg">{item.horse_name || "Horse"}</div>
         {merged ? (
-          <span className="text-[12.5px] text-equine-inkMuted" data-testid={`instruction-review-merged-into-${item.horse_id}`}>
+          <span className="text-sm text-equine-inkMuted" data-testid={`instruction-review-merged-into-${item.horse_id}`}>
             {item.merged_into.name ? `merged into ${item.merged_into.name}` : "merged into another horse"}
           </span>
         ) : null}
         {item.urgent ? (
-          <span className="text-[11px] uppercase tracking-[0.16em] text-equine-clay" data-testid={`instruction-review-urgent-${item.horse_id}`}>
+          <span className="text-sm uppercase tracking-[0.06em] text-equine-clay" data-testid={`instruction-review-urgent-${item.horse_id}`}>
             {merged ? "Urgent" : "Urgent: review before marking this horse's tasks done"}
           </span>
         ) : null}
       </div>
       {merged ? (
-        <p className="text-[13px] text-equine-ink mt-1" data-testid={`instruction-review-merged-${item.horse_id}`}>
+        <p className="text-sm text-equine-ink mt-1" data-testid={`instruction-review-merged-${item.horse_id}`}>
           {item.urgent && !(item.task_ids || []).length ? MERGED_NO_WORK
             : item.urgent ? `${MERGED_LINE} ${MERGED_URGENT}` : MERGED_LINE}
         </p>
       ) : null}
-      <p className="text-[12px] text-equine-inkMuted mt-1">
+      <p className="text-sm text-equine-inkMuted mt-1">
         {(item.changes || []).length > 1
           ? `${item.changes.length} changes since you last reviewed this horse. Version ${item.version} is current.`
           : `Version ${item.version} is current.`}
       </p>
       <ChangeList changes={item.changes} />
       <div className="flex flex-wrap gap-3 mt-4">
-        <Link to={horseLink} className="min-h-11 inline-flex items-center text-[12.5px] underline">Open the current care plan</Link>
+        <Link to={horseLink} className="min-h-11 inline-flex items-center text-sm underline">Open the current care plan</Link>
         {lead ? (
-          <Link to={`${REVIEWS_HOME}/horses/${encodeURIComponent(item.horse_id)}`} className="min-h-11 inline-flex items-center text-[12.5px] underline">
+          <Link to={`${REVIEWS_HOME}/horses/${encodeURIComponent(item.horse_id)}`} className="min-h-11 inline-flex items-center text-sm underline">
             Who has reviewed
           </Link>
         ) : null}
@@ -179,7 +179,7 @@ export function InstructionReviewsPage() {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="instruction-reviews-page">
       <Header eyebrow="Care" title="Changed care instructions" />
-      <p className="text-equine-inkMuted text-[13px]">
+      <p className="text-equine-inkMuted text-sm">
         When a horse you care for has its instructions changed, read what changed and record that you have read it.
         A shift handoff does not count as this review. An urgent change must be reviewed before you mark that
         horse's tasks done; you can still record that a task was not done.
@@ -212,22 +212,22 @@ export function InstructionReviewStatus() {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="instruction-review-status">
       <Header eyebrow="Care" title={data?.horse_name ? `${data.horse_name}: instruction reviews` : "Instruction reviews"} />
-      <Link to={REVIEWS_HOME} className="min-h-11 inline-flex items-center text-[12.5px] underline">Back to changed instructions</Link>
+      <Link to={REVIEWS_HOME} className="min-h-11 inline-flex items-center text-sm underline">Back to changed instructions</Link>
       {state.loading ? <p className="text-equine-inkMuted">Loading…</p> : null}
       {state.error && !state.loading ? <p role="alert" className="text-equine-ink">{state.error}</p> : null}
       {data && !data.current ? <p className="text-equine-inkMuted" data-testid="instruction-review-status-none">No instruction changes have been recorded for this horse here.</p> : null}
       {data?.current ? (
         <section className={card}>
-          <div className="text-[12px] text-equine-inkMuted">Current version {data.current.version}</div>
+          <div className="text-sm text-equine-inkMuted">Current version {data.current.version}</div>
           <ul className="mt-3 space-y-2">
             {(data.needs || []).map((n) => (
-              <li key={n.worker_id} className="text-[13px] text-equine-ink" data-testid={`instruction-review-need-${n.worker_id}`}>
+              <li key={n.worker_id} className="text-sm text-equine-ink" data-testid={`instruction-review-need-${n.worker_id}`}>
                 {n.worker_name || "Staff member"}: {STATUS[n.status] || n.status}
                 {n.urgent && n.status === "open" ? " (urgent)" : ""}
                 {n.reviewed_at ? ` · ${fmtDateTime(n.reviewed_at)}` : ""}
               </li>
             ))}
-            {!(data.needs || []).length ? <li className="text-[13px] text-equine-inkMuted">Nobody is waiting to review this version. The person who made a change is not asked to review it.</li> : null}
+            {!(data.needs || []).length ? <li className="text-sm text-equine-inkMuted">Nobody is waiting to review this version. The person who made a change is not asked to review it.</li> : null}
           </ul>
         </section>
       ) : null}

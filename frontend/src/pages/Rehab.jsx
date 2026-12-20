@@ -39,18 +39,18 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
     <div data-testid={`rehab-row-${task.id}`} className="py-3 hairline">
       <div className="flex items-center gap-3">
         <Clock className="w-3.5 h-3.5 text-equine-inkMuted flex-shrink-0" />
-        <div className="font-mono text-[13px] text-equine-inkMuted w-16 flex-shrink-0">
+        <div className="font-mono text-sm text-equine-inkMuted w-20 flex-shrink-0">
           {fmtTime(task.scheduled_at)}
         </div>
         <div className="flex-1 min-w-0">
-          <div className="text-[14px] text-equine-ink truncate">{horseLabel(task, horses)}</div>
-          <div className="text-[12px] text-equine-inkMuted truncate">
+          <div className="text-[15px] text-equine-ink break-words">{horseLabel(task, horses)}</div>
+          <div className="text-sm text-equine-inkMuted break-words">
             {task.title}{detail && ` — ${detail}`}
           </div>
         </div>
         {syncState && (
           <span className={`w-1.5 h-1.5 rounded-full ${
-            syncState === "failed" ? "bg-equine-clay" : "bg-equine-lavender animate-pulse"
+            syncState === "failed" ? "bg-equine-clay" : "bg-equine-inkMuted animate-pulse"
           }`} />
         )}
         {done ? (
@@ -68,7 +68,7 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
             <button
               data-testid={`rehab-complete-${task.id}`}
               onClick={log}
-              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-[12px] hover:bg-equine-navyLift active:scale-95 transition-all"
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-action text-equine-onAction text-sm hover:bg-equine-actionHover active:scale-95 transition-all"
             >
               <Check className="w-3.5 h-3.5" strokeWidth={2.5} /> Log
             </button>
@@ -78,7 +78,7 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
       {limits.length > 0 && (
         <div className="ml-[94px] mt-1 space-y-0.5" data-testid={`rehab-limits-${task.id}`}>
           {limits.map((l) => (
-            <div key={l.key} className="text-[12px] text-equine-inkMuted">{l.text}{l.notes ? ` · ${l.notes}` : ""}</div>
+            <div key={l.key} className="text-sm text-equine-inkMuted">{l.text}{l.notes ? ` · ${l.notes}` : ""}</div>
           ))}
         </div>
       )}
@@ -100,15 +100,15 @@ export default function Rehab() {
     <div data-testid="rehab-page" className="pb-20 lg:pb-8">
       <PageHeader
         eyebrow="Stall Rest & Rehab"
-        title="Today's Rehab Plan"
+        title="Rehab & Rest"
         subtitle="Hand-walking, icing and rehab sessions for every horse on restricted exercise. Every log flows through the unified care engine. Logging a session does not end stall rest or certify fitness."
         action={
           <Link
             to="/today"
             data-testid="rehab-open-today"
-            className="hidden lg:inline-flex items-center gap-1 text-[12.5px] text-equine-inkMuted hover:text-equine-ink"
+            className="hidden lg:inline-flex items-center gap-1 text-sm text-equine-inkMuted hover:text-equine-ink"
           >
-            Open Today <ChevronRight className="w-3.5 h-3.5" />
+            Open Today's Tasks <ChevronRight className="w-3.5 h-3.5" />
           </Link>
         }
       />
@@ -120,7 +120,7 @@ export default function Rehab() {
             <Heart strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
           </div>
           <div>
-            <div className="text-[12px] uppercase tracking-[0.2em] text-equine-inkMuted">Today</div>
+            <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted">Today</div>
             <div className="text-equine-ink text-[15px]">
               {done} of {tasks.length} sessions logged
             </div>
@@ -136,11 +136,11 @@ export default function Rehab() {
 
       <Card>
         {loading ? (
-          <div className="text-equine-inkMuted text-[13px] py-6 text-center">
+          <div className="text-equine-inkMuted text-sm py-6 text-center">
             Loading rehab plan…
           </div>
         ) : tasks.length === 0 ? (
-          <div className="text-equine-inkMuted text-[13px] py-8 text-center">
+          <div className="text-equine-inkMuted text-sm py-8 text-center">
             No rehab sessions scheduled for today. When a horse is placed on stall rest,
             sessions will appear here automatically.
           </div>

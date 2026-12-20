@@ -531,7 +531,7 @@ MODULES: Dict[str, Dict[str, Any]] = {
         ["Competition calendar", "Show-entry tracking", "Performance analytics input"],
     ),
     "ride-gps": _module(
-        "ride-gps", "Mobile & Integrations", "Ride GPS", "ride_gps_tracks",
+        "ride-gps", "Mobile & Integrations", "Ride Log", "ride_gps_tracks",
         "training:read", "training:write",
         [
             {"key": "horse_name", "label": "Horse", "type": TEXT, "required": True},
@@ -539,10 +539,10 @@ MODULES: Dict[str, Dict[str, Any]] = {
             {"key": "started_at", "label": "Started", "type": TEXT},
             {"key": "distance_miles", "label": "Distance", "type": NUMBER},
             {"key": "duration_minutes", "label": "Minutes", "type": NUMBER},
-            {"key": "track_url", "label": "Track URL", "type": TEXT},
+            {"key": "track_url", "label": "Ride link", "type": TEXT},
         ],
-        ["GPS ride structure", "Wearable-ready metrics", "Offline sync input"],
-        "Native GPS capture is deferred to mobile app wiring.",
+        ["Rides typed in by hand", "Distance and time totals"],
+        "Rides are typed in by hand. This page doesn't use GPS or track anyone's location.",
     ),
     "staff-scheduling": _module(
         "staff-scheduling", "Staff", "Staff Scheduling", "staff_shifts",
@@ -1021,6 +1021,8 @@ def _versions_required(module_key: str) -> bool:
 # the person's held action (core/editor_commands.ModuleActionNotApplied). Check those steps before adding a module.
 # After the mark, only two refusals release it, because each proves nothing of the action is saved: the conditional
 # write matched nothing (commands.FieldConflict) and the archive was put back whole (tack_loans.ArchiveUndone).
+# So no step after the item's own write in _update_record or _archive_record may raise FieldConflict (a second
+# cas_fields there would): the item would be saved and the person told that nothing was.
 SAVES_THAT_MARK_THEIR_WRITE = frozenset({"arena-schedule", "equipment"})
 
 

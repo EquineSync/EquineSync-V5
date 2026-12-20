@@ -108,7 +108,6 @@ from routes.admin_billing_actions import build_router as build_admin_billing_act
 from routes.retention import build_router as build_retention_router
 from routes.recurring_charges import build_router as build_recurring_charges_router
 from routes.system import build_router as build_system_router
-from routes.admin import build_router as build_admin_router
 from routes.analytics import build_router as build_analytics_router
 from routes.digests import build_router as build_digests_router
 from routes.barns import build_router as build_barns_router
@@ -124,6 +123,7 @@ from routes.horse_life_facts import build_router as build_horse_life_facts_route
 from routes.account_context import build_router as build_account_context_router
 from routes.student_guardians import build_router as build_student_guardians_router
 from routes.adulthood import build_me_router as build_adulthood_me_router, build_router as build_adulthood_router
+from routes.guardian_terms import build_router as build_guardian_terms_router
 from routes.minor_contact_restrictions import build_router as build_minor_contact_restrictions_router
 from routes.document_signatures import build_router as build_document_signatures_router
 from routes.document_signatures import build_webhook_router as build_docusign_webhook_router
@@ -173,6 +173,7 @@ from routes.restock_requests import build_router as build_restock_requests_route
 from routes.arena_resources import build_router as build_arena_resources_router
 from routes.facility_locations import build_router as build_facility_locations_router
 from routes.safeguarding import build_router as build_safeguarding_router
+from routes.emergency_care_clause import build_router as build_emergency_care_clause_router
 from routes.service_provider_payments import build_router as build_service_provider_payments_router
 from routes.provider_practices import build_router as build_provider_practices_router
 from routes.provider_service_menu import build_router as build_provider_service_menu_router
@@ -202,9 +203,9 @@ from routes.manager_intake import build_router as build_manager_intake_router
 from routes.staff_intake import build_router as build_staff_intake_router
 from routes.support import build_router as build_support_router
 from routes.ai_assistant import build_router as build_ai_assistant_router
+from routes import assistant_chat as _assistant_chat  # imports nothing from core/assistant until a question
 from routes.input_recovery import build_router as build_input_recovery_router
 from routes.recovery_custody_operations import build_router as build_recovery_custody_operations_router
-from seed_data import run_seed
 
 # Phase Admin-4b: tenancy enforcement for soft-disabled facilities.
 # Builds the FastAPI dependency that blocks barn-scoped users whose
@@ -349,6 +350,12 @@ api_router.include_router(build_horse_documents_router(
 
 # G1 WS-E safeguarding: protected reports and emergency vet authorization (routes/safeguarding.py).
 api_router.include_router(build_safeguarding_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# #1597: a barn's or trainer's emergency veterinary care clause and its clients' approvals (routes/emergency_care_clause.py).
+api_router.include_router(build_emergency_care_clause_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
@@ -788,6 +795,12 @@ api_router.include_router(build_adulthood_router(
 ), dependencies=PRODUCT_FACILITY_DEPS)
 # The adult rider ends a guardian's continued access whatever the barn's billing state.
 api_router.include_router(build_adulthood_me_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+# #1587 PR 4: a guardian agrees to the Terms for a child's login, behind IDENTITY_FEATURES=guardian_terms. Not one barn's:
+# the agreement is about the child's account, in every barn (routes/guardian_terms.py).
+api_router.include_router(build_guardian_terms_router(
     db=db,
     get_current_user=get_current_user,
 ))
@@ -1306,8 +1319,8 @@ api_router.include_router(build_break_glass_router(
     get_current_user=get_current_user,
 ))
 
-# Correcting a recorded date of birth (core/birthdate_corrections.py, lead 9 Nov 2026),
-# behind IDENTITY_FEATURES=birthdate_required (the route is 404 while it is off).
+# Correcting a recorded date of birth (core/birthdate_corrections.py, lead 9 Nov 2026): an account's own date behind
+# IDENTITY_FEATURES=birthdate_required (404 while it is off); a barn's rider record, unswitched (founder 23-1).
 api_router.include_router(build_birthdate_corrections_router(
     db=db,
     get_current_user=get_current_user,
@@ -1400,14 +1413,6 @@ api_router.include_router(build_recurring_charges_router(
 # System — root + health (routes/system.py)
 api_router.include_router(build_system_router(db))
 
-# Admin — seed + tenant-reset (routes/admin.py)
-api_router.include_router(build_admin_router(
-    db=db,
-    get_current_user=get_current_user,
-    track=_track,
-    run_seed=run_seed,
-))
-
 # Admin Portal — platform-level role foundation (Admin-1).
 from routes.admin_portal import build_router as build_admin_portal_router  # noqa: E402
 api_router.include_router(build_admin_portal_router(
@@ -1429,6 +1434,11 @@ api_router.include_router(build_ai_assistant_router(
     get_current_user=get_current_user,
     create_invoice=billing_router.create_ai_invoice_draft,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# The in-app AI assistant's chat route (FD-2026-12-18-01, step 1b; routes/assistant_chat.py): its switch first, so
+# with AI_FEATURES not naming assistant_chat it answers 404 before sign-in, then the facility guard.
+api_router.include_router(_assistant_chat.build_router(db=db, get_current_user=get_current_user),
+                          dependencies=[_assistant_chat.SWITCH, *PRODUCT_FACILITY_DEPS])
 
 # Protected unfinished inputs remain private and have no domain side effects.
 api_router.include_router(build_recovery_custody_operations_router(db=db, get_current_user=get_current_user))
@@ -1613,6 +1623,20 @@ app.add_middleware(ClientIpMiddleware)
 # ... and outside Starlette's ServerErrorMiddleware too, so an unhandled error's 500 goes out before any send starts.
 hold_outside_error_handler(app)
 
+# The in-app AI assistant's tool rules (FD-2026-12-18-01): with AI_FEATURES naming assistant_chat, start-up fails
+# closed on a tool route, dependency, person-field declaration or middleware the rules do not allow
+# (core/assistant/runner.check_startup). With it off nothing from core/assistant is imported here. It is called at the
+# end of this file, so it checks the app as fully built.
+from core import ai_features as _ai_features  # noqa: E402
+
+
+def _assistant_start_up(env=None) -> bool:
+    if not _ai_features.enabled(_ai_features.ASSISTANT_CHAT, env):
+        return False
+    from core.assistant.runner import check_startup
+    check_startup(app, get_current_user=get_current_user, require_active_facility=require_active_facility)
+    return True
+
 # ---------------- Lifecycle (startup/shutdown + background loops) ----------------
 register_lifecycle(app, send_nudges=_send_nudges, operations_router=operations_router)
 
@@ -1625,3 +1649,7 @@ if _care_w1.switch_on():
             await _care_w1.startup(db)
         except Exception:
             logging.getLogger(__name__).exception("Care W1 activation failed; it stays held")
+
+
+# Last, once the app is fully built: the assistant's tool rules (_assistant_start_up, above).
+_assistant_start_up()

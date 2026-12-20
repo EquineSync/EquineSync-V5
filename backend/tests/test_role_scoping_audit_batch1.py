@@ -29,11 +29,9 @@ for p in (BACKEND, BACKEND / "tests"):
 from test_barn_invoice_payments import _FakeDB  # noqa: E402
 from test_removed_custodian_fence import MANAGER, OWNER, _client as _horse_client, _db as _horse_db  # noqa: E402
 from core import auth as core_auth  # noqa: E402
-from routes import admin as admin_routes  # noqa: E402
 from routes import admin_billing, admin_review, subscription_emails  # noqa: E402
 
 BARN_ADMIN = {"id": "adm-1", "role": "admin", "barn_id": "barn-1", "email": "a@x.test"}
-SUPER = {**BARN_ADMIN, "id": "plat-1", "platform_role": "super_admin", "_privileged_session": proven_verdict()}
 BILLING = {**BARN_ADMIN, "id": "plat-2", "platform_role": "billing_admin", "_privileged_session": proven_verdict()}
 SUPPORT = {**BARN_ADMIN, "id": "plat-3", "platform_role": "support_admin", "_privileged_session": proven_verdict()}
 
@@ -57,17 +55,10 @@ def _client(user: Dict[str, Any], db=None) -> TestClient:
     async def get_current_user():
         return dict(user)
 
-    async def track(*_a, **_k):
-        return None
-
-    async def run_seed(_db):
-        return {}
-
     app = FastAPI()
     app.include_router(admin_billing.build_router(db=db, get_current_user=get_current_user), prefix="/api")
     app.include_router(admin_review.build_router(db=db, get_current_user=get_current_user), prefix="/api")
     app.include_router(subscription_emails.build_router(db=db, get_current_user=get_current_user), prefix="/api")
-    app.include_router(admin_routes.build_router(db=db, get_current_user=get_current_user, track=track, run_seed=run_seed), prefix="/api")
     return TestClient(app)
 
 
@@ -83,7 +74,6 @@ CROSS_BARN_ROUTES = [
     ("get", "/api/admin/review-queue/history", None),
     ("post", "/api/admin/review-queue/u-1/approve", None),
     ("post", "/api/admin/review-queue/u-1/reject", {"reason": "test"}),
-    ("post", "/api/admin/tenant-reset", {"confirm": "RESET", "scope": "all_setup_data"}),
 ]
 
 
@@ -109,16 +99,6 @@ def test_the_review_queue_opens_to_review_roles_and_never_returns_secret_fields(
     src = (BACKEND / "routes" / "admin_review.py").read_text()
     assert '"password_hash": 0}' not in src
     assert src.count("_SAFE_USER_PROJECTION") >= 5
-
-
-def test_tenant_reset_is_the_super_admins_and_is_refused_in_production(monkeypatch):
-    db = _FakeDB()
-    db.onboarding_progress.rows.append({"id": "op-1", "barn_id": "barn-2"})
-    monkeypatch.setattr(admin_routes, "is_production", lambda: True)
-    r = _client(SUPER, db).post("/api/admin/tenant-reset", json={"confirm": "RESET", "scope": "onboarding"})
-    assert r.status_code == 403 and "production" in r.json()["detail"]
-    assert len(db.onboarding_progress.rows) == 1
-    assert _client(BILLING, db).post("/api/admin/tenant-reset", json={"confirm": "RESET", "scope": "onboarding"}).status_code == 403
 
 
 def test_billing_reads_open_to_platform_billing_roles():
@@ -222,13 +202,13 @@ def test_invoice_creation_checks_current_draft_authority_before_business_records
 
 # ---- The reachable surfaces -------------------------------------------------
 
-def test_the_legacy_admin_pages_redirect_and_the_reset_panel_is_the_super_admins():
+def test_the_legacy_admin_pages_redirect_and_no_page_offers_a_reset():
     app_js = (ROOT / "frontend" / "src" / "App.js").read_text()
     assert '<Route path="/admin/review-queue" element={<Navigate to="/admin/portal/approvals" replace />} />' in app_js
     assert '<Route path="/admin/billing" element={<Navigate to="/admin/portal/billing" replace />} />' in app_js
     assert "AdminBillingDashboard" not in app_js and "AdminReviewQueue" not in app_js
     settings = (ROOT / "frontend" / "src" / "pages" / "Settings.jsx").read_text()
-    assert 'user?.platform_role === "super_admin" && (' in settings
+    assert "tenant-reset" not in settings and "tenantReset" not in settings
 
 
 # ---- F-30 follow-ups (Cowork's production sizing read, 2 Oct 2026) ---------

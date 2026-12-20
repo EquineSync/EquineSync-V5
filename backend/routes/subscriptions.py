@@ -24,6 +24,7 @@ from typing import Optional
 import stripe
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
+from pymongo.errors import DuplicateKeyError
 
 from core.billing_provisioning import ADDON_PRICE_CATALOG, BILLING_CYCLES, PLAN_CATALOG, PLAN_ORDER
 from core.stripe_client import (
@@ -635,22 +636,36 @@ async def _own_account_view(db, user: dict, row: dict, subscription: Optional[di
     return view
 
 
-async def _resolve_or_create_barn(db, user, *, tier: Optional[str] = None) -> dict:
+async def _resolve_or_create_barn(db, user, *, tier: Optional[str] = None, session=None) -> dict:
     """READ-OR-CREATE barn lookup. Used by mutating endpoints (checkout) that
     legitimately need a persisted barn row to attach Stripe customer + sub
-    references.
+    references. With ``session`` the read and the insert join the caller's
+    transaction (a comp's grant, core/comped_plans.py), so a grant that fails
+    leaves no workspace behind.
     """
     barn_id = _billing_workspace_id(user, tier)
     if not barn_id:
         raise HTTPException(400, "User is not associated with a barn.")
-    barn = await db.barns.find_one({"id": barn_id})
+    joined = {"session": session} if session is not None else {}
+    barn = await db.barns.find_one({"id": barn_id}, **joined)
     if barn:
         return barn
     barn = {"id": barn_id, "created_at": _now_iso()}
     if barn_id == billing_workspace.personal_workspace_id(user):
         barn.update({**_personal_row_fields(user),
                      "name": f"{user.get('full_name') or user.get('email') or 'Horse Owner'} Membership"})
-    await db.barns.insert_one(barn)
+    try:
+        await db.barns.insert_one(barn, **joined)
+    except DuplicateKeyError:
+        # barns.id is unique (core/tenancy.BARN_ID_INDEX): another request created this workspace between the read
+        # and the insert. A checkout carries on with that row. Inside a caller's transaction the error has aborted it,
+        # so it is raised to that caller (a comp grant answers it 409, core/comped_plans).
+        if session is not None:
+            raise
+        won = await db.barns.find_one({"id": barn_id})
+        if won is None:
+            raise
+        return won
     return barn
 
 
@@ -1065,7 +1080,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ent = None
         plan_tier = "free"
         limits_source = "free_plan_fallback"
-        account_limits = await db.account_usage_limits.find_one({"account_id": barn["id"]}, {"_id": 0})
+        # Asked at read time: a free period's stored limits lapse with its end (PR C, entitlements.limits_in_force).
+        from core.entitlements import limits_in_force
+        account_limits = limits_in_force(
+            await db.account_usage_limits.find_one({"account_id": barn["id"]}, {"_id": 0}))
         if account_limits:
             plan_tier = account_limits.get("plan_code", "free")
             plan_doc = await db.plans.find_one({"tier_code": plan_tier}, {"_id": 0})

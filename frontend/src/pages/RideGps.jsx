@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { AlertTriangle, ExternalLink, MapPin, Plus, RefreshCw, Route } from "lucide-react";
+import { AlertTriangle, ExternalLink, Info, Plus, RefreshCw, Route } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
@@ -11,7 +11,7 @@ const ADD_FIELDS = [
   { key: "started_at", label: "Started", placeholder: "YYYY-MM-DDTHH:MM:SS" },
   { key: "distance_miles", label: "Distance", type: "number", placeholder: "Miles" },
   { key: "duration_minutes", label: "Minutes", type: "number", placeholder: "Minutes" },
-  { key: "track_url", label: "Track URL", placeholder: "https://…" },
+  { key: "track_url", label: "Ride link", placeholder: "https://…" },
 ];
 
 const fmtDateTime = (s) => {
@@ -23,7 +23,6 @@ const fmtDateTime = (s) => {
 
 export default function RideGps() {
   const [records, setRecords] = useState([]);
-  const [placeholders, setPlaceholders] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -32,14 +31,10 @@ export default function RideGps() {
     setLoading(true);
     setError(null);
     try {
-      const [moduleRes, placeholderRes] = await Promise.all([
-        api.get("/feature-modules/ride-gps"),
-        api.get("/integrations/placeholders"),
-      ]);
+      const moduleRes = await api.get("/feature-modules/ride-gps");
       setRecords(moduleRes.data.records || []);
-      setPlaceholders((placeholderRes.data || []).filter((p) => p.provider === "wearables"));
     } catch (err) {
-      setError(err?.response?.data?.detail || "Could not load GPS rides.");
+      setError(err?.response?.data?.detail || "Could not load the Ride Log.");
     } finally {
       setLoading(false);
     }
@@ -61,16 +56,16 @@ export default function RideGps() {
       toast.success("Archived");
       load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not archive GPS ride");
+      toast.error(err?.response?.data?.detail || "Could not archive this ride");
     }
   };
 
   return (
     <div data-testid="ride-gps-page">
       <PageHeader
-        eyebrow="Mobile & Integrations"
-        title="GPS Ride Tracking"
-        subtitle="Record distance, duration, rider, horse, and track URL data now; native GPS capture can plug into this structure later."
+        eyebrow="Training"
+        title="Ride Log"
+        subtitle="Each ride's horse, rider, distance, and time."
         action={
           <div className="flex items-center gap-3">
             <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="ride-gps-refresh">
@@ -85,10 +80,9 @@ export default function RideGps() {
 
       <Card hover={false} className="mb-6 border-equine-lilac/30 bg-equine-lilac/5">
         <div className="flex items-start gap-3">
-          <MapPin className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
-          <div className="text-[13px] text-equine-inkMuted leading-relaxed">
-            Native GPS capture and wearable integrations are deferred to mobile app wiring. This page stores ride track structure and external track references.
-            {placeholders[0] && <span className="block mt-1 text-equine-inkMuted">{placeholders[0].ready_for.join(" · ")}</span>}
+          <Info className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
+          <div className="text-sm text-equine-inkMuted leading-relaxed">
+            Type in each ride yourself. This page doesn't use GPS or track anyone's location.
           </div>
         </div>
       </Card>
@@ -100,20 +94,20 @@ export default function RideGps() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading GPS rides…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading rides…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
-            <div className="text-equine-ink mb-2">GPS rides unavailable</div>
-            <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            <div className="text-equine-ink mb-2">Ride Log unavailable</div>
+            <div className="text-sm text-equine-inkMuted">{error}</div>
           </div>
         </Card>
       ) : records.length === 0 ? (
         <Empty>
           <Route strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No GPS rides tracked</div>
-          <div className="text-[13px] text-equine-inkMuted mb-4">Add a ride distance, duration, and track link.</div>
+          <div className="font-display text-2xl text-equine-ivory mb-1">No rides logged yet</div>
+          <div className="text-sm text-equine-inkMuted mb-4">Type in a ride's distance and time. You can add a link to it too.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="ride-gps-empty-add">
             <Plus className="w-4 h-4" /> Add first ride
           </button>
@@ -127,7 +121,7 @@ export default function RideGps() {
                 <div className="flex items-start justify-between gap-3 mb-4">
                   <div className="min-w-0">
                     <div className="font-display text-2xl text-equine-ink truncate">{data.horse_name}</div>
-                    <div className="text-[12.5px] text-equine-inkMuted">{data.rider_name || "Rider TBD"} · {fmtDateTime(data.started_at)}</div>
+                    <div className="text-sm text-equine-inkMuted">{data.rider_name || "Rider TBD"} · {fmtDateTime(data.started_at)}</div>
                   </div>
                   <StatusPill tone="info">{Number(data.distance_miles || 0).toFixed(1)} mi</StatusPill>
                 </div>
@@ -137,11 +131,11 @@ export default function RideGps() {
                 </div>
                 <div className="hairline mt-4 pt-3 flex items-center justify-between gap-3">
                   {data.track_url ? (
-                    <a href={data.track_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1">
-                      Open track <ExternalLink className="w-3 h-3" />
+                    <a href={data.track_url} target="_blank" rel="noreferrer" className="text-sm text-equine-navy hover:text-equine-deepIce inline-flex items-center gap-1">
+                      Open Ride Link <ExternalLink className="w-3 h-3" />
                     </a>
-                  ) : <span className="text-[12px] text-equine-inkMuted">No track URL</span>}
-                  <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink">
+                  ) : <span className="text-sm text-equine-inkMuted">No ride link</span>}
+                  <button type="button" onClick={() => archiveRecord(record)} className="text-sm text-equine-clay hover:text-equine-ink">
                     Archive
                   </button>
                 </div>
@@ -154,8 +148,8 @@ export default function RideGps() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add GPS ride"
-        eyebrow="Mobile & Integrations"
+        title="Add Ride"
+        eyebrow="Training"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/ride-gps/records"
         initialValues={{ started_at: new Date().toISOString().slice(0, 16) }}

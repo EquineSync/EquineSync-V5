@@ -15,10 +15,11 @@ import bcrypt
 import jwt as pyjwt
 import uuid
 
-from fastapi import Response, APIRouter, BackgroundTasks, Depends, HTTPException, Request
+from fastapi import Response, APIRouter, BackgroundTasks, Body, Depends, HTTPException, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from pydantic import BaseModel, EmailStr
 
+import email_look
 from auth_security import (
     JWT_EXP_HOURS,
     issue_refresh_token,
@@ -62,6 +63,7 @@ from core import audit
 from core import privileged_session
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 from core import signup_requirements as signup_rules
+from core import terms_prompt
 from core import signup_profile_types as profile_types
 from core import limited_trial
 from core import horse_ledger_grants, leasee_grants
@@ -311,6 +313,22 @@ async def user_safe_with_context(db, user: dict) -> dict:
                 safe["birthdate_required"] = True
     elif rider_age_missing(user):
         safe["needs_birthdate"] = True
+    # Founder, 17 Dec 2026: a person who has not chosen the app's colours is offered the choice when the app opens.
+    if not safe.get("app_look"):
+        safe["choose_look"] = True
+    # #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): where the person stands on the Terms of Service and Privacy Policy.
+    # It reads the records on the user row, which the safe copy leaves out. PR 5b: with terms_hold on it also says
+    # whether the hold applies; status that can't be read is left out (logged) rather than failing the sign-in.
+    if terms_prompt.enabled():
+        await terms_prompt.load_linked_age(db, user)      # a login whose own row records no age: its profile's age
+        terms_status = terms_prompt.me_status(user)
+        if terms_status is not None:
+            safe["terms_status"] = terms_status
+        # #1587 PR 4 (IDENTITY_FEATURES=guardian_terms): the app asks for the children a guardian agrees for only while
+        # this is on, so with it off no screen sends that request.
+        from core import guardian_terms
+        if guardian_terms.enabled():
+            safe["guardian_terms"] = True
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
     # It is the state the write guards enforce: converted is the workspace's paid plan, never the user row. A plan
     # that cannot be read must not stop a sign-in; the state then makes no claim, and the guards answer 503.
@@ -331,11 +349,12 @@ async def user_safe_with_context(db, user: dict) -> dict:
         # lacking free_period this is payment_required alone, and this answer is today's.
         required, read_only = await paywall_gate.payment_required_and_free_period_read_only(db, user)
         safe["payment_required"] = required
+        if read_only:
+            # Before the barn-plan read below, so a failure there leaves the app its reason for refusing saves.
+            safe["free_period_read_only"] = True
         # Which refusal it is, for the Subscription page's words: the barn they stand in needs a barn plan. A barn
         # read-only after its free period needs one just the same (slice 1b; with the switch off, as today).
         safe["barn_plan_required"] = (required or read_only) and await paywall_gate.barn_payment_required(db, user)
-        if read_only:
-            safe["free_period_read_only"] = True
     except Exception:
         logger.exception("auth/me: payment_required read failed for user %s; reported false", user.get("id"))
         safe["payment_required"] = False
@@ -376,6 +395,13 @@ class UserCreate(BaseModel):
     # NOTE: `role` is intentionally accepted-but-ignored on public registration.
     # Any client-supplied value is discarded; the server forces a safe default.
     role: Optional[str] = None
+    # #1587 PR 2: as on public sign-up, each document's yes and the versions the form showed beside them. Any type is
+    # taken, so only an exact `true` is a yes (the model would read "true" as one) and a value that isn't a published
+    # version is recorded as unconfirmed, never refused by the model.
+    accept_terms: Any = None
+    accept_privacy: Any = None
+    terms_version: Any = None
+    privacy_version: Any = None
 
 
 class MfaVerifyBody(BaseModel):
@@ -587,6 +613,23 @@ def build_router(db) -> APIRouter:
         existing = await db.users.find_one({"email": body.email.lower()})
         if existing:
             raise HTTPException(400, "Email already registered")
+        # #1587 PR 2: the same check as public sign-up. With IDENTITY_FEATURES=account_terms a form that didn't show the
+        # current versions (or doesn't say) answers sign-up's 409, then each document needs its own yes; both before the
+        # age gate, and nothing is written. Off, nothing is refused here.
+        payload = body.model_dump()
+        terms_required = signup_rules.account_terms_enabled()
+        versions_detail = signup_rules.versions_refusal(payload, required=terms_required)
+        if versions_detail:
+            await audit.record(action="auth.signup_rejected", actor_email=body.email.lower(), request=request,
+                               resource_type="user", outcome="denied", status_code=409,
+                               metadata={"path": "register", "code": versions_detail["code"]})
+            raise HTTPException(409, versions_detail)
+        missing_yes = signup_rules.missing_agreements(payload) if terms_required else []
+        if missing_yes:
+            await audit.record(action="auth.signup_rejected", actor_email=body.email.lower(), request=request,
+                               resource_type="user", outcome="denied", status_code=422,
+                               metadata={"path": "register", "missing": missing_yes})
+            raise HTTPException(422, signup_rules.agreements_refusal(missing_yes))
         from core import signup_birthdate
         age: dict = {}
         if signup_birthdate.enabled():   # founder, 9 Nov 2026: every sign-up gives a date of birth
@@ -611,6 +654,12 @@ def build_router(db) -> APIRouter:
             "created_at": now_iso(),
         }
         user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
+        # #1587 PR 2: the versions shown are the versions recorded, whatever the switch, as on public sign-up. Nothing is
+        # recorded without both yeses.
+        consent = signup_rules.consent_record(payload, now_iso=user["created_at"], ip=(await client_meta(request))[1],
+                                              source="registration")
+        if consent:
+            user["signup_consent"] = consent
         await db.users.insert_one(user)
         # FD-08, FD-27 and provider requests addressed to this email wait until the email is verified (verify_email
         # below): a signup alone doesn't prove the inbox, so it binds nothing addressed to it.
@@ -837,15 +886,13 @@ def build_router(db) -> APIRouter:
             else:
                 extra = welcome_trial_line(user, chosen_tier, tier_label,
                                            local_trial=bool(trial_expires_at), modern=is_modern_stripe_plan)
-            html = f"""
-            <div style='font-family: "Source Sans 3", "Segoe UI", Arial, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>
-              <div style='font-family: Libre Bodoni, Didot, Georgia, serif; font-size: 32px; margin-bottom: 8px;'>Welcome to EquineSync.</div>
-              <p style='line-height: 1.6;'>Hi {user['full_name']},</p>
-              <p style='line-height: 1.6;'>You're in as a <strong>{role_label}</strong>. {extra}</p>
-              <p style='line-height: 1.6;'>Pop back into your dashboard whenever you're ready — your profile, network, and tools are waiting.</p>
-              <p style='line-height: 1.6; color: #6b6f7d; font-size: 13px; margin-top: 32px;'>Every Horse. Every Task. In Sync.</p>
-            </div>
-            """
+            html = email_look.message(
+                f'<div style="{email_look.TITLE}">Welcome to EquineSync.</div>'
+                f"<p>Hi {user['full_name']},</p>"
+                f"<p>You're in as a <strong>{role_label}</strong>. {extra}</p>"
+                f"<p>Pop back into your dashboard whenever you're ready — your profile, network, and tools are waiting.</p>"
+                f'<div style="{email_look.SMALL}">Every Horse. Every Task. In Sync.</div>'
+            )
             await _send_mail(
                 to=user["email"],
                 subject="Welcome to EquineSync",
@@ -1374,6 +1421,44 @@ def build_router(db) -> APIRouter:
             metadata={"scope": "all_sessions"},
         )
         return {"ok": True}
+
+    @router.post("/auth/terms/accept")
+    async def accept_terms(request: Request, payload: dict = Body(default_factory=dict),
+                           user=Depends(get_current_user)):
+        # #1587 PR 5a (IDENTITY_FEATURES=terms_prompt): an agreement to the current Terms of Service and Privacy Policy
+        # after sign-up, checked as sign-up checks it: the versions shown first (a stale page reloads before anything
+        # else), then each document's own yes, exactly true. A held person reaches it (all of /api/auth is allowed).
+        if not terms_prompt.enabled():
+            raise HTTPException(404, "Not Found")
+        await terms_prompt.load_linked_age(db, user)
+        try:
+            asked = terms_prompt.asked(user)
+        except terms_prompt.LinkedAgeUnreadable:
+            # The account records no age, and the profile behind it couldn't be read: an adult's agreement isn't
+            # recorded for what may be a child's login. Nobody is held meanwhile (core.terms_prompt.held).
+            raise HTTPException(503, {"code": "terms_status_unavailable",
+                                      "message": "We couldn't check your account just now. Please try again in a few "
+                                                 "minutes."})
+        if not asked:
+            raise HTTPException(403, {"code": "terms_not_asked", "message": (
+                "A parent or guardian agrees to the Terms of Service and Privacy Policy for a child's account.")})
+        refusal = signup_rules.versions_refusal(payload, required=True)
+        if refusal:
+            raise HTTPException(409, refusal)
+        missing = signup_rules.missing_agreements(payload)
+        if missing:
+            raise HTTPException(422, signup_rules.agreements_refusal(missing))
+        prior_state = terms_prompt.status_for(user)["state"]
+        record = terms_prompt.acceptance_record(now_iso=now_iso(), ip=(await client_meta(request))[1],
+                                                prior_state=prior_state)
+        await db.users.update_one({"id": user["id"]}, {"$set": {"terms_acceptance": record}})
+        await audit.record(
+            action="auth.terms_accepted", user=user, request=request, resource_type="user", resource_id=user["id"],
+            metadata={"terms_version": record["terms_version"], "privacy_version": record["privacy_version"],
+                      "prior_state": prior_state},
+        )
+        # The hold reads the user row on every request, so the next one on this session is no longer held.
+        return {"terms_status": terms_prompt.me_status({**user, "terms_acceptance": record})}
 
     @router.get("/auth/me")
     async def me(response: Response, user=Depends(get_current_user)):

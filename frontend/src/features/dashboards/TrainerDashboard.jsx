@@ -12,6 +12,8 @@ import TrainerWorkflowPanel from "../../components/TrainerWorkflowPanel";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
 import StaffReviewsCard from "../../components/StaffReviewsCard";
 import TrainerConnectionsCard from "../../components/TrainerConnectionsCard";
+import EmergencyCareClausePrompt from "../../components/EmergencyCareClausePrompt";
+import EmergencyCareClauseApprovals from "../../components/EmergencyCareClauseApprovals";
 import TurnoutDesigneesCard from "../../components/TurnoutDesigneesCard";
 import FindProviderLink from "../directory/FindProviderLink";
 
@@ -24,7 +26,7 @@ const labelFor = (value) => String(value || "").replace(/_/g, " ");
 // the page and cards and show "Trainer center unavailable" with the server's detail. The refusal wins in both orders"
 // ... "If a refusal has no detail or only a bare "Not Found", use the page's own line." The cards' rule (the lead, 24
 // Nov 2026): a failed read never replaces an ended sign-in or a refusal.
-const PAGE_LINE = "We couldn't load your dashboard. Refresh the page, or try again in a moment.";
+const PAGE_LINE = "We couldn't load your Home page. Refresh the page, or try again in a moment.";
 // The server's words, when it sent words: never none, a bare "Not Found", or something that is not text.
 const saidBy = (err) => {
   const detail = err?.response?.data?.detail;
@@ -74,7 +76,7 @@ export default function TrainerDashboard() {
             <div className="py-10 text-center">
               <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
               <div className="text-equine-ink mb-2">Trainer center unavailable</div>
-              <div className="text-[13px] text-equine-inkMuted">{error.detail}</div>
+              <div className="text-sm text-equine-inkMuted">{error.detail}</div>
             </div>
           )}
         </Card>
@@ -108,7 +110,7 @@ export default function TrainerDashboard() {
       )}
 
       {!data ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading trainer work...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-sm">Loading trainer work...</div></Card>
       ) : (
         <>
           <TrustWorkflowPanel roleKey="trainer" testid="trainer-north-star" />
@@ -120,6 +122,10 @@ export default function TrainerDashboard() {
           <StaffReviewsCard />
 
           <TrainerConnectionsCard quiet />
+          {/* #1597: the trainer's own emergency care clause, for their clients to approve. */}
+          <EmergencyCareClausePrompt className="mb-6" />
+          {/* #1597: clauses waiting for this person's approval, if they own a horse somewhere (nothing otherwise). */}
+          <EmergencyCareClauseApprovals className="mb-6" />
           <TurnoutDesigneesCard />
           {/* FF-27-R004: the trainer's way in to the provider directory; it shows only while search answers. */}
           <FindProviderLink className="mb-6" />
@@ -128,7 +134,7 @@ export default function TrainerDashboard() {
             <Stat label="Assigned Horses" value={counts.assigned_horses || 0} caption="Ready for lesson and plan context" icon={CircleDot} testid="trainer-stat-horses" />
             <Stat label="Riders" value={counts.riders || 0} caption="From trainer-owned lessons" accent="ice" icon={Users} testid="trainer-stat-riders" />
             <Stat label="Lessons" value={counts.upcoming_lessons || 0} caption="Scheduled and not complete" accent="lilac" icon={GraduationCap} testid="trainer-stat-lessons" />
-            <Stat label="Training Logs" value={counts.recent_training || 0} caption="Recent trainer-linked work" accent="sage" icon={Dumbbell} testid="trainer-stat-training" />
+            <Stat label="Training Sessions" value={counts.recent_training || 0} caption="Recent trainer-linked work" accent="sage" icon={Dumbbell} testid="trainer-stat-training" />
             <Stat label="Active Plans" value={counts.active_plans || 0} caption="Planned or active goals" accent="amber" icon={ClipboardList} testid="trainer-stat-plans" />
           </div>
 
@@ -142,11 +148,11 @@ export default function TrainerDashboard() {
               render={(row) => (
                 <div>
                   <div className="text-equine-ink font-display text-xl leading-tight">{row.rider_name || "Rider TBD"}</div>
-                  <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                  <div className="text-sm text-equine-inkMuted mt-1">
                     {fmtDate(row.start_time)} {fmtTime(row.start_time)}
                     {row.horse_name ? ` - ${row.horse_name}` : ""}
                   </div>
-                  {row.focus && <div className="text-[13px] text-equine-inkMuted mt-2">{row.focus}</div>}
+                  {row.focus && <div className="text-sm text-equine-inkMuted mt-2">{row.focus}</div>}
                 </div>
               )}
             />
@@ -159,10 +165,10 @@ export default function TrainerDashboard() {
               render={(row) => (
                 <div>
                   <div className="text-equine-ink font-display text-xl leading-tight">{row.horse_name || "Horse TBD"}</div>
-                  <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                  <div className="text-sm text-equine-inkMuted mt-1">
                     {fmtDate(row.date)}{row.discipline ? ` - ${row.discipline}` : ""}{row.rating ? ` - ${row.rating}/10` : ""}
                   </div>
-                  {row.exercises && <div className="text-[13px] text-equine-inkMuted mt-2">{row.exercises}</div>}
+                  {row.exercises && <div className="text-sm text-equine-inkMuted mt-2">{row.exercises}</div>}
                 </div>
               )}
             />
@@ -177,7 +183,7 @@ export default function TrainerDashboard() {
                 return (
                   <div>
                     <div className="text-equine-ink font-display text-xl leading-tight">{plan.horse_name || "Horse TBD"}</div>
-                    <div className="text-[13px] text-equine-inkMuted mt-1">{plan.goal || "Goal TBD"}</div>
+                    <div className="text-sm text-equine-inkMuted mt-1">{plan.goal || "Goal TBD"}</div>
                     <div className="mt-2"><StatusPill tone={plan.status === "active" ? "warning" : "info"}>{labelFor(plan.status || "planned")}</StatusPill></div>
                   </div>
                 );
@@ -194,10 +200,10 @@ export default function TrainerDashboard() {
               render={(horse) => (
                 <div>
                   <div className="text-equine-ink font-display text-xl">{horse.name}</div>
-                  <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                  <div className="text-sm text-equine-inkMuted mt-1">
                     {[horse.status, horse.discipline].filter(Boolean).map(labelFor).join(" - ") || "No status yet"}
                   </div>
-                  {horse.training_goals && <div className="text-[13px] text-equine-inkMuted mt-2">{horse.training_goals}</div>}
+                  {horse.training_goals && <div className="text-sm text-equine-inkMuted mt-2">{horse.training_goals}</div>}
                 </div>
               )}
             />
@@ -208,8 +214,8 @@ export default function TrainerDashboard() {
               render={(rider) => (
                 <div>
                   <div className="text-equine-ink font-display text-xl">{rider.full_name}</div>
-                  <div className="text-[12.5px] text-equine-inkMuted mt-1">{rider.skill_level || "Skill level TBD"}</div>
-                  {rider.goals && <div className="text-[13px] text-equine-inkMuted mt-2">{rider.goals}</div>}
+                  <div className="text-sm text-equine-inkMuted mt-1">{rider.skill_level || "Skill level TBD"}</div>
+                  {rider.goals && <div className="text-sm text-equine-inkMuted mt-2">{rider.goals}</div>}
                 </div>
               )}
             />
@@ -227,7 +233,7 @@ const RefreshButton = ({ onClick, refreshing }) => (
 );
 
 const ActionLinks = () => (
-  <div className="flex items-center gap-3 text-[11px] uppercase tracking-[0.18em]">
+  <div className="flex items-center gap-3 text-sm uppercase tracking-[0.06em]">
     <Link to="/lessons" className="text-equine-inkMuted hover:text-equine-ink">Lessons</Link>
     <Link to="/training" className="text-equine-inkMuted hover:text-equine-ink">Training</Link>
     <Link to="/training-plans" className="text-equine-inkMuted hover:text-equine-ink">Plans</Link>
@@ -270,6 +276,6 @@ const ContextCard = ({ title, rows, empty, render }) => (
 const SoftEmpty = ({ text }) => (
   <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 py-8 px-5 text-center">
     <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-equine-lavender" />
-    <div className="text-[13px] leading-relaxed text-equine-inkMuted">{text}</div>
+    <div className="text-sm leading-relaxed text-equine-inkMuted">{text}</div>
   </div>
 );

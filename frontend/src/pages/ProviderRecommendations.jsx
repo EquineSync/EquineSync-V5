@@ -12,7 +12,7 @@ const STATUS = { open: ["neutral", "Waiting for a decision"], accepted: ["succes
   declined: ["warning", "Declined"], withdrawn: ["neutral", "Withdrawn"],
   merged: ["neutral", "Combined with your other one after a horse merge"] };
 const FIELD = "w-full rounded-md border border-equine-hairline bg-white px-3 py-2 text-sm text-equine-ink";
-const LABEL = "block text-[13px] text-equine-ink";
+const LABEL = "block text-sm text-equine-ink";
 const EMPTY = { horse_id: "", kind: "", text: "", name: "", dosage: "", frequency: "", start_date: "" };
 const detail = (error, fallback) => {
   const d = error?.response?.data?.detail;
@@ -76,15 +76,15 @@ export default function ProviderRecommendations() {
 
   return (
     <div className="max-w-3xl mx-auto px-4 py-6 space-y-5" data-testid="provider-recommendations">
-      <Link to="/dashboard/service-provider" className="text-[13px] text-equine-inkMuted" data-testid="recommendations-back">
-        Back to the Service Provider Center
+      <Link to="/dashboard/service-provider" className="text-sm text-equine-inkMuted" data-testid="recommendations-back">
+        Back to Home
       </Link>
       <PageHeader title="Recommendations" subtitle="Recommend a change to a horse's care. Nothing changes until it's accepted." />
-      {state.loading && <p className="text-[13px] text-equine-inkMuted">Loading...</p>}
-      {state.off && <Card hover={false}><p className="text-[13px] text-equine-inkMuted" data-testid="recommendations-off">Recommendations aren't available yet.</p></Card>}
+      {state.loading && <p className="text-sm text-equine-inkMuted">Loading...</p>}
+      {state.off && <Card hover={false}><p className="text-sm text-equine-inkMuted" data-testid="recommendations-off">Recommendations aren't available yet.</p></Card>}
       {state.failed && (
         <Card hover={false}>
-          <p className="text-[13px] text-equine-clay" role="status">Recommendations couldn't be loaded.</p>
+          <p className="text-sm text-equine-clay" role="status">Recommendations couldn't be loaded.</p>
           <button type="button" className="btn-secondary mt-3" onClick={load}>Try again</button>
         </Card>
       )}
@@ -105,7 +105,7 @@ export default function ProviderRecommendations() {
                 </select>
               </label>
               {state.kinds.find((kind) => kind.value === form.kind)?.barn_decides && (
-                <p className="text-[12.5px] text-equine-inkMuted" data-testid="recommendation-barn-decides">
+                <p className="text-sm text-equine-inkMuted" data-testid="recommendation-barn-decides">
                   Barn staff carry this out, so barn management decides too, as well as the horse's owner.
                 </p>
               )}
@@ -120,14 +120,14 @@ export default function ProviderRecommendations() {
               <label className={LABEL}>{medication ? "Notes (optional)" : "Your recommendation"}
                 <textarea className={FIELD} rows={3} maxLength={2000} value={form.text} onChange={set("text")} data-testid="recommendation-text" />
               </label>
-              {notice && <p className={`text-[13px] ${notice.tone === "problem" ? "text-equine-clay" : "text-equine-ink"}`} role="status" data-testid="recommendation-notice">{notice.text}</p>}
+              {notice && <p className={`text-sm ${notice.tone === "problem" ? "text-equine-clay" : "text-equine-ink"}`} role="status" data-testid="recommendation-notice">{notice.text}</p>}
               <button type="submit" className="btn-secondary" disabled={!ready || busy} data-testid="recommendation-send">{busy ? "Sending..." : "Send recommendation"}</button>
             </form>
           </Card>
           <Card hover={false}>
             <h2 className="font-display text-xl text-equine-ink mb-2">Yours</h2>
             {state.items.length === 0 ? (
-              <p className="text-[13px] text-equine-inkMuted" data-testid="recommendations-empty">You haven't sent any yet.</p>
+              <p className="text-sm text-equine-inkMuted" data-testid="recommendations-empty">You haven't sent any yet.</p>
             ) : (
               <ul>
                 {state.items.map((item) => {
@@ -137,10 +137,10 @@ export default function ProviderRecommendations() {
                       <div className="flex items-start justify-between gap-3 flex-wrap">
                         <div className="min-w-0">
                           <div className="text-equine-ink break-words">{item.horse_name} · {item.kind_label}</div>
-                          {item.medication && <div className="text-[13px] text-equine-inkMuted break-words">{[item.medication.name, item.medication.dosage, item.medication.frequency].filter(Boolean).join(" · ")}</div>}
-                          {item.text && <p className="text-[13px] text-equine-ink whitespace-pre-wrap break-words mt-1">{item.text}</p>}
-                          {item.on_medication_list && <p className="text-[13px] text-equine-inkMuted mt-1" data-testid={`recommendation-on-list-${item.id}`}>The barn added it to its medication list.</p>}
-                          {item.decline_explanation && <p className="text-[13px] text-equine-ink mt-1" data-testid={`recommendation-why-${item.id}`}>Their reason: {item.decline_explanation}</p>}
+                          {item.medication && <div className="text-sm text-equine-inkMuted break-words">{[item.medication.name, item.medication.dosage, item.medication.frequency].filter(Boolean).join(" · ")}</div>}
+                          {item.text && <p className="text-sm text-equine-ink whitespace-pre-wrap break-words mt-1">{item.text}</p>}
+                          {item.on_medication_list && <p className="text-sm text-equine-inkMuted mt-1" data-testid={`recommendation-on-list-${item.id}`}>The barn added it to its medication list.</p>}
+                          {item.decline_explanation && <p className="text-sm text-equine-ink mt-1" data-testid={`recommendation-why-${item.id}`}>Their reason: {item.decline_explanation}</p>}
                         </div>
                         <StatusPill tone={tone}>{label}</StatusPill>
                       </div>

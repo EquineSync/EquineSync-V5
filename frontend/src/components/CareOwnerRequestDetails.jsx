@@ -15,6 +15,10 @@ export const AFTERWARD_LABELS = { return_to_current: "Back to the current care",
 // END_REVIEW_OUTCOMES in the core.
 export const END_REVIEW_OUTCOMES = { care_plan_updated: "The care plan was updated", no_change: "No change is needed" };
 
+// In place of an owner's plain care message (GET .../owner-service-requests) that the server cleared: its row carries
+// `sender_deleted_at`, and `message` holds at most the "Service type" line the owner portal wrote.
+export const CARE_MESSAGE_REMOVED = "The message was removed when its sender's account was deleted.";
+
 export const careRequestsPath = (horseId, rest = "") => `/horses/${encodeURIComponent(horseId)}/care-requests${rest}`;
 export const requestPath = (horseId, rid, rest = "") => careRequestsPath(horseId, `/${encodeURIComponent(rid)}${rest}`);
 
@@ -40,7 +44,7 @@ export const serverText = (error, fallback) => {
 export const newRequestId = () => globalThis.crypto?.randomUUID?.() || `cor-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
 
 const Label = ({ children, testid }) => <span data-testid={testid}
-  className="text-[10px] tracking-[0.16em] uppercase px-2 py-0.5 rounded border border-equine-silver/25 text-equine-inkMuted">{children}</span>;
+  className="text-sm tracking-[0.06em] uppercase px-2 py-0.5 rounded border border-equine-silver/25 text-equine-inkMuted">{children}</span>;
 
 export function StatusLabel({ item }) {
   return <Label testid={`care-request-status-${item.id}`}>{STATUS_LABELS[item.status] || String(item.status || "Status not given")}</Label>;
@@ -74,7 +78,7 @@ export function RequestMessages({ state, viewerId }) {
   if (state.state === "failed") return <p role="alert" className="text-sm text-equine-clay">{state.text}</p>;
   if (!state.items.length) return <p className="text-sm text-equine-inkMuted">No messages about this request yet.</p>;
   return <ul className="space-y-2 text-sm" aria-label="Messages about this request">{state.items.map(m => <li key={m.id} className="border-l-2 border-equine-hairline pl-3">
-    <p className="text-xs text-equine-inkMuted">{m.from_user_id === viewerId ? "You" : m.from_name || "Someone in the barn"}{m.created_at ? ` · ${fmtDateTime(m.created_at)}` : ""}</p>
+    <p className="text-sm text-equine-inkMuted">{m.from_user_id === viewerId ? "You" : m.from_name || "Someone in the barn"}{m.created_at ? ` · ${fmtDateTime(m.created_at)}` : ""}</p>
     <p className="whitespace-pre-wrap break-words">{m.body}</p>
   </li>)}</ul>;
 }
@@ -96,7 +100,8 @@ export default function CareOwnerRequestDetails({ item, audience = "owner", mine
       {phase && <Label testid={`care-request-phase-${item.id}`}>{phase[0]}</Label>}
       {state?.review_required && <Label testid={`care-request-review-required-${item.id}`}>Review required</Label>}
     </div>
-    <p className="text-xs text-equine-inkMuted">Asked{item.created_at ? ` ${fmtDateTime(item.created_at)}` : ""}{who ? ` by ${who}` : ""}{lessee ? ", as the horse's lessee" : ""}</p>
+    <p className="text-sm text-equine-inkMuted">Asked{item.created_at ? ` ${fmtDateTime(item.created_at)}` : ""}{who ? ` by ${who}` : ""}{lessee ? ", as the horse's lessee" : ""}</p>
+    {item.sender_deleted && <p className="text-equine-inkMuted" data-testid={`care-request-sender-deleted-${item.id}`}>The account that sent this request was deleted. Anything they wrote on it was removed.</p>}
     {item.details && <p className="break-words whitespace-pre-wrap">{item.details}</p>}
     {item.category === "care_change" && item.duration === "ongoing" && <p>Ongoing</p>}
     {item.category === "care_change" && item.duration === "temporary" && item.temporary && <>
@@ -106,13 +111,14 @@ export default function CareOwnerRequestDetails({ item, audience = "owner", mine
       {state?.note && <p className="text-equine-inkMuted">{state.note}</p>}
     </>}
     {item.category === "service" && item.service && <>
-      <p>Service: {item.service.description}{item.service.kind === "custom" ? " (described by the person who asked)" : ""}</p>
+      {item.service.description ? <p>Service: {item.service.description}{item.service.kind === "custom" ? " (described by the person who asked)" : ""}</p>
+        : <p>Service: one the person who asked described themselves</p>}
       {item.price?.state === "listed" && <p data-testid={`care-request-price-${item.id}`}>Listed price: {money(item.price.amount)}. {item.price.note}</p>}
       {item.price?.state === "not_quoted" && <p data-testid={`care-request-price-${item.id}`}>{item.price.note || "Not quoted."}</p>}
     </>}
     {item.category === "visibility" && item.visibility && <>
-      <p>What: {item.visibility.what}</p>
-      <p>With whom: {item.visibility.with_whom}</p>
+      {item.visibility.what && <p>What: {item.visibility.what}</p>}
+      {item.visibility.with_whom && <p>With whom: {item.visibility.with_whom}</p>}
     </>}
     {(item.attachments || []).length > 0 && <p>Documents named: {item.attachments.map(a => a.title || "a document not listed for you").join(", ")}</p>}
     {review && <div className="border-l-2 border-equine-hairline pl-3" data-testid={`care-request-end-review-${item.id}`}>

@@ -29,9 +29,9 @@ const STEPS = [
     id: "today",
     icon: Sunrise,
     eyebrow: "Step 1 of 6 · Morning",
-    title: "Open Today",
-    body: "The day always begins here. Today consolidates feeding, medications, turnout, rehab and lessons into one urgency-ordered stream — overdue first, due-now next, then a calm look ahead.",
-    cta: { to: "/today", label: "Glance at Today" },
+    title: "Open Today's Tasks",
+    body: "The day always begins here. Today's Tasks consolidates feeding, medications, turnout, rehab and lessons into one urgency-ordered stream — overdue first, due-now next, then a calm look ahead.",
+    cta: { to: "/today", label: "See Today's Tasks" },
     fetch: async () => {
       const r = await api.get("/tasks/today");
       const groups = r.data?.groups || {};
@@ -118,7 +118,7 @@ const STEPS = [
     cta: { to: "/owner-portal", label: "See Owner Portal" },
     fetch: async () => null,
     renderStat: () => (
-      <div className="text-[12.5px] text-equine-inkMuted leading-relaxed col-span-full">
+      <div className="text-sm text-equine-inkMuted leading-relaxed col-span-full">
         Each owner can preview their own digest from the Owner Portal. As a barn manager,
         you can trigger a same-day digest pass from <span className="text-equine-ivory">Settings → Notifications</span>.
       </div>
@@ -133,8 +133,8 @@ const STEPS = [
     cta: { to: "/today", label: "Begin today" },
     fetch: async () => null,
     renderStat: () => (
-      <div className="text-[12.5px] text-equine-inkMuted leading-relaxed col-span-full italic">
-        We&apos;ll stay quiet from here. The Today view will be your home.
+      <div className="text-sm text-equine-inkMuted leading-relaxed col-span-full italic">
+        We&apos;ll stay quiet from here. Your day starts on Today&apos;s Tasks.
       </div>
     ),
   },
@@ -226,13 +226,13 @@ export default function FounderWalkthrough({ open, onClose }) {
           </button>
         </div>
 
-        <p className="text-[14px] text-equine-inkMuted leading-relaxed mb-5">
+        <p className="text-[15px] text-equine-inkMuted leading-relaxed mb-5">
           {step.body}
         </p>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 mb-5 min-h-[64px]">
           {loading
-            ? <div className="text-[12.5px] text-equine-inkMuted col-span-full">Loading…</div>
+            ? <div className="text-sm text-equine-inkMuted col-span-full">Loading…</div>
             : step.renderStat(data)}
         </div>
 
@@ -241,7 +241,7 @@ export default function FounderWalkthrough({ open, onClose }) {
             to={step.cta.to}
             onClick={onClose}
             data-testid={`walkthrough-cta-${step.id}`}
-            className="inline-flex items-center gap-1.5 text-[12.5px] text-equine-ink underline hover:text-equine-inkMuted transition-colors mb-5"
+            className="inline-flex items-center gap-1.5 text-sm text-equine-ink underline hover:text-equine-inkMuted transition-colors mb-5"
           >
             {step.cta.label} <ChevronRight className="w-3.5 h-3.5" />
           </Link>

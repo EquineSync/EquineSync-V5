@@ -40,6 +40,10 @@ def on_mongo(mongo_url, _require_mongo, monkeypatch):
             db = client["es_comped_plans_test_" + uuid.uuid4().hex]
             monkeypatch.setattr(audit, "db", db)
             try:
+                # barns.id is unique, as startup makes it on the app's database (core/tenancy): this test's own
+                # database gets it here (the lead's fourth point on #2101, 7807824714).
+                from core import tenancy
+                await tenancy.ensure_barn_id_index(db)
                 await db.users.insert_many([dict(OWNER), dict(PROVIDER), dict(MINOR)])
                 await db.barns.insert_one({"id": "facility", "name": "Free Facility", "created_by": "mgr-1",
                                            "created_at": "2026-10-01T00:00:00+00:00"})
@@ -325,26 +329,12 @@ def _moved_to(db, barn_id):
     return move
 
 
-def test_a_grant_that_loses_the_pointer_does_not_take_back_a_comp_that_moved_meanwhile(on_mongo):
-    """The lead's review of #1466, 15 Nov 2026. A grant that loses the pointer put the earlier comp row back by its
-    ``_id`` alone. If that row had moved to a barn in the same instant, the row was pulled back off the barn, with
-    its old id, and the barn was left pointing at a record that no longer existed."""
-    async def scenario(db, api):
-        assert (await grant(api, plan_tier_code="starter_barn", barn_id="facility")).status_code == 200
-        before = await db.subscriptions.find_one({"id": "comp_facility"})
-        target = await cp.workspace_for(db, tier="elite_barn", user_id=None, barn_id="facility")
-        row = cp.comp_row(barn_id="facility", owner_user_id=None, tier="elite_barn", snapshot={}, admin=SUPER,
-                          reason=WHY, now="2026-10-28T01:00:00+00:00")
-        assert await cp.apply_grant(_WhileTheGrantRuns(db, barns=_moved_to(db, "barn_created")), target=target, row=row) is False
-        moved = await db.subscriptions.find_one({"id": cp.comp_id("barn_created")})
-        assert moved and moved["barn_id"] == "barn_created"              # the barn still has the record it points at
-        assert await db.subscriptions.count_documents({"id": "comp_facility"}) == 0
-        assert await db.subscriptions.count_documents({}) == 1
-        # KNOWN LIMIT (core/comped_plans.apply_grant): the grant had written its own plan over the row before the row
-        # moved, and that stays. A refused grant has changed the comp the barn holds; closing it needs the grant in
-        # one transaction. Pinned here so the day it is closed this line is the one that changes.
-        assert moved["_id"] == before["_id"] and moved["plan_tier_code"] == "elite_barn"
-    on_mongo(scenario)
+# A barn-plan move between the grant's write of the row and its compare-and-set on the pointer (the KNOWN LIMIT the
+# grant's docstring named, pinned here by test_a_grant_that_loses_the_pointer_does_not_take_back_a_comp_that_moved_-
+# meanwhile until it was closed): the grant now runs in one transaction, so the move conflicts with it and one of the
+# two wins whole. Its test is tests/test_comp_transactions.py's
+# test_a_barn_plan_move_in_the_same_instant_as_a_grant_never_leaves_a_refused_grant_written, with the move in its own
+# transaction as core/barn_plan.py runs it: a move written outside any transaction would wait for the grant's.
 
 
 def test_a_grant_whose_earlier_record_moved_before_it_wrote_leaves_no_record_of_its_own(on_mongo):

@@ -71,6 +71,10 @@ USER_SECRET_FIELDS = frozenset({
     "invited_via_grant_id",
     # #1587: the agreement receipt holds the IP it was given from; only the person's own account export returns it.
     "signup_consent",
+    # #1587 PR 5a: an agreement given at sign-in holds the IP too, and is returned the same way.
+    "terms_acceptance",
+    # #1587: the age of a login's linked profile, read for this request only (core.terms_prompt.load_linked_age).
+    "_terms_linked_age",
 })
 
 

@@ -94,12 +94,12 @@ export default function OwnerDigestCard() {
           </div>
           <div>
             <h2 className="font-display text-2xl text-equine-ink">Owner updates</h2>
-            <div className="text-[12.5px] text-equine-inkMuted">
+            <div className="text-sm text-equine-inkMuted">
               A short morning digest plus a calm Sunday recap. Only what matters for your horse.
             </div>
           </div>
         </div>
-        <label className="flex items-center gap-2 text-[12.5px] text-equine-inkMuted cursor-pointer select-none">
+        <label className="flex items-center gap-2 text-sm text-equine-inkMuted cursor-pointer select-none">
           <span>{enabled ? "On" : "Paused"}</span>
           <button
             data-testid="digest-enabled-toggle"
@@ -108,7 +108,7 @@ export default function OwnerDigestCard() {
             disabled={savingPref}
             aria-pressed={enabled}
             className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
-              enabled ? "bg-equine-navy" : "bg-equine-graphite/40"
+              enabled ? "bg-equine-chosen" : "bg-equine-graphite/40"
             }`}
           >
             <span
@@ -134,9 +134,9 @@ export default function OwnerDigestCard() {
               onClick={() => setTab(t.id)}
               role="tab"
               aria-selected={isActive}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] tracking-wide border transition-colors ${
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-sm tracking-wide border transition-colors ${
                 isActive
-                  ? "bg-equine-navy text-white border-equine-navy"
+                  ? "bg-equine-chosen text-white border-equine-chosen"
                   : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
               }`}
             >
@@ -148,36 +148,36 @@ export default function OwnerDigestCard() {
 
       <div className="bg-equine-soft/60 border border-equine-hairline rounded-xl px-5 py-4" data-testid="digest-preview-body">
         {loading ? (
-          <div className="text-[13px] text-equine-inkMuted inline-flex items-center gap-2">
+          <div className="text-sm text-equine-inkMuted inline-flex items-center gap-2">
             <Loader2 className="w-3.5 h-3.5 animate-spin" /> Composing preview…
           </div>
         ) : !active || active.empty ? (
-          <div className="text-[13px] text-equine-inkMuted">
+          <div className="text-sm text-equine-inkMuted">
             {tab === "daily"
               ? "All quiet today — nothing meaningful to share yet. We'll write again when there's real news."
               : "A quiet week — no recap needed. We'll be back when there's something to share."}
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="uppercase tracking-[0.22em] text-[10.5px] text-equine-inkMuted">
+            <div className="uppercase tracking-[0.06em] text-sm text-equine-inkMuted">
               Preview · {active.payload?.updates_count} update{active.payload?.updates_count === 1 ? "" : "s"}
             </div>
             {(active.payload?.sections || []).map((sec) => (
               <div key={sec.horse_id} className="border-t border-equine-hairline pt-2.5 first:border-0 first:pt-0">
-                <div className="text-[11px] uppercase tracking-[0.18em] text-equine-inkMuted mb-1">
+                <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted mb-1">
                   {sec.horse_name}
                 </div>
                 {sec.lines.map((ln, i) => (
-                  <p key={i} className="text-[14px] text-equine-ink leading-snug">{ln}</p>
+                  <p key={i} className="text-[15px] text-equine-ink leading-snug">{ln}</p>
                 ))}
               </div>
             ))}
             {tab === "weekly" && active.payload?.upcoming_count > 0 && (
               <div className="border-t border-equine-hairline pt-2.5">
-                <div className="text-[11px] uppercase tracking-[0.18em] text-equine-inkMuted mb-1">
+                <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted mb-1">
                   Looking ahead
                 </div>
-                <p className="text-[14px] text-equine-ink leading-snug">
+                <p className="text-[15px] text-equine-ink leading-snug">
                   {active.payload.upcoming_count} upcoming care appointment{active.payload.upcoming_count === 1 ? "" : "s"} scheduled in the next 7 days.
                 </p>
               </div>

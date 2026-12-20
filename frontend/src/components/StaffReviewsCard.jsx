@@ -75,7 +75,7 @@ function Stale({ read, testid, onRetry }) {
 
 function ReviewBody({ review, areas }) {
   return (
-    <div className="text-[12.5px] text-equine-inkMuted leading-relaxed">
+    <div className="text-sm text-equine-inkMuted leading-relaxed">
       <div>{review.period_start} to {review.period_end} · by {review.author_name}</div>
       <div className="text-equine-ink mt-1" data-testid={`staff-review-overall-${review.id}`}>Overall: {review.overall_label}</div>
       <ul className="mt-1">
@@ -142,7 +142,7 @@ function MyReviews({ areas, round }) {
     <div className="mb-4" data-testid="staff-reviews-mine">
       <div className="label-eyebrow-muted mb-2">My performance reviews</div>
       {!mine ? <Unread read={read} what="Reviews shared with you" testid="staff-reviews-mine" onRetry={load} />
-        : mine.length === 0 ? <div className="text-[13px] text-equine-inkMuted">No reviews have been shared with you.</div>
+        : mine.length === 0 ? <div className="text-sm text-equine-inkMuted">No reviews have been shared with you.</div>
         : mine.map((r) => (
           <div key={r.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 mb-2" data-testid={`staff-review-mine-${r.id}`}>
             <ReviewBody review={r} areas={areas} />
@@ -164,9 +164,9 @@ function Supervisors({ round, busy, act, again }) {
     <div className="mb-4" data-testid="staff-reviews-supervisors">
       <div className="label-eyebrow-muted mb-2">Supervisors</div>
       {!lines ? <Unread read={read} what="Supervisors" testid="staff-reviews-supervisors" onRetry={load} /> : <>
-        <div className="text-[12px] text-equine-inkMuted mb-2">A staff member's supervisor writes their performance reviews. The barn owner and admins can review anyone.</div>
+        <div className="text-sm text-equine-inkMuted mb-2">A staff member's supervisor writes their performance reviews. The barn owner and admins can review anyone.</div>
         {lines.staff.map((p) => (
-          <label key={p.user_id} className="text-[12.5px] text-equine-ink flex flex-wrap items-center gap-2 mb-1">
+          <label key={p.user_id} className="text-sm text-equine-ink flex flex-wrap items-center gap-2 mb-1">
             <span className="min-w-[10rem]">{p.name}</span>
             <select className="input" value={p.supervisor_user_id || ""} disabled={!p.can_change || busy}
               onChange={(e) => assign(p, e.target.value)} data-testid={`staff-review-supervisor-${p.user_id}`}>
@@ -236,7 +236,7 @@ function Manage({ caps, round, busy, act }) {
       <div className="label-eyebrow-muted mb-2">Performance reviews</div>
       {staffRead.status !== "refused" && staffRead.status !== "signedOut" && (
         <div className="flex flex-wrap gap-2 items-end mb-3">
-          <label className="text-[12px] text-equine-inkMuted">Staff member
+          <label className="text-sm text-equine-inkMuted">Staff member
             <select className="input block" value={subject} onChange={(e) => pick(e.target.value)} data-testid="staff-review-subject">
               <option value="">Everyone I review</option>
               {staff.map((p) => <option key={p.user_id} value={p.user_id}>{p.name}</option>)}
@@ -250,17 +250,17 @@ function Manage({ caps, round, busy, act }) {
       <Stale read={staffRead} testid="staff-reviews-staff" onRetry={loadStaff} />
       {form && (
         <form onSubmit={save} className="rounded-lg border border-equine-hairline p-3 mb-3" data-testid="staff-review-form">
-          {form.supersedes && <div className="text-[12px] text-equine-inkMuted mb-2">This review replaces a shared one once you share it.</div>}
+          {form.supersedes && <div className="text-sm text-equine-inkMuted mb-2">This review replaces a shared one once you share it.</div>}
           <div className="flex flex-wrap gap-2 items-end mb-2">
-            <label className="text-[12px] text-equine-inkMuted">From
+            <label className="text-sm text-equine-inkMuted">From
               <input type="date" className="input block" required value={form.period_start}
                 onChange={(e) => setForm({ ...form, period_start: e.target.value })} data-testid="staff-review-start" />
             </label>
-            <label className="text-[12px] text-equine-inkMuted">To
+            <label className="text-sm text-equine-inkMuted">To
               <input type="date" className="input block" required value={form.period_end}
                 onChange={(e) => setForm({ ...form, period_end: e.target.value })} data-testid="staff-review-end" />
             </label>
-            <label className="text-[12px] text-equine-inkMuted">Overall
+            <label className="text-sm text-equine-inkMuted">Overall
               <select className="input block" required value={form.overall} onChange={(e) => setForm({ ...form, overall: e.target.value })}
                 data-testid="staff-review-overall">
                 <option value="">Choose…</option>
@@ -270,7 +270,7 @@ function Manage({ caps, round, busy, act }) {
           </div>
           <div className="flex flex-wrap gap-2 items-end mb-2">
             {caps.areas.map((a) => (
-              <label key={a.key} className="text-[12px] text-equine-inkMuted">{a.label}
+              <label key={a.key} className="text-sm text-equine-inkMuted">{a.label}
                 <select className="input block" required value={form.areas[a.key]} data-testid={`staff-review-area-${a.key}`}
                   onChange={(e) => setForm({ ...form, areas: { ...form.areas, [a.key]: e.target.value } })}>
                   <option value="">Choose…</option>
@@ -280,7 +280,7 @@ function Manage({ caps, round, busy, act }) {
             ))}
           </div>
           {caps.comment && (
-            <label className="text-[12px] text-equine-inkMuted block mb-2">Supervisor comment (optional)
+            <label className="text-sm text-equine-inkMuted block mb-2">Supervisor comment (optional)
               <textarea className="input block w-full" rows={3} maxLength={caps.comment_max} value={form.comment}
                 onChange={(e) => setForm({ ...form, comment: e.target.value })} data-testid="staff-review-comment" />
             </label>
@@ -291,10 +291,10 @@ function Manage({ caps, round, busy, act }) {
           </div>
         </form>
       )}
-      {reviews && cut && <div className="text-[12px] text-equine-inkMuted mb-2" data-testid="staff-reviews-truncated">
+      {reviews && cut && <div className="text-sm text-equine-inkMuted mb-2" data-testid="staff-reviews-truncated">
         Showing the most recent reviews only. Choose a staff member to see theirs.</div>}
       {!reviews ? <Unread read={list} what="Reviews" testid="staff-reviews-list" onRetry={loadList} />
-        : reviews.length === 0 ? <div className="text-[13px] text-equine-inkMuted">No reviews yet.</div> : reviews.map((r) => {
+        : reviews.length === 0 ? <div className="text-sm text-equine-inkMuted">No reviews yet.</div> : reviews.map((r) => {
           const [label, tone] = STATE[r.state] || [r.state, "neutral"];
           const own = r.author_user_id === user?.id;
           const canAct = reviewable.has(r.subject_user_id);

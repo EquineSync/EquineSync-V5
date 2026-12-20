@@ -32,7 +32,7 @@ export default function ProviderAccessPanel({ testid = "provider-access-panel" }
         <div>
           <div className="label-eyebrow mb-2">Provider Access</div>
           <h2 className="font-display text-3xl text-equine-ink leading-tight">What you can see</h2>
-          <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted max-w-2xl">
+          <p className="mt-2 text-sm leading-relaxed text-equine-inkMuted max-w-2xl">
             Your access comes from the people responsible for a horse: its owner, its assigned trainer, or its barn. Here is what it covers.
           </p>
         </div>
@@ -46,24 +46,24 @@ export default function ProviderAccessPanel({ testid = "provider-access-panel" }
               <div className="flex items-start justify-between gap-3 mb-3">
                 <div className="flex items-center gap-2 min-w-0">
                   <Icon className="w-3.5 h-3.5 text-equine-icy flex-shrink-0" strokeWidth={1.7} />
-                  <div className="text-equine-ink text-[14px] truncate">{item.label}</div>
+                  <div className="text-equine-ink text-[15px] truncate">{item.label}</div>
                 </div>
                 <StatusPill tone={TONE[item.status] || "neutral"}>{PROVIDER_ACCESS_STATUS[item.status]}</StatusPill>
               </div>
-              <p className="text-[12.5px] leading-relaxed text-equine-inkMuted">{item.proof}</p>
-              <p className="mt-3 text-[12px] leading-relaxed text-equine-inkMuted">{item.nextStep}</p>
+              <p className="text-sm leading-relaxed text-equine-inkMuted">{item.proof}</p>
+              <p className="mt-3 text-sm leading-relaxed text-equine-inkMuted">{item.nextStep}</p>
             </div>
           );
         })}
       </div>
 
       <div className="mt-4 rounded-lg border border-equine-hairline bg-white/55 p-4" data-testid="provider-access-stop-rules">
-        <div className="text-[10.5px] uppercase tracking-[0.2em] text-equine-inkMuted font-semibold mb-3">
+        <div className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted font-semibold mb-3">
           What this does not include
         </div>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {PROVIDER_ACCESS_STOP_RULES.map((rule) => (
-            <div key={rule} className="text-[12.5px] leading-relaxed text-equine-inkMuted">
+            <div key={rule} className="text-sm leading-relaxed text-equine-inkMuted">
               {rule}
             </div>
           ))}

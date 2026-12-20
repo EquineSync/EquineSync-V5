@@ -463,7 +463,10 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                                      user=Depends(get_current_user)):
         role = (user or {}).get("role")
         if role not in OWNER_DOCUMENT_ROLES:
-            raise HTTPException(status_code=403, detail="Permission denied")
+            from core import agreement_amendments  # call time: harnesses stub core modules
+            if not agreement_amendments.enabled():
+                raise HTTPException(status_code=403, detail="Permission denied")
+            return await _guardian_changes_only(user)
 
         request_clauses = _owner_document_access_clauses(user)
         form_clauses = _owner_form_access_clauses(user)
@@ -494,6 +497,12 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                     {**request_query, "id": document}, {"_id": 0})
                 if linked:
                     requests.append(linked)
+            from core import agreement_amendments  # call time: harnesses stub core modules
+            if request_clauses and agreement_amendments.enabled() and barn_id == resolve_barn_id(user):
+                # FF-30-R009 PR C2b: a minor's agreement with a change waiting for this person as one of its deciding
+                # guardians now, though the request doesn't name them (a guardian only linked to the student).
+                requests += await agreement_amendments.guardian_waiting_requests(
+                    database, user=user, barn_id=barn_id, listed_ids=[row.get("id") for row in requests])
             forms = await database.digital_forms.find(
                 form_query,
                 {"_id": 0},
@@ -575,6 +584,21 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             "live_signing_enabled": False,
             "provider_live_activation": "disabled",
         }
+
+    async def _guardian_changes_only(user: Dict[str, Any]) -> Dict[str, Any]:
+        """FF-30-R009 PR C2b, the owner's answer to Q2 on #1701 (7804555541): "Guardians and parents should be one in
+        the same". A verified guardian decides a change to their child's agreement as its parent, whatever else their
+        role in this barn, so an account whose role My Documents doesn't otherwise open for (a manager, a groom) finds
+        here the changes waiting for them as a guardian in the active barn, and nothing else."""
+        from core import agreement_amendments  # call time: harnesses stub core modules
+        rows = await agreement_amendments.guardian_waiting_requests(
+            database, user=user, barn_id=resolve_barn_id(user), listed_ids=[])
+        waiting = await agreement_amendments.waiting_for(database, user=user, requests=rows)
+        documents = []
+        for row in rows:
+            if row.get("id") in waiting:
+                documents.append({**_owner_document_projection(row), "amendment_waiting": waiting[row["id"]]})
+        return {"documents": documents, "live_signing_enabled": False, "provider_live_activation": "disabled"}
 
     async def _offered_to(request_id: str, barn_id: Optional[str], user: Dict[str, Any],
                           write: Optional[Request] = None) -> Tuple[Dict[str, Any], Optional[str]]:
@@ -1146,8 +1170,9 @@ def build_webhook_router(*, db=None) -> APIRouter:
                 doc.update(saved)
             return saved is not None
         result = await requests.update_one(scope, {"$set": fields})
-        # Only a conditional status transition needs a compare-and-set result.
-        if "local_status" in scope and not getattr(result, "matched_count", 0):
+        # Only a conditional write needs a compare-and-set result: a status transition, or an amendment draft's
+        # status written only while it isn't voided here (FF-30-R009).
+        if ("local_status" in scope or "voided_reason" in scope) and not getattr(result, "matched_count", 0):
             return False
         doc.update(fields)
         return True
@@ -1331,6 +1356,13 @@ def build_webhook_router(*, db=None) -> APIRouter:
             if not doc:
                 return {"accepted": True, "matched": False, "quarantined": True}
 
+        # FF-30-R009: an amendment's draft voided here stays voided. Its void asked DocuSign first, so no later event
+        # moves it, whichever way the webhook gate is set (the lead on #2068, 7787249496).
+        from core.agreement_amendments import VOIDED_HERE
+        if doc.get("amends_request_id") and doc.get("voided_reason") == VOIDED_HERE:
+            # Unfinished guardian voids are still retried, as every other delivery retries them (CodeRabbit on #2077).
+            await guardian_envelopes.settle_after_status(database, {})
+            return {"accepted": True, "matched": True, "status": "voided", "outcome": "voided_here"}
         dated = doc.get("document_type") == boarding_agreement_terms.DOCUMENT_TYPE and bool(doc.get("boarding_term"))
         if dated:
             account = str(payload["data"]["accountId"]).strip()
@@ -1396,6 +1428,10 @@ def build_webhook_router(*, db=None) -> APIRouter:
             "updated_at": now,
         }
         scope = {"id": doc["id"], **match_filter}
+        if doc.get("amends_request_id"):
+            # Read before a void committed here and written after it: the write doesn't apply to that draft, and the
+            # event is refused, so DocuSign sends it again and it meets the draft voided here (above).
+            scope["voided_reason"] = {"$ne": VOIDED_HERE}
         if dated and local_status == webhook_gate.ATTENTION:
             current = webhook_gate.current_status(doc)
             if current in webhook_gate.TERMINAL:

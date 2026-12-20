@@ -10,7 +10,9 @@ import { api, activeBarn, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
+import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
+import useAdminPanelFocus from "./useAdminPanelFocus";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -32,6 +34,7 @@ function UserDetailBody({
   busyAction,       // string | null  — currently-running action
   initialAction,
 }) {
+  const panelTitle = useAdminPanelFocus(userId);
   const {user:actor,capture,requestConfig,locked}=useOperationalContext();
   const openedInitialAction=useRef(false);
   const [detail, setDetail] = useState(null);
@@ -74,10 +77,12 @@ function UserDetailBody({
   const isPending  = u?.role_status === "pending_review";
   const isActive   = u?.role_status === "active";
   const isSuspended = u?.account_status === "suspended";
+  // The server refuses to suspend a deleted account: it would hide the account from the removal of its data.
+  const isDeleted = String(u?.account_status || "").trim().toLowerCase() === "deleted";
   const initialAllowed=Boolean(u?.id===userId && (
     (initialAction==="approve"||initialAction==="reject")&&canFullMutate&&isPending ||
     initialAction==="request-info"&&canRequestInfo&&isPending ||
-    initialAction==="suspend"&&canFullMutate&&isActive&&!isSuspended ||
+    initialAction==="suspend"&&canFullMutate&&isActive&&!isSuspended&&!isDeleted ||
     initialAction==="reactivate"&&canFullMutate&&isSuspended));
   useEffect(()=>{
     if(!locked&&initialAllowed&&!openedInitialAction.current&&capture()()) {
@@ -112,8 +117,8 @@ function UserDetailBody({
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               User detail
             </div>
-            <div className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
-              {u?.full_name || u?.email || "—"}
+            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
+              {u?.full_name || u?.email || userId}
             </div>
           </div>
           <button
@@ -191,7 +196,7 @@ function UserDetailBody({
                   {canRequestInfo && isPending && (
                     <Btn id="request-info" label="Request info" onClick={() => onAction("request-info")} />
                   )}
-                  {canFullMutate && isActive && !isSuspended && (
+                  {canFullMutate && isActive && !isSuspended && !isDeleted && (
                     <Btn id="suspend" label="Suspend" onClick={() => onAction("suspend")} />
                   )}
                   {canFullMutate && isSuspended && (
@@ -253,7 +258,7 @@ function UserDetailBody({
                     {detail.recent_audit.map((a, i) => (
                       <li key={a.id || `${a.action}-${i}`} className="text-[12px] text-equinesync-graphite/75">
                         <span className="text-equinesync-graphite font-medium">{a.action}</span>{" "}
-                        · {formatTs(a.ts)}
+                        · {formatTs(a.ts)} <AuditOutcomePill outcome={a.outcome} />
                       </li>
                     ))}
                   </ul>

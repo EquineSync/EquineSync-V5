@@ -7,6 +7,7 @@
  */
 import React, { useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
+import AuditOutcomePill from "./AuditOutcomePill";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -22,53 +23,12 @@ const formatTs = (iso) => {
 
 const ActionPill = ({ action }) => (
   <span
-    className="px-2 py-0.5 rounded-full text-[10.5px] tracking-wide uppercase bg-equinesync-lilac/20 text-equinesync-graphite/75 font-medium"
+    className="max-w-full [overflow-wrap:anywhere] px-2 py-0.5 rounded-xl text-[10.5px] tracking-wide uppercase bg-equinesync-lilac/20 text-equinesync-graphite/75 font-medium"
     data-testid={`admin-activity-action-${action}`}
   >
     {action}
   </span>
 );
-
-const OutcomePill = ({ outcome, status }) => {
-  // Approved palette only (Admin Portal guardrail): no red/amber tokens.
-  // Denied → solid Slate Navy for highest emphasis (security signal).
-  // Failure → Smoky Lilac w/ Graphite text + Slate Navy border (visible,
-  // calm). Success/neutral renders nothing — keeps the timeline quiet.
-  if (outcome === "denied" || status === 403) {
-    return (
-      <span
-        className="px-2 py-0.5 rounded-full text-[10px] tracking-wide uppercase bg-equinesync-slate text-equinesync-frost border border-equinesync-slate"
-        data-tone="denied"
-      >
-        Denied
-      </span>
-    );
-  }
-  if (outcome === "failure") {
-    return (
-      <span
-        className="px-2 py-0.5 rounded-full text-[10px] tracking-wide uppercase bg-equinesync-lilac/40 text-equinesync-graphite border border-equinesync-slate/30"
-        data-tone="failure"
-      >
-        Failure
-      </span>
-    );
-  }
-  // A lookup that found no such record (Assist writes outcome not_found
-  // with a 404) is not a read that was served: say so, in the failure
-  // pill's calm style, rather than show it like one.
-  if (outcome === "not_found" || status === 404) {
-    return (
-      <span
-        className="px-2 py-0.5 rounded-full text-[10px] tracking-wide uppercase bg-equinesync-lilac/40 text-equinesync-graphite border border-equinesync-slate/30"
-        data-tone="not-found"
-      >
-        Not found
-      </span>
-    );
-  }
-  return null;
-};
 
 const Row = ({ item }) => {
   const [open, setOpen] = useState(false);
@@ -83,7 +43,7 @@ const Row = ({ item }) => {
         <div className="flex-1 min-w-0">
           <div className="flex items-center flex-wrap gap-2">
             <ActionPill action={item.action} />
-            <OutcomePill outcome={item.outcome} status={item.status_code} />
+            <AuditOutcomePill outcome={item.outcome} status={item.status_code} />
             <span className="text-[11.5px] text-equinesync-graphite/50">
               {formatTs(item.ts)}
             </span>

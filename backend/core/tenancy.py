@@ -208,6 +208,21 @@ def make_require_active_facility(db, get_current_user):
     return _require_active_facility
 
 
+async def require_active_facility_to_write(db, user: Dict[str, Any]) -> Dict[str, Any]:
+    """The facility gate, called directly just before a write it has no request for: an AI workflow's official save
+    rechecks it inside a request the gate already admitted (core/ai_workflows.current_actor). A direct call has no
+    method to judge, so the gate lets a workspace read-only after its free period through
+    (_free_period_read_only_passes), as it must for a read or a cleanup; told it is a write, this refuses it with the
+    free period's 403, as the gate refuses a write it can see (CodeRabbit on #2036). The gate's own answer for this
+    call is read, not the payment gate again. Dunning's read-only check is left as it is for a direct call. With
+    FINANCE_FEATURES lacking free_period this is the gate alone."""
+    from core import paywall_gate
+    admitted = await make_require_active_facility(db, lambda: None)(user)
+    if _GATE_REFUSAL.get() == (user.get("id"), user.get("barn_id"), paywall_gate.FREE_PERIOD_READ_ONLY):
+        raise paywall_gate.free_period_read_only_refusal()
+    return admitted
+
+
 # FF-35-R006: what a read-only barn may still do besides GET, as (method, route template) pairs, so a
 # later PUT or DELETE on the same path is not let through. Matched on the route's template, never the URL,
 # so a path parameter cannot make one request look like another. test_nonpayment_read_only pins this list
@@ -238,19 +253,22 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     ("POST", "/api/student-profiles/{student_id}/guardian-links/{link_id}/revoke"),
     ("POST", "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict"),
     ("POST", "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict"),
+    ("POST", "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict/withdraw"),   # one that never arrived
     ("POST", "/api/staff-portal/time-clock/clock-in"),
     ("POST", "/api/staff-portal/time-clock/{record_id}/clock-out"),
     # Horse continuity (FF-07-R007; lead 7 Nov, confirmed by the founder 8 Nov 22:29Z): sales between barns,
     # transfers for a minor owner and departures go ahead while the barn is read-only for nonpayment. Each route keeps
     # its own check of who may act; this only stops the barn's nonpayment refusing it. The editor routes are the same
-    # create and cancel, as the owner's page sends them.
+    # create and cancel, as the owner's page sends them, each with its withdraw: closing one that never arrived.
     ("POST", "/api/horse-transfers"),
     ("POST", "/api/horse-stays"),
     ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/create"),
+    ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/create/withdraw"),
     ("POST", "/api/horse-transfers/{transfer_id}/barn-approve"),
     ("POST", "/api/horse-transfers/{transfer_id}/accept"),
     ("POST", "/api/horse-transfers/{transfer_id}/cancel"),
     ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel"),
+    ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel/withdraw"),
     ("POST", "/api/horse-stays/{stay_id}/departure"),
     ("POST", "/api/horse-stays/{stay_id}/finish"),
     # The owner's page saves a private draft before it starts a transfer. routes/input_recovery.py opens these for the
@@ -278,9 +296,10 @@ async def read_only_refusal(db, user: Dict[str, Any], *, free_period: bool = Tru
     drafts, _OPEN_DRAFT_ADAPTERS) is not narrowed more than it is when the account is locked. The facility gate's own
     answer for this request is reused when it has one. Otherwise dunning's, as before: its switch is on, their barn is
     past due, and they're neither a horse owner nor a platform admin in session. With the free-period switch off
-    nothing more is read."""
-    from core import paywall_gate
-    if free_period:
+    nothing more is read, and nothing kept is looked at: a request the gate has not judged yet (the calendar status
+    asks before it while the switch is off) never reuses what it kept for an earlier request in the same task."""
+    from core import finance_features, paywall_gate
+    if free_period and finance_features.enabled(finance_features.FREE_PERIOD):
         known = _GATE_REFUSAL.get()
         if known is not _UNREAD and known[:2] == (user.get("id"), user.get("barn_id")):
             lapsed = known[2] == paywall_gate.FREE_PERIOD_READ_ONLY
@@ -323,6 +342,7 @@ SHARING_ROUTES = frozenset({
     ("GET", "/api/editor-sources/" + SHARING_ADAPTER),
     ("POST", "/api/editor-commands/" + SHARING_ADAPTER + "/save"),
     ("GET", "/api/editor-commands/" + SHARING_ADAPTER + "/save/{request_id}"),
+    ("POST", "/api/editor-commands/" + SHARING_ADAPTER + "/save/withdraw"),   # closing a save that never arrived
 })
 # Founder 21h, 14 Nov 2026 ("let them pay"; scope, lead 15 Nov 2026): an owner who has not paid EquineSync can still
 # pay a bill already issued to them, a barn's, a provider's or a trainer's, because that money is owed to someone else.
@@ -510,7 +530,7 @@ def make_require_paid_owner_optional_auth(db, security):
     from auth_security import session_revoked
     from core.auth import pending_account_blocked
     from core.config import JWT_SECRET, JWT_ALG, user_verification_ok
-    from core import paywall_gate
+    from core import paywall_gate, terms_prompt
     from core.active_barn import HEADER as ACTIVE_BARN_HEADER, apply_active_barn
 
     def _route_refuses(user, payload, path) -> bool:
@@ -518,7 +538,7 @@ def make_require_paid_owner_optional_auth(db, security):
         ended = (str(user.get("account_status") or "").strip().lower() in {"suspended", "deleted", "disabled"}
                  or user.get("disabled"))
         return bool(ended or session_revoked(user, payload) or not user_verification_ok(user)
-                    or pending_account_blocked(user, path))
+                    or pending_account_blocked(user, path) or terms_prompt.hold_blocks(user, path))
 
     async def _gate(request: Request, creds=Depends(security)):
         if not creds or _route_key(request) in _OPEN_TO_UNPAID:
@@ -528,6 +548,10 @@ def make_require_paid_owner_optional_auth(db, security):
         except Exception:
             return None
         user = await db.users.find_one({"id": payload.get("sub")}, {"_id": 0})
+        if user and terms_prompt.hold_enabled():
+            # #1587: the hold reads a login's linked profile when its own row records no age, and so does this mirror,
+            # or it would stand aside for a hold get_current_user doesn't apply. Only such an account is read for.
+            await terms_prompt.load_linked_age(db, user)
         if not user or _route_refuses(user, payload, request.url.path):
             return None
         requested = (request.headers.get(ACTIVE_BARN_HEADER) or "").strip()
@@ -613,6 +637,23 @@ async def find_barn_doc(db, barn_id, projection=None):
         if legacy and _has_value(legacy.get(field)):
             doc[field] = legacy[field]
     return _project(doc, projection)
+
+
+# barns.id is unique (approved on #1670, 7807512970; the lead's points on #2101, 7807824714): a person's workspace
+# created by a checkout and a comp grant in the same instant is one row, and the second insert fails (its callers read
+# the row that won, or try again). Startup builds it as a block of its own (core/lifespan.py, "barn_ids").
+# MongoDB's default name, on purpose: three saves already make this same index without a name (the barn clock's,
+# core/notification_editor_commands.py; core/onboarding_commands.cas_fields; core/care_editor_commands.py), and MongoDB
+# refuses one index under two names, so any other name would fail startup's block where a save made it first, and each
+# such save where startup did (the independent review of this change).
+BARN_ID_INDEX = "id_1"
+
+
+async def ensure_barn_id_index(db) -> None:
+    """The unique index on barns.id. Raises if rows already share an id; startup runs it as a block of its own, so that
+    failure is reported on /api/health/ready (which then answers 503) and stops nothing else. The rows are listed by
+    scripts/barn_id_duplicate_inventory.py, read-only."""
+    await db.barns.create_index([("id", 1)], unique=True, name=BARN_ID_INDEX)
 
 
 async def write_barn_profile(db, barn_id, fields, *, session=None) -> None:

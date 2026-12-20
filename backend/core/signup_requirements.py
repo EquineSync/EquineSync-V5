@@ -46,14 +46,15 @@ from core.minor_safety import IDENTITY_FEATURES_ENV
 DECIDED_PATH_ROLES = ("horse_owner", "trainer", "barn_owner", "service_provider")
 
 TERMS_VERSION = "2026-09-14"
-PRIVACY_VERSION = "2026-12-15"
+PRIVACY_VERSION = "2026-12-17"
 # #1587: every version each document has been published at, oldest first. A version change adds the new date here and
 # keeps the earlier ones, so a page or app still showing an earlier version is recorded as having shown it.
 PUBLISHED_TERMS_VERSIONS: Tuple[str, ...] = ("2026-09-14",)
-PUBLISHED_PRIVACY_VERSIONS: Tuple[str, ...] = ("2026-09-14", "2026-12-15")
+PUBLISHED_PRIVACY_VERSIONS: Tuple[str, ...] = ("2026-09-14", "2026-12-15", "2026-12-17")
 
 # #1587: with this switch on, a sign-up whose versions aren't the current ones, or that sends none, is refused, and a
-# role-only rider or parent agrees to both documents. Off is the earlier behaviour: no sign-up is refused over versions.
+# role-only rider or parent agrees to both documents; direct registration (PR 2) and accepting an invitation (PR 3) are
+# checked the same way. Off is the earlier behaviour: none of them is refused over versions.
 # Either way the receipt records the versions the form showed when both are published versions, and otherwise says it
 # could not confirm them.
 ACCOUNT_TERMS_SWITCH = "account_terms"
@@ -221,6 +222,13 @@ def stored_profile(role: str, profile: Optional[Dict[str, Any]],
 def missing_agreements(body: Dict[str, Any]) -> List[str]:
     """Each document needs its own yes: a field that is not exactly True is missing."""
     return [field for field in ("accept_terms", "accept_privacy") if body.get(field) is not True]
+
+
+def agreements_refusal(missing: List[str]) -> Dict[str, Any]:
+    """The 422 detail when a document lacks its yes, where the agreement isn't one of several sign-up fields: the
+    agreement at sign-in (#1587 PR 5a) and direct registration (PR 2)."""
+    return {"code": "agreements_required", "missing": missing,
+            "message": "Please agree to the Terms of Service and the Privacy Policy to continue."}
 
 
 def presented_versions(body: Dict[str, Any]) -> Optional[Tuple[str, str]]:

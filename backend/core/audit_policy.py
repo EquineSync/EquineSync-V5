@@ -33,10 +33,10 @@ behaviours and requires every classification to be explicit:
 Paths are the full mounted paths. The tested boundary (AD-19) is: **every**
 route the admin-portal router mounts, whatever its URL (so the #406 editor
 adapters under ``/api/editor-sources/admin_*`` and ``/api/editor-commands/admin_*``
-cannot escape the inventory), plus ``/api/admin/*`` and ``/api/seed`` on the
-five other wired routers. The customer-tier routes those five routers also
-carry (care schedules, reminders, provider reminder editors) are outside this
-inventory by rule; they are not privileged routes.
+cannot escape the inventory), plus ``/api/admin/*`` on the other wired
+routers. The customer-tier routes those routers also carry (care
+schedules, reminders, provider reminder editors) are outside this inventory by
+rule; they are not privileged routes.
 """
 from __future__ import annotations
 
@@ -175,7 +175,6 @@ _MESSAGING = {
 }
 # critical (permission gates unchanged; D-02 / D-05 are separate decisions)
 _CRITICAL = {
-    ("POST", "/api/admin/tenant-reset"),
     ("POST", "/api/admin/retention/run"),                 # apply runs; dry runs are AC-06-10b (unresolved)
     ("POST", "/api/admin/retention/legal-holds"),
     ("POST", "/api/admin/retention/legal-holds/{hold_id}/lift"),
@@ -214,6 +213,13 @@ _D08A_ACTION_SUBTYPE = {
     ("POST", "/api/admin/billing/payouts/backfill"): "financial_reconciliation",
     ("POST", "/api/admin/billing/resync"): "financial_reconciliation",
     ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"): "financial_reconciliation",
+    # G4: the three support ticket writes and their editor commands, which run the same handlers.
+    ("POST", "/api/admin/portal/support/{ticket_ref}/status"): "administrative_mutation",
+    ("POST", "/api/admin/portal/support/{ticket_ref}/assign"): "administrative_mutation",
+    ("POST", "/api/admin/portal/support/{ticket_ref}/notes"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_support_editor/status"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_support_editor/assign"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_support_editor/notes"): "administrative_mutation",
 }
 FAIL_CLOSED_ACTIONS = _P01E_FAIL_CLOSED_ACTIONS | frozenset(_D08A_ACTION_SUBTYPE)
 ACTION_CLASS = {**_P01E_ACTION_CLASS, **_D08A_ACTION_SUBTYPE}
@@ -245,9 +251,6 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/portal/users/{user_id}/reactivate"),
     ("PATCH", "/api/admin/portal/facilities/{barn_id}"),
     ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"),
-    ("POST", "/api/admin/portal/support/{ticket_ref}/status"),
-    ("POST", "/api/admin/portal/support/{ticket_ref}/assign"),
-    ("POST", "/api/admin/portal/support/{ticket_ref}/notes"),
     # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
     # FF-33-R001: barn invoices (PR 1, FINANCE_FEATURES=checkout_lookup) and provider invoices (PR 3, its own switch,
@@ -274,16 +277,12 @@ UNRESOLVED = frozenset({
     # added by #406 (merged 15 Oct, outside P01-E): private-recovery key rewrap (its inventory
     # read is a fail-closed read now, G1c); rewrap is a critical-action candidate for the Founder to classify
     ("POST", "/api/admin/retention/recovery/rewrap"),
-    ("POST", "/api/seed"),
     # #406 editor-command adapters on the portal router (R-420-04). The four source
     # reads (G1b) and the 11 receipts (G1d) are fail-closed reads now, above; the
     # command aliases below call the same portal handlers, which are themselves
     # unresolved (not money, messaging or critical).
     ("POST", "/api/editor-commands/admin_facility_editor/edit"),
     ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"),
-    ("POST", "/api/editor-commands/admin_support_editor/status"),
-    ("POST", "/api/editor-commands/admin_support_editor/assign"),
-    ("POST", "/api/editor-commands/admin_support_editor/notes"),
     ("POST", "/api/editor-commands/admin_user_action_editor/approve"),
     ("POST", "/api/editor-commands/admin_user_action_editor/reject"),
     ("POST", "/api/editor-commands/admin_user_action_editor/request-info"),
@@ -333,6 +332,9 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     # reason and any evidence note. The D-02 class and a D-03 inventory entry await a Founder
     # classification, as for break-glass below.
     ("POST", "/api/admin/identity/birthdate-corrections/{user_id}"),
+    # Its rider-record sibling (founder 23-1, #1504's follow-up): unswitched, the same roles, step-up and required
+    # audit row (old and new date and band, reason, evidence note).
+    ("POST", "/api/admin/identity/birthdate-corrections/riders/{rider_id}"),
     # routes/break_glass.py (FF-42-R006), behind IDENTITY_FEATURES=break_glass. Super_admin
     # only; opening a grant steps up in its handler and writes a required audit row
     # (audit.record_required) before it returns. The D-02 class and a D-03 inventory

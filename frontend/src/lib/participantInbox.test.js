@@ -9,3 +9,10 @@ test.each([1,128,129,256])("root bound counts%i Unicode codepoints without norma
 test.each(["x".repeat(257),"🐴".repeat(257)])("257-codepoint identifier is held without changing it", root => {
  expect(conversationTarget("?"+new URLSearchParams({ conversation:root })).invalid).toBe(true); expect(()=>currentConversation(dto(root),"barn",root)).toThrow();
 });
+test("FF-31-R002 PR C: a withheld file's placeholder is a valid attachment; a file with neither a name nor the placeholder is not", () => {
+ const withFiles = attachments => ({ ...dto("root"), messages: [{ ...dto("root").messages[0], attachments }] });
+ expect(currentConversation(withFiles([{ id: "f", withheld: true }]), "barn", "root").messages[0].attachments).toEqual([{ id: "f", withheld: true }]);
+ expect(currentConversation(withFiles([{ id: "f", filename: "plan.pdf" }, { id: "g", withheld: true }]), "barn", "root").messages[0].attachments).toHaveLength(2);
+ expect(() => currentConversation(withFiles([{ id: "f" }]), "barn", "root")).toThrow();
+ expect(() => currentConversation(withFiles([{ id: "f", withheld: "yes" }]), "barn", "root")).toThrow();
+});

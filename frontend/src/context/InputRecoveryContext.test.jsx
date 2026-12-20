@@ -22,6 +22,23 @@ test.each(["account", "ready"])("saved-copy review stays neutral for %s private 
   expect(chooseConflict).toHaveBeenCalledWith("retained");
 });
 
+// FF-10-R010 (CodeRabbit on #2056): a form whose save is in flight offers no retained copy to choose, since that
+// save's cleanup would finish the copy chosen.
+test("while its form is busy, no retained copy can be reviewed or chosen", () => {
+  const chooseConflict = jest.fn(), loadConflicts = jest.fn();
+  const recovery = { status: "account", ready: true, restored: true, retainedCopies: true, loadConflicts, chooseConflict,
+    conflicts: [{ id: "retained", label: "Saved private copy on this device", value: { form: { body: "Unfinished input" } } }] };
+  const { rerender } = render(<RecoveryStatus recovery={recovery} busy />);
+  expect(screen.getByRole("button", { name: "Review retained copies" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Continue with this copy" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" }));
+  expect(chooseConflict).not.toHaveBeenCalled();
+  rerender(<RecoveryStatus recovery={recovery} />);
+  expect(screen.getByRole("button", { name: "Review retained copies" })).toBeEnabled();
+  fireEvent.click(screen.getByRole("button", { name: "Continue with this copy" }));
+  expect(chooseConflict).toHaveBeenCalledWith("retained");
+});
+
 test("read-only saved input keeps private-save protection without an available submit", async () => {
   entry.canSubmit = () => false;
   mount(); fireEvent.click(screen.getByText("Leave"));

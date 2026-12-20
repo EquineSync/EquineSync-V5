@@ -34,12 +34,12 @@ export default function RiderBirthdatePrompt() {
     <div className="mx-5 lg:mx-10 mt-4 mb-2">
       <form
         onSubmit={submit}
-        className="bg-brand-slate border-l-4 border-brand-lilac p-4 flex flex-wrap items-end gap-3 text-equine-lavender text-sm tracking-wide rounded-r-md"
+        className="bg-equine-menu border-l-4 border-equine-chosen p-4 flex flex-wrap items-end gap-3 text-equine-ink text-sm tracking-wide rounded-r-md"
         data-testid="rider-birthdate-prompt"
       >
         <div className="flex-1 min-w-[220px]">
-          <div className="font-medium text-white mb-0.5">Add your date of birth</div>
-          <div className="text-equine-lavender text-[13px]">
+          <div className="font-medium mb-0.5">Add your date of birth</div>
+          <div className="text-sm">
             Your barn needs your age before it can message you directly. Riders under 18 are reached through a parent or guardian.
           </div>
         </div>
@@ -51,7 +51,7 @@ export default function RiderBirthdatePrompt() {
           onChange={(e) => setBirthdate(e.target.value)}
           required
           data-testid="rider-birthdate-input"
-          className="bg-equine-soft border border-equine-graphite/60 rounded-xl px-3 py-2 text-equine-ivory focus:outline-none focus:border-equine-lilac"
+          className="bg-white border border-equine-field rounded-xl px-3 py-2 text-equine-ivory focus:outline-none focus:border-equine-lilac"
         />
         <button type="submit" disabled={saving || !birthdate} data-testid="rider-birthdate-save" className="btn-primary disabled:opacity-60">
           {saving ? "Saving…" : "Save"}

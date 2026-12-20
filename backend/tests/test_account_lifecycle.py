@@ -147,13 +147,22 @@ class _FakeDB:
         self.owner_tack_items = _Collection([])
         self.recurring_orders = _Collection([])
         self.report_settings = _Collection([])   # FF-37-R002: exported and deleted with the account
+        self.emergency_care_clause_approvals = _Collection([])   # #1597: a person's clause approvals are exported
         self.provider_credentials = _Collection([])   # board #1708: a provider's licence checks are exported
         self.safeguarding_reports = _Collection([])   # C48: the export hides a case's rows from its parties
         self.service_opening_interests = _Collection([])   # a deletion clears the person from these
         self.provider_service_requests = _Collection([])   # and from the requests they made
         self.provider_visit_requests = _Collection([])
         self.barn_join_requests = _Collection([])
+        self.provider_booking_requests = _Collection([])
+        self.service_requests = _Collection([])
+        self.care_owner_requests = _Collection([])
+        self.clinical_correction_requests = _Collection([])
+        self.horse_identity_requests = _Collection([])
+        self.horse_document_requests = _Collection([])
+        self.turnout_change_requests = _Collection([])
         self.legal_holds = _Collection([])   # 21f: every deletion reads the active holds first
+        self.guardian_terms_agreements = _Collection([])   # #1587 PR 4: an export reads the agreements given for a child
 
     def __getitem__(self, name):
         return getattr(self, name)
@@ -510,7 +519,8 @@ def test_export_preserves_envelope_records_and_repeated_request_audit(fake_db):
         assert body["cut_off"] == dict.fromkeys(["owners", "riders", "invoices", "student_profiles", "guardian_links",
                                                  "guardian_workflow_consents", "incidents", "horses_owned_reference",
                                                  "audit_log_about_me", "subscription_history", "owner_tack",
-                                                 "recurring_orders", "report_settings", "provider_credentials"], False)
+                                                 "recurring_orders", "report_settings", "provider_credentials",
+                                                 "emergency_care_clause_approvals"], False)
         assert body["account"] == user
         assert body["owners"] == [owner]
         assert body["horses_owned_reference"] == [{"id": "horse-1", "name": "Synthetic Horse"}]

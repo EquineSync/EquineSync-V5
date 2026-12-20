@@ -20,7 +20,6 @@ from core.config import (
     rate_limit_enabled,
     recovery_mail_paired,
     auto_seed_enabled,
-    allow_seed_route,
 )
 from core.monitoring import sentry_configured
 from core import db_watchdog, runtime_state
@@ -34,9 +33,7 @@ def dependencies_snapshot(env=None) -> dict:
     """Booleans-only posture of cross-cutting subsystems for /api/health.
 
     Pure + env-injectable for testing. Never exposes secret values, URLs, or
-    keys — only derived booleans. ``seed_route_enabled`` reports **effective**
-    route availability (production is always off, regardless of the flag),
-    mirroring the actual seed-route access policy without changing it.
+    keys — only derived booleans.
     """
     e = os.environ if env is None else env
     return {
@@ -44,7 +41,6 @@ def dependencies_snapshot(env=None) -> dict:
         "email_verification_enforced": enforce_email_verification(e),
         "rate_limiting_enabled": rate_limit_enabled(e),
         "auto_seed_enabled": auto_seed_enabled(e),
-        "seed_route_enabled": (not is_production(e)) and allow_seed_route(e),
         "sentry_configured": sentry_configured(e),
     }
 
@@ -151,7 +147,15 @@ def build_router(db) -> APIRouter:
         # set, not that mail leaves: that also needs mailer_configured in the same block, and the provider to
         # accept the message. A boolean only, beside rate_limiting_enabled; a new dict, so /health's own
         # dependencies block is unchanged.
-        ready_body["dependencies"] = {**body["dependencies"], "recovery_mail_paired": recovery_mail_paired()}
+        #
+        # input_recovery_configured: whether this process can read its protected-recovery settings
+        # (core.input_recovery.configured). Completing or skipping one task asks for a key first and has no
+        # unprotected path, so a key ring that stops parsing stops every Complete and Skip; it is read back here
+        # when a build is deployed. True says the settings parse, not that a key will be issued. False leaves the
+        # readiness status alone. A boolean only: no key ID, policy ID or value.
+        from core import input_recovery
+        ready_body["dependencies"] = {**body["dependencies"], "recovery_mail_paired": recovery_mail_paired(),
+                                      "input_recovery_configured": input_recovery.configured()}
         ready_body.update(runtime_state.snapshot())
         ready_body["stripe_account"] = _stripe_configuration()
         ready_body["release"] = _release_snapshot()

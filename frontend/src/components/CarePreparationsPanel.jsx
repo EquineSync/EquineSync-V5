@@ -10,8 +10,8 @@ const KINDS = { hay: "Hay", feed: "Feed", supplement: "Supplement", water: "Wate
 const OUTCOMES = { prepared: "Prepared", partial: "Partly prepared", not_prepared: "Not prepared" };
 const CHECKS = { pass: "Passed", fail: "Failed", not_applicable: "Not applicable" };
 
-const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
-const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-[13px] text-equine-inkMuted";
+const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
+const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-sm text-equine-inkMuted";
 const card = "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
 
 const errorText = (e, fallback) => {
@@ -69,7 +69,7 @@ function PreparationForm({ horseId, onSaved, onCancel }) {
     }
   };
   return (
-    <form onSubmit={submit} className={`${card} grid gap-3 text-[13px] text-equine-inkMuted`} data-testid="care-prep-form"
+    <form onSubmit={submit} className={`${card} grid gap-3 text-sm text-equine-inkMuted`} data-testid="care-prep-form"
       aria-label="Record a preparation">
       <label className="grid gap-1">How it went
         <select className={input} value={form.outcome} onChange={(e) => setForm({ ...form, outcome: e.target.value })}
@@ -159,22 +159,22 @@ export default function CarePreparationsPanel({ horseId, role, merged = false })
   return (
     <section className="mt-6 space-y-3" data-testid="care-prep-panel">
       <h3 className="font-display text-2xl">Preparations</h3>
-      <p className="text-[13px] text-equine-inkMuted">
+      <p className="text-sm text-equine-inkMuted">
         What was made ready for this horse. A preparation is not feeding: it does not complete a feed task or record that anything was given.
       </p>
       {state.error ? <p role="alert" className="text-equine-inkMuted">{state.error}</p> : null}
       {adding ? <PreparationForm horseId={horseId} onSaved={() => { setAdding(false); load(); }} onCancel={() => setAdding(false)} />
         : merged ? (
-          <p className="text-[13px] text-equine-inkMuted" data-testid="care-prep-merged">
+          <p className="text-sm text-equine-inkMuted" data-testid="care-prep-merged">
             {state.rows.length ? "This profile was merged into another; record new preparations there."
               : "This profile was merged into another. Any preparations it had were moved there, and new ones are recorded there."}
           </p>
         )
           : <div><button type="button" className={button} onClick={() => setAdding(true)} data-testid="care-prep-add">Record a preparation</button></div>}
-      {!state.rows.length ? (merged ? null : <p className="text-[13px] text-equine-inkMuted" data-testid="care-prep-empty">No preparations recorded yet.</p>) : (
+      {!state.rows.length ? (merged ? null : <p className="text-sm text-equine-inkMuted" data-testid="care-prep-empty">No preparations recorded yet.</p>) : (
             <ul className="grid gap-2">
               {state.rows.map((p) => (
-                <li key={p.id} className={`${card} grid gap-1 text-[13px] text-equine-inkMuted`} data-testid={`care-prep-${p.id}`}>
+                <li key={p.id} className={`${card} grid gap-1 text-sm text-equine-inkMuted`} data-testid={`care-prep-${p.id}`}>
                   <div className="text-equine-silver">{OUTCOMES[p.outcome] || p.outcome} · {fmtDateTime(p.prepared_at)} · {p.prepared_by_name || "A team member"}</div>
                   {(p.items || []).map((i, j) => <div key={j}>{itemWords(i)}</div>)}
                   {(p.checklist || []).map((c, j) => <div key={`c${j}`}>Check: {c.item}, {CHECKS[c.result] || c.result}</div>)}

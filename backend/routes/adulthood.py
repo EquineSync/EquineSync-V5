@@ -94,7 +94,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not link:
             raise HTTPException(403, "Only a current guardian of this rider can choose to continue.")
         case = await adulthood.open_case(db, profile)
-        if case is None:
+        if case is None or adulthood.far_off(case):
             raise HTTPException(409, "This rider's adulthood is not yet within 30 days, or no birthdate is recorded.")
         try:
             case = await adulthood.set_continuation(db, case, link, billing=body.billing, horse_care=body.horse_care,

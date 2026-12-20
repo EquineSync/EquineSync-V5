@@ -89,7 +89,6 @@ from test_owner_sees_everything import _RichDB  # noqa: E402
 from core import audit  # noqa: E402
 from core import audit_policy as policy  # noqa: E402
 from core import platform_assist as assist_core  # noqa: E402
-from routes import admin as admin_routes  # noqa: E402
 from routes import admin_billing as legacy_billing  # noqa: E402
 from routes import admin_billing_actions as billing  # noqa: E402
 from routes import provider_care_reminders as care  # noqa: E402
@@ -178,20 +177,12 @@ def _app(db, user: Dict[str, Any], *, with_outside=True) -> TestClient:
     async def get_current_user():
         return dict(user)
 
-    async def track(*a, **k):
-        return None
-
-    async def run_seed(*a, **k):
-        return {}
-
     app = FastAPI()
     app.include_router(build_router(db=db, get_current_user=get_current_user), prefix="/api")
     if with_outside:
         app.include_router(billing.build_router(db=db, get_current_user=get_current_user), prefix="/api")
         app.include_router(emails.build_router(db=db, get_current_user=get_current_user), prefix="/api")
         app.include_router(retention_routes.build_router(db=db, get_current_user=get_current_user), prefix="/api")
-        app.include_router(admin_routes.build_router(db=db, get_current_user=get_current_user, track=track,
-                                                     run_seed=run_seed), prefix="/api")
         app.include_router(care.build_router(db=db, get_current_user=get_current_user), prefix="/api")
     return TestClient(app, raise_server_exceptions=False)
 
@@ -516,8 +507,8 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
                 continue
             mounted.add((m, route.path))
     # R-420-04: every route the admin-portal router mounts is privileged whatever its
-    # URL (the #406 editor adapters included), plus /api/admin/* and /api/seed on the
-    # other five routers; the customer-tier routes those routers also carry are not.
+    # URL (the #406 editor adapters included), plus /api/admin/* on the
+    # other routers; the customer-tier routes those routers also carry are not.
 
     async def _u():
         return dict(SA)
@@ -527,7 +518,7 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     # inventory too, its barn list included (G1f).
     mounted |= {(m, "/api" + r.path) for r in legacy_billing.build_router(db=_db(), get_current_user=_u).routes
                 for m in (getattr(r, "methods", None) or ()) if m not in ("HEAD", "OPTIONS")}
-    privileged = portal | {k for k in mounted if k[1].startswith("/api/admin/") or k[1] == "/api/seed"}
+    privileged = portal | {k for k in mounted if k[1].startswith("/api/admin/")}
     missing = sorted(policy.ALL_CLASSIFIED - mounted)
     assert missing == [], f"classified paths that no router mounts: {missing}"
     unclassified = sorted(privileged - policy.ALL_CLASSIFIED)
@@ -556,7 +547,9 @@ def test_ad19_the_classification_is_disjoint_and_names_real_routes():
     # G1d: the 11 admin editor-command receipts are fail-closed reads; their commands keep their class.
     assert policy.classify("GET", "/api/editor-commands/admin_user_action_editor/suspend/{request_id}") == "fail_closed_read"
     assert policy.classify("GET", "/api/editor-commands/admin_support_editor/notes/{request_id}") == "fail_closed_read"
-    assert policy.classify("POST", "/api/editor-commands/admin_support_editor/notes") == "unresolved"
+    assert policy.classify("POST", "/api/editor-commands/admin_user_action_editor/approve") == "unresolved"
+    # G4: the three support ticket writes and their editor commands are fail-closed actions.
+    assert policy.classify("POST", "/api/editor-commands/admin_support_editor/notes") == "fail_closed_action:administrative_mutation"
     # G1e (approved 14 Dec 2026): six admin billing reads main added after the table are fail-closed
     # reads and the billing overview a routine read; the writes on the same paths keep their class.
     for path in ("/api/admin/billing/subscriptions", "/api/admin/billing/subscriptions/{subscription_id}",

@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import builtins
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 import importlib.util
 import logging
@@ -175,6 +176,10 @@ class _Probe:
         logging = SimpleNamespace(getLogger=lambda name: logger)
         self.audit = _private_module("_dunning_test_audit", BACKEND / "core/audit.py", {
             "logging": logging,
+            # FF-43-R004: the switch (IDENTITY_FEATURES=audit_context) and the request's server-made correlation id.
+            "os": SimpleNamespace(environ=self.env),
+            "core.logging_config": SimpleNamespace(
+                audit_correlation_var=ContextVar("_dunning_test_audit_correlation", default=None)),
             "core.db": SimpleNamespace(db=self.original_store),
             "core.tenancy": SimpleNamespace(PRIMARY_BARN_ID="synthetic-primary",
                                              resolve_barn_id=lambda user: user.get("barn_id")),
@@ -232,7 +237,7 @@ class _Probe:
         runtime = SimpleNamespace(
             mark_started=mark_started, mark_index_block=mark_index_block,
             mark_index_block_skipped=mark_index_block_skipped, mark_job_failure=mark_job_failure,
-            snapshot=self.runtime.snapshot,
+            snapshot=self.runtime.snapshot, failed_index_blocks=self.runtime.failed_index_blocks,
         )
 
         async def tick(database):
@@ -263,9 +268,23 @@ class _Probe:
                                    ensure_indexes=ensure("identity_duplicates")),
                                agreement_texts=SimpleNamespace(
                                    ensure_indexes=ensure("agreement_texts")),
+                               # #1597: the emergency care clause's indexes (core/emergency_care_clause_records).
+                               emergency_care_clause_records=SimpleNamespace(
+                                   ensure_indexes=ensure("emergency_care_clause")),
+                               # #1587 PR 4: one agreement per guardian, child and pair of versions.
+                               guardian_terms=SimpleNamespace(
+                                   ensure_indexes=ensure("guardian_terms")),
+                               # FF-43-R004 PR 2: a retried correction writes one record (core/corrections).
+                               corrections=SimpleNamespace(
+                                   ensure_indexes=ensure("corrections")),
                                # FF-14-R002: the allowance-use indexes' own startup step (core/lesson_allowance).
                                lesson_allowance=SimpleNamespace(
-                                   at_startup=ensure("lesson_allowance")))
+                                   at_startup=ensure("lesson_allowance")),
+                               # PR D: the collections a comp's transaction writes (core/comped_plans).
+                               comped_plans=SimpleNamespace(
+                                   ensure_collections=ensure("comped_plans")),
+                               # barns.id is unique: its own startup block, "barn_ids" (core/tenancy).
+                               tenancy=SimpleNamespace(ensure_barn_id_index=ensure("barn_ids")))
         if core_modules:
             vars(core).update(core_modules)
         imports = {
@@ -279,7 +298,8 @@ class _Probe:
             "task_engine": SimpleNamespace(TaskEngine=Engine,
                                              seed_starter_templates=ensure("templates", {"skipped": True})),
             "notifications": SimpleNamespace(start_dispatcher=forbidden,
-                                              ensure_indexes=ensure("notifications")),
+                                              ensure_indexes=ensure("notifications"),
+                                              ensure_notification_id_index=ensure("notification_ids")),
             "core.account_memberships": SimpleNamespace(
                 ensure_account_membership_indexes=ensure("memberships.indexes"),
                 backfill_account_memberships_from_users=ensure("memberships.backfill", {})),
@@ -336,6 +356,10 @@ class _Probe:
         assert self.index_results and all(ok for _, ok in self.index_results)
         assert "runtime.started" in self.dependency_calls
         assert "lesson_allowance" in self.dependency_calls  # FF-14-R002: startup runs the allowance step (stubbed here)
+        assert "emergency_care_clause" in self.dependency_calls  # #1597: startup makes the clause's indexes (stubbed here)
+        assert "comped_plans" in self.dependency_calls  # PR D: startup makes the comp transactions' collections
+        assert "barn_ids" in self.dependency_calls  # startup builds the barns.id unique index
+        assert "corrections" in self.dependency_calls  # FF-43-R004 PR 2: the correction records' indexes
         assert ("database", "ping") in self.db.operations
 
     def install_memory_store(self):

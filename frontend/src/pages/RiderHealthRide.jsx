@@ -77,13 +77,13 @@ export function DevicePermissions({ ride }) {
   if (!Object.keys(latest).length) return null;
   return (
     <div className="mt-3" data-testid="rider-health-permissions">
-      <p className="text-[13.5px] text-equine-ink">What your device reported EquineSync may read:</p>
-      <ul className="text-[13px] text-equine-ink mt-1 space-y-0.5">
+      <p className="text-[15px] text-equine-ink">What your device reported EquineSync may read:</p>
+      <ul className="text-sm text-equine-ink mt-1 space-y-0.5">
         {TYPES.map((t) => (
           <li key={t.key}>{t.label}: {PERMISSION_WORDS[latest[t.key]?.status] || "not reported"}</li>
         ))}
       </ul>
-      <p className="text-[12.5px] text-equine-inkMuted mt-1">
+      <p className="text-sm text-equine-inkMuted mt-1">
         This is a setting on your device, separate from your choices above.
       </p>
     </div>
@@ -106,9 +106,9 @@ function Corrections({ ride }) {
   if (!list.length) return null;
   return (
     <div className="mt-3" data-testid="rider-health-corrections">
-      <p className="text-[13.5px] text-equine-ink font-medium">Your corrections</p>
-      <p className="text-[12.5px] text-equine-inkMuted">The times your device recorded are kept. The ride uses your corrections, in order.</p>
-      <ul className="text-[13px] text-equine-ink mt-1 space-y-1">
+      <p className="text-[15px] text-equine-ink font-medium">Your corrections</p>
+      <p className="text-sm text-equine-inkMuted">The times your device recorded are kept. The ride uses your corrections, in order.</p>
+      <ul className="text-sm text-equine-ink mt-1 space-y-1">
         {list.map((c) => (
           <li key={c.id}>
             {c.target === "session" ? "The whole ride" : partNumber(ride, c.segment_id)}: {timeWords(c.after?.started_at)} to{" "}
@@ -178,10 +178,10 @@ function CorrectForm({ ride, pending, onSaved, onStale, onUnsure, onCancel }) {
   return (
     <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-card px-3 py-3" role="group"
       aria-labelledby="rider-health-correct-title" data-testid="rider-health-correct">
-      <p id="rider-health-correct-title" className="text-[13.5px] text-equine-ink font-medium">Correct the times</p>
-      <p className="text-[12.5px] text-equine-inkMuted">Your times are kept with the recorded ones, which never change.</p>
+      <p id="rider-health-correct-title" className="text-[15px] text-equine-ink font-medium">Correct the times</p>
+      <p className="text-sm text-equine-inkMuted">Your times are kept with the recorded ones, which never change.</p>
       <div className="mt-2 grid gap-2 sm:grid-cols-2">
-        <label className="text-[13px] text-equine-ink sm:col-span-2">What to correct
+        <label className="text-sm text-equine-ink sm:col-span-2">What to correct
           <select ref={first} className="input-field w-full mt-1" value={target} onChange={(e) => choose(e.target.value)}>
             <option value="session">The whole ride</option>
             {parts.map((s, i) => (
@@ -189,23 +189,23 @@ function CorrectForm({ ride, pending, onSaved, onStale, onUnsure, onCancel }) {
             ))}
           </select>
         </label>
-        <label className="text-[13px] text-equine-ink">Start
+        <label className="text-sm text-equine-ink">Start
           <input type="datetime-local" step="1" className="input-field w-full mt-1" value={times.start}
             onChange={(e) => setTimes((t) => ({ ...t, start: e.target.value }))} />
         </label>
-        <label className="text-[13px] text-equine-ink">End
+        <label className="text-sm text-equine-ink">End
           <input type="datetime-local" step="1" className="input-field w-full mt-1" value={times.end}
             onChange={(e) => setTimes((t) => ({ ...t, end: e.target.value }))} />
         </label>
-        <label className="text-[13px] text-equine-ink sm:col-span-2">Why
+        <label className="text-sm text-equine-ink sm:col-span-2">Why
           <textarea className="input-field w-full mt-1" rows={2} maxLength={300} value={reason}
             aria-describedby={`rider-health-why-${ride.id}`} onChange={(e) => setReason(e.target.value)} />
         </label>
-        <p id={`rider-health-why-${ride.id}`} className="text-[12.5px] text-equine-inkMuted sm:col-span-2">
+        <p id={`rider-health-why-${ride.id}`} className="text-sm text-equine-inkMuted sm:col-span-2">
           A reason is needed to save a correction.
         </p>
       </div>
-      {error && <p className="text-[13.5px] text-equine-clay mt-2" role="alert">{error}</p>}
+      {error && <p className="text-[15px] text-equine-clay mt-2" role="alert">{error}</p>}
       <div className="flex gap-2 mt-2">
         <button type="button" className="btn-primary text-sm" disabled={busy || !reason.trim()} onClick={submit}>
           {busy ? "Saving…" : "Save the correction"}
@@ -230,7 +230,7 @@ function DraftFigures({ draft }) {
   const corrected = Boolean(f.started_at?.provenance?.corrected);
   return (
     <>
-      <ul className="mt-2 space-y-0.5 text-[13.5px] text-equine-ink">
+      <ul className="mt-2 space-y-0.5 text-[15px] text-equine-ink">
         <li>Start: {timeWords(start)}</li>
         <li>End: {timeWords(end)}{end && !sameDay ? ` on ${fmtDate(end)}` : ""}</li>
         <li>Length: {duration(value("duration_seconds"))}</li>
@@ -242,7 +242,7 @@ function DraftFigures({ draft }) {
           {readingWords(f.heart_rate.provenance?.readings ?? hr.count)}{cut("heart_rate")}</li>}
         {ae && <li>Active energy: {ae.total} kcal in total, from {readingWords(f.active_energy.provenance?.readings ?? ae.count)}{cut("active_energy")}</li>}
       </ul>
-      <p className="text-[12.5px] text-equine-inkMuted mt-1">
+      <p className="text-sm text-equine-inkMuted mt-1">
         From your {deviceName(f.started_at?.provenance?.device)}.{corrected ? " These times include your corrections." : ""}
       </p>
     </>
@@ -254,16 +254,16 @@ function Saved({ ride, canSave }) {
   if (!saved) return null;
   const left = (saved.left_out || []).map((t) => LABEL[t] || t);
   return (
-    <div className="mt-3 text-[13.5px] text-equine-ink" data-testid="rider-health-saved">
+    <div className="mt-3 text-[15px] text-equine-ink" data-testid="rider-health-saved">
       <p>You saved this ride on {fmtDate(saved.confirmed_at)}, {fmtTime(saved.confirmed_at)}. Only you can see it.</p>
       {left.length > 0 && (
-        <p className="text-[12.5px] text-equine-inkMuted mt-1">
+        <p className="text-sm text-equine-inkMuted mt-1">
           {listWords(left)} {left.length === 1 ? "was" : "were"} left out: {left.length === 1 ? "it was" : "they were"} off or
           deleted when you saved.
         </p>
       )}
       {ride.corrected_since_confirmed && (
-        <p className="text-[12.5px] text-equine-ink mt-1">
+        <p className="text-sm text-equine-ink mt-1">
           You corrected the times after saving. {canSave ? "Save again to keep the corrected times." : "The saved ride still has the times from before."}
         </p>
       )}
@@ -338,19 +338,19 @@ export function RideDraft({ ride, canChange, onChanged, pending, readingBack, on
 
   return (
     <section className="mt-4 border-t border-equine-hairline pt-3" aria-labelledby={`rider-health-draft-${ride.id}`}>
-      <p id={`rider-health-draft-${ride.id}`} ref={heading} tabIndex={-1} className="text-[14px] text-equine-ink font-medium">
+      <p id={`rider-health-draft-${ride.id}`} ref={heading} tabIndex={-1} className="text-[15px] text-equine-ink font-medium">
         Your ride, from these readings
       </p>
       {draftError && (
         <div className="mt-2 flex items-center gap-3 flex-wrap">
-          <p className="text-[13.5px] text-equine-clay" role="alert">The ride draft could not be loaded. Try again.</p>
+          <p className="text-[15px] text-equine-clay" role="alert">The ride draft could not be loaded. Try again.</p>
           <button type="button" className="btn-secondary text-sm" onClick={() => setTick((n) => n + 1)}>Load the draft again</button>
         </div>
       )}
       {!draft && !draftError && <p className="text-sm text-equine-inkMuted mt-2">Loading the draft…</p>}
       {draft && (
         <div data-testid="rider-health-draft">
-          <p className="text-[12.5px] text-equine-inkMuted mt-1">{draft.label}</p>
+          <p className="text-sm text-equine-inkMuted mt-1">{draft.label}</p>
           <DraftFigures draft={draft} />
         </div>
       )}
@@ -360,7 +360,7 @@ export function RideDraft({ ride, canChange, onChanged, pending, readingBack, on
         <div>
           {canChange ? (
             <div className="mt-3" data-testid="rider-health-save">
-              <p className="text-[12.5px] text-equine-inkMuted">
+              <p className="text-sm text-equine-inkMuted">
                 Only you can see a saved ride. It is not added to any barn, horse or training record.
               </p>
               <div className="flex gap-2 mt-2 flex-wrap">
@@ -374,7 +374,7 @@ export function RideDraft({ ride, canChange, onChanged, pending, readingBack, on
               </div>
             </div>
           ) : (
-            <p className="text-[12.5px] text-equine-inkMuted mt-3">Ride sessions are off, so rides cannot be corrected or saved now.</p>
+            <p className="text-sm text-equine-inkMuted mt-3">Ride sessions are off, so rides cannot be corrected or saved now.</p>
           )}
           {correcting && canChange && (
             <CorrectForm ride={ride} pending={pending}
@@ -400,7 +400,7 @@ export function RideDraft({ ride, canChange, onChanged, pending, readingBack, on
         </div>
       )}
       {notice && (   /* outside the draft: a draft read that fails after a save must not take its answer away */
-        <p ref={answer} tabIndex={-1} className={`text-[13.5px] mt-2 ${notice.kind === "alert" ? "text-equine-clay" : "text-equine-ink"}`}
+        <p ref={answer} tabIndex={-1} className={`text-[15px] mt-2 ${notice.kind === "alert" ? "text-equine-clay" : "text-equine-ink"}`}
           role={notice.kind === "alert" ? "alert" : "status"}>{notice.text}</p>
       )}
     </section>

@@ -52,14 +52,13 @@ def test_health_shape_and_dependencies():
     deps = body["dependencies"]
     expected = {
         "mailer_configured", "email_verification_enforced",
-        "rate_limiting_enabled", "auto_seed_enabled", "seed_route_enabled",
-        "sentry_configured",
+        "rate_limiting_enabled", "auto_seed_enabled", "sentry_configured",
     }
     assert set(deps.keys()) == expected
     for k, v in deps.items():
         assert isinstance(v, bool), f"{k} must be a boolean, got {type(v)}"
     # Posture sanity in this dev environment.
-    assert deps["seed_route_enabled"] is False
+    assert deps["auto_seed_enabled"] is False
 
 
 def test_health_does_not_leak_secrets():
@@ -75,27 +74,14 @@ def test_health_does_not_leak_secrets():
             assert val not in text, f"health response leaked {key} value"
 
 
-def test_seed_route_enabled_reports_effective_availability():
-    # Production is ALWAYS off, even with the flag on (mirrors the seed-route
-    # access policy: production is never reachable).
-    prod = dependencies_snapshot({"APP_ENV": "production", "ALLOW_SEED_ROUTE": "true",
-                                  "RESEND_API_KEY": "x"})
-    assert prod["seed_route_enabled"] is False
-    # Dev + flag on → on; dev + flag off → off.
-    assert dependencies_snapshot({"APP_ENV": "development", "ALLOW_SEED_ROUTE": "true"})["seed_route_enabled"] is True
-    assert dependencies_snapshot({"APP_ENV": "development"})["seed_route_enabled"] is False
-
-
 def test_dependencies_snapshot_booleans_only():
-    snap = dependencies_snapshot({"APP_ENV": "production", "ALLOW_SEED_ROUTE": "true"})
+    snap = dependencies_snapshot({"APP_ENV": "production", "ALLOW_AUTO_SEED": "true"})
     expected = {
         "mailer_configured", "email_verification_enforced",
-        "rate_limiting_enabled", "auto_seed_enabled", "seed_route_enabled",
-        "sentry_configured",
+        "rate_limiting_enabled", "auto_seed_enabled", "sentry_configured",
     }
     assert set(snap.keys()) == expected
     for k, v in snap.items():
         assert isinstance(v, bool), f"{k} must be boolean"
-    # Production posture: auto-seed and seed-route both hard-off.
+    # Production posture: auto-seed is off whatever its own setting says.
     assert snap["auto_seed_enabled"] is False
-    assert snap["seed_route_enabled"] is False

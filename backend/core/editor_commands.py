@@ -22,6 +22,11 @@ COLLECTION = "registered_editor_command_receipts"
 # "check the form" by the code, not by reading the words (lead, 16 Nov 2026).
 KEPT_REFUSAL_CODES = frozenset({"horse_owner_cannot_create_barn", "trainer_cannot_create_barn"})
 NO_EFFECT_CODE = "invoice_claim_not_acquired"
+# An action its own sender closed before it reached the server (register_editor_command's withdraw). The closed receipt
+# holds the action's claim, so a copy that arrives late is refused. It proves nothing was sent, and nothing may delete it.
+WITHDRAWN_STATE = "withdrawn"
+WITHDRAWN_CODE = "withdrawn_before_claim"
+WITHDRAWN_MESSAGE = "This action was not sent. Your input is still here."
 
 
 class LessonCompletionNotApplied(HTTPException):
@@ -89,6 +94,10 @@ RELEASED_WORKSPACE_ADAPTERS = frozenset({"workspace_module", "workspace_invite",
 MODULE_NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Review the current records before another."
 _NOT_APPLIED_SCHEMA = "admin_action_not_applied/v1"
 _NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Submit it again."
+# The reasons core.admin_action_claims seals with, and what each tells the person. The screen knows both
+# messages by their exact text (useRegisteredEditor.js) and holds the action on any other.
+_NOT_APPLIED_REASONS = {"intent_refused": _NOT_APPLIED_MESSAGE, "refused_before_write": MODULE_NOT_APPLIED_MESSAGE,
+                        "never_recorded": MODULE_NOT_APPLIED_MESSAGE, "superseded": MODULE_NOT_APPLIED_MESSAGE}
 _NOT_APPLIED_PROOF_FIELDS = ("schema", "claim_id", "action_id", "reason", "sealed_at")
 
 
@@ -167,7 +176,7 @@ def _not_applied_witness(value, row=None):
     own = _not_applied_editor_binding(synthetic)
     if row is not None and own != _not_applied_editor_binding(row):
         _evidence_unavailable()
-    if value["schema"] != _NOT_APPLIED_SCHEMA or value["reason"] != "intent_refused":
+    if value["schema"] != _NOT_APPLIED_SCHEMA or value["reason"] not in _NOT_APPLIED_REASONS:
         _evidence_unavailable()
     _evidence_hash(value["canonical_fingerprint"]); _evidence_hash(value["proof_key"])
     if value["proof_key"] != value["receipt_id"]: _evidence_unavailable()
@@ -188,7 +197,7 @@ def _not_applied_rejection(row):
     if (row.get("state") != "rejected" or row.get("rejection_code") != _NOT_APPLIED_CODE
             or row.get("retry_with_new_request") is not True
             or type(proof) is not dict or set(proof) != set(_NOT_APPLIED_PROOF_FIELDS)
-            or proof["schema"] != _NOT_APPLIED_SCHEMA or proof["reason"] != "intent_refused"):
+            or proof["schema"] != _NOT_APPLIED_SCHEMA or proof["reason"] not in _NOT_APPLIED_REASONS):
         _evidence_unavailable()
     for k in ("claim_id","action_id"):_evidence_string(proof[k],256,nonblank=True)
     _evidence_instant(proof["sealed_at"]); _evidence_instant(row.get("rejected_at"))
@@ -220,6 +229,15 @@ class Command(BaseModel):
     data: dict
 
 
+class Withdraw(BaseModel):
+    """``barn_id`` is the barn the page sent the action from, null for an account with none. It is required: the claim's
+    key holds the barn, so a withdraw made from another barn would close a different key."""
+    model_config = ConfigDict(extra="forbid")
+    request_id: str = Field(min_length=6, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")
+    barn_id: str | None = Field(max_length=256)
+    context: Context
+
+
 def identity(user, adapter, action, request_id):
     values = {"actor_id": user["id"], "barn_id": resolve_barn_id(user), "adapter": adapter, "action": action, "request_id": request_id}
     return {"_id": version(values), **values}
@@ -239,9 +257,9 @@ def receipt_view(row, *, not_applied_validated=False):
         out["result"] = ({k: v for k, v in result.items() if k not in withheld}
                          if withheld and isinstance(result, dict) else result)
     elif not_applied_validated and row["state"] == "rejected" and row.get("rejection_code") == _NOT_APPLIED_CODE:
-        _not_applied_rejection(row)
+        proof = _not_applied_rejection(row)
         out.update(rejection_code=_NOT_APPLIED_CODE, retry_with_new_request=True,
-                   message=_NOT_APPLIED_MESSAGE)
+                   message=_NOT_APPLIED_REASONS[proof["reason"]])
     elif row["state"] == "rejected" and row.get("rejection_code") == NO_EFFECT_CODE:
         out.update(rejection_code=NO_EFFECT_CODE, requires_source_review=True,
                    message="This payment was not recorded by this action. Review the current saved information before trying again.")
@@ -252,6 +270,8 @@ def receipt_view(row, *, not_applied_validated=False):
           and row.get("adapter") in RELEASED_WORKSPACE_ADAPTERS):
         out.update(rejection_code=MODULE_NOT_APPLIED_CODE, requires_source_review=True,
                    message=row.get("rejection_message") or MODULE_NOT_APPLIED_MESSAGE)
+    elif row["state"] == WITHDRAWN_STATE:
+        out.update(rejection_code=WITHDRAWN_CODE, message=WITHDRAWN_MESSAGE)
     else:
         out["message"] = "This action is not yet confirmed. Check its receipt; do not repeat it."
     return out
@@ -288,6 +308,25 @@ def validate_projection(value):
 def _held():
     return HTTPException(409, {"code": "editor_receipt_pending",
                               "message": "The acknowledgement is unconfirmed. Check its receipt; do not repeat this action."})
+
+
+def _refused_before_claim(error):
+    """A refusal made before the action's claim was taken, in the form the editors release their input on: nothing was
+    sent, and the person reads the refusal's own words."""
+    status = error.status_code if isinstance(error, HTTPException) else 422
+    detail = error.detail if isinstance(error, HTTPException) else "Review the required fields."
+    message = detail if isinstance(detail, str) else (detail.get("message") if isinstance(detail, dict) else None)
+    # A rate refusal keeps its wait (Retry-After, and the seconds in the body for the screen), as the onboarding
+    # commands' refusals do (core/onboarding_commands._rejected); nothing else from the detail is passed on.
+    wait = detail.get("retry_after_seconds") if isinstance(detail, dict) else None
+    extra = {"retry_after_seconds": wait} if status == 429 and isinstance(wait, int) and wait > 0 else {}
+    code = detail.get("code") if isinstance(detail, dict) and detail.get("code") in KEPT_REFUSAL_CODES else "editor_command_rejected"
+    # The refusal keeps its own headers. Some carry what the screen acts on and nothing in the body does: a workspace
+    # read-only after its free period (core/paywall_gate.REFUSAL_CODE_HEADER), and a platform admin's session that
+    # needs the authenticator code or has ended (core/privileged_session.HEADER).
+    headers = {**(getattr(error, "headers", None) or {}), **({"Retry-After": str(wait)} if extra else {})}
+    return HTTPException(status, {"code": code, "message": message or "Review the current requirements before trying again.", **extra},
+                         headers=headers or None)
 
 
 def _bounded_json(value, limit):
@@ -878,8 +917,18 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
                             project_result=default_projection, reconcile=None,
                             data_fields=None, dependencies=None, protected_receipt_handler=None,
                             receipt_handler=None, not_applied=None, initialize_guard_revision=False,
-                            claim_record=None, recovery_authorize=None, repair=None):
+                            claim_record=None, recovery_authorize=None, repair=None, close_not_applied=None,
+                            withdrawable=True):
     """A reconciliation callback may read durable proof, never rerun effects.
+
+    close_not_applied(db,user,row), only with not_applied: asked when a pending receipt shows neither its effect nor a
+    proof that there is none. It may make that proof durable where nothing was applied and nothing can be; it never
+    runs the command, its return value is not used, and both are read again after it.
+
+    withdrawable: whether the person can close an action of theirs the server never received (POST .../withdraw). It
+    takes that action's own claim with a closed receipt, so whichever arrives first wins and the other does nothing.
+    Never offered with a protected or domain receipt handler, or with repair: those settle their claims another way.
+    Pass False where something else reads the receipts and would take a withdrawn one for an action (withdraw below).
 
     claim_record(parsed,user,context) -> dict: what the operation is, stored on its claim as ``operation`` (never
     the command input itself). recovery_authorize(db,user,row,reading=...): run after authorize whenever a claimed
@@ -925,6 +974,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
     if not_applied is not None and (not callable(not_applied) or not callable(reconcile)
             or protected_receipt_handler is not None or receipt_handler is not None):
         raise ValueError("No-effect receipts require strict read-only observers and cannot mix receipt protocols.")
+    if close_not_applied is not None and (not callable(close_not_applied) or not_applied is None):
+        raise ValueError("Closing a receipt requires the strict no-effect observer.")
     if receipt_handler is not None:
         if dependencies or getattr(router, "dependencies", None):
             raise ValueError("Domain receipt mutation gates belong in authorize, not route dependencies.")
@@ -940,6 +991,8 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             not callable(protected_receipt_handler) or not callable(project_result)
             or project_result is default_projection or reconcile is not None):
         raise ValueError("Protected receipts require an explicit projection and a complete handler, not generic reconciliation.")
+
+    can_withdraw = withdrawable and protected_receipt_handler is None and repair is None
 
     async def protected_read(key, user, expected_fingerprint=None):
         try:
@@ -995,7 +1048,7 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         if positive is not None and witness is not None: raise _command_integrity_hold()
         return positive, witness
 
-    async def recover_not_applied(row, user, *, fresh=None, asserted=None):
+    async def recover_not_applied(row, user, *, fresh=None, asserted=None, close=False):
         try:
             row = _evidence_copy(row,65536)
             expected = _not_applied_editor_binding(row)
@@ -1003,6 +1056,12 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             if row["state"] == "rejected" and row.get("rejection_code") != _NOT_APPLIED_CODE:
                 return row
             positive, witness = await observe_not_applied(row,user,fresh)
+            if close and close_not_applied is not None and row["state"] == "pending" and positive is None and witness is None:
+                try:
+                    await close_not_applied(db,user,_evidence_copy(row,65536))
+                except Exception:
+                    pass  # nothing is concluded from it: the receipt stays pending and the next check tries again
+                positive, witness = await observe_not_applied(row,user,fresh)
             if asserted is not None and (witness is None or _not_applied_witness(asserted,row) != witness):
                 raise _held()
             if row["state"] == "completed": return row
@@ -1049,7 +1108,7 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
         # persist=False (#1888, the receipt read of an adapter with repair): what durable proof shows is answered and
         # nothing is written; the identical command, sent again, records it.
         if not_applied is not None:
-            row = await recover_not_applied(row,user)
+            row = await recover_not_applied(row,user,close=True)
         if not_applied is None and row["state"] == "pending" and reconcile:
             proof = await reconcile(user, row["context"], row)
             if proof and proof.get("state") == "completed":
@@ -1081,27 +1140,57 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             row = await recover_not_applied(row,user,fresh=checked_result)
         return receipt_view(row,not_applied_validated=not_applied is not None)
 
+    async def answer(row, user):
+        """What a stored receipt says to the person whose action it is."""
+        if row["state"] == WITHDRAWN_STATE:
+            return receipt_view(row)  # only that their own action never arrived, so no access to its record is needed
+        await authorize(db, user, row["context"])
+        if recovery_authorize is not None:
+            await recovery_authorize(db, user, row, reading=True)
+        return await recover(row, user, persist=repair is None)
+
     async def receipt(request_id: str, response: Response, user=Depends(get_current_user)):
         response.headers["Cache-Control"] = "no-store"
         if protected_receipt_handler is not None:
             return await protected_read(identity(user, adapter, action, request_id), user)
         row = await db[COLLECTION].find_one(identity(user, adapter, action, request_id))
         if not row:
-            raise HTTPException(404, {"code": "editor_receipt_unknown", "message": "The original action has no available receipt. Keep this input held."})
-        await authorize(db, user, row["context"])
-        if recovery_authorize is not None:
-            await recovery_authorize(db, user, row, reading=True)
-        return await recover(row, user, persist=repair is None)
+            raise HTTPException(404, {"code": "editor_receipt_unknown", "message": "The original action has no available receipt. Keep this input held.",
+                                      "can_withdraw": can_withdraw})
+        return await answer(row, user)
+
+    async def withdraw(body: Withdraw, response: Response, user=Depends(get_current_user)):
+        """Close an action that never arrived. Nothing is applied before its claim is inserted, and the closed receipt is
+        inserted under the same key: if it goes in, the action can never be applied; if the action got there first,
+        nothing changes and the person gets its receipt, as Check would show it."""
+        response.headers["Cache-Control"] = "no-store"
+        if resolve_barn_id({"barn_id": body.barn_id}) != resolve_barn_id(user):
+            raise HTTPException(409, {"code": "editor_withdraw_other_barn",
+                                      "message": "This action was sent from another barn. Switch back to that barn, then check it again."})
+        from pymongo.write_concern import WriteConcern
+        key = identity(user, adapter, action, body.request_id)
+        # The fingerprint is no command's (those are sha256 hex), so a late copy is refused as different input.
+        row = {**key, "context": {"adapter": adapter, **body.context.model_dump()}, "fingerprint": WITHDRAWN_CODE,
+               "state": WITHDRAWN_STATE, "withdrawn_at": datetime.now(timezone.utc).isoformat()}
+        try:
+            # Majority: told "not sent", the person sends it again, so a failover must not lose this row.
+            await db[COLLECTION].with_options(write_concern=WriteConcern("majority")).insert_one(dict(row))
+        except DuplicateKeyError:
+            row = await db[COLLECTION].find_one(key)
+        return await answer(row, user)
 
     async def command(body: Command, request: Request, response: Response, user=Depends(get_current_user)):
         response.headers["Cache-Control"] = "no-store"
         context = {"adapter": adapter, **body.context.model_dump()}
+        key = identity(user, adapter, action, body.request_id)
         try:
             await authorize(db, user, context)
-        except HTTPException:
+        except HTTPException as error:
             await financial_attempt(user, context, body.request_id, 'denied')
-            raise
-        key = identity(user, adapter, action, body.request_id)
+            # Nothing was sent, unless another copy of this same request has claimed it.
+            if await db[COLLECTION].find_one(key):
+                raise
+            raise _refused_before_claim(error) from error
         fingerprint = version({"context": context, "data": body.data, "base_version": body.base_version})
         prior = await db[COLLECTION].find_one(key)
         if prior:
@@ -1123,24 +1212,10 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             if preflight:
                 await preflight(parsed, user, context, body.base_version)
         except (HTTPException, ValidationError, ValueError) as error:
+            if await db[COLLECTION].find_one(key):  # another copy of this same request claimed it during these checks
+                raise _held() from error
             await financial_attempt(user, context, body.request_id, 'rejected_before_effect')
-            status = error.status_code if isinstance(error, HTTPException) else 422
-            detail = error.detail if isinstance(error, HTTPException) else "Review the required fields."
-            message = detail if isinstance(detail, str) else (detail.get("message") if isinstance(detail, dict) else None)
-            # A rate refusal keeps its wait (Retry-After, and the seconds in the body for the screen), as the onboarding
-            # commands' refusals do (core/onboarding_commands._rejected); nothing else from the detail is passed on.
-            wait = detail.get("retry_after_seconds") if isinstance(detail, dict) else None
-            extra = {"retry_after_seconds": wait} if status == 429 and isinstance(wait, int) and wait > 0 else {}
-            code = detail.get("code") if isinstance(detail, dict) and detail.get("code") in KEPT_REFUSAL_CODES else "editor_command_rejected"
-            headers = {"Retry-After": str(wait)} if extra else {}
-            # A refusal whose code rides in its own header keeps it (core/paywall_gate.REFUSAL_CODE_HEADER: a workspace
-            # read-only after its free period ended), so the code arrives with the editor's refusal as with any other.
-            from core.paywall_gate import REFUSAL_CODE_HEADER
-            refusal_code = (getattr(error, "headers", None) or {}).get(REFUSAL_CODE_HEADER)
-            if refusal_code:
-                headers[REFUSAL_CODE_HEADER] = refusal_code
-            raise HTTPException(status, {"code": code, "message": message or "Review the current requirements before trying again.", **extra},
-                                headers=headers or None) from error
+            raise _refused_before_claim(error) from error
         row = {**key, **({"execution_actor": {"id": user["id"], "role": user.get("role")}} if adapter in {"financial_reconciliation", "financial_disclosure"} else {}), "context": context, "fingerprint": fingerprint, "base_version": body.base_version, "state": "pending", "started_at": datetime.now(timezone.utc).isoformat()}
         if claim_record is not None:
             row["operation"] = dict(claim_record(parsed, user, context) or {})
@@ -1260,3 +1335,6 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
     prefix = "/editor-commands/" + adapter + "/" + action
     router.add_api_route(prefix, command, methods=["POST"], name="editor_command_" + adapter + "_" + action, dependencies=dependencies)
     router.add_api_route(prefix + "/{request_id}", receipt, methods=["GET"], name="editor_receipt_" + adapter + "_" + action)
+    if can_withdraw:
+        # No route dependencies, as on the receipt: they decide who may act, and this only closes the person's own request.
+        router.add_api_route(prefix + "/withdraw", withdraw, methods=["POST"], name="editor_withdraw_" + adapter + "_" + action)

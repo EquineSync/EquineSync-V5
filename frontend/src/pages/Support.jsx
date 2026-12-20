@@ -162,7 +162,7 @@ function SupportForm({ user }) {
             <div>
               <div className="label-eyebrow">Request received</div>
               <h2 className="font-display text-2xl text-equine-ink mt-1">Ticket {createdTicket.admin_ref}</h2>
-              <p className="text-equine-inkMuted text-[13.5px] mt-2">
+              <p className="text-equine-inkMuted text-[15px] mt-2">
                 Status is {createdTicket.status}. Rian will triage this in the platform Support dashboard.
               </p>
             </div>
@@ -248,7 +248,7 @@ function SupportForm({ user }) {
             </label>
 
             <div className="flex items-center justify-between gap-4 flex-wrap pt-1">
-              <div className="text-[12px] text-equine-inkMuted">
+              <div className="text-sm text-equine-inkMuted">
                 Signed in as {user?.email || "current user"}
               </div>
               <button
@@ -273,8 +273,8 @@ function SupportForm({ user }) {
             <div className="mt-4 space-y-3">
               {SEVERITIES.map(([value, label]) => (
                 <div key={value} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-3">
-                  <div className="text-equine-ink text-[13px] font-medium">{label}</div>
-                  <div className="text-equine-inkMuted text-[12px] mt-1 leading-relaxed">{severityCopy[value]}</div>
+                  <div className="text-equine-ink text-sm font-medium">{label}</div>
+                  <div className="text-equine-inkMuted text-sm mt-1 leading-relaxed">{severityCopy[value]}</div>
                 </div>
               ))}
             </div>
@@ -287,7 +287,7 @@ function SupportForm({ user }) {
             </div>
             <div className="mt-3 flex items-start gap-3">
               <Sparkles className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
-              <div className="text-[13px] text-equine-inkMuted leading-relaxed">
+              <div className="text-sm text-equine-inkMuted leading-relaxed">
                 Founder Rian Ray owns support review and triage before outside tester launch.
               </div>
             </div>
