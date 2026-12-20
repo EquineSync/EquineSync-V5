@@ -35,9 +35,9 @@ test("items, the AI note only where the server sent one, reports, replies and co
   expect(first.getByTestId("practice-report-rep1")).toHaveTextContent("Self-reported practice. Not a lesson or an assessment.");
   expect(first.getByTestId("practice-report-rep1")).toHaveTextContent("The item has changed since this report.");
   expect(first.getByText("Trainer's reply: Shorter reins next time")).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Reports on items no longer on the list" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Earlier Practice Logs" })).toBeInTheDocument();
   expect(screen.getByTestId("practice-report-rep2")).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Lessons the trainer recorded as completed" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Completed Lessons" })).toBeInTheDocument();
   expect(screen.getByText(/with Dana/)).toBeInTheDocument();
   expect(screen.getByText("Self-reports come from the rider or their guardian.")).toBeInTheDocument();
 });
@@ -343,7 +343,7 @@ test("a report shows the words it was made against where the server sends them, 
   ["same", "not-text", "blank"].forEach((id) => expect(note(id)).toBeNull());
   expect(note("reworded")).toHaveClass("text-equine-inkMuted");
   // An archived item's report sits under the earlier heading, where no item text is shown at all.
-  expect(screen.getByText("Reports on items no longer on the list").nextElementSibling).toContainElement(note("archived"));
+  expect(screen.getByText("Earlier Practice Logs").nextElementSibling).toContainElement(note("archived"));
   // The words come before the photo control they give context to.
   const control = within(screen.getByTestId("practice-report-reworded")).getByText("Private attachment");
   expect(note("reworded").compareDocumentPosition(control) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

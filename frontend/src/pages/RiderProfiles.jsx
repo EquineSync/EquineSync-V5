@@ -40,9 +40,9 @@ function ProfileContext({ data }) {
   const age = Object.prototype.hasOwnProperty.call(ages, rider.age_band) ? ages[rider.age_band] : null;
   const birthdate = relationship === "staff" ? rider.birthdate : null;
   return <>
-    <PageHeader title={rider.full_name || "Rider profile"} />
+    <PageHeader title={rider.full_name || "Rider Profile"} />
     <Card className="mb-5">
-      <h2 className="font-display text-2xl">Rider context</h2>
+      <h2 className="font-display text-2xl">Rider Context</h2>
       <p>{relationships[relationship]}</p>
       {(age || !birthdate) && <p>{age || "Age band not known"}</p>}
       {birthdate && <p>Date of birth · {birthdate}</p>}
@@ -60,7 +60,7 @@ function ProfileContext({ data }) {
       </section>}
     </Card>
     <Card className="mb-5">
-      <h2 className="font-display text-2xl">Horses on lessons</h2>
+      <h2 className="font-display text-2xl">Horses on Lessons</h2>
       {data.horses_note && <p className="text-equine-inkMuted">{data.horses_note}</p>}
       {horses.length ? <ul>{horses.map(horse => <li key={horse.id}>{horse.name || "Unnamed horse"} · {horse.lessons} {horse.lessons === 1 ? "lesson" : "lessons"}</li>)}</ul>
         : <p>No horses recorded on these lessons.</p>}
@@ -76,7 +76,7 @@ function Workspace({ riderId, directoryAllowed }) {
   if (locked) return <SignInAgain testid="rider-profiles" />;
   if (!riderId) {
     if (!directoryAllowed) return <p role="status">The rider directory is unavailable.</p>;
-    return <main key="directory"><PageHeader title="Rider profiles" />
+    return <main key="directory"><PageHeader title="Rider Profiles" />
       <RiderEvidenceRead {...read} path="/practice/available" pick={capability} label="Rider directory">{answer => {
         if (!answer.available) return <p role="status">Rider profiles are unavailable.</p>;
         if (answer.rider_programs === true && query.get("view") === "programs") return <>

@@ -59,7 +59,7 @@ function EnrollmentDetail({ row, act, zone }) {
         </li>;
       })}
     </ol></div>)}</section>)}
-    <h4 className="font-semibold">Enrollment history</h4>
+    <h4 className="font-semibold">Enrollment History</h4>
     <ol>{row.events.filter(event => event.kind !== "marked").map((event, i) => <li key={i}>
       <time dateTime={event.at}>{barnDate(event.at, zone) || event.at}</time> · {event.trainer_name} · {
         event.kind === "advanced" ? `Advanced to ${names[event.level_id]}` :
@@ -92,7 +92,7 @@ export default function RiderProgramProgress({ initial, base, read, zone }) {
   const [previous, setPrevious] = useState(null);
   const refresh = () => { setPrevious(null); setEpoch(n => n + 1); };
   const show = data => <Progress data={data} read={read} base={base} zone={zone} refresh={refresh} history={setPrevious} />;
-  return <Card><h2 className="font-display text-2xl">Rider program</h2>
+  return <Card><h2 className="font-display text-2xl">Rider Program</h2>
     {previous ? <><button type="button" onClick={refresh}>Return to current enrollment</button>
       <RiderEvidenceRead key={previous} {...read} path={base + "/history/" + encodeURIComponent(previous)} pick={pickHistory} label="Previous enrollment">{row =>
         <><EnrollmentDetail row={row} zone={zone} />{row.previous_id && <button type="button" onClick={() => setPrevious(row.previous_id)}>View previous enrollment</button>}</>

@@ -140,8 +140,8 @@ export default function PracticeList({ riderId, zone }) {
   const result = view?.result;
   const current = new Set((result?.items || []).map((item) => item.id));
   const earlier = (result?.self_reports || []).filter((report) => !current.has(report.item_id));
-  return <section aria-label="Practice list" className="mt-6" data-testid={`practice-list-${riderId}`}>
-    <h3 className="font-semibold mb-3">Practice list</h3>
+  return <section aria-label="Practice List" className="mt-6" data-testid={`practice-list-${riderId}`}>
+    <h3 className="font-semibold mb-3">Practice List</h3>
     <div className="flex gap-3">
       <button type="button" className="btn-secondary" disabled={view?.loading || saving} onClick={read}>{view ? "Refresh practice list" : "Open practice list"}</button>
       {view && <button type="button" className="underline" disabled={saving} onClick={close}>Close practice list</button>}
@@ -166,11 +166,11 @@ export default function PracticeList({ riderId, zone }) {
         </li>)}
       </ul>}
       {earlier.length > 0 && <>
-        <h4 className="font-semibold mt-4">Reports on items no longer on the list</h4>
+        <h4 className="font-semibold mt-4">Earlier Practice Logs</h4>
         <ul>{earlier.map((report) => <Report key={report.id} report={report} media={result.private_media_enabled} />)}</ul>
       </>}
       {result.observed_lessons.length > 0 && <>
-        <h4 className="font-semibold mt-4">Lessons the trainer recorded as completed</h4>
+        <h4 className="font-semibold mt-4">Completed Lessons</h4>
         <ul className="list-disc pl-5">{result.observed_lessons.map((lesson) => <li key={lesson.id}>
           {barnTime(lesson.start_time, zone, LESSON_TIME, "Not recorded")}{lesson.trainer_name ? ` with ${lesson.trainer_name}` : ""}
         </li>)}</ul>

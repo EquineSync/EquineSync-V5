@@ -33,8 +33,8 @@ export default function TrainingProgramOwnerUpdates({ horseId, silentInitialRefu
   if (read.status !== "ready") return <ProgramReadStatus read={read} name="Training program updates"
     unavailable="These updates are unavailable." hideInitialRefusal />;
   if (!read.data) return null;
-  return <Card hover={false} role="region" aria-label="Training program updates" className="space-y-3">
-    <h2 className="font-display text-2xl">Training program updates</h2>
+  return <Card hover={false} role="region" aria-label="Training Program Updates" className="space-y-3">
+    <h2 className="font-display text-2xl">Training Program Updates</h2>
     <p>This family view shows updates currently available to you for this horse.</p>
     {read.data.length === 0 && <p>No training program updates have been shared here.</p>}
     {read.data.length > 0 && <ul className="space-y-4">{read.data.map(row => <li key={row.id} className="space-y-2">

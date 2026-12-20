@@ -122,7 +122,7 @@ export default function TrainingPlans() {
     <div data-testid="training-plans-page">
       <PageHeader
         eyebrow="Training"
-        title="Training Plans & Goals"
+        title="Plans & Goals"
         subtitle="Track each horse's plan, goal, trainer assignment, target date, and progress status alongside the daily ride log."
         action={
           <div className="flex items-center gap-3">
@@ -225,7 +225,7 @@ export default function TrainingPlans() {
         <QuickAddSheet
           open={addOpen}
           onClose={() => setAddOpen(false)}
-          title="Add training plan"
+          title="Add Training Plan"
           eyebrow="Training"
           fields={addFields}
           endpoint="/feature-modules/training-plans/records"

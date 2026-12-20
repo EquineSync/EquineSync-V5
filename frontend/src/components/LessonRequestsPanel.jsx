@@ -160,7 +160,7 @@ export default function LessonRequestsPanel({ riders, onBooked, children }) {
           : <>
             {notice && <p role={notice.ok ? "status" : "alert"} className={notice.ok ? "mb-3 text-equine-ink" : "mb-3 text-equine-clay"}>{notice.text}</p>}
             {view.note && <p className="text-sm text-equine-inkMuted mb-3">{view.note}</p>}
-            <h3 className="font-semibold mb-3">Open times</h3>
+            <h3 className="font-semibold mb-3">Open Times</h3>
             {view.times.filter((time) => !time.standing_for_rider_id).length === 0
               ? <p>No open lesson times right now. Your trainer publishes these when they have space.</p>
               : <ul className="space-y-3">
@@ -192,14 +192,14 @@ export default function LessonRequestsPanel({ riders, onBooked, children }) {
                 </li>)}
               </ul>}
             {view.times.some((time) => time.standing_for_rider_id) && <>
-              <h3 className="font-semibold mt-6 mb-3">Your standing times</h3>
+              <h3 className="font-semibold mt-6 mb-3">Your Standing Times</h3>
               <ul className="space-y-2">
                 {view.times.filter((time) => time.standing_for_rider_id).map((time) => <li key={key(time)}>
                   {when(time.start_time, view.zone)} · {riderName(time.standing_for_rider_id)}{time.trainer_name ? ` with ${time.trainer_name}` : ""}
                 </li>)}
               </ul>
             </>}
-            <h3 className="font-semibold mt-6 mb-3">Your requests</h3>
+            <h3 className="font-semibold mt-6 mb-3">Your Requests</h3>
             {view.requests.length === 0 ? <p>No lesson requests yet.</p> : <ul className="space-y-3">
               {view.requests.map((request) => <li key={request.id} className="border border-equine-hairline rounded-xl p-4" data-testid={`lesson-request-${request.id}`}>
                 {request.kind === "reschedule" && <p>Move your lesson from {when(request.moving_from, view.zone)} to:</p>}

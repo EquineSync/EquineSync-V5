@@ -127,7 +127,7 @@ function MyLessonsWorkspace() {
                 })}
               </ul>}
               {data.practice_available && <PracticeList riderId={rider.id} zone={data.barn_timezone} />}
-              <h3 className="font-semibold mt-6 mb-3">Lesson allowances</h3>
+              <h3 className="font-semibold mt-6 mb-3">Lesson Allowances</h3>
               {allowances.length === 0 ? <p>No current allowance information is available here. Your trainer can confirm your lesson arrangement.</p> : <ul className="space-y-3">
                 {allowances.map((row) => <li key={row.id} className="border border-equine-hairline rounded-xl p-4">
                   <p className="font-medium">{row.label}</p>

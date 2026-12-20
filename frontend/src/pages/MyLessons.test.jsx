@@ -200,11 +200,11 @@ test("the practice list shows only where the server says practice is on, for eac
     pageRead.mockResolvedValue({ data });
     const off = render(view());
     await screen.findByRole("heading", { name: "My rider" });
-    expect(screen.queryByRole("heading", { name: "Practice list" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Practice List" })).not.toBeInTheDocument();
     off.unmount();
     pageRead.mockResolvedValue({ data: { ...data, practice_available: true } });
     const on = render(view());
-    expect(await screen.findByRole("heading", { name: "Practice list" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Practice List" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open practice list" })).toBeInTheDocument();
     on.unmount();
   }
