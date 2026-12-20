@@ -328,23 +328,214 @@ def test_a_barn_with_no_record_is_refused_and_nothing_is_counted(client, barn, m
     assert counts(barn) == {} and model.requests == []
 
 
-@pytest.mark.parametrize("billed", [False, True], ids=["no-barn-record", "a-barn-record-billing-wrote"])
-def test_an_account_in_its_own_private_workspace_is_refused_whatever_billing_wrote(client, barn, model, billed):
-    """Sign-up places a person in their own workspace (core/barn_joining.signup_workspace_fields). Refused by that
-    field, before any barn is read: with no barn record, and with the one a checkout writes for the workspace
-    (routes/subscriptions._resolve_or_create_barn, then its Stripe customer id), which on its own would let them
-    past. Whether a private workspace may ask is decided with the chat screen (step 1d)."""
-    from core.assistant.access import NOT_AVAILABLE
-    from core.barn_joining import signup_workspace_fields
+# --- an account in its own private workspace (step 1d) -------------------------------------------------------------
+
+AVAILABILITY = "/api/assistant/chat/availability"
+
+
+def _solo(client, db, role="horse_owner", tier="individual_owner", birthdate="1980-01-01"):
+    """A self-serve sign-up through the real route (test_paywall_gate._signup), in the workspace sign-up gives it
+    (core/barn_joining.signup_workspace_fields) and with no barn record, which sign-up never writes. An adult date of
+    birth (a horse owner needs one to ask), unless ``birthdate`` is None. Its row and its sign-in."""
+    from test_paywall_gate import _signup
+    user, headers = _signup(client, role=role, tier=tier)
+    if birthdate:
+        db.users.update_one({"id": user["id"]}, {"$set": {"birthdate": birthdate}})
+    row = db.users.find_one({"id": user["id"]}, {"_id": 0})
+    assert row["workspace"] == "private" and row["signup_source"] == "marketplace", row
+    return row, headers
+
+
+def _record(db, person, **extra):
+    """The workspace's barn record as a checkout writes it (routes/subscriptions._resolve_or_create_barn)."""
     from routes.subscriptions import _personal_row_fields
-    person = _person("solo_owner", "horse_owner", None, birthdate="1980-01-01")
-    person.update(signup_workspace_fields(person))
-    barn.users.insert_one(person)
-    if billed:
-        barn.barns.insert_one({"id": person["barn_id"], "created_at": "2026-12-01T00:00:00+00:00",
-                               **_personal_row_fields(person), "name": "solo_owner Membership",
-                               "stripe_customer_id": "cus_test_solo_owner"})
-    refused = ask(client, uid="solo_owner", role="horse_owner", barn_id=person["barn_id"])
+    db.barns.insert_one({"id": person["barn_id"], "created_at": "2026-12-01T00:00:00+00:00",
+                         **_personal_row_fields(person), "name": f"{person['id']} Membership", **extra})
+
+
+def _answered_in_the_workspace(client, db, model, person, headers):
+    """Asked and answered, the day spent against the person and against the workspace as the barn; availability then
+    reads what is left without spending any."""
+    model.script(reply(words("Two flakes.")))
+    answered = _asks(client, headers)
+    assert answered.status_code == 200, answered.text
+    assert answered.json()["usage"]["questions_left_today"] == counters.PERSON_DAILY - 1
+    spent = {counters.person_key(person["id"], DAY): 1, counters.barn_key(person["barn_id"], DAY): 1}
+    assert {key: doc["questions"] for key, doc in counts(db).items()} == spent
+    left = client.get(AVAILABILITY, headers=headers)
+    assert left.status_code == 200, left.text
+    assert left.json() == {"may_ask": True, "questions_left_today": counters.PERSON_DAILY - 1,
+                           "resets_at": counters.resets_at(NOW)}
+    assert {key: doc["questions"] for key, doc in counts(db).items()} == spent
+    return True
+
+
+@pytest.mark.parametrize("plan", ["paid", "free-period"])
+def test_a_workspace_with_a_plan_in_force_asks_and_spends_the_workspaces_day(
+        client, isolated_app_database, model, monkeypatch, plan):
+    """Step 1d: a private workspace pays as a barn does. A horse owner's paid plan, or a free period
+    granted on a trainer's own account (a free period is a barn's or a trainer's plan; granting one writes the
+    workspace's record, core/comped_plans.apply_grant), with the gate covering trainers: the gate lets the person in,
+    the record is there, and the question spends the person's 30 and the workspace's 300, the workspace standing as
+    the barn."""
+    from test_free_period_gate_paths import _give, _pin
+    from test_paywall_gate import _paid
+    from test_paywall_gate_roles import _switch
+    db = isolated_app_database
+    _pin(monkeypatch)
+    _switch(monkeypatch)
+    if plan == "paid":
+        person, headers = _solo(client, db)
+        _paid(db, person, status="active")
+    else:
+        person, headers = _solo(client, db, role="trainer", tier="trainer_no_lesson")
+        _give(client, plan_tier_code="trainer_no_lesson", user_id=person["id"])
+    assert db.barns.find_one({"id": person["barn_id"]}) is not None
+    assert _answered_in_the_workspace(client, db, model, person, headers)
+
+
+def test_a_workspace_whose_free_period_ended_unpaid_gets_its_read_only_refusal_and_nothing_is_counted(
+        client, isolated_app_database, model, monkeypatch):
+    """Past the free period's end, on a trainer's own account the gate covers: the facility guard answers the POST
+    with the free period's own refusal; the availability read, a GET the guard lets through, gets the same refusal
+    from the payer. Nothing counted or sent."""
+    from test_free_period_gate_paths import END, SECOND, _give, _pin, _written_read_only
+    from test_paywall_gate_roles import _switch
+    db = isolated_app_database
+    clock = _pin(monkeypatch)
+    _switch(monkeypatch)
+    person, headers = _solo(client, db, role="trainer", tier="trainer_no_lesson")
+    _give(client, plan_tier_code="trainer_no_lesson", user_id=person["id"])
+    clock.at = END + SECOND
+    assert _written_read_only(_asks(client, headers))
+    assert _written_read_only(client.get(AVAILABILITY, headers=headers))
+    assert counts(db) == {} and model.requests == []
+
+
+def _without_the_guard(client, method, path, headers):
+    """The route mounted as server.py mounts it but without the facility guard, over the app's own database, so the
+    payer's own answer is read: the guard asks the same payment gate first (core/tenancy), and answers it there."""
+    import httpx
+    from fastapi import FastAPI
+    from core.auth import get_current_user
+    from core.db import db as app_db
+
+    async def call():
+        alone = FastAPI()
+        alone.include_router(assistant_chat.build_router(db=app_db, get_current_user=get_current_user), prefix="/api",
+                             dependencies=[assistant_chat.SWITCH])
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=alone), base_url="http://alone") as api:
+            answer = await api.request(method, path, headers=headers,
+                                       **({"json": {"question": QUESTION}} if method == "POST" else {}))
+            return answer.status_code, answer.json(), answer.headers.get("x-refusal-code")
+
+    return client.portal.call(call)
+
+
+def test_an_owner_whose_workspace_never_paid_is_sent_to_billing_and_the_payer_names_the_plan(
+        client, isolated_app_database, model):
+    """Never paid: the facility guard answers both routes 402 ``payment_required`` (the app takes it to billing), before
+    the payer. Behind it the payer gives the plan's words with a code of its own, read before the workspace's record:
+    sign-up writes none, so an owner who never paid gets the plan's words, not NOT_AVAILABLE. Nothing counted or
+    sent."""
+    from core import paywall_gate
+    db = isolated_app_database
+    person, headers = _solo(client, db)
+    assert db.barns.find_one({"id": person["barn_id"]}) is None
+    for refused in (_asks(client, headers), client.get(AVAILABILITY, headers=headers)):
+        assert (refused.status_code, refused.json()["detail"]) == (paywall_gate.STATUS_CODE, paywall_gate.DETAIL)
+    for method, path in (("POST", URL), ("GET", AVAILABILITY)):
+        status, body, code = _without_the_guard(client, method, path, headers)
+        assert (status, body, code) == (403, {"detail": assistant_chat.UNPAID_WORKSPACE},
+                                        assistant_chat.UNPAID_WORKSPACE_CODE), path
+    assert assistant_chat.UNPAID_WORKSPACE_CODE not in (assistant_chat.UNPAID_BARN_CODE,
+                                                        paywall_gate.FREE_PERIOD_READ_ONLY)
+    assert counts(db) == {} and model.requests == []
+
+
+@pytest.mark.parametrize("role,tier", [("trainer", "trainer_no_lesson"), ("barn_owner", "starter_barn")])
+def test_a_workspace_the_gate_does_not_cover_asks_unpaid(client, isolated_app_database, model, monkeypatch, role,
+                                                         tier):
+    """The gate's own answer decides, so whoever it exempts is not refused for payment here either: a trainer's or a
+    barn owner's own workspace while PAYWALL_GATE_ROLES does not name the role. With the switch naming it, the same
+    workspace is the gate's, and the guard sends it to billing."""
+    from core import paywall_gate
+    from test_paywall_gate_roles import _switch
+    db = isolated_app_database
+    _switch(monkeypatch, None)
+    person, headers = _solo(client, db, role=role, tier=tier)
+    _record(db, person)
+    assert _answered_in_the_workspace(client, db, model, person, headers)
+    _switch(monkeypatch, role)
+    refused = _asks(client, headers)
+    assert (refused.status_code, refused.json()["detail"]) == (paywall_gate.STATUS_CODE, paywall_gate.DETAIL)
+
+
+def test_with_the_gate_switched_off_an_unpaid_owner_asks(client, isolated_app_database, model, monkeypatch):
+    """PAYWALL_GATE_DISABLED=1 opens everything the gate closes (core/paywall_gate.gated_plans_for): the owner's
+    unpaid workspace asks, with its record."""
+    from core import paywall_gate
+    db = isolated_app_database
+    monkeypatch.setenv(paywall_gate.DISABLE_ENV, "1")
+    person, headers = _solo(client, db)
+    _record(db, person)
+    assert _answered_in_the_workspace(client, db, model, person, headers)
+
+
+def test_a_workspace_with_no_record_is_refused_and_nothing_is_counted(client, isolated_app_database, model,
+                                                                     monkeypatch):
+    """The gate lets the workspace in (here it is switched off), but sign-up writes no record for it: a question would
+    spend a day that belongs to no barn, so it is refused, as a barn with no record is."""
+    from core import paywall_gate
+    from core.assistant.access import NOT_AVAILABLE
+    db = isolated_app_database
+    monkeypatch.setenv(paywall_gate.DISABLE_ENV, "1")
+    person, headers = _solo(client, db)
+    for refused in (_asks(client, headers), client.get(AVAILABILITY, headers=headers)):
+        assert (refused.status_code, refused.json()["detail"]) == (403, NOT_AVAILABLE), refused.text
+    assert counts(db) == {} and model.requests == []
+
+
+@pytest.mark.parametrize("finance,state", [("nonpayment_read_only", "dunning_read_only"), ("", "dunning_restricted")],
+                         ids=["read-only", "restricted-at-day-60"])
+def test_a_workspace_in_nonpayment_is_refused_with_the_read_only_words(client, isolated_app_database, model,
+                                                                      monkeypatch, finance, state):
+    """The same nonpayment states as a barn, read from the workspace's record: the guard lets a horse owner past them,
+    the payer does not. Nothing counted or sent."""
+    from core.tenancy import READ_ONLY_DETAIL
+    from test_paywall_gate import _paid
+    db = isolated_app_database
+    monkeypatch.setenv("FINANCE_FEATURES", finance)
+    person, headers = _solo(client, db)
+    _paid(db, person, status="active")
+    db.barns.update_one({"id": person["barn_id"]}, {"$set": {state: True}})
+    for refused in (_asks(client, headers), client.get(AVAILABILITY, headers=headers)):
+        assert (refused.status_code, refused.json()["detail"]) == (403, READ_ONLY_DETAIL), refused.text
+    assert counts(db) == {} and model.requests == []
+
+
+@pytest.mark.parametrize("birthdate", [None, "2012-03-01"], ids=["no-birthdate", "a-minor"])
+def test_an_owner_without_an_adult_birthdate_is_refused_in_their_own_workspace(client, isolated_app_database, model,
+                                                                               birthdate):
+    """The role and adult rules are unchanged in a private workspace (core/assistant/access): a horse owner needs an
+    adult date of birth, paid plan or not."""
+    from core.assistant.access import NOT_AVAILABLE
+    from test_paywall_gate import _paid
+    db = isolated_app_database
+    person, headers = _solo(client, db, birthdate=birthdate)
+    _paid(db, person, status="active")
+    for refused in (_asks(client, headers), client.get(AVAILABILITY, headers=headers)):
+        assert (refused.status_code, refused.json()["detail"]) == (403, NOT_AVAILABLE), refused.text
+    assert counts(db) == {} and model.requests == []
+
+
+def test_a_private_account_whose_barn_is_not_its_workspace_is_refused(client, barn, model):
+    """A row that says ``workspace: private`` with a barn_id other than its own workspace's (no write leaves one so):
+    refused, so it never spends that barn's day. Read as a barn member, the barn here has a record and nothing
+    refuses it."""
+    from core.assistant.access import NOT_AVAILABLE
+    barn.users.insert_one(_person("solo_misplaced", "barn_manager", BARN, workspace="private"))
+    refused = ask(client, uid="solo_misplaced", role="barn_manager")
     assert (refused.status_code, refused.json()["detail"]) == (403, NOT_AVAILABLE), refused.text
     assert counts(barn) == {} and model.requests == []
 
@@ -358,27 +549,11 @@ def _private_account(db, uid, role="horse_owner"):
     return person
 
 
-def test_a_private_workspace_is_refused_before_any_barn_rule_is_read(client, barn, model, monkeypatch):
-    """The workspace field decides first: with the barn record a checkout writes, and the barn rule's read failing,
-    the answer is still the 403, not the failed read's 500."""
-    from core import paywall_gate
-    from core.assistant.access import NOT_AVAILABLE
-    from routes.subscriptions import _personal_row_fields
-
-    async def fails(*_args, **_kwargs):
-        raise RuntimeError("read")
-    person = _private_account(barn, "solo_reader")
-    barn.barns.insert_one({"id": person["barn_id"], **_personal_row_fields(person), "stripe_customer_id": "cus_test_r"})
-    monkeypatch.setattr(paywall_gate, "barn_refusal", fails)
-    refused = ask(client, uid="solo_reader", role="horse_owner", barn_id=person["barn_id"])
-    assert (refused.status_code, refused.json()["detail"]) == (403, NOT_AVAILABLE), refused.text
-    assert counts(barn) == {} and model.requests == []
-
-
 def test_a_private_account_asks_in_a_barn_it_belongs_to_and_spends_that_barns_day(client, barn, model):
     """X-Active-Barn naming a barn the person holds an active membership in puts the request in that barn
     (core/active_barn.apply_active_barn: the workspace is the barn's for the request, the stored one kept as
-    ``home_workspace``). The question spends that barn's day, and that barn's rules decide. At home: refused."""
+    ``home_workspace``). The question spends that barn's day, and that barn's rules decide. At home, in a workspace with
+    no record (sign-up writes none): refused."""
     from core.assistant.access import NOT_AVAILABLE
     person = _private_account(barn, "solo_trainer", "trainer")
     barn.account_memberships.insert_one({"id": "m_solo_b", "user_id": "solo_trainer", "barn_id": OTHER_BARN,
@@ -824,6 +999,88 @@ def test_a_full_day_is_a_429_with_the_reset_and_nothing_is_sent(client, barn, mo
 def test_the_limit_messages_name_the_counters_own_numbers():
     assert str(counters.PERSON_DAILY) in assistant_chat.DAILY_LIMIT["person"]
     assert str(counters.BARN_DAILY) in assistant_chat.DAILY_LIMIT["barn"]
+
+
+# --- what the person may still ask (step 1d) -------------------------------------------------------------------------
+
+def available(client, *, uid="manager", role="barn_manager", barn_id=BARN, headers=None):
+    return client.get(AVAILABILITY, headers={"Authorization": _bearer(uid, role, barn_id), **(headers or {})})
+
+
+def test_availability_is_not_found_with_the_switch_off_and_needs_a_key(client, barn, model, monkeypatch):
+    """Off: 404 with or without a sign-in, as the chat route. On without a key: the chat route's 503. Nothing counted."""
+    monkeypatch.setenv("AI_FEATURES", "lane_registry")
+    assert client.get(AVAILABILITY).status_code == 404
+    assert available(client).status_code == 404
+    monkeypatch.setenv("AI_FEATURES", "assistant_chat")
+    monkeypatch.delenv(provider.KEY_ENV)
+    refused = available(client)
+    assert (refused.status_code, refused.json()["detail"]) == (503, assistant_chat.NOT_SET_UP)
+    assert counts(barn) == {}
+
+
+def test_availability_reads_what_is_left_for_the_caller_and_reserves_nothing(client, barn, model):
+    """Before any question: the whole day. After two of theirs and one of another member's: the person's 28, never the
+    other's count, and the barn's day only as it caps them. Reading it spends nothing, and it is never cached."""
+    fresh = available(client)
+    assert fresh.status_code == 200, fresh.text
+    assert fresh.json() == {"may_ask": True, "questions_left_today": counters.PERSON_DAILY,
+                            "resets_at": "2026-12-21T00:00:00+00:00"}
+    assert fresh.headers["cache-control"] == "no-store, private"
+    assert counts(barn) == {}
+    barn.users.insert_one(_person("trainer_peer", "trainer"))
+    for uid, role in (("manager", "barn_manager"), ("manager", "barn_manager"), ("trainer_peer", "trainer")):
+        model.script(reply(words("Two flakes.")))
+        assert ask(client, uid=uid, role=role).status_code == 200
+    before = {key: doc["questions"] for key, doc in counts(barn).items()}
+    assert available(client).json()["questions_left_today"] == counters.PERSON_DAILY - 2
+    assert available(client, uid="trainer_peer", role="trainer").json()["questions_left_today"] == (
+        counters.PERSON_DAILY - 1)
+    assert {key: doc["questions"] for key, doc in counts(barn).items()} == before
+    barn[counters.COLLECTION].update_one({"id": BARN_DAY}, {"$set": {"questions": counters.BARN_DAILY - 5}})
+    assert available(client).json()["questions_left_today"] == 5
+
+
+@pytest.mark.parametrize("whose", ["person", "barn"])
+def test_a_full_day_reads_as_may_not_ask_with_the_reset(client, barn, model, whose):
+    key, cap = (PERSON, counters.PERSON_DAILY) if whose == "person" else (BARN_DAY, counters.BARN_DAILY)
+    barn[counters.COLLECTION].insert_one({"id": key, "questions": cap})
+    full = available(client)
+    assert full.status_code == 200, full.text
+    assert full.json() == {"may_ask": False, "questions_left_today": 0, "resets_at": "2026-12-21T00:00:00+00:00"}
+
+
+def test_availability_refuses_as_the_chat_route_refuses(client, isolated_app_database, model, monkeypatch):
+    """Whoever the chat route refuses before a question is read, availability refuses with the same status, words and
+    code: a role that may not ask, and a member of a barn that never paid."""
+    from core import paywall_gate
+    from core.assistant.access import NOT_AVAILABLE
+    db = isolated_app_database
+    db.barns.insert_one({"id": BARN, "name": "Assistant 1d", "status": "active", "timezone": "America/Denver"})
+    db.users.insert_one(_person("rider_account", "rider"))
+    refused = available(client, uid="rider_account", role="rider")
+    assert (refused.status_code, refused.json()["detail"]) == (403, NOT_AVAILABLE), refused.text
+    _owner, barn_id, _clock = _sign_up_barn(client, db, monkeypatch, "never-paid")
+    signed_in = _member(db, barn_id, "trainer")
+    for refused in (_asks(client, signed_in), client.get(AVAILABILITY, headers=signed_in)):
+        assert (refused.status_code, refused.json()["detail"]) == (403, assistant_chat.UNPAID_BARN), refused.text
+        assert refused.headers.get(paywall_gate.REFUSAL_CODE_HEADER) == assistant_chat.UNPAID_BARN_CODE
+    assert counts(db) == {} and model.requests == []
+
+
+def test_remaining_is_the_number_reserve_answers_after_a_question(client, barn, model):
+    """counters.remaining read before a question equals what reserve answers after the one before it."""
+    from core.db import db as app_db
+
+    async def both():
+        before = await counters.remaining(app_db, user_id="manager", barn_id=BARN)
+        reservation = await counters.reserve(app_db, user_id="manager", barn_id=BARN)
+        after = await counters.remaining(app_db, user_id="manager", barn_id=BARN)
+        return before, reservation, after
+    before, reservation, after = client.portal.call(both)
+    assert (before.questions_left, reservation.questions_left, after.questions_left) == (
+        counters.PERSON_DAILY, counters.PERSON_DAILY - 1, counters.PERSON_DAILY - 1)
+    assert before.resets_at == reservation.resets_at == after.resets_at
 
 
 # --- the barn the person named ----------------------------------------------------------------------------------------

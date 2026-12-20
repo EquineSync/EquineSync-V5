@@ -1,7 +1,7 @@
 """core/retention.py — the retention and deletion job (FD-2026-09-09-20).
 
 The retention table in ``docs/SERVICE_PROVIDER_REGISTER.md`` section 2 is the
-specification; this module is the job it specifies. Five passes, each
+specification; this module is the job it specifies. Six passes, each
 bounded and idempotent:
 
 1. **Soft-delete recovery expired.** Feature-module records archived through
@@ -25,6 +25,10 @@ bounded and idempotent:
 5. **AI assistant counts expired.** The in-app AI assistant's daily question
    counts (``assistant_daily_counts``, a person's and a barn's: numbers only)
    are removed 90 days after the day they count (FD-2026-12-18-01 step 1c).
+6. **AI assistant reports expired.** The answers people reported from the
+   in-app AI assistant (``assistant_answer_reports``: the reporter's copy of
+   the conversation and the answer) are removed 30 days after they were sent
+   (FD-2026-12-18-01 step 1d).
 
 A **legal hold** (``legal_holds`` collection, placed and lifted through
 ``routes/retention.py``) blocks every pass for the records it names: by
@@ -66,6 +70,11 @@ CLINICAL_RECORD_RETENTION_DAYS = 7 * 365 + 2
 # removed. Collection -> its ``day`` field, the UTC date (YYYY-MM-DD) the row counts, compared as a date string.
 ASSISTANT_COUNT_RETENTION_DAYS = 90
 ASSISTANT_COUNT_COLLECTIONS: Dict[str, str] = {"assistant_daily_counts": "day"}   # core.assistant.counters.COLLECTION
+# The answers people reported from the in-app AI assistant (FD-2026-12-18-01 step 1d, core.assistant.reports): kept 30
+# days after they were sent, then removed. Collection -> its ``created_at`` field, an ISO time compared as a string.
+# The numbers are core.assistant.reports.RETENTION_DAYS and COLLECTION (a test holds them equal).
+ASSISTANT_REPORT_RETENTION_DAYS = 30
+ASSISTANT_REPORT_COLLECTIONS: Dict[str, str] = {"assistant_answer_reports": "created_at"}
 
 LEGAL_HOLDS_COLLECTION = "legal_holds"
 RUNS_COLLECTION = "retention_runs"
@@ -292,6 +301,8 @@ def policy() -> Dict[str, Any]:
         "clinical_record_collections": {name: field for name, (field, _) in CLINICAL_RECORD_COLLECTIONS.items()},
         "assistant_count_retention_days": ASSISTANT_COUNT_RETENTION_DAYS,
         "assistant_count_collections": dict(ASSISTANT_COUNT_COLLECTIONS),
+        "assistant_report_retention_days": ASSISTANT_REPORT_RETENTION_DAYS,
+        "assistant_report_collections": dict(ASSISTANT_REPORT_COLLECTIONS),
         "deleted_account_collections": list(DELETED_ACCOUNT_COLLECTIONS),
         "rider_health_person_collections": dict(RIDER_HEALTH_PERSON_COLLECTIONS),
         "automation_enabled": automation_enabled(),
@@ -963,6 +974,8 @@ async def run_retention_job(
     clinical_cutoff = iso(current - timedelta(days=CLINICAL_RECORD_RETENTION_DAYS))
     # A count of day D goes once the run's UTC date is D + 90 days or later.
     assistant_cutoff = (current - timedelta(days=ASSISTANT_COUNT_RETENTION_DAYS)).astimezone(timezone.utc).date().isoformat()
+    # A report sent at T goes on the first run at T + 30 days or later.
+    report_cutoff = iso(current - timedelta(days=ASSISTANT_REPORT_RETENTION_DAYS))
 
     soft: Dict[str, Any] = {"cutoff": soft_cutoff, "collections": {}}
     for name in SOFT_DELETE_COLLECTIONS:
@@ -1011,6 +1024,14 @@ async def run_retention_job(
             trace=trace, phase="assistant_counts_expired", list_ids=False,
         )
 
+    reports: Dict[str, Any] = {"cutoff": report_cutoff, "collections": {}}
+    for name, field in ASSISTANT_REPORT_COLLECTIONS.items():
+        reports["collections"][name] = await _purge_collection(
+            db, name, {field: {"$lte": report_cutoff}},
+            holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
+            trace=trace, phase="assistant_reports_expired",
+        )
+
     # Abandoned uploads (RETENTION_UPLOAD_SWEEP): deleted only when this run applies and RETENTION_JOB_APPLY is on,
     # whoever started the run; otherwise counted as a dry run would.
     upload_cutoff = iso(current - timedelta(days=ABANDONED_UPLOAD_DAYS))
@@ -1031,7 +1052,7 @@ async def run_retention_job(
             )
 
     totals = {"candidates": 0, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 0}
-    for block in (soft, legal, clinical, assistant) + (() if uploads["counted_only"] else (uploads,)):
+    for block in (soft, legal, clinical, assistant, reports) + (() if uploads["counted_only"] else (uploads,)):
         for stats in block["collections"].values():
             for key in totals:
                 totals[key] += stats.get(key, 0)
@@ -1055,6 +1076,7 @@ async def run_retention_job(
             "legal_records_expired": legal,
             "clinical_records_expired": clinical,
             "assistant_counts_expired": assistant,
+            "assistant_reports_expired": reports,
             "abandoned_uploads": uploads,
         },
         "totals": totals,

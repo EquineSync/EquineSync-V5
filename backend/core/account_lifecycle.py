@@ -573,7 +573,7 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     cut_off["owner_tack"] = cut_off["recurring_orders"] = cut_off["report_settings"] = False
     cut_off["provider_credentials"] = cut_off["emergency_care_clause_approvals"] = False
     cut_off["emergency_care_clause_approvals_about_me"] = False
-    cut_off["assistant_daily_counts"] = False
+    cut_off["assistant_daily_counts"] = cut_off["assistant_answer_reports"] = False
     if uid:
         # FF-48-R005: present only when the person has rider-health records.
         from core.rider_health import export_for_account
@@ -645,11 +645,20 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         cut_off["assistant_daily_counts"] = len(days) > EXPORT_CAP
         if days:
             out["assistant_daily_counts"] = [counters.export_view(r) for r in days[:EXPORT_CAP]]
+        # Step 1d: the answers they reported from the AI assistant, oldest first, each with the conversation they sent
+        # with it, as they sent it. Present only when they have any; read whether or not the switch is on today.
+        from core.assistant import reports
+        sent = await db[reports.COLLECTION].find({"user_id": uid}, {"_id": 0}).sort([("created_at", 1), ("id", 1)]) \
+            .to_list(EXPORT_CAP + 1)
+        cut_off["assistant_answer_reports"] = len(sent) > EXPORT_CAP
+        if sent:
+            out["assistant_answer_reports"] = [reports.export_view(r) for r in sent[:EXPORT_CAP]]
     # #1587 PR 4: the agreements a guardian gave for a child are named only when the file has their sections.
     named = (", agreements to the Terms you gave for a child or that a guardian gave for you"
              if "guardian_terms_agreements_given" in out else "")
     # Step 1c: the AI assistant's daily counts are named only when the file has them.
     named += ", your daily counts of questions to the AI assistant" if "assistant_daily_counts" in out else ""
+    named += ", the AI assistant answers you reported" if "assistant_answer_reports" in out else ""
     out["note"] = (
         "This export holds your account details; the records about you in your current barn: your own rider profile and "
         "records, your guardian links, the incidents you reported, and your own activity log (what you did and when); "
@@ -998,6 +1007,8 @@ RECURRING_ORDERS_STEP = "recurring_orders"
 REPORT_SETTINGS_STEP = "report_settings"
 # FD-2026-12-18-01 step 1c: a person's daily counts of questions to the in-app AI assistant (core/assistant/counters).
 ASSISTANT_COUNTS_STEP = "assistant_daily_counts"
+# Step 1d: the answers a person reported from the AI assistant (core/assistant/reports).
+ASSISTANT_REPORTS_STEP = "assistant_answer_reports"
 PROVIDER_BROUGHT_IN_STEP = "provider_brought_in"
 # Board #1708: a provider's licence checks are closed, not removed (core/provider_credentials.close_for_deleted_account)
 # so this step is not one of the lists below; close_credentials_of_deleted_accounts finishes it.
@@ -1009,10 +1020,12 @@ CONTACT_BLOCKS_STEP = "contact_blocks"
 _PERSONAL_LIST_STEPS = {OWNER_TACK_STEP: "owner_tack_items", RECURRING_ORDERS_STEP: "recurring_orders",
                         REPORT_SETTINGS_STEP: "report_settings",
                         ASSISTANT_COUNTS_STEP: "assistant_daily_counts",   # core.assistant.counters.COLLECTION
+                        ASSISTANT_REPORTS_STEP: "assistant_answer_reports",   # core.assistant.reports.COLLECTION
                         PROVIDER_BROUGHT_IN_STEP: "provider_brought_in_records"}   # core.provider_brought_in.RECORDS
 # The field each step's rows name the person by; owner_user_id unless listed. Only a person's own assistant counts carry
-# a user_id: a barn's carry its barn_id alone, so they stay with the barn.
-_PERSONAL_LIST_FIELDS = {PROVIDER_BROUGHT_IN_STEP: "provider_user_id", ASSISTANT_COUNTS_STEP: "user_id"}
+# a user_id: a barn's carry its barn_id alone, so they stay with the barn. A report names its reporter by user_id.
+_PERSONAL_LIST_FIELDS = {PROVIDER_BROUGHT_IN_STEP: "provider_user_id", ASSISTANT_COUNTS_STEP: "user_id",
+                         ASSISTANT_REPORTS_STEP: "user_id"}
 
 
 def _list_field(step: str) -> str:
@@ -1393,6 +1406,7 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "allergy notes. A line under Kept says when a rider's or a child's name stays.",
         "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
         "Your daily counts of questions you asked the AI assistant, if you used it.",
+        "The AI assistant answers you reported, and the conversation you sent with each.",
         "Your Gmail connection, if you connected one.",
         "The people you blocked from messaging you, and any block that names you.",
         "If you are a provider, the record of how owners and barns brought you in.",
@@ -1525,6 +1539,7 @@ def deletion_rows() -> Dict[str, tuple]:
         "recurring_orders": ("owner_user_id",),
         "report_settings": ("owner_user_id",),
         "assistant_daily_counts": ("user_id",),   # step 1c: core.assistant.counters.COLLECTION, a person's own rows
+        "assistant_answer_reports": ("user_id",),   # step 1d: core.assistant.reports.COLLECTION, the reporter's
         "provider_brought_in_records": ("provider_user_id",),   # founder 21m: core.provider_brought_in.RECORDS
         # FF-28-R008: the blocks the person made and the blocks made of them, in every barn, and their own gates.
         contact_blocks.BLOCKS: ("blocker_user_id", "blocked_user_id"),
@@ -1886,6 +1901,12 @@ async def anonymize_and_deactivate_user(
         # they go with them. Their barn's counts, which hold no user_id, stay with the barn.
         await db.assistant_daily_counts.delete_many({"user_id": uid})
     await _step(ASSISTANT_COUNTS_STEP, _assistant_counts)  # finish_removals_of_deleted_accounts finishes it
+
+    async def _assistant_reports():
+        # Step 1d: the answers they reported from the AI assistant hold the conversation they sent with each, their
+        # words and the assistant's, with no ledger role: they go with them.
+        await db.assistant_answer_reports.delete_many({"user_id": uid})
+    await _step(ASSISTANT_REPORTS_STEP, _assistant_reports)  # finish_removals_of_deleted_accounts finishes it
 
     async def _role_profiles():
         # Their details on the profile they filled in for their role, whatever role they have now.
