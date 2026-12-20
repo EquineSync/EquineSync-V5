@@ -160,7 +160,7 @@ test("leaving the page before its open is recorded reads nothing more", async ()
 test("Unread no longer offered (404) says so, and seals nothing", async () => {
   api.get.mockImplementation((url) => (url === "/messages/inbox" ? Promise.reject({ response: { status: 404 } }) : Promise.resolve({ data: {} })));
   mount("/messaging/unread", "unread");
-  const notice = await screen.findByText("Unread messages aren't available now. Open All messages from the menu.");
+  const notice = await screen.findByText("Unread messages aren't available now. Open All Messages from the menu.");
   // Said in Unread's status line, which is on the page before the answer comes, and with no Retry: a retry can't change it.
   expect(notice).toHaveAttribute("role", "status");
   expect(notice.className).toContain("empty:hidden");

@@ -29,7 +29,7 @@ const MAX_DRAFT_FILES = 20;
 // FF-28-R012 PR 1: the inbox says in words whether it is loading, couldn't load, or has nothing, so a failed read never
 // reads as "no messages".
 const LIST_FAILED = "Messages couldn't be loaded. Nothing has been changed. Try again.";
-const UNREAD_UNAVAILABLE = "Unread messages aren't available now. Open All messages from the menu.";
+const UNREAD_UNAVAILABLE = "Unread messages aren't available now. Open All Messages from the menu.";
 const LIST_STALE = "Messages couldn't be refreshed. What's shown may be out of date. Try again.";
 
 // `view` (FF-28-R001 Unread): "unread" reads the inbox as Unread, only what this reader was sent and hasn't opened.

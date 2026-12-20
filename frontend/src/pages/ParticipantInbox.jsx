@@ -73,7 +73,7 @@ function InboxWorkspace({ user, barn, view }) {
           asOf={list.unread_as_of} onMarked={() => load()} focusAfter={listHeading} settled={!["loading", "error"].includes(list.state)} />}
         {list.state === "loading" && <p role="status">Loading Messages…</p>}
         {/* FF-28-R001 Unread: on the page before any answer, so a 404 is announced; no Retry, which can't change it. */}
-        {view === "unread" && <p role="status" className="empty:hidden">{list.state === "unavailable" ? "Unread messages aren't available now. Open All messages from the menu." : ""}</p>}
+        {view === "unread" && <p role="status" className="empty:hidden">{list.state === "unavailable" ? "Unread messages aren't available now. Open All Messages from the menu." : ""}</p>}
         {list.state === "error" && <><p role="alert">{list.error}</p><button className="btn-secondary min-h-11 mt-3" onClick={() => load()}>Retry Messages</button></>}
         {list.state === "context_required" && <p>Choose an authorized facility or program using your profile menu to view its conversations. No private workspace conversations are available here.</p>}
         {list.state === "empty" && !list.items.length && <p>{view === "unread" ? "No unread conversations." : "No authorized conversations in this context yet."}</p>}

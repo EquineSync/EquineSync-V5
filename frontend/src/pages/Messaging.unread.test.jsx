@@ -170,7 +170,7 @@ test("Unread no longer offered (404) says so, rather than that messages couldn't
   gone = true;
   await act(async () => { record({ data: { recorded: true } }); });
   // The reload after the open is refused: said in the status line that is always on the page, and the rows go.
-  const notice = await screen.findByText("Unread messages aren't available now. Open All messages from the menu.");
+  const notice = await screen.findByText("Unread messages aren't available now. Open All Messages from the menu.");
   expect(notice).toHaveAttribute("role", "status");
   expect(notice.className).toContain("empty:mb-0");   // the always-present status line, not a notice added with its text
   expect(screen.queryByTestId("message-row-m1")).toBeNull();
