@@ -28,6 +28,8 @@ import pytest
 from fastapi import FastAPI
 from pymongo.errors import AutoReconnect
 
+from core import payment_not_recorded as pnr
+
 NOT_STARTED = ("Your payment didn't start, because we couldn't save a record of it. You haven't been charged. "
                "Wait a minute, refresh your bills and try again. If it happens again, contact whoever sent the bill.")
 HELD = "You haven't been charged. This bill is on hold while its record is checked. Contact whoever sent the bill."
@@ -122,6 +124,7 @@ def barn(check, monkeypatch):
     async def wrapped(c, db, actors, actor):
         fake = _Stripe(lose_reply=False)
         row, _ = await _setup(c, actors, actor, monkeypatch, fake, features="", db=db)
+        fake.actors, fake.actor = actors, actor      # for a test that acts as the issuer
         await check(c, db, row, fake)
     asyncio.run(scenario(wrapped, monkeypatch))
 
@@ -258,6 +261,24 @@ def test_a_barn_credit_whose_receipt_cant_be_saved_stays_held_as_today(monkeypat
         assert faults.seen == ["receipt"]
         stored = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
         assert stored["financial_command"]["kind"] == "credit"
+    barn(check, monkeypatch)
+
+
+def test_a_barn_refund_whose_receipt_cant_be_saved_stays_held_as_today(monkeypatch):
+    """The lead's addition on #1670 (7889889123): a refund's claim, on the same failure, still holds."""
+    async def check(c, db, row, fake):
+        await db.invoices.update_one({"id": row["id"]}, {"$set": {"status": "paid", "amount_paid": row["total"],
+                                                                  "paid_amount": row["total"]}})
+        faults = Faults(receipt="before")
+        patch_motor(monkeypatch, db, faults, hold_collection="invoices", hold_field="financial_command",
+                    hold_state="processing", hold_kind="record_refund")
+        fake.actor["value"] = fake.actors["issuer"]
+        with pytest.raises(AutoReconnect):
+            await c.post(f"/api/invoices/{row['id']}/refund", json={"reason": "Refund for a missed lesson"})
+        assert faults.seen == ["receipt"]
+        stored = await db.invoices.find_one({"id": row["id"]}, {"_id": 0})
+        assert stored["financial_command"]["kind"] == "record_refund"
+        assert stored["status"] == "paid" and not stored.get("refunded_amount")
     barn(check, monkeypatch)
 
 
@@ -580,7 +601,6 @@ def test_a_trainer_payment_whose_stripe_reply_is_lost_keeps_its_hold_and_says_no
 # --- the words ------------------------------------------------------------------------------------------------------
 
 def test_the_words_and_the_code_are_the_leads():
-    from core import payment_not_recorded as pnr
     assert pnr.CODE == "payment_not_recorded"
     assert pnr.NOT_STARTED == NOT_STARTED and pnr.HELD == HELD
     assert pnr.refusal(held=False).status_code == pnr.refusal(held=True).status_code == 503
