@@ -220,11 +220,13 @@ def record_plan(user: Dict[str, Any], target: Dict[str, Any], change: Dict[str, 
                 authority: Dict[str, Any]) -> Dict[str, Any]:
     """With the switches on (the caller checks records_on): the record of this correction, built and checked before
     anything is written. It names the account's fields this correction changes (changed_fields), the reason, who acted
-    and their authority. One that can't be completed raises core.corrections.CorrectionRecordInvalid (503), with
-    nothing written."""
+    and their authority. A blank ``barn_id`` is no barn, as the app reads an account's (core/barn_joining.py). One
+    that can't be completed raises core.corrections.CorrectionRecordInvalid (503), with nothing written."""
     from core import corrections as records
-    return records.build(kind=RECORD_KIND, target={"resource_type": "user", "id": target["id"],
-                                                   "barn_id": target.get("barn_id")},
+    barn = target.get("barn_id")
+    if isinstance(barn, str) and not barn.strip():
+        barn = None
+    return records.build(kind=RECORD_KIND, target={"resource_type": "user", "id": target["id"], "barn_id": barn},
                          fields=fields, before=None, after=None, reason={"text": change["reason"]}, user=user,
                          authority=authority, audit_action_id=uuid.uuid4().hex)
 
@@ -262,7 +264,7 @@ def not_stored(act, error: Exception):
     says: failed and "wasn't saved", or, when the commit's answer was lost, uncertain and "may have been saved"."""
     from core import corrections as records
     return records.not_stored(act, error, not_saved=NOT_SAVED, unconfirmed=UNCONFIRMED,
-                              what="date of birth correction")
+                              what="date of birth correction", log=logger)
 
 
 async def linked_profile_ids(db, target: Dict[str, Any]) -> List[str]:

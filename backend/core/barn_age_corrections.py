@@ -414,7 +414,8 @@ def not_stored(act, error: Exception):
     """A store error from a barn age correction's transaction, settled and worded as core.corrections.not_stored
     says: failed and "wasn't saved", or, when the commit's answer was lost, uncertain and "may have been saved"."""
     from core import corrections as records
-    return records.not_stored(act, error, not_saved=NOT_SAVED, unconfirmed=UNCONFIRMED, what="rider age correction")
+    return records.not_stored(act, error, not_saved=NOT_SAVED, unconfirmed=UNCONFIRMED, what="rider age correction",
+                              log=logger)
 
 
 def answered_if_not_stored():

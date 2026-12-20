@@ -510,18 +510,19 @@ class NotStored(Exception):
         self.detail = detail
 
 
-def not_stored(act, error: Exception, *, not_saved: Dict[str, str], unconfirmed: Dict[str, str],
-               what: str) -> NotStored:
+def not_stored(act, error: Exception, *, not_saved: Dict[str, str], unconfirmed: Dict[str, str], what: str,
+               log: logging.Logger) -> NotStored:
     """A store error from a correction's transaction. Unless its commit's answer was lost (the driver's
     UnknownTransactionCommitResult), the transaction ended unapplied: nothing was stored, so the outcome row says
     ``failed`` and the answer is ``not_saved``. A lost answer may have been applied: ``uncertain``, and the answer is
-    ``unconfirmed``. Logged as ``what``, with the error's class and code, never its message."""
+    ``unconfirmed``. Logged to the kind's own ``log`` as ``what``, with the error's class and code, never its
+    message."""
     name = f"{type(error).__name__} code={getattr(error, 'code', None)}"
     if getattr(error, "has_error_label", lambda _label: False)("UnknownTransactionCommitResult"):
-        logger.error("%s not confirmed (%s)", what, name)
+        log.error("%s not confirmed (%s)", what, name)
         return NotStored(unconfirmed)
     act.no_effect()
-    logger.error("%s not saved (%s)", what, name)
+    log.error("%s not saved (%s)", what, name)
     return NotStored(not_saved)
 
 
