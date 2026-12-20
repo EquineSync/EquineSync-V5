@@ -1938,7 +1938,15 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         require_platform_role(user, "super_admin", "platform_admin")
         # P01-D (Codex R-465-M01): a global drain dispatches every barn's queue.
         privileged_session.enforce_step_up(user)
-        n = await drain_once(db)
+        # The background dispatcher's mail handle (core/lifespan.py): each event a pass claims is dispatched once, so
+        # a pass without it sends none of the emails it claims (the delivery ledger, when on, records each as not
+        # configured). Where DISABLE_NOTIFICATIONS switches the dispatcher off, read as lifespan reads it, the pass
+        # has no mail handle, so email stays off there; in-app delivery runs either way.
+        mail = None
+        if os.environ.get("DISABLE_NOTIFICATIONS", "").lower() not in ("1", "true", "yes"):
+            from mailer import send as send_email, render as render_email
+            mail = {"send": send_email, "render": render_email}
+        n = await drain_once(db, mail)
         return {"drained": n}
 
     from core.notification_editor_commands import register as register_notification_editors
