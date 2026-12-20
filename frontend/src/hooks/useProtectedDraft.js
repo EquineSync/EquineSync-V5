@@ -23,6 +23,10 @@ const holdsUnresolvedAction = (value) => Boolean(value?.pendingApply || value?.p
 const notYetQueued = (value) => Boolean(value?.submission && !value.submission.state);
 const NOT_YET_QUEUED = "This draft holds an action that is not yet queued to send. Submit it again (the same details "
   + "are used) or save the draft. It can't be deleted until then.";
+// The same held action where the form says it can't submit it (a daily check its device already sent or dismissed,
+// which its drawer then checks with the server, #1700): Delete draft's refusal doesn't send the person to Submit.
+const NOT_SENDABLE = "This draft holds an action that can't be sent again from here. Stay to review it. It can't be "
+  + "deleted until then.";
 
 export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, draftId, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, isEmptyCopy, onDiscard, onLock }) {
   const auth = useAuth();
@@ -211,9 +215,11 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const discard = useCallback(async () => {
     if (session.current && !session.current.conflicted && opened.current !== session.current) throw new Error("Private recovery is still preparing. Stay here until retained copies have been checked.");
     if (holdsUnresolvedAction(callbacks.current.value)) {
-      throw new Error(notYetQueued(callbacks.current.value)
-        ? NOT_YET_QUEUED
-        : "A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
+      const submittable = typeof callbacks.current.canSubmit === "function" ? callbacks.current.canSubmit() !== false
+        : callbacks.current.canSubmit !== false;
+      throw new Error(!notYetQueued(callbacks.current.value)
+        ? "A submitted action has an unresolved outcome. Reconcile it before deleting this draft."
+        : submittable ? NOT_YET_QUEUED : NOT_SENDABLE);
     }
     restoredCopy.current = null;
     if (!session.current?.id) { dirty.current = false; callbacks.current.onDiscard?.(); return true; }
