@@ -212,7 +212,9 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_editors_payments_reminders", "modules": (
         "core/provider_editor_commands.py", "core/recovery_provider_editors.py",
-        "routes/service_provider_payments.py", "routes/provider_care_reminders.py"),
+        "routes/service_provider_payments.py", "routes/provider_care_reminders.py",
+        # A provider editor's private draft asks for horse access when a save newly names the horse.
+        "core/input_recovery.py"),
      "recipient": "a provider with a grant; the owner they invoice or remind",
      "authority": "as provider_horse_reads",
      "fields": "the provider's own rows, whole",
