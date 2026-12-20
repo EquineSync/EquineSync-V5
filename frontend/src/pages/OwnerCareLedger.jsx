@@ -210,7 +210,8 @@ export default function OwnerCareLedger({ purpose = null }) {
   const { user } = useAuth();
   const barn = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
   const selectedPurpose = ownerHorsePurpose(purpose);
-  return <main className="min-h-screen bg-equine-black text-equine-ink"><ClinicalAskProvider key={JSON.stringify([horseId, user?.id, barn])} horseId={horseId}><OwnerCareLedgerBody key={JSON.stringify([horseId, user?.id, barn, user?.role, selectedPurpose?.key])} horseId={horseId} purpose={selectedPurpose} /></ClinicalAskProvider></main>;
+  // The app shell around this page is its main landmark (AppShell.jsx), so this is a plain box: one main per page.
+  return <div className="min-h-screen bg-equine-black text-equine-ink"><ClinicalAskProvider key={JSON.stringify([horseId, user?.id, barn])} horseId={horseId}><OwnerCareLedgerBody key={JSON.stringify([horseId, user?.id, barn, user?.role, selectedPurpose?.key])} horseId={horseId} purpose={selectedPurpose} /></ClinicalAskProvider></div>;
 }
 
 function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {

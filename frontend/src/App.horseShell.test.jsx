@@ -2,7 +2,7 @@
 // the app's page area and their own role's menu around it, as on the other pages in the app's shell. Each route keeps
 // its own role list, and the shared ledger page still decides what it shows from the server's answer.
 import React from "react";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import { useAuth } from "./context/AuthContext";
 import { api } from "./lib/api";
 import App from "./App";
@@ -13,10 +13,16 @@ jest.mock("./lib/api", () => ({ ...jest.requireActual("./lib/api"),
 jest.mock("./components/NotificationsBell", () => () => null);
 jest.mock("./components/ProfileMenu", () => () => null);
 jest.mock("./components/LaunchMoment", () => () => null);
-// The owner's horse page reads a great deal; a stand-in that names its horse is enough to see where it sits.
-jest.mock("./pages/OwnerCareLedger", () => function MockOwnerCareLedger() {
-  const { horseId } = require("react-router-dom").useParams();
-  return <p data-testid="owner-horse-page">Horse {horseId}</p>;
+// The owner's horse page reads a great deal; a stand-in that names its horse is enough to see where it sits. One test
+// renders the page itself, to count the landmarks around it.
+let mockRealHorsePage = false;
+jest.mock("./pages/OwnerCareLedger", () => {
+  const RealOwnerCareLedger = jest.requireActual("./pages/OwnerCareLedger").default;
+  return function MockOwnerCareLedger(props) {
+    const { horseId } = require("react-router-dom").useParams();
+    if (mockRealHorsePage) return <RealOwnerCareLedger {...props} />;
+    return <p data-testid="owner-horse-page">Horse {horseId}</p>;
+  };
 });
 
 const signIn = (role) => useAuth.mockReturnValue({ loading: false,
@@ -28,6 +34,7 @@ const menuGroup = async (name) => (await Promise.all((await screen.findAllByTest
   .map((bar) => within(bar).findAllByRole("button", { name: new RegExp(`^${name}\\b`) }).catch(() => [])))).flat();
 
 beforeEach(() => {
+  mockRealHorsePage = false;
   sessionStorage.clear();
   api.get.mockReset().mockImplementation((path) => Promise.reject(path.endsWith("/ledger-view")
     ? Object.assign(new Error("not shared"), { response: { status: 404, data: { detail: "Not found" } } })
@@ -43,6 +50,14 @@ test.each([["horse_owner", "My Horse"], ["parent", "Guardian"]])(
     expect(page.closest("main")).not.toBeNull();                          // the app's page area holds it
     expect((await menuGroup(group)).length).toBeGreaterThan(0);
   });
+
+test("the horse page itself sits in the shell's page area, with no main landmark of its own", async () => {
+  mockRealHorsePage = true;
+  signIn("horse_owner");
+  open("/owner/horses/h1");
+  await waitFor(() => expect(api.get.mock.calls.some(([path]) => String(path).includes("h1"))).toBe(true));
+  expect(screen.getAllByRole("main")).toHaveLength(1);                     // the shell's, so a screen reader finds one
+});
 
 test("the horse page still refuses a role its route never let in", async () => {
   signIn("veterinarian");
