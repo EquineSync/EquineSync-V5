@@ -238,8 +238,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const readEpoch = useRef(0);
   const [familyRefresh, setFamilyRefresh] = useState(0);
   const [passportShown, setPassportShown] = useState(false);   // FF-06-R009: a passport section is on the page
-  // FF-06-R004: HorsePassportView reads once when it mounts, so a decision or save here (which can settle a disputed
-  // field) and Refresh care re-key it to read again, as HorseIdentityPanel does on the staff side.
+  // FF-06-R004: a decision or save in HorseIdentityEdit (which can settle a disputed field) and Refresh care ask
+  // HorsePassportView to read again in place, so its section, its link and a #passport landing don't flicker or jump.
   const [passportRead, setPassportRead] = useState(0);
   const [canShare, setCanShare] = useState(false);   // FF-07-R009: this person can share (the ledger access panel says)
   const [shareTarget, setShareTarget] = useState(false);   // and there is something for a Share Passport link to land on
@@ -451,7 +451,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       />
 
       {/* FF-06-R004: the passport as one projection (hidden unless HLC_FEATURES=passport_projection) */}
-      <div id="passport"><HorsePassportView key={`${horseId}-passport-${passportRead}`} horseId={horseId} purpose="owner_view" onShown={setPassportShown} /></div>
+      <div id="passport"><HorsePassportView horseId={horseId} purpose="owner_view" reread={passportRead} onShown={setPassportShown} /></div>
 
       {/* G1 WS-E: stall rest and care-plan changes, as the owner may see them */}
       <StallRestPanel horseId={horseId} readOnly />
