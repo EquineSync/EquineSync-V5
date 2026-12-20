@@ -492,7 +492,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         programs, a required audit row with the old and new age and date before the change, and the guardians of a
         minor told (in a held task the response does not wait for). For a rider who is a minor today (or, with no age
         on the row, whose linked records say so), the barn may not move them to a looser band or bring their next
-        birthday boundary within a year: EquineSync support's (founder 23-1)."""
+        birthday boundary within a year: EquineSync support's (founder 23-1). With IDENTITY_FEATURES=audit_context and
+        correction_record_barn_age on, a correction also writes its correction record, with the change, in one
+        transaction (FF-43-R004 PR 3d; core/barn_age_corrections.record_plan)."""
         if user.get("role") not in rider_access.RIDER_MANAGE_ROLES:
             raise HTTPException(403, "Only barn staff can edit rider records")
         rider = await db.riders.find_one(barn_filter(user, {"id": rider_id}), {"_id": 0})
@@ -526,16 +528,33 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             await audit.record(action="rider.age_recorded", user=user, resource_type="rider", resource_id=rider_id,
                                metadata={"minor_status": status, "account_unlinked": "account_user_id" in update})
         else:
-            async with audit.required_action(
+            # FF-43-R004 PR 3d (IDENTITY_FEATURES=audit_context and correction_record_barn_age): the correction's
+            # record, stored in one transaction with the change, and both audit rows naming it under the action id the
+            # record carries. Either switch off: no record and no context, as before.
+            record = context = None
+            if corrections.records_on():
+                record, context = corrections.record_plan(user, rider, update, reason,
+                                                          await corrections.barn_authority(db, user, rider))
+            async with corrections.answered_if_not_stored(), audit.required_action(
                     action=corrections.AUDIT_ACTION, user=user, request=request, resource_type="rider",
                     resource_id=rider_id,
                     metadata={"old_age": rider.get("age"), "old_birthdate": rider.get("birthdate"),
                               "old_minor_status": old_status, "new_age": body.age, "new_birthdate": body.birthdate,
                               "new_minor_status": status, "reason": reason,
-                              "account_unlinked": "account_user_id" in update}) as act:
+                              "account_unlinked": "account_user_id" in update},
+                    action_id=record["audit_action_id"] if record else None, context=context) as act:
                 act.effect_started()   # R-420-02: the write can commit even if its acknowledgement is lost
-                changed = await db.riders.update_one(guard, proven_update({"$set": update}))
-                if changed.matched_count != 1:
+                if record is None:
+                    changed = await db.riders.update_one(guard, proven_update({"$set": update}))
+                    applied = changed.matched_count == 1
+                else:
+                    from pymongo.errors import PyMongoError
+                    try:
+                        applied = await corrections.apply_with_record(db, guard, proven_update({"$set": update}),
+                                                                      record)
+                    except PyMongoError as error:
+                        raise corrections.not_stored(act, error) from None
+                if not applied:
                     act.external_started_at = None   # matched nothing, so nothing was written: a plain refusal
                     raise HTTPException(409, "Rider identity changed; review the current record.")
             if corrections.is_minor(old_status) or corrections.is_minor(status):
