@@ -256,6 +256,7 @@ test("an approval with no answer says it couldn't be confirmed and that trying a
   fireEvent.click(screen.getByTestId("emergency-care-clause-approve"));
   expect(await screen.findByTestId("emergency-care-clause-error")).toHaveTextContent(APPROVAL_UNCONFIRMED);
   expect(screen.getByTestId("emergency-care-clause-dialog")).toBeInTheDocument();
+  expect(toast.error).not.toHaveBeenCalled();                     // said in the dialog that is still open, not twice
 });
 
 test("a save with no answer says it couldn't be confirmed and that trying again is safe", async () => {
