@@ -2,8 +2,8 @@
 // asks them to approve: once for themselves, and a guardian once for each child they answer for. Each opens with every word of that version; the box must be ticked before Approve. A version
 // that changed since it was opened is read again. Renders nothing when switched off, when nothing is waiting, and
 // while the read hasn't answered or failed: it is a request, and the barn or trainer sees who has approved.
-// An answer that comes after its dialog was closed updates the list and says what happened, and leaves any dialog
-// opened since as it is.
+// An answer that comes after its dialog was closed updates the list and says what happened in a toast (a success or a
+// refusal), and leaves any dialog opened since as it is.
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Card } from "./Primitives";
@@ -44,6 +44,10 @@ export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx
       toast.success(`You approved ${whose(version)}'s emergency care clause${forWhom(version)}.`);
       if (stillOpen()) close();
     } catch (err) {
+      // With its dialog closed since, the refusal is said in a toast, naming the clause and the child it was for.
+      const refusal = clauseChanged(err) ? CLAUSE_CHANGED
+        : noAnswer(err) ? APPROVAL_UNCONFIRMED : refusalOf(err, "Your approval was not recorded.");
+      if (!stillOpen()) toast.error(`${whose(version)}'s emergency care clause${forWhom(version)}: ${refusal}`);
       if (clauseChanged(err)) {
         if (stillOpen()) { setError(CLAUSE_CHANGED); setTicked(false); }
         const rows = await readToApprove().catch(() => null);
@@ -55,7 +59,7 @@ export default function EmergencyCareClauseApprovals({ className = "max-w-6xl mx
           }
         }
       } else if (stillOpen()) {
-        setError(noAnswer(err) ? APPROVAL_UNCONFIRMED : refusalOf(err, "Your approval was not recorded."));
+        setError(refusal);
       }
     } finally {
       setSending((key) => (key === waitingKey(version) ? null : key));

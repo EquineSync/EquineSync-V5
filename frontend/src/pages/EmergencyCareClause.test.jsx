@@ -427,16 +427,34 @@ test("an approval that answers after its dialog was closed leaves the dialog ope
   expect(screen.queryByTestId("emergency-care-clause-waiting-v1")).toBeNull();
 });
 
-test.each([["changed", refused(409, { code: "clause_changed", message: "changed" })],
-  ["unconfirmed", Object.assign(new Error("offline"), { request: {} })]])(
-  "an approval refused as %s after its dialog was closed doesn't touch the dialog opened since", async (_name, failure) => {
+test.each([["changed", refused(409, { code: "clause_changed", message: "changed" }), CLAUSE_CHANGED],
+  ["unconfirmed", Object.assign(new Error("offline"), { request: {} }), APPROVAL_UNCONFIRMED],
+  ["refused", refused(403, "You can't approve this clause."), "You can't approve this clause."]])(
+  "an approval refused as %s after its dialog was closed says so in a toast, and doesn't touch the dialog opened since",
+  async (_name, failure, words) => {
     const first = await switchDialogsWhileApproving();
     first.reject(failure);
-    await new Promise((r) => setTimeout(r, 0));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(`Meadow Barn's emergency care clause: ${words}`));
     await waitFor(() => expect(screen.getByTestId("emergency-care-clause-approve")).toHaveTextContent("Approve"));
     expect(screen.getByTestId("emergency-care-clause-text")).toHaveTextContent("1. Trainer words.");
     expect(screen.queryByTestId("emergency-care-clause-error")).toBeNull();
   });
+
+test("a refusal for an approval whose dialog was closed is a toast that names the child", async () => {
+  const first = deferred();
+  api.get.mockResolvedValue({ data: { to_approve: FOR_KIDS } });
+  api.post.mockImplementation(() => first.promise);
+  render(<EmergencyCareClauseApprovals />);
+  fireEvent.click(await screen.findByTestId("emergency-care-clause-read-v1-for-k2"));
+  fireEvent.click(await screen.findByTestId("emergency-care-clause-box"));
+  fireEvent.click(screen.getByTestId("emergency-care-clause-approve"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  fireEvent.click(screen.getByTestId("emergency-care-clause-close"));
+  first.reject(refused(404, "There is no emergency care clause here for you to approve"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    "Meadow Barn's emergency care clause for Kit Two: There is no emergency care clause here for you to approve"));
+  expect(screen.queryByTestId("emergency-care-clause-dialog")).toBeNull();
+});
 
 
 // ------------------------------------------------------------------ a guardian approves for each child
