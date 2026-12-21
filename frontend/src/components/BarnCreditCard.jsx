@@ -9,8 +9,11 @@
  * - GET /billing/barn-credit-transfers: the requests, from any barn holding the payer's credit, to move
  *   some of it to another person, each naming who would receive it (recipient_name), which only the
  *   payer answers (POST /billing/barn-credit-transfers/{id}/{accept|decline}).
- * Off or refused, the card shows nothing; while loading too. Any other failure, or an answer whose
- * figures are not whole cents, says the credit is unavailable, with a way to read it again.
+ * Off or refused, the card shows nothing; while loading too. That covers 404 (the switch is off), 403 (a minor
+ * account) and 402: the billing router sits behind the facility gate (server.py), which answers 402 to an owner
+ * whose workspace hasn't paid before the switch can answer at all, and these reads are not among the calls that pay
+ * a bill already issued (core/tenancy.py BILL_PAYMENT_ROUTES; the lead on #2199, 7904353674). Any other failure, or
+ * an answer whose figures are not whole cents, says the credit is unavailable, with a way to read it again.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
@@ -20,6 +23,10 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 const MY = "/billing/my-barn-credit";
 const TRANSFERS = "/billing/barn-credit-transfers";
+// Answers that mean the card has nothing to show: unpaid workspace (402), minor account (403), switch off (404).
+const OFF = new Set([402, 403, 404]);
+// The ledger returns this many entries, the newest first (core/barn_credit_ledger.entries).
+const HISTORY_LIMIT = 100;
 
 // What each entry kind did to the payer's credit (the ledger stores the amount unsigned). A refund goes
 // back by the payment's own method, which is the original payer's even when the credit came by transfer.
@@ -151,7 +158,7 @@ export default function BarnCreditCard() {
       .catch((err) => {
         if (!current()) return;
         const code = err?.response?.status;
-        setState({ status: code === 404 || code === 403 ? "off" : "error" });
+        setState({ status: OFF.has(code) ? "off" : "error" });
       });
     return () => { mounted = false; };
   }, [attempt, capture, requestConfig, locked]);
@@ -189,6 +196,7 @@ export default function BarnCreditCard() {
         <div className="mt-4" data-testid="barn-credit-history">
           <h3 className="label-eyebrow mb-1">History</h3>
           <ul>{credit.entries.map((entry) => <EntryRow key={entry.id} entry={entry} />)}</ul>
+          {credit.entries.length >= HISTORY_LIMIT && <p className="text-sm text-equine-inkMuted mt-1">Only the newest {HISTORY_LIMIT} entries are shown.</p>}
         </div>
       )}
       {others.length > 0 && (

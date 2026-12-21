@@ -28,7 +28,7 @@ beforeEach(() => {
   api.post.mockResolvedValue({ data: {} });
 });
 
-test.each([[404, "the switch is off"], [403, "a minor account"]])("an answer of %i (%s) shows nothing", async (code) => {
+test.each([[404, "the switch is off"], [403, "a minor account"], [402, "an unpaid workspace's facility gate"]])("an answer of %i (%s) shows nothing", async (code) => {
   serve({ myError: status(code), transfersError: status(code) });
   const { container } = render(<BarnCreditCard />);
   await waitFor(() => expect(api.get).toHaveBeenCalledWith(MY, expect.anything()));
@@ -229,4 +229,27 @@ test.each([
   render(<BarnCreditCard />);
   expect(await screen.findByRole("alert")).toHaveTextContent("Your barn credit is unavailable right now.");
   expect(api.post).not.toHaveBeenCalled();
+});
+
+// The lead on #2199 (7904353674): the billing router sits behind the facility gate, which answers 402 to an owner whose
+// workspace hasn't paid before the barn credit switch can answer 404. Either read refused that way shows nothing.
+test.each([["the balance", { myError: status(402, "Payment required") }], ["the transfers", { transfersError: status(402, "Payment required") }]])(
+  "a 402 on %s alone shows nothing, never the unavailable error", async (_which, served) => {
+    serve(served);
+    const { container } = render(<BarnCreditCard />);
+    await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(container).toBeEmptyDOMElement());
+    expect(screen.queryByTestId("barn-credit-error")).not.toBeInTheDocument();
+  });
+
+// The ledger returns the newest 100 entries (core/barn_credit_ledger.entries, limit=100), so a full page says so.
+test("a history of 100 entries says only the newest 100 are shown; a shorter one says nothing of it", async () => {
+  const many = Array.from({ length: 100 }, (_, i) => ({ id: `e${i}`, kind: "surplus", amount_cents: 100, at: "2026-12-01T10:00:00Z" }));
+  serve({ my: credit({ entries: many }) });
+  const first = render(<BarnCreditCard />);
+  expect(await screen.findByTestId("barn-credit-history")).toHaveTextContent("Only the newest 100 entries are shown.");
+  first.unmount();
+  serve({ my: credit({ entries: many.slice(0, 99) }) });
+  render(<BarnCreditCard />);
+  expect(await screen.findByTestId("barn-credit-history")).not.toHaveTextContent("Only the newest");
 });
