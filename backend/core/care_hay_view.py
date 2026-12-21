@@ -19,9 +19,10 @@ from core import care_w1_activation as activation
 
 UNIT = "lb"   # W1 stores pounds only
 MAX_PLAN = timedelta(days=14)   # the bound care_instruction_versions.due_instants refuses past
-_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_TIME = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
-_MINUTES = re.compile(r"^\d{1,4}$")
+# Read with fullmatch: a $ would also take a time that ends in a line break, which the command's own model refuses.
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_TIME = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+_MINUTES = re.compile(r"[0-9]{1,4}")
 
 # Why a new instruction cannot start for a meal, in words a barn manager can act on.
 BLOCKS = {
@@ -34,7 +35,8 @@ BLOCKS = {
                          "instruction yet.",
     "not_hay_only": "A versioned instruction covers hay only. This meal has something else in it.",
     "hay_missing": "This meal has no hay type or no hay amount.",
-    "meal_unconfirmed": "How this meal was saved cannot be confirmed. Add it again in Setup, then start here.",
+    "meal_unconfirmed": "How this meal was saved cannot be confirmed. Barn management can add it again in Setup and "
+                        "remove this one, then start here.",
 }
 
 
@@ -84,7 +86,8 @@ def _content_block(meal: Mapping[str, Any]) -> Optional[str]:
 
 
 def _person_block(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> Optional[str]:
-    """The reasons that hold for every meal: the same facts the command and Identity's A1 policy check again."""
+    """The reasons that hold for every meal. The command and Identity's A1 policy check them again, except that a
+    merged horse is refused only here while new instructions are closed."""
     from core import recovery_care_editors as identity
 
     if not activation.CREATE_OPEN:
@@ -122,9 +125,11 @@ def _meal_block(meal, *, person, link, receipt) -> Optional[str]:
 # ---------------------------------------------------------------- what is there now
 
 def _hay(content: Mapping[str, Any]) -> Dict[str, Any]:
+    """The hay alone: a versioned instruction covers nothing else the meal holds."""
     from core.feed_schedule import ration_text
-    return {"hay_type": content.get("hay_type"), "amount": content.get("hay_lbs"), "unit": UNIT,
-            "hay": ration_text(content)}
+    hay_type, amount = content.get("hay_type"), content.get("hay_lbs")
+    return {"hay_type": hay_type, "amount": amount, "unit": UNIT,
+            "hay": ration_text({"hay_type": hay_type, "hay_lbs": amount})}
 
 
 def _versions_shown(selection, versions, authors, now) -> Optional[Dict[str, List[Dict[str, Any]]]]:
@@ -134,12 +139,11 @@ def _versions_shown(selection, versions, authors, now) -> Optional[Dict[str, Lis
     try:
         for interval in selection["intervals"]:
             version = versions[interval["version_id"]]
-            if version[w1.MARKER] != selection[w1.MARKER]:
-                return None
+            says = w1.version_says(version, selection[w1.MARKER])
             shown[w1.interval_state(interval, now)].append({
-                "version_id": version["id"], **_hay(version["source"]["content"]),
+                "version_id": version["id"], **_hay(says),
                 "effective_from": interval["from"], "effective_until": interval["until"],
-                "zone": version["zone"], "local_time": version["local_time"],
+                "zone": says["zone"], "local_time": says["local_time"],
                 "set_at": version["created_at"], "set_by": authors.get(version["id"])})
     except (w1.CareAssignmentHeld, KeyError, TypeError):
         return None
@@ -160,14 +164,15 @@ async def _authors(db, scope) -> Dict[str, Dict[str, Any]]:
     return {version: {"id": actor, "name": names.get(actor)} for version, actor in actors.items() if actor}
 
 
-async def _open_feedings(db, barn_id: str, bindings: List[str], now) -> Dict[str, List[Dict[str, Any]]]:
+async def _open_feedings(db, barn_id: str, templates: List[str], bindings: List[str],
+                         now) -> Dict[str, List[Dict[str, Any]]]:
     """Each meal's feedings with no outcome yet, soonest first, with the status Today shows."""
     from task_engine import TERMINAL_TASK_STATUSES, TaskEngine
 
     out: Dict[str, List[Dict[str, Any]]] = {}
     rows = await db.tasks.find(
-        {"tenant_id": w1.TENANT, "barn_id": barn_id, w1.MARKER: {"$in": bindings},
-         "status": {"$nin": sorted(TERMINAL_TASK_STATUSES)}},
+        {"tenant_id": w1.TENANT, "barn_id": barn_id, "template_id": {"$in": templates},
+         w1.MARKER: {"$in": bindings}, "status": {"$nin": sorted(TERMINAL_TASK_STATUSES)}},
         {"_id": 0, "id": 1, "scheduled_at": 1, "window_start": 1, "window_end": 1, "status": 1,
          "instruction_version_id": 1, w1.MARKER: 1}).to_list(None)
     for row in sorted(rows, key=lambda t: w1.utc(t["scheduled_at"])):
@@ -176,6 +181,20 @@ async def _open_feedings(db, barn_id: str, bindings: List[str], now) -> Dict[str
             "window_end": row.get("window_end"), "status": TaskEngine._derive_status(row, now),
             "version_id": row.get("instruction_version_id")})
     return out
+
+
+async def _barn_clock(db, barn_id: str):
+    """(zone, whether the barn chose it). A barn that never did runs on the app's default, which an instruction would
+    then keep, so a reader is told."""
+    from core.barn_clock import barn_settings, valid_timezone, zone_for
+
+    name = (await barn_settings(db, barn_id)).get("timezone")
+    return zone_for(name), valid_timezone(name)
+
+
+def _zone_shown(clock) -> Dict[str, Any]:
+    zone, chosen = clock
+    return {"zone": zone.key, "zone_chosen": chosen}
 
 
 async def _links(db, barn_id: str, horse_id: str) -> Dict[str, Dict[str, Any]]:
@@ -192,22 +211,26 @@ async def _links(db, barn_id: str, horse_id: str) -> Dict[str, Dict[str, Any]]:
 
 async def instructions_view(db, *, user: Mapping[str, Any], horse: Mapping[str, Any],
                             now: Optional[datetime] = None) -> Dict[str, Any]:
-    from core.barn_clock import barn_zone
+    from core.feed_schedule import meal_order
     from core.tenancy import resolve_barn_id
 
     now = now or datetime.now(timezone.utc)
     barn_id = resolve_barn_id(user)
-    meals = await db.feed_templates.find({"barn_id": barn_id}, {"_id": 0}).to_list(None)
+    zone = await _barn_clock(db, barn_id)
+    meals = sorted(await db.feed_templates.find({"barn_id": barn_id}, {"_id": 0}).to_list(None), key=meal_order)
     links = await _links(db, barn_id, horse["id"])
-    bindings = sorted(l[w1.MARKER] for l in links.values() if isinstance(l.get(w1.MARKER), str))
-    scope = {"tenant_id": w1.TENANT, "barn_id": barn_id, "horse_id": horse["id"], w1.MARKER: {"$in": bindings}}
+    marked = [l for l in links.values() if isinstance(l.get(w1.MARKER), str)]
+    bindings = sorted(l[w1.MARKER] for l in marked)
+    # By the binding on this horse's own template and not by horse: a merge moves the template to the kept horse, and
+    # the versions keep the horse they were set for.
+    scope = {"tenant_id": w1.TENANT, "barn_id": barn_id, w1.MARKER: {"$in": bindings}}
     selections, versions, authors, feedings = {}, {}, {}, {}
     if bindings:
         selections = {s[w1.MARKER]: s for s in
                       await db.care_instruction_selections.find(scope, {"_id": 0}).to_list(None)}
         versions = {v["id"]: v for v in await db.care_instruction_versions.find(scope, {"_id": 0}).to_list(None)}
         authors = await _authors(db, scope)
-        feedings = await _open_feedings(db, barn_id, bindings, now)
+        feedings = await _open_feedings(db, barn_id, sorted(l["id"] for l in marked), bindings, now)
     person = _person_block(db, user, horse)
     # The saves are read only when their answer can matter.
     receipts = {} if person else await _receipts(db, barn_id, [m["id"] for m in meals if m["id"] not in links])
@@ -233,7 +256,7 @@ async def instructions_view(db, *, user: Mapping[str, Any], horse: Mapping[str, 
     rows = [row(m["id"], m, links.get(m["id"])) for m in meals]
     # An instruction whose meal is no longer described still stands, so it is still shown.
     rows += [row(meal_id, {}, link) for meal_id, link in links.items() if meal_id not in known and w1.MARKER in link]
-    return {"horse_id": horse["id"], "zone": (await barn_zone(db, barn_id)).key, "as_of": w1.stamp(now),
+    return {"horse_id": horse["id"], **_zone_shown(zone), "as_of": w1.stamp(now),
             "create_open": activation.CREATE_OPEN, "meals": rows}
 
 
@@ -241,7 +264,7 @@ async def instructions_view(db, *, user: Mapping[str, Any], horse: Mapping[str, 
 
 def _parsed_day(value: str) -> Optional[date]:
     try:
-        return date.fromisoformat(value) if _DAY.match(value) else None
+        return date.fromisoformat(value) if _DAY.fullmatch(value) else None
     except ValueError:
         return None
 
@@ -288,14 +311,16 @@ def _checked(zone, now: datetime, *, start: str, end: str, local_time: str, befo
         problems.append(_problem("end", "end_missing", "Choose the last day."))
     elif first and last < first:
         problems.append(_problem("end", "end_before_start", "The last day cannot be before the first day."))
+    elif last < today:
+        problems.append(_problem("end", "end_past", "Choose today or a later day."))
     elif last > limit:
         problems.append(_problem("end", "end_too_late", f"Choose {day_text(limit)} or earlier. An instruction can be "
                                                         "planned 14 days ahead for now."))
-    if not _TIME.match(local_time):
+    if not _TIME.fullmatch(local_time):
         problems.append(_problem("time", "time_missing", "Choose the feeding time."))
     window = []
     for field, value in (("before", before), ("after", after)):
-        minutes = int(value) if _MINUTES.match(value) else None
+        minutes = int(value) if _MINUTES.fullmatch(value) else None
         if minutes is None or minutes > 1440:
             problems.append(_problem(field, f"{field}_unreadable", "Enter whole minutes, from 0 to 1440."))
         window.append(minutes)
@@ -317,7 +342,6 @@ async def preview(db, *, user: Mapping[str, Any], horse: Mapping[str, Any], meal
                   local_time: str, before: str, after: str, now: Optional[datetime] = None) -> Dict[str, Any]:
     from fastapi import HTTPException
 
-    from core.barn_clock import barn_zone
     from core.care_editor_commands import hay_horse_source_version
     from core.tenancy import resolve_barn_id
 
@@ -326,7 +350,8 @@ async def preview(db, *, user: Mapping[str, Any], horse: Mapping[str, Any], meal
     meal = await db.feed_templates.find_one({"id": meal_id, "barn_id": barn_id}, {"_id": 0})
     if not meal:
         raise HTTPException(404, "Meal not found")
-    zone = await barn_zone(db, barn_id)
+    clock = await _barn_clock(db, barn_id)
+    zone = clock[0]
     link = (await _links(db, barn_id, horse["id"])).get(meal_id)
     person = _person_block(db, user, horse)
     receipt = None if person or link else (await _receipts(db, barn_id, [meal_id])).get(meal_id)
@@ -336,7 +361,7 @@ async def preview(db, *, user: Mapping[str, Any], horse: Mapping[str, Any], meal
                                                   before=before, after=after)
     if not problems:
         problems += _clock_problems(zone, now, first, last, local_time)
-    answer = {"horse_id": horse["id"], "meal_id": meal_id, "meal": meal.get("meal"), "zone": zone.key,
+    answer = {"horse_id": horse["id"], "meal_id": meal_id, "meal": meal.get("meal"), **_zone_shown(clock),
               "as_of": w1.stamp(now), "valid_until": w1.stamp(now + activation.AS_OF_TOLERANCE),
               "problems": problems, "instruction": None, "feedings": [],
               "can_start": False, "reason": _block(block) if block else None, "command": None}

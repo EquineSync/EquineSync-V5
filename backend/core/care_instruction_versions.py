@@ -143,7 +143,8 @@ def due_instants(data):
     if lower >= upper:
         return []
     hour, minute = map(int, data.local_time.split(":"))
-    day, last = lower.astimezone(zone).date(), upper.astimezone(zone).date()
+    # The interval ends before ``upper``: a day it only reaches at midnight has no feeding, so its clocks do not matter.
+    day, last = lower.astimezone(zone).date(), (upper - timedelta(microseconds=1)).astimezone(zone).date()
     result = []
     while day <= last:
         naive = datetime(day.year, day.month, day.day, hour, minute)
@@ -380,6 +381,21 @@ def interval_state(interval, now):
     if not start < end:
         _hold("invalid_or_unbounded_interval")
     return SCHEDULED if now < start else CURRENT if now < end else ENDED
+
+
+def version_says(version, binding):
+    """The hay, zone and time one stored version of this meal's instruction gives, or held when any of it is missing,
+    badly shaped or another meal's: no reader fills a gap."""
+    try:
+        content, zone, local_time = version["source"]["content"], version["zone"], version["local_time"]
+        hay_type, amount = content["hay_type"], content["hay_lbs"]
+        readable = (version[MARKER] == binding and type(amount) in {int, float}
+                    and all(type(value) is str and value for value in (hay_type, zone, local_time)))
+    except (KeyError, TypeError):
+        readable = False
+    if not readable:
+        _hold("unreadable_version")
+    return {"hay_type": hay_type, "hay_lbs": amount, "zone": zone, "local_time": local_time}
 
 
 def instruction_in_force(intervals, now):

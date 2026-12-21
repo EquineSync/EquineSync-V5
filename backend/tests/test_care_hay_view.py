@@ -26,6 +26,7 @@ from core import care_instruction_versions as w1  # noqa: E402
 from core import care_w1_activation as activation  # noqa: E402
 from core import feed_schedule as fs  # noqa: E402
 from core import onboarding_commands  # noqa: E402
+from core.horse_ledger_grants import REMOVED_FIELD  # noqa: E402
 from tests.test_community_help import BARN, GROOM, MANAGER, OWNER, TRAINER, _DB, _user  # noqa: E402
 
 NOW = datetime(2026, 12, 21, 15, 0, tzinfo=timezone.utc)   # 9:00 AM in Chicago, a Monday
@@ -90,6 +91,15 @@ def _read(db, user=LEAD, horse=None, now=NOW):
     return asyncio.run(view.instructions_view(db, user=user, horse={**HORSE, **(horse or {})}, now=now))
 
 
+def _why(db, **asked):
+    """The first meal's reason code, or None when it can start."""
+    return (_read(db, **asked)["meals"][0]["reason"] or {}).get("code")
+
+
+def _problems(db, **asked):
+    return [(p["field"], p["code"], p["message"]) for p in _preview(db, **asked)["problems"]]
+
+
 def _preview(db, *, user=LEAD, horse=None, now=NOW, meal_id="meal-am", **changes):
     asked = {"start": "2026-12-22", "end": "2026-12-24", "local_time": "07:00", "before": "30", "after": "120",
              **changes}
@@ -105,7 +115,8 @@ def _client(db, user):
 
 
 READ = "/api/care/w1/horses/horse-1/instructions"
-PREVIEW = f"{READ}/meal-am/preview?start=2026-12-22&end=2026-12-24&time=07:00"
+SOON = datetime.now(timezone.utc).date() + timedelta(days=2)   # the routes read the real clock
+PREVIEW = f"{READ}/meal-am/preview?start={SOON}&end={SOON + timedelta(days=2)}&time=07:00"
 
 
 # ---------------------------------------------------------------- what is in force
@@ -170,7 +181,7 @@ def test_every_meal_says_new_instructions_are_not_available_while_create_is_clos
 def test_a_confirmed_hay_meal_can_start_once_create_is_open(monkeypatch):
     db = _fake()
     monkeypatch.setattr(activation, "CREATE_OPEN", True)
-    assert _read(db)["meals"][0]["reason"]["code"] == "not_ready"   # open, but nothing bound here
+    assert _why(db) == "not_ready"   # open, but nothing bound here
     _open(monkeypatch, db)
     row = _read(db)["meals"][0]
     assert row["can_start"] is True and row["reason"] is None
@@ -197,7 +208,7 @@ def test_a_meal_a_hay_instruction_cannot_cover_says_which_part(monkeypatch, meal
 def test_a_meal_with_no_single_proved_save_is_unconfirmed(monkeypatch, receipts):
     db = _fake(receipts=receipts)
     _open(monkeypatch, db)
-    assert _read(db)["meals"][0]["reason"]["code"] == "meal_unconfirmed"
+    assert _why(db) == "meal_unconfirmed"
 
 
 @pytest.mark.parametrize("active", [True, False])
@@ -206,17 +217,16 @@ def test_a_meal_on_the_ordinary_schedule_now_or_before_cannot_start(monkeypatch,
     db.seed("task_templates", [{"id": "tpl", "tenant_id": "default", "barn_id": BARN, "category": "feed",
                                 "feed_horse_id": "horse-1", "feed_template_id": "meal-am", "active": active}])
     _open(monkeypatch, db)
-    row = _read(db)["meals"][0]
-    assert row["state"] == "none" and row["reason"]["code"] == "already_scheduled"
+    assert _read(db)["meals"][0]["state"] == "none" and _why(db) == "already_scheduled"
 
 
 def test_a_merged_horse_and_a_visiting_lead_cannot_start(monkeypatch):
     db = _fake()
     _open(monkeypatch, db)
-    assert _read(db, horse={"lifecycle_state": "merged"})["meals"][0]["reason"]["code"] == "horse_merged"
+    assert _why(db, horse={"lifecycle_state": "merged"}) == "horse_merged"
     visiting = {**LEAD, "home_barn_id": "other-barn", "active_membership_id": "membership-1"}
-    assert _read(db, user=visiting)["meals"][0]["reason"]["code"] == "not_home_barn"
-    assert _read(db, user=MANAGER)["meals"][0]["reason"]["code"] == "not_home_barn"   # no home barn on the request
+    assert _why(db, user=visiting) == "not_home_barn"
+    assert _why(db, user=MANAGER) == "not_home_barn"   # no home barn on the request
 
 
 # ---------------------------------------------------------------- what is there
@@ -253,6 +263,46 @@ def test_a_later_or_ended_instruction_is_not_shown_as_current(interval, state, w
     assert row["state"] == state and row["current"] is None and len(row[where]) == 1
 
 
+def test_the_meals_are_in_the_order_of_the_day_as_on_the_feed_tab(monkeypatch):
+    db = _fake(meals=[_meal("m-pm", meal="evening"), _meal("m-x", meal="late check"), _meal("m-am"),
+                      _meal("m-noon", meal="midday")])
+    monkeypatch.setattr(fs, "now_utc", lambda: NOW)
+    tab = asyncio.run(fs.horse_feed_view(db, barn_id=BARN, horse=HORSE))["meals"]
+    ids = [m["meal_id"] for m in _read(db)["meals"]]
+    assert ids == [m["feed_template_id"] for m in tab] == ["m-am", "m-noon", "m-pm", "m-x"]
+
+
+def test_a_barn_that_never_chose_its_time_zone_is_told_so():
+    for zone, chosen, used in ((ZONE, True, ZONE), (None, False, "America/New_York"), ("Nowhere/None", False, "UTC")):
+        db = _fake()
+        db.barns.rows[0]["timezone"] = zone
+        for body in (_read(db), _preview(db)):
+            assert (body["zone"], body["zone_chosen"]) == (used, chosen)
+
+
+def test_an_instruction_follows_its_meal_to_the_horse_a_merge_kept(monkeypatch):
+    """A merge points the feed task template at the kept horse; the versions keep the horse they were set for."""
+    db = _fake()
+    _instruction(db, [(_at(days=-1), _at(days=3))])
+    for name in ("care_instruction_versions", "care_instruction_selections", "care_assignment_proofs"):
+        db[name].rows[0]["horse_id"] = "horse-merged-away"
+    row = _read(db)["meals"][0]
+    assert row["state"] == "current" and row["current"]["set_by"]["name"] == "Manager 1"
+    assert _feed(db, monkeypatch)["ration"] == "3.5 lb Orchard"
+
+
+@pytest.mark.parametrize("damage", [
+    {"source": "text"}, {"source": {"content": "text"}}, {"source": {"content": {**HAY, "hay_lbs": "two"}}},
+    {"source": {}}, {"source": {"content": {}}}, {"zone": None}, {"local_time": None},
+])
+def test_a_badly_shaped_version_is_unreadable_and_never_an_error(monkeypatch, damage):
+    db = _fake()
+    _instruction(db, [(_at(days=-1), _at(days=3))])
+    db.care_instruction_versions.rows[0].update(damage)
+    assert _read(db)["meals"][0]["state"] == "unreadable"
+    assert "care_instruction" not in _feed(db, monkeypatch)
+
+
 def test_a_history_with_a_missing_version_is_unreadable_not_shorter():
     db = _fake()
     _instruction(db, [(_at(days=-5), _at(days=-1)), (_at(days=-1), _at(days=3))])
@@ -270,6 +320,7 @@ def test_open_feedings_are_soonest_first_with_the_status_today_shows():
     def task(name, hours, status="scheduled"):
         when = NOW + timedelta(hours=hours)
         return {"id": name, "tenant_id": "default", "barn_id": BARN, "status": status, w1.MARKER: "bind-1",
+                "template_id": "template-bind-1",
                 "scheduled_at": w1.stamp(when), "window_start": w1.stamp(when - timedelta(minutes=30)),
                 "window_end": w1.stamp(when + timedelta(hours=2)), "instruction_version_id": "bind-1-v1"}
     db.seed("tasks", [task("tomorrow", 24), task("late", -5), task("now", 0), task("done", -24, "completed"),
@@ -283,8 +334,18 @@ def test_open_feedings_are_soonest_first_with_the_status_today_shows():
 def test_an_instruction_whose_meal_is_no_longer_described_is_still_shown():
     db = _fake(meals=[])
     _instruction(db, [(_at(days=-1), _at(days=3))])
-    [row] = _read(db)["meals"]
-    assert (row["meal_id"], row["meal"], row["state"]) == ("meal-am", None, "current")
+    assert [(r["meal_id"], r["meal"], r["state"]) for r in _read(db)["meals"]] == [("meal-am", None, "current")]
+
+
+def test_a_version_of_another_meal_is_never_shown_as_this_ones(monkeypatch):
+    db = _fake(meals=[_meal(), _meal("meal-pm", meal="evening")])
+    _instruction(db, [(_at(days=-1), _at(days=3))])
+    _instruction(db, [(_at(days=-1), _at(days=3))], meal_id="meal-pm", binding="bind-2")
+    assert [m["state"] for m in _read(db)["meals"]] == ["current", "current"]
+    db.care_instruction_selections.rows[0]["intervals"][0]["version_id"] = "bind-2-v1"
+    assert [m["state"] for m in _read(db)["meals"]] == ["unreadable", "current"]
+    held = _feed(db, monkeypatch)
+    assert held["care_assignment_held"] is True and held["ration"] is None and "care_instruction" not in held
 
 
 def test_another_horse_or_barn_never_lends_its_instruction():
@@ -310,6 +371,11 @@ def test_a_preview_lists_the_exact_feedings_and_no_command_while_closed():
         "window_start": "2026-12-22T12:30:00.000000Z", "window_end": "2026-12-22T15:00:00.000000Z"}
     assert [f["local"][:10] for f in body["feedings"]] == ["2026-12-22", "2026-12-23", "2026-12-24"]
     assert (body["can_start"], body["command"], body["reason"]["code"]) == (False, None, "create_not_open")
+
+
+def test_only_the_hay_is_shown_as_what_the_instruction_says():
+    mixed = _fake(meals=[_meal(grain_type="Oats", grain_lbs=1, supplements="Salt")])
+    assert _preview(mixed)["instruction"]["hay"] == "2 lb Timothy"
 
 
 def test_an_open_preview_returns_the_command_that_saves_exactly_it(monkeypatch):
@@ -344,6 +410,24 @@ def test_every_field_is_answered_at_once():
     assert body["feedings"] == [] and body["instruction"] is None and body["command"] is None
 
 
+@pytest.mark.parametrize("value", ["", "7:00", "24:00", "12:60", "07:00:00", "07:00\n", "0\uff17:00"])
+def test_a_time_the_command_would_refuse_is_asked_for_again(value):
+    assert _problems(_fake(), local_time=value) == [("time", "time_missing", "Choose the feeding time.")]
+
+
+def test_a_first_day_past_the_limit_is_refused_as_well_as_the_last():
+    late = "Choose Sunday, January 3, 2027 or earlier. An instruction can be planned 14 days ahead for now."
+    assert _problems(_fake(), start="2027-01-04", end="2027-01-05") == [
+        ("start", "start_too_late", late), ("end", "end_too_late", late)]
+
+
+@pytest.mark.parametrize("start,code", [("", "start_missing"), ("2026-12-19", "start_past")])
+def test_a_last_day_in_the_past_is_refused_whatever_the_first_day_says(start, code):
+    found = _problems(_fake(), start=start, end="2026-12-20")
+    assert [(field, why) for field, why, _says in found] == [("start", code), ("end", "end_past")]
+    assert found[1][2] == "Choose today or a later day."
+
+
 @pytest.mark.parametrize("asked,field,code,says", [
     ({"start": "2026-12-20"}, "start", "start_past", "Choose today or a later day."),
     ({"start": "2026-02-30"}, "start", "start_missing", "Choose the first day."),
@@ -354,8 +438,7 @@ def test_every_field_is_answered_at_once():
      "7:00 AM has already passed on Monday, December 21, 2026. Choose a later time or a later last day."),
 ])
 def test_a_refused_field_says_what_to_choose(asked, field, code, says):
-    [problem] = _preview(_fake(), **asked)["problems"]
-    assert (problem["field"], problem["code"], problem["message"]) == (field, code, says)
+    assert _problems(_fake(), **asked) == [(field, code, says)]
 
 
 @pytest.mark.parametrize("hour", range(0, 24, 3))
@@ -376,9 +459,15 @@ def test_the_last_day_offered_can_always_be_planned(hour):
 ])
 def test_a_clock_change_names_the_day_and_times_that_work(now, days, time, code, says, times):
     asked = {"start": days[0], "end": days[1], "now": now}
-    [problem] = _preview(_fake(), local_time=time, **asked)["problems"]
-    assert problem == {"field": "time", "code": code, "date": days[0][:8] + problem["date"][8:], "times": times,
-                       "message": says}
+    problems = _preview(_fake(), local_time=time, **asked)["problems"]
+    change = {"time_skipped": "2027-03-14", "time_repeats": "2027-11-07"}[code]
+    assert problems == [{"field": "time", "code": code, "date": change, "times": times, "message": says}]
+    # The change on the only day planned is still found: both ends of the range are looked at.
+    assert _problems(_fake(), local_time=time, now=now, start=change, end=change) == [("time", code, says)]
+    # The day after the last one is not planned, so a change on it refuses nothing, here or in the writer.
+    eve = str(datetime.fromisoformat(change).date() - timedelta(days=1))
+    body = _preview(_fake(), local_time=time, now=now, start=days[0], end=eve)
+    assert body["problems"] == [] and body["feedings"][-1]["local"][:16] == f"{eve}T{time}"
     for offered in times:
         body = _preview(_fake(), local_time=offered, **asked)
         assert body["problems"] == [] and len(body["feedings"]) == 5
@@ -403,6 +492,10 @@ def test_leads_read_and_preview_without_writing_anything():
             answer = client.get(path)
             assert answer.status_code == 200, answer.text
             assert answer.headers["cache-control"] == "no-store"
+        body = answer.json()   # a screen that sends no window gets these
+        assert body["problems"] == [] and len(body["feedings"]) == 3
+        asked = body["instruction"]
+        assert (asked["window_minutes_before"], asked["window_minutes_after"]) == (30, 120)
     assert db.written == set()
 
 
@@ -413,6 +506,13 @@ def test_another_barns_horse_or_meal_is_not_found():
     assert client.get(READ.replace("horse-1", "horse-x")).status_code == 404
     assert client.get(PREVIEW.replace("horse-1", "horse-x")).status_code == 404
     assert client.get(PREVIEW.replace("meal-am", "meal-far")).status_code == 404
+
+
+def test_a_lead_removed_from_a_horse_finds_neither_read():
+    db = _fake()
+    db.horses.rows[0][REMOVED_FIELD] = [LEAD["id"]]
+    client = _client(db, LEAD)
+    assert client.get(READ).status_code == client.get(PREVIEW).status_code == 404
 
 
 # ---------------------------------------------------------------- the Feed tab's held meal
@@ -457,3 +557,5 @@ def test_a_held_meal_with_unreadable_records_restates_nothing(monkeypatch):
     db.care_instruction_versions.rows = []
     row = _feed(db, monkeypatch)
     assert row["ration"] is None and row["care_assignment_held"] is True and "care_instruction" not in row
+    assert row["time"] is None and row["on_schedule"] is True   # not the meal's usual time, which is not the version's
+    assert _feed(db, monkeypatch, NOW + timedelta(days=3))["on_schedule"] is False   # its planned feedings are over
