@@ -75,6 +75,31 @@ def require_reason(value: Any) -> str:
     return reason
 
 
+def authority(user: Dict[str, Any], *, recorded_by: Any) -> Dict[str, str]:
+    """What allowed a dose correction, as require_corrector checks it, for its correction record (FF-43-R004 PR 3f):
+    barn management by its role, at any time; otherwise the person who recorded it, within the day. Management is
+    named first, as the check reads it."""
+    if barn_scope.is_barn_management(user):
+        return {"kind": "barn_role", "ref": barn_scope.role_of(user)}
+    uid = (user or {}).get("id")
+    if not uid or not isinstance(recorded_by, str) or recorded_by != uid:
+        raise HTTPException(403, NOT_YOURS)   # never names a self that didn't record it
+    return {"kind": "self", "ref": uid}
+
+
+def record_plan(user: Dict[str, Any], existing: Dict[str, Any], entry: Dict[str, Any], authority: Dict[str, str], *,
+                audit_row_id: str, resource_type: str = "medication_administration_log") -> Dict[str, Any]:
+    """The correction record of a dose correction (core/corrections.py, kind ``dose``), built and checked before
+    anything is written: the entry this record's own history keeps (``corrections``), with its fields, their values
+    before and after and its reason, and the backlog audit row that names it (``audit_row_id``). One that can't be
+    completed raises core.corrections.CorrectionRecordInvalid (503), with nothing written."""
+    from core import corrections as records
+    return records.build(kind="dose", target={"resource_type": resource_type, "id": existing["id"],
+                                              "barn_id": existing.get("barn_id")},
+                         fields=list(entry["before"]), before=dict(entry["before"]), after=dict(entry["after"]),
+                         reason={"text": entry["reason"]}, user=user, authority=authority, audit_action_id=audit_row_id)
+
+
 def entry(before: Dict[str, Any], after: Dict[str, Any], user: Dict[str, Any], *, action: str, reason: str,
           at: str, keys: Optional[Iterable[str]] = None) -> Dict[str, Any]:
     """One correction, kept beside the record it changed: what each changed field held before and holds after."""

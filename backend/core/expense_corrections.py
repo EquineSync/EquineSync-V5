@@ -92,6 +92,31 @@ def carries_state(record: Dict[str, Any]) -> bool:
     return any(key in record for key in ("original", "corrections", "review_status"))
 
 
+def authority(user: Dict[str, Any]) -> Dict[str, str]:
+    """What allowed an expense correction, for its correction record (FF-43-R004 PR 3f): a role that holds
+    ``financial:write``, by its role. No delegation can grant that capability today (core/delegation.
+    DELEGABLE_CAPABILITIES), so anyone else reaching a correction can't be named as allowed, and is refused before
+    anything is written (the owner's answer 7 on #1672: with no delegation found, the correction is refused)."""
+    from core import permissions
+    role = permissions.user_role(user)
+    if role not in permissions.CAPABILITIES["financial:write"]:
+        raise HTTPException(403, "Only barn owners, managers and admins correct an expense.")
+    return {"kind": "barn_role", "ref": role}
+
+
+def record_plan(user: Dict[str, Any], existing: Dict[str, Any], entry: Dict[str, Any], authority: Dict[str, str], *,
+                audit_row_id: str) -> Dict[str, Any]:
+    """The correction record of an expense correction (core/corrections.py, kind ``expense``), built and checked
+    before anything is written: the entry this expense's own history keeps (``corrections``), with its fields, their
+    values before and after and its reason, and the backlog audit row that names it (``audit_row_id``). One that can't
+    be completed raises core.corrections.CorrectionRecordInvalid (503), with nothing written."""
+    from core import corrections as records
+    return records.build(kind="expense", target={"resource_type": "expense", "id": existing["id"],
+                                                 "barn_id": existing.get("barn_id")},
+                         fields=list(entry["fields"]), before=dict(entry["before"]), after=dict(entry["after"]),
+                         reason={"text": entry["reason"]}, user=user, authority=authority, audit_action_id=audit_row_id)
+
+
 def new_expense_fields(user: Dict[str, Any]) -> Dict[str, Any]:
     """Server-set provenance for an expense entered by hand."""
     return {"entered_by": user.get("id"), "entry_source": "entered", "review_status": "unreviewed"}

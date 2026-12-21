@@ -154,13 +154,21 @@ class FieldConflict(HTTPException):
         super().__init__(409, "The setup source changed while saving.")
 
 
-async def cas_fields(collection, key, current, fields, *, identity_field="id"):
-    """Atomic field update preserves unrelated fields and holds stale writers."""
+async def ensure_identity_index(collection, identity_field="id"):
+    """The unique index on ``identity_field`` that cas_fields relies on, made if it is missing. Run before a
+    transaction that calls cas_fields with a session: no index can be made inside one (FF-43-R004 PR 3f)."""
     indexes = await collection.index_information()
     if not any(index.get("unique") and list(index.get("key", [])) == [(identity_field, 1)] for index in indexes.values()):
         await collection.create_index([(identity_field, 1)], unique=True)
+
+
+async def cas_fields(collection, key, current, fields, *, identity_field="id", session=None):
+    """Atomic field update preserves unrelated fields and holds stale writers. With ``session``, the write is part of
+    the caller's transaction, and the caller has run ensure_identity_index first."""
+    if session is None:
+        await ensure_identity_index(collection, identity_field)
     if current is None:
-        try: await collection.insert_one({**key, **fields})
+        try: await collection.insert_one({**key, **fields}, session=session)
         except DuplicateKeyError as error: raise FieldConflict() from error
     else:
         expected = {**key, **current}
@@ -168,7 +176,7 @@ async def cas_fields(collection, key, current, fields, *, identity_field="id"):
         # legacy writer adds one. Existing fields use exact-value predicates.
         for field in fields:
             if field not in current: expected[field] = {"$exists": False}
-        result = await collection.update_one(expected, {"$set": fields})
+        result = await collection.update_one(expected, {"$set": fields}, session=session)
         matched = result.matched_count
         if matched == 0: raise FieldConflict()
         if matched != 1: raise HTTPException(409, "The setup source changed while saving.")
