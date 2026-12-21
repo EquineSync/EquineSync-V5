@@ -258,16 +258,34 @@ def test_the_store_answers_cover_the_ai_assistant():
     """The App Store and Play forms are filled from this doc; its assistant rows follow the page and the chat."""
     doc = DOC.read_text(encoding="utf-8")
     store = doc[doc.index("### The in-app AI assistant in the store forms"):doc.index("## Where the pieces are")]
-    for needle in ("`AI_FEATURES` names `assistant_chat`", "Other User Content", "Product Interaction",
-                   "Other user-generated content", "App interactions", "Collected, not shared",
-                   "Report This Answer", "guideline 5.1.2(i)", "`ANTHROPIC_API_KEY`"):
+    for needle in ("`AI_FEATURES` names `assistant_chat`", "`ANTHROPIC_API_KEY`",
+                   "| Apple, data types | User Content → Other User Content: the questions typed in the chat",
+                   "Usage Data → Product Interaction: a person's daily count of questions",
+                   "| Apple, linked to the user | Yes for both",
+                   "| Apple, tracking | No. |",
+                   "| Apple, purposes | App Functionality",
+                   "| Play, data types | App activity → Other user-generated content",
+                   "App activity → App interactions (the daily counts)",
+                   "| Both, the records the tools read | No new type",
+                   "| Play, collected or shared | Collected, not shared",
+                   "| Play, processed ephemerally | No:",
+                   "| Play, required or optional | Optional:",
+                   "| Play, deletion | Covered by the account-deletion answer",
+                   "| Both, children (Play Families) | Not offered to riders, working students, grooms, guardians, or "
+                   "accounts recorded as under 18",
+                   '| Play, AI-Generated Content policy (in-app reporting) | "Report This Answer" on every answer.',
+                   "| Apple, guideline 5.1.2(i)"):
         assert needle in store, needle
-    # Apple 5.1.2(i): the row says "Not met yet" until the chat itself names the provider before the first question.
-    chat = (ROOT / "frontend" / "src" / "components" / "assistant" / "AssistantChat.jsx").read_text(encoding="utf-8")
-    if "Anthropic" not in chat:
+    # Apple 5.1.2(i): the row says "Not met yet" until a screen of the assistant names its AI provider, comments aside.
+    screens = sorted((ROOT / "frontend" / "src" / "components" / "assistant").glob("*.js*"))
+    screens.append(ROOT / "frontend" / "src" / "pages" / "AskStead.jsx")
+    code = "\n".join(line for path in screens if ".test." not in path.name
+                     for line in path.read_text(encoding="utf-8").splitlines()
+                     if not line.strip().startswith(("//", "*", "/*")))
+    if not re.search(r"\b(anthropic|claude)\b|\bAI provider\b", code, re.IGNORECASE):
         assert "Not met yet: the chat names no AI provider and asks no permission" in store
     else:
-        assert "Not met yet" not in store, "the chat names its provider now: update the 5.1.2(i) row"
+        assert "Not met yet" not in store, "the assistant names its provider now: update the 5.1.2(i) row"
 
 
 def test_a_new_version_reminds_people_who_agreed_to_an_earlier_one_and_never_holds_them(monkeypatch):

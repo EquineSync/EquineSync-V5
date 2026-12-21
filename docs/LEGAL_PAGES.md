@@ -31,12 +31,13 @@ Privacy version `2026-12-20` describes the in-app AI assistant (sections 2, 3, 4
 | Apple, tracking | No. | Section 3 |
 | Apple, purposes | App Functionality: answering, checking a reported answer, applying the daily limits. | Section 3 |
 | Play, data types | App activity → Other user-generated content (questions; reported conversations). App activity → App interactions (the daily counts). | Sections 2 and 9 |
+| Both, the records the tools read | No new type: they are records the account can already open, declared in section 2. They go from EquineSync's server to Anthropic as a service provider, are not kept there (zero data retention), and are stored by EquineSync only where a reported answer quotes them, which Other User Content and Other user-generated content cover. Not "shared". | Sections 2, 4 and 9; `core/assistant/chat.py`, `core/assistant/reports.py` |
 | Play, collected or shared | Collected, not shared: Anthropic processes the questions on EquineSync's behalf, under zero data retention and with no training, which is the form's service-provider exemption. | Section 4; `docs/SERVICE_PROVIDER_REGISTER.md` |
 | Play, processed ephemerally | No: a question alone is not kept, but a reported conversation is stored. | Section 9 |
 | Play, required or optional | Optional: no one has to use the assistant. | Section 3 |
 | Play, purposes | App functionality. | Section 3 |
 | Play, deletion | Covered by the account-deletion answer: a person's reports and own counts are deleted with the account. | Sections 9 and 10; `core/account_lifecycle.py` |
-| Both, children (Play Families) | Not offered to accounts recorded as under 18 or to guardians; young riders' records are left out, and the names held for them replaced, before anything reaches the provider. | Section 8; `core/assistant/access.py`, `core/assistant/minors.py` |
+| Both, children (Play Families) | Not offered to riders, working students, grooms, guardians, or accounts recorded as under 18; young riders' records are left out, and the names held for them replaced, before anything reaches the provider. | Section 8; `core/assistant/access.py`, `core/assistant/minors.py` |
 | Play, AI-Generated Content policy (in-app reporting) | "Report This Answer" on every answer. | `frontend/src/components/assistant/AssistantChat.jsx` |
 | Apple, guideline 5.1.2(i) (personal data shared with a third-party AI: disclosure and explicit permission first) | Not met yet: the chat names no AI provider and asks no permission before the first question. It must before the first iOS submission made with the assistant on. | `frontend/src/components/assistant/AssistantChat.jsx` |
 
