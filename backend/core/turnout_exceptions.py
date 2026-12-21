@@ -9,16 +9,19 @@ contact, with Need help off, creates no move, leaves the horse where it is and t
 the exception, action, reason and contact on an inspectable record.
 
 With the switch on, a turnout record that sends ``payload_actual.horse_results`` is checked here before it is stored
-(core/turnout_recording.record, every path: complete, bulk complete, a member's report approved is not checked):
+(core/turnout_recording.record, every path: complete, bulk complete, and a member's report approved, which carries
+the member's own ``payload_actual``):
 
 * every horse on the task once, and no other;
 * each one either moved, with its gear outcome, or held inside, with a typed reason and no gear outcome;
 * a held horse or a substitute says what was decided, what was done and why;
 * the outcome matches: ``done`` when every horse moved, ``partial`` when some were held, ``skipped`` when all were;
 * a manager contact (``payload_actual.manager_contact``) only with a horse held inside: by phone or in person, who
-  (a person in this barn, or a name), when (not in the future) and what was said. Need help need not be on.
+  (a typed name), when (with its time zone, not in the future) and what was said. Need help need not be on. An
+  account id is not taken: a picker that checks the account and who counts as a manager comes with it (the lead,
+  7899669678 item 3).
 
-The contact is kept on the completion as ``turnout_contact``, with the person read from this barn. Nothing here moves
+The contact is kept on the completion as ``turnout_contact``, as checked. Nothing here moves
 a horse or writes the plan: a turnout record never did either, and a held horse is not recorded as moved.
 
 A record sent with no per-horse results (Today's Tasks' quick done or skip) is stored as before. A retry of a record
@@ -38,7 +41,7 @@ HELD_REASONS = ("missing_required_gear", "other")
 CONTACT_METHODS = ("phone", "in_person")
 EXPLANATION = ("determination", "action_taken", "reason")
 RESULT_FIELDS = frozenset({"horse_id", "moved", "gear_outcome", "held", "held_reason"})
-CONTACT_FIELDS = frozenset({"method", "contacted_user_id", "contacted_name", "contacted_at", "outcome"})
+CONTACT_FIELDS = frozenset({"method", "contacted_name", "contacted_at", "outcome"})
 FUTURE_TOLERANCE = timedelta(minutes=5)
 OUTCOME_LIMIT = 1000
 NAME_LIMIT = 120
@@ -57,7 +60,6 @@ CONTACT_HELD = "A manager contact is kept only with a horse held inside."
 CONTACT_FIELD = "This manager contact has a detail the record does not keep."
 CONTACT_METHOD = "Say how the manager was contacted: by phone or in person."
 CONTACT_WHO = "Name who was contacted."
-CONTACT_BARN = "That person is not in this barn."
 CONTACT_WHEN = "Say when the manager was contacted, with its time zone, and not in the future."
 CONTACT_SAID = "Say what the manager said, in at most 1000 characters."
 
@@ -114,36 +116,25 @@ def _instant(value: Any, now: datetime) -> str:
         _refuse(CONTACT_WHEN)
     if parsed.tzinfo is None or parsed.utcoffset() is None or parsed > now + FUTURE_TOLERANCE:
         _refuse(CONTACT_WHEN)
-    return parsed.astimezone(timezone.utc).isoformat()
+    try:
+        return parsed.astimezone(timezone.utc).isoformat()
+    except OverflowError:   # a time that has no UTC instant, such as the first day of year 1 east of UTC
+        _refuse(CONTACT_WHEN)
 
 
-async def _contact(db, barn_id: str, contact: Any, now: datetime) -> Dict[str, Any]:
+def _contact(contact: Any, now: datetime) -> Dict[str, Any]:
     if not isinstance(contact, dict):
         _refuse(CONTACT_FIELD)
     if set(contact) - CONTACT_FIELDS:
         _refuse(CONTACT_FIELD)
     if contact.get("method") not in CONTACT_METHODS:
         _refuse(CONTACT_METHOD)
-    user_id, name = contact.get("contacted_user_id"), contact.get("contacted_name")
-    if user_id is not None and (not isinstance(user_id, str) or not 1 <= len(user_id) <= 128):
-        _refuse(CONTACT_WHO)
-    if name is not None and (not isinstance(name, str) or len(name) > NAME_LIMIT):
-        _refuse(CONTACT_WHO)
-    name = (name or "").strip() or None
-    if not user_id and not name:
+    if not _said(contact.get("contacted_name"), NAME_LIMIT):
         _refuse(CONTACT_WHO)
     contacted_at = _instant(contact.get("contacted_at"), now)
     if not _said(contact.get("outcome"), OUTCOME_LIMIT):
         _refuse(CONTACT_SAID)
-    person = None
-    if user_id:
-        found = await db.users.find_one({"id": user_id, "barn_id": barn_id},
-                                        {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1})
-        if found is None:
-            _refuse(CONTACT_BARN)
-        person = {"user_id": found["id"], "name": found.get("full_name") or found.get("email"),
-                  "role": found.get("role")}
-    return {"method": contact["method"], "contacted": person, "contacted_name": name,
+    return {"method": contact["method"], "contacted_name": contact["contacted_name"].strip(),
             "contacted_at": contacted_at, "outcome": contact["outcome"].strip()}
 
 
@@ -167,4 +158,4 @@ async def check(db, barn_id: str, task: Dict[str, Any], body, *, now: Optional[d
         return None
     if expected == "done":
         _refuse(CONTACT_HELD)
-    return await _contact(db, barn_id, actual["manager_contact"], now or datetime.now(timezone.utc))
+    return _contact(actual["manager_contact"], now or datetime.now(timezone.utc))

@@ -51,7 +51,9 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
     setResults({}); setDetermination(""); setAction(""); setReason(""); setNote(""); setContact(NO_CONTACT);
     setPending(null); setError("");
   });
-  const form = { mode, results, determination, action, reason, note, contact };
+  // Without the offer the draft keeps main's keys, since a server without this change refuses an unknown one
+  // (the lead, item 4).
+  const form = { mode, results, determination, action, reason, note, ...(offered ? { contact } : {}) };
   const recovery = useProtectedDraft({ adapter: "engine_turnout", subjectId: task.id, recordId: task.turnout_source_version,
     sourceVersion: "engine-turnout:v1", enabled: Boolean(task.turnout_source_version) && !scope.locked,
     label: `Turnout record for ${horseLabel(task, horses)}`, value: { form, submission: pending },
@@ -258,7 +260,7 @@ const TurnoutRow = ({ task, horses, onComplete, onSkip, onCheck, syncState, read
           {HELD_REASON_WORDS[result.held_reason] || "reason not recorded"}</p>)}
         {contact && <p data-testid={`turnout-contact-${task.id}`} className="text-sm">
           Manager contacted {CONTACT_METHODS[contact.method] || "directly"}:{" "}
-          {contact.contacted?.name || contact.contacted_name || "name not recorded"}, {fmtTime(contact.contacted_at)}.
+          {contact.contacted_name || "name not recorded"}, {fmtTime(contact.contacted_at)}.
           They said: {contact.outcome}</p>}
         {syncState ? <p data-testid={`turnout-sync-${task.id}`} role="status" className="text-sm mt-2">{syncLabel(syncState)}. <Link to="/today" className="underline">Review pending changes in Today's Tasks</Link>.{["held", "failed"].includes(syncState) && <button type="button" className="btn-secondary block mt-2" onClick={() => onCheck(task.id)}>Check saved turnout outcome</button>}</p>
           : skipped ? <p className="text-sm mt-2 text-equine-clay">{task.execution?.outcome === "partial" ? "Partially completed — exception recorded" : task.execution?.outcome === "issue" ? "Issue recorded — completion needs review" : "Not completed — exception recorded"}</p>

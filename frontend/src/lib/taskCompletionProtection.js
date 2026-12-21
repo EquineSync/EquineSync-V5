@@ -63,7 +63,7 @@ export function minimalTaskBody(body, taskId, kind) {
     if (actual.horse_results) kept.horse_results = actual.horse_results.map(row => entered(row,
       ["horse_id", "moved", "gear_outcome", "held", "held_reason"]));
     if (actual.manager_contact) kept.manager_contact = entered(actual.manager_contact,
-      ["method", "contacted_user_id", "contacted_name", "contacted_at", "outcome"]);
+      ["method", "contacted_name", "contacted_at", "outcome"]);
     result.payload_actual = kept;
   }
   if (body.media_ids) {

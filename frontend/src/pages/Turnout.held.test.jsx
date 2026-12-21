@@ -50,6 +50,12 @@ const holdJuniper = () => {
     { target: { value: "missing_required_gear" } });
 };
 
+test("without the read's offer the private draft holds main's form keys, so main's server takes it", async () => {
+  mockRows = [task({ turnout_held_offered: undefined })]; render(view()); await open();
+  expect(Object.keys(mockRecoveryOptions.value.form).sort())
+    .toEqual(["action", "determination", "mode", "note", "reason", "results"]);
+});
+
 test("without the read's offer there is no held-inside choice, as before", async () => {
   mockRows = [task({ turnout_held_offered: undefined })]; render(view()); await open();
   expect(screen.queryByLabelText("Juniper was held inside")).not.toBeInTheDocument();
@@ -140,8 +146,8 @@ test("a saved draft brings back the held horse and the contact", async () => {
 test("a recorded hold shows who was held inside, why, and the manager contact", async () => {
   mockRows = [task({ status: "skipped", execution: { outcome: "skipped", payload_actual: {
     horse_results: [{ horse_id: "h1", moved: false, held: true, held_reason: "missing_required_gear" }] },
-    turnout_contact: { method: "phone", contacted: { user_id: "manager", name: "Sam Manager", role: "barn_manager" },
-      contacted_name: null, contacted_at: "2026-10-19T17:58:00+00:00", outcome: "Keep her in" } } })];
+    turnout_contact: { method: "phone", contacted_name: "Sam Manager", contacted_at: "2026-10-19T17:58:00+00:00",
+      outcome: "Keep her in" } } })];
   render(view());
   const row = await screen.findByTestId("turnout-row-one");
   expect(within(row).queryByText("Juniper held inside: missing required gear")).toBeInTheDocument();

@@ -21,7 +21,7 @@ SWITCH = "CARE_TURNOUT_EXCEPTIONS_ENABLED"
 EXPLAINED = {"determination": "Juniper's fly mask is not in the tack room",
              "action_taken": "Kept Juniper in her stall",
              "reason": "The required fly mask is missing"}
-CONTACT = {"method": "phone", "contacted_user_id": "manager", "contacted_at": "2026-10-19T17:58:00+00:00",
+CONTACT = {"method": "phone", "contacted_name": "Sam Manager", "contacted_at": "2026-10-19T17:58:00+00:00",
            "outcome": "Sam said keep her in until the mask is found"}
 HELD = {"horse_id": "juniper", "moved": False, "held": True, "held_reason": "missing_required_gear"}
 MOVED = {"horse_id": "willow", "moved": True, "gear_outcome": "as_instructed"}
@@ -35,9 +35,8 @@ async def fixture(db, horses=("juniper",)):
          "turnout_group": "Mares"},
         {"id": "willow", "barn_id": "barn", "name": "Willow", "status": "active", "stall": "Stall 5",
          "turnout_group": "Mares"}])
-    await db.users.insert_many([
-        {"id": "manager", "barn_id": "barn", "role": "barn_manager", "full_name": "Sam Manager"},
-        {"id": "elsewhere", "barn_id": "other-barn", "role": "barn_manager", "full_name": "Another Barn"}])
+    # A manager with an account here: the record still takes only a typed name, never an account id.
+    await db.users.insert_one({"id": "manager", "barn_id": "barn", "role": "barn_manager", "full_name": "Sam Manager"})
     task = {"id": "turnout", "tenant_id": "default", "barn_id": "barn", "title": "Morning turnout",
             "category": "turnout_out", "status": "scheduled", "linked_horse_ids": list(horses),
             "scheduled_at": "2026-10-19T18:00:00+00:00",
@@ -84,8 +83,7 @@ def test_juniper_held_inside_for_missing_gear_after_a_direct_manager_contact(_re
             for field, value in EXPLAINED.items():
                 assert completion["payload_actual"][field] == value
             assert completion.get("turnout_contact") == {
-                "method": "phone", "contacted": {"user_id": "manager", "name": "Sam Manager", "role": "barn_manager"},
-                "contacted_name": None, "contacted_at": "2026-10-19T17:58:00+00:00",
+                "method": "phone", "contacted_name": "Sam Manager", "contacted_at": "2026-10-19T17:58:00+00:00",
                 "outcome": "Sam said keep her in until the mask is found"}
             # Nothing moves her and the plan stays as it was.
             assert await db.horses.find_one({"id": "juniper"}, {"_id": 0}) == horse_before
@@ -100,7 +98,7 @@ def test_juniper_held_inside_for_missing_gear_after_a_direct_manager_contact(_re
             assert read["id"] == completion["id"] and read["completed_by_user_id"] == "worker"
             assert read["client_completion_id"] == "held-turnout-command"
             assert read["turnout_source_version"] == recovery_turnout.source_version(task)
-            assert read["turnout_contact"]["contacted"]["name"] == "Sam Manager"
+            assert (read.get("turnout_contact") or {}).get("contacted_name") == "Sam Manager"
             rows = (await client.get("/api/tasks", params={"category": "turnout_out"})).json()["items"]
             assert rows[0]["execution"]["payload_actual"]["horse_results"] == [HELD]
             assert (rows[0]["execution"].get("turnout_contact") or {}).get("method") == "phone"
@@ -120,7 +118,7 @@ def test_a_contact_named_by_hand_is_kept_as_typed(_require_mongo, monkeypatch):
             response = await client.post("/api/tasks/turnout/complete", json=body)
             assert response.status_code == 200, response.text
         stored = (await db.task_completions.find_one({"task_id": "turnout"}))["turnout_contact"]
-        assert stored == {"method": "in_person", "contacted": None, "contacted_name": "Sam at the office",
+        assert stored == {"method": "in_person", "contacted_name": "Sam at the office",
                           "contacted_at": "2026-10-19T17:58:00+00:00", "outcome": "Keep her in"}
     run(check)
 
@@ -171,8 +169,11 @@ BAD = {
     "a_held_record_marked_issue": (("juniper",), [HELD], "issue", None, True),
     "a_contact_with_no_horse_held": (("willow",), [MOVED], "done", CONTACT, True),
     "a_contact_by_letter": (("juniper",), [HELD], "skipped", {**CONTACT, "method": "letter"}, True),
-    "a_contact_with_nobody_named": (("juniper",), [HELD], "skipped", _drop(CONTACT, "contacted_user_id"), True),
-    "a_contact_in_another_barn": (("juniper",), [HELD], "skipped", {**CONTACT, "contacted_user_id": "elsewhere"}, True),
+    "a_contact_with_nobody_named": (("juniper",), [HELD], "skipped", _drop(CONTACT, "contacted_name"), True),
+    # A person picked by account comes with a picker that checks the account (the lead, 7899669678 item 3).
+    "a_contact_naming_an_account": (("juniper",), [HELD], "skipped", {**CONTACT, "contacted_user_id": "manager"}, True),
+    "a_contact_long_ago_east_of_utc": (("juniper",), [HELD], "skipped",
+                                       {**CONTACT, "contacted_at": "0001-01-01T00:00:00+14:00"}, True),
     "a_contact_in_the_future": (("juniper",), [HELD], "skipped",
                                 {**CONTACT, "contacted_at": "2999-01-01T00:00:00+00:00"}, True),
     "a_contact_with_no_time_zone": (("juniper",), [HELD], "skipped",
@@ -197,6 +198,52 @@ def test_a_turnout_record_that_does_not_say_what_happened_is_refused_and_nothing
         assert isinstance(response.json()["detail"], str) and response.json()["detail"].strip()
         assert await db.task_completions.count_documents({}) == 0
         assert (await db.tasks.find_one({"id": "turnout"}))["status"] == "scheduled"
+    run(check)
+
+
+async def community_app(db, report_actual, outcome):
+    """The fixture with community help mounted and one member's pending report on the turnout."""
+    from core import community_help as ch
+    from routes.community_help import build_router
+    user, task, app = await fixture(db)
+    user["role"] = "barn_manager"
+
+    async def actor():
+        return user
+    app.include_router(build_router(db=db, get_current_user=actor), prefix="/api")
+    report = {"id": "member-report", "barn_id": "barn", "task_id": "turnout", "task_category": "turnout_out",
+              "task_title": "Morning turnout", "linked_horse_ids": ["juniper"], "status": ch.REPORT_PENDING,
+              "reported_by_user_id": "member", "reported_by_name": "Member", "reported_by_role": "horse_owner",
+              "reported_at": "2026-10-19T18:30:00Z", "outcome": outcome, "payload_actual": report_actual,
+              "notes": "Reported by a member"}
+    await db[ch.REPORTS_COLLECTION].insert_one(deepcopy(report))
+    return app
+
+
+def test_an_approved_member_report_that_says_a_held_horse_turned_out_is_refused(_require_mongo, monkeypatch):
+    """The approval carries the member's own payload_actual (routes/community_help.py), so it is checked too."""
+    monkeypatch.setenv(SWITCH, "1")
+
+    async def check(db):
+        from core import community_help as ch
+        app = await community_app(db, {"horse_results": [HELD], **EXPLAINED}, "done")
+        async with client_for(app) as client:
+            response = await client.post("/api/community-help/reports/member-report/approve", json={"note": "Reviewed"})
+        assert response.status_code == 422, response.text
+        assert await db.task_completions.count_documents({}) == 0
+        assert (await db[ch.REPORTS_COLLECTION].find_one({"id": "member-report"}))["status"] == ch.REPORT_PENDING
+    run(check)
+
+
+def test_an_ordinary_member_report_is_still_approved_with_the_switch_on(_require_mongo, monkeypatch):
+    monkeypatch.setenv(SWITCH, "1")
+
+    async def check(db):
+        app = await community_app(db, {}, "done")
+        async with client_for(app) as client:
+            response = await client.post("/api/community-help/reports/member-report/approve", json={"note": "Reviewed"})
+        assert response.status_code == 200, response.text
+        assert await db.task_completions.count_documents({"outcome": "done"}) == 1
     run(check)
 
 

@@ -736,6 +736,7 @@ test("a horse held inside and the manager contact are stored and sent whole", as
 test.each([
   ["a detail of the contact this build does not know", {phone_number: "555"}],
   ["a contact detail that is not text", {outcome: {said: "fictional"}}],
+  ["a contact named by account rather than by name", {contacted_user_id: "fictional-account"}],
 ])("%s is refused, and nothing is stored or sent", async (_what, change) => {
   offline = false;
   const actual = {...HELD_ACTUAL, manager_contact: {...HELD_ACTUAL.manager_contact, ...change}};
