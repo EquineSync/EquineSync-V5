@@ -121,6 +121,8 @@ class DocumentRequestCreate(BaseModel):
     # back by (not the expiry).
     purpose: Optional[str] = None
     due_at: Optional[str] = None
+    # #1588: the horse an emergency veterinary care authorization is for (core/emergency_vet_form); no other form.
+    authorization_horse_id: Optional[str] = None
 
 
 def _now_iso() -> str:
@@ -858,6 +860,12 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         async with (refusal_writes_nothing() if dated_boarding else nullcontext()):
             student, minor_status = await _document_subject_age(database, user, body.subject_user_id,
                                                                 body.subject_student_profile_id)
+        from core import emergency_vet_form
+        async with refusal_writes_nothing():   # it only reads, so its 422 releases the Quick Add claim
+            authorization_horse = await emergency_vet_form.bind(
+                database, barn_id=resolve_barn_id(user), document_type=template["document_type"],
+                horse_id=body.authorization_horse_id,
+                owner_ids=[body.subject_user_id, *(sorted(_student_account_ids(student)) if student else [])])
         signer_contract = signer_requirements_for_subject(
             template["document_type"],
             minor_status=minor_status,
@@ -945,6 +953,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             **({"leasee_grant_id": lease["id"], "horse_id": lease.get("horse_id"),
                 # the lease terms this agreement carries (the lessee accepts exactly these by signing)
                 "lease_terms_v2_version": lease.get("lease_terms_v2_version") or 0} if lease else {}),
+            **authorization_horse,
         }
         await database[DOCUMENT_REQUESTS_COLLECTION].insert_one(doc)
         await audit.record(

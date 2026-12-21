@@ -4,6 +4,7 @@ import useOwnerRequestWithdrawal from "./useOwnerRequestWithdrawal";
 import OwnerTemporaryRequestSubmission from "./OwnerTemporaryRequestSubmission";
 import ReadProblem from "../components/ReadProblem";
 import SignInAgain from "../components/SignInAgain";
+import focusIfLost from "../lib/focusIfLost";
 import useCareRead from "../hooks/useCareRead";
 import { readFailure } from "../lib/readFailure";
 
@@ -85,6 +86,12 @@ function HorseHistory({ horseId }) {
     }
   }, [read, path, horseId, actorId]);
   const withdrawal = useOwnerRequestWithdrawal(path, load);
+  // A withdrawal refused before anything was written, with the sign-in renewed: its row's button, gone while it
+  // sent, is back, and the same press withdraws it. The keyboard goes back to it.
+  const renewed = withdrawal.renewed;
+  useEffect(() => {
+    if (renewed) focusIfLost(document.getElementById(`temporary-request-${renewed.id}-withdraw`));
+  }, [renewed]);
   useEffect(() => {
     load();
     return () => { sequence.current += 1; };
@@ -134,7 +141,7 @@ function HistoryResult({ result, retry, withdrawal }) {
           <DateRange label="Approved dates" dates={row.approvedDates} />
           <Detail label="Approved arrangement">{row.arrangement}</Detail>
           <Detail label={row.status === "declined" ? "Reason for declining" : "Staff's reason"}>{row.reason}</Detail>
-          {withdrawal.canWithdraw(row) && <button type="button" className="btn-secondary"
+          {withdrawal.canWithdraw(row) && <button type="button" className="btn-secondary" id={`temporary-request-${row.id}-withdraw`}
             aria-describedby={`temporary-request-${row.id} temporary-request-${row.id}-asked`} onClick={() => withdrawal.withdraw(row)}>Withdraw request</button>}
         </li>
       ))}

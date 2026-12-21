@@ -125,7 +125,7 @@ export function MigrationInboxNote({ caps, onConnection }) {
   const said = status === CONNECTED_HERE && !connected ? "" : status;
   return <div data-testid="migration-inbox" className="space-y-2">
     {connected
-      ? <p>Gmail is connected (read-only){offer.email ? ` as ${offer.email}` : ""}. Where a source offers Search Gmail, you can find one of your emails and use a file from it, or its text, as that source. The assistant never searches your inbox itself; it sees only what you choose. You can disconnect from Import from Gmail on the AI Assistant page.</p>
+      ? <p>Gmail is connected (read-only){offer.email ? ` as ${offer.email}` : ""}. Where a source offers Search Gmail, you can find one of your emails and use a file from it, or its text, as that source. The assistant never searches your inbox itself; it sees only what you choose. You can disconnect from Import From Gmail on the AI Assistant page.</p>
       : offer.state === "connect"
         ? <p>Inbox search needs your own permission. Connect your Gmail account (read-only) to search it for a source's file; nothing in your mailbox is read until you do. You choose what to search and which file to use, and you can still supply selected email text or screenshots yourself.</p>
         : <p>Gmail{offer.email ? ` (${offer.email})` : ""} needs reconnecting before it can be searched, and nothing in your mailbox is read until you do. Connecting again gives read-only access. You can still supply selected email text or screenshots yourself.</p>}

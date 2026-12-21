@@ -10,9 +10,10 @@ from pydantic import BaseModel, Field, StrictBool
 
 from core import audit
 from core import safeguarding as sg
+from core import emergency_vet_lists as vet_lists
 from core import vet_authorization_disclaimer as disclaimer
 from core.client_ip import client_ip
-from core.horse_documents import VIEWER_OWNER, resolve_horse_for_reader
+from core.horse_documents import VIEWER_OWNER, VIEWER_PROVIDER, emergency_record_reader, resolve_horse_for_reader
 from core.leasee_grants import is_owner_of
 
 
@@ -98,18 +99,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horses/{horse_id}/emergency-authorization")
     async def read_emergency_authorization(horse_id: str, user=Depends(get_current_user)):
-        horse, viewer = await resolve_horse_for_reader(db, user, horse_id)
+        # Its readers' one rule, which every horse answer carrying the record follows too (routes/horses.py).
+        horse, viewer = await emergency_record_reader(db, user, horse_id)
         from core.emergency_vet_record import end_by_recorded_changes
         horse = await end_by_recorded_changes(db, horse)
-        return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": viewer == VIEWER_OWNER,
+        view = {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": viewer == VIEWER_OWNER,
                 **sg.authorization_view(horse)}
+        # #1588: a provider reads the approved vets, never the excluded ones (they may be the vet excluded)
+        return vet_lists.without_excluded(view) if viewer == VIEWER_PROVIDER else view
 
     @router.put("/horses/{horse_id}/emergency-authorization")
     async def write_emergency_authorization(horse_id: str, body: Dict[str, Any], request: Request, user=Depends(get_current_user)):
         horse, viewer = await resolve_horse_for_reader(db, user, horse_id)
         if viewer != VIEWER_OWNER:
-            raise HTTPException(403, "Only the horse's owner sets the emergency veterinary authorization")
+            raise HTTPException(403, "Only the horse's owner sets the Authorization Record")
         clean = sg.validate_authorization(body or {})
+        # #1588: a list the save doesn't send (with the switch off, every list) stays as the current owner stored it, and
+        # the whole is checked; an earlier owner's lists, or ones a recorded change of hands ended, are not current.
+        from core.emergency_vet_record import current_record, end_by_recorded_changes
+        vet_lists.keep_stored(clean, current_record(await end_by_recorded_changes(db, horse))[0])
         clean.update({"updated_at": sg._now_iso(), "updated_by_user_id": user.get("id"), "updated_by_name": user.get("full_name"),
                       # FF-10-R008: the owner, else (the only other way to be the owner reader) a minor owner's guardian.
                       "set_as": "owner" if is_owner_of(user, horse) else "guardian"})
@@ -126,12 +134,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, "This horse's record changed. Reload and try again.")
         await audit.record(action="horse.emergency_authorization_set", user=user, request=request, resource_type="horse", resource_id=horse_id,
                            outcome="success", status_code=200, metadata={"authorized": clean["authorized"], "max_amount": clean["max_amount"], "call_owner_first": clean["call_owner_first"],
-                                                                          **({"clause_applies": clean["clause_applies"]} if "clause_applies" in clean else {})}, _db=db)
+                                                                          **({"clause_applies": clean["clause_applies"]} if "clause_applies" in clean else {}),
+                                                                          # #1588: how many vets each list holds, never who
+                                                                          **{k: len(v) for k, v in vet_lists.stored(clean).items()}}, _db=db)
         return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": True, **sg.authorization_view({**horse, "emergency_vet_authorization": clean})}
 
     from core import care_editor_commands as editors
     editors.register_source(router, db, get_current_user, "emergency")
-    async def validate_emergency(body, user, context): sg.validate_authorization(body)
+    async def validate_emergency(body, user, context):
+        clean = sg.validate_authorization(body)
+        # #1588: the whole record is checked here too, against the lists the save keeps, so a refusal comes before the
+        # command is claimed and the editor shows and releases it (care_editor_commands.validate_registered).
+        horse = await db.horses.find_one({"id": context.get("subject_id")}, {"_id": 0})
+        if horse:
+            from core.emergency_vet_record import current_record, end_by_recorded_changes
+            vet_lists.keep_stored(clean, current_record(await end_by_recorded_changes(db, horse))[0])
     editors.bind(router, db, get_current_user, "emergency", "save", write_emergency_authorization, arguments={"horse_id": "subject_id"}, validator=validate_emergency,
                  project_result=lambda row: {"ok": True, "horse_id": row["horse_id"]})
 

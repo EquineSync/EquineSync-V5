@@ -12,7 +12,8 @@ import { adminReadError } from "../../lib/adminErrorText";
 import AdminRowOpen from "./AdminRowOpen";
 import AdminTableScroll from "./AdminTableScroll";
 import UserStatusBadge from "./UserStatusBadge";
-import useAdminPanelFocus from "./useAdminPanelFocus";
+import useAdminPanelFocus, { focusRecordOpener } from "./useAdminPanelFocus";
+import AdminDialog, { AdminDialogTitle, CLOSE_TARGET } from "./AdminDialog";
 
 const STATUS_OPTIONS = ["", "active", "inactive", "archived"];
 
@@ -35,7 +36,7 @@ const SummaryTile = ({ label, value, testid }) => (
 );
 
 function AdminHorseDrawer({ horseId, open, onClose }) {
-  const panelTitle = useAdminPanelFocus(horseId);
+  const panelTitle = useAdminPanelFocus(horseId, { returnFocus: false });
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
@@ -63,22 +64,25 @@ function AdminHorseDrawer({ horseId, open, onClose }) {
   const severity = summary.active_alerts_by_severity || {};
 
   return (
-    <div className="fixed inset-0 z-50 flex items-stretch justify-end" data-testid="admin-horse-drawer">
-      <div className="flex-1 bg-equinesync-graphite/40" onClick={onClose} />
-      <aside className="h-full max-h-dvh w-full max-w-xl bg-white border-l border-equinesync-graphite/10 flex flex-col">
+    <AdminDialog testId="admin-horse-drawer" className="fixed inset-0 z-50 flex items-stretch justify-end" onClose={onClose}
+      backdropClassName="flex-1 bg-equinesync-graphite/40"
+      panelAs="aside" panelClassName="h-full max-h-dvh w-full max-w-xl bg-white border-l border-equinesync-graphite/10 flex flex-col"
+      initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(horseId)}>
         <header className="shrink-0 sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               Horse ledger summary - read-only
             </div>
-            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
-              {horse?.name || horseId}
-            </div>
+            <AdminDialogTitle asChild>
+              <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
+                {horse?.name || horseId}
+              </div>
+            </AdminDialogTitle>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="min-h-11 min-w-11 rounded-lg border border-equinesync-graphite/10 text-equinesync-graphite/40 hover:text-equinesync-graphite hover:bg-equinesync-frost"
+            className={`${CLOSE_TARGET} border border-equinesync-graphite/10 text-equinesync-graphite/40 hover:text-equinesync-graphite hover:bg-equinesync-frost`}
             data-testid="admin-horse-drawer-close"
             aria-label="Close"
           >
@@ -151,8 +155,7 @@ function AdminHorseDrawer({ horseId, open, onClose }) {
             </>
           )}
         </div>
-      </aside>
-    </div>
+    </AdminDialog>
   );
 }
 

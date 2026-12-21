@@ -140,6 +140,42 @@ test("a new session starts its own refresh instead of waiting on an earlier acco
 });
 
 
+// A write with no command key (_renewOnly) is renewed for after a 401, and never sent again.
+test("a renew-only write refused with a 401: one renewal, refused as it was and marked renewed, not sent again", async () => {
+  const refreshing = jest.spyOn(axios, "post").mockResolvedValue({ data: { token: "token-a2", refresh_token: "refresh-a2" } });
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  const outcome = await api.post("/renew-only-fixture", {}, { adapter, _renewOnly: true }).catch((error) => error);
+  expect(outcome).toMatchObject({ renewed: true, response: { status: 401 } });
+  expect(refreshing).toHaveBeenCalledTimes(1);
+  expect(adapter).toHaveBeenCalledTimes(1);
+  expect(tokens.getAccess()).toBe("token-a2");
+  // The press that sends it again is a new request: sent once, with the renewed token, and still for the same session.
+  const again = jest.fn(async (config) => response(config));
+  await api.post("/renew-only-fixture", {}, { adapter: again, _renewOnly: true, _expectedSessionVersion: sessionIdentity.version() });
+  expect(again).toHaveBeenCalledTimes(1);
+  expect(again.mock.calls[0][0].headers.Authorization).toBe("Bearer token-a2");
+  const earlier = sessionIdentity.version() - 1;
+  await expect(api.post("/renew-only-fixture", {}, { adapter: again, _renewOnly: true, _expectedSessionVersion: earlier }))
+    .rejects.toMatchObject({ notSent: true });
+  expect(again).toHaveBeenCalledTimes(1);
+});
+
+test("a renew-only write whose renewal the server refuses ends at sign-in, unmarked, and is not sent again", async () => {
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  const failure = Object.assign(new Error("refresh expired"), { response: { status: 401 } });
+  jest.spyOn(axios, "post").mockRejectedValue(failure);
+  const unregister = registerRecoveryLifecycle({ seal: jest.fn(async () => true) });
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  try {
+    const outcome = await api.post("/renew-only-fixture", {}, { adapter, _renewOnly: true }).catch((error) => error);
+    expect(outcome).toBe(failure);
+    expect(outcome.renewed).toBeUndefined();
+    expect(redirect).toHaveBeenCalledTimes(1);
+    expect(adapter).toHaveBeenCalledTimes(1);
+    expect(tokens.getAccess()).toBeNull();
+  } finally { unregister(); }
+});
+
 test("failed refresh seals private work, clears expired credentials and preserves the sign-in target without replay", async () => {
   const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
   // An expired refresh is the server refusing it (401), not a lost reply.

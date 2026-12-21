@@ -406,7 +406,7 @@ function EventDetailWorkspace({ barn }) {
   if (!available) return <Unavailable available={available} />;
   return (
     <div className="space-y-4">
-      <Link to={HOME}><ArrowLeft size={16} /> Training events</Link>
+      <Link to={HOME}><ArrowLeft size={16} /> Training Events</Link>
       {!event && loadState === "loading" && <p role="status" data-testid="event-loading">Loading…</p>}
       {!event && loadState === "missing" && <p role="alert" data-testid="event-unavailable">This event is not available. It may have been removed, or you may not have access to it.</p>}
       {error && <p role="alert">{error}</p>}

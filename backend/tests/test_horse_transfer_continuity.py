@@ -127,6 +127,29 @@ def test_the_seller_authorization_ends_only_on_acceptance_and_is_recorded(monkey
     _run(check, monkeypatch, staged=staged, medication=False)
 
 
+def test_the_seller_vet_lists_end_with_the_sale(monkeypatch):
+    """#1588: the approved and excluded vets are part of the seller's instructions, so a sale ends them with the rest,
+    whatever CARE_EMERGENCY_VET_LISTS_ENABLED says, and the new owner reads none of them."""
+    from core import emergency_vet_lists as vet_lists
+    from core import safeguarding as sg
+    monkeypatch.delenv(vet_lists.ENV, raising=False)
+
+    async def check(as_user, db):
+        lists = {"approved_vets": [{"name": "Dr Ada Hart", "phone": "555-0101", "practice": None}],
+                 "excluded_vets": [{"name": "Dr Bo Crane", "phone": None, "practice": None}]}
+        grant = {"authorized": True, "updated_at": "2001-01-01T00:00:00Z", "max_amount": 425, **lists}
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"emergency_vet_authorization": grant}})
+        tid = await _proposed(as_user, to="sam")
+        before = sg.authorization_view(await db.horses.find_one({"id": "h-1"}))
+        assert (before["approved_vets"], before["excluded_vets"]) == (lists["approved_vets"], lists["excluded_vets"])
+        accepted = await as_user("sam").post(f"/api/horse-transfers/{tid}/accept", json={})
+        assert accepted.status_code == 200, accepted.text
+        sold = await db.horses.find_one({"id": "h-1"})
+        assert sold["owner_id"] == "sam" and not sold.get("emergency_vet_authorization")
+        assert not {"approved_vets", "excluded_vets"} & set(sg.authorization_view(sold))
+    _run(check, monkeypatch, staged=False, medication=False)
+
+
 def test_switch_off_keeps_single_step_acceptance_and_says_why(monkeypatch):
     async def check(as_user, db):
         caps = (await as_user("nina").get("/api/horse-transfers/capabilities")).json()

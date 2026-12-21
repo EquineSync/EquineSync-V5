@@ -9,7 +9,7 @@ import { api } from "../lib/api";
 import EmergencyCareClause from "./EmergencyCareClause";
 import EmergencyCareClausePrompt from "../components/EmergencyCareClausePrompt";
 import EmergencyCareClauseApprovals, { APPROVE_BOX, CLAUSE_CHANGED } from "../components/EmergencyCareClauseApprovals";
-import { APPROVAL_UNCONFIRMED, CLAUSE_CHOICES, SAVE_UNCONFIRMED, blanksFrom, emptyForm } from "../lib/emergencyCareClause";
+import { APPROVAL_UNCONFIRMED, CLAUSE_CHOICES, SAVE_UNCONFIRMED, blanksFrom, choicesFor, emptyForm, formFrom } from "../lib/emergencyCareClause";
 
 const BLANKS = { default_approval_limit: 1500, reimbursement_days: 30, alternate_contact: true, exclude_listed_providers: false,
   include_euthanasia: false, gross_negligence_exception: true, default_after_sale: true, printed_copy: false,
@@ -324,6 +324,54 @@ test("\"not listed as excluded\" isn't offered, and is sent as left out", async 
   await screen.findByTestId("emergency-care-clause-incomplete");
   expect(screen.queryByTestId("clause-choice-exclude_listed_providers")).toBeNull();
   expect(CLAUSE_CHOICES.map((c) => c.key)).not.toContain("exclude_listed_providers");
+  const form = { ...formFrom(BLANKS), exclude_listed_providers: true };
+  expect(blanksFrom(form, "barn").exclude_listed_providers).toBe(false);      // not offered: always left out
+  expect(screen.queryByTestId("emergency-care-clause-exclude-dropped")).toBeNull();
+});
+
+// #1588: while CARE_EMERGENCY_VET_LISTS_ENABLED is on (/mine says exclude_choice_offered), paragraph 3's choice is offered,
+// a blank like the others: nothing chosen until the barn or trainer chooses.
+test("with the vet lists on, \"not listed as excluded\" is offered, must be answered, and is sent as chosen", async () => {
+  api.get.mockResolvedValue({ data: MINE({ exclude_choice_offered: true }) });
+  api.post.mockImplementation(async (url, body) => (url.endsWith("/preview") ? { data: PREVIEW }
+    : { data: MINE({ exclude_choice_offered: true, current: { ...CURRENT, blanks: withoutBasedOn(body) } }) }));
+  render(<EmergencyCareClause />);
+  await screen.findByTestId("emergency-care-clause-incomplete");
+  expect(screen.getByTestId("clause-choice-exclude_listed_providers")).toHaveTextContent("paragraph 3");
+  expect(screen.getByTestId("clause-choice-exclude_listed_providers-include")).not.toBeChecked();
+  expect(screen.getByTestId("clause-choice-exclude_listed_providers-leave-out")).not.toBeChecked();
+  fillEveryBlank();
+  await new Promise((r) => setTimeout(r, 500));
+  expect(api.post).not.toHaveBeenCalled();                                     // paragraph 3 is not answered yet
+  expect(screen.getByTestId("emergency-care-clause-incomplete")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("clause-choice-exclude_listed_providers-include"));
+  const chosen = { ...BLANKS, exclude_listed_providers: true };
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause/preview", chosen));
+  await screen.findByTestId("emergency-care-clause-preview");
+  fireEvent.click(screen.getByTestId("emergency-care-clause-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause",
+    { ...chosen, based_on: { party: "barn", party_id: "b1", version: 0 } }));
+  const form = { ...formFrom(BLANKS), exclude_listed_providers: null };
+  expect(blanksFrom(form, "barn", true)).toBeNull();
+  expect(blanksFrom({ ...form, exclude_listed_providers: false }, "barn", true)).toEqual(BLANKS);
+  expect(choicesFor(true).map((c) => c.key)).toEqual(["alternate_contact", "exclude_listed_providers", ...CLAUSE_CHOICES.slice(1).map((c) => c.key)]);
+  expect(choicesFor(false)).toBe(CLAUSE_CHOICES);
+});
+
+test("a version saved with \"not listed as excluded\" while the lists were on says what saving again would change", async () => {
+  const kept = { ...CURRENT, blanks: { ...BLANKS, exclude_listed_providers: true } };
+  api.get.mockResolvedValue({ data: MINE({ current: kept }) });
+  api.post.mockResolvedValue({ data: PREVIEW });
+  render(<EmergencyCareClause />);
+  expect(await screen.findByTestId("emergency-care-clause-exclude-dropped")).toHaveTextContent(
+    "Your current version says another vet may be called only if not listed as excluded. Saving a new version leaves that out");
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause/preview", BLANKS));
+  cleanup();
+  api.get.mockResolvedValue({ data: MINE({ exclude_choice_offered: true, current: kept }) });
+  render(<EmergencyCareClause />);
+  await screen.findByTestId("emergency-care-clause-current");
+  expect(screen.getByTestId("clause-choice-exclude_listed_providers-include")).toBeChecked();
+  expect(screen.queryByTestId("emergency-care-clause-exclude-dropped")).toBeNull();
 });
 
 test.each([["nothing waiting", { data: { to_approve: [] } }], ["switched off", null]])("the card shows nothing with %s", async (_name, answer) => {

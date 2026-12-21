@@ -1,7 +1,7 @@
 // The admin lists by keyboard: Tab reaches a button in each row, its name says which record, and Enter opens it.
 // Focus then goes to the title of the panel that opened, and back to the row when the panel closes.
 import React from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import AdminApprovals from "./AdminApprovals";
@@ -22,9 +22,16 @@ jest.mock("../../hooks/useOperationalRecovery", () => {
   const mockContext = { capture: () => () => true, requestConfig: {}, locked: false };
   return { useOperationalContext: () => Object.assign(mockContext, { user: mockUser }) };
 });
-// Stands in for the dialog on top of a user's panel: its own form is not what is tested here.
-jest.mock("./ConfirmActionModal", () => ({ open, onCancel, onConfirm }) => (open
-  ? <div><button onClick={onCancel}>Cancel action</button><button onClick={onConfirm}>Confirm action</button></div> : null));
+// Stands in for the dialog on top of a user's panel: its own form is not what is tested here. Like the real one it
+// is a modal AdminDialog, so the panel under it can't be reached while it is open.
+jest.mock("./ConfirmActionModal", () => {
+  const { default: AdminDialog, AdminDialogTitle } = jest.requireActual("./AdminDialog");
+  return ({ open, onCancel, onConfirm }) => (open ? (
+    <AdminDialog onClose={onCancel}>
+      <AdminDialogTitle>Confirm</AdminDialogTitle>
+      <button onClick={onCancel}>Cancel action</button><button onClick={onConfirm}>Confirm action</button>
+    </AdminDialog>) : null);
+});
 jest.mock("../../components/OperationalProofPanel", () => () => null);
 jest.mock("../../components/QualityGatePanel", () => () => null);
 jest.mock("../../lib/api", () => ({
@@ -166,8 +173,10 @@ describe("focus and a record's panel", () => {
       fireEvent.click(screen.getByRole("button", { name: "Approve" }));
       api.get.mockResolvedValue({ data: { items: [people[0]] } });
       await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm action" })); });
-      expect(moves.map(([el]) => el)).toEqual([title, button, table]);
-      expect(moves.map(([, options]) => options)).toEqual(Array(3).fill({ preventScroll: true }));
+      // Radix also puts focus back inside a window as it goes; every move, its own and ours, keeps the page still.
+      expect(moves[0][0]).toBe(title);
+      expect(moves.map(([, options]) => options)).toEqual(Array(moves.length).fill({ preventScroll: true }));
+      expect(table).toHaveFocus();
     } finally { spy.mockRestore(); }
   });
 
@@ -186,19 +195,26 @@ describe("focus and a record's panel", () => {
   it("goes to the table when the row went while the panel was open", async () => {
     await show(<AdminUsers />, people);
     await openB("users", people);
-    within(rowB("users", people)).getByRole("button").removeAttribute("data-admin-record");
+    // The panel is modal, so the list under it is hidden from the tree until it closes. Its opener can no longer
+    // take focus, and no other control opens the record.
+    const opener = within(rowB("users", people)).getByRole("button", { hidden: true });
+    opener.removeAttribute("data-admin-record");
+    opener.disabled = true;
     await userEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(screen.getByRole("region", { name: "Users table" })).toHaveFocus();
   });
 
-  it("is left alone when it has already moved to another control", async () => {
+  // The panel is modal: a control behind it can't take focus while it is open (AdminDialog.test.jsx has focus left
+  // alone in a window that stays open when the one under it goes).
+  it("can't be moved behind the open panel, and goes back to the row when the panel closes", async () => {
     await show(<AdminUsers />, people);
     await openB("users", people);
-    const search = screen.getAllByRole("textbox")[0];
-    search.focus();
+    const title = document.activeElement;
+    screen.getAllByRole("textbox", { hidden: true })[0].focus();
+    expect(title).toHaveFocus();
     fireEvent.click(screen.getByRole("button", { name: "Close" }));   // a click that does not move focus itself
     expect(screen.queryByTestId("admin-user-drawer")).toBeNull();
-    expect(search).toHaveFocus();
+    expect(within(rowB("users", people)).getByRole("button")).toHaveFocus();
   });
 
   it("does not go to the list when a dialog on top of the panel closes", async () => {
@@ -208,7 +224,20 @@ describe("focus and a record's panel", () => {
     await userEvent.click(screen.getByRole("button", { name: "Cancel action" }));
     expect(screen.getByTestId("admin-user-drawer")).toBeInTheDocument();
     expect(screen.queryByText("Cancel action")).toBeNull();
-    expect(screen.getByRole("region", { name: "Users table" })).not.toContainElement(document.activeElement);
+    expect(screen.getByRole("region", { name: "Users table", hidden: true })).not.toContainElement(document.activeElement);
+    expect(screen.getByRole("button", { name: "Suspend" })).toHaveFocus();
+  });
+
+  it.each([
+    ["users", <AdminUsers />, people, { user: casey }, "User: Casey Lane"],
+    ["facilities", <AdminFacilities />, LISTS[4][2], { barn: { id: "id-b", name: "Example Barn" } }, "Facility: Example Barn"],
+  ])("the %s panel says the record's kind and name once, politely, when it loads", async (list, page, items, record, said) => {
+    await show(page, items, record);
+    await openB(list, items);
+    const line = within(screen.getByTestId(list === "users" ? "admin-user-drawer" : "admin-facility-drawer")).getByRole("status");
+    expect(line).toHaveAttribute("aria-live", "polite");
+    await waitFor(() => expect(line).toHaveTextContent(new RegExp(`^${said}$`)));
+    expect(document.activeElement).toHaveTextContent(said.split(": ")[1]);
   });
 
   it("goes back to the card a horse was opened from, where cards replace the table", async () => {

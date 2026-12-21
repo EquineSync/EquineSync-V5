@@ -59,7 +59,7 @@ function Compose({ onStarted }) {
     {sent && !showing && <p role="status">Sent. <Link to={conversationHref(sent)} className="underline">Open the conversation</Link></p>}
     {!showing && <button type="button" className="btn-secondary min-h-11" onClick={() => { setSent(null); setOpen(true); }}>Start a conversation</button>}
     {showing && <form onSubmit={send} className="space-y-3" data-testid="owner-conversation-form">
-      <h3 className="font-display text-xl">New conversation</h3>
+      <h3 className="font-display text-xl">New Conversation</h3>
       <fieldset disabled={held} className="space-y-3">
         <MessageCareRecipients root={ROOT} horseRequired form={form} onChange={change => setForm(current => ({ ...current, ...change }))}
           requestContext={draft.requestContext} disabled={held} onReady={setReady} enabled={draft.recovery.ready} refreshKey={recipientRefresh} />

@@ -418,7 +418,10 @@ CALLERS = {("routes/birthdate_corrections.py", "correct_birthdate"):
            ("core/message_corrections.py", "_audit_a_replay"): "tests/test_message_correction_records.py",
            # FF-43-R004 PR 3c: a care-task outcome's correction.
            ("routes/care_task_corrections.py", "correct_outcome"):
-               "tests/test_care_task_outcome_correction_records.py"}
+               "tests/test_care_task_outcome_correction_records.py",
+           # FF-43-R004 PR 3d: a barn age correction, on the barn's route and on support's rider route.
+           ("routes/care.py", "set_rider_age"): "tests/test_barn_age_correction_records.py",
+           ("routes/birthdate_corrections.py", "correct_rider_birthdate"): "tests/test_barn_age_correction_records.py"}
 # The writer calls whose arguments come from a ``**`` mapping, which a scan for ``context=`` can't see into. None of
 # them builds a context today; a new one is added here only once it is known not to, or is listed in CALLERS.
 KWARGS_CALLERS = {

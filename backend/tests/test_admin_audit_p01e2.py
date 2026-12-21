@@ -106,7 +106,8 @@ def test_ae1_the_approved_reads_and_the_implemented_actions_have_their_class_and
     # Implemented, each with the table's own subtype: the webhook-event note (G2), and the three fee
     # assignments, the two payout-account actions, the payout backfill and the two resyncs (G3),
     # the three support ticket writes with their editor commands (G4), the facility edit and
-    # re-enable with their editor commands (G5), and the user reactivate with its editor command (G6).
+    # re-enable with their editor commands (G5), the user reactivate with its editor command (G6), and the
+    # private-recovery key rewrap (G7).
     done = {("POST", "/api/admin/billing/webhook-events/{admin_ref}/note"): "administrative_mutation",
             ("PUT", "/api/admin/billing/providers/{user_id}/fee-tier"): "financial_configuration",
             ("PUT", "/api/admin/billing/practices/{practice_id}/fee-tier"): "financial_configuration",
@@ -123,16 +124,18 @@ def test_ae1_the_approved_reads_and_the_implemented_actions_have_their_class_and
             ("POST", "/api/editor-commands/admin_facility_editor/edit"): "administrative_mutation",
             ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"): "access_change",
             ("POST", "/api/admin/portal/users/{user_id}/reactivate"): "access_change",
-            ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"): "access_change"}
+            ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"): "access_change",
+            ("POST", "/api/admin/retention/recovery/rewrap"): "cryptographic_custody"}
     assert ap._D08A_ACTION_SUBTYPE == done == {k: table[k]["action_subtype"] for k in done}
     for k, subtype in done.items():
         assert ap.classify(*k) == f"fail_closed_action:{subtype}", k
     # Retired since the table was approved: no handler, so the policy names no class for it.
     retired = {("POST", "/api/seed")}
     assert retired <= actions and not (retired & ap.ALL_CLASSIFIED)
-    # Not implemented yet: the other 7 approved fail-closed actions keep P01-E's class and behaviour.
+    # Not implemented yet: the other 6 approved fail-closed actions keep P01-E's class and behaviour
+    # (7 until G7 moved the rewrap).
     waiting = actions - set(done) - retired
-    assert len(waiting) == 7 and waiting <= ap.UNRESOLVED
+    assert len(waiting) == 6 and waiting <= ap.UNRESOLVED
     for k in waiting:
         assert ap.classify(*k) == "unresolved", k
     # P01-E's own classes are untouched and the sets stay disjoint.

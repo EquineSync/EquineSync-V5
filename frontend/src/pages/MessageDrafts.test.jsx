@@ -59,12 +59,12 @@ test("with the switch off it goes to /messaging, and no draft is read", async ()
 
 test("a new message and a reply are listed, each opening where it is written; other drafts are not", async () => {
   show();
-  const list = await screen.findByRole("list", { name: "Message drafts" });
+  const list = await screen.findByRole("list", { name: "Message Drafts" });
   const rows = within(list).getAllByRole("listitem");
   expect(rows).toHaveLength(2);
-  expect(rows[0]).toHaveTextContent("New message");
+  expect(rows[0]).toHaveTextContent("New Message");
   expect(within(rows[0]).getByRole("link", { name: "Open new message" })).toHaveAttribute("href", "/messaging");
-  expect(rows[1]).toHaveTextContent("Reply in a conversation");
+  expect(rows[1]).toHaveTextContent("Conversation Replies");
   expect(within(rows[1]).getByRole("link", { name: "Open reply" }))
     .toHaveAttribute("href", "/messaging?conversation=root-7");
   expect(rows[0]).toHaveTextContent(`Last saved ${fmtDateTime(SAVED)}`);

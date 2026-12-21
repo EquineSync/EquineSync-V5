@@ -121,10 +121,17 @@ export default function StaffTemporaryRequestDecision({ horse, requestId, row, r
     try {
       try {
         await api.post(`/horses/${encodeURIComponent(horse.id)}/temporary-requests/${encodeURIComponent(requestId)}/decision`, body,
-          { ...requestConfig, _expectedSessionVersion: version, _retried: true });
+          { ...requestConfig, _expectedSessionVersion: version, _renewOnly: true });   // renewed after a 401, never sent again
       } catch (error) {
         if (!current() || !currentIssuer()) return;
         const status = error?.response?.status;
+        if (error?.renewed) {   // refused before anything was recorded, and the session is renewed: the same press records it
+          issued.current = false;
+          focusNext.current = submitButton;
+          setPhase("draft");
+          setNotice("Your sign-in was renewed and the decision was not recorded. Select Record decision again.");
+          return;
+        }
         if (status === 422) {   // nothing was recorded: say what to put right, and keep what was typed
           issued.current = false;
           focusNext.current = submitButton;

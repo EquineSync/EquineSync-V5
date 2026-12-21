@@ -64,6 +64,13 @@ AFTERWARD_MODES = ("arrangement", "staff_review")
 MAX_DOCUMENTS = 10
 MAX_OFFERED = 100   # the most documents one form lists, newest first; it says when there are more
 NOT_THE_OWNER, MINOR, AGE_UNKNOWN = "not_the_owner", "minor", "age_unknown"
+# The words OwnerTemporaryRequestSubmission.jsx shows for each reason (WHY_NOT), so the form and a refused send agree.
+REFUSED = {
+    MINOR: "A temporary request can't be made from an account for someone under 18. Ask the barn about what your horse "
+           "needs.",
+    AGE_UNKNOWN: "A temporary request can't be made here, because we can't confirm your age. Ask the barn about what "
+                 "your horse needs.",
+}
 ENDED_NOTE = ("This request has ended. Nothing was restored or marked done automatically; "
               "check the horse's current instructions and the approved arrangement afterward.")
 CARE_NOTE = ("Care-instruction changes follow care approval: record this change through the horse's care plan. "
@@ -232,7 +239,7 @@ async def create(db, user, horse: Dict[str, Any], body: Dict[str, Any]) -> Dict[
     if why_not == NOT_THE_OWNER:
         raise HTTPException(403, "The horse's owner makes a temporary request.")
     if why_not:
-        raise HTTPException(403, "A minor's temporary request is made by a guardian, which is not built yet.")
+        raise HTTPException(403, REFUSED[why_not])
     kind = body.get("kind")
     if kind not in KINDS:
         raise HTTPException(422, f"kind must be one of: {', '.join(KINDS)}")

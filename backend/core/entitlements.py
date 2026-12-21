@@ -11,7 +11,9 @@ import logging
 from copy import deepcopy
 from typing import Any, Mapping
 
-from core.billing_provisioning import PLAN_CATALOG, PLAN_ORDER, plan_billing_cycles, plan_store_billing_cycles
+from core.billing_provisioning import (
+    PLAN_CATALOG, PLAN_ORDER, plan_billing_cycles, plan_name, plan_store_billing_cycles,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -147,10 +149,11 @@ def assert_known_plan_code(value: str | None) -> str:
 
 
 def plan_by_code(plan_code: str | None) -> dict[str, Any]:
+    """A copy of the catalog's plan, named as the app names it (billing_provisioning.plan_name: PR G's plan_names)."""
     code = assert_known_plan_code(plan_code)
     for plan in PLAN_CATALOG:
         if plan["tier_code"] == code:
-            return deepcopy(plan)
+            return {**deepcopy(plan), "name": plan_name(plan)}
     raise ValueError(f"Unknown plan_code: {plan_code!r}")
 
 
@@ -260,7 +263,7 @@ def _store_product_id_or_none(plan_code: str, cycle: str) -> str | None:
 
 
 def catalog_subscription_plan_shapes() -> list[dict[str, Any]]:
-    return [plan_to_subscription_plan_shape(plan) for plan in PLAN_CATALOG]
+    return [plan_to_subscription_plan_shape({**plan, "name": plan_name(plan)}) for plan in PLAN_CATALOG]
 
 
 def empty_extra_quantities() -> dict[str, int]:

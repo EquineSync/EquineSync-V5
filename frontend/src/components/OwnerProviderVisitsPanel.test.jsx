@@ -221,6 +221,89 @@ test("a failed read says so where a notice's link lands, and can be tried again"
   expect(screen.queryByTestId("owner-provider-visits-failed")).toBeNull();
 });
 
+// Try again sits in the line that goes once a read succeeds, so focus goes to the panel's title.
+const press = (control) => { control.focus(); fireEvent.click(control); };   // as a keyboard does: it has focus when it is pressed
+const title = () => screen.getByText("Provider Visits");
+
+test("Try again where a notice's link lands: a read that fails again leaves focus on it; once the visits show, it is on the title", async () => {
+  api.get.mockRejectedValueOnce(new Error("Network Error")).mockRejectedValueOnce(new Error("Network Error"));
+  show("/owner/horses/pvs-h1#provider-visits");
+  await screen.findByTestId("owner-provider-visits-failed");
+  press(screen.getByText("Try again"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await act(settle);
+  expect(screen.getByText("Try again")).toHaveFocus();
+  serve();
+  press(screen.getByText("Try again"));
+  expect(await screen.findByTestId("owner-provider-visits")).toBeInTheDocument();
+  expect(title()).toHaveFocus();
+});
+
+test("Try again: a render while its read is out does not stop focus going to the title once the line goes", async () => {
+  api.get.mockRejectedValueOnce(new Error("Network Error"));
+  const view = show("/owner/horses/pvs-h1#provider-visits");
+  await screen.findByTestId("owner-provider-visits-failed");
+  let answer;
+  api.get.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  press(screen.getByText("Try again"));
+  view.rerender(<MemoryRouter initialEntries={["/owner/horses/pvs-h1#provider-visits"]}><OwnerProviderVisitsPanel horseId={HORSE} onProviders={() => {}} /></MemoryRouter>);
+  expect(screen.getByText("Try again")).toHaveFocus();
+  await act(async () => { answer({ data: routes.owner_visits }); });
+  expect(title()).toHaveFocus();
+});
+
+test("Try again on a page that may be out of date: once the read succeeds, focus is on the title, unless it has gone elsewhere", async () => {
+  serve();
+  api.post.mockResolvedValueOnce({ data: routes.share });
+  show();
+  fireEvent.click(await screen.findByTestId(`owner-visit-share-${shareable.id}`));
+  api.get.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(screen.getByTestId(`owner-visit-share-yes-${shareable.id}`));
+  await screen.findByTestId("owner-visits-stale");
+  press(within(screen.getByTestId("owner-visits-stale")).getByText("Try again"));
+  await waitFor(() => expect(screen.queryByTestId("owner-visits-stale")).toBeNull());
+  expect(title()).toHaveFocus();
+
+  let answer;
+  api.post.mockResolvedValueOnce({ data: routes.share });
+  fireEvent.click(screen.getByTestId(`owner-visit-share-${shareable.id}`));
+  api.get.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(screen.getByTestId(`owner-visit-share-yes-${shareable.id}`));
+  await screen.findByTestId("owner-visits-stale");
+  api.get.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  press(within(screen.getByTestId("owner-visits-stale")).getByText("Try again"));
+  const elsewhere = screen.getAllByRole("button").find((button) => !screen.getByTestId("owner-visits-stale").contains(button));
+  elsewhere.focus();
+  await act(async () => { answer({ data: routes.owner_visits }); });
+  expect(screen.queryByTestId("owner-visits-stale")).toBeNull();
+  expect(elsewhere).toHaveFocus();
+});
+
+test("Try again whose read fails again: a later read that clears the line leaves focus where it is", async () => {
+  serve();
+  api.post.mockResolvedValueOnce({ data: routes.share });
+  show();
+  fireEvent.click(await screen.findByTestId(`owner-visit-share-${shareable.id}`));
+  api.get.mockRejectedValueOnce(new Error("Network Error"));
+  fireEvent.click(screen.getByTestId(`owner-visit-share-yes-${shareable.id}`));
+  await screen.findByTestId("owner-visits-stale");
+  const reads = api.get.mock.calls.length;
+  api.get.mockRejectedValueOnce(new Error("Network Error"));
+  const again = within(screen.getByTestId("owner-visits-stale")).getByText("Try again");
+  press(again);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(reads + 1));
+  await act(settle);
+  expect(again).toHaveFocus();
+  act(() => again.blur());   // a click on the page's text: focus is on the page
+  // Share again, by mouse clicks that take no focus (as in Safari); its read clears the line.
+  api.post.mockResolvedValueOnce({ data: routes.share });
+  fireEvent.click(screen.getByTestId(`owner-visit-share-${shareable.id}`));
+  fireEvent.click(screen.getByTestId(`owner-visit-share-yes-${shareable.id}`));
+  await waitFor(() => expect(screen.queryByTestId("owner-visits-stale")).toBeNull());
+  expect(document.body).toHaveFocus();
+  expect(title()).not.toHaveFocus();
+});
+
 test("a retry of the same approval reuses its id", async () => {
   serve();
   api.post.mockRejectedValue(new Error("Network Error"));
