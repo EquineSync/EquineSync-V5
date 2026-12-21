@@ -148,9 +148,16 @@ def test_given_once_it_holds_for_the_account_in_every_barn(client, barn, asked, 
 
 def test_a_screen_that_showed_other_words_records_nothing(client, barn, asked, audited):  # noqa: F811
     stale = _allow(client, version="2026-01-01")
-    assert (stale.status_code, stale.json()["detail"]) == (
-        409, {"code": "notice_changed", "message": permission.CHANGED}), stale.text
+    assert stale.status_code == 409, stale.text
+    assert stale.json()["detail"] == {"code": "notice_changed", "message": permission.CHANGED}
     assert _held(barn) is None and _permission_rows(audited) == []
+
+
+def test_a_screen_that_showed_other_words_is_told_so_even_once_it_is_given(client, barn, asked):  # noqa: F811
+    assert _allow(client).status_code == 200
+    stale = _allow(client, version="2026-01-01")
+    assert stale.status_code == 409, stale.text
+    assert _held(barn) == permission.record(FIRST)
 
 
 @pytest.mark.parametrize("body", [{}, {"version": ""}, {"version": 20261221}, {"version": "x" * 41},
@@ -198,7 +205,8 @@ def test_a_slow_answer_does_not_write_over_a_withdrawal_made_after_it(client, ba
 def test_an_account_that_may_not_ask_cannot_give_it(client, barn, asked):  # noqa: F811
     from core.assistant.access import NOT_AVAILABLE
     refused = _allow(client, headers=_headers("rider_account", "rider"))
-    assert (refused.status_code, refused.json()["detail"]) == (403, NOT_AVAILABLE), refused.text
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"] == NOT_AVAILABLE
     assert _held(barn, "rider_account") is None
 
 
@@ -226,9 +234,9 @@ def test_withdrawn_the_next_question_is_refused_until_it_is_given_again(client, 
     assert _held(barn) == {"version": permission.VERSION, "allowed_at": THIRD, "withdrawn_at": None}
     asked.script(reply(words("Two flakes.")))
     assert ask(client).status_code == 200
-    assert [row[:2] for row in _permission_rows(audited)] == [
-        ("required", "assistant.permission_given"), ("best effort", "assistant.permission_withdrawn"),
-        ("required", "assistant.permission_given")]
+    given = ("required", "assistant.permission_given", "manager", "manager", {"version": permission.VERSION})
+    withdrawn = ("best effort", "assistant.permission_withdrawn", "manager", "manager", None)
+    assert _permission_rows(audited) == [given, withdrawn, given]
 
 
 def test_a_second_withdrawal_keeps_the_first_ones_time(client, barn, asked, audited):  # noqa: F811
@@ -238,6 +246,15 @@ def test_a_second_withdrawal_keeps_the_first_ones_time(client, barn, asked, audi
     assert _held(barn)["withdrawn_at"] == SECOND
     assert [row[1] for row in _permission_rows(audited)] == ["assistant.permission_given",
                                                              "assistant.permission_withdrawn"]
+
+
+def test_permission_given_to_earlier_words_can_be_withdrawn(client, barn, asked):  # noqa: F811
+    """It lets no question go, but it is still the person's answer on record, and theirs to take back."""
+    earlier = {"version": "2026-01-01", "allowed_at": "2026-01-02T00:00:00+00:00", "withdrawn_at": None}
+    barn.users.update_one({"id": "manager"}, {"$set": {permission.FIELD: earlier}})
+    gone = client.delete(URL, headers=_headers())
+    assert gone.status_code == 200, gone.text
+    assert _held(barn) == {**earlier, "withdrawn_at": FIRST}
 
 
 def test_with_nothing_given_a_withdrawal_writes_nothing(client, barn, asked, audited):  # noqa: F811
