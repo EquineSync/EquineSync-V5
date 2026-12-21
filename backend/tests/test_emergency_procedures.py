@@ -187,3 +187,44 @@ def test_the_alternate_contact_follows_the_owner_identity_redaction():
 
 def test_a_saved_draft_of_the_form_keeps_every_item():
     assert set(procedures.FIELDS) <= recovery_care_editors.FORMS["emergency"]
+
+
+# --- the card's save, through its care editor command ----------------------------------------------------------
+
+def _command(client, world, data, request_id):
+    """A save as the card makes it: through the care editor's command, whose checks run before it is claimed."""
+    source = client.get("/api/editor-sources/care_editor_emergency", headers=world["owner"], params={"subject_id": world["hid"]})
+    assert source.status_code == 200, source.text
+    return client.post("/api/editor-commands/care_editor_emergency/save", headers=world["owner"], json={
+        "request_id": request_id, "base_version": source.json()["source_version"], "data": data,
+        "context": {"subject_id": world["hid"], "record_id": None, "source_version": recovery_care_editors.SOURCE_VERSION}})
+
+
+def test_the_cards_save_through_its_editor_command_stores_every_item(client, world, on):
+    saved = _command(client, world, {**BODY, **ITEMS}, "procedures-save")
+    assert saved.status_code == 200, saved.text
+    assert {k: _stored(world)[k] for k in procedures.FIELDS} == STORED
+
+
+def test_the_cards_save_keeps_an_item_it_leaves_out_and_is_refused_without_roles(client, world, on):
+    assert _put(client, world, {**BODY, **ITEMS}).status_code == 200
+    kept = _command(client, world, {**BODY, "max_amount": 900}, "procedures-absent")      # an older page sends none
+    assert kept.status_code == 200, kept.text
+    assert {k: _stored(world)[k] for k in procedures.FIELDS} == STORED
+    refused = _command(client, world, {**BODY, "approvers": []}, "procedures-no-roles")
+    assert refused.status_code == 422, refused.text
+    assert "Choose who may approve" in str(refused.json()["detail"])
+    assert _stored(world)["approvers"] == ["owner", "trainers"]
+
+
+def test_the_switch_is_registered_with_the_others_and_off_unless_set(monkeypatch):
+    env = (TESTS.parent / ".env.example").read_text(encoding="utf-8")
+    assert env.count(f"{procedures.ENV}=\n") == 1
+    monkeypatch.delenv(procedures.ENV, raising=False)
+    assert procedures.enabled() is False
+    for value in ("1", "true", "TRUE", " on "):
+        monkeypatch.setenv(procedures.ENV, value)
+        assert procedures.enabled() is True, value
+    for value in ("", "0", "false", "off"):
+        monkeypatch.setenv(procedures.ENV, value)
+        assert procedures.enabled() is False, value
