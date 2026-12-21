@@ -160,3 +160,14 @@ test('a dose reads the founder word the server sends',async()=>{
     'Bute late noted as an issue','Bute dawn corrected to error'])
     expect(await screen.findByText(text)).toBeInTheDocument();
 });
+
+test('G-044: a recorded cost prints its cents, as the invoice it goes on does',async()=>{
+  api.get.mockReset();
+  api.get.mockResolvedValue({data:{items:[
+    ev('vet','task.completed','vet',{title:'Vet visit',outcome:'done',vet_name:'Dr Hay',cost:45}),
+    ev('farrier','task.completed','farrier',{title:'Shoeing',outcome:'done',farrier_name:'Sam Smith',cost:1234.5}),
+  ]}});
+  render(<CuratedTimeline horseId='horse'/>);
+  expect(await screen.findByText('$45.00')).toBeInTheDocument();
+  expect(screen.getByText('$1,234.50')).toBeInTheDocument();
+});

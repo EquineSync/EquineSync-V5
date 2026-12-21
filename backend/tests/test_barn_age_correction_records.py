@@ -489,3 +489,16 @@ def test_a_rider_changed_meanwhile_on_supports_route_is_refused_with_no_record(s
     assert out["rider"]["birthdate"] == _born(15)
     assert out["records"] == []
     assert _support_phase(support_rows, "outcome")["outcome"] == "refused"
+
+
+def test_a_barn_route_failure_is_still_logged_by_the_barn_age_module(client, isolated_app_database, monkeypatch,
+                                                                     caplog):
+    """The store-failure helpers moved to core/corrections.py (PR 3e); a barn age's lines keep their own logger."""
+    db = isolated_app_database
+    _world(db, client)
+    _switch(monkeypatch, ON)
+    monkeypatch.setattr(records, "write", _failing_write(OperationFailure("synthetic secret words", code=2), []))
+    with caplog.at_level("ERROR"):
+        _answered(lambda: _put(client, "rider-adult", age=41, reason=REASON))
+    lines = [(r.name, r.getMessage()) for r in caplog.records if "correction not" in r.getMessage()]
+    assert lines == [("core.barn_age_corrections", "rider age correction not saved (OperationFailure code=2)")]
