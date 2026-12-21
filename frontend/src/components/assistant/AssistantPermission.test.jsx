@@ -6,7 +6,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { MemoryRouter } from "react-router-dom";
 import { useAuth } from "../../context/AuthContext";
 import { api } from "../../lib/api";
-import AssistantChat, { ALLOWED } from "./AssistantChat";
+import AssistantChat, { ALLOWED, NO_ANSWER } from "./AssistantChat";
 import { AssistantAvailabilityProvider, useAssistantAvailability } from "./AssistantAvailability";
 import { AVAILABILITY_PATH, CHAT_PATH, NO_CONNECTION, PERMISSION_PATH, permissionOf } from "./assistantApi";
 import { ALLOW_LABEL, NOT_NOW_LABEL, PERMISSION_TITLE, PRIVACY_POLICY_LABEL, WITHDRAW_LABEL } from "./assistantNames";
@@ -41,7 +41,7 @@ function open(...stands) {
     if (path !== AVAILABILITY_PATH) throw new Error(`unexpected read ${path}`);
     const now = stands.length > 1 ? stands.shift() : stands[0];
     if (now instanceof Error) throw now;
-    return available(now);
+    return available(await now);
   });
   const onClose = jest.fn();
   const tree = () => (
@@ -187,11 +187,40 @@ test("no question is sent while a withdrawal is, and a withdrawal can be sent wh
   api.delete.mockReturnValueOnce(new Promise((resolve) => { withdrawn = resolve; }));
   await press("assistant-withdraw");
   expect(api.delete).toHaveBeenCalledTimes(1);
-  // The server stopped the question part-way: its refusal comes first here, and the box still can't ask.
+  // The server stopped the question part-way: its refusal comes first here, and the withdrawal's own answer decides.
   await act(async () => { refuse(refused(403, "Allow first.", { "x-refusal-code": "assistant_permission_needed" })); });
-  expect(screen.getByTestId("assistant-permission")).toBeInTheDocument();
+  expect(screen.queryByTestId("assistant-permission")).toBeNull();
+  expect(screen.getByTestId("assistant-ask")).toBeDisabled();
   await act(async () => { withdrawn({ data: NOT_GIVEN }); });
   expect(screen.getByTestId("assistant-permission")).toBeInTheDocument();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("a refusal that arrives after the person has allowed it again does not bring the notice back", async () => {
+  open(GIVEN);
+  await screen.findByTestId("assistant-withdraw");
+  fireEvent.change(screen.getByTestId("assistant-question"), { target: { value: "What does Hay eat?" } });
+  let refuse;
+  api.post.mockReturnValueOnce(new Promise((resolve, reject) => { refuse = reject; }));
+  await press("assistant-ask");
+  api.delete.mockResolvedValueOnce({ data: NOT_GIVEN });
+  await press("assistant-withdraw");
+  api.post.mockResolvedValueOnce({ data: GIVEN });
+  await press("assistant-allow");
+  await act(async () => { refuse(refused(403, "Allow first.", { "x-refusal-code": "assistant_permission_needed" })); });
+  expect(screen.queryByTestId("assistant-permission")).toBeNull();
+  expect(screen.getByTestId("assistant-refusal")).toHaveTextContent(NO_ANSWER);
+  expect(screen.getByTestId("assistant-question")).toHaveValue("What does Hay eat?");
+  expect(screen.getByTestId("assistant-ask")).toBeEnabled();
+});
+
+test("while changed words are being read, the old ones can't be allowed again", async () => {
+  open(NOT_GIVEN, new Promise(() => {}));
+  await screen.findByTestId("assistant-allow");
+  api.post.mockRejectedValueOnce(refused(409, { code: "notice_changed", message: "This notice has changed. Please read it again." }));
+  await press("assistant-allow");
+  await press("assistant-allow");
+  expect(api.get).toHaveBeenCalledTimes(2);
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 

@@ -113,7 +113,7 @@ function ReportControl({ turn, onChange }) {
 export default function AssistantChat({ autoFocus = true, onClose }) {
   const { user } = useAuth() || {};
   const availability = useAssistantAvailability();
-  const { spend, dayUsed, decide, askAgain } = availability;
+  const { spend, dayUsed, standing, askAgain, decide } = availability;
   const toAllow = availability.status === "ready" && !availability.permission.given;
   const [turns, setTurns] = useState([]);
   const [draft, setDraft] = useState("");
@@ -150,6 +150,7 @@ export default function AssistantChat({ autoFocus = true, onClose }) {
     if (!question || sending || blocked || withdrawing) return;
     const mine = conversation.current;
     const earlier = earlierFor(turns);
+    const since = standing();
     setSending(true); setRefusal(null);
     try {
       const { data } = await askQuestion({ question, earlier });
@@ -165,7 +166,9 @@ export default function AssistantChat({ autoFocus = true, onClose }) {
       const why = refusalOf(error);
       setRefusal(why);
       if (why.dailyLimit) dayUsed();
-      if (why.askPermission) askAgain();   // the notice takes the box's place; the question stays for when it is back
+      // The notice takes the box's place, and the question stays for when it is back. After a newer answer from the
+      // person here, the refusal is out of date: the question can just be asked again.
+      if (why.askPermission && !askAgain(since)) setRefusal({ message: NO_ANSWER });
     } finally {
       if (live.current && mine === conversation.current) {
         setSending(false);

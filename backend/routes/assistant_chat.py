@@ -22,6 +22,7 @@ In order, before anything is sent:
 5. A key (``core.assistant.provider``): 503 without one.
 6. The person's permission for their questions to go to the AI provider (``core.assistant.permission``), given once
    for the account: 403 with its own code, ``permission.NEEDED_CODE``, before the names are read or a question counted.
+   It is read again before each request to the provider, with the same answer once it is withdrawn.
 7. The young riders' names for the person's barn, then one question reserved against the person's and the barn's day
    (``core.assistant.counters``): 429 when either is full, with the reset time.
 
@@ -260,7 +261,8 @@ def build_router(*, db, get_current_user):
         """Permission given, once for the account (core/assistant/permission): whoever may ask in this barn may give it.
         A screen that showed another version of the notice shows the current one first (409). The audit row comes
         first, and is required: if it can't be stored the answer is 503 and nothing is allowed. An account whose
-        permission changed in between (a withdrawal on another device) is asked again (409)."""
+        permission changed in between (a withdrawal on another device) is asked again (409), and a second row says that
+        this answer was not recorded."""
         from core import audit
         from core.assistant import permission
         if body.version != permission.VERSION:
@@ -272,6 +274,9 @@ def build_router(*, db, get_current_user):
                                     resource_type="user", resource_id=user["id"], status_code=200,
                                     metadata={"version": permission.VERSION}, _db=db)
         if not await permission.allow(db, user, held):
+            await audit.record(action="assistant.permission_given", user=user, request=request, resource_type="user",
+                               resource_id=user["id"], outcome="failure", status_code=409,
+                               metadata={"version": permission.VERSION, "reason": "permission_changed"}, _db=db)
             raise HTTPException(409, {"code": "permission_changed", "message": permission.CHANGED_ELSEWHERE})
         return permission.status({**user, permission.FIELD: held})
 
