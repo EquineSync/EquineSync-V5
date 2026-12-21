@@ -158,7 +158,7 @@ export default function TrainerPackagesShop({ className = "", showDescription = 
           </div>
         </div>
       )}
-      <CreditWalletList title="Your account credit with trainers" wallets={wallets.wallets} nameKey="trainer_name" fallbackName="Trainer" testId="shop-credit-wallets" />
+      <CreditWalletList title="Your Trainer Credit" wallets={wallets.wallets} nameKey="trainer_name" fallbackName="Trainer" testId="shop-credit-wallets" />
     </Card>
   );
 }
