@@ -10,6 +10,7 @@ change a clinical record.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, Optional
 
@@ -17,6 +18,8 @@ from fastapi import HTTPException
 
 from core import barn_scope
 from core.helpers import new_id
+
+logger = logging.getLogger(__name__)
 
 CORRECTION_WINDOW = timedelta(hours=24)
 CLOCK_SKEW = timedelta(minutes=5)   # a recording time later than this ahead of now is not trusted
@@ -73,6 +76,28 @@ def require_reason(value: Any) -> str:
     if len(reason) > REASON_LIMIT:
         raise HTTPException(422, f"Keep the reason under {REASON_LIMIT} characters.")
     return reason
+
+
+# --- The correction record (FF-43-R004 PR 3f; core/corrections.py) ---------------------------------------------------
+RECORD_KIND = "dose"
+NOT_SAVED = {"code": "dose_correction_not_saved",
+             "message": "The medication record correction wasn't saved. Try again."}
+UNCONFIRMED = {"code": "dose_correction_unconfirmed",
+               "message": "The medication record correction may have been saved. Check the record before you save it "
+                          "again."}
+
+
+def records_on() -> bool:
+    """Whether a correction writes its record: the kind's switch and audit_context both on."""
+    from core import corrections as records
+    return records.kind_enabled(RECORD_KIND)
+
+
+def unsaved_answer(error: Exception):
+    """The answer to a store error from a dose correction's transaction (core.corrections.unsaved_answer)."""
+    from core import corrections as records
+    return records.unsaved_answer(error, not_saved=NOT_SAVED, unconfirmed=UNCONFIRMED, what="dose correction",
+                                  log=logger)
 
 
 def authority(user: Dict[str, Any], *, recorded_by: Any) -> Dict[str, str]:

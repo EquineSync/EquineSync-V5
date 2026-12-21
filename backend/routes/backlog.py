@@ -1125,6 +1125,20 @@ def _changed_keys(previous: Dict[str, Any], data: Dict[str, Any]) -> List[str]:
                   if (key in previous) != (key in data) or previous.get(key) != data.get(key))
 
 
+def _update_metadata(body, conflict, dose_fields, expense_fields, clinical_fields) -> Dict[str, Any]:
+    """The metadata of a record_updated audit row."""
+    return {
+        "updated_fields": sorted(body.data.keys()),
+        **({"conflict_state": conflict["state"]} if conflict else {}),
+        **({"correction_reason": dose_fields["corrections"][-1]["reason"]}
+           if dose_fields and dose_fields.get("corrections") else {}),
+        **({"correction_reason": expense_fields["corrections"][-1]["reason"]}
+           if expense_fields and expense_fields.get("corrections") else {}),
+        **({"correction_reason": clinical_fields["corrections"][-1]["reason"]}
+           if clinical_fields and clinical_fields.get("corrections") else {}),
+    }
+
+
 def _dose_correction(module_key: str, existing: Dict[str, Any], data: Dict[str, Any], user: Dict[str, Any],
                      reason: Optional[str], *, now: str) -> Optional[Dict[str, Any]]:
     """The fields a Health Care Logs change adds (C59). A dose record changes only by its recorder within 24 hours, or
@@ -2127,10 +2141,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         before: Optional[Dict[str, Any]] = None,
         after: Optional[Dict[str, Any]] = None,
         metadata: Optional[Dict[str, Any]] = None,
+        entry_id: Optional[str] = None,
+        session: Any = None,
     ):
+        """``entry_id`` and ``session``: a correction's row, stored in its transaction under the id its correction
+        record names (FF-43-R004 PR 3f)."""
         now = _now_iso()
         await db[BACKLOG_AUDIT_COLLECTION].insert_one({
-            "id": new_id(),
+            "id": entry_id or new_id(),
             "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
             "action": action,
             "module_key": module_key,
@@ -2143,7 +2161,61 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "after": _clean_doc(after),
             "metadata": metadata or {},
             "created_at": now,
-        })
+        }, session=session)
+
+    def _correction_record(module_key: str, existing: Dict[str, Any], entry: Optional[Dict[str, Any]], user):
+        """FF-43-R004 PR 3f: the correction record of an expense correction or a dose record's correction or archive,
+        with IDENTITY_FEATURES=audit_context and the kind's own switch on: built from the entry its own history keeps,
+        and checked, before anything is written. None with either switch off, or for no correction."""
+        if entry is None:
+            return None
+        if module_key == "expenses":
+            from core import expense_corrections
+            if not expense_corrections.records_on():
+                return None
+            return expense_corrections.record_plan(user, existing, entry, expense_corrections.authority(user),
+                                                   audit_row_id=new_id())
+        if module_key == MEDICATION_LOG_MODULE:
+            from core import dose_corrections
+            if not dose_corrections.records_on():
+                return None
+            return dose_corrections.record_plan(
+                user, existing, entry, dose_corrections.authority(user, recorded_by=existing.get("recorded_by")),
+                audit_row_id=new_id())
+        return None
+
+    async def _store_with_record(module_key: str, rows, write_scope: Dict[str, Any], existing: Dict[str, Any],
+                                 fields: Dict[str, Any], record: Dict[str, Any], *, read: Dict[str, Any],
+                                 audit: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """The change, its correction record and the backlog's audit row of it, in one transaction: all or none. The
+        audit row is stored under the id the record names (``audit_action_id``) and names the record. Returns the row
+        as stored. A stale write raises FieldConflict (409) as before; a store error is answered 503, "wasn't saved",
+        or "may have been saved" when the commit's answer was lost."""
+        from pymongo.errors import PyMongoError
+        from pymongo.read_concern import ReadConcern
+        from pymongo.write_concern import WriteConcern
+
+        from core import corrections as records
+        from core import dose_corrections, expense_corrections
+        await commands.ensure_identity_index(rows)   # no index can be made inside the transaction
+        stored: Dict[str, Any] = {}
+
+        async def execute(session):
+            await commands.cas_fields(rows, write_scope, existing, fields, session=session)
+            await records.write(db, record, session=session)
+            stored["row"] = await rows.find_one(read, {"_id": 0}, session=session)
+            named = {"correction_record": {"id": record["id"], "fields": list(record["fields"])}}
+            await write_audit(**{**audit, "metadata": {**(audit.get("metadata") or {}), **named}},
+                              after=stored["row"], entry_id=record["audit_action_id"], session=session)
+
+        kind = expense_corrections if module_key == "expenses" else dose_corrections
+        try:
+            async with await db.client.start_session() as session:
+                await session.with_transaction(execute, read_concern=ReadConcern("snapshot"),
+                                               write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        except PyMongoError as error:
+            raise kind.unsaved_answer(error) from None
+        return stored["row"]
 
     @router.get("/feature-modules")
     async def list_modules(user=Depends(get_current_user)):
@@ -2404,6 +2476,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         fields = {"data": data, "updated_at": now, "updated_by": user["id"], **(dose_fields or {}), **(expense_fields or {}),
                   **(clinical_fields or {}),
                   **({"financial_context": True} if financial_automation else {})}
+        # FF-43-R004 PR 3f: the correction's record, built before anything is written; None with a switch off.
+        made = (expense_fields or dose_fields or {}).get("corrections")
+        record = _correction_record(module_key, existing, made[-1] if made else None, user)
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
             fields["horse_ids"] = horse_ids
@@ -2452,33 +2527,32 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             updated = await facility_locations.update_assignment(db, existing["barn_id"], db[mod["collection"]], existing, fields)
         else:
             request.state.editor_write_started = True
-            await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
-            updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+            if record is None:
+                await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
+                updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+            else:
+                updated = await _store_with_record(
+                    module_key, db[mod["collection"]], write_scope, existing, fields, record, read=source_query,
+                    audit={"action": "record_updated", "user": user, "collection": mod["collection"],
+                           "module_key": module_key, "record_id": record_id, "before": existing,
+                           "metadata": _update_metadata(body, None, dose_fields, expense_fields, clinical_fields)})
         from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
         await turnout_approvals.send_owner_notices(db)
         if module_key == automation_access.MODULE and (not updated or not automation_access.visible(user, updated)):
             raise HTTPException(409, "The record changed while this action was being submitted.")
         if module_key == "handoff-reports":
             await _sync_handoff_links(db, new_id=new_id, user=user, record=updated)
-        await write_audit(
-            action="record_updated",
-            user=user,
-            collection=mod["collection"],
-            module_key=module_key,
-            record_id=record_id,
-            before=existing,
-            after=updated,
-            metadata={
-                "updated_fields": sorted(body.data.keys()),
-                **({"conflict_state": conflict["state"]} if conflict else {}),
-                **({"correction_reason": dose_fields["corrections"][-1]["reason"]}
-                   if dose_fields and dose_fields.get("corrections") else {}),
-                **({"correction_reason": expense_fields["corrections"][-1]["reason"]}
-                   if expense_fields and expense_fields.get("corrections") else {}),
-                **({"correction_reason": clinical_fields["corrections"][-1]["reason"]}
-                   if clinical_fields and clinical_fields.get("corrections") else {}),
-            },
-        )
+        if record is None:   # with a record, its row was written in the record's transaction
+            await write_audit(
+                action="record_updated",
+                user=user,
+                collection=mod["collection"],
+                module_key=module_key,
+                record_id=record_id,
+                before=existing,
+                after=updated,
+                metadata=_update_metadata(body, conflict, dose_fields, expense_fields, clinical_fields),
+            )
         return updated
 
     @router.post("/feature-modules/expenses/records/{record_id}/review")
@@ -2587,6 +2661,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 existing, fields, user, action="archived", reason=why, at=fields["archived_at"], keys=["archived_at"])]
         if expense_reason:
             fields["archive_reason"] = expense_reason
+        # FF-43-R004 PR 3f: a dose record's archive is a correction, so it writes its record; an expense's is not.
+        record = _correction_record(module_key, existing, fields["corrections"][-1], user) \
+            if _was_dose_record(module_key, existing) else None
         if module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: an assignment ends with a reason; it stays as history.
             fields["ended_reason"] = (getattr(request.state, "editor_end_reason", None)
@@ -2595,6 +2672,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             from core import arena_admission
             archived = await arena_admission.update(db, existing, fields)  # its refusals abort the transaction: nothing saved
             request.state.editor_write_started = True
+        elif record is not None:
+            request.state.editor_write_started = True
+            archived = await _store_with_record(
+                module_key, db[mod["collection"]], write_scope, existing, fields, record, read={"id": record_id},
+                audit={"action": "record_archived", "user": user, "collection": mod["collection"],
+                       "module_key": module_key, "record_id": record_id, "before": existing})
         else:
             request.state.editor_write_started = True
             await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
@@ -2602,15 +2685,16 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             archived = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
         from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
         await turnout_approvals.send_owner_notices(db)
-        await write_audit(
-            action="record_archived",
-            user=user,
-            collection=mod["collection"],
-            module_key=module_key,
-            record_id=record_id,
-            before=existing,
-            after=archived,
-        )
+        if record is None:   # with a record, its row was written in the record's transaction
+            await write_audit(
+                action="record_archived",
+                user=user,
+                collection=mod["collection"],
+                module_key=module_key,
+                record_id=record_id,
+                before=existing,
+                after=archived,
+            )
         return {"ok": True, "archived": True}
 
     @router.post("/barn-location-share")

@@ -519,12 +519,29 @@ def not_stored(act, error: Exception, *, not_saved: Dict[str, str], unconfirmed:
     ``unconfirmed``. Logged to the kind's own ``log`` as ``what``, with the error's class and code, never its
     message."""
     name = f"{type(error).__name__} code={getattr(error, 'code', None)}"
-    if getattr(error, "has_error_label", lambda _label: False)("UnknownTransactionCommitResult"):
+    if _answer_lost(error):
         log.error("%s not confirmed (%s)", what, name)
         return NotStored(unconfirmed)
     act.no_effect()
     log.error("%s not saved (%s)", what, name)
     return NotStored(not_saved)
+
+
+def _answer_lost(error: Exception) -> bool:
+    return bool(getattr(error, "has_error_label", lambda _label: False)("UnknownTransactionCommitResult"))
+
+
+def unsaved_answer(error: Exception, *, not_saved: Dict[str, str], unconfirmed: Dict[str, str], what: str,
+                   log: logging.Logger) -> HTTPException:
+    """not_stored's answer for a correction written outside a required_action (an expense, a dose in the backlog's
+    routes, PR 3f): 503 ``not_saved`` when the transaction ended unapplied, or ``unconfirmed`` when its commit's answer
+    was lost. Logged to the kind's own ``log`` as ``what``, with the error's class and code, never its message."""
+    name = f"{type(error).__name__} code={getattr(error, 'code', None)}"
+    if _answer_lost(error):
+        log.error("%s not confirmed (%s)", what, name)
+        return HTTPException(503, unconfirmed)
+    log.error("%s not saved (%s)", what, name)
+    return HTTPException(503, not_saved)
 
 
 @asynccontextmanager

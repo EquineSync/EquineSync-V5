@@ -36,10 +36,13 @@ evidence that someone reported it, not proof of bank settlement.
 """
 from __future__ import annotations
 
+import logging
 from decimal import Decimal
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
+
+logger = logging.getLogger(__name__)
 
 ORIGINAL_FIELDS = ("vendor", "category", "amount", "currency", "spent_at", "receipt_url", "notes")
 MAX_REASON = 500
@@ -90,6 +93,26 @@ REASON_NOT_KEPT = {"code": "reason_not_kept",
 def carries_state(record: Dict[str, Any]) -> bool:
     """True once an expense has an original, corrections or a review status."""
     return any(key in record for key in ("original", "corrections", "review_status"))
+
+
+# --- The correction record (FF-43-R004 PR 3f; core/corrections.py) ---------------------------------------------------
+RECORD_KIND = "expense"
+NOT_SAVED = {"code": "expense_correction_not_saved", "message": "The expense correction wasn't saved. Try again."}
+UNCONFIRMED = {"code": "expense_correction_unconfirmed",
+               "message": "The expense correction may have been saved. Check the expense before you save it again."}
+
+
+def records_on() -> bool:
+    """Whether a correction writes its record: the kind's switch and audit_context both on."""
+    from core import corrections as records
+    return records.kind_enabled(RECORD_KIND)
+
+
+def unsaved_answer(error: Exception):
+    """The answer to a store error from an expense correction's transaction (core.corrections.unsaved_answer)."""
+    from core import corrections as records
+    return records.unsaved_answer(error, not_saved=NOT_SAVED, unconfirmed=UNCONFIRMED, what="expense correction",
+                                  log=logger)
 
 
 def authority(user: Dict[str, Any]) -> Dict[str, str]:
