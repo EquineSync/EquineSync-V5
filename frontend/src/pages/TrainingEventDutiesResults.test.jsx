@@ -139,7 +139,7 @@ test("FF-17-R009 staff record fee-free whole-event attendance, and cannot accept
   expect(screen.queryByRole("button", { name: "Record attendance" })).toBeNull();
   expect(screen.queryByLabelText("Rider attending")).toBeNull();
   expect(screen.queryByText("The rider or their family accepts the work-fee terms.", { exact: false })).not.toBeNull();
-  expect(screen.queryByText("Families cannot accept them on the web yet.", { exact: false })).not.toBeNull();
+  expect(screen.queryByText("The rider’s guardian does it on this page, or an adult rider who has taken over their own billing.", { exact: false })).not.toBeNull();
   expect(api.post.mock.calls[0][1]).not.toHaveProperty("fee_terms_version");
 });
 
@@ -715,4 +715,33 @@ test.each([null, {}, { feedback: null }])("FF-17-R011 a result-only receipt with
   expect(screen.queryByRole("button", { name: "Retry this publication" })).toBeNull();
   expect(screen.queryByText("Published")).toBeNull();
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+const familyTerms = { event_id: event.id, version: 3, attendance_rule: "whole_event", sections: [{ key: "am", title: "Arrival" }], my_duties: [],
+  my_agreements: {}, fee_terms: { reference: "Grooming at shows: $40/day", version: 2 }, fee_terms_withheld: false,
+  my_riders: { r1: { may_read_fee_terms: true, may_sign: true } } };
+
+test("FF-17-R009 a guardian accepts the work-fee terms on the event page and sees the version they agreed to", async () => {
+  answers[base + "/duties"] = familyTerms;
+  open("duties", false);
+  await screen.findByText("Work-fee terms · Grooming at shows: $40/day · Version 2");
+  fireEvent.click(screen.getByRole("checkbox", { name: "I have read the work-fee terms, version 2, and agree to them for Casey." }));
+  await submitOnce("Agree for Casey", api.post, { ...familyTerms, version: 4,
+    my_agreements: { r1: { scope: "whole_event", sections: [], fee_terms_version: 2 } } }, "Attendance agreed for Casey.");
+  expect(api.post.mock.calls[0].slice(0, 2)).toEqual([base + "/duties/attendance", expect.objectContaining({
+    version: 3, rider_id: "r1", scope: "whole_event", fee_terms_version: 2 })]);
+  expect(screen.queryByText("Casey · whole event · Agreed terms version 2")).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Agree for Casey" })).toBeNull();
+});
+
+test("FF-17-R009 terms that changed while a guardian read them are shown again before they can agree", async () => {
+  answers[base + "/duties"] = familyTerms;
+  open("duties", false);
+  fireEvent.click(await screen.findByRole("checkbox", { name: /version 2, and agree/ }));
+  answers[base + "/duties"] = { ...familyTerms, version: 4, fee_terms: { reference: "Grooming at shows: $60/day", version: 3 } };
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "duties_changed" } } } });
+  fireEvent.click(screen.getByRole("button", { name: "Agree for Casey" }));
+  await screen.findByText("Work-fee terms · Grooming at shows: $60/day · Version 3");
+  expect(screen.getByRole("checkbox", { name: /version 3, and agree/ })).not.toBeChecked();
+  expect(screen.getByRole("button", { name: "Agree for Casey" })).toBeDisabled();
 });
