@@ -315,6 +315,8 @@ def test_an_account_without_onboarding_is_refused_before_any_record(pay):
 
 CHANGED = ("This account changed while Stripe was being read (a Stripe update, or a hold, lift or review); "
            "nothing was changed. Open it again to see the latest.")
+GONE = ("No record carries this Connected Account any more; nothing was changed. "
+        "Open the account again to see the latest.")
 
 
 def test_a_webhook_that_lands_while_stripe_is_read_wins_and_frees_the_key(pay):
@@ -342,8 +344,14 @@ def test_an_account_no_record_carries_at_the_write_is_said_and_frees_the_key(pay
     monkeypatch.setattr(kyc, "resolve_account_target", resolve)
     r = _send(pay, _key("gone"))
     assert r.json()["detail"]["code"] == "admin_action_target_changed" and len(reads) == 2, r.text
-    assert r.json()["detail"]["message"] == ("No record carries this Connected Account any more; nothing was changed. "
-                                             "Open the account again to see the latest.")
+    assert r.json()["detail"]["message"] == GONE
+    _assert_freed(pay, r, 409)
+
+
+def test_an_account_moved_while_stripe_is_read_is_said_and_frees_the_key(pay):
+    pay.stripe.during = lambda: pay.rows.update_one({"id": pay.target}, {"$set": {"stripe_connect_account_id": "acct_moved"}})
+    r = _send(pay, _key("moved-in-read"))
+    assert r.json()["detail"] == GONE, r.text
     _assert_freed(pay, r, 409)
 
 

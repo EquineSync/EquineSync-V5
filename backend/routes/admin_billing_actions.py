@@ -2143,7 +2143,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if snapshot.get("id") != acct:
                 raise HTTPException(502, "Stripe answered with another account; nothing was changed.")
             owner = await kyc.resolve_account_target(db, snapshot)
-            if not owner or owner[0]["collection"] != target["collection"] or owner[1].get("id") != row.get("id"):
+            gone = ("No record carries this Connected Account any more; nothing was changed. "
+                    "Open the account again to see the latest.")
+            if not owner:
+                raise HTTPException(409, gone)
+            if owner[0]["collection"] != target["collection"] or owner[1].get("id") != row.get("id"):
                 raise HTTPException(409, "Another record carries this Connected Account; nothing was changed.")
             now_dt = datetime.now(timezone.utc)
             # The status as it stands now, after Stripe answered (an admin hold may have moved meanwhile).
@@ -2162,8 +2166,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "or review); nothing was changed. Open it again to see the latest.")
                 return False
             if elig is None:  # it found no record with this Connected Account, so it wrote nothing
-                attempt.unapplied = ("No record carries this Connected Account any more; nothing was changed. "
-                                     "Open the account again to see the latest.")
+                attempt.unapplied = gone
                 return False
             return {"previous_status": before, "status": kyc.effective_status(elig, now_dt),
                     "stripe_status": elig.get("stripe_status"), "stripe_account_id": acct, "ledger": target["ledger"],
