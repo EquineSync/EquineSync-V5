@@ -615,6 +615,8 @@ export default function Today() {
               onFeedReviewChange={reportFeedReview}
               instructionReviews={instructionReviews.byHorse}
               reassign={reassign}
+              timezone={data?.timezone}
+              localDate={data?.local_date}
             />
           ))}
           {!totalActionable && (
