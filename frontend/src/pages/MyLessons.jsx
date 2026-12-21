@@ -71,7 +71,7 @@ function MyLessonsWorkspace() {
   if (locked) return <p role="status">Your lesson workspace is locked. Reopen after signing in.</p>;
   return <main className="max-w-5xl mx-auto pb-20 lg:pb-8" data-testid="my-lessons-page">
     <header className="mb-7">
-      <h1 className="font-display text-4xl text-equine-ink"><Link to="/my-lessons">My lessons</Link></h1>
+      <h1 className="font-display text-4xl text-equine-ink"><Link to="/my-lessons">My Lessons</Link></h1>
       <p className="mt-3 text-equine-inkMuted">Your linked riders, lesson schedule and recorded lesson allowances.</p>
       <button className="btn-secondary mt-4" type="button" onClick={refresh}>Refresh lessons</button>
     </header>

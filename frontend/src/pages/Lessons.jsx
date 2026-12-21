@@ -590,7 +590,7 @@ const SafetyStopsCard = ({ stops, stopsStatus = "loading", recordFlags = { flags
   return (
     <Card data-testid="safety-stops-card">
       {canLift && <FinanceRecovery editor={editor} />}
-      <h2 className="font-display text-2xl mb-1 flex items-center gap-2"><ShieldAlert className="w-5 h-5 text-equine-clay" /> Safety stops</h2>
+      <h2 className="font-display text-2xl mb-1 flex items-center gap-2"><ShieldAlert className="w-5 h-5 text-equine-clay" /> Safety Stops</h2>
       <div className="text-sm text-equine-inkMuted mb-3">A stopped horse or rider cannot be scheduled until a manager lifts the stop.</div>
       {readsReady && stops.length === 0 && flags.length === 0 && (
         <div className="text-sm text-equine-inkMuted py-2" data-testid="safety-stops-empty">No active safety stops.</div>

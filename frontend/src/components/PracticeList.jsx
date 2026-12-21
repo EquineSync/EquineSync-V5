@@ -71,7 +71,7 @@ function ReportForm({ item, media, zone, requestConfig, attempts, saving, setSav
       if (!lost) delete attempts.current[item.id];
       if (selection && status === 404) {
         setMessage("Private review is unavailable. Check the file, reviewer and current practice item. "
-          + "To withdraw a photo consent that is still outstanding, reopen My lessons or Settings → Your data.");
+          + "To withdraw a photo consent that is still outstanding, reopen My Lessons or Settings → Your data.");
         onLost();
         return;
       }
