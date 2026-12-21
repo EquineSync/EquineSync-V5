@@ -294,6 +294,7 @@ def test_an_instruction_follows_its_meal_to_the_horse_a_merge_kept(monkeypatch):
 @pytest.mark.parametrize("damage", [
     {"source": "text"}, {"source": {"content": "text"}}, {"source": {"content": {**HAY, "hay_lbs": "two"}}},
     {"source": {}}, {"source": {"content": {}}}, {"zone": None}, {"local_time": None},
+    {"source": {"content": {**HAY, "hay_type": None}}}, {"source": {"content": {**HAY, "hay_lbs": None}}},
 ])
 def test_a_badly_shaped_version_is_unreadable_and_never_an_error(monkeypatch, damage):
     db = _fake()
@@ -466,7 +467,10 @@ def test_a_clock_change_names_the_day_and_times_that_work(now, days, time, code,
     assert _problems(_fake(), local_time=time, now=now, start=change, end=change) == [("time", code, says)]
     # The day after the last one is not planned, so a change on it refuses nothing, here or in the writer.
     eve = str(datetime.fromisoformat(change).date() - timedelta(days=1))
-    body = _preview(_fake(), local_time=time, now=now, start=days[0], end=eve)
+    try:
+        body = _preview(_fake(), local_time=time, now=now, start=days[0], end=eve)
+    except w1.CareAssignmentHeld as refused:
+        pytest.fail(f"the writer refused a plan that ends before the clocks change: {refused}")
     assert body["problems"] == [] and body["feedings"][-1]["local"][:16] == f"{eve}T{time}"
     for offered in times:
         body = _preview(_fake(), local_time=offered, **asked)
@@ -497,6 +501,12 @@ def test_leads_read_and_preview_without_writing_anything():
         asked = body["instruction"]
         assert (asked["window_minutes_before"], asked["window_minutes_after"]) == (30, 120)
     assert db.written == set()
+
+
+def test_a_time_that_ends_in_a_line_break_is_asked_for_again_not_an_error():
+    answer = _client(_fake(), LEAD).get(f"{PREVIEW}%0A")
+    assert answer.status_code == 200, answer.text
+    assert [p["code"] for p in answer.json()["problems"]] == ["time_missing"]
 
 
 def test_another_barns_horse_or_meal_is_not_found():

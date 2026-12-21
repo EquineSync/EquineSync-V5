@@ -237,6 +237,7 @@ def test_what_the_preview_shows_is_what_the_command_saves(_require_mongo):
             (f["window_start"], f["window_end"]) for f in preview["feedings"]]
         [row] = (await call(LEAD, "GET", read)).json()["meals"]
         assert row["state"] == "scheduled" and row["reason"]["code"] == "already_versioned"
+        assert row["planned_until"] == preview["instruction"]["effective_until"]
         [version] = row["scheduled"]
         assert version["version_id"] == saved.json()["result"]["version_id"]
         assert version["hay"] == preview["instruction"]["hay"] == "2 lb Timothy"
@@ -247,6 +248,10 @@ def test_what_the_preview_shows_is_what_the_command_saves(_require_mongo):
         [meal] = (await feed_schedule.horse_feed_view(db, barn_id=BARN, horse=horse))["meals"]
         assert meal["ration"] is None and meal["care_instruction"]["state"] == "scheduled"
         assert meal["care_instruction"]["effective_until"] == preview["instruction"]["effective_until"]
+        # Feedings planned for only part of it: the Feed tab says where they stop.
+        await db.task_templates.update_one({}, {"$set": {"materialized_until": planned[1]}})
+        [meal] = (await feed_schedule.horse_feed_view(db, barn_id=BARN, horse=horse))["meals"]
+        assert meal["care_instruction"]["planned_until"] == planned[1]
     _run(scenario)
 
 
