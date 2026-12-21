@@ -16,8 +16,9 @@ to a staff note (T5) never reaches the owner side and leaves no placeholder (fou
 or skip's reason is kept on the completion, where neither the release nor the barn's review reads it, so it is staff
 only. A task on several horses has one note for all of them, so an owner who may not read every one of them
 (core.task_event_scope.in_part) is told that there is a note, never what it says; the task's title and a feed's line
-of supplements are held from them too, and the medicine, dose and route are shown. Barn staff read every note and reason. The medication and dose come from the task as it stood when the dose was
-recorded (the event's snapshot), for every outcome: the founder asked for them (the timeline names only given doses).
+of supplements are held from them too, and the medicine, dose and route are shown. Barn staff read every note and
+reason. The medication and dose come from the task as it stood when the dose was recorded (the event's snapshot), for
+every outcome: the founder asked for them (the timeline names only given doses).
 
 The giver is the person who gave the dose: on a community-help report, the member who reported it, not the staff
 member who approved it, read from the approved report row that names this completion (routes/community_help writes
@@ -225,7 +226,8 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, reader: Opt
     if not staff:
         if reader:
             may.update(await barn_scope.own_horse_ids(db, reader, barn_id))
-        may = await scope.may_read(db, (reader or {}).get("id"), barn_id, events, horse_field="subject_horse_ids", own=may)
+        may = await scope.may_read(db, (reader or {}).get("id"), barn_id, events, own=may,
+                                   horse_field="subject_horse_ids")
     rows, seen = [], set()
     for event in timeline_order(events):
         completion_id = (event.get("payload_snapshot") or {}).get("completion_id")

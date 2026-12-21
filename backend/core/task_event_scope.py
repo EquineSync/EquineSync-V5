@@ -15,6 +15,10 @@ The rule, the care records' own (``core/horse_scope.care_read_filter``, audit fi
 A reader who may read every horse on the task gets the task's own words. Anyone else gets the generic ones, from the
 category and the horses they may read ("Feed task for Comet"), and the event's horse list cut to those horses. The
 horse page's own check is not used: it admits every member of the barn, with a shared view (``routes/horses.py``).
+
+Horses that were together are the exception (founder, 21 Dec 2026): each horse's owner is told which other horses at the
+barn it was with. ``TOGETHER`` names those categories, and ``together_titles`` words them for the owner's timeline, the
+only place the owner side reads a turnout: the bell and the digest send owners none.
 """
 from __future__ import annotations
 
@@ -33,6 +37,10 @@ GENERIC = "generic"
 # task_engine.CATEGORIES; "custom" and anything unknown read "Task".
 CATEGORY_LABELS = {"feed": "Feed", "medication": "Medication", "turnout_out": "Turnout", "turnout_in": "Bring-in",
                    "stall_clean": "Stall cleaning", "farrier": "Farrier", "vet": "Vet", "rehab": "Rehab"}
+
+
+# Turned out or brought in together. Every other category, and one added later, is only the same chore list.
+TOGETHER = frozenset({"turnout_out", "turnout_in"})
 
 
 def applies(event_type: Any) -> bool:
@@ -135,10 +143,38 @@ def _join(names: List[str]) -> str:
 
 async def generic_title(db, category: Any, horse_ids: List[str], memo: Optional[Dict[Any, Any]] = None) -> str:
     """The words without the task's own: its category and the horses the reader may read ("Feed task for Comet")."""
-    label = CATEGORY_LABELS.get(category) if isinstance(category, str) else None
-    base = f"{label} task" if label else "Task"
     names = await _names(db, horse_ids, memo)
-    return f"{base} for {_join(names)}" if names else base
+    return f"{_task_words(category)} for {_join(names)}" if names else _task_words(category)
+
+
+def _task_words(category: Any) -> str:
+    label = CATEGORY_LABELS.get(category) if isinstance(category, str) else None
+    return f"{label} task" if label else "Task"
+
+
+async def together_titles(db, barn_id: str, items: List[Dict[str, Any]], *, horse_field: str) -> Dict[Any, str]:
+    """{item id: "Turnout task for Comet and Willow"} for the items whose horses were together, every horse by its barn
+    name, from one read. A horse no longer at this barn is counted ("and another horse"): its record is another barn's
+    to read now, and that a horse was there is not hidden."""
+    found = {item.get("id"): (item.get("category"), _ids(item.get(horse_field)))
+             for item in items if item.get("category") in TOGETHER}
+    found = {key: value for key, value in found.items() if len(value[1]) > 1}
+    if not found:
+        return {}
+    ids = sorted({h for _category, horses in found.values() for h in horses})
+    rows = await db.horses.find({"id": {"$in": ids}, "barn_id": barn_id},
+                                {"_id": 0, "id": 1, "name": 1, "barn_name": 1}).to_list(len(ids))
+    names = {r["id"]: next((n.strip() for n in (r.get("barn_name"), r.get("name"))
+                            if isinstance(n, str) and n.strip()), None) for r in rows}
+    return {key: f"{_task_words(category)} for {_together(names, horses)}" for key, (category, horses) in found.items()}
+
+
+def _together(names: Dict[str, Optional[str]], horses: List[str]) -> str:
+    known = [names[h] for h in horses if names.get(h)]
+    left = len(horses) - len(known)
+    if not known:
+        return f"{left} horses"
+    return _join(known + ([] if not left else ["another horse"] if left == 1 else [f"{left} other horses"]))
 
 
 async def words_for(db, event: Dict[str, Any], user_ids: Iterable[str], memo: Optional[Dict[Any, Any]] = None) -> Dict[str, Any]:
