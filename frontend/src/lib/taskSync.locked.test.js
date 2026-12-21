@@ -721,7 +721,11 @@ const HELD_ACTUAL = {
 
 test("a horse held inside and the manager contact are stored and sent whole", async () => {
   offline = false;
-  await enqueueComplete(task, {client_completion_id: id, outcome: "partial", payload_actual: HELD_ACTUAL});
+  let refused = null;
+  try {
+    await enqueueComplete(task, {client_completion_id: id, outcome: "partial", payload_actual: HELD_ACTUAL});
+  } catch (error) { refused = error; }
+  expect(refused).toBeNull();
   await tick();
   const delivered = sent.filter(item => item.path === ROUTE);
   expect(delivered).toHaveLength(1);

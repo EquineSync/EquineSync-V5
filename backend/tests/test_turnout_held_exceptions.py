@@ -83,7 +83,7 @@ def test_juniper_held_inside_for_missing_gear_after_a_direct_manager_contact(_re
             assert completion["payload_actual"]["horse_results"] == [HELD]
             for field, value in EXPLAINED.items():
                 assert completion["payload_actual"][field] == value
-            assert completion["turnout_contact"] == {
+            assert completion.get("turnout_contact") == {
                 "method": "phone", "contacted": {"user_id": "manager", "name": "Sam Manager", "role": "barn_manager"},
                 "contacted_name": None, "contacted_at": "2026-10-19T17:58:00+00:00",
                 "outcome": "Sam said keep her in until the mask is found"}
@@ -103,8 +103,8 @@ def test_juniper_held_inside_for_missing_gear_after_a_direct_manager_contact(_re
             assert read["turnout_contact"]["contacted"]["name"] == "Sam Manager"
             rows = (await client.get("/api/tasks", params={"category": "turnout_out"})).json()["items"]
             assert rows[0]["execution"]["payload_actual"]["horse_results"] == [HELD]
-            assert rows[0]["execution"]["turnout_contact"]["method"] == "phone"
-            assert rows[0]["turnout_held_offered"] is True
+            assert (rows[0]["execution"].get("turnout_contact") or {}).get("method") == "phone"
+            assert rows[0].get("turnout_held_offered") is True
     run(check)
 
 
@@ -154,7 +154,9 @@ BAD = {
     "a_horse_twice": (("juniper",), [HELD, HELD], "skipped", None, True),
     "a_horse_not_on_the_task": (("juniper",), [HELD, MOVED], "partial", None, True),
     "moved_and_held": (("juniper",), [{**HELD, "moved": True}], "skipped", None, True),
-    "neither_moved_nor_held": (("juniper",), [{"horse_id": "juniper", "moved": False}], "skipped", None, True),
+    "neither_moved_nor_held": (("juniper",), [{"horse_id": "juniper", "moved": False,
+                                               "held_reason": "missing_required_gear"}], "skipped", None, True),
+    "moved_and_held_with_gear": (("willow",), [{**MOVED, "held": True}], "done", None, True),
     "held_without_a_reason": (("juniper",), [_drop(HELD, "held_reason")], "skipped", None, True),
     "held_for_an_unknown_reason": (("juniper",), [{**HELD, "held_reason": "felt_like_it"}], "skipped", None, True),
     "held_with_a_gear_outcome": (("juniper",), [{**HELD, "gear_outcome": "as_instructed"}], "skipped", None, True),
@@ -290,7 +292,10 @@ DRAFT = {"mode": "move", "results": {"juniper": {"held": True, "heldReason": "mi
 
 
 def test_a_private_turnout_draft_keeps_a_held_horse_and_the_manager_contact():
-    recovery_turnout.validate_payload("engine_turnout", {"form": deepcopy(DRAFT)})
+    try:
+        recovery_turnout.validate_payload("engine_turnout", {"form": deepcopy(DRAFT)})
+    except HTTPException as refused:
+        pytest.fail(f"the draft was refused ({refused.status_code}): {refused.detail}")
 
 
 @pytest.mark.parametrize("change", ["held_not_a_flag", "reason_not_text", "reason_too_long", "contact_not_an_object",

@@ -60,6 +60,7 @@ test("without the read's offer there is no held-inside choice, as before", async
 test("Juniper held inside for missing gear after a direct manager contact is saved as skipped, nothing moved",
   async () => {
   render(view()); await open();
+  expect(screen.queryByLabelText("Juniper was held inside")).toBeInTheDocument();
   holdJuniper();
   expect(screen.queryByLabelText("Gear outcome for Juniper")).not.toBeInTheDocument();
   const save = screen.getByRole("button", { name: "Save turnout record" });
@@ -143,7 +144,7 @@ test("a recorded hold shows who was held inside, why, and the manager contact", 
       contacted_name: null, contacted_at: "2026-10-19T17:58:00+00:00", outcome: "Keep her in" } } })];
   render(view());
   const row = await screen.findByTestId("turnout-row-one");
-  expect(within(row).getByText("Juniper held inside: missing required gear")).toBeInTheDocument();
+  expect(within(row).queryByText("Juniper held inside: missing required gear")).toBeInTheDocument();
   expect(within(row).getByTestId("turnout-contact-one"))
     .toHaveTextContent(/Manager contacted by phone: Sam Manager, .+\. They said: Keep her in/);
   expect(within(row).getByText("Not completed — exception recorded")).toBeInTheDocument();
