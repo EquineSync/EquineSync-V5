@@ -24,7 +24,7 @@ const BARN_STAFF_ROLES = new Set(["admin", "barn_owner", "barn_manager", "traine
 // The owner's emergency vet instructions, read where the vet decision is made.
 const vetLine = (authorization) => (
   <div className={`text-sm mb-2 rounded-lg px-2.5 py-2 ${authorization.authorized ? "bg-equine-sage/10 text-equine-ivory" : "bg-equine-clay/10 text-equine-ivory"}`} data-testid="incident-vet-authorization">
-    <span className="text-equine-inkMuted">Vet authorization: </span>{authorizationSummary(authorization)}{authorization.preferred_vet ? ` · ${authorization.preferred_vet}${authorization.preferred_vet_phone ? ` ${authorization.preferred_vet_phone}` : ""}` : ""}
+    <span className="text-equine-inkMuted">Authorization Record: </span>{authorizationSummary(authorization)}{authorization.preferred_vet ? ` · ${authorization.preferred_vet}${authorization.preferred_vet_phone ? ` ${authorization.preferred_vet_phone}` : ""}` : ""}
   </div>
 );
 // #1588: the owner's approved vets, and the vets never to call, whenever stored. They are part of the instructions in

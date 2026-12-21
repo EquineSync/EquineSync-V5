@@ -315,7 +315,7 @@ function AgreementTerms({ v, isPayer }) {
   };
   return <>
     <p>Agreement {v.source_reference} ({v.source_version})</p>
-    <p>Service amount {v.price_cents / 100} {v.currency} per {v.cadence.replaceAll('_', ' ')} · {v.allowance_count} {v.allowance_unit} ({v.allowance_period.replaceAll('_', ' ')})</p>
+    <p>Service amount {(v.price_cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {v.currency} per {v.cadence.replaceAll('_', ' ')} · {v.allowance_count} {v.allowance_unit} ({v.allowance_period.replaceAll('_', ' ')})</p>
     {v.allowance_count > 0 && <>
       {showAcceptedGroupRate && groupFraction
         ? <p>Each covered group lesson uses one {groupFraction} of a lesson unit.</p>

@@ -101,7 +101,7 @@ export default function BlockedPeople() {
   } else {
     body = (
       <>
-        <h2 className="font-display text-2xl text-equine-ivory">People you've blocked in {list.barn}</h2>
+        <h2 className="font-display text-2xl text-equine-ivory">Blocked in {list.barn}</h2>
         {!list.complete && (
           <p className="mt-2 text-[15px] text-equine-ink">Only your {LISTED} most recent blocks are shown here.</p>
         )}
@@ -110,7 +110,7 @@ export default function BlockedPeople() {
             {`You haven't blocked anyone in ${list.barn}. To block someone, open a message they sent you in Messages.`}
           </p>
         ) : (
-          <ul aria-label={`People you've blocked in ${list.barn}`} className="mt-4 space-y-3">
+          <ul aria-label={`Blocked in ${list.barn}`} className="mt-4 space-y-3">
             {list.blocks.map(row => (
               <li key={row.id} aria-label={row.name} className="rounded-xl border border-equine-hairline p-4">
                 <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -150,7 +150,7 @@ export default function BlockedPeople() {
 
   return (
     <div data-testid="blocked-people-page">
-      <PageHeader eyebrow="Settings" title="Blocked people"
+      <PageHeader eyebrow="Settings" title="Blocked People"
         subtitle="People you've blocked can't start a conversation or reply to you in this barn." />
       <Link to="/settings" className="underline text-[15px]">Back to Settings</Link>
       <Card className="mt-4">{body}</Card>

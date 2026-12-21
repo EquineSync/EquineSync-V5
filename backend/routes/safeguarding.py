@@ -112,7 +112,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def write_emergency_authorization(horse_id: str, body: Dict[str, Any], request: Request, user=Depends(get_current_user)):
         horse, viewer = await resolve_horse_for_reader(db, user, horse_id)
         if viewer != VIEWER_OWNER:
-            raise HTTPException(403, "Only the horse's owner sets the emergency veterinary authorization")
+            raise HTTPException(403, "Only the horse's owner sets the Authorization Record")
         clean = sg.validate_authorization(body or {})
         # #1588: a list the save doesn't send (with the switch off, every list) stays as the current owner stored it, and
         # the whole is checked; an earlier owner's lists, or ones a recorded change of hands ended, are not current.

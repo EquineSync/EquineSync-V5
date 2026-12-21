@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import birthdate_corrections as corrections
+from core import corrections as records
 from core import privileged_session
 from core import signup_birthdate
 from core.permissions import platform_role, require_platform_role
@@ -56,17 +57,33 @@ def build_router(*, db, get_current_user) -> APIRouter:
         changed = {"resource_type": "user", "id": user_id, "fields": corrections.changed_fields(target, change)}
         context = {"authority": {"kind": "platform_role", "ref": platform_role(user)},
                    "reason": {"text": change["reason"]}, "before": changed, "after": dict(changed)}
+        # FF-43-R004 PR 3e (IDENTITY_FEATURES=audit_context and correction_record_birthdate): the correction's record,
+        # stored in one transaction with the account's change, and both audit rows naming it (``after``) under the
+        # action id it carries; ``before`` still names the account's fields. Either switch off: as before.
+        record = None
+        if corrections.records_on():
+            record = corrections.record_plan(user, target, change, changed["fields"], context["authority"])
+            context["after"] = records.audit_reference(record)
         # The intent row (old and new date, who, why, any evidence) is required before anything changes; the
         # outcome row follows (refused if the account changed meanwhile).
-        async with audit.required_action(
+        async with records.answered_if_not_stored(), audit.required_action(
                 action=corrections.AUDIT_ACTION, user=user, request=request, resource_type="user", resource_id=user_id,
                 metadata={"old_birthdate": change["old_birthdate"], "old_minor_status": change["old_status"],
                           "old_effective_minor_status": change["old_effective_status"],
                           "new_birthdate": change["birthdate"], "new_minor_status": change["minor_status"],
                           "reason": change["reason"], "evidence_note": change["evidence_note"],
-                          "to_adult": change["to_adult"]}, context=context) as act:
+                          "to_adult": change["to_adult"]},
+                action_id=record["audit_action_id"] if record else None, context=context) as act:
             act.effect_started()   # R-420-02: the write can commit even if its acknowledgement is lost
-            if not await corrections.apply(db, target, change):
+            if record is None:
+                applied = await corrections.apply(db, target, change)
+            else:
+                from pymongo.errors import PyMongoError
+                try:
+                    applied = await corrections.apply_with_record(db, target, change, record)
+                except PyMongoError as error:
+                    raise corrections.not_stored(act, error) from None
+            if not applied:
                 act.external_started_at = None   # matched nothing, so nothing was written: a plain refusal
                 raise HTTPException(409, "The date on this account changed meanwhile. Read it again and retry.")
             # The guardians who stand just after the write and before the coming-of-age step (the lead's review of
