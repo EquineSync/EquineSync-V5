@@ -30,7 +30,8 @@ test("the check itself catches both mistakes", () => {
 test("every title and button label is in Title Case", () => {
   expect(names.TITLES).toEqual([names.OPEN_CHAT_LABEL, names.CHAT_TITLE, names.REPORT_ANSWER_LABEL,
     names.MOVE_TO_LEFT_LABEL, names.MOVE_TO_RIGHT_LABEL, names.ASK_LABEL, names.SEND_REPORT_LABEL, names.CANCEL_LABEL,
-    names.CLOSE_CHAT_LABEL, names.CHOOSE_PLAN_LABEL]);
+    names.CLOSE_CHAT_LABEL, names.CHOOSE_PLAN_LABEL, names.PERMISSION_TITLE, names.ALLOW_LABEL, names.NOT_NOW_LABEL,
+    names.PRIVACY_POLICY_LABEL, names.WITHDRAW_LABEL]);
   expect(names.TITLES.flatMap(caseProblems)).toEqual([]);
 });
 

@@ -9,7 +9,7 @@ import { api } from "../../lib/api";
 import { sealRecovery } from "../../lib/recoveryLifecycle";
 import AssistantChat, { INTRO, NO_ANSWER, REPORTED, WITHHELD } from "./AssistantChat";
 import { AssistantAvailabilityProvider } from "./AssistantAvailability";
-import { AVAILABILITY_PATH, CHAT_PATH, REPORTS_PATH } from "./assistantApi";
+import { AVAILABILITY_PATH, CHAT_PATH, NO_CONNECTION, REPORTS_PATH } from "./assistantApi";
 import { CHOOSE_PLAN_LABEL, REPORT_ANSWER_LABEL, SEND_REPORT_LABEL } from "./assistantNames";
 
 jest.mock("../../context/AuthContext", () => ({ useAuth: jest.fn() }));
@@ -17,7 +17,7 @@ jest.mock("../../lib/api", () => {
   const real = jest.requireActual("../../lib/api");
   return {
     ...real,
-    api: { get: jest.fn(), post: jest.fn() },
+    api: { get: jest.fn(), post: jest.fn(), delete: jest.fn() },
     activeBarn: { get: () => "barn-a" },
     sessionIdentity: { get: () => ({ userId: "u-1", barnId: "barn-a" }), credentialsCurrent: () => true },
     tokens: { getAccess: () => "synthetic-access" },
@@ -26,7 +26,8 @@ jest.mock("../../lib/api", () => {
 });
 
 const RESETS = "2026-12-21T05:00:00Z";
-const ready = (left = 30) => ({ data: { may_ask: left > 0, questions_left_today: left, resets_at: RESETS } });
+const ready = (left = 30) => ({ data: { may_ask: left > 0, questions_left_today: left, resets_at: RESETS,
+  permission: { given: true, version: "2026-12-21", notice: ["The notice."] } } });
 const answer = (text, extra = {}) => ({ data: { answer: text, sources: [], withheld: 0, ...extra } });
 const refused = (status, detail, headers = {}) => Object.assign(new Error(`${status}`), { response: { status, data: { detail }, headers } });
 
@@ -294,11 +295,11 @@ test("an answer that arrives after the chat closed is dropped", async () => {
   errors.mockRestore();
 });
 
-test("no connection says nothing was sent and keeps the question", async () => {
+test("no answer from the server says so and keeps the question", async () => {
   open();
   await screen.findByText("30 questions left today.");
   api.post.mockRejectedValueOnce(new Error("Network Error"));
   await ask("When is Daisy fed?");
-  await waitFor(() => expect(screen.getByTestId("assistant-refusal")).toHaveTextContent(/No connection\. Nothing was sent/));
+  await waitFor(() => expect(screen.getByTestId("assistant-refusal")).toHaveTextContent(NO_CONNECTION));
   expect(screen.getByTestId("assistant-question")).toHaveValue("When is Daisy fed?");
 });

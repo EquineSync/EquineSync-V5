@@ -57,7 +57,8 @@ test("while the read is out, the page says it is checking", async () => {
 });
 
 test("an account that may ask gets the chat under its title, with the move control", async () => {
-  page({ data: { may_ask: true, questions_left_today: 30, resets_at: "2026-12-21T05:00:00Z" } });
+  page({ data: { may_ask: true, questions_left_today: 30, resets_at: "2026-12-21T05:00:00Z",
+    permission: { given: true, version: "2026-12-21", notice: ["The notice."] } } });
   expect(await screen.findByTestId("assistant-chat")).toBeInTheDocument();
   expect(screen.getByRole("heading", { level: 1, name: CHAT_TITLE })).toBeInTheDocument();
   expect(screen.getByRole("region", { name: CHAT_TITLE })).toBe(screen.getByTestId("assistant-page"));
@@ -85,7 +86,8 @@ test("with the assistant off, the page says it is not on this account", async ()
 });
 
 test("Close Chat goes back to where the chat was opened, or to the dashboard from a link alone", async () => {
-  const yes = { data: { may_ask: true, questions_left_today: 30, resets_at: "2026-12-21T05:00:00Z" } };
+  const yes = { data: { may_ask: true, questions_left_today: 30, resets_at: "2026-12-21T05:00:00Z",
+    permission: { given: true, version: "2026-12-21", notice: ["The notice."] } } };
   const view = page(yes, ["/horses", "/assistant"]);
   fireEvent.click(await screen.findByRole("button", { name: CLOSE_CHAT_LABEL }));
   expect(screen.getByTestId("location")).toHaveTextContent("/horses");

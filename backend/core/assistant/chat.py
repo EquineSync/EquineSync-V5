@@ -23,7 +23,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import anthropic
@@ -83,6 +83,10 @@ class ProviderFailed(Exception):
     def __init__(self, message: str):
         super().__init__(message)
         self.message = message
+
+
+class NoPermission(Exception):
+    """The person's permission to send their questions to the provider is not there any more: nothing further is sent."""
 
 
 @dataclass
@@ -184,10 +188,13 @@ def _text(content) -> str:
     return "\n\n".join(block.text for block in content if getattr(block, "type", None) == "text").strip()
 
 
-async def _loop(client, turn: runner.Turn, messages: list, system: list, clean: Callable, spent: Spent) -> Answer:
+async def _loop(client, turn: runner.Turn, messages: list, system: list, clean: Callable, spent: Spent,
+                may_send: Callable[[], Awaitable[bool]]) -> Answer:
     answer = Answer(text=NO_ANSWER)
     definitions = tool_definitions()
     for _ in range(MAX_ROUNDS):
+        if not await may_send():   # asked before every request, so a withdrawal part-way stops the rest
+            raise NoPermission()
         spent.sending(input_ceiling(system, messages, definitions, spent), MAX_TOKENS)
         try:
             response = await client.messages.create(
@@ -225,17 +232,19 @@ async def _loop(client, turn: runner.Turn, messages: list, system: list, clean: 
 
 
 async def ask(app, db, reader: Mapping[str, Any], outer: Mapping[str, Any], *, question: str,
-              earlier: Sequence[Mapping[str, str]], clean: Callable, spent: Spent) -> Answer:
+              earlier: Sequence[Mapping[str, str]], clean: Callable, spent: Spent,
+              may_send: Callable[[], Awaitable[bool]]) -> Answer:
     """Ask one question as ``reader`` (their chat request's ASGI scope is ``outer``). ``spent`` is filled in as
     responses come back, and keeps the request in flight, so the caller can tell a failure that nothing can have been
-    billed for from one whose usage is unknown (counters.Spent.nothing_billed)."""
+    billed for from one whose usage is unknown (counters.Spent.nothing_billed). ``may_send`` is asked before each
+    request to the provider: once it says no, NoPermission is raised and nothing more is sent."""
     turn = runner.Turn(app, db, reader, outer)
     messages = opening_messages(earlier, question, clean)
     system = [{"type": "text", "text": SYSTEM}, {"type": "text", "text": await barn_today(db, reader.get("barn_id"))}]
     try:
         async with asyncio.timeout(QUESTION_DEADLINE_SECONDS):
             async with provider.client() as client:
-                return await _loop(client, turn, messages, system, clean, spent)
+                return await _loop(client, turn, messages, system, clean, spent, may_send)
     except TimeoutError as error:
         _failed(error)
         raise ProviderFailed(TOO_SLOW) from None

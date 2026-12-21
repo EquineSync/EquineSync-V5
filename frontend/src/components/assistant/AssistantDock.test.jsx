@@ -53,7 +53,8 @@ const answers = (result) => api.get.mockImplementation(async (path) => {
   if (result instanceof Error) throw result;
   return result;
 });
-const yes = { data: { may_ask: true, questions_left_today: 30, resets_at: "2026-12-21T05:00:00Z" } };
+const yes = { data: { may_ask: true, questions_left_today: 30, resets_at: "2026-12-21T05:00:00Z",
+  permission: { given: true, version: "2026-12-21", notice: ["The notice."] } } };
 const refused = (status, detail, headers = {}) => Object.assign(new Error(`${status}`), { response: { status, data: { detail }, headers } });
 const settle = () => act(async () => {});
 
@@ -70,7 +71,8 @@ test("the button shows when the server says the account may use the assistant, e
   expect(await screen.findByRole("button", { name: OPEN_CHAT_LABEL })).toBeInTheDocument();
   expect(api.get).toHaveBeenCalledTimes(1);
   view.unmount();
-  answers({ data: { may_ask: false, questions_left_today: 0, resets_at: "2026-12-21T05:00:00Z" } });
+  answers({ data: { may_ask: false, questions_left_today: 0, resets_at: "2026-12-21T05:00:00Z",
+    permission: { given: true, version: "2026-12-21", notice: ["The notice."] } } });
   shell();
   expect(await screen.findByRole("button", { name: OPEN_CHAT_LABEL })).toBeInTheDocument();
 });

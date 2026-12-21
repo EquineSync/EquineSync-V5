@@ -407,6 +407,8 @@ _ACCOUNT_CONSENT_EXPORT_FIELDS = (
 _ACCOUNT_TERMS_ACCEPTANCE_EXPORT_FIELDS = _ACCOUNT_CONSENT_EXPORT_FIELDS + ("prior_state",)
 # #1588: an agreement to the emergency vet Authorization Record disclaimer (core/vet_authorization_disclaimer).
 _ACCOUNT_VET_DISCLAIMER_EXPORT_FIELDS = ("version", "agreed_at", "text_sha256", "ip")
+# FD-2026-12-18-01 step 1d-2: the permission for the AI assistant (core/assistant/permission).
+_ACCOUNT_ASSISTANT_PERMISSION_EXPORT_FIELDS = ("version", "allowed_at", "withdrawn_at")
 
 
 def _export_account_fields(
@@ -439,6 +441,7 @@ def _account_export_row(user: Dict[str, Any]) -> Dict[str, Any]:
         ("terms_acceptance", _ACCOUNT_TERMS_ACCEPTANCE_EXPORT_FIELDS, ()),
         ("emergency_vet_disclaimer_full", _ACCOUNT_VET_DISCLAIMER_EXPORT_FIELDS, ()),
         ("emergency_vet_disclaimer_short", _ACCOUNT_VET_DISCLAIMER_EXPORT_FIELDS, ()),
+        ("assistant_permission", _ACCOUNT_ASSISTANT_PERMISSION_EXPORT_FIELDS, ()),
     ):
         if key not in user:
             continue
@@ -1443,6 +1446,11 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "guardian agreed for you, or you agreed to the emergency vet Authorization Record's disclaimer, the record of "
         "it: which versions, the dates, and the internet address it was agreed from. It is the evidence of the "
         "agreement: kept for at least seven years.",
+        # FD-2026-12-18-01 step 1d-2: a consent record too, the assistant_permission field of the account row
+        # (core/assistant/permission.py). The same rules hold: the later clean-up leaves it, and the line starts with
+        # "if" whatever AI_FEATURES says.
+        "If you allowed the AI assistant to send your questions to its AI provider, the record of it: which notice you "
+        "allowed, when, and when you withdrew it if you did. Kept for at least seven years.",
         # #1597: core/emergency_care_clause_records keeps each approval (name and internet address) and each saved version
         # (the name of who saved it) as written: they are the evidence of what a barn and its client agreed.
         "If you approved a barn's or a trainer's emergency veterinary care clause, for yourself or for a child, or a "

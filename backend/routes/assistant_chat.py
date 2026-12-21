@@ -20,7 +20,9 @@ In order, before anything is sent:
    Anything else is a 422. The client never sends tool calls or tool results, so it cannot write a record into the
    conversation.
 5. A key (``core.assistant.provider``): 503 without one.
-6. The young riders' names for the person's barn, then one question reserved against the person's and the barn's day
+6. The person's permission for their questions to go to the AI provider (``core.assistant.permission``), given once
+   for the account: 403 with its own code, ``permission.NEEDED_CODE``, before the names are read or a question counted.
+7. The young riders' names for the person's barn, then one question reserved against the person's and the barn's day
    (``core.assistant.counters``): 429 when either is full, with the reset time.
 
 The person is the one ``get_current_user`` resolved, with the barn their X-Active-Barn named; the tool requests carry
@@ -30,7 +32,9 @@ come back; the text is never logged.
 Step 1d adds, behind the same switch:
 
 - ``GET /api/assistant/chat/availability``: the same guard, ``asker`` and ``payer`` and the same key check, refused with
-  the same answers, then what the person may still ask today, read and never reserved;
+  the same answers, then what the person may still ask today, read and never reserved, and where their permission
+  stands, with the notice to show when it is still to be given;
+- ``POST`` and ``DELETE /api/assistant/chat/permission``: giving and withdrawing that permission (step 1d-2);
 - ``POST /api/assistant/chat/reports``: Report This Answer, the reporter's copy of the conversation and the answer
   (``Report``, core/assistant/reports), behind the same guard, ``asker`` and ``payer``;
 - ``GET /api/admin/assistant/reports`` (``build_staff_router``): those reports, for platform staff on a privileged
@@ -130,6 +134,12 @@ class Question(BaseModel):
         if self.earlier and self.earlier[0].role != "user":
             raise ValueError("The conversation must start with a question.")
         return self
+
+
+class Allowed(BaseModel):
+    """The notice the person allowed, by the version their screen showed."""
+    model_config = ConfigDict(extra="forbid")
+    version: str = Field(min_length=1, max_length=40)
 
 
 class ReportedTurn(BaseModel):
@@ -235,23 +245,63 @@ def build_router(*, db, get_current_user):
         read (the switch's 404, the guard's answers, NOT_AVAILABLE, the payment refusals with their codes, the
         read-only words, NOT_SET_UP), and otherwise ``may_ask`` with what is left of today
         (core/assistant/counters.remaining), read and never reserved. ``may_ask`` is False only when the person's or
-        the barn's day is used up."""
-        from core.assistant import counters, provider
+        the barn's day is used up. ``permission`` is apart from it: until it is given, the screen shows its notice and
+        the chat route refuses."""
+        from core.assistant import counters, permission, provider
         response.headers["Cache-Control"] = "no-store, private"
         if not provider.configured():
             raise HTTPException(503, NOT_SET_UP)
         left = await counters.remaining(db, user_id=user["id"], barn_id=user["barn_id"])   # payer's barn
         return {"may_ask": left.questions_left > 0, "questions_left_today": left.questions_left,
-                "resets_at": left.resets_at}
+                "resets_at": left.resets_at, "permission": permission.status(user)}
+
+    @router.post("/chat/permission")
+    async def allow(body: Allowed, request: Request, user=Depends(payer)):
+        """Permission given, once for the account (core/assistant/permission): whoever may ask in this barn may give it.
+        A screen that showed another version of the notice shows the current one first (409). The audit row comes
+        first, and is required: if it can't be stored the answer is 503 and nothing is allowed. An account whose
+        permission changed in between (a withdrawal on another device) is asked again (409)."""
+        from core import audit
+        from core.assistant import permission
+        if body.version != permission.VERSION:
+            raise HTTPException(409, {"code": "notice_changed", "message": permission.CHANGED})
+        if permission.given(user):   # given already, perhaps on another device: the first answer's time stands
+            return permission.status(user)
+        held = permission.record(permission.now_iso())
+        await audit.record_required(action="assistant.permission_given", user=user, request=request,
+                                    resource_type="user", resource_id=user["id"], status_code=200,
+                                    metadata={"version": permission.VERSION}, _db=db)
+        if not await permission.allow(db, user, held):
+            raise HTTPException(409, {"code": "permission_changed", "message": permission.CHANGED_ELSEWHERE})
+        return permission.status({**user, permission.FIELD: held})
+
+    @router.delete("/chat/permission")
+    async def withdraw(request: Request, user=Depends(get_current_user)):
+        """Permission withdrawn, for the account: the next question is refused, in every barn and on every device. It
+        needs neither ``asker`` nor ``payer``, so a person who may no longer ask can still withdraw. The facility guard
+        applies as it does to a question: while it refuses someone, nothing of theirs is sent either. The withdrawal is
+        written before its audit row, which can't stop it. A question being answered stops before its next request to
+        the provider."""
+        from core import audit
+        from core.assistant import permission
+        if await permission.withdraw(db, user["id"], permission.now_iso()):
+            await audit.record(action="assistant.permission_withdrawn", user=user, request=request, resource_type="user",
+                               resource_id=user["id"], outcome="success", status_code=200, _db=db)
+        return permission.status(None)
 
     @router.post("/chat")
     async def chat(body: Question, request: Request, response: Response, user=Depends(payer)):
+        from core import paywall_gate
         from core.ai_minor_names import barn_minor_names, redactor
-        from core.assistant import chat as conversation, counters, provider
+        from core.assistant import chat as conversation, counters, permission, provider
 
         response.headers["Cache-Control"] = "no-store, private"
         if not provider.configured():
             raise HTTPException(503, NOT_SET_UP)
+        needed = HTTPException(403, permission.NEEDED,
+                               headers={paywall_gate.REFUSAL_CODE_HEADER: permission.NEEDED_CODE})
+        if not permission.given(user):
+            raise needed
         clean = redactor(await barn_minor_names(db, user))
         try:
             reservation = await counters.reserve(db, user_id=user["id"], barn_id=user["barn_id"])   # payer's barn
@@ -262,9 +312,12 @@ def build_router(*, db, get_current_user):
         try:
             answer = await conversation.ask(request.app, db, user, request.scope, question=body.question,
                                             earlier=[turn.model_dump() for turn in body.earlier], clean=clean,
-                                            spent=spent)
+                                            spent=spent,
+                                            may_send=lambda: permission.still_given(db, user["id"]))
         except BaseException as error:
             await _settle(counters, db, reservation, spent)
+            if isinstance(error, conversation.NoPermission):   # withdrawn while it was being answered
+                raise needed from None
             if isinstance(error, conversation.ProviderFailed):
                 raise HTTPException(503, error.message) from None
             raise

@@ -1,5 +1,7 @@
 // The in-app AI assistant's chat: the questions and answers of one open conversation, the box to ask in, and Report
-// This Answer under each answer. Used by the side panel (AssistantPanel.jsx) and the chat's page (pages/AskStead.jsx).
+// This Answer under each answer. The box is there once the account has allowed its questions to go to the AI provider
+// (AssistantPermission.jsx asks); Withdraw Permission under it takes that back. Used by the side panel
+// (AssistantPanel.jsx) and the chat's page (pages/AskStead.jsx).
 //
 // The conversation lives in this component's memory only: nothing is written to the browser's storage, nothing is
 // queued, and it is gone when the chat closes, the page changes, or the session ends (sealRecovery clears it, so a
@@ -11,10 +13,11 @@ import { useAuth } from "../../context/AuthContext";
 import { registerRecoveryLifecycle } from "../../lib/recoveryLifecycle";
 import { fmtTime } from "../../lib/api";
 import { useAssistantAvailability } from "./AssistantAvailability";
-import { askQuestion, PLAN_PATH, refusalOf, reportAnswer } from "./assistantApi";
+import AssistantPermission from "./AssistantPermission";
+import { askQuestion, PLAN_PATH, refusalOf, reportAnswer, withdrawPermission } from "./assistantApi";
 import { earlierFor, MAX_QUESTION_CHARS, REPORT_MAX_NOTE_CHARS, reportFor, sourceLinks } from "./conversation";
 import {
-  ASK_LABEL, ASSISTANT_NAME, CANCEL_LABEL, CHOOSE_PLAN_LABEL, REPORT_ANSWER_LABEL, SEND_REPORT_LABEL,
+  ASK_LABEL, ASSISTANT_NAME, CANCEL_LABEL, CHOOSE_PLAN_LABEL, REPORT_ANSWER_LABEL, SEND_REPORT_LABEL, WITHDRAW_LABEL,
 } from "./assistantNames";
 
 export const INTRO = "Ask about your barn's feed plans and lessons. This conversation is kept only while the chat is open.";
@@ -25,6 +28,7 @@ export const WITHHELD = "Some records about young riders were left out of this a
 export const ASKING = "Asking…";
 export const DAY_USED = "Today's questions are used up.";
 export const NO_ANSWER = "No answer came back. Please try again.";
+export const ALLOWED = "You allowed your questions to go to Anthropic.";
 
 const FOCUS = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-equine-navy";
 // A button that reads as a link: underlined words, the full 44px touch height (WCAG 2.5.8 asks 24; the app uses 44).
@@ -106,14 +110,16 @@ function ReportControl({ turn, onChange }) {
   );
 }
 
-export default function AssistantChat({ autoFocus = true }) {
+export default function AssistantChat({ autoFocus = true, onClose }) {
   const { user } = useAuth() || {};
   const availability = useAssistantAvailability();
-  const { spend, dayUsed } = availability;
+  const { spend, dayUsed, decide, askAgain } = availability;
+  const toAllow = availability.status === "ready" && !availability.permission.given;
   const [turns, setTurns] = useState([]);
   const [draft, setDraft] = useState("");
   const [sending, setSending] = useState(false);
   const [refusal, setRefusal] = useState(null);
+  const [withdrawing, setWithdrawing] = useState(false);
   const inputId = useId();
   const leftId = useId();
   const input = useRef(null);
@@ -130,7 +136,10 @@ export default function AssistantChat({ autoFocus = true }) {
     const unregister = registerRecoveryLifecycle({ seal: async () => { clear(); return true; } });
     return () => { live.current = false; conversation.current += 1; if (typeof unregister === "function") unregister(); };
   }, [clear]);
-  useEffect(() => { if (autoFocus) input.current?.focus(); }, [autoFocus]);
+  useEffect(() => { if (autoFocus && !toAllow) input.current?.focus(); }, [autoFocus, toAllow]);
+
+  // A refusal is said beside the box: out of date once the notice takes the box's place, and once the box is back.
+  useEffect(() => { setRefusal(null); }, [toAllow]);
 
   const left = leftWords(availability);
   const blocked = availability.status === "ready" && !availability.mayAsk;   // today's questions are used up
@@ -138,7 +147,7 @@ export default function AssistantChat({ autoFocus = true }) {
   const ask = async (event) => {
     event?.preventDefault();
     const question = draft.trim();
-    if (!question || sending || blocked) return;
+    if (!question || sending || blocked || withdrawing) return;
     const mine = conversation.current;
     const earlier = earlierFor(turns);
     setSending(true); setRefusal(null);
@@ -156,11 +165,24 @@ export default function AssistantChat({ autoFocus = true }) {
       const why = refusalOf(error);
       setRefusal(why);
       if (why.dailyLimit) dayUsed();
+      if (why.askPermission) askAgain();   // the notice takes the box's place; the question stays for when it is back
     } finally {
       if (live.current && mine === conversation.current) {
         setSending(false);
         input.current?.focus();
       }
+    }
+  };
+  // Withdrawing while a question is being answered stops it: the server sends nothing more of it.
+  const withdraw = async () => {
+    if (withdrawing) return;
+    setWithdrawing(true); setRefusal(null);
+    try {
+      await decide(withdrawPermission);
+    } catch (error) {
+      if (live.current) setRefusal(refusalOf(error));
+    } finally {
+      if (live.current) setWithdrawing(false);
     }
   };
   const onKeyDown = (event) => {
@@ -172,7 +194,7 @@ export default function AssistantChat({ autoFocus = true }) {
     <div className="flex min-h-0 flex-1 flex-col" data-testid="assistant-chat">
       <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
         {turns.length === 0
-          ? <p className="text-sm text-equine-inkMuted" data-testid="assistant-intro">{INTRO}</p>
+          ? !toAllow && <p className="text-sm text-equine-inkMuted" data-testid="assistant-intro">{INTRO}</p>
           : (
             <ol className="flex flex-col gap-4" aria-label="Conversation">
               {turns.map((turn) => (
@@ -195,9 +217,10 @@ export default function AssistantChat({ autoFocus = true }) {
               ))}
             </ol>
           )}
+        {toAllow && <AssistantPermission onNotNow={onClose} />}
         <div aria-live="polite" className="sr-only" data-testid="assistant-status">{sending ? ASKING : ""}</div>
       </div>
-      <form onSubmit={ask} className="shrink-0 border-t border-equine-graphite/40 px-4 py-3">
+      {!toAllow && <form onSubmit={ask} className="shrink-0 border-t border-equine-graphite/40 px-4 py-3">
         {refusal && (
           <p role="alert" className="mb-2 text-sm text-equine-clay" data-testid="assistant-refusal">
             {refusal.message}
@@ -212,12 +235,20 @@ export default function AssistantChat({ autoFocus = true }) {
           aria-describedby={leftId} placeholder="Ask a question" className="input-luxe w-full" data-testid="assistant-question" />
         <div className="mt-2 flex items-center justify-between gap-3">
           <span id={leftId} className="text-sm text-equine-inkMuted" data-testid="assistant-left">{left}</span>
-          <button type="submit" disabled={sending || blocked || !draft.trim()} data-testid="assistant-ask"
+          <button type="submit" disabled={sending || blocked || withdrawing || !draft.trim()} data-testid="assistant-ask"
             className={`btn-primary text-sm ${FOCUS}`}>
             {sending ? ASKING : ASK_LABEL}
           </button>
         </div>
-      </form>
+        {availability.status === "ready" && (
+          <p className="mt-1 text-sm text-equine-inkMuted">
+            {ALLOWED}{" "}
+            <button type="button" onClick={withdraw} aria-disabled={withdrawing} data-testid="assistant-withdraw" className={LINK_BUTTON}>
+              {WITHDRAW_LABEL}
+            </button>
+          </p>
+        )}
+      </form>}
     </div>
   );
 }

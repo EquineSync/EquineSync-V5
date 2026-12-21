@@ -53,6 +53,9 @@ ROWS_HIDDEN_FROM_BARN = (
     # A request the server closed: for platform readers (the lead, 15 Dec 2026). Covers the rows already written.
     {"action": "provider_visit_request.closed"},
     {"action": "provider_service_menu.request_closed"},
+    # A person's own answer to the AI assistant's notice (core/assistant/permission): the account's, not the barn's.
+    {"action": "assistant.permission_given"},
+    {"action": "assistant.permission_withdrawn"},
 )
 
 
