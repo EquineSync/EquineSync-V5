@@ -399,6 +399,7 @@ def test_a_workspace_whose_free_period_ended_unpaid_gets_its_read_only_refusal_a
     """Past the free period's end, on a trainer's own account the gate covers: the facility guard answers the POST
     with the free period's own refusal; the availability read, a GET the guard lets through, gets the same refusal
     from the payer. Nothing counted or sent."""
+    from core import paywall_gate
     from test_free_period_gate_paths import END, SECOND, _give, _pin, _written_read_only
     from test_paywall_gate_roles import _switch
     db = isolated_app_database
@@ -408,7 +409,10 @@ def test_a_workspace_whose_free_period_ended_unpaid_gets_its_read_only_refusal_a
     _give(client, plan_tier_code="trainer_no_lesson", user_id=person["id"])
     clock.at = END + SECOND
     assert _written_read_only(_asks(client, headers))
-    assert _written_read_only(client.get(AVAILABILITY, headers=headers))
+    read = client.get(AVAILABILITY, headers=headers)
+    assert (read.status_code, read.headers.get(paywall_gate.REFUSAL_CODE_HEADER)) == (
+        403, paywall_gate.FREE_PERIOD_READ_ONLY), read.text
+    assert _written_read_only(read)
     assert counts(db) == {} and model.requests == []
 
 
@@ -1015,7 +1019,8 @@ def test_availability_is_not_found_with_the_switch_off_and_needs_a_key(client, b
     monkeypatch.setenv("AI_FEATURES", "assistant_chat")
     monkeypatch.delenv(provider.KEY_ENV)
     refused = available(client)
-    assert (refused.status_code, refused.json()["detail"]) == (503, assistant_chat.NOT_SET_UP)
+    assert refused.status_code == 503, refused.text
+    assert refused.json()["detail"] == assistant_chat.NOT_SET_UP
     assert counts(barn) == {}
 
 
@@ -1063,7 +1068,8 @@ def test_availability_refuses_as_the_chat_route_refuses(client, isolated_app_dat
     _owner, barn_id, _clock = _sign_up_barn(client, db, monkeypatch, "never-paid")
     signed_in = _member(db, barn_id, "trainer")
     for refused in (_asks(client, signed_in), client.get(AVAILABILITY, headers=signed_in)):
-        assert (refused.status_code, refused.json()["detail"]) == (403, assistant_chat.UNPAID_BARN), refused.text
+        assert refused.status_code == 403, refused.text
+        assert refused.json()["detail"] == assistant_chat.UNPAID_BARN
         assert refused.headers.get(paywall_gate.REFUSAL_CODE_HEADER) == assistant_chat.UNPAID_BARN_CODE
     assert counts(db) == {} and model.requests == []
 

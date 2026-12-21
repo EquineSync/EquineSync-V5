@@ -81,7 +81,10 @@ def test_a_report_is_stored_as_the_reporters_copy_and_spends_nothing(client, bar
                    "note": "It said three flakes."}
     assert counts(barn) == {} and model.requests == []
     blank = send(client, {**BODY, "note": "   "})
-    assert blank.status_code == 201 and "note" not in stored(barn)[-1]
+    assert blank.status_code == 201, blank.text
+    # Found by its id: the two reports share the pinned clock's time, so their order in ``stored`` is by chance.
+    second = barn[reports.COLLECTION].find_one({"id": blank.json()["id"]})
+    assert second is not None and "note" not in second
 
 
 def test_a_report_goes_with_the_barn_the_request_is_in(client, barn, model):
@@ -144,7 +147,8 @@ def test_who_may_not_ask_may_not_report(client, isolated_app_database, model, mo
     _owner, barn_id, _clock = _sign_up_barn(client, db, monkeypatch, "never-paid")
     member = _member(db, barn_id, "trainer")
     refused = client.post(URL, json=BODY, headers=member)
-    assert (refused.status_code, refused.json()["detail"]) == (403, assistant_chat.UNPAID_BARN), refused.text
+    assert refused.status_code == 403, refused.text
+    assert refused.json()["detail"] == assistant_chat.UNPAID_BARN
     assert stored(db) == []
 
 
@@ -176,6 +180,7 @@ def test_no_report_text_reaches_a_log_record(client, barn, model, caplog):
 
 def test_the_first_report_makes_the_indexes_and_a_failure_to_make_them_stops_nothing(client, barn, model,
                                                                                      monkeypatch):
+    barn[reports.COLLECTION].drop()   # with the indexes an earlier test's report made: clearing the rows leaves them
     monkeypatch.setattr(reports, "_INDEXED", set())
     assert send(client).status_code == 201
     keys = [tuple(index["key"].items()) for index in barn[reports.COLLECTION].list_indexes()]
@@ -244,6 +249,15 @@ def test_staff_page_through_the_reports_and_no_report_is_skipped_on_a_shared_tim
             break
         query = {"limit": 1, **page["next"]}
     assert seen == [rows[2]["id"], twin["id"], rows[1]["id"], rows[0]["id"]]
+
+
+@pytest.mark.parametrize("platform_role", ["super_admin", "platform_admin", "support_admin"])
+def test_each_of_the_three_staff_roles_reads_them(client, barn, model, monkeypatch, platform_role):
+    rows = _three_reports(client, barn, monkeypatch)
+    staff, _ = _staff(barn, platform_role)
+    read = client.get(STAFF_URL, headers=staff)
+    assert read.status_code == 200, read.text
+    assert [r["id"] for r in read.json()["reports"]] == [row["id"] for row in reversed(rows)]
 
 
 @pytest.mark.parametrize("platform_role,session", [(None, True), ("billing_admin", True), ("read_only_auditor", True),
