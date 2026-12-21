@@ -6,6 +6,7 @@
 const fs = require("fs");
 const path = require("path");
 const BASELINE = require("./fixedColours.baseline.json");
+const { colors } = require("../../tailwind.config.js").theme.extend;
 
 const SRC = path.resolve(__dirname, "..");
 const sources = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -15,7 +16,14 @@ const sources = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e
 });
 
 // A white card or panel, with or without a fade or a state (hover:bg-white, bg-white/80), and a six-digit hex colour.
-const FIXED = { white: /(?<![\w-])bg-white(?![A-Za-z-])/g, hex: /#[0-9A-Fa-f]{6}(?![0-9A-Za-z])/g };
+// "name" is a class using an equine colour that is not a look setting: ivory and silver (old names for ink and
+// inkMuted), card, graphite, navy and so on. They keep one colour in every look, although they read as themed.
+const FIXED_NAMES = Object.keys(colors.equine).filter((name) => !colors.equine[name].startsWith("rgb(var(--look-"));
+const FIXED = {
+  white: /(?<![\w-])bg-white(?![A-Za-z-])/g,
+  hex: /#[0-9A-Fa-f]{6}(?![0-9A-Za-z])/g,
+  name: new RegExp(`(?<![A-Za-z0-9])[a-z]+(?:-[a-z]+)*-equine-(?:${FIXED_NAMES.join("|")})(?![A-Za-z0-9])`, "g"),
+};
 
 const counts = () => Object.fromEntries(sources(SRC).map((full) => {
   const text = fs.readFileSync(full, "utf8");
@@ -28,9 +36,13 @@ test("the scan finds the app's fixed colours", () => {
   const all = counts();
   expect(Object.keys(all).length).toBeGreaterThan(50);
   expect(all["components/Logo.jsx"]).toBeDefined();
+  expect(FIXED_NAMES).toEqual(expect.arrayContaining(["ivory", "silver", "card", "graphite", "navy"]));
+  expect(FIXED_NAMES).not.toContain("ink");
+  expect("hover:text-equine-ivory border-t-equine-graphite/40 text-equine-ink bg-equine-cardinal".match(FIXED.name))
+    .toEqual(["text-equine-ivory", "border-t-equine-graphite"]);
 });
 
-test("no file has more fixed white cards or hex colours than the baseline allows, and none fewer", () => {
+test("no file has more fixed white cards, hex colours or fixed colour names than the baseline allows, and none fewer", () => {
   // Fewer is good news: lower that file's count in fixedColours.baseline.json, or remove it once it reaches nothing.
   expect(counts()).toEqual(BASELINE);
 });
