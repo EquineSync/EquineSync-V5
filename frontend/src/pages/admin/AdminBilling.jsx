@@ -548,11 +548,12 @@ function money(cents, currency) {
 // refusal that arrives then must still be shown.
 // The server runs one resync once per Idempotency-Key (backend/core/admin_action_claims.py). A key is made when a reason is
 // sent, and sent again with the same reason until the server answers for it: with a result, or with a 409, which is the
-// answer about that key (all but "still running"). A lost answer leaves the try unknown, and a later refusal before the
-// resync (the authenticator step, a sign-in, a rate limit) says nothing about it, so the key stays and the screen says so.
-// The server's own words are shown, including its notice when the resync was done and only its closing record was lost.
-const NOTHING_RAN = new Set(["audit_unavailable", "audit_context_invalid", "admin_action_store_unavailable"]);
-const EARLIER = "Your earlier try is not confirmed yet: press Read again with the same reason, and it won't run twice.";
+// answer about that key (all but "still running"). A lost answer leaves the try unknown: it keeps its key and its reason,
+// also when the account is left, and a later refusal before the resync (the authenticator step, a sign-in, a rate limit)
+// says nothing about it. The server's own words are shown, including its notice when the resync was done and only its
+// closing record was lost.
+const RAN_NOTHING = new Set(["audit_unavailable", "audit_context_invalid"]);
+const EARLIER = "Your earlier try is not confirmed yet: press Read again, and it won't run twice.";
 
 function readAgainRefusal(error, wasUnknown) {
   const status = error?.response?.status;
@@ -560,12 +561,16 @@ function readAgainRefusal(error, wasUnknown) {
   if (status === 409 && detail?.code !== "admin_action_in_progress") {
     return { over: true, unknown: false, said: adminErrorText(error, "Nothing was changed.") };
   }
-  const nothingRan = Boolean(error?.notSent) || NOTHING_RAN.has(detail?.code)
-    || (status === 502 && typeof detail === "string")  // the route's own: Stripe could not be read
+  // The runner took this key again and stopped before the write (the 502 is the route's own: Stripe could not be read).
+  // It never does that for a key whose write began, so no earlier try under it changed anything either.
+  if (RAN_NOTHING.has(detail?.code) || (status === 502 && typeof detail === "string")) {
+    return { unknown: false, said: adminErrorText(error, "Nothing was changed.") };
+  }
+  const refused = Boolean(error?.notSent) || detail?.code === "admin_action_store_unavailable"
     || (status >= 400 && status < 500 && status !== 408 && status !== 409);
-  if (!nothingRan) {
+  if (!refused) {
     return { unknown: true, said: adminErrorText(error, "The answer didn't arrive, so it isn't known yet whether the account "
-      + "was read again. Press Read again with the same reason: it won't run twice.") };
+      + "was read again. Press Read again: it won't run twice.") };
   }
   const said = privilegedSessionCode(error) === "step_up_required"
     ? `Enter your authenticator code in the box that opened, then press Read again.${wasUnknown ? "" : " Nothing was read yet."}`
@@ -593,7 +598,8 @@ function KycResync({ account, kept, onKept, onDone }) {
       onDone(account, r.data.notice ? `${said} ${r.data.notice}` : said);
     } catch (error) {
       const { over, unknown: still, said } = readAgainRefusal(error, wasUnknown);
-      onKept(account, { busy: false, notice: said, unknown: still, ...(over ? { key: null, keyFor: null } : {}) });
+      onKept(account, { busy: false, notice: said, unknown: still, ...(still ? { reason: why } : {}),
+        ...(over ? { key: null, keyFor: null } : {}) });
     }
   };
 
@@ -606,7 +612,7 @@ function KycResync({ account, kept, onKept, onDone }) {
         For an account whose Stripe update never arrived. It rewrites payout eligibility from what Stripe says now.
       </div>
       <div className="flex gap-2">
-        <input id="kyc-resync-reason" value={reason} onChange={(e) => onKept(account, { reason: e.target.value })} maxLength={2000}
+        <input id="kyc-resync-reason" value={reason} readOnly={unknown} onChange={(e) => onKept(account, { reason: e.target.value })} maxLength={2000}
                placeholder="Why (kept in the billing log)" data-testid="admin-billing-kyc-resync-reason"
                className="flex-1 border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[13px]" />
         <button type="submit" disabled={busy || reason.trim().length < 3} data-testid="admin-billing-kyc-resync-submit"
@@ -797,8 +803,8 @@ export default function AdminBilling() {
   // The same for its review form (KycReviews).
   const [reviews, setReviews] = useState({});
   // Each account's "Read again from Stripe": its form and its last result. It stays while the account is re-read or
-  // when that fails. It goes when the account or the tab is left, unless it is still running: that one's answer is kept
-  // for when the account is next opened, and no second one can be started over it.
+  // when that fails. It goes when the account or the tab is left, unless it is still running or its answer was lost: that
+  // one is kept for when the account is next opened, and no second one can be started over it.
   const [resyncs, setResyncs] = useState({});
   const onResync = useCallback((account, patch) => setResyncs((all) => (
     { ...all, [keyOf(account)]: { ...all[keyOf(account)], ...patch } })), []);
@@ -821,7 +827,7 @@ export default function AdminBilling() {
   const onReviewAnswer = useCallback((account, patch) => { onReview(account, patch); onChanged(account); }, [onReview, onChanged]);
   // Leaving an account drops what was said about an action that is over; one still open keeps its words and its key.
   const select = (account) => {
-    setResyncs((all) => (all[keyOf(selected)]?.busy ? all : { ...all, [keyOf(selected)]: undefined }));
+    setResyncs((all) => (all[keyOf(selected)]?.busy || all[keyOf(selected)]?.unknown ? all : { ...all, [keyOf(selected)]: undefined }));
     setHolds((all) => {
       const { [keyOf(selected)]: left, ...others } = all;
       if (!left || left.busy || left.unknown) return all;

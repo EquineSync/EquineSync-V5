@@ -248,12 +248,20 @@ def test_an_action_without_its_own_words_keeps_the_general_ones(pay, monkeypatch
     done = _send(pay, _key("general-done"))
     assert done.status_code == 200 and done.json()["audit_outcome_recorded"] is False, done.text
     assert "notice" not in done.json()
+    monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", original)
+    assert _failing_once(monkeypatch, claims.COLLECTION, "update_one",
+                         lambda query, update, *rest: (update.get("$set") or {}).get("state") == claims.COMPLETED) == []
+    lost = _send(pay, _key("general-unconfirmed"))
+    assert lost.status_code == 503 and lost.json()["detail"]["code"] == "admin_action_uncertain", lost.text
+    assert lost.json()["detail"]["message"] != DONE and "its confirmation was lost" in lost.json()["detail"]["message"]
 
 
 def test_an_incomplete_audit_record_keeps_its_own_words(pay, monkeypatch):
     """Trying again would not help, so it is not told to."""
     def incomplete(*args, **kwargs):
-        raise audit.AuditContextInvalid(ACTION, "synthetic")
+        refused = audit.AuditContextInvalid(ACTION, "synthetic")
+        refused.before_effect = True  # as audit.required_action refuses it
+        raise refused
     monkeypatch.setattr(audit, "required_action", incomplete)
     r = _send(pay, _key("incomplete"))
     assert r.json()["detail"]["code"] == "audit_context_invalid", r.text

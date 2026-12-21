@@ -135,7 +135,7 @@ test("a lost answer is not said to have changed nothing, and its retry sends the
   await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
   const notice = await screen.findByTestId("admin-billing-kyc-resync-notice");
   expect(notice.textContent).toBe("The answer didn't arrive, so it isn't known yet whether the account was read again. "
-    + "Press Read again with the same reason: it won't run twice.");
+    + "Press Read again: it won't run twice.");
   api.post.mockResolvedValueOnce({ data: { changed: false, previous_status: "eligible", status: "eligible" } });
   await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
@@ -151,23 +151,46 @@ test("after a lost answer, a refusal before the resync keeps the key and says th
     await waitFor(() => expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent).toBe(words));
   };
   const refused = (status, detailBody) => ({ response: { status, data: { detail: detailBody } } });
-  const earlier = "Your earlier try is not confirmed yet: press Read again with the same reason, and it won't run twice.";
-  const stepUp = refused(403, { code: "step_up_required", message: "Step up." });
+  const earlier = "Your earlier try is not confirmed yet: press Read again, and it won't run twice.";
+  const stepUp = { response: { status: 403, headers: { "x-privileged-session": "step_up_required" }, data: { detail: "Privileged session refused." } } };
   const code = "Enter your authenticator code in the box that opened, then press Read again.";
   api.post.mockReset();
   await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
   await press(stepUp, `${code} Nothing was read yet.`);
   await press(new Error("Network Error"), "The answer didn't arrive, so it isn't known yet whether the account was read again. "
-    + "Press Read again with the same reason: it won't run twice.");
+    + "Press Read again: it won't run twice.");
   await press(stepUp, `${code} ${earlier}`);
   await press(refused(429, "Too many requests."), `Too many requests. ${earlier}`);
   await press(Object.assign(new Error("The signed-in session changed in another tab."), { notSent: true }),
     `The signed-in session changed in another tab. ${earlier}`);
+  await press(refused(503, { code: "admin_action_store_unavailable", message: "The action record could not be read." }),
+    `The action record could not be read. ${earlier}`);
   await press(refused(409, { code: "admin_action_in_progress", message: "Still running." }), "Still running.");
   await press(refused(409, { code: "admin_action_unresolved", message: "It may already have run." }), "It may already have run.");
-  expect([1, 2, 3, 4, 5, 6].map(keyOf)).toEqual(Array(6).fill(keyOf(0)));
+  expect([1, 2, 3, 4, 5, 6, 7].map(keyOf)).toEqual(Array(7).fill(keyOf(0)));
   await press(stepUp, `${code} Nothing was read yet.`);  // the server answered for that key: this is a new resync
-  expect(keyOf(7)).not.toBe(keyOf(0));
+  expect(keyOf(8)).not.toBe(keyOf(0));
+});
+
+test("a lost try keeps its reason and its key when the account is left and opened again", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  api.post.mockReset();
+  api.post.mockRejectedValueOnce({ response: { status: 408, data: {} } });
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  await screen.findByText(/isn't known yet/);
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-open-u1"));
+  const reason = await screen.findByTestId("admin-billing-kyc-resync-reason");
+  await userEvent.type(reason, " again");
+  expect(reason).toHaveValue("Webhook lost");  // another reason would be another resync
+  expect(screen.getByText(/isn't known yet/)).toBeInTheDocument();
+  api.post.mockRejectedValueOnce({ response: { status: 502, data: { detail: "Stripe could not be read; nothing was changed. Try again." } } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  await waitFor(() => expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent)
+    .toBe("Stripe could not be read; nothing was changed. Try again."));  // answered: the earlier try changed nothing
+  expect(api.post.mock.calls[1][2].headers["Idempotency-Key"]).toBe(api.post.mock.calls[0][2].headers["Idempotency-Key"]);
+  await userEvent.type(reason, " again");
+  expect(reason).toHaveValue("Webhook lost again");
 });
 
 test("opening another account starts the read-again form afresh", async () => {
