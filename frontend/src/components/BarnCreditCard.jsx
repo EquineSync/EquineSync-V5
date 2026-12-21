@@ -6,8 +6,9 @@
  * FINANCE_FEATURES does not name barn_credit, and 403 to a minor account:
  * - GET /billing/my-barn-credit: the balance with the active barn, its entries, and any other barn
  *   that still holds some (credit stays with that barn after a horse is sold or moved);
- * - GET /billing/barn-credit-transfers: the barn's requests to move some of it to another person,
- *   which only the payer answers (POST /billing/barn-credit-transfers/{id}/{accept|decline}).
+ * - GET /billing/barn-credit-transfers: the barn's requests to move some of it to another person, each
+ *   naming who would receive it (recipient_name), which only the payer answers
+ *   (POST /billing/barn-credit-transfers/{id}/{accept|decline}).
  * Off or refused, the card shows nothing; while loading too. Any other failure says the credit is
  * unavailable, with a way to read it again.
  */
@@ -55,6 +56,8 @@ function TransferRow({ transfer, onAnswered, requestConfig, capture, locked }) {
   const [error, setError] = useState("");
   const gate = useRef(false);
   const amount = invoiceMoney(transfer.amount_cents || 0);
+  // Who would receive it (the lead on #1670, 7899468255): the name the server read just now, or these words without one.
+  const recipient = (typeof transfer.recipient_name === "string" && transfer.recipient_name.trim()) || "another person at this barn";
   const answer = async () => {
     if (gate.current || locked || !asking) return;
     gate.current = true;
@@ -75,12 +78,12 @@ function TransferRow({ transfer, onAnswered, requestConfig, capture, locked }) {
   const label = asking === "accept" ? "Accept" : "Decline";
   return (
     <li className="py-3 hairline" data-testid={`barn-credit-transfer-${transfer.id}`}>
-      <p className="text-equine-ink">The barn asks to move {amount} of your credit to another person at this barn.</p>
+      <p className="text-equine-ink">The barn asks to move {amount} of your credit to {recipient}.</p>
       {transfer.reason && <p className="text-sm">Reason: {transfer.reason}</p>}
       {transfer.expires_at && <p className="text-sm text-equine-inkMuted">Answer by {fmtDate(transfer.expires_at)}</p>}
       {asking ? (
         <div className="mt-2">
-          <p className="text-sm">{asking === "accept" ? `Accepting moves ${amount} of your credit. It can't be undone here.`
+          <p className="text-sm">{asking === "accept" ? `Accepting moves ${amount} of your credit to ${recipient}. It can't be undone here.`
             : "Declining keeps your credit as it is."}</p>
           <button type="button" className="btn-primary mt-2 mr-2" disabled={busy || locked} onClick={answer}>Confirm {label}</button>
           <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => { setAsking(null); setError(""); }}>Cancel</button>

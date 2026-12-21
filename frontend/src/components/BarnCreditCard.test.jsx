@@ -101,7 +101,8 @@ test("credit still held with another barn is listed with that barn's name", asyn
   expect(screen.getByTestId("barn-credit-balance")).toHaveTextContent("Your credit with this barn: $0.00");
 });
 
-const waiting = { id: "t-1", barn_id: "barn-1", payer_user_id: "payer-1", recipient_user_id: "someone", amount_cents: 700,
+const waiting = { id: "t-1", barn_id: "barn-1", payer_user_id: "payer-1", recipient_user_id: "someone",
+  recipient_name: "Jordan Guardian", amount_cents: 700,
   reason: "Split the lesson credit with your sister", status: "proposed", proposed_at: "2026-12-10T10:00:00Z",
   expires_at: "2026-12-17T10:00:00Z" };
 
@@ -110,12 +111,20 @@ test("a transfer waiting for an answer says how much, why and until when", async
   render(<BarnCreditCard />);
   const row = await screen.findByTestId("barn-credit-transfer-t-1");
   expect(within(screen.getByTestId("barn-credit-transfers")).getByText("Waiting for Your Answer")).toBeInTheDocument();
-  expect(row).toHaveTextContent("The barn asks to move $7.00 of your credit to another person at this barn.");
+  expect(row).toHaveTextContent("The barn asks to move $7.00 of your credit to Jordan Guardian.");
   expect(row).toHaveTextContent("Reason: Split the lesson credit with your sister");
   expect(row).toHaveTextContent("Answer by Dec 17, 2026");
 });
 
-test.each([["Accept", "accept", "Accepting moves $7.00 of your credit. It can't be undone here."],
+// The lead on #1670 (7899468255): the payer sees who would receive the credit; with no name, "another person at this barn".
+test.each([[null], [""]])("a transfer whose recipient has no name (%p) says another person at this barn", async (name) => {
+  serve({ transfers: [{ ...waiting, recipient_name: name }] });
+  render(<BarnCreditCard />);
+  expect(await screen.findByTestId("barn-credit-transfer-t-1")).toHaveTextContent(
+    "The barn asks to move $7.00 of your credit to another person at this barn.");
+});
+
+test.each([["Accept", "accept", "Accepting moves $7.00 of your credit to Jordan Guardian. It can't be undone here."],
            ["Decline", "decline", "Declining keeps your credit as it is."]])(
   "%s asks once more, then sends the answer with its confirmation and reads the credit again", async (label, answer, words) => {
   serve({ transfers: [waiting] });
