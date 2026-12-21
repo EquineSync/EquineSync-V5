@@ -127,6 +127,21 @@ test("a retry after the record could not be saved sends the same key, and a refu
     "When Stripe was read, this account's status stayed eligible. The account's status was refreshed from Stripe. Only its closing record couldn't be saved. It is done: don't run it again.");
 });
 
+test("a lost answer is not said to have changed nothing, and its retry sends the same key", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  api.post.mockReset();
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  const notice = await screen.findByTestId("admin-billing-kyc-resync-notice");
+  expect(notice.textContent).toBe("The answer didn't arrive, so it isn't known yet whether the account was read again. "
+    + "Press Read again with the same reason: it won't run twice.");
+  api.post.mockResolvedValueOnce({ data: { changed: false, previous_status: "eligible", status: "eligible" } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][2].headers["Idempotency-Key"]).toBe(api.post.mock.calls[0][2].headers["Idempotency-Key"]);
+});
+
 test("opening another account starts the read-again form afresh", async () => {
   const other = { id: "u2", full_name: "Sam Shoes", status: "not_started", payout_summary: {}, payouts: [], resync_enabled: true };
   await openAccount({ ...detail, resync_enabled: true });

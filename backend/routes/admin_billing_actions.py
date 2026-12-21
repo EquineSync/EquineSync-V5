@@ -2108,6 +2108,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the other resyncs
         if not finance_features.enabled(finance_features.CONNECT_RESYNC):
             raise HTTPException(404, "Not found")
+        _require_kind(kind)  # an unknown kind is refused before the runner holds a key for it
         # D-08a, decision 3 of the 17 Dec 2026 plan: a financial reconciliation, fail-closed, under a durable
         # identity (core/admin_action_claims.py). It reads Stripe and writes the account through the webhook's own
         # handler, which may tell the payee and audit a status move, so no one record proves it: once that write
@@ -2116,7 +2117,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             target = await _load_kyc_target(kind, account_id)
             if not target["row"].get("stripe_connect_account_id"):
                 raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to read.")
-            return {"intent": {**target["audit_ident"], "kind": kind}, "now": _now_iso()}
+            return {"intent": {**target["audit_ident"], "kind": kind, "reason": body.reason,
+                               "stripe_account_id": target["row"]["stripe_connect_account_id"]}, "now": _now_iso()}
 
         async def effect(attempt) -> Any:
             target = await _load_kyc_target(kind, account_id)
@@ -2124,6 +2126,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             acct = row.get("stripe_connect_account_id")
             if not acct:
                 raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to read.")
+            if acct != attempt.plan["intent"]["stripe_account_id"]:  # the intent names the account to be read
+                raise HTTPException(409, "This account's Connected Account changed after the action was recorded; "
+                                         "nothing was changed. Send it again as a new action.")
             seen = row.get("stripe_connect_updated_at")
             client = stripe_client(os.environ.get("STRIPE_API_KEY"))
             try:
@@ -2179,9 +2184,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             answer = await receipt(attempt)
             entry = answer["action"]
             await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
-            attempt.note(**attempt.plan["intent"], previous_status=entry["previous_status"],
-                         new_status=entry["new_status"], stripe_status=entry["stripe_status"], reason=body.reason,
-                         stripe_account_id=attempt.result["stripe_account_id"], billing_action_id=entry["id"])
+            attempt.note(**attempt.plan["intent"], previous_status=entry["previous_status"],  # reason, account
+                         new_status=entry["new_status"], stripe_status=entry["stripe_status"],
+                         billing_action_id=entry["id"])
             return answer
 
         return await claims.run(

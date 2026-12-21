@@ -174,8 +174,9 @@ def test_a_resync_runs_once_and_answers_the_same_again(pay):
     assert answer(again.json()) == answer(body) and again.json()["action"] == entry
     assert pay.stripe.reads == [pay.acct] and len(_ledger(pay)) == 1  # read once, written once
     ident = {"user_id": pay.target} if pay.kind == "individual" else {"practice_id": pay.target}
-    [intent] = _rows(pay, "intent")
-    assert {k: intent["metadata"][k] for k in (*ident, "kind")} == {**ident, "kind": pay.kind}
+    [intent] = _rows(pay, "intent")  # it names what is to be done, before anything is read
+    assert {k: intent["metadata"][k] for k in (*ident, "kind", "reason", "stripe_account_id")} == {
+        **ident, "kind": pay.kind, "reason": REASON, "stripe_account_id": pay.acct}
     [outcome] = _rows(pay, "outcome")
     assert outcome["outcome"] == "success" and outcome["resource_type"] == f"{pay.kind}_payout_account"
     assert {k: outcome["metadata"][k] for k in ("previous_status", "new_status", "stripe_account_id",
@@ -261,6 +262,13 @@ def test_a_refusal_from_stripe_frees_the_key(pay, error, status):
     assert _send(pay, key).status_code == 200
 
 
+def test_an_unknown_kind_is_refused_before_the_runner_holds_a_key(pay):
+    r = pay.client.post(f"/api/admin/billing/kyc/accounts/horse/{pay.target}/resync", json={"reason": REASON},
+                        headers={**pay.headers, claims.HEADER: _key("kind")})
+    assert r.status_code == 404, r.text
+    assert _claims(pay) == [] and pay.db[claims.COLLECTION].count_documents({}) == 0 and _rows(pay) == []
+
+
 def test_an_account_without_onboarding_is_refused_before_any_record(pay):
     pay.rows.update_one({"id": pay.target}, {"$unset": {"stripe_connect_account_id": ""}})
     r = _send(pay, _key("none"))
@@ -282,13 +290,31 @@ def test_a_webhook_that_lands_while_stripe_is_read_wins_and_frees_the_key(pay):
     assert _send(pay, key).status_code == 200 and pay.stripe.reads == [pay.acct, pay.acct]
 
 
+def test_an_account_moved_after_its_intent_is_refused_before_stripe_is_read(pay, monkeypatch):
+    original = AsyncIOMotorCollection.insert_one
+
+    async def move(self, doc, *args, **kwargs):  # the payee's account changes once the intent is recorded
+        done = await original(self, doc, *args, **kwargs)
+        if self.name == "audit_log" and (doc.get("metadata") or {}).get("phase") == "intent":
+            pay.rows.update_one({"id": pay.target}, {"$set": {"stripe_connect_account_id": "acct_moved"}})
+        return done
+    monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", move)
+    r = _send(pay, _key("moved"))
+    assert "changed after the action was recorded" in r.json()["detail"], r.text
+    _assert_freed(pay, r, 409)
+    assert pay.stripe.reads == []
+    [intent] = _rows(pay, "intent")
+    assert intent["metadata"]["stripe_account_id"] == pay.acct
+
+
 def test_a_write_that_stops_after_it_began_leaves_the_key_held(pay, monkeypatch):
     used = _failing_once(monkeypatch, pay.name, "update_one",
                          lambda query, update, *rest: "payout_eligibility" in (update.get("$set") or {}))
     key = _key("held")
     first = _send(pay, key)
     assert used and first.status_code == 503 and first.json()["detail"]["code"] == "admin_action_uncertain", first.text
-    assert first.json()["detail"]["message"] != DONE  # it may or may not have been applied: not "done"
+    said = first.json()["detail"]["message"]  # it may or may not have been applied: not "done"
+    assert said != DONE and "Repeat it with the same Idempotency-Key" in said, said
     again = _send(pay, key)
     assert again.status_code == 409 and again.json()["detail"]["code"] == "admin_action_unresolved", again.text
     [claim] = _claims(pay)

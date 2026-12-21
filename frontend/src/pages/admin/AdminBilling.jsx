@@ -573,7 +573,9 @@ function KycResync({ account, kept, onKept, onDone }) {
       onKept(account, { busy: false, ...(ended ? { key: null, keyFor: null } : {}),
         notice: privilegedSessionCode(error) === "step_up_required"
           ? "Enter your authenticator code in the box that opened, then press Read again. Nothing was read yet."
-          : adminErrorText(error, "Stripe could not be read. Nothing was changed.") });
+          : adminErrorText(error, ended ? "Stripe could not be read. Nothing was changed."
+            : "The answer didn't arrive, so it isn't known yet whether the account was read again. Press Read again "
+              + "with the same reason: it won't run twice.") });
     }
   };
 
