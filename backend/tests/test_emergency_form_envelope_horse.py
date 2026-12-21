@@ -4,8 +4,9 @@ is no longer current is never issued anew.
 The request names its horse (``authorization_horse_id``) and the ownership period it was made in (``owner_period``,
 core/emergency_vet_form). DocuSign Send prints one line, ``Horse: <name>``, after the agreement's own text, read from the
 horse's current name (never its id), and records the name with what the send sent. A form that names no horse, whose
-horse isn't a current horse of the barn, or whose horse has changed owners since it was requested, is refused before
-anything is claimed or posted, and staff are told to make a new request. An earlier attempt that may already have made
+horse isn't a current horse of the barn (merged away, archived, deceased or inactive), or whose horse's ownership
+period has moved on since it was requested, is refused before anything is claimed or posted, and staff are told to make
+a new request; a horse with no name that would print is refused too, until staff give it one. An earlier attempt that may already have made
 an envelope is still looked up and recorded, as with a template that isn't approved (FF-30-R001 PR A). A minor's
 copies print the horse their request names (their own rows carry no horse). Nothing changes for any other form.
 
@@ -32,8 +33,10 @@ NAMES_NO_HORSE = {"code": "authorization_form_names_no_horse",
 HORSE_GONE = {"code": "authorization_horse_not_found",
               "message": "This form's horse isn't a current horse at this barn. Make a new request."}
 OUTDATED = {"code": "authorization_form_outdated",
-            "message": "The horse has changed owners since this form was requested. Make a new request for its "
-                       "current owner."}
+            "message": "The horse's ownership record has changed since this form was requested. Make a new request "
+                       "for its current owner."}
+NO_NAME = {"code": "authorization_horse_has_no_name",
+           "message": "This horse has no name on record. Add its name, then send the form."}
 
 
 def emergency_row(rid="req-1", **extra):
@@ -55,6 +58,24 @@ async def _horse_archived(db):
     await db.horses.update_one({"id": HORSE_ID}, {"$set": {"archived_at": "2026-12-10T00:00:00+00:00"}})
 
 
+async def _horse_deceased(db):
+    await db.horses.update_one({"id": HORSE_ID}, {"$set": {"life_status": "deceased"}})
+
+
+async def _horse_status_archived(db):
+    await db.horses.update_one({"id": HORSE_ID}, {"$set": {"status": "archived"}})
+
+
+async def _horse_inactive(db):
+    await db.horses.update_one({"id": HORSE_ID}, {"$set": {"status": "inactive"}})
+
+
+def _renamed(name):
+    async def rename(db):
+        await db.horses.update_one({"id": HORSE_ID}, {"$set": {"name": name}})
+    return rename
+
+
 async def _horse_merged(db):
     await db.horses.update_one({"id": HORSE_ID}, {"$set": {"lifecycle_state": "merged",
                                                            "merged_into_horse_id": "horse-kept"}})
@@ -71,9 +92,14 @@ async def _owners_changed(db):
 
 
 STALE = {"names_no_horse": (_names_no_horse, NAMES_NO_HORSE), "horse_archived": (_horse_archived, HORSE_GONE),
+         "horse_deceased": (_horse_deceased, HORSE_GONE), "horse_status_archived": (_horse_status_archived, HORSE_GONE),
+         "horse_inactive": (_horse_inactive, HORSE_GONE),
          "horse_merged": (_horse_merged, HORSE_GONE), "horse_elsewhere": (_horse_elsewhere, HORSE_GONE),
-         "owners_changed": (_owners_changed, OUTDATED)}
-RECOVERED = ["names_no_horse", "horse_archived", "owners_changed"]
+         "owners_changed": (_owners_changed, OUTDATED),
+         # The lead's review of #2195, point 1: a name that prints as nothing.
+         "name_empty": (_renamed(""), NO_NAME), "name_spaces": (_renamed("   "), NO_NAME),
+         "name_zero_width": (_renamed("\u200b"), NO_NAME)}
+RECOVERED = ["names_no_horse", "horse_archived", "horse_deceased", "owners_changed", "name_zero_width"]
 
 
 # ------------------------------------------------------------------------------------------------ the printed line
@@ -199,6 +225,9 @@ async def unconfirmed_send(db, api, ds):  # noqa: F811
 
 @pytest.mark.parametrize("case", RECOVERED)
 def test_a_stale_forms_earlier_envelope_is_still_found_and_recorded(on_mongo, ds, case):
+    """The stale refusal doesn't stop a recovery. A control for taking the refusal away: an ordinary retry adopts the
+    earlier envelope too, so this passes without it (the lead's review of #2195, point 3). What it catches is a refusal
+    that ignores the earlier attempt and refuses outright."""
     make_stale_binding, _expected = STALE[case]
 
     async def scenario(db, api):
@@ -324,3 +353,47 @@ def test_a_minors_stale_form_whose_earlier_copy_finds_nothing_is_refused_and_cre
         assert len(ds.created) == 1 and len(ds.lookups) == 1
         assert await db.document_requests.find({}, {"_id": 0}).sort("id", 1).to_list(None) == before
     on_mongo(scenario)
+
+
+# ----------------------------------------------------- a horse that is no longer here is never bound or listed
+
+GONE = {"horse_deceased": _horse_deceased, "horse_status_archived": _horse_status_archived,
+        "horse_inactive": _horse_inactive}
+
+
+@pytest.mark.parametrize("case", sorted(GONE))
+def test_a_horse_no_longer_here_cant_be_named_on_a_new_request(on_mongo, case):
+    from fastapi import HTTPException
+
+    async def scenario(db, api):
+        await seed_horse(db)
+        bound = await vet_form.bind(db, barn_id=BARN, document_type=EMERGENCY, horse_id=HORSE_ID, owner_ids=["owner"])
+        assert bound == {vet_form.HORSE_FIELD: HORSE_ID, vet_form.PERIOD_FIELD: PERIOD}   # while it is here
+        await GONE[case](db)
+        with pytest.raises(HTTPException) as refused:
+            await vet_form.bind(db, barn_id=BARN, document_type=EMERGENCY, horse_id=HORSE_ID, owner_ids=["owner"])
+        assert refused.value.status_code == 422 and refused.value.detail == vet_form.HORSE_NOT_HERE
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("case", sorted(GONE))
+def test_a_horse_no_longer_here_isnt_listed_for_its_owner(on_mongo, case):
+    async def scenario(db, api):
+        await seed_horse(db)
+        await db.horses.insert_one({"id": "horse-two", "barn_id": BARN, "name": "Dash", "owner_id": "owner", **STAMP})
+        listed = await vet_form.owned_horses(db, barn_id=BARN, user_id="owner")
+        assert [h["id"] for h in listed] == [HORSE_ID, "horse-two"]
+        await GONE[case](db)
+        listed = await vet_form.owned_horses(db, barn_id=BARN, user_id="owner")
+        assert [h["id"] for h in listed] == ["horse-two"]
+        # Only what the review reads comes back, as before: nothing of the horse's status.
+        from core.emergency_vet_record import CHANGE
+        assert set(listed[0]) <= {"id", "name", "ownership_transfer_last_id", "ownership_transfer_last_at", CHANGE}
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("name,printed", [("Comet", "Comet"), ("  Comet  ", "Comet"), ("Comet\u200bStar", "Comet\u200bStar"),
+                                          ("7", "7"), ("", None), ("   ", None), ("\u200b", None),
+                                          ("\u200b \u2060\u00ad", None), ("\u00a0\u3000", None), (None, None)])
+def test_a_name_that_would_print_as_nothing_is_no_name(name, printed):
+    assert vet_form.printed_name({"name": name}) == printed
