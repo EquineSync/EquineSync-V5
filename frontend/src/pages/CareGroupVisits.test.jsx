@@ -307,7 +307,7 @@ describe("moving a group visit to another day", () => {
     fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
     fireEvent.change(screen.getByTestId("group-visit-reschedule-day"), { target: { value: "2026-11-27" } });
     fireEvent.click(screen.getByTestId("group-visit-reschedule-save"));
-    expect(await screen.findByRole("status")).toHaveTextContent("Saved. The provider gets the new time when you send it again.");
+    expect(await screen.findByRole("status")).toHaveTextContent("Saved. The provider gets the change when you send it again.");
   });
 
   // CI runs on UTC, where a reader's clock and the stored instant agree. The page's own offset arithmetic (fromInstant)
@@ -342,14 +342,117 @@ describe("moving a group visit to another day", () => {
       mode: "window", window_start: new Date(2026, 10, 27, 13, 0).toISOString(), window_end: new Date(2026, 10, 27, 15, 0).toISOString() } }));
   });
 
-  test("a time the visit already has is said plainly", async () => {
-    detail();
-    api.patch.mockResolvedValue({ data: { group_visit: group(), changed: false } });
+  test("saving the form as it opened sends nothing and says so", async () => {
+    detail({ signup_deadline: "2026-11-18T09:30:45+00:00", note: "Gate code at the office" });
     renderAt("/care/group-visits/cgv_1");
     fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
     fireEvent.click(screen.getByTestId("group-visit-reschedule-save"));
-    expect(await screen.findByRole("status")).toHaveTextContent("That is already the visit's time.");
-    expect(api.patch).toHaveBeenCalledWith("/care/group-visits/cgv_1", { timing: { mode: "day", day: "2026-11-20" }, expected_version: 4 });
+    expect(await screen.findByRole("status")).toHaveTextContent("Nothing was changed.");
+    expect(api.patch).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("group-visit-reschedule")).toBeNull();
+  });
+
+  // Every other field of the visit is on the same form, and only what was changed is sent.
+  const withProviders = (extra, items) => api.get.mockImplementation((url) => {
+    if (url === "/horses") return Promise.resolve({ data: [] });
+    if (url === "/care/group-visits/providers") {
+      return items ? Promise.resolve({ data: { items } }) : Promise.reject(new Error("offline"));
+    }
+    return Promise.resolve({ data: group(extra) });
+  });
+  const VETS = [{ provider_user_id: "vet-1", name: "Valley Vets" }, { provider_user_id: "vet-2", name: "Hill Vets" }];
+  const openForm = async () => {
+    renderAt("/care/group-visits/cgv_1");
+    fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
+  };
+  const fill = (field, value) => fireEvent.change(screen.getByTestId(`group-visit-reschedule-${field}`), { target: { value } });
+  const save = () => fireEvent.click(screen.getByTestId("group-visit-reschedule-save"));
+
+  test("the page and the form start from the visit's own details", async () => {
+    withProviders({ note: "Gate code at the office", signup_deadline: new Date(2026, 10, 18, 9, 30).toISOString() }, VETS);
+    await openForm();
+    expect(await screen.findByTestId("group-visit-provider-name")).toHaveTextContent("Provider: Valley Vets");
+    expect(screen.getByTestId("group-visit-note")).toHaveTextContent("Note for the provider: Gate code at the office");
+    for (const [field, value] of [["provider", "vet-1"], ["category", "vet"], ["service", "Spring vaccinations"],
+      ["location", "Wash rack"], ["deadline", "2026-11-18T09:30"], ["note", "Gate code at the office"]]) {
+      expect(screen.getByTestId(`group-visit-reschedule-${field}`)).toHaveValue(value);
+    }
+  });
+
+  test.each([
+    ["category", "farrier", { category: "farrier" }],
+    ["service", "  Autumn vaccinations ", { service: "Autumn vaccinations" }],
+    ["location", "Barn aisle", { location: "Barn aisle" }],
+    ["location", " ", { location: null }],
+    ["deadline", "2026-11-18T09:30", { signup_deadline: new Date(2026, 10, 18, 9, 30).toISOString() }],
+    ["note", "Use the back gate", { note: "Use the back gate" }],
+  ])("a changed %s is the only field sent", async (field, value, sent) => {
+    withProviders({}, VETS);
+    api.patch.mockResolvedValue({ data: { group_visit: group({ version: 5 }), changed: true } });
+    await openForm();
+    fill(field, value);
+    save();
+    expect(await screen.findByRole("status")).toHaveTextContent(/^Saved\.$/);
+    expect(api.patch).toHaveBeenCalledWith("/care/group-visits/cgv_1", { ...sent, expected_version: 4 });
+  });
+
+  test("a deadline and a note can be cleared", async () => {
+    withProviders({ signup_deadline: "2026-11-18T09:30:00+00:00", note: "Gate code" }, VETS);
+    api.patch.mockResolvedValue({ data: { group_visit: group({ version: 5 }), changed: true } });
+    await openForm();
+    fill("deadline", "");
+    fill("note", "");
+    save();
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/care/group-visits/cgv_1",
+      { signup_deadline: null, note: null, expected_version: 4 }));
+  });
+
+  test.each([
+    ["open", "Saved. The provider you asked before still has the request. Send again to withdraw it and ask the new provider."],
+    ["declined", "Saved. Send again to ask the new provider."],
+  ])("another provider on a visit whose request is %s says what sending again does", async (status, words) => {
+    withProviders({ status: "sent", request: { id: "pvr_1", status } }, VETS);
+    api.patch.mockResolvedValue({ data: { group_visit: group({ status: "sent", resend_needed: true, version: 5 }), changed: true } });
+    await openForm();
+    await screen.findAllByRole("option", { name: "Hill Vets" });
+    fill("provider", "vet-2");
+    save();
+    expect(await screen.findByRole("status")).toHaveTextContent(words);
+    expect(api.patch).toHaveBeenCalledWith("/care/group-visits/cgv_1", { provider_user_id: "vet-2", expected_version: 4 });
+  });
+
+  test("a new place never says the provider gets it, even while another change waits to be sent", async () => {
+    withProviders({ status: "sent", resend_needed: true, request: { id: "pvr_1", status: "open" } }, VETS);
+    api.patch.mockResolvedValue({ data: { group_visit: group({ status: "sent", resend_needed: true, version: 5 }), changed: true } });
+    await openForm();
+    fill("location", "Barn aisle");
+    save();
+    expect(await screen.findByRole("status")).toHaveTextContent(/^Saved\.$/);
+  });
+
+  test.each([
+    ["is no longer in the directory", [VETS[1]], "The provider on this visit (not in the directory)"],
+    ["can't be looked up", null, "The provider on this visit"],
+  ])("a provider who %s stays on the visit", async (_name, items, option) => {
+    withProviders({}, items);
+    api.patch.mockResolvedValue({ data: { group_visit: group({ version: 5 }), changed: true } });
+    await openForm();
+    expect(await screen.findByRole("option", { name: option })).toBeInTheDocument();
+    expect(screen.getByTestId("group-visit-reschedule-provider")).toHaveValue("vet-1");
+    fill("location", "Barn aisle");
+    save();
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/care/group-visits/cgv_1", { location: "Barn aisle", expected_version: 4 }));
+  });
+
+  test("another manager's new place closes the form, so it is never overwritten unseen", async () => {
+    const reads = reloadsTo({ version: 5, location: "Barn aisle" });
+    await openForm();
+    fill("service", "Autumn vaccinations");
+    untick();
+    await waitFor(() => expect(reads()).toBe(2));
+    expect(await screen.findByTestId("group-visit-moved-note")).toHaveTextContent("The visit is no longer as it was when the form opened.");
+    expect(screen.queryByTestId("group-visit-reschedule")).toBeNull();
+    expect(api.patch).not.toHaveBeenCalled();
   });
 
   test("an exact time opens at that time on the reader's clock", async () => {
@@ -359,7 +462,6 @@ describe("moving a group visit to another day", () => {
     fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
     expect(screen.getByTestId("group-visit-reschedule-mode")).toHaveValue("exact");
     expect(screen.getByLabelText("At")).toHaveValue("2026-11-20T14:30");
-    expect(screen.getByTestId("group-visit-reschedule-save")).toHaveTextContent("Save the new time");
   });
 
   // A save refused because another manager changed the visit closes the form: saving it again would replace a time
@@ -367,7 +469,7 @@ describe("moving a group visit to another day", () => {
   test("a move refused because the visit changed meanwhile closes the form, and it reopens at the new time", async () => {
     let reads = 0;
     api.get.mockImplementation((url) => {
-      if (url === "/horses") return Promise.resolve({ data: [] });
+      if (url === "/horses" || url.endsWith("/providers")) return Promise.resolve({ data: [] });
       reads += 1;
       return Promise.resolve({ data: reads === 1 ? group() : group({ timing: { mode: "day", day: "2026-11-25" }, version: 5 }) });
     });
@@ -377,15 +479,16 @@ describe("moving a group visit to another day", () => {
     fireEvent.change(screen.getByTestId("group-visit-reschedule-day"), { target: { value: "2026-11-27" } });
     fireEvent.click(screen.getByTestId("group-visit-reschedule-save"));
     expect(await screen.findByRole("alert"))
-      .toHaveTextContent("The visit was changed meanwhile. The page now shows its latest time; choose the new time again.");
+      .toHaveTextContent("The visit was changed meanwhile. The page now shows its latest details; make your change again.");
     expect(screen.queryByTestId("group-visit-reschedule")).toBeNull();
     await waitFor(() => expect(reads).toBe(2));
     fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
     expect(screen.getByTestId("group-visit-reschedule-day")).toHaveValue("2026-11-25");
     api.patch.mockResolvedValueOnce({ data: { group_visit: group({ version: 6 }), changed: true } });
+    fireEvent.change(screen.getByTestId("group-visit-reschedule-day"), { target: { value: "2026-11-27" } });
     fireEvent.click(screen.getByTestId("group-visit-reschedule-save"));
     await waitFor(() => expect(api.patch).toHaveBeenLastCalledWith("/care/group-visits/cgv_1",
-      { timing: { mode: "day", day: "2026-11-25" }, expected_version: 5 }));
+      { timing: { mode: "day", day: "2026-11-27" }, expected_version: 5 }));
   });
 
   test("any other refused move shows the server's words and keeps the chosen time to correct", async () => {
@@ -407,7 +510,7 @@ describe("moving a group visit to another day", () => {
   const reloadsTo = (later) => {
     let reads = 0;
     api.get.mockImplementation((url) => {
-      if (url === "/horses") return Promise.resolve({ data: [] });
+      if (url === "/horses" || url.endsWith("/providers")) return Promise.resolve({ data: [] });
       reads += 1;
       const roster = [{ horse_id: "h1", checked: true }];
       return Promise.resolve({ data: reads === 1 ? group({ roster }) : group({ roster, ...later }) });
@@ -440,7 +543,7 @@ describe("moving a group visit to another day", () => {
     untick();
     await waitFor(() => expect(reads()).toBe(2));
     expect(await screen.findByTestId("group-visit-moved-note"))
-      .toHaveTextContent("The visit's time is no longer the one the form opened on. Open the form again to start from its current time.");
+      .toHaveTextContent("The visit is no longer as it was when the form opened. Open the form again to start from what it says now.");
     expect(screen.queryByTestId("group-visit-reschedule")).toBeNull();
     fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
     expect(screen.getByTestId("group-visit-reschedule-day")).toHaveValue("2026-11-25");
@@ -451,7 +554,7 @@ describe("moving a group visit to another day", () => {
   test("the closed-form note keeps its own line beside another action's result", async () => {
     let reads = 0;
     api.get.mockImplementation((url) => {
-      if (url === "/horses") return Promise.resolve({ data: [] });
+      if (url === "/horses" || url.endsWith("/providers")) return Promise.resolve({ data: [] });
       reads += 1;
       const roster = [{ horse_id: "h1", checked: true }];
       return Promise.resolve({ data: reads === 1 ? group({ roster })
@@ -471,7 +574,7 @@ describe("moving a group visit to another day", () => {
     let reads = 0;
     let release;
     api.get.mockImplementation((url) => {
-      if (url === "/horses") return Promise.resolve({ data: [] });
+      if (url === "/horses" || url.endsWith("/providers")) return Promise.resolve({ data: [] });
       reads += 1;
       if (reads === 1) return Promise.resolve({ data: group() });
       return new Promise((resolve) => { release = () => resolve({ data: group({ version: 5, timing: { mode: "day", day: "2026-11-25" } }) }); });
@@ -495,7 +598,7 @@ describe("moving a group visit to another day", () => {
     const planned = { status: "sent", request: { id: "pvr_1", status: "accepted", visit_id: "pv_1" },
       visit: { id: "pv_1", state: "planned", timing: { mode: "day", day: "2026-11-20" } } };
     api.get.mockImplementation((url) => {
-      if (url === "/horses") return Promise.resolve({ data: [] });
+      if (url === "/horses" || url.endsWith("/providers")) return Promise.resolve({ data: [] });
       reads += 1;
       return Promise.resolve({ data: reads === 1 ? group({ status: "sent", request: { id: "pvr_1", status: "open" } }) : group(planned) });
     });
@@ -521,7 +624,7 @@ describe("moving a group visit to another day", () => {
     detail();
     renderAt("/care/group-visits/cgv_1");
     fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
-    fireEvent.click(screen.getByText("Keep the current time"));
+    fireEvent.click(screen.getByText("Keep it as it is"));
     expect(screen.queryByTestId("group-visit-reschedule")).toBeNull();
     expect(api.patch).not.toHaveBeenCalled();
   });
