@@ -417,7 +417,7 @@ ACTIONS: Tuple[Action, ...] = (
                    "version accepted; it never changes the document's status, and decline and revoke work as before. "
                    "Accepting means the document was received and its dates are recorded, not a clinical conclusion. "
                    "Documents uploaded before the switch read \"not reviewed\" and are not queued."),
-    Action("emergency_authorization", "FF-10", ("FF-10-R008",), "Save the owner's emergency vet authorization",
+    Action("emergency_authorization", "FF-10", ("FF-10-R008",), "Save the owner's Authorization Record",
            CURRENT,
            _r("POST /api/editor-commands/care_editor_emergency/save"),
            "safeguarding: the horse's owner only", ("horses",)),

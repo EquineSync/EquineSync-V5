@@ -61,7 +61,7 @@ function InboxWorkspace({ user, barn, view }) {
     return () => { listEpoch.current += 1; window.removeEventListener(SESSION_INVALIDATED_EVENT, invalidate); window.removeEventListener("focus", resume); document.removeEventListener("visibilitychange", resume); };
   }, [load]);
   return <div data-testid="participant-inbox">
-    <PageHeader eyebrow="Communication" title={view === "unread" ? "Unread messages" : "Messages"}
+    <PageHeader eyebrow="Communication" title={view === "unread" ? "Unread Messages" : "Messages"}
       subtitle={view === "unread" ? "Conversations with a message sent to you that you haven't opened." : "Conversations available to your account in this facility."} />
     {target.invalid ? <Card><p role="alert">This conversation link is unavailable. Return to Messages to choose a current conversation.</p><Link className="btn-secondary inline-flex min-h-11 items-center" to={view === "unread" ? "/messaging/unread" : "/messaging"}>Return to Messages</Link></Card> : <div className="grid gap-6 lg:grid-cols-[minmax(220px,1fr)_minmax(0,2fr)]">
       <Card className={target.root ? "hidden lg:block" : ""}>
@@ -73,7 +73,7 @@ function InboxWorkspace({ user, barn, view }) {
           asOf={list.unread_as_of} onMarked={() => load()} focusAfter={listHeading} settled={!["loading", "error"].includes(list.state)} />}
         {list.state === "loading" && <p role="status">Loading Messages…</p>}
         {/* FF-28-R001 Unread: on the page before any answer, so a 404 is announced; no Retry, which can't change it. */}
-        {view === "unread" && <p role="status" className="empty:hidden">{list.state === "unavailable" ? "Unread messages aren't available now. Open All messages from the menu." : ""}</p>}
+        {view === "unread" && <p role="status" className="empty:hidden">{list.state === "unavailable" ? "Unread messages aren't available now. Open All Messages from the menu." : ""}</p>}
         {list.state === "error" && <><p role="alert">{list.error}</p><button className="btn-secondary min-h-11 mt-3" onClick={() => load()}>Retry Messages</button></>}
         {list.state === "context_required" && <p>Choose an authorized facility or program using your profile menu to view its conversations. No private workspace conversations are available here.</p>}
         {list.state === "empty" && !list.items.length && <p>{view === "unread" ? "No unread conversations." : "No authorized conversations in this context yet."}</p>}
@@ -335,7 +335,7 @@ function Conversation({ root, barn, request, listView, onOpened }) {
   const allCompletedReviewed = drafts.length > 0 && drafts.every(row => row.completed_reply === true && reviewed.includes(savedIdentity(row)));
   return <Card className="min-w-0" data-testid="participant-conversation">
     <Link to={listView === "unread" ? "/messaging/unread" : "/messaging"} className="inline-flex min-h-11 items-center underline">
-      {listView === "unread" ? "Back to unread messages" : "Back to Messages"}</Link>
+      {listView === "unread" ? "Back to Unread Messages" : "Back to Messages"}</Link>
     {view.phase === "loading" && <p role="status">Checking current conversation…</p>}
     {view.phase === "error" && <><p role="alert">{view.error}</p><button className="btn-secondary min-h-11" onClick={load}>Retry conversation</button></>}
     {current && <>

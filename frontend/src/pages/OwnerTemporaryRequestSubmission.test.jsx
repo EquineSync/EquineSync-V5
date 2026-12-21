@@ -66,7 +66,7 @@ test.each(["arrangement", "staff_review"])("one explicit %s submission confirms 
     kind: "service", requested, ...dates,
     ...(mode === "arrangement" ? { instructions: "Use the east aisle." } : {}),
     afterward: mode === "arrangement" ? { mode, arrangement: "Resume the usual schedule." } : { mode },
-  }, expect.objectContaining({ _expectedUser: "o1", _expectedBarn: "b1", _expectedSessionVersion: sessionIdentity.version(), _retried: true }));
+  }, expect.objectContaining({ _expectedUser: "o1", _expectedBarn: "b1", _expectedSessionVersion: sessionIdentity.version(), _renewOnly: true }));
   await act(async () => acknowledge({ status: 201, data: receipt }));
   expect(await screen.findByText("Request confirmed in history.")).toBeInTheDocument();
   expect(screen.getByText("Pending")).toBeInTheDocument();
@@ -200,7 +200,7 @@ describe("owner care-change requests", () => {
       kind: "care_change", requested: changeText, ...dates,
       ...(mode === "arrangement" ? { instructions: "Ask the owner first." } : {}),
       afterward: mode === "arrangement" ? { mode, arrangement: "Review at the next visit." } : { mode },
-    }, expect.objectContaining({ _expectedUser: "o1", _expectedBarn: "b1", _retried: true })]]);
+    }, expect.objectContaining({ _expectedUser: "o1", _expectedBarn: "b1", _renewOnly: true })]]);
     await act(async () => acknowledge({ status: 201, data: pending }));
     expect(screen.queryByText(reviewMessage)).toBeNull();
     fireEvent.click(await screen.findByRole("button", { name: "Refresh request history" }));

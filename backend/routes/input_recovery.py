@@ -30,7 +30,8 @@ class OpenRecovery(BaseModel):
 
 class HeldSave(BaseModel):
     """#1888, the lead's ruling on 4015cd75 (item 2): the held-save exit, asked by the care-plan form's own context (the
-    one it opens its draft in), and whether to clear the held save."""
+    one it opens its draft in), and whether to clear the held save. The daily check's drawer asks it too, by its own
+    context, for the queued command its draft holds (#1700)."""
     model_config = ConfigDict(extra="forbid")
     adapter: str = Field(..., min_length=1, max_length=60)
     subject_id: Optional[str] = Field(None, max_length=200)
@@ -104,7 +105,7 @@ def build_router(*, db, get_current_user):
     async def held_save(body: HeldSave, response: Response, user=Depends(get_current_user)):
         """#1888, the lead's ruling on 4015cd75 (item 2): what is known of a held care-plan save that tells the owner
         (saved, not saved or not confirmed; the ruling on 6c169ce1), for someone who may no longer tell the owner, and,
-        with ``clear``, clearing it (core/input_recovery.held_save)."""
+        with ``clear``, clearing it (core/input_recovery.held_save). Also a daily check's held command (#1700)."""
         # A read-only barn refuses this before it runs (it is not in core/tenancy.ALLOWED_WHILE_READ_ONLY); checked
         # here as well, as for a discard, so listing it there later would still clear nothing on a read-only barn.
         await _only_a_transfer_draft(user, body.adapter)

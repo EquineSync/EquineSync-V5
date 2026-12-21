@@ -12,7 +12,7 @@ the native shells or from mobile web support.
 | Web manifest | `frontend/public/manifest.json`, linked from `frontend/public/index.html` | Name, icons (192/512, maskable), `display: standalone`, theme and background colour, `start_url: "."` |
 | Service worker | None. No registration anywhere in `frontend/src` (pinned by `backend/tests/test_web_pwa_capability_matrix.py`) | |
 | Device write queue | `frontend/src/lib/writeQueue.js` (localStorage journal) | Queued field writes while a page is open |
-| Connection state | `frontend/src/components/ConnectionBanner.jsx` | Offline notice on every page inside the main app shell (`AppShell`). Pages outside it (owner care ledger, horse transfers, the admin portal) do not show it yet |
+| Connection state | `frontend/src/components/ConnectionBanner.jsx` | Offline notice on every page inside the main app shell (`AppShell`). Signed-in pages outside it (agreeing to the terms, the Google Calendar return, the admin portal) do not show it yet |
 | Native shells | Capacitor projects; `backend/core/rf16_pwa_native_app_store_readiness.py` | Separate release evidence (FF-39-R010, FF-48) |
 
 ## Capabilities by target

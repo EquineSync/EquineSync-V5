@@ -4,6 +4,7 @@ import { redirectToLoginAfterExpiry } from "./loginReturn";
 import { GUARDIAN_MANAGED_MESSAGE } from "./guardianManaged";
 import { allowedWhilePaymentRequired } from "./paymentGatePaths";
 import { TERMS_HOLD_EVENT, isTermsHoldRefusal } from "./termsHold";
+import { invoiceDollars } from "./invoiceFinancialProjection";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 export const API = `${BACKEND_URL}/api`;
@@ -256,6 +257,9 @@ api.interceptors.response.use(
           refreshInFlight = flight;
         }
         await refreshInFlight.promise;
+        // A write with no command key (_renewOnly) is never sent again: a second send could record it twice. The
+        // session is renewed for it, and it is refused as it was, marked renewed, so its screen can ask for the press.
+        if (original._renewOnly) return Promise.reject(Object.assign(error, { renewed: true }));
         const token = tokens.getAccess();
         original.headers = { ...(original.headers || {}), Authorization: `Bearer ${token}` };
         return api(original);
@@ -333,7 +337,9 @@ export const fmtQuantity = (quantity, unit) => {
   const parts = quantityParts(quantity, unit);
   return parts.unit ? `${parts.quantity} ${parts.unit}` : parts.quantity;
 };
-export const money = (n) => `$${(Number(n) || 0).toLocaleString()}`;
+// A dollar amount, printed as an invoice prints it, cents included ("$45.00", "$1,234.50"): a catalogue price, a
+// charge or a cost reads the same here as on the bill it goes on.
+export const money = (n) => invoiceDollars(n);
 
 /** Fire-and-forget analytics event. Silently no-ops on failure. */
 export const track = (name, props = {}) => {

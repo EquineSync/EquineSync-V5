@@ -1,6 +1,7 @@
 // A free period on the Billing page: the plan reads Free until its end, and Auto-renew reads No.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import SubscriptionBilling from "./SubscriptionBilling";
 import { api } from "../lib/api";
@@ -123,4 +124,76 @@ test.each([
   await show();
   expect(screen.queryByTestId("subscription-free-until")).not.toBeInTheDocument();
   expect(screen.getByTestId("sub-auto-renew")).toHaveTextContent(words);
+});
+
+// PR F (the lead on #2136, 7882733336): what the page says about a free period is the server's answer
+// (GET /subscriptions/me's free_period_notice, from the gate and the notice rules), never a date compared here.
+const ENDING = "Your free Trainer - No Lesson Program plan ends on Mar 1, 2099, 5:00 PM UTC. Choose a plan on the Billing page before then to keep adding and changing things.";
+const ENDED = "Your free period has ended. This workspace is read-only until you choose a plan.";
+
+test("while a notice is due, the page says it in the server's words", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", account: OWN, subscription: comped("trainer_no_lesson", { current_period_end: END }),
+    free_period_notice: { state: "ending", message: ENDING } } });
+  await show();
+  expect(screen.getByTestId("subscription-free-period-ending")).toHaveTextContent(ENDING);
+  expect(screen.queryByTestId("subscription-free-period-ended")).not.toBeInTheDocument();
+});
+
+// Choose a Plan goes to where this page offers a plan: the plan grid for a barn's management, or the card of the plan a
+// person chose at sign-up on their own account (the server's plan_awaiting_payment).
+test.each([
+  ["a barn's management, to the plan grid", () => person("barn_owner"),
+    { barn_id: "barn-a", account: { scope: "barn" }, subscription: comped("starter_barn", { current_period_end: "2020-03-01T17:00:00Z" }) },
+    "subscription-plan-choice"],
+  ["a barn's management inside the app, to the store's plans", () => { mockNative = true; mockStoreBilling = true; return person("barn_owner"); },
+    { barn_id: "barn-a", account: { scope: "barn" }, subscription: comped("starter_barn", { current_period_end: "2020-03-01T17:00:00Z" }) },
+    "subscription-plan-choice"],
+  ["a person's own account, to the plan they chose", () => person("trainer"),
+    { barn_id: "acct_owner_x", account: { ...OWN, plan_awaiting_payment: "trainer_no_lesson" }, subscription: null },
+    "subscription-own-no-plan"],
+])("once the free period has ended, the gate's words and a Choose a Plan button: %s", async (_name, who, mine, target) => {
+  const scrolled = jest.fn();
+  Element.prototype.scrollIntoView = scrolled;
+  try {
+    mockUser = who();
+    serve({ mine: { ...mine, free_period_notice: { state: "ended", message: ENDED } } });
+    await show();
+    const card = screen.getByTestId("subscription-free-period-ended");
+    expect(card).toHaveTextContent(ENDED);
+    await userEvent.click(within(card).getByRole("button", { name: "Choose a Plan" }));
+    expect(scrolled).toHaveBeenCalledTimes(1);
+    expect(scrolled.mock.instances[0]).toBe(screen.getByTestId(target));
+    expect(screen.queryByTestId("subscription-free-period-ending")).not.toBeInTheDocument();
+  } finally {
+    delete Element.prototype.scrollIntoView;
+  }
+});
+
+// PR F (the lead on #2136, 20 Dec 2026): a trainer whose free period has ended is offered the plan they chose, though
+// the free period's row is still shown (the server sends plan_awaiting_payment with it only then): the page shows that
+// plan's card.
+test("a trainer whose free period has ended sees the plan they chose, and Choose a Plan goes to it", async () => {
+  const scrolled = jest.fn();
+  Element.prototype.scrollIntoView = scrolled;
+  try {
+    mockUser = person("trainer");
+    serve({ mine: { barn_id: "acct_owner_x", subscription: comped("trainer_no_lesson", { current_period_end: "2020-03-01T17:00:00Z" }),
+      account: { ...OWN, plan_awaiting_payment: "trainer_no_lesson", awaiting_trial_days: 0 },
+      free_period_notice: { state: "ended", message: ENDED } } });
+    await show();
+    expect(screen.getByTestId("subscription-own-awaiting-payment")).toHaveTextContent("Trainer - No Lesson Program is not active yet");
+    await userEvent.click(within(screen.getByTestId("subscription-free-period-ended")).getByRole("button", { name: "Choose a Plan" }));
+    expect(scrolled.mock.instances[0]).toBe(screen.getByTestId("subscription-own-no-plan"));
+  } finally {
+    delete Element.prototype.scrollIntoView;
+  }
+});
+
+test("with no notice from the server the page says nothing new", async () => {
+  mockUser = person("trainer");
+  serve({ mine: { barn_id: "acct_owner_x", account: OWN, subscription: comped("trainer_no_lesson", { current_period_end: END }) } });
+  await show();
+  expect(screen.queryByTestId("subscription-free-period-ending")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("subscription-free-period-ended")).not.toBeInTheDocument();
 });

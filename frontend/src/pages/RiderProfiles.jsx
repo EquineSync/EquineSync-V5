@@ -94,7 +94,7 @@ function Workspace({ riderId, directoryAllowed }) {
   }
   const base = `/riders/${encodeURIComponent(riderId)}`;
   return <main key={base} className="max-w-5xl mx-auto space-y-3">
-    {directoryAllowed ? <Link className="underline" to="/rider-profiles">Rider profiles</Link>
+    {directoryAllowed ? <Link className="underline" to="/rider-profiles">Rider Profiles</Link>
       : <Link className="underline" to="/my-lessons">My lessons</Link>}
     <RiderEvidenceRead {...read} path={base + "/profile"} pick={pick} label="Rider profile">{data => <>
       <ProfileContext data={data} />

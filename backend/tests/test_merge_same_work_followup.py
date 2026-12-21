@@ -557,7 +557,7 @@ def test_a_billing_only_merge_then_a_same_owner_note_stays_lapsed_for_all_reader
     editor = client.get("/api/editor-sources/care_editor_emergency", params={"subject_id": "h_main", "review": True},
                         headers=_headers("k21_owner", "horse_owner"))
     assert editor.status_code == 200, editor.text
-    assert all(item["label"] != "Emergency veterinary authorization" for item in editor.json()["review"])
+    assert all(item["label"] != "Authorization Record" for item in editor.json()["review"])
     fresh = client.put("/api/horses/h_main/emergency-authorization", headers=_headers("k21_owner", "horse_owner"),
                        json={"authorized": True, "max_amount": 190, "notes": "Current owner's fresh instruction"})
     assert fresh.status_code == 200, fresh.text

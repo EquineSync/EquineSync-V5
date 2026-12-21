@@ -225,7 +225,7 @@ def test_staff_review_afterward_is_a_valid_request(client, isolated_app_database
 
 
 @pytest.mark.parametrize("who,horse,status", [
-    (KID, "tr-h-kid", 403),       # a minor's request goes through a guardian (not built)
+    (KID, "tr-h-kid", 403),       # a minor's request isn't made from their own account
     (OUTSIDER, "tr-h1", 403),     # not the owner; no health:read
     (GROOM, "tr-h1", 403),        # staff read, but only the owner asks
     (VET, "tr-h1", 403),          # providers use their own route
@@ -429,6 +429,15 @@ def test_a_provider_the_owner_removes_stops_reading_an_approved_request(client, 
     assert read() == [rid]
 
 
+# OwnerTemporaryRequestSubmission.jsx WHY_NOT: a refused send says what the form says.
+WORDS = {
+    "minor": "A temporary request can't be made from an account for someone under 18. Ask the barn about what your "
+             "horse needs.",
+    "age_unknown": "A temporary request can't be made here, because we can't confirm your age. Ask the barn about what "
+                   "your horse needs.",
+}
+
+
 def test_someone_who_would_be_refused_is_told_why_and_offered_nothing(client, isolated_app_database, enabled,
                                                                       monkeypatch):
     db = seed(isolated_app_database)
@@ -449,7 +458,8 @@ def test_someone_who_would_be_refused_is_told_why_and_offered_nothing(client, is
     for uid, horse, why in ((KID, "tr-h-kid", "minor"), ("tr-rider", "h-tr-rider", "age_unknown"),
                             ("tr-unsaid", "h-tr-unsaid", "age_unknown"), ("tr-band", "h-tr-band", "minor")):
         assert options(client, uid, horse).json() == {"horse_id": horse, "may_ask": False, "why_not": why, **nothing}
-        assert create(client, uid, horse).status_code == 403, uid
+        refused = create(client, uid, horse)
+        assert (refused.status_code, refused.json()["detail"]) == (403, WORDS[why]), uid   # the form's own words
     # An owner with no age on record, and nothing that says they're a minor, is an adult to the server.
     assert options(client).json()["may_ask"] is True
 

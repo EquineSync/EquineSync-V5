@@ -550,7 +550,9 @@ export default function AppShell() {
       )}
 
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="glass sticky top-0 z-20 px-5 lg:px-10 py-4 flex items-center gap-2 sm:gap-4" style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}>
+        {/* z-40: above a page's own menus and bars (z-20, z-30) so its search and bell panels stay on top, and under a
+            page's drawers (z-50 and above). */}
+        <header className="glass sticky top-0 z-40 px-5 lg:px-10 py-4 flex items-center gap-2 sm:gap-4" style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}>
           {!desktop && <SheetTrigger asChild><button
             type="button"
             className="size-11 shrink-0 flex items-center justify-center -ml-2 rounded-lg hover:bg-equine-soft"
@@ -653,7 +655,7 @@ export default function AppShell() {
           {!desktop && <ProfileMenu compact />}
         </header>
 
-        <MembershipBanners user={user} />
+        <MembershipBanners user={user} pathname={location.pathname} />
         {!user?.birthdate_required && <RiderBirthdatePrompt />}
         {!user?.payment_required && <MissingAgesPrompt />}
         {/* #1587 PR 4: a guardian agrees to the Terms for each child with a login (IDENTITY_FEATURES=guardian_terms). */}
@@ -662,7 +664,9 @@ export default function AppShell() {
         {user?.choose_look && !user.payment_required && !holdsLookChoice(location.pathname) && <LookFirstChoice key={user.id} onTry={setTrying} />}
         <ConnectionBanner />
 
-        <main className="flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
+        {/* relative: an absolutely placed element inside a page (a screen-reader label, a hidden radio) stays in this
+            scrolled area; the fade leaves no transform behind to hold it (see the fade-in rules in src/index.css). */}
+        <main className="relative flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
           <Outlet />
         </main>
         {!desktop && (
@@ -699,7 +703,7 @@ export default function AppShell() {
 export const TERMS_BANNER_NONE = "Please read and agree to our Terms of Service and Privacy Policy.";
 export const TERMS_BANNER_OLDER = "We've updated our Terms of Service or Privacy Policy.";
 
-function MembershipBanners({ user }) {
+function MembershipBanners({ user, pathname }) {
   const banners = [];
   const termsState = user?.terms_status?.state;
   if (termsState === "none" || termsState === "older") {
@@ -844,7 +848,9 @@ function MembershipBanners({ user }) {
   // workspace's free period ended unpaid. Reads still work; a save is refused until a plan is chosen. The plan page is
   // role-gated (ROLE_GROUPS.subscriptionBilling, the same check as its route), so only someone who can open it is
   // offered the link; anyone else is asked to have the account owner choose one.
-  if (user?.free_period_read_only === true) {
+  // PR F (the lead on #2136, 20 Dec 2026): the plan page says these words itself, with its own Choose a Plan button, so
+  // the banner is left out there and only there; its link would point at the page already open.
+  if (user?.free_period_read_only === true && pathname !== "/billing/subscription") {
     const canChoose = canAccessRole(user, ROLE_GROUPS.subscriptionBilling);
     banners.push({
       key: "free-period",

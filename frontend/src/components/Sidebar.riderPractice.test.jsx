@@ -12,7 +12,7 @@ test("goes straight after Training Sessions, once, and only when available", () 
   expect(withRiderPractice(sections, false)).toBe(sections);
   expect(withRiderPractice(sections, null)).toBe(sections);
   expect(withRiderPractice([sections[0]], true)).toEqual([sections[0]]);
-  expect(RIDER_PRACTICE_ITEM).toEqual({ to: "/rider-practice", label: "Practice lists", icon: "clipboard" });
+  expect(RIDER_PRACTICE_ITEM).toEqual({ to: "/rider-practice", label: "Practice Lists", icon: "clipboard" });
 });
 
 test("is for the roles that can keep a list", () => {
