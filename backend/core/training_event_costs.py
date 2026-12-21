@@ -140,17 +140,24 @@ async def _entries(db, event, limit):
 
 
 async def adult_payer_riders(db, user, event_id: str) -> List[str]:
-    """Riders whose money this account may see: its own adult rider record(s),
-    or a minor it is the current event-signup guardian of. Never a minor's own login."""
+    """Riders whose money this account may see: a rider it is the current event-signup guardian of, or its own adult
+    rider record(s). Never a minor's own login. Turning 18 doesn't change who: a guardian goes on, and the rider's own
+    login waits, until the rider has taken over the billing (``rider_billing.taken_over``)."""
     te = _te()
-    from core import training_event_guardians as guardians
+    from core import rider_billing, training_event_guardians as guardians
     out = []
     for rider_id in sorted(await te._own_rider_ids(db, user)):
         rider = await te._rider(db, user, rider_id)
         student = await guardians.student_for_rider(db, user, rider)
         how = await guardians.relation(db, user, rider, student, event_id)
-        adult = guardians.band(student) == guardians.MINOR_STATUS_ADULT
-        if (adult and how in (guardians.SELF, guardians.ACCOUNT)) or (not adult and how == guardians.GUARDIAN):
+        if guardians.band(student) != guardians.MINOR_STATUS_ADULT:
+            speaks = how == guardians.GUARDIAN
+        elif await guardians.still_guarded(db, user, event_id, student) and not await rider_billing.taken_over(db, user, rider, student):
+            # The account the barn bills for an adult rider goes on seeing what it pays for, guardian or not.
+            speaks = how == guardians.ACCOUNT or await guardians.still_guarded(db, user, event_id, student, guardian_user_id=user.get("id"))
+        else:
+            speaks = how in (guardians.SELF, guardians.ACCOUNT)
+        if speaks:
             out.append(rider_id)
     return out
 

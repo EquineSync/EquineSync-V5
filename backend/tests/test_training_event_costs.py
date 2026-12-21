@@ -174,6 +174,22 @@ def test_the_guardian_sets_a_minors_budget(client, db, event):
     assert estimate(client, event, "teen_tc")["my_budgets"] == {}
 
 
+def test_a_guardian_keeps_the_estimate_and_budget_past_18_until_the_rider_takes_over_the_billing(client, db, event):
+    db.student_profiles.update_one({"id": "sp_teen_tc"}, {"$set": {"minor_status": "adult"}})
+    assert list(estimate(client, event, "guardian_tc")["parties"]) == ["r_teen"]
+    ok(budget(client, event, "guardian_tc", "tc-18-1", rider_id="r_teen", max_cents=50000))
+    teen = estimate(client, event, "teen_tc")
+    assert teen["parties"] == {} and teen["my_budgets"] == {}
+    assert budget(client, event, "teen_tc", "tc-18-2", rider_id="r_teen", max_cents=1000).status_code == 404
+
+    db.riders.update_one({"id": "r_teen"}, {"$set": {"account_user_id": "teen_tc"}})
+    assert list(estimate(client, event, "teen_tc")["parties"]) == ["r_teen"]
+    ok(budget(client, event, "teen_tc", "tc-18-3", rider_id="r_teen", max_cents=40000))
+    guardian = estimate(client, event, "guardian_tc")
+    assert guardian["parties"] == {} and guardian["my_budgets"] == {}
+    assert budget(client, event, "guardian_tc", "tc-18-4", rider_id="r_teen", max_cents=1000).status_code == 404
+
+
 @pytest.mark.parametrize("items", [[{"kind": "fuel", "amount_cents": 1, "basis": "shared"}], [{"kind": "coaching", "amount_cents": 1.5, "basis": "per_rider"}],
                                    [{"kind": "coaching", "amount_cents": -1, "basis": "per_rider"}], [{"kind": "coaching", "amount_cents": 1, "basis": "per_trip"}],
                                    [{"kind": "coaching", "amount_cents": True, "basis": "per_rider"}], "not a list"])

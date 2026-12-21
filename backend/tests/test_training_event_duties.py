@@ -401,6 +401,64 @@ def aged_out(db):
     db.student_profiles.update_one({"id": "sp_teen"}, {"$set": {"minor_status": "adult"}})
 
 
+def account_is_theirs(db):
+    """18, and the barn has made the rider's own login the account that pays for them."""
+    aged_out(db)
+    db.riders.update_one({"id": "r_teen"}, {"$set": {"account_user_id": "teen"}})
+
+
+def responsibility(db, **changes):
+    aged_out(db)
+    db.billing_responsibilities.insert_one({
+        "id": "br_teen", "barn_id": BARN, "payer_user_id": "teen", "rider_id": "r_teen", "student_profile_id": None, "horse_id": None,
+        "status": "active", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01", "effective_through": None, **changes})
+
+
+def responsibility_is_theirs(db):
+    responsibility(db)
+
+
+def responsibility_is_only_offered(db):
+    responsibility(db, status="pending", accepted_version=None)
+
+
+def responsibility_has_ended(db):
+    responsibility(db, effective_through="2026-01-31")
+
+
+def responsibility_is_for_another_rider(db):
+    responsibility(db, rider_id="r1")
+
+
+def agreement(db, **changes):
+    aged_out(db)
+    db.trainer_billing_agreements.insert_one({"id": "ta_teen", "barn_id": BARN, "program_id": "p1", "status": "active", "versions": [{
+        "version": 1, "status": "accepted", "payer_user_id": "teen", "accepted_by": "teen", "beneficiary": {"kind": "rider", "id": "r_teen"},
+        "effective_from": "2026-01-01", "effective_through": None, **changes}]})
+
+
+def agreement_is_theirs(db):
+    agreement(db)
+
+
+def agreement_is_only_offered(db):
+    agreement(db, status="pending", accepted_by=None)
+
+
+def agreement_is_for_another_rider(db):
+    agreement(db, beneficiary={"kind": "rider", "id": "r1"})
+
+
+def aged_out_scope_missing(db):
+    aged_out(db)
+    scope_missing(db)
+
+
+def aged_out_without_guardians(db):
+    aged_out(db)
+    db.guardian_links.update_many({"student_profile_id": "sp_teen"}, {"$set": {"status": "revoked"}})
+
+
 def scope_missing(db):
     db.guardian_links.update_one({"id": "gl_mum"}, {"$set": {"authority_scopes": ["LESSON_PARTICIPATION"]}})
 
@@ -418,8 +476,22 @@ BOTH = {"may_read_fee_terms": True, "may_sign": True}
     ("mum", "r_teen", None, BOTH, 200),                # a minor's guardian
     ("dad", "r_teen", None, BOTH, 200),                # and their other guardian
     ("teen", "r_teen", None, NOBODY, 403),             # the minor's own login
-    ("teen", "r_teen", aged_out, BOTH, 200),           # who signs for themselves once an adult
-    ("mum", "r_teen", aged_out, NOBODY, 403),          # when a parent no longer decides for them
+    ("mum", "r_teen", aged_out, BOTH, 200),            # turning 18 changes nothing here by itself
+    ("dad", "r_teen", aged_out, BOTH, 200),
+    ("teen", "r_teen", aged_out, NOBODY, 403),
+    ("mum", "r_teen", aged_out_scope_missing, NOBODY, 403),   # nor does it widen a guardian's authority
+    ("teen", "r_teen", account_is_theirs, BOTH, 200),         # the rider signs once they have taken over the billing
+    ("mum", "r_teen", account_is_theirs, NOBODY, 403),        # and only then does the parent stop
+    ("teen", "r_teen", responsibility_is_theirs, BOTH, 200),
+    ("mum", "r_teen", responsibility_is_theirs, NOBODY, 403),
+    ("teen", "r_teen", agreement_is_theirs, BOTH, 200),
+    ("mum", "r_teen", agreement_is_theirs, NOBODY, 403),
+    ("mum", "r_teen", responsibility_is_only_offered, BOTH, 200),       # an offer, an ended one or another rider's
+    ("mum", "r_teen", responsibility_has_ended, BOTH, 200),             # doesn't hand anything over
+    ("mum", "r_teen", responsibility_is_for_another_rider, BOTH, 200),
+    ("mum", "r_teen", agreement_is_only_offered, BOTH, 200),
+    ("mum", "r_teen", agreement_is_for_another_rider, BOTH, 200),
+    ("teen", "r_teen", aged_out_without_guardians, BOTH, 200),          # an adult with no guardian signs for themselves
     ("mum", "r_teen", scope_missing, NOBODY, 403),     # a guardian not trusted with event sign-up
     ("mum", "r_teen", link_ended, None, 404),          # a guardian whose link has ended has no rider here at all
     ("owner2_dy", "r_teen", None, None, 404),          # nor does another family
@@ -435,7 +507,7 @@ def test_the_read_says_who_may_read_and_sign_and_the_write_agrees(client, db, ev
     assert (rider_id in signed) is bool(access and access["may_sign"]) is (status == 200)
 
 
-@pytest.mark.parametrize("reader,change", [("teen", None), ("groom_dy", None), ("mum", aged_out), ("mum", scope_missing), ("mum", link_ended)])
+@pytest.mark.parametrize("reader,change", [("teen", None), ("teen", aged_out), ("groom_dy", None), ("mum", account_is_theirs), ("mum", scope_missing), ("mum", link_ended)])
 def test_the_terms_reach_only_a_reader_who_may_read_them(client, db, event, teen, reader, change):
     with_terms(client, event)
     if change:
@@ -445,9 +517,11 @@ def test_the_terms_reach_only_a_reader_who_may_read_them(client, db, event, teen
     assert TERMS not in str(view)
 
 
-@pytest.mark.parametrize("reader", ["owner_dy", "mum", "dad"])
-def test_a_reader_who_may_read_the_terms_gets_their_text_and_version(client, event, teen, reader):
+@pytest.mark.parametrize("reader,change", [("owner_dy", None), ("mum", None), ("dad", None), ("mum", aged_out), ("teen", account_is_theirs)])
+def test_a_reader_who_may_read_the_terms_gets_their_text_and_version(client, db, event, teen, reader, change):
     with_terms(client, event)
+    if change:
+        change(db)
     view = duties(client, event, reader)
     assert view["fee_terms"] == {"reference": TERMS, "version": 1} and view["fee_terms_withheld"] is False
 
@@ -487,9 +561,13 @@ def test_staff_read_the_terms_and_still_cannot_sign_them(client, event, teen):
     assert refused.status_code == 409 and code(refused) == "family_accepts_terms"
 
 
-def test_a_parent_of_a_rider_who_is_now_an_adult_cannot_withdraw_their_agreement(client, db, event, teen):
+def test_a_parent_can_withdraw_until_the_adult_rider_takes_over_the_billing(client, db, event, teen):
     with_terms(client, event)
-    ok(sign(client, event, "mum", "r_teen"))
     aged_out(db)
-    assert agree(client, event, "dy-wd-1", user="mum", rider_id="r_teen", scope="withdrawn").status_code == 403
-    ok(agree(client, event, "dy-wd-2", user="teen", rider_id="r_teen", scope="withdrawn"))
+    ok(sign(client, event, "mum", "r_teen"))
+    assert agree(client, event, "dy-wd-1", user="teen", rider_id="r_teen", scope="withdrawn").status_code == 403
+    ok(agree(client, event, "dy-wd-2", user="mum", rider_id="r_teen", scope="withdrawn"))
+    account_is_theirs(db)
+    ok(sign(client, event, "teen", "r_teen"))
+    assert agree(client, event, "dy-wd-3", user="mum", rider_id="r_teen", scope="withdrawn").status_code == 403
+    ok(agree(client, event, "dy-wd-4", user="teen", rider_id="r_teen", scope="withdrawn"))

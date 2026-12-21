@@ -31,8 +31,8 @@ test("FF-17-R009 a guardian reads the terms, confirms them, and agrees to that v
 
 test("FF-17-R009 a minor is told the terms exist, sees no text and gets no way to accept them", () => {
   open({ fee_terms: null, fee_terms_withheld: true, my_riders: { r1: NOBODY } });
-  expect(screen.getByText("This event has work-fee terms. An adult rider, or a minor’s guardian, reads and accepts them.")).toBeInTheDocument();
-  expect(screen.getByText("An adult rider agrees for themselves. A guardian agrees for a rider under 18.")).toBeInTheDocument();
+  expect(screen.getByText("This event has work-fee terms. The rider’s guardian reads and accepts them, or an adult rider who pays their own bills.")).toBeInTheDocument();
+  expect(screen.getByText("A guardian agrees for a rider until the rider is an adult who pays their own bills.")).toBeInTheDocument();
   expect(screen.queryByRole("button")).toBeNull();
   expect(screen.queryByRole("checkbox")).toBeNull();
 });

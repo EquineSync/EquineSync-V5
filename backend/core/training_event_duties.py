@@ -23,8 +23,9 @@ through Finance. Care tasks stay with Care: duties are event checklist
 items, not Care tasks.
 
 The terms' text can name an amount, so a family reads it, and signs, by the
-rule for an event's money (``training_event_costs.adult_payer_riders``): an
-adult rider for themselves, or a minor's current guardian. The family read
+rule for an event's money (``training_event_costs.adult_payer_riders``): a
+rider's current guardian until the rider is an adult who has taken over the
+billing, or an adult rider with no guardian for themselves. The family read
 says so for each of the reader's riders (``my_riders``), from the same checks
 the attendance write makes.
 """
@@ -311,8 +312,8 @@ async def record_agreement(db, user, event_id: str, body: Dict[str, Any]) -> Dic
             if rider_id not in await te._own_rider_ids(db, user):
                 raise HTTPException(404, "Rider not found")
             if rider_id not in await _signs_for(db, user, event["id"]):
-                raise HTTPException(403, "A guardian agrees to attendance and work-fee terms for a rider under 18. "
-                                         "An adult rider agrees for themselves.")
+                raise HTTPException(403, "A guardian agrees to attendance and work-fee terms for a rider until the rider "
+                                         "is an adult who pays their own bills.")
         agreements = dict(record.get("agreements") or {})
         if scope == "withdrawn":
             if any((i.get("assignee") or {}).get("rider_id") == rider_id for s in record["sections"] for i in s["items"]):

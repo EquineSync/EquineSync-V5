@@ -68,7 +68,7 @@ function RiderAttendance({ id, person, data, cancelled, write }) {
       {asks && !current && access.may_sign && <AgreeForm key={data.attendance_rule + ":" + data.fee_terms?.version} {...{ id, name, data, write }} />}
       {asks && !current && !access.may_sign && (access.may_read_fee_terms
         ? <p>{name} needs an entered or waitlisted place before you can agree.</p>
-        : <p>An adult rider agrees for themselves. A guardian agrees for a rider under 18.</p>)}
+        : <p>A guardian agrees for a rider until the rider is an adult who pays their own bills.</p>)}
       {agreement && access.may_read_fee_terms && !cancelled && (assigned
         ? <p>{name} has assigned duties. Ask the trainer to unassign them before you withdraw this agreement.</p>
         : <button type="button" className="btn-secondary" onClick={() => write("post", "/duties/attendance",
@@ -81,7 +81,7 @@ export default function EventFamilyAttendance({ data, event, roster, write }) {
   const people = Array.from(roster.values()).filter(({ id }) => data.my_agreements[id] || (data.my_riders?.[id] && data.attendance_rule !== "none"));
   return <>
     {data.fee_terms && <p>Work-fee terms · {data.fee_terms.reference} · Version {data.fee_terms.version}</p>}
-    {data.fee_terms_withheld && <p>This event has work-fee terms. An adult rider, or a minor’s guardian, reads and accepts them.</p>}
+    {data.fee_terms_withheld && <p>This event has work-fee terms. The rider’s guardian reads and accepts them, or an adult rider who pays their own bills.</p>}
     {people.length > 0 && <ul className="space-y-4">{people.map(person => <RiderAttendance key={person.id} id={person.id}
       cancelled={event.status === "cancelled"} {...{ person, data, write }} />)}</ul>}
   </>;
