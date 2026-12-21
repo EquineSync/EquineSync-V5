@@ -1,43 +1,22 @@
 // FF-39-R001/R002: once a move action is recorded, nothing it sent is left behind as an unsent draft. The page runs on
 // the real editor hooks; only the encrypted store is a stand-in, so what it last kept is what the next visit reopens.
 import React from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { InputRecoveryProvider, useInputRecovery } from "../context/InputRecoveryContext";
 import { api } from "../lib/api";
+import { emptyStore, kept, settle, writes } from "../testSupport/keptDraftStore";
 import HorseMoves from "./HorseMoves";
 
-const mockKept = new Map(), mockWrites = [];
-const mockPause = () => new Promise((done) => setTimeout(done, 5));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "trainer", role: "trainer", barn_id: "barn" } }) }));
 jest.mock("../lib/api", () => {
   const actual = jest.requireActual("../lib/api");
   return { ...actual, activeBarn: { get: () => null }, api: { get: jest.fn(), post: jest.fn() } };
 });
-jest.mock("../lib/protectedDraftJournal", () => ({
-  recoveryError: () => "Recovery unavailable",
-  ProtectedDraftSession: class {
-    constructor(options) { this.options = options; }
-    async open(context) {
-      this.id = `${context.adapter}:${context.subject_id}`; this.key = {};
-      this.options.onState({ status: "ready" });
-      const value = mockKept.get(this.id);
-      return value ? { restored: true, value: JSON.parse(value) } : { restored: false };
-    }
-    // As the real store: the newest value wins, and saving it takes time (encryption, then the device's database).
-    async write(value) { this.latest = value; mockKept.set(this.id, JSON.stringify(value)); mockWrites.push([this.id, value.pendingCreate?.state || null]); await mockPause(); }
-    async flush() { await mockPause(); return true; }
-    async synchronize() { this.record = { acknowledged: true }; return true; }
-    async complete() { mockKept.delete(this.id); return true; }
-    async discard() { mockKept.delete(this.id); return true; }
-    async seal() { this.locked = true; this.key = null; return true; }
-    async mirror() {} async retryMirror() {} state(status) { this.options.onState({ status }); }
-  },
-}));
+jest.mock("../lib/protectedDraftJournal", () => require("../testSupport/keptDraftStore").journal);
 
 let moves;
-const settle = () => act(async () => { await new Promise((done) => setTimeout(done, 50)); });
 function LeaveButton({ onLeft }) {
   const { requestLeave } = useInputRecovery();
   return <button type="button" onClick={() => requestLeave(async () => { onLeft(); return true; })}>Leave page</button>;
@@ -46,7 +25,7 @@ const show = (onLeft = () => {}) => render(<MemoryRouter><InputRecoveryProvider>
 
 beforeAll(() => { Object.defineProperty(globalThis, "crypto", { value: require("crypto").webcrypto, configurable: true }); });
 beforeEach(() => {
-  mockKept.clear(); mockWrites.length = 0; moves = [];
+  emptyStore(); moves = [];
   api.get.mockReset(); api.post.mockReset();
   api.get.mockImplementation(async (url) => ({ data: url === "/horse-moves" ? moves : url === "/horses" ? [{ id: "h1", name: "Bella" }]
     : url === "/horse-moves/trainers" ? [{ id: "t2", full_name: "Blake", current: false }]
@@ -79,6 +58,7 @@ test("after a move is started, leaving asks nothing and the next visit reopens a
   show();
   await screen.findByRole("option", { name: "Bella" });
   await settle();
+  expect(kept.size).toBe(0);
   expect(screen.getByTestId("horse-moves-kind")).toHaveValue("facility");
   expect(screen.queryByText(/restored/i)).not.toBeInTheDocument();
 });
@@ -91,8 +71,25 @@ test("after a move is agreed, its row in Moves holds no action still to check", 
   await settle(); await settle();
   expect(screen.queryByTestId("horse-moves-waiting")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /check saved action/i })).not.toBeInTheDocument();
-  expect(mockKept.get("care_editor_horse_move_action:m1") || "").not.toContain('"state":"unknown"');
-  // Once the copy says the action is settled, no later save takes it back.
-  const states = mockWrites.filter(([id]) => id.includes("horse_move_action")).map(([, state]) => state);
-  expect(states.slice(states.indexOf(null) + 1 || states.length)).not.toContain("unknown");
+  expect(kept.size).toBe(0);
+  expect(writes.map(([, state]) => state)).toEqual(["unknown"]);   // held while it was sent, and never written again
+});
+
+test("a move settled through Check saved action is cleared the same way", async () => {
+  api.post.mockRejectedValue(new Error("lost answer"));
+  const view = show();
+  await screen.findByRole("option", { name: "Bella" }); await settle();
+  await userEvent.selectOptions(screen.getByTestId("horse-moves-kind"), "trainer");
+  await userEvent.selectOptions(screen.getByTestId("horse-moves-horse"), "h1");
+  await userEvent.selectOptions(await screen.findByTestId("horse-moves-trainer").then(async (box) => { await screen.findByRole("option", { name: "Blake" }); return box; }), "t2");
+  await userEvent.click(screen.getByTestId("horse-moves-submit"));
+  const check = await screen.findByRole("button", { name: /check saved action/i });
+  const reads = api.get.getMockImplementation();
+  api.get.mockImplementation(async (url, config) => { const receipt = /editor-commands\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(url);
+    return receipt ? { data: { state: "completed", adapter: receipt[1], action: receipt[2], request_id: receipt[3], result: { id: "m1" } } } : reads(url, config); });
+  await userEvent.click(check); await settle();
+  expect(screen.getByTestId("horse-moves-horse")).toHaveValue("");
+  expect(screen.getByTestId("horse-moves-kind")).toHaveValue("facility");
+  expect(kept.size).toBe(0);
+  view.unmount();
 });
