@@ -16,7 +16,7 @@ import { Card } from "./Primitives";
 // `paidWords` says whose fee was paid when the page has two balances: the confirmation can stand on a card with no
 // title, right beside the other balance.
 export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, returnedFromPayment, onPayFee,
-  title = "Balance on your previous subscription", plansHere = true, nothingElseOwed = true,
+  title = "Previous Plan Balance", plansHere = true, nothingElseOwed = true,
   paidWords = "Your reinstatement fee is paid." }) {
   if (nativeShell) {
     if (!debt) return null;
