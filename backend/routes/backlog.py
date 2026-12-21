@@ -2161,7 +2161,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "after": _clean_doc(after),
             "metadata": metadata or {},
             "created_at": now,
-        }, session=session)
+        }, **({"session": session} if session is not None else {}))   # without one, the call is as before
 
     def _correction_record(module_key: str, existing: Dict[str, Any], entry: Optional[Dict[str, Any]], user):
         """FF-43-R004 PR 3f: the correction record of an expense correction or a dose record's correction or archive,

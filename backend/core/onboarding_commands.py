@@ -167,8 +167,9 @@ async def cas_fields(collection, key, current, fields, *, identity_field="id", s
     the caller's transaction, and the caller has run ensure_identity_index first."""
     if session is None:
         await ensure_identity_index(collection, identity_field)
+    within = {"session": session} if session is not None else {}   # without one, the calls are as before
     if current is None:
-        try: await collection.insert_one({**key, **fields}, session=session)
+        try: await collection.insert_one({**key, **fields}, **within)
         except DuplicateKeyError as error: raise FieldConflict() from error
     else:
         expected = {**key, **current}
@@ -176,7 +177,7 @@ async def cas_fields(collection, key, current, fields, *, identity_field="id", s
         # legacy writer adds one. Existing fields use exact-value predicates.
         for field in fields:
             if field not in current: expected[field] = {"$exists": False}
-        result = await collection.update_one(expected, {"$set": fields}, session=session)
+        result = await collection.update_one(expected, {"$set": fields}, **within)
         matched = result.matched_count
         if matched == 0: raise FieldConflict()
         if matched != 1: raise HTTPException(409, "The setup source changed while saving.")

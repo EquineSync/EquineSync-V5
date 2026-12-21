@@ -21,8 +21,9 @@ One act is recorded under one kind, but two kinds may name one type of record: a
 (``dose``, dose C). A reader of what corrected a completion goes by the target, not the kind (the lead, #2165).
 
 ``audit_action_id`` names the audit row of the correction: for a kind with one audit row, that row's own id (a
-message, a care-task outcome); for a kind written under ``core.audit.required_action`` (a barn age, a date of birth),
-the action id its intent and outcome rows both carry (``metadata.action_id``).
+message, a care-task outcome; an expense or a dose in the backlog's routes, its ``backlog_audit_events`` row); for a
+kind written under ``core.audit.required_action`` (a barn age, a date of birth), the action id its intent and outcome
+rows both carry (``metadata.action_id``).
 
 A reason is required, except for a message, whose author may leave it out today. The operator comes from the
 signed-in user, and the authority and the person acted for are checked as an audit context is (core.audit,
@@ -45,7 +46,8 @@ messages and task completions their records (by ``target.barn_id``; ``CORRECTED_
 moves), and with its tagged riders and accounts theirs (by ``target.id``; ``TAGGED_TARGETS``, PR 3e). A message
 correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b), and so do a care-task outcome's
 (core/care_task_outcomes.py, PR 3c), a rider's barn age, on the barn's route and support's rider route
-(core/barn_age_corrections.py, PR 3d), and an account's date of birth (core/birthdate_corrections.py, PR 3e); no other
+(core/barn_age_corrections.py, PR 3d), an account's date of birth (core/birthdate_corrections.py, PR 3e), and an
+expense's correction and a Health Care Logs dose record's correction or archive (routes/backlog.py, PR 3f); no other
 kind does yet.
 """
 from __future__ import annotations
