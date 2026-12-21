@@ -87,10 +87,12 @@ async def record(engine, task_id, body, user, tenant_id, *, review=None):
     completion['turnout_event_id'] = event_id
     prior = await db.task_completions.find_one({'task_id': task_id, 'tenant_id': tenant_id, 'barn_id': barn_id, 'client_completion_id': body.client_completion_id}, {'_id': 0, 'id': 1})
     from core import turnout_exceptions  # FF-09-R004: each horse's result is checked, an approved member's report
+    held_ids = []
     if not prior and turnout_exceptions.enabled():  # too (it carries the member's payload_actual); a retry replays
         contact = await turnout_exceptions.check(db, barn_id, source, body)
         if contact is not None:
             completion['turnout_contact'] = contact
+        held_ids = turnout_exceptions.held_horse_ids(body)
     prepared_evidence = [] if prior else await attachments.prepare_turnout_references(db, user, task_id, body.evidence_attachments)
     evidence_rows = []
     for media in completion['media_ids']:
@@ -189,6 +191,7 @@ async def record(engine, task_id, body, user, tenant_id, *, review=None):
         snapshot = {'outcome': body.outcome, 'completion_id': completion['id'], 'notes': body.notes, 'completed_at': completion.get('completed_at'), 'media_ids': completion['media_ids'], 'evidence_attachment_count': len(body.evidence_attachments)}
         if superseded: snapshot['community_reports_superseded'] = superseded
         if review: snapshot['community_report_approved'] = report['id']
+        if held_ids: snapshot[turnout_exceptions.HELD_FIELD] = held_ids  # FF-09-R004: read per horse by owners
         await db.task_events.insert_one(event(task, user, event_id, timestamp, 'task.skipped' if new_status == 'skipped' else 'task.completed', snapshot), session=session)
         recorded = {**task, **values}
         if current_reports: recorded.pop('community_review_state', None); recorded.pop('community_report_id', None)

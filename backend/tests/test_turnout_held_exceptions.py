@@ -6,6 +6,7 @@ outcome matching what happened. A held horse is never moved, and the standing pl
 manager can be kept on the record while Need help is off. Real MongoDB; no providers.
 """
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -60,7 +61,8 @@ def command(task, results, outcome, *, ccid="held-turnout-command", contact=None
 
 
 def client_for(app):
-    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
+    # A crash answers 500 here, as it would to a person, so a test fails at its own check rather than inside the client.
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app, raise_app_exceptions=False), base_url="http://test")
 
 
 def test_juniper_held_inside_for_missing_gear_after_a_direct_manager_contact(_require_mongo, monkeypatch):
@@ -367,3 +369,103 @@ def test_a_private_turnout_draft_with_a_malformed_hold_or_contact_is_refused(cha
     with pytest.raises(HTTPException) as refused:
         recovery_turnout.validate_payload("engine_turnout", {"form": form})
     assert refused.value.status_code == 422
+
+
+# The lead's review, item 1: a held horse is never told to its owner as turned out.
+OWNERS = {"juniper": "owner-j", "willow": "owner-w"}
+
+
+async def owners_and_their_week(db):
+    """Each horse's owner, four earlier turnouts both horses made, and a dose today for each, so the digest has a
+    section to add the day's recorded care to."""
+    now = datetime.now(timezone.utc)
+
+    def event(event_id, category, horses, at, title):
+        return {"id": event_id, "tenant_id": "default", "barn_id": "barn", "event_type": "task.completed",
+                "category": category, "task_id": event_id, "subject_horse_ids": horses, "occurred_at": at.isoformat(),
+                "payload_snapshot": {"outcome": "done", "title": title}}
+    for horse, owner in OWNERS.items():
+        await db.horses.update_one({"id": horse}, {"$set": {"owner_id": owner}})
+        await db.users.insert_one({"id": owner, "barn_id": "barn", "home_barn_id": "barn", "role": "horse_owner",
+                                   "full_name": owner})
+        await db.task_events.insert_one(event(f"dose-{horse}", "medication", [horse], now - timedelta(hours=1),
+                                              "Morning dose"))
+    for day in range(2, 6):
+        await db.task_events.insert_one(event(f"earlier-{day}", "turnout_out", ["juniper", "willow"],
+                                              now - timedelta(days=day), "Morning turnout"))
+
+
+async def juniper_held_willow_moved(db):
+    _, task, app = await fixture(db, horses=("juniper", "willow"))
+    await owners_and_their_week(db)
+    async with client_for(app) as client:
+        response = await client.post("/api/tasks/turnout/complete", json=command(task, [HELD, MOVED], "partial"))
+    assert response.status_code == 200, response.text
+
+
+def test_the_event_keeps_which_horses_were_held_inside(_require_mongo, monkeypatch):
+    """Events are written once: the held horses are kept on the event when it is written, or never."""
+    monkeypatch.setenv(SWITCH, "1")
+
+    async def check(db):
+        await juniper_held_willow_moved(db)
+        event = await db.task_events.find_one({"task_id": "turnout"}, {"_id": 0})
+        assert event["event_type"] == "task.completed"
+        assert event["payload_snapshot"].get("turnout_held_horse_ids") == ["juniper"]
+    run(check)
+
+
+def test_the_held_horse_s_owner_reads_the_turnout_as_skipped_and_the_moved_horse_s_owner_as_done(
+        _require_mongo, monkeypatch):
+    """The daily digest's "Also recorded today" and the weekly line read the turnout per horse."""
+    monkeypatch.setenv(SWITCH, "1")
+
+    async def check(db):
+        from owner_digest import build_digest_for_owner
+        await juniper_held_willow_moved(db)
+        juniper = " ".join((await build_digest_for_owner(db, "owner-j"))["sections"][0]["lines"])
+        willow = " ".join((await build_digest_for_owner(db, "owner-w"))["sections"][0]["lines"])
+        assert "turnout (1, 1 skipped or refused)" in juniper, juniper
+        assert "stayed steady" not in juniper, juniper
+        assert "turnout (1)" in willow and "skipped" not in willow, willow
+        assert "Turnout routines for Willow have stayed steady this week." in willow, willow
+    run(check)
+
+
+def test_each_owner_s_timeline_reads_the_turnout_for_their_horse_and_never_lists_the_held_horses(
+        _require_mongo, monkeypatch):
+    monkeypatch.setenv(SWITCH, "1")
+
+    async def check(db):
+        await juniper_held_willow_moved(db)
+        expected = {"juniper": ("task.skipped", "skipped"), "willow": ("task.completed", "done")}
+        for horse, owner in OWNERS.items():
+            reader = await db.users.find_one({"id": owner}, {"_id": 0})
+            app = FastAPI()
+
+            async def actor(reader=reader):
+                return reader
+            app.include_router(task_router(db=db, get_current_user=actor), prefix="/api")
+            async with client_for(app) as client:
+                response = await client.get(f"/api/horses/{horse}/timeline", params={"owner_view": "true"})
+            assert response.status_code == 200, response.text
+            turnout = [item for item in response.json()["items"] if item.get("task_id") == "turnout"]
+            assert len(turnout) == 1, (horse, turnout)
+            assert (turnout[0]["event_type"], turnout[0]["payload_snapshot"].get("outcome")) == expected[horse]
+            assert "turnout_held_horse_ids" not in turnout[0]["payload_snapshot"], horse
+    run(check)
+
+
+def test_a_turnout_read_for_one_horse_never_passes_on_the_list_of_held_horses():
+    """The owner view's allowlist drops unknown snapshot fields too; this pins the reader's own rule."""
+    from core import turnout_exceptions
+    event = {"event_type": "task.completed", "category": "turnout_out", "subject_horse_ids": ["juniper", "willow"],
+             "payload_snapshot": {"outcome": "partial", "completion_id": "c1", "turnout_held_horse_ids": ["juniper"]}}
+    for horse, kind, outcome in (("juniper", "task.skipped", "skipped"), ("willow", "task.completed", "done")):
+        read = turnout_exceptions.for_horse(event, horse)
+        assert (read["event_type"], read["payload_snapshot"]["outcome"]) == (kind, outcome)
+        assert "turnout_held_horse_ids" not in read["payload_snapshot"], horse
+        assert read["payload_snapshot"]["completion_id"] == "c1"
+    assert event["payload_snapshot"]["turnout_held_horse_ids"] == ["juniper"], "the stored event is not changed"
+    plain = {"event_type": "task.completed", "payload_snapshot": {"outcome": "done"}}
+    assert turnout_exceptions.for_horse(plain, "juniper") is plain

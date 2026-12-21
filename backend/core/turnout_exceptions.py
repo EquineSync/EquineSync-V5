@@ -43,6 +43,9 @@ EXPLANATION = ("determination", "action_taken", "reason")
 RESULT_FIELDS = frozenset({"horse_id", "moved", "gear_outcome", "held", "held_reason"})
 CONTACT_FIELDS = frozenset({"method", "contacted_name", "contacted_at", "outcome"})
 FUTURE_TOLERANCE = timedelta(minutes=5)
+# The horses a record held inside, kept on its task event when it is written (events are never rewritten), so a
+# reader can tell each horse what happened to it (the lead, 7899669678 item 1).
+HELD_FIELD = "turnout_held_horse_ids"
 OUTCOME_LIMIT = 1000
 NAME_LIMIT = 120
 EXPLANATION_LIMIT = 1500
@@ -159,3 +162,25 @@ async def check(db, barn_id: str, task: Dict[str, Any], body, *, now: Optional[d
     if expected == "done":
         _refuse(CONTACT_HELD)
     return _contact(actual["manager_contact"], now or datetime.now(timezone.utc))
+
+
+def held_horse_ids(body) -> List[str]:
+    """The horses a checked record held inside, in the order sent."""
+    rows = (body.payload_actual or {}).get("horse_results") or []
+    return [row["horse_id"] for row in rows if isinstance(row, dict) and row.get("held") is True]
+
+
+def for_horse(event: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
+    """A task event as it reads for one of its horses. On a turnout record that held horses inside, a held horse reads
+    it as skipped and a horse that moved as done; the list of held horses is never passed on, so no reader learns
+    another horse's id from it. Any other event is returned as it is."""
+    snap = event.get("payload_snapshot")
+    if not isinstance(snap, dict) or HELD_FIELD not in snap:
+        return event
+    held = snap.get(HELD_FIELD) if isinstance(snap.get(HELD_FIELD), list) else []
+    shown = {key: value for key, value in snap.items() if key != HELD_FIELD}
+    if event.get("event_type") == "task.completed":
+        if horse_id in held:
+            return {**event, "event_type": "task.skipped", "payload_snapshot": {**shown, "outcome": "skipped"}}
+        return {**event, "payload_snapshot": {**shown, "outcome": "done"}}
+    return {**event, "payload_snapshot": shown}
