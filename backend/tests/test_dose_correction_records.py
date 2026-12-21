@@ -46,6 +46,35 @@ def _audit_rows(db, record_id, action):
     return list(db.backlog_audit_events.find({"record_id": record_id, "action": action}, {"_id": 0}))
 
 
+def _sessions_given(monkeypatch):
+    """The session each cas_fields call is given (None: none), still running the real one."""
+    from core import onboarding_commands
+    given = []
+    real = onboarding_commands.cas_fields
+
+    async def spy(*args, **kwargs):
+        given.append(kwargs.get("session"))
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(onboarding_commands, "cas_fields", spy)
+    return given
+
+
+def _commit_then_lose_the_answer(monkeypatch):
+    """The first commit is applied, then its answer is lost, as the driver reports it; later commits are as they are."""
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+    real = AsyncIOMotorClientSession.commit_transaction
+    lost = []
+
+    async def commit(session):
+        await real(session)
+        if not lost:
+            lost.append(True)
+            error = OperationFailure("synthetic: the commit's answer was lost", code=91)
+            error._add_error_label("UnknownTransactionCommitResult")
+            raise error
+    monkeypatch.setattr(AsyncIOMotorClientSession, "commit_transaction", commit)
+
+
 def _answered(send):
     try:
         answer = send()
@@ -63,6 +92,7 @@ def test_a_dose_correction_writes_its_record_only_with_both_switches_on(switches
     db, people = barn
     record_id = _seed(db)
     _switch(monkeypatch, switches)
+    given = _sessions_given(monkeypatch)
     answer = _patch(client, people["groom"], record_id, _edit(), reason=REASON)
     assert answer.status_code == 200, answer.text
     assert _stored(db, record_id)["data"]["dosage"] == "2 g"
@@ -70,7 +100,9 @@ def test_a_dose_correction_writes_its_record_only_with_both_switches_on(switches
     found = _records(db)
     if not _both_on(switches):
         assert found == [] and "correction_record" not in row["metadata"]
+        assert given == [None]   # as before: no session, no transaction
         return
+    assert len(given) == 1 and given[0] is not None
     (record,) = found
     assert record["audit_action_id"] == row["id"]
     assert row["metadata"]["correction_record"] == {"id": record["id"], "fields": ["dosage"]}
@@ -167,3 +199,19 @@ def test_a_correction_the_rule_refuses_writes_nothing(client, barn, monkeypatch)
     _switch(monkeypatch, f"audit_context,{KIND}")
     assert _patch(client, people["other_groom"], record_id, _edit(), reason=REASON).status_code == 403
     assert _stored(db, record_id)["data"]["dosage"] == "1 g" and _records(db) == []
+
+
+def test_a_resend_after_a_commit_whose_answer_was_lost_finds_the_correction_made_and_writes_no_second_record(
+        client, barn, monkeypatch):
+    """No retry key (point 4). The same change sent again finds it already made: nothing changes, so nothing is
+    written, and the answer is the record as stored, the correction in it."""
+    db, people = barn
+    record_id = _seed(db)
+    _switch(monkeypatch, f"audit_context,{KIND}")
+    _commit_then_lose_the_answer(monkeypatch)
+    first = _answered(lambda: _patch(client, people["groom"], record_id, _edit(), reason=REASON))
+    assert first == (503, dose_corrections.UNCONFIRMED)
+    again = _patch(client, people["groom"], record_id, _edit(), reason=REASON)
+    assert again.status_code == 200
+    assert again.json()["data"]["dosage"] == "2 g" and len(again.json()["corrections"]) == 1
+    assert len(_records(db)) == 1

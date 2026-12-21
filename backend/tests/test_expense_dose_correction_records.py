@@ -126,20 +126,76 @@ def test_a_dose_correction_by_someone_who_neither_manages_nor_recorded_it_names_
 
 # --- what allowed an expense correction (answer 7) -----------------------------------------------------------------
 
+def _people_and_delegations(db, capability):
+    """Two current delegators and one who left; delegations to the groom, one of each way a row can fail to count, and
+    two that count (``dlg_b`` first by id)."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    current = {"barn_id": BARN, "account_status": "active", "role_status": "active"}
+    people = [{"id": "mgr-1", "role": "barn_manager", **current}, {"id": "mgr-2", "role": "barn_manager", **current},
+              {"id": "gone-1", "role": "barn_manager", **current, "account_status": "closed"},
+              {"id": "groom-1", "role": "groom", **current}]
+
+    def row(dlg_id, **over):
+        return {"id": dlg_id, "barn_id": BARN, "from_user_id": "mgr-1", "to_user_id": "groom-1", "status": "active",
+                "capabilities": [capability], "starts_at": (now - timedelta(hours=1)).isoformat(),
+                "ends_at": (now + timedelta(days=1)).isoformat(), **over}
+    rows = [row("dlg_a_ended", status="ended"),
+            row("dlg_a_future", starts_at=(now + timedelta(hours=1)).isoformat()),
+            row("dlg_a_expired", ends_at=(now - timedelta(minutes=1)).isoformat()),
+            row("dlg_a_other_barn", barn_id="x"), row("dlg_a_other_user", to_user_id="someone"),
+            row("dlg_a_left", from_user_id="gone-1"), row("dlg_a_other_capability", capabilities=["staff:read"]),
+            row("dlg_c"), row("dlg_b", from_user_id="mgr-2")]
+    return people, rows
+
+
+def test_the_delegation_granting_a_capability_is_the_first_by_id_the_session_would_read():
+    async def work(db):
+        from core import delegation
+        people, rows = _people_and_delegations(db, "health:write")
+        await db.users.insert_many(people)
+        await db[delegation.COLLECTION].insert_many(rows)
+        found = await delegation.delegation_granting(db, GROOM, "health:write")
+        return found["id"], sorted(await delegation.active_delegated_capabilities(db, GROOM))
+    assert _ran(work) == ("dlg_b", ["health:write", "staff:read"])
+
+
 @pytest.mark.parametrize("user", [MANAGER, OWNER, {**MANAGER, "id": "adm-1", "role": "admin"}],
                          ids=["manager", "owner", "admin"])
 def test_an_expense_correction_by_a_role_holding_financial_write_is_recorded_by_that_role(user):
-    assert expense_corrections.authority(user) == {"kind": "barn_role", "ref": user["role"]}
+    assert _ran(lambda db: expense_corrections.authority(db, user)) == {"kind": "barn_role", "ref": user["role"]}
 
 
 @pytest.mark.parametrize("user", [GROOM, TRAINER, {**GROOM, "delegated_capabilities": ["financial:write"]}],
                          ids=["groom", "trainer", "a-delegated-capability"])
-def test_an_expense_correction_by_anyone_else_is_refused_as_nothing_can_be_named(user):
-    """No delegation can grant financial:write today (core/delegation.DELEGABLE_CAPABILITIES): with no role holding it,
-    nothing that allowed the correction can be named, so it is refused (answer 7), before anything is written."""
-    with pytest.raises(HTTPException) as refused:
-        expense_corrections.authority(user)
-    assert refused.value.status_code == 403
+def test_an_expense_correction_by_anyone_else_is_refused_when_no_delegation_grants_it(user):
+    """Anyone without the role is named by the active delegation granting financial:write, looked up as the session
+    reads delegations (answer 7). None can grant it today (core/delegation.DELEGABLE_CAPABILITIES), so even a stored
+    row naming it isn't one, and the correction is refused before anything is written."""
+    async def work(db):
+        from core import delegation
+        people, rows = _people_and_delegations(db, "financial:write")
+        await db.users.insert_many(people)
+        await db[delegation.COLLECTION].insert_many(rows)
+        try:
+            await expense_corrections.authority(db, user)
+        except HTTPException as refused:
+            return refused.status_code
+        return "allowed"
+    assert _ran(work) == 403
+
+
+def test_an_expense_correction_by_a_delegate_is_named_by_its_delegation(monkeypatch):
+    """Were financial:write delegable, the delegate's correction would name the first such delegation by id."""
+    from core import delegation
+    monkeypatch.setattr(delegation, "DELEGABLE_CAPABILITIES", (*delegation.DELEGABLE_CAPABILITIES, "financial:write"))
+
+    async def work(db):
+        people, rows = _people_and_delegations(db, "financial:write")
+        await db.users.insert_many(people)
+        await db[delegation.COLLECTION].insert_many(rows)
+        return await expense_corrections.authority(db, GROOM)
+    assert _ran(work) == {"kind": "delegation", "ref": "dlg_b"}
 
 
 def test_financial_write_is_still_not_a_capability_a_delegation_can_grant():

@@ -44,6 +44,35 @@ def _audit_rows(db, record_id, action="record_updated"):
     return list(db.backlog_audit_events.find({"record_id": record_id, "action": action}, {"_id": 0}))
 
 
+def _sessions_given(monkeypatch):
+    """The session each cas_fields call is given (None: none), still running the real one."""
+    from core import onboarding_commands
+    given = []
+    real = onboarding_commands.cas_fields
+
+    async def spy(*args, **kwargs):
+        given.append(kwargs.get("session"))
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(onboarding_commands, "cas_fields", spy)
+    return given
+
+
+def _commit_then_lose_the_answer(monkeypatch):
+    """The first commit is applied, then its answer is lost, as the driver reports it; later commits are as they are."""
+    from motor.motor_asyncio import AsyncIOMotorClientSession
+    real = AsyncIOMotorClientSession.commit_transaction
+    lost = []
+
+    async def commit(session):
+        await real(session)
+        if not lost:
+            lost.append(True)
+            error = OperationFailure("synthetic: the commit's answer was lost", code=91)
+            error._add_error_label("UnknownTransactionCommitResult")
+            raise error
+    monkeypatch.setattr(AsyncIOMotorClientSession, "commit_transaction", commit)
+
+
 def _answered(send):
     """(status, detail), or (the exception's class, None) when the app raised it through the test client."""
     try:
@@ -58,6 +87,7 @@ def test_an_expense_correction_writes_its_record_only_with_both_switches_on(swit
     db, people = barn
     made = _create(client, people["owner"])
     _switch(monkeypatch, switches)
+    given = _sessions_given(monkeypatch)
     answer = _patch(client, people["owner"], made["id"], {**made["data"], "amount": 52}, reason=REASON)
     assert answer.status_code == 200, answer.text
     assert _stored(db, made["id"])["data"]["amount"] == 52
@@ -65,7 +95,9 @@ def test_an_expense_correction_writes_its_record_only_with_both_switches_on(swit
     found = _records(db)
     if not _both_on(switches):
         assert found == [] and "correction_record" not in row["metadata"]
+        assert given == [None]   # as before: no session, no transaction
         return
+    assert len(given) == 1 and given[0] is not None
     (record,) = found
     assert record["audit_action_id"] == row["id"]
     assert row["metadata"]["correction_record"] == {"id": record["id"], "fields": ["amount"]}
@@ -184,3 +216,20 @@ def test_archiving_an_expense_writes_no_record(client, barn, on, monkeypatch):
                               json={"reason": "Entered twice", "seen_updated_at": seen})
     assert archived.status_code == 200, archived.text
     assert _stored(db, made["id"])["archived_at"] and _records(db) == []
+
+
+def test_a_resend_after_a_lost_commit_answer_is_refused_in_words_that_say_to_reload(client, barn, on, monkeypatch):
+    """No retry key (point 4): the version check refuses a second write. The first was saved, so the refusal tells the
+    person to reload and look, never that nothing happened, and no second record is written."""
+    db, people = barn
+    made = _create(client, people["owner"])
+    _switch(monkeypatch, f"audit_context,{KIND}")
+    seen = _stored(db, made["id"])["updated_at"]
+    _commit_then_lose_the_answer(monkeypatch)
+    first = _answered(lambda: _patch(client, people["owner"], made["id"], {**made["data"], "amount": 52},
+                                     reason=REASON, seen=seen))
+    assert first == (503, expense_corrections.UNCONFIRMED)
+    again = _answered(lambda: _patch(client, people["owner"], made["id"], {**made["data"], "amount": 52},
+                                     reason=REASON, seen=seen))
+    assert again == (409, "This expense changed since you opened it. Reload and correct the current version.")
+    assert _stored(db, made["id"])["data"]["amount"] == 52 and len(_records(db)) == 1
