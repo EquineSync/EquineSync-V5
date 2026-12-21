@@ -164,7 +164,7 @@ function CorrectionsCard({ horseId, horse, fields, corrections, onSaved, disable
   return (
     <Card data-testid="horse-corrections-card">
       <div className="label-eyebrow mb-1">Corrections</div>
-      <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><History className="w-5 h-5 text-equine-lilac" /> Reasoned corrections</h3>
+      <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><History className="w-5 h-5 text-equine-lilac" /> Reasoned Corrections</h3>
       <p className="text-sm text-equine-inkMuted mt-1 mb-4">A correction changes the record and keeps what it replaced, with the reason and who made it.</p>
       <CareEditorStatus editor={editor} />
       {!disabled && (

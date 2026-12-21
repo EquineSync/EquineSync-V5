@@ -1121,7 +1121,7 @@ function EquipmentDrawer({ horseId, mode, equipment, onClose, onSaved }) {
 
   return (
     <Drawer open={true}
-            title={mode === "edit" ? "Edit equipment" : "Add equipment"}
+            title={mode === "edit" ? "Edit Equipment" : "Add Equipment"}
             eyebrow="Equipment · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
@@ -1249,7 +1249,7 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
 
   return (
     <Drawer open={true}
-            title={mode === "edit" ? "Edit provider assignment" : "Assign provider"}
+            title={mode === "edit" ? "Edit Provider Assignment" : "Assign Provider"}
             eyebrow="Providers · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>

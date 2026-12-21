@@ -410,7 +410,7 @@ function GroupVisitPage({ gid }) {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visit-page">
       <Link to={HOME} className="text-equine-deepIce text-sm">All group visits</Link>
-      <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
+      <Header eyebrow={`${CATEGORIES[g.category] || g.category} Visit`} title={g.service} />
       <div className={`${card} grid gap-1 text-sm text-equine-inkMuted`}>
         <div>When: {timingText(g.visit?.timing || g.timing)}</div>
         {g.location ? <div>Where: {g.location}</div> : null}
@@ -562,7 +562,7 @@ function OwnerGroupVisitPage({ gid }) {
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-group-visit-page">
       <Link to={OWNER_HOME} className="text-equine-deepIce text-sm">All group visits</Link>
-      <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
+      <Header eyebrow={`${CATEGORIES[g.category] || g.category} Visit`} title={g.service} />
       <div className={`${card} grid gap-1 text-sm text-equine-inkMuted`}>
         <div>When: {timingText(g.visit?.timing || g.timing)}</div>
         {g.location ? <div>Where: {g.location}</div> : null}
