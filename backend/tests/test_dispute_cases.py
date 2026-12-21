@@ -174,10 +174,36 @@ def test_what_opening_refuses(client, isolated_app_database, enabled, over, stat
     assert db.dispute_cases.count_documents({}) == 0
 
 
+_UNDER_18 = "A dispute can't be raised from an account for someone under 18. Ask your guardian or the barn."
+
+
+_AGE_UNKNOWN = "A dispute can't be raised here, because we can't confirm your age. Ask the barn."
+
+
+@pytest.mark.parametrize("status,profile,words", [
+    ("minor_13_to_17", None, _UNDER_18),
+    ("under_13", None, _UNDER_18),
+    # An unknown age is held as protective, and the person may be an adult: they aren't told they're under 18.
+    ("unknown", None, _AGE_UNKNOWN),
+    # The account says "unknown" but the barn's profile says 13 to 17: they are recorded as a minor, and told so.
+    ("unknown", "minor_13_to_17", _UNDER_18),
+])
+def test_someone_whose_dispute_is_not_taken_is_told_why_in_words_true_of_today(client, isolated_app_database, enabled,
+                                                                                status, profile, words):
+    db = seed(isolated_app_database)
+    db.users.update_one({"id": KID}, {"$set": {"minor_status": status}})
+    if profile:
+        db.student_profiles.insert_one({"id": "sp-kid", "barn_id": BARN, "linked_user_id": KID, "status": "active",
+                                        "display_name": "Kid", "minor_status": profile})
+    r = open_case(client, uid=KID, invoice_id="pinv_kid")
+    assert (r.status_code, r.json()["detail"]) == (403, words)
+    assert db.dispute_cases.count_documents({}) == 0
+
+
 def test_only_the_invoices_payer_opens_and_only_the_parties_see(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     assert open_case(client, uid=OTHER_OWNER).status_code == 404
-    assert open_case(client, uid=KID, invoice_id="pinv_kid").status_code == 403    # a guardian raises it (not built)
+    assert open_case(client, uid=KID, invoice_id="pinv_kid").status_code == 403    # not from a minor's own account
     cid = open_case(client).json()["id"]
     for uid in (OTHER_OWNER, OTHER_VET):
         assert client.get(f"/api/disputes/{cid}", headers=h(uid)).status_code == 404

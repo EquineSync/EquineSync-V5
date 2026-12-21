@@ -200,7 +200,7 @@ test.each(["confirmation_required", "age_endpoint_failure", "malformed_age_respo
   render(view());
   expect(await screen.findByTestId("owner-invoice-legacy-invoice")).toBeInTheDocument();
   expect(await screen.findByText("Previous lesson package")).toBeInTheDocument();
-  if (state === "confirmation_required") expect(screen.getByRole("heading", { name: "Confirm your billing eligibility" })).toBeInTheDocument();
+  if (state === "confirmation_required") expect(screen.getByRole("heading", { name: "Confirm Your Age" })).toBeInTheDocument();
   else expect(screen.getByText(/Billing eligibility could not be checked/)).toBeInTheDocument();
   const paths = api.get.mock.calls.map(([path]) => path);
   expect(paths).toEqual(expect.arrayContaining(["/billing/my-invoices", "/billing/my-provider-invoices", "/billing/my-package-purchases"]));

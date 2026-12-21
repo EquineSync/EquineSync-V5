@@ -14,13 +14,14 @@ export const priceLabel = (row) => {
   return row.price_type === "estimate" ? `Estimate ${formatCents(row.price_cents)}` : `${formatCents(row.price_cents)} fixed price`;
 };
 
-// A request's state, in words. "submitted" is the one waiting state the server writes.
+// A request's state, in words. "submitted" is the one waiting state the server writes. It says "withdrawn" for any
+// request that ended without an answer, so the words don't say who ended it.
 export const WAITING = "submitted";
 export const CLIENT_STATUS = {
   submitted: ["info", "Waiting for the provider"],
   accepted: ["success", "Accepted"],
   declined: ["neutral", "Declined"],
-  withdrawn: ["neutral", "Withdrawn"],
+  withdrawn: ["neutral", "No longer open"],
 };
 export const PROVIDER_STATUS = { ...CLIENT_STATUS, submitted: ["warning", "Waiting for your answer"] };
 

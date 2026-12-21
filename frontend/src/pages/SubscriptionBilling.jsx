@@ -86,6 +86,41 @@ const fmtUtc = (iso) => {
     : `${at.toLocaleString("en-US", { timeZone: "UTC", dateStyle: "medium", timeStyle: "short" })} UTC`;
 };
 
+// PR F (the lead on #2136, 7882733336): what the page says about a free period is the server's answer
+// (free_period_notice: the gate's own words once it has ended unpaid, the notice's words while one is due), so the page
+// and the gate cannot disagree. Nothing is drawn when the server says nothing. Choose a Plan goes to where this page
+// offers a plan: its plan choice in whatever form (the plan grid, or the store's plans in the app), or the card of the
+// plan the person chose when they signed up.
+const PLAN_CHOICES = ['[data-testid="subscription-plan-choice"]', '[data-testid="subscription-own-no-plan"]'];
+function goToPlanChoice() {
+  const where = PLAN_CHOICES.map((sel) => document.querySelector(sel)).find(Boolean);
+  where?.scrollIntoView?.({ behavior: "smooth", block: "start" });
+}
+function FreePeriodNotice({ notice }) {
+  if (notice?.state === "ending") {
+    return (
+      <Card hover={false} className="mb-6" data-testid="subscription-free-period-ending">
+        <p className="text-[15px] text-equine-ink leading-relaxed">{notice.message}</p>
+      </Card>
+    );
+  }
+  if (notice?.state === "ended") {
+    return (
+      <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-free-period-ended">
+        <p className="text-[15px] text-equine-ink leading-relaxed">{notice.message}</p>
+        <button
+          type="button"
+          className="mt-3 px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover transition-colors inline-flex items-center gap-1.5"
+          onClick={goToPlanChoice}
+        >
+          Choose a Plan
+        </button>
+      </Card>
+    );
+  }
+  return null;
+}
+
 export default function SubscriptionBilling() {
   const { user } = useAuth();
   if (!user || isMinorAccount(user) || riderAgeUnknown(user)) return <p role="status">Billing is not available on this account.</p>;
@@ -420,10 +455,14 @@ function SubscriptionBillingWorkspace() {
   const buyerGoneNote = PLAN_BUYER_GONE_NOTE.split(SUPPORT_EMAIL).flatMap((part, i) => (i
     ? [<a key={i} href={`mailto:${SUPPORT_EMAIL}`} className="text-equine-ink underline">{SUPPORT_EMAIL}</a>, part]
     : [part]));
-  if (ownOnly && !sub) {
+  // A person's own account with no plan to show, or, once their free period has ended unpaid, the plan they chose
+  // offered again beside the free period's row (the lead on #2136, 20 Dec 2026: the server sends plan_awaiting_payment
+  // with a row only then), so they have a plan to pay for.
+  if (ownOnly && (!sub || me?.account?.plan_awaiting_payment)) {
     return (
       <div data-testid="subscription-billing-page" className="pb-20 lg:pb-8">
         <PageHeader eyebrow="Membership" title="My Membership" subtitle="Your own EquineSync plan." action={refreshButton} />
+        <FreePeriodNotice notice={me?.free_period_notice} />
         {err && (
           <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">
             <div className="flex items-start gap-3 text-equine-clay">
@@ -568,6 +607,8 @@ function SubscriptionBillingWorkspace() {
         </p>
       )}
 
+      <FreePeriodNotice notice={me?.free_period_notice} />
+
       {err && (
         <Card hover={false} className="mb-6 border-equine-clay/40" data-testid="subscription-load-error">
           <div className="flex items-start gap-3 text-equine-clay">
@@ -577,7 +618,7 @@ function SubscriptionBillingWorkspace() {
         </Card>
       )}
 
-      <BusinessReadinessPanel title="Plan and billing status" testid="subscription-business-readiness" />
+      <BusinessReadinessPanel title="Plan Status" testid="subscription-business-readiness" />
 
       <SubscriptionDebtCard
         debt={debt}
@@ -600,7 +641,7 @@ function SubscriptionBillingWorkspace() {
             busy={busyAction === "reinstatement-fee:own"}
             returnedFromPayment={paidFee === "own"}
             onPayFee={() => payReinstatementFee("own")}
-            title="Balance on your own previous plan"
+            title="Own Plan Balance"
             plansHere={false}
             nothingElseOwed={!debt}
             paidWords="The reinstatement fee on your own plan is paid."
@@ -926,6 +967,8 @@ function SubscriptionBillingWorkspace() {
       {/* G1 A15 (V5F-097): the add-on catalog, read-only. */}
       <AddOnCatalogCard className="mb-12" />
 
+      {/* Where Choose a Plan goes (PR F): every form this choice takes, the store's plans in the app included. */}
+      <div data-testid="subscription-plan-choice">
       {/* CHANGE PLAN — inside the native shell the priced tiers are bought
           through store billing; a web-bought subscription shows a neutral
           note there, and a store-bought one shows the store note on the web.
@@ -1015,6 +1058,7 @@ function SubscriptionBillingWorkspace() {
       </div>
       </>
       )}
+      </div>
       </>)}
     </div>
   );

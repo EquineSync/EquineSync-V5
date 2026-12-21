@@ -4,10 +4,11 @@
  * Pulls /admin/portal/integrations/{slug} for a richer view (recent
  * processing-status summaries, etc.). NO mutation controls.
  */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { X } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
+import AdminDialog, { AdminDialogTitle, CLOSE_TARGET } from "./AdminDialog";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -30,6 +31,7 @@ export default function AdminIntegrationDrawer({ slug, onClose }) {
   const [detail, setDetail] = useState(null);
   const [err, setErr] = useState(null);
   const [loading, setLoading] = useState(true);
+  const title = useRef(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -49,26 +51,25 @@ export default function AdminIntegrationDrawer({ slug, onClose }) {
   }, [slug]);
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex justify-end"
-      data-testid="admin-integration-drawer"
-    >
-      <div className="absolute inset-0 bg-equinesync-graphite/40" onClick={onClose} />
-      <div className="relative w-full max-w-md bg-white h-full overflow-y-auto shadow-xl">
+    // Opens on its title, like the record panels, which says what opened.
+    <AdminDialog testId="admin-integration-drawer" className="fixed inset-0 z-50 flex justify-end" onClose={onClose}
+      backdropClassName="absolute inset-0 bg-equinesync-graphite/40"
+      panelClassName="relative w-full max-w-md bg-white h-full overflow-y-auto shadow-xl"
+      initialFocus={() => title.current}>
         <div className="flex items-start justify-between px-6 pt-6 pb-3 border-b border-equinesync-graphite/10">
           <div>
             <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               Integration · {slug}
             </div>
-            <h2 className="font-display text-xl text-equinesync-graphite font-medium mt-1">
+            <AdminDialogTitle ref={title} tabIndex={-1} className="font-display text-xl text-equinesync-graphite font-medium mt-1">
               {detail?.label || slug}
-            </h2>
+            </AdminDialogTitle>
           </div>
           <button
             type="button"
             onClick={onClose}
             data-testid="admin-integration-drawer-close"
-            className="p-1.5 rounded-lg text-equinesync-graphite/60 hover:bg-equinesync-frost"
+            className={`${CLOSE_TARGET} text-equinesync-graphite/60 hover:bg-equinesync-frost`}
             aria-label="Close"
           >
             <X className="w-4 h-4" />
@@ -173,7 +174,6 @@ export default function AdminIntegrationDrawer({ slug, onClose }) {
             </>
           )}
         </div>
-      </div>
-    </div>
+    </AdminDialog>
   );
 }

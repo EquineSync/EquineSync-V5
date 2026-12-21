@@ -1,5 +1,6 @@
 // #1588: the Authorization Record shows only after its disclaimer is agreed. The server says which text is due; the
-// pop-up shows all of it, needs the box before Agree, and can't be dismissed (the other way out is leaving the page).
+// pop-up shows all of it and needs the box before Agree. It opens from Read and Agree and has Close; with `auto` on it
+// opens by itself and can't be dismissed (the other way out is leaving the page).
 import React from "react";
 const mockExecute = jest.fn();
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: () => ({
@@ -36,7 +37,7 @@ const gate = (props = {}) => render(
 
 test("the first time, every word of the full text opens over the page and the record stays hidden", async () => {
   serve(FULL);
-  gate();
+  gate({ auto: true });
   const dialog = await screen.findByTestId("vet-disclaimer");
   expect(dialog).toHaveAttribute("data-due", "full");
   expect(within(dialog).getByText(DISCLAIMER_TITLE)).toBeInTheDocument();
@@ -48,7 +49,7 @@ test("the first time, every word of the full text opens over the page and the re
 test("Agree needs the box, then records the text shown and shows the record", async () => {
   serve(FULL);
   api.post.mockResolvedValue({ data: NONE });
-  gate();
+  gate({ auto: true });
   const agree = await screen.findByTestId("vet-disclaimer-agree");
   expect(agree).toBeDisabled();
   fireEvent.click(agree);
@@ -65,7 +66,7 @@ test("Agree needs the box, then records the text shown and shows the record", as
 test("the short notice is shown and agreed the same way", async () => {
   serve(SHORT);
   api.post.mockResolvedValue({ data: NONE });
-  gate();
+  gate({ auto: true });
   expect(await screen.findByTestId("vet-disclaimer")).toHaveAttribute("data-due", "short");
   expect(screen.getByTestId("vet-disclaimer-text")).toHaveTextContent("The short notice.");
   fireEvent.click(screen.getByTestId("vet-disclaimer-box"));
@@ -77,7 +78,7 @@ test("the short notice is shown and agreed the same way", async () => {
 test("an answer that still has a text due keeps the pop-up open with that text and a cleared box", async () => {
   serve(FULL);
   api.post.mockResolvedValue({ data: SHORT });
-  gate();
+  gate({ auto: true });
   fireEvent.click(await screen.findByTestId("vet-disclaimer-box"));
   fireEvent.click(screen.getByTestId("vet-disclaimer-agree"));
   await waitFor(() => expect(screen.getByTestId("vet-disclaimer")).toHaveAttribute("data-due", "short"));
@@ -97,7 +98,7 @@ test("with nothing due the record shows at once and nothing opens", async () => 
 test("Escape doesn't dismiss it; leaving the page is the only other way out, and records nothing", async () => {
   serve(FULL);
   const onLeave = jest.fn();
-  gate({ onLeave });
+  gate({ auto: true, onLeave });
   const dialog = await screen.findByTestId("vet-disclaimer");
   fireEvent.keyDown(dialog, { key: "Escape", code: "Escape" });
   expect(screen.getByTestId("vet-disclaimer")).toBeInTheDocument();
@@ -161,7 +162,7 @@ test.each([
 test("a text that changed since it was shown is read again, with the box cleared", async () => {
   serve(FULL);
   api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "disclaimer_changed", message: "changed" } } } });
-  gate();
+  gate({ auto: true });
   fireEvent.click(await screen.findByTestId("vet-disclaimer-box"));
   serve({ ...FULL, paragraphs: ["The new wording."], text_sha256: "c".repeat(64) });
   fireEvent.click(screen.getByTestId("vet-disclaimer-agree"));
@@ -175,7 +176,7 @@ test("a text that changed since it was shown is read again, with the box cleared
 test("an agreement that wasn't recorded leaves the pop-up open and the record hidden", async () => {
   serve(FULL);
   api.post.mockRejectedValue({ request: {}, isAxiosError: true });
-  gate();
+  gate({ auto: true });
   fireEvent.click(await screen.findByTestId("vet-disclaimer-box"));
   fireEvent.click(screen.getByTestId("vet-disclaimer-agree"));
   expect(await screen.findByTestId("vet-disclaimer-error")).toHaveTextContent(DISCLAIMER_NOT_SAVED);
@@ -185,16 +186,58 @@ test("an agreement that wasn't recorded leaves the pop-up open and the record hi
 
 // ------------------------------------------------------------------ on the two pages that show the record
 
-test("the owner's card shows only its heading until the disclaimer is agreed", async () => {
+// The owner's horse page: nothing opens over it by itself. The card shows its heading, that the record is hidden, and
+// Read and Agree; the rest of the page (Share Passport, Transfer, Horse details) stays in use.
+const ownerPage = (onShare) => render(<>
+  <button type="button" onClick={onShare}>Share Passport</button>
+  <EmergencyVetAuthorizationCard horseId="h1" />
+</>);
+
+test("with the full text due, the rest of the owner's page stays in use and the record stays hidden", async () => {
+  serve(FULL, RECORD);
+  const onShare = jest.fn();
+  ownerPage(onShare);
+  expect(await screen.findByTestId("emergency-authorization-disclaimer-hidden")).toHaveTextContent(DISCLAIMER_HIDDEN);
+  expect(screen.getByTestId("emergency-authorization-gated")).toHaveTextContent("Authorization Record");
+  expect(screen.getByTestId("emergency-authorization-disclaimer-open")).toHaveTextContent(DISCLAIMER_OPEN);
+  expect(screen.queryByTestId("emergency-authorization-disclaimer")).toBeNull();          // nothing opens by itself
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(document.body.style.pointerEvents).not.toBe("none");                              // a modal would set this
+  fireEvent.click(screen.getByRole("button", { name: "Share Passport" }));               // not hidden behind a pop-up
+  expect(onShare).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId("emergency-authorization-summary")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("on the owner's card, Read and Agree opens the full text, and Agree shows the record", async () => {
   serve(FULL, RECORD);
   api.post.mockResolvedValue({ data: NONE });
-  render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  expect(await screen.findByTestId("emergency-authorization-disclaimer")).toBeInTheDocument();
-  expect(screen.getByTestId("emergency-authorization-gated")).toHaveTextContent("Authorization Record");
-  expect(screen.queryByTestId("emergency-authorization-summary")).toBeNull();
+  ownerPage(jest.fn());
+  fireEvent.click(await screen.findByTestId("emergency-authorization-disclaimer-open"));
+  const dialog = await screen.findByTestId("emergency-authorization-disclaimer");
+  expect(dialog).toHaveAttribute("data-due", "full");
+  expect(within(dialog).queryByTestId("emergency-authorization-disclaimer-leave")).toBeNull();   // Close, not Leave
   fireEvent.click(screen.getByTestId("emergency-authorization-disclaimer-box"));
   fireEvent.click(screen.getByTestId("emergency-authorization-disclaimer-agree"));
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 800");
+  expect(screen.queryByTestId("emergency-authorization-disclaimer")).toBeNull();
+});
+
+test("on the owner's card, Close keeps the record hidden and records nothing", async () => {
+  serve(FULL, RECORD);
+  const onShare = jest.fn();
+  ownerPage(onShare);
+  fireEvent.click(await screen.findByTestId("emergency-authorization-disclaimer-open"));
+  const close = await screen.findByTestId("emergency-authorization-disclaimer-close");
+  expect(document.body.style.pointerEvents).toBe("none");                                  // open, it covers the page
+  fireEvent.click(close);
+  await waitFor(() => expect(screen.queryByTestId("emergency-authorization-disclaimer")).toBeNull());
+  await waitFor(() => expect(document.body.style.pointerEvents).not.toBe("none"));         // closed, the page is back
+  expect(screen.getByTestId("emergency-authorization-disclaimer-hidden")).toBeInTheDocument();
+  expect(screen.queryByTestId("emergency-authorization-summary")).toBeNull();
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Share Passport" }));
+  expect(onShare).toHaveBeenCalledTimes(1);
 });
 
 test("a card the person can't read opens no disclaimer", async () => {
@@ -207,6 +250,17 @@ test("a card the person can't read opens no disclaimer", async () => {
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/horses/h1/emergency-authorization"));
   expect(screen.queryByTestId("emergency-authorization-disclaimer")).toBeNull();
   expect(api.get).not.toHaveBeenCalledWith(STATUS);
+});
+
+test("a gate given no `auto` opens nothing by itself: the record's place says it is hidden, with Read and Agree", async () => {
+  serve(FULL);
+  gate();
+  expect(await screen.findByTestId("vet-disclaimer-hidden")).toHaveTextContent(DISCLAIMER_HIDDEN);
+  expect(screen.getByText(DISCLAIMER_OPEN)).toBeInTheDocument();
+  expect(screen.queryByTestId("vet-disclaimer")).toBeNull();
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(document.body.style.pointerEvents).not.toBe("none");
+  expect(screen.queryByTestId("the-record")).toBeNull();
 });
 
 test("opened from its button, the pop-up has Close instead of Leave, and closing keeps the record hidden", async () => {
@@ -232,6 +286,40 @@ const INCIDENT = { id: "i1", title: "Colic", status: "open", horse_id: "h1", hor
   escalation_levels: ["manager"], emergency_contacts: [{ id: "c1", scope: "barn", person_name: "Dr Vet", relationship: "vet", phone: "555-0200", priority: 1 }] };
 const incidentServing = (status, record) => serve(status, (url) => (url.endsWith("/emergency-authorization") ? record : url === "/tasks" ? [] : INCIDENT));
 
+// #1588: the owner's approved vets and the vets never to call are instructions too, so they wait behind the same disclaimer.
+const LISTED = { ...RECORD, approved_vets: [{ name: "Dr Ada Hart", practice: null, phone: "555-0100" }], excluded_vets: [{ name: "Dr Bo Kerr", practice: null, phone: null }] };
+
+test("the owner's vet lists stay hidden on the card until the disclaimer is agreed", async () => {
+  serve(FULL, LISTED);
+  api.post.mockResolvedValue({ data: NONE });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-disclaimer-hidden")).toBeInTheDocument();
+  expect(screen.queryByTestId("emergency-authorization-disclaimer")).toBeNull();     // nothing opens by itself
+  expect(screen.queryByText(/Dr Ada Hart|Dr Bo Kerr/)).toBeNull();
+  fireEvent.click(screen.getByTestId("emergency-authorization-disclaimer-open"));
+  expect(await screen.findByTestId("emergency-authorization-disclaimer")).toBeInTheDocument();
+  expect(screen.queryByText(/Dr Ada Hart|Dr Bo Kerr/)).toBeNull();                    // nor while its text is open
+  fireEvent.click(screen.getByTestId("emergency-authorization-disclaimer-box"));
+  fireEvent.click(screen.getByTestId("emergency-authorization-disclaimer-agree"));
+  expect(await screen.findByTestId("emergency-authorization-approved-list")).toHaveTextContent("Dr Ada Hart · 555-0100");
+  expect(screen.getByTestId("emergency-authorization-excluded-list")).toHaveTextContent("Dr Bo Kerr");
+});
+
+test("on an incident the vet lists stay hidden with the instructions until the disclaimer is agreed", async () => {
+  incidentServing(SHORT, LISTED);
+  api.post.mockResolvedValue({ data: NONE });
+  render(<IncidentDetail incidentId="i1" />);
+  expect(await screen.findByTestId("incident-vet-disclaimer-hidden")).toBeInTheDocument();
+  expect(screen.queryByTestId("incident-approved-vets")).toBeNull();
+  expect(screen.queryByTestId("incident-excluded-vets")).toBeNull();
+  expect(screen.queryByText(/Dr Ada Hart|Dr Bo Kerr/)).toBeNull();
+  fireEvent.click(screen.getByTestId("incident-vet-disclaimer-open"));
+  fireEvent.click(await screen.findByTestId("incident-vet-disclaimer-box"));
+  fireEvent.click(screen.getByTestId("incident-vet-disclaimer-agree"));
+  expect(await screen.findByTestId("incident-approved-vets")).toHaveTextContent("Approved Vets: Dr Ada Hart · 555-0100");
+  expect(screen.getByTestId("incident-excluded-vets")).toHaveTextContent("Excluded Vets, Never Call: Dr Bo Kerr");
+});
+
 test("on an incident nothing opens by itself: who to call and escalating stay usable, the instructions open from their button", async () => {
   incidentServing(SHORT, RECORD);
   api.post.mockResolvedValue({ data: NONE });
@@ -256,7 +344,7 @@ test("on an incident nothing opens by itself: who to call and escalating stay us
 });
 
 test.each([
-  ["none on file", { horse_id: "h1", can_edit: false, set: false }, "No emergency authorization on file: reach the owner before the vet treats."],
+  ["none on file", { horse_id: "h1", can_edit: false, set: false }, "No Authorization Record on file: reach the owner before the vet treats."],
   ["a lapsed one", { horse_id: "h1", can_edit: false, state: "lapsed", owner_change_confirmed: true, owner_changed_at: "2026-12-01" },
     "The new owner must set their own authorization. Reach the current owner before treatment."],
 ])("on an incident with no instructions in force (%s) the line is a safety direction and shows without asking", async (_name, record, line) => {
@@ -287,7 +375,7 @@ test("the title and the buttons are in Title Case, the sentences are not", async
   expect(DISCLAIMER_OPEN).toBe("Read and Agree");
   expect(DISCLAIMER_HIDDEN).toBe("Agree to the disclaimer to see this Authorization Record.");
   serve(FULL);
-  gate({ onLeave: jest.fn() });
+  gate({ auto: true, onLeave: jest.fn() });
   await screen.findByTestId("vet-disclaimer");
   expect(screen.getByTestId("vet-disclaimer-leave")).toHaveTextContent(/^Leave This Page$/);
   expect(screen.getByTestId("vet-disclaimer-agree")).toHaveTextContent(/^Agree$/);

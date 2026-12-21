@@ -101,7 +101,7 @@ test("a list of requests answered after the person, role or barn changed is not 
   mockCurrent = false;
   await act(async () => { read.resolve({ data: { items: [WITHDRAWN, request({ id: "psr_7" })] } }); await settle(); });
   expect(screen.queryByTestId("owner-provider-request-psr_7")).not.toBeInTheDocument();
-  expect(within(screen.getByTestId("owner-provider-request-psr_1")).queryByText("Withdrawn")).not.toBeInTheDocument();
+  expect(within(screen.getByTestId("owner-provider-request-psr_1")).queryByText("No longer open")).not.toBeInTheDocument();
 });
 
 test("a list read that fails after the person, role or barn changed does not mark the list as out of date", async () => {

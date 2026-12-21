@@ -1299,6 +1299,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         # inside the pass keeps a single bad row from halting the loop.
         if os.environ.get("DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER", "").lower() not in ("1", "true", "yes"):
             from services.subscription_email_dispatcher import run_subscription_email_pass
+            from core.free_period_notices import run_free_period_notice_pass
 
             async def _subscription_email_loop():
                 # Slight stagger so it doesn't share boot-time with other loops.
@@ -1314,6 +1315,18 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                             logger.info("Subscription email pass: %s", stats)
                     except Exception:
                         logger.exception("Subscription email loop iteration failed")
+                        runtime_state.mark_job_failure("subscription_email_dispatcher")
+                    try:
+                        # PR F: the notice before a free period ends (core/free_period_notices.py), under this
+                        # loop's switch and behind FINANCE_FEATURES=free_period: off, the pass is not run and leaves
+                        # no job row.
+                        from core import finance_features
+                        if finance_features.enabled(finance_features.FREE_PERIOD):
+                            notices = await audit.job_pass("free_period_notice_pass", run_free_period_notice_pass(db))
+                            if any(notices.get(k) for k in ("sent", "failed", "held")):
+                                logger.info("Free period notice pass: %s", notices)
+                    except Exception:
+                        logger.exception("Free period notice pass failed")
                         runtime_state.mark_job_failure("subscription_email_dispatcher")
                     await asyncio.sleep(max(60, interval_seconds))
 

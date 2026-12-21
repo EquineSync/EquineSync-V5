@@ -272,3 +272,27 @@ test("a platform-role change clears and reopens review for the same authorized m
   requestReview(subject);
   expect(await screen.findByRole("heading", { name: "Fresh boarding review" })).toBeVisible();
 });
+
+test("the emergency vet authorization lists each horse the member owns with its own finding", async () => {
+  // #1588: this form covers one horse in one ownership period.
+  const vet = {
+    document_type: "emergency_vet_authorization", display_name: "Emergency vet authorization",
+    template: { id: "vet-template", version: 1 }, finding: "gap", reason: "form_from_an_earlier_ownership",
+    uncertain: [], sources: [{ kind: "document_template", id: "vet-template", version: 1 }],
+    horses: [
+      { horse_id: "h1", horse_name: "Comet", finding: "match", reason: "completed_on_current_version", uncertain: [] },
+      { horse_id: "h2", horse_name: "Dasher", finding: "gap", reason: "form_from_an_earlier_ownership", uncertain: [] },
+      { horse_id: "h3", horse_name: "Echo", finding: "gap", reason: "form_names_no_horse", uncertain: [] },
+    ],
+  };
+  wire(async () => ({ data: { ...review, items: [vet] } }));
+  render(<FormsSignatures />);
+  requestReview(subject);
+  const horses = within(await screen.findByRole("list", { name: "Horses" }));
+  const [comet, dasher, echo] = horses.getAllByRole("listitem").map(row => within(row));
+  expect(comet.getByText("Comet")).toBeVisible();
+  expect(comet.getByText("Match")).toBeVisible();
+  expect(dasher.getByText("Gap")).toBeVisible();
+  expect(dasher.getByText("The horse has changed owners since this form was requested. Send a new one.")).toBeVisible();
+  expect(echo.getByText("This form names no horse. Send a new one.")).toBeVisible();
+});

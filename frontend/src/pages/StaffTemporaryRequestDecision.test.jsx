@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import StaffTemporaryRequests from "./StaffTemporaryRequests";
 import { activeBarn, api, sessionIdentity } from "../lib/api";
 
@@ -56,7 +56,7 @@ test.each(["default", "changed"])("manager explicitly approves once with %s date
   send(form); send(form);
   expect(api.post.mock.calls).toEqual([[path + "/req1/decision", { decision: "approve", approved_arrangement: "Use east aisle",
     ...(dates === "changed" ? { start_date: "2030-12-21" } : {}) },
-  expect.objectContaining({ _expectedUser: "staff1", _expectedBarn: "b1", _expectedSessionVersion: sessionIdentity.version(), _retried: true })]]);
+  expect.objectContaining({ _expectedUser: "staff1", _expectedBarn: "b1", _expectedSessionVersion: sessionIdentity.version(), _renewOnly: true })]]);
   await act(async () => finish({ status: 200, data: returned }));
   expect(await screen.findByText("Recorded decision: Approved")).toBeInTheDocument();
   expect(screen.getByText("Use east aisle")).toBeInTheDocument();
@@ -137,8 +137,10 @@ test.each(["horse", "barn", "account"])("late acknowledgement after a %s switch 
   let finish;
   api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
   const view = render(page()); open(); const form = await review(); fill(form, "approve"); send(form);
-  if (dimension === "account") { mockUser = { ...mockUser, id: "staff2" }; sessionIdentity.set(mockUser); }
-  if (dimension === "barn") { activeBarn.set("b2"); sessionIdentity.set({ ...mockUser, barn_id: "b2" }); }
+  act(() => {
+    if (dimension === "account") { mockUser = { ...mockUser, id: "staff2" }; sessionIdentity.set(mockUser); }
+    if (dimension === "barn") { activeBarn.set("b2"); sessionIdentity.set({ ...mockUser, barn_id: "b2" }); }
+  });
   view.rerender(page());
   api.get.mockResolvedValue(response()); open("rowan");
   await screen.findByText("No pending service requests for this horse.");
@@ -146,6 +148,99 @@ test.each(["horse", "barn", "account"])("late acknowledgement after a %s switch 
   expect(screen.queryByText(/recorded decision/i)).toBeNull();
   expect(api.get.mock.calls.map(([url]) => url)).toEqual([path, "/horses/rowan/temporary-requests"]);
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("the horse can't be changed while a decision sends or its readback runs, and can again once it is shown", async () => {
+  let finish;
+  let reread;
+  api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  api.get.mockResolvedValueOnce(response(row)).mockImplementationOnce(() => new Promise(resolve => { reread = resolve; }));
+  render(page()); open();
+  const form = await review();
+  const horseChoice = screen.getByLabelText("Horse");
+  expect(horseChoice).toBeEnabled();
+  fill(form, "approve"); send(form);
+  expect(await screen.findByText("Sending decision…")).toBeInTheDocument();
+  expect(horseChoice).toBeDisabled();
+  await act(async () => finish({ status: 200, data: approved }));
+  expect(await screen.findByText("Checking the recorded decision…")).toBeInTheDocument();
+  expect(horseChoice).toBeDisabled();
+  await act(async () => reread(response(approved)));
+  expect(await screen.findByText("Recorded decision: Approved")).toBeInTheDocument();
+  expect(horseChoice).toBeEnabled();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test.each(["the horse leaves the list", "the session is confirmed again"])("the horse choice is free again when %s while a decision sends", async situation => {
+  let finish;
+  api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  const view = render(page()); open();
+  const form = await review();
+  fill(form, "approve"); send(form);
+  expect(screen.getByLabelText("Horse")).toBeDisabled();
+  if (situation === "the horse leaves the list") {
+    view.rerender(<StaffTemporaryRequests key={JSON.stringify([mockUser.id, activeBarn.get(), mockUser.role])}
+      horses={[{ id: "rowan", name: "Rowan", barn_id: activeBarn.get() }]} />);
+  } else {
+    act(() => sessionIdentity.set({ ...mockUser }));   // the same person, but a new session: this decision isn't theirs to finish
+    view.rerender(page());
+  }
+  await waitFor(() => expect(screen.getByLabelText("Horse")).toBeEnabled());
+  expect(screen.queryByRole("form", { name: "Decide temporary service request" })).toBeNull();
+  await act(async () => finish({ status: 200, data: approved }));
+  expect(screen.queryByText(/recorded decision/i)).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("the horse choice is free again when a session re-check that renders nothing moves the session on", async () => {
+  let finish;
+  api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  render(page()); open();
+  const form = await review();
+  fill(form, "approve"); send(form);
+  expect(screen.getByLabelText("Horse")).toBeDisabled();
+  // A reconnect re-check whose /auth/me gets no answer confirms the cached user again: the same object, so nothing on
+  // the page renders for it, but the session (and with it this decision's sender) has moved on.
+  act(() => { sessionIdentity.beginValidation(); sessionIdentity.set(mockUser); });
+  await waitFor(() => expect(screen.getByLabelText("Horse")).toBeEnabled());
+  expect(screen.queryByText("Sending decision…")).toBeNull();
+  await act(async () => finish({ status: 200, data: approved }));
+  expect(screen.getByLabelText("Horse")).toBeEnabled();
+  expect(screen.queryByText(/recorded decision/i)).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test.each([
+  ["the barn changes", () => activeBarn.set("b2")],
+  // Another tab's sign-in writes the token; this tab's barn is set again, a notice with no session change of its own.
+  ["the credentials change under it", () => { localStorage.setItem("equine_token", "another-tab"); activeBarn.set("b1"); }],
+])("a decision on its way lets go when %s, though the session version doesn't move", async (_situation, change) => {
+  let finish;
+  api.post.mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+  try {
+    render(page()); open();
+    const form = await review();
+    fill(form, "approve"); send(form);
+    expect(await screen.findByText("Sending decision…")).toBeInTheDocument();
+    const version = sessionIdentity.version();
+    act(change);
+    expect(sessionIdentity.version()).toBe(version);
+    await waitFor(() => expect(screen.queryByText("Sending decision…")).toBeNull());
+    const horseChoice = screen.queryByLabelText("Horse");
+    if (horseChoice) expect(horseChoice).toBeEnabled();
+    await act(async () => finish({ status: 200, data: approved }));
+    expect(screen.queryByText(/recorded decision/i)).toBeNull();
+    expect(api.post).toHaveBeenCalledTimes(1);
+  } finally { localStorage.removeItem("equine_token"); }
+});
+
+test("a decision whose answer can't be confirmed frees the horse choice", async () => {
+  api.post.mockRejectedValue(new Error("offline"));
+  render(page()); open();
+  const form = await review();
+  fill(form, "approve"); send(form);
+  expect(await screen.findByText("The decision response could not be confirmed.")).toBeInTheDocument();
+  await waitFor(() => expect(screen.getByLabelText("Horse")).toBeEnabled());
 });
 
 describe("staff care-request decisions", () => {
@@ -176,7 +271,7 @@ describe("staff care-request decisions", () => {
     const form = await reviewCare();
     refer(form); send(form);
     expect(api.post.mock.calls).toEqual([[path + "/req1/decision", { decision: "send_to_care_approval" },
-      expect.objectContaining({ _expectedUser: "staff1", _expectedBarn: "b1", _retried: true })]]);
+      expect.objectContaining({ _expectedUser: "staff1", _expectedBarn: "b1", _renewOnly: true })]]);
     await act(async () => finish({ status: 200, data: referred }));
     await screen.findByText(note);
     expect(screen.queryByText(/care item created|instructions updated|task created|notification sent|medication changed/i)).toBeNull();
@@ -244,8 +339,10 @@ describe("staff care-request decisions", () => {
     api.get.mockResolvedValueOnce(response(care)).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const view = render(page()); open(); refer(await reviewCare());
     await screen.findByText("Checking the recorded decision…");
-    if (dimension === "account") { mockUser = { ...mockUser, id: "staff2" }; sessionIdentity.set(mockUser); }
-    if (dimension === "barn") { activeBarn.set("b2"); sessionIdentity.set({ ...mockUser, barn_id: "b2" }); }
+    act(() => {
+      if (dimension === "account") { mockUser = { ...mockUser, id: "staff2" }; sessionIdentity.set(mockUser); }
+      if (dimension === "barn") { activeBarn.set("b2"); sessionIdentity.set({ ...mockUser, barn_id: "b2" }); }
+    });
     if (dimension === "assignment") assignment.trainer_id = "other-trainer";
     view.rerender(page());
     if (dimension === "horse") fireEvent.change(screen.getByLabelText("Horse"), { target: { value: "rowan" } });
@@ -288,13 +385,14 @@ describe("what the decider sees and keeps", () => {
   test("someone who has moved on by the time a decision is refused stays where they are", async () => {
     let refuse;
     api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
-    render(page()); open(); const form = await review();
+    // Somewhere else on the page: the horse choice itself is held while the decision sends.
+    render(<>{page()}<button type="button">Elsewhere</button></>); open(); const form = await review();
     fill(form, "decline"); send(form);
-    const horse = screen.getByLabelText("Horse");
-    act(() => horse.focus());
+    const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+    act(() => elsewhere.focus());
     await act(async () => refuse(refusal(passed)));
     expect(within(form).getByRole("alert")).toHaveTextContent(passed);
-    expect(horse).toHaveFocus();
+    expect(elsewhere).toHaveFocus();
   });
 
   test("a refusal without words says what to do, and a 422 after a horse switch is dropped", async () => {

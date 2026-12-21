@@ -13,7 +13,7 @@ import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { useLook } from "../lib/looks";
 import { activeNavigationItem } from "../lib/navigationItems";
-import { useSidebarNavigation } from "./useSidebarNavigation";
+import { ESTIMATE_REVIEWS_ITEM, useSidebarNavigation } from "./useSidebarNavigation";
 import ProfileMenu from "./ProfileMenu";
 
 const ICONS = {
@@ -274,7 +274,7 @@ function SidebarView({ navigation, onNavigate }) {
         })}
         {estimateReviews && <Link to="/estimate-reviews" onClick={(event) => followSidebarLink(event, "/estimate-reviews")}
           className="block px-3 py-3 text-equine-ivory" aria-current={pathname === "/estimate-reviews" ? "page" : undefined}>
-          Estimate reviews</Link>}
+          {ESTIMATE_REVIEWS_ITEM.label}</Link>}
       </nav>
 
       <div className="px-3 pb-5 pt-4 border-t border-equine-menuEdge">

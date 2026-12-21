@@ -182,12 +182,12 @@ test("a refused Google sign-in connects nothing and calls no API", async () => {
 test("the AI page entry appears only where the feature is available to this person", async () => {
   serve({ ...CAPS, connection: null });
   const { unmount } = render(<MemoryRouter><InboxGmailEntry /></MemoryRouter>);
-  expect(await screen.findByRole("link", { name: "Import from Gmail" })).toHaveAttribute("href", "/settings/inbox/gmail");
+  expect(await screen.findByRole("link", { name: "Import From Gmail" })).toHaveAttribute("href", "/settings/inbox/gmail");
   unmount();
   serve({ ...CAPS, can_connect: false });
   render(<MemoryRouter><InboxGmailEntry /></MemoryRouter>);
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
-  expect(screen.queryByRole("link", { name: "Import from Gmail" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Import From Gmail" })).not.toBeInTheDocument();
 });
 
 test("helpers keep attempt ids stable and split sender lists", () => {

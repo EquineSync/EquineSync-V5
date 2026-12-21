@@ -32,6 +32,8 @@ function isDocumentSetupRefused(error) {
   return managedRead && error.response?.status === 403 && error.response?.data?.detail === "Admin/Manager only";
 }
 
+const EMERGENCY_VET_FORM = "emergency_vet_authorization";
+
 export default function FormsSignatures() {
   const [records, setRecords] = useState([]);
   const [documentTypes, setDocumentTypes] = useState({});
@@ -163,6 +165,25 @@ export default function FormsSignatures() {
   ])), [records]);
   const documentTypeOptions = useMemo(() => Object.keys(documentTypes).sort(), [documentTypes]);
   const templateOptions = useMemo(() => templates.map((template) => template.id), [templates]);
+  // #1588: the emergency veterinary care authorization names the horse it is for (and no other form does). The
+  // barn's current horses are read when the request sheet opens; the server checks that the subject owns the one chosen.
+  const emergencyTemplateIds = useMemo(() => new Set(templates
+    .filter(template => template.document_type === EMERGENCY_VET_FORM).map(template => template.id)), [templates]);
+  const namesHorse = form => emergencyTemplateIds.has(form.template_id);
+  const [horses, setHorses] = useState([]);
+  const offersHorses = requestOpen && emergencyTemplateIds.size > 0;
+  useEffect(() => {
+    setHorses([]);
+    if (!offersHorses) return undefined;
+    let live = true;
+    api.get("/horses")
+      .then(response => {
+        if (live) setHorses((Array.isArray(response?.data) ? response.data : []).filter(h => h?.id && !h.archived_at));
+      })
+      .catch(() => { if (live) setHorses([]); });
+    return () => { live = false; };
+  }, [offersHorses]);
+  const horseOptions = useMemo(() => horses.map(horse => ({ v: horse.id, l: horse.name || horse.id })), [horses]);
   const showsBoardingTerm = form => boardingTermsOn && Boolean(form.subject_user_id) && templates.some(template =>
     template.id === form.template_id && template.document_type === "boarding_facility_services_agreement");
   const hasBoardingDates = form => Boolean(form.boarding_effective_from || form.boarding_effective_through);
@@ -463,6 +484,7 @@ export default function FormsSignatures() {
         eyebrow="Documents"
         fields={[
           { key: "template_id", label: "Template", kind: "select", opts: templateOptions, required: true, full: true },
+          { key: "authorization_horse_id", label: "Horse", kind: "select", opts: horseOptions, full: true, showWhen: namesHorse },
           { key: "subject_user_id", label: "Subject user ID", placeholder: "Optional when using student profile", full: true },
           { key: "subject_student_profile_id", label: "Student profile ID", placeholder: "Optional when using user ID", full: true },
           { key: "minor_status", label: "Minor status", kind: "select", opts: MINOR_STATUSES },
@@ -481,9 +503,11 @@ export default function FormsSignatures() {
         initialValues={{ minor_status: "unknown" }}
         submissionBlockReason={boardingDraftMessage}
         transform={draft => {
-          const { purpose, due_at, boarding_effective_from, boarding_effective_through, ...form } = draft;
+          const { purpose, due_at, boarding_effective_from, boarding_effective_through, authorization_horse_id,
+            ...form } = draft;
           return {
             ...form,
+            ...(namesHorse(draft) && authorization_horse_id ? { authorization_horse_id } : {}),
             ...(hasBoardingDates(draft) ? {
               boarding_term: { effective_from: boarding_effective_from, effective_through: boarding_effective_through,
                 continuation: "none" },

@@ -1275,7 +1275,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             session_params["custom_text"] = {"submit": {"message": psf.ach_authorisation_text("This payment")}}
             session_params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
         from core import financial_effect_claims as effects
-        effect = await effects.claim(db.provider_invoices, invoice, user=user, kind="checkout")
+        # Before Stripe is called, a hold that can't be saved releases itself (the lead on #1670, 7799748398).
+        effect = await effects.claim(db.provider_invoices, invoice, user=user, kind="checkout", release_on_failure=True)
         session = client.v1.checkout.sessions.create(params=session_params, options={"idempotency_key": "provider-checkout:" + effect["id"]})
         session_obj = session if isinstance(session, dict) else session.to_dict()
 

@@ -2208,7 +2208,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             session_params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
         # Re-read responsibility immediately before the provider effect.
         await br.require_personal(db, user, existing, action="pay_assigned", expected_version=body.payer_assignment_version if body else None)
-        command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="checkout", details={
+        # Before Stripe is called, a record that can't be saved releases its own hold (the lead on #1670, 7799748398).
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="checkout",
+                                                 release_on_failure=True, details={
             "payer_id": user["id"], "payer_assignment_id": existing.get("payer_assignment_id"),
             "payer_assignment_version": existing.get("payer_assignment_version"),
             "destination_account_id": connect_account_id, "amount_cents": amount_cents,

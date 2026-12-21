@@ -225,11 +225,11 @@ test("quantity edits update a saved-item line and subtotal without changing its 
   await userEvent.clear(quantity);
   await userEvent.type(quantity, "2");
   expect(screen.getByTestId("new-invoice-line-amount-0")).toHaveValue("25");
-  expect(screen.getByTestId("new-invoice-line-total-0")).toHaveTextContent("$50");
+  expect(screen.getByTestId("new-invoice-line-total-0")).toHaveTextContent(/^\$50\.00$/);
   await userEvent.click(screen.getByTestId("new-invoice-add-line"));
   await userEvent.type(screen.getByTestId("new-invoice-line-desc-1"), "Manual service");
   await userEvent.type(screen.getByTestId("new-invoice-line-amount-1"), "45");
-  expect(screen.getByTestId("new-invoice-subtotal")).toHaveTextContent(/^Line subtotal \$95$/);
+  expect(screen.getByTestId("new-invoice-subtotal")).toHaveTextContent(/^Line subtotal \$95\.00$/);
   await userEvent.click(screen.getByTestId("new-invoice-submit"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/invoices", expect.objectContaining({ items: [
     { description: "Blanketing", quantity: 2, unit_amount: 25, catalog_item_id: "q1" },

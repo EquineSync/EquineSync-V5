@@ -182,8 +182,11 @@ async def _names(db, ids) -> Dict[str, Optional[str]]:
 async def provider_view(db, user: Dict[str, Any]) -> Dict[str, Any]:
     party, party_id = await provider_party(db, user)
     current = await current_version(db, party, party_id)
-    return {"party": party, "party_id": party_id, "template_version": clause.TEMPLATE_VERSION,
+    view = {"party": party, "party_id": party_id, "template_version": clause.TEMPLATE_VERSION,
             "current": _version_view(current), "approvals": await approvals_of(db, current) if current else []}
+    if clause.vet_lists_enabled():      # #1588: paragraph 3's "not listed as excluded" is a choice while owners keep lists
+        view["exclude_choice_offered"] = True
+    return view
 
 
 async def _party_name(db, party: str, party_id: str) -> str:

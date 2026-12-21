@@ -4,9 +4,10 @@ For a barn admin or manager, GET /api/audit-logs drops on_behalf_of (the minor's
 reasons as written (founder, 21i, 15 Nov 2026: "guardian's reason may be shown"; #1428 had shown them as "Removed");
 a platform reader (support included) sees the full record; the stored rows are unchanged (audit is never rewritten).
 
-The guardian flows that write audit rows (dormancy, word sharing, visit requests) are driven through their real routes,
-and every row a barn reader is then served is pinned exactly: its action, its metadata keys at any depth and its
-reason. So a new metadata key, a new action or a new reason code in these flows fails here until it is masked or named.
+The guardian flows that write audit rows (dormancy, word sharing, visit and service requests) are driven through their
+real routes, and every row a barn reader is then served is pinned exactly: its action, its metadata keys at any depth
+and its reason. So a new metadata key, a new action or a new reason code in these flows fails here until it is masked
+or named.
 Over every field of every served row, too: no on_behalf_of, no value equal to the minor's user or profile id, no
 value under a key naming a reason other than a dormancy reason as written. The total counts only what is served.
 
@@ -194,23 +195,21 @@ def test_visit_requests_serve_barn_readers_no_closing_and_no_minor(client, isola
             vq.ROLES.pop(uid, None)
 
 
-# ---- service requests: a closing row as the next change to core/provider_service_menu.py writes it -------------------
+# ---- service requests: the minor's guardian asks, then their link is suspended ---------------------------------------
 
-def test_a_service_requests_closing_is_served_only_to_platform_readers(client, isolated_app_database):
-    db = sm.seed(isolated_app_database)
+def test_service_requests_serve_barn_readers_no_closing_and_no_minor(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "service_menu")
+    db = sm.seed_people(sm.seed(isolated_app_database))
     _readers(db, sm.BARN)
-    closed = {"id": "a-closed", "ts": "2026-12-01T00:00:00+00:00", "barn_id": sm.BARN, "actor_user_id": None,
-              "actor_role": "system", "action": "provider_service_menu.request_closed",
-              "resource_type": "provider_service_request", "resource_id": "psr-closed", "outcome": "success",
-              "metadata": {"provider_user_id": sm.VET}}
-    submitted = {**closed, "id": "a-submitted", "actor_user_id": sm.OWNER, "actor_role": "horse_owner",
-                 "action": "provider_service_menu.request_submitted"}
-    db.audit_log.insert_many([dict(closed), dict(submitted)])
+    rid = sm.ask_for_kid(client).json()["id"]
+    db.guardian_links.update_one(sm.LINK, {"$set": {"status": "suspended"}})
+    assert sm.decide(client, rid).status_code == 409   # answering finds it closed
     for uid in BARN_READERS:
-        _pinned(_served(client, uid, sm.BARN),
-                {"provider_service_menu.request_submitted": ({"provider_user_id"}, None)})
+        rows = _served(client, uid, sm.BARN)
+        _pinned(rows, {"provider_service_menu.request_submitted": ({"provider_user_id"}, None)})
+        _barn_reader_is_told_no_minor(rows, {sm.KID, "psm-sp-kid"})
     for uid in PLATFORM_READERS:
-        assert _served(client, uid, sm.BARN)["provider_service_menu.request_closed"]["resource_id"] == "psr-closed", uid
+        assert _served(client, uid, sm.BARN)["provider_service_menu.request_closed"]["resource_id"] == rid, uid
 
 
 # ---- the view itself ------------------------------------------------------------------------------------------------

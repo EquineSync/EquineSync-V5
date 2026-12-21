@@ -13,8 +13,8 @@ import { useMessageViews } from "../lib/messageViews";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 const KINDS = {
-  message_composer: { title: "New message", open: "Open new message", href: () => "/messaging" },
-  participant_reply: { title: "Reply in a conversation", open: "Open reply", href: (row) => conversationHref(row.subject_id) },
+  message_composer: { title: "New Message", open: "Open new message", href: () => "/messaging" },
+  participant_reply: { title: "Conversation Replies", open: "Open reply", href: (row) => conversationHref(row.subject_id) },
 };
 // The catalogue gives 50 drafts a page, of every kind; reading stops here rather than for ever, and says so.
 const MAX_PAGES = 20;
@@ -67,7 +67,7 @@ function DraftList({ capture, requestConfig }) {
 
   return (
     <div data-testid="message-drafts-page">
-      <PageHeader eyebrow="Messages" title="Message drafts"
+      <PageHeader eyebrow="Messages" title="Message Drafts"
         subtitle="Messages and replies you started and haven't sent. Opening one doesn't send it." />
       <Card className="mt-4">
         {state.phase === "loading" && <p role="status" className="text-sm text-equine-inkMuted">Checking for message drafts…</p>}
@@ -83,7 +83,7 @@ function DraftList({ capture, requestConfig }) {
         )}
         {state.phase === "loaded" && !state.rows.length && <p className="text-sm text-equine-ink">You have no message drafts.</p>}
         {state.phase === "loaded" && state.rows.length > 0 && (
-          <ul aria-label="Message drafts" className="space-y-3">
+          <ul aria-label="Message Drafts" className="space-y-3">
             {state.rows.map((row) => {
               const kind = KINDS[row.adapter];
               return (

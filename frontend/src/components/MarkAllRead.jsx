@@ -9,7 +9,7 @@ import { api } from "../lib/api";
 // arrived after that stays unread, and the list read again below shows it.
 export const MARKED = "Everything in Unread when this list was loaded is now marked as read.";
 export const NOT_MARKED = "Messages couldn't be marked as read. Try again.";
-export const UNAVAILABLE = "Unread messages aren't available now. Open All messages from the menu.";
+export const UNAVAILABLE = "Unread messages aren't available now. Open All Messages from the menu.";
 export const NOT_HERE = "Messages can't be marked as read from this account here.";
 
 // `show`: whether the list has something to mark; the button is drawn only then (and only with `asOf`, when that list was

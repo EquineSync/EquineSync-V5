@@ -2,10 +2,14 @@
 // rule 19 Dec), three words or fewer with "&" counted as a word (17 Dec), and the short joining words below kept
 // lowercase unless first or last (19 Dec, "Keep them lowercase"). Lead's ruling, 19 Dec: the check walks the menus
 // this file exports and builds, never a regex over its source; a word with no lowercase letter (AI, "&") passes as
-// written; an exception is an exact label with its reason, added in the PR that adds the label.
+// written; an exception is an exact label with its reason, added in the PR that adds the label. The walk also takes
+// every entry the side menu adds where the server says a feature is on (components/useSidebarNavigation.js and
+// lib/riderHorsesCapability.js export each one), as those never pass through this file's menus.
 import * as menus from "./roleNavigation";
 import { getRoleNavigation, PLATFORM_RETURN_SECTION } from "./roleNavigation";
 import { SERVICE_PROVIDER_ROLES } from "./roleLanding";
+import * as sidebarEntries from "../components/useSidebarNavigation";
+import * as riderHorseEntries from "./riderHorsesCapability";
 
 // The joining words of three letters or fewer. Longer ones (From, With, Into, Over) take a capital.
 const SMALL_WORDS = new Set(["a", "an", "the", "and", "but", "or", "nor", "for", "so", "yet", "as", "at", "by", "in",
@@ -50,10 +54,13 @@ const built = ROLES.flatMap((role) => CAPABILITIES.flatMap((billing_capabilities
 
 const exported = Object.values(menus).filter((value) => Array.isArray(value)
   && value.every((section) => typeof section?.label === "string" && Array.isArray(section.items)));
+const added = [...Object.values(sidebarEntries), ...Object.values(riderHorseEntries)]
+  .filter((value) => typeof value?.label === "string" && typeof value?.to === "string");
 const ALL_LABELS = [...new Set([
   ...exported.flatMap(labelsOf),
   ...labelsOf([PLATFORM_RETURN_SECTION]),
   ...built.flatMap((user) => labelsOf(getRoleNavigation(user))),
+  ...added.map((entry) => entry.label),
 ])].sort();
 
 test("the walk reaches every exported menu and every entry a capability adds or renames", () => {
@@ -61,6 +68,15 @@ test("the walk reaches every exported menu and every entry a capability adds or 
   for (const label of ["Preparation", "Invoice Drafts", "Trainer Agreements", "Manage Invoices", "My Bills", "Owner Portal",
     "Purchasing", "Purchase Orders", "Billing Setup", "Who Pays", "Admin Portal"]) {
     expect(ALL_LABELS).toContain(label);
+  }
+});
+
+test("the walk reaches every entry the side menu adds where a feature is on", () => {
+  expect(added.length).toBeGreaterThanOrEqual(16);
+  for (const label of ["Arrivals & Departures", "Professional Visits", "Changed Instructions", "Training Events",
+    "Rider Assessments", "Practice Lists", "Maintenance", "Need Help", "Service Openings", "Estimate Reviews",
+    "All Messages", "Unread Messages", "Message Drafts", "Rider Profiles", "My Horses"]) {
+    expect(added.map((entry) => entry.label)).toContain(label);
   }
 });
 
