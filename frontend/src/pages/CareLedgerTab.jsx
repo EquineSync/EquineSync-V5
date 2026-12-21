@@ -1583,7 +1583,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
 
       {/* WS-D4: unsent, sending, not-saved and held items for this horse, then the held-for-review list */}
       <PendingWrites kinds={["daily_check", "daily_check_amend"]} horseId={horseId} testid="daily-check-pending" />
-      <SyncConflictsCard horseId={horseId} title="Daily checks held for review" />
+      <SyncConflictsCard horseId={horseId} title="Held for Review" />
 
       {/* Recent list */}
       {checks.length === 0 ? (
@@ -1877,8 +1877,8 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
   return (
     <Drawer
       open={true}
-      eyebrow={isAmend ? "Amend · Daily check" : "New · Daily check"}
-      title={CHECK_TYPE_LABELS[checkType] || "Daily check"}
+      eyebrow={isAmend ? "Amend · Daily Check" : "New · Daily Check"}
+      title={CHECK_TYPE_LABELS[checkType] || "Daily Check"}
       onClose={() => recovery.guardLeave(onClose)} onSave={save} saving={saving} error={error}
       saveLabel={isAmend ? "Save amendment" : "Record check"}
     >

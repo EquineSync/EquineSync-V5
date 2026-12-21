@@ -64,7 +64,7 @@ test("off (the list answers 404): today's form with all four types and today's l
   expect(screen.queryByTestId("owner-change-requests")).not.toBeInTheDocument();
   expect(screen.queryByTestId("owner-change-requests-failed")).not.toBeInTheDocument();
   expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-  expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading")).toHaveTextContent("Recent requests");
+  expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading")).toHaveTextContent("Recent Requests");
   expect(screen.getByText("Showing up to 10 recent care requests for this horse.")).toBeInTheDocument();
   fireEvent.click(screen.getByTestId("owner-request-ask-button"));
   await screen.findByTestId("owner-request-drawer");
@@ -81,7 +81,7 @@ test("on (the list answers 200): Request a change shows, the two overlapping old
   expect(within(screen.getByTestId("owner-change-request-list")).getByText("Half ration while on box rest")).toBeInTheDocument();
   // Two labelled lists: the old one still lists what was sent with Ask the barn.
   expect(screen.getByText("Old ask-the-barn question")).toBeInTheDocument();
-  expect(await within(screen.getByTestId("owner-recent-requests")).findByRole("heading", { name: "Sent with Ask the barn" })).toBeInTheDocument();
+  expect(await within(screen.getByTestId("owner-recent-requests")).findByRole("heading", { name: "Barn Requests" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Change Requests" })).toBeInTheDocument();
   fireEvent.click(screen.getByTestId("owner-request-ask-button"));
   await screen.findByTestId("owner-request-drawer");
@@ -112,7 +112,7 @@ test("a failed list read hides Request a change, so Ask the barn keeps all four 
   expect(within(screen.getByTestId("owner-change-requests-failed")).getByRole("alert")).toHaveTextContent(
     "Care change, service and visibility requests could not be loaded for this horse.");
   expect(screen.queryByTestId("owner-change-requests")).not.toBeInTheDocument();
-  expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading", { name: "Recent requests" })).toBeInTheDocument();
+  expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading", { name: "Recent Requests" })).toBeInTheDocument();
   await openDrawer();
   expect(typeOptions()).toEqual(["question", "care_follow_up", "appointment_request", "other"]);
   expect(screen.queryByTestId("owner-request-drawer-change-note")).not.toBeInTheDocument();
@@ -462,7 +462,7 @@ describe("the full view (/owner/horses/:id): the same Request a change, behind t
     expect(screen.queryByTestId("owner-change-request-lessee")).not.toBeInTheDocument();
     expect(screen.getByTestId("owner-change-request-list-note")).toHaveTextContent(
       "Care changes, services and visibility changes asked for with Request a change.");
-    expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading", { name: "Sent with Ask the barn" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading", { name: "Barn Requests" })).toBeInTheDocument();
     await openDrawer();
     expect(typeOptions()).toEqual(["question", "other"]);
     const note = screen.getByTestId("owner-request-drawer-change-note");
@@ -561,7 +561,7 @@ describe("the full view (/owner/horses/:id): the same Request a change, behind t
     render(fullPage()); await fullSettled();
     expect(screen.queryByTestId("owner-change-request-list")).not.toBeInTheDocument();
     expect(screen.queryByTestId("owner-change-requests")).not.toBeInTheDocument();
-    expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading", { name: "Recent requests" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading", { name: "Recent Requests" })).toBeInTheDocument();
     await openDrawer();
     expect(typeOptions()).toEqual(["question", "care_follow_up", "appointment_request", "other"]);
     expect(screen.queryByTestId("owner-request-drawer-change-note")).not.toBeInTheDocument();

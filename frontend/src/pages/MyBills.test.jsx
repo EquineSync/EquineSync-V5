@@ -214,7 +214,7 @@ test("an explicit unknown-age owner receives review guidance, without self-confi
     ? { ...setupEligibility, status: "review_required", can_confirm: false, reason: "Existing age information requires review." }
     : { my_bills: false, trainer_agreements: false, historical_bills: false } }));
   render(view());
-  expect(await screen.findByText("Billing eligibility needs review")).toBeInTheDocument();
+  expect(await screen.findByText("Eligibility Needs Review")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Confirm billing eligibility" })).not.toBeInTheDocument();
   expect(api.get.mock.calls.map(([path]) => path)).toEqual(expect.arrayContaining(["/billing/age-eligibility", "/billing/capabilities"]));
   expect(api.get.mock.calls.some(([path]) => /my-invoices|my-provider-invoices|my-package-purchases|trainer-invoices|my-history/.test(path))).toBe(false);

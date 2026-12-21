@@ -56,8 +56,8 @@ test.each([403,404])('a list the server refuses (%s) is left out',async status=>
 test('a failed or malformed read says so, can be retried, and is not an alert',async()=>{
   route({checks:{items:{}},open:err(500),closed:{items:[]}});
   render(<OwnerCareRecords horseId='h1'/>);
-  expect(await screen.findByText('Daily checks could not be loaded. They are not shown, not missing.')).toBeInTheDocument();
-  expect(await screen.findByText('Open alerts could not be loaded. They are not shown, not missing.')).toBeInTheDocument();
+  expect(await screen.findByText('Daily Checks could not be loaded. They are not shown, not missing.')).toBeInTheDocument();
+  expect(await screen.findByText('Open Alerts could not be loaded. They are not shown, not missing.')).toBeInTheDocument();
   expect(screen.queryByRole('alert')).toBeNull();
   route({checks:{items:[]},open,closed:{items:[]}});
   fireEvent.click(screen.getByRole('button',{name:'Try loading open alerts again'}));
@@ -168,7 +168,7 @@ test('a supplement given at feed time says which feed it came with',async()=>{
   const s1=await screen.findByTestId('owner-dose-s1');
   expect(s1).toHaveTextContent('1 scoop biotin');expect(s1).toHaveTextContent('Given with the morning feed');
   expect(screen.getByTestId('owner-dose-s2')).toHaveTextContent('The feed was not given');
-  expect(screen.getByText('Medication and supplements given')).toBeInTheDocument();
+  expect(screen.getByText('Doses Given')).toBeInTheDocument();
 });
 
 test.each([['partial','The evening feed was partly given'],['refused','The evening feed was refused'],
