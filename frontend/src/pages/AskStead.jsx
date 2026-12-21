@@ -37,7 +37,7 @@ export default function AskStead() {
   const close = () => (location.key && location.key !== "default" ? navigate(-1) : navigate("/dashboard"));
 
   let body;
-  if (availability.status === "ready") body = <AssistantChat key={availability.scope} />;
+  if (availability.status === "ready") body = <AssistantChat key={availability.scope} onClose={close} />;
   else if (availability.status === "loading") body = <p className="px-4 py-6 text-equine-inkMuted" role="status">{LOADING}</p>;
   else body = <Notice refusal={availability.status === "refused" ? availability.refusal : null} />;
 

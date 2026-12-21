@@ -16,7 +16,7 @@ export default function AssistantPanel({ onClose }) {
     <aside aria-labelledby={titleId} onKeyDown={onKeyDown} data-testid="assistant-panel"
       className="flex h-screen w-[400px] max-w-[40vw] shrink-0 flex-col border-l border-equine-graphite/40 bg-equine-elevated text-equine-ink">
       <ChatHeader titleId={titleId} onClose={onClose} />
-      <AssistantChat key={scope} />
+      <AssistantChat key={scope} onClose={onClose} />
     </aside>
   );
 }

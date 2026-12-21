@@ -2,14 +2,18 @@
 // the app is in (GET /api/assistant/chat/availability), and shared by the chat button, the side panel and the chat's
 // page. The server decides: the switch (404 while it is off), the account, the payment and the day's counts.
 //
+// It also says whether the account has allowed its questions to go to the AI provider (``permission``), with the notice
+// to show until it has. ``decide`` sends the person's answer and keeps what the server then says.
+//
 // The read reserves nothing and nothing is stored. It is read again when the person, their role or the barn changes
 // (lib/api.js signals each change of who is signed in and which barn is active), and when the connection comes back
-// after a read that could not reach the server. ``scope`` names that person and barn: the chat is keyed by it, so a
+// after a read that could not reach the server. A later read that fails leaves an open chat as it is: the next question
+// says what the server refuses, and the conversation is not lost to a dropped connection. ``scope`` names that person and barn: the chat is keyed by it, so a
 // conversation never outlives the person or barn it was asked in.
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useAuth } from "../../context/AuthContext";
 import { activeBarn, sessionIdentity, subscribeAuthorityChanges, tokens } from "../../lib/api";
-import { readAvailability, refusalOf } from "./assistantApi";
+import { permissionOf, readAvailability, refusalOf } from "./assistantApi";
 
 const Availability = createContext(null);
 
@@ -53,9 +57,11 @@ export function AssistantAvailabilityProvider({ children }) {
       const { data } = await readAvailability();
       if (mine !== generation.current) return;
       // Only the server's own answer counts: a 200 without it shows nothing.
-      if (typeof data?.may_ask !== "boolean") { setState(OFF); return; }
+      const permission = permissionOf(data?.permission);
+      if (typeof data?.may_ask !== "boolean" || !permission) { setState(OFF); return; }
       setState({
         status: "ready",
+        permission,
         mayAsk: data.may_ask,
         left: Number.isFinite(data.questions_left_today) ? data.questions_left_today : 0,
         resetsAt: typeof data.resets_at === "string" ? data.resets_at : null,
@@ -63,7 +69,7 @@ export function AssistantAvailabilityProvider({ children }) {
     } catch (error) {
       if (mine !== generation.current) return;
       const refusal = refusalOf(error);
-      setState(refusal.off ? OFF : { status: "refused", refusal });
+      setState((now) => (now.status === "ready" ? now : refusal.off ? OFF : { status: "refused", refusal }));
     }
   }, [skip]);
 
@@ -97,11 +103,35 @@ export function AssistantAvailabilityProvider({ children }) {
     setState((now) => (now.status !== "ready" ? now : { ...now, mayAsk: false, left: 0 }));
   }, []);
 
-  const value = useMemo(() => ({ ...state, scope, refresh: read, spend, dayUsed }), [state, scope, read, spend, dayUsed]);
+  // The server refused a question for want of the permission (withdrawn on another device, or new words): the notice
+  // the last answer brought is shown again. If it is not the current one, allowing it is refused and it is read again.
+  const askAgain = useCallback(() => {
+    setState((now) => (now.status !== "ready" ? now : { ...now, permission: { ...now.permission, given: false } }));
+  }, []);
+  // Allowing or withdrawing: the server's answer is what shows, for the person and barn it was asked in, and a read
+  // that was under way before it is dropped. When the notice is not the current one, or no answer came back (it may
+  // have been recorded all the same), where it stands is read again; the refusal is the caller's to show.
+  const decide = useCallback(async (request) => {
+    const mine = generation.current;
+    try {
+      const { data } = await request();
+      const permission = permissionOf(data);
+      if (mine !== generation.current || !permission) return;
+      generation.current += 1;
+      setState((now) => (now.status !== "ready" ? now : { ...now, permission }));
+    } catch (error) {
+      const why = refusalOf(error);
+      if (mine === generation.current && (why.askPermission || why.offline)) await read();
+      throw error;
+    }
+  }, [read]);
+
+  const value = useMemo(() => ({ ...state, scope, spend, dayUsed, askAgain, decide }),
+    [state, scope, spend, dayUsed, askAgain, decide]);
   return <Availability.Provider value={value}>{children}</Availability.Provider>;
 }
 
-const NONE = Object.freeze({ status: "off", scope: "", refresh: () => {}, spend: () => {}, dayUsed: () => {} });
+const NONE = Object.freeze({ status: "off", scope: "", spend: () => {}, dayUsed: () => {}, askAgain: () => {}, decide: async () => {} });
 
 // Outside the provider the assistant is off: nothing shows and nothing is read.
 export function useAssistantAvailability() {

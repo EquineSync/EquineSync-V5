@@ -76,6 +76,9 @@ USER_SECRET_FIELDS = frozenset({
     # #1588: agreements to the emergency vet Authorization Record disclaimer hold the IP too, returned the same way.
     "emergency_vet_disclaimer_full",
     "emergency_vet_disclaimer_short",
+    # FD-2026-12-18-01 step 1d-2: the permission for the AI assistant (core/assistant/permission.FIELD), which the
+    # chat's own routes report.
+    "assistant_permission",
     # #1587: the age of a login's linked profile, read for this request only (core.terms_prompt.load_linked_age).
     "_terms_linked_age",
 })

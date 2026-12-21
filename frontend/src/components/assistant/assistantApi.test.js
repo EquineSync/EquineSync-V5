@@ -59,3 +59,13 @@ test("no connection says nothing was sent", () => {
   expect(refusalOf(new Error("Network Error"))).toEqual({ message: NO_CONNECTION, offline: true });
   expect(refusalOf(Object.assign(new Error("refused"), { refusedOnReturn: true }))).toEqual({ message: NOT_SENT });
 });
+
+test("a permission still to be given, or a notice that changed, says to ask for it, in the server's words", () => {
+  const needed = "Allow your questions to go to Anthropic before you ask.";
+  expect(refusalOf(failed(403, needed, { "x-refusal-code": "assistant_permission_needed" }))).toEqual({ message: needed, askPermission: true });
+  const changed = "This notice has changed. Please read it again.";
+  expect(refusalOf(failed(409, { code: "notice_changed", message: changed }))).toEqual({ message: changed, askPermission: true });
+  const elsewhere = "Your permission was changed somewhere else. Please try again.";
+  expect(refusalOf(failed(409, { code: "permission_changed", message: elsewhere }))).toEqual({ message: elsewhere, askPermission: true });
+  expect(refusalOf(failed(409, { code: "something_else", message: changed })).askPermission).toBeUndefined();
+});
