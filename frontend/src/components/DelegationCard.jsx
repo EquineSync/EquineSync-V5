@@ -177,7 +177,7 @@ export default function DelegationCard({ className = "", offersOnly = false }) {
     commands.current += 1; setBusy(true);
     try {
       if (!await editor.execute("grant", { to_user_id: form.to_user_id, capabilities: form.capabilities, ends_at: new Date(form.ends_at).toISOString(), reason: form.reason.trim() })) return;
-      toast.success(offers ? "Offered; it applies once they accept it" : "Delegated; it applies on their next request");
+      toast.success(offers ? "Offered; it applies once they accept it" : "Delegated; it applies on their next request"); load();
     } catch (err) { toast.error(err?.response?.data?.detail || "Could not delegate"); }
     finally { commands.current -= 1; setBusy(commands.current > 0); }
   };
