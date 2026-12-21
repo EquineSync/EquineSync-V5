@@ -157,7 +157,7 @@ export default function Competitions() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add show entry"
+        title="Add Show Entry"
         eyebrow="Training"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/competitions/records"

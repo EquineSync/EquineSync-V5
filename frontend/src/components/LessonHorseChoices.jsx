@@ -99,8 +99,8 @@ export default function LessonHorseChoices({ riders = [], horses = [] }) {
   const listed = [...horses, ...(view?.horses || []).filter((horse) => !horses.some((own) => own.id === horse.id))];
   const changed = Boolean(view && form) && (form.enabled !== view.enabled || !sameSet(form.horse_ids, view.horse_ids));
   const empty = Boolean(form?.enabled) && form.horse_ids.length === 0;
-  return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Lesson horses for riders" data-testid="lesson-horse-choices">
-    <h2 className="font-semibold text-lg text-equine-ink">Lesson horses for riders</h2>
+  return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Lesson Horse Choices" data-testid="lesson-horse-choices">
+    <h2 className="font-semibold text-lg text-equine-ink">Lesson Horse Choices</h2>
     <p className="text-sm text-equine-inkMuted mt-1">
       Let a rider's family pick a lesson horse from the horses you approve for that rider. The list is yours: it doesn't change what
       another trainer offers. A horse you approve still goes through every booking check when you confirm the lesson, and you can assign another.

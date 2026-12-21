@@ -17,7 +17,7 @@ test('lists each added ride by its day and length, labelled as the rider\'s own,
   render(<RiderRideEntriesPanel horseId="h1"/>);
   const panel=await screen.findByTestId('rider-ride-entries');
   expect(api.get).toHaveBeenCalledWith('/rider-health/horses/h1/ride-entries');
-  expect(panel).toHaveTextContent('Rides added by riders');
+  expect(panel).toHaveTextContent('Rides by Riders');
   expect(panel).toHaveTextContent('2026-10-26 · 1 h 0 min');
   expect(panel).toHaveTextContent('2026-10-20 · 45 min 30 s');
   expect(panel).toHaveTextContent('Ride added by the rider from their own device');

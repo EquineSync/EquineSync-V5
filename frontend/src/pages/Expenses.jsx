@@ -213,7 +213,7 @@ function ScopedExpenses() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 mb-6">
         <Card hover={false}>
-          <div className="label-eyebrow">Total expenses</div>
+          <div className="label-eyebrow">Total Expenses</div>
           <div className="font-display text-4xl mt-2 text-equine-ink">{loading || error || !totals.valid ? (expenseReport?.status === "review_required" ? "Needs review" : "Unavailable") : totals.groups.map(group => <div key={group.currency}>{group.currency} {expenseMoney(group.expense_amount_cents, group.currency)}</div>)}</div>
         </Card>
         <Card hover={false} className="lg:col-span-2 border-equine-lilac/30 bg-equine-lilac/5">
@@ -246,7 +246,7 @@ function ScopedExpenses() {
         <Card hover={false} className="mb-6" data-testid="quickbooks-export-manifest">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div>
-              <div className="label-eyebrow-muted mb-1">Latest CSV export</div>
+              <div className="label-eyebrow-muted mb-1">Latest CSV Export</div>
               <div className="font-display text-2xl text-equine-ink">{quickBooksManifest.filename}</div>
               <div className="text-sm text-equine-inkMuted">
                 {quickBooksManifest.row_count} row(s)
@@ -395,7 +395,7 @@ function ScopedExpenses() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add expense"
+        title="Add Expense"
         eyebrow="Financial"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/expenses/records"

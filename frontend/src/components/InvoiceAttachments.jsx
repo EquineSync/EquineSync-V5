@@ -102,7 +102,7 @@ function AttachmentReviewWorkspace({ invoice, onConfirm, onCancel }) {
     try { await onConfirm(currentReview); } finally { if (current()) { gate.current = false; setBusy(false); } }
   };
   return <section role="dialog" aria-label="Review invoice attachments" className="rounded-xl border border-equine-hairline p-4 mb-4">
-    <h2 className="font-semibold">Review attachments before sending</h2>
+    <h2 className="font-semibold">Review Attachments</h2>
     {invoice.status === "draft" && <p className="mt-1 text-sm">This invoice is saved as an unsent draft. Cancel keeps the draft without sharing it.</p>}
     {!currentReview && !error && !scope.locked && <p role="status">Loading current attachments and recipient…</p>}
     {scope.locked && <p role="status">This review is locked. Reopen after confirming your current access.</p>}
