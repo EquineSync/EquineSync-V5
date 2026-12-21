@@ -105,25 +105,29 @@ export function AssistantAvailabilityProvider({ children }) {
 
   // The server refused a question for want of the permission (withdrawn on another device, or new words): the notice
   // the last answer brought is shown again. If it is not the current one, allowing it is refused and it is read again.
-  // ``since`` is ``standing()`` from when the question was sent: a refusal older than the person's latest answer here
-  // changes nothing, and false says so.
-  const standing = useCallback(() => generation.current, []);
+  // ``since`` is ``standing()`` from when the question was sent: a refusal older than an answer the person has given
+  // here, or is giving, changes nothing, and false says so. An answer that failed doesn't count (``decide``).
+  const answers = useRef(0);
+  const standing = useCallback(() => answers.current, []);
   const askAgain = useCallback((since) => {
-    if (since !== generation.current) return false;
+    if (answers.current > since) return false;
     setState((now) => (now.status !== "ready" ? now : { ...now, permission: { ...now.permission, given: false } }));
     return true;
   }, []);
   // Allowing or withdrawing: the server's answer to the latest one is what shows, for the person and barn it was asked
-  // in, and a read or another answer under way before it is dropped. When the notice is not the current one, or no answer came back (it may
-  // have been recorded all the same), where it stands is read again; the refusal is the caller's to show.
+  // in, and a read or another answer under way before it is dropped. When the notice is not the current one, or no
+  // answer came back (it may have been recorded all the same), where it stands is read again; the refusal is the
+  // caller's to show.
   const decide = useCallback(async (request) => {
     const mine = ++generation.current;
+    answers.current += 1;
     try {
       const { data } = await request();
       const permission = permissionOf(data);
       if (mine !== generation.current || !permission) return;
       setState((now) => (now.status !== "ready" ? now : { ...now, permission }));
     } catch (error) {
+      answers.current -= 1;
       const why = refusalOf(error);
       if (mine === generation.current && (why.askPermission || why.offline)) await read();
       throw error;
@@ -135,7 +139,10 @@ export function AssistantAvailabilityProvider({ children }) {
   return <Availability.Provider value={value}>{children}</Availability.Provider>;
 }
 
-const NONE = Object.freeze({ status: "off", scope: "", spend: () => {}, dayUsed: () => {}, standing: () => 0, askAgain: () => false, decide: async () => {} });
+const NONE = Object.freeze({
+  status: "off", scope: "", spend: () => {}, dayUsed: () => {}, standing: () => 0, askAgain: () => false,
+  decide: async () => {},
+});
 
 // Outside the provider the assistant is off: nothing shows and nothing is read.
 export function useAssistantAvailability() {

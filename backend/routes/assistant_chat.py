@@ -261,8 +261,8 @@ def build_router(*, db, get_current_user):
         """Permission given, once for the account (core/assistant/permission): whoever may ask in this barn may give it.
         A screen that showed another version of the notice shows the current one first (409). The audit row comes
         first, and is required: if it can't be stored the answer is 503 and nothing is allowed. An account whose
-        permission changed in between (a withdrawal on another device) is asked again (409), and a second row says that
-        this answer was not recorded."""
+        permission changed in between (a withdrawal on another device) is asked again (409), and a second row, kept if
+        the audit log takes it, says that this answer was not recorded."""
         from core import audit
         from core.assistant import permission
         if body.version != permission.VERSION:
