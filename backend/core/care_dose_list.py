@@ -14,7 +14,9 @@ event's own note: a given dose's note as written, and the note on a refused, ski
 notes release lets it through (core.care_note_release), "under review" while the barn reviews it. A note the barn moved
 to a staff note (T5) never reaches the owner side and leaves no placeholder (founder, 1 Nov 2026 05:14Z). A refusal's
 or skip's reason is kept on the completion, where neither the release nor the barn's review reads it, so it is staff
-only. Barn staff read every note and reason. The medication and dose come from the task as it stood when the dose was
+only. A task on several horses has one note for all of them, so an owner who may not read every one of them
+(core.task_event_scope.in_part) is told that there is a note, never what it says; the task's title and a feed's line
+of supplements are held from them too, and the medicine, dose and route are shown. Barn staff read every note and reason. The medication and dose come from the task as it stood when the dose was
 recorded (the event's snapshot), for every outcome: the founder asked for them (the timeline names only given doses).
 
 The giver is the person who gave the dose: on a community-help report, the member who reported it, not the staff
@@ -112,14 +114,15 @@ def staff_text(event: Dict[str, Any], completion: Dict[str, Any]) -> Dict[str, s
     return out
 
 
-def owner_text(event: Dict[str, Any]) -> Dict[str, Any]:
-    """The typed text the owner side reads for one dose: the event's note, its held state, or nothing."""
+def owner_text(event: Dict[str, Any], *, in_part: bool = False) -> Dict[str, Any]:
+    """The typed text the owner side reads for one dose: the event's note, its held state, or nothing. in_part: the
+    task names a horse this reader may not read, so a note they would have read is only said to be there."""
     from core import care_note_release as release
     from task_engine import OWNER_VISIBLE_CATEGORIES
     note = _text((event.get("payload_snapshot") or {}).get("notes"))
     if not note:
         return {}
-    texts = {"notes": note}
+    texts = {"notes_state": release.SHARED_TASK} if in_part else {"notes": note}
     if ((event.get(release.REVIEW_FIELD) or {}).get("state")) == "moved":
         return {}  # kept as a staff note: no marker, no placeholder (founder, 1 Nov 2026 05:14Z)
     if event.get("event_type") == "task.completed" and event.get("category") in OWNER_VISIBLE_CATEGORIES:
@@ -189,12 +192,15 @@ async def _givers(db, barn_id: str, user_ids: List[str]) -> Dict[str, Dict[str, 
 READ_LIMIT = MAX_LIMIT * 4
 
 
-async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, days: int = DEFAULT_DAYS,
-                          limit: int = DEFAULT_LIMIT, now: Optional[datetime] = None) -> Dict[str, Any]:
+async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, reader: Optional[Dict[str, Any]] = None,
+                          days: int = DEFAULT_DAYS, limit: int = DEFAULT_LIMIT,
+                          now: Optional[datetime] = None) -> Dict[str, Any]:
     """The doses recorded for ``horse`` in the last ``days`` days, newest first, as ``staff`` or the owner side reads
     them: {"items": [...]}, with "more": true when the window holds doses past ``limit`` (or more entries than one
     read takes), so a short list is never read as everything. Each row: the medication, dose, unit and route; the
-    outcome as it stands now; when it was given and recorded; who gave it; and the typed text this reader may read."""
+    outcome as it stands now; when it was given and recorded; who gave it; and the typed text this reader may read.
+    ``reader``: the owner-side account, whose own horses decide which tasks they read whole."""
+    from core import barn_scope, task_event_scope as scope
     from task_engine import DEFAULT_TENANT_ID, timeline_order
     days = max(1, min(int(days or DEFAULT_DAYS), MAX_DAYS))
     limit = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
@@ -215,6 +221,11 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, days: int =
         {"id": {"$in": ids}, "barn_id": barn_id, "voided": {"$ne": True}}, {"_id": 0}).to_list(None)}
     reporters = await _reporters(db, barn_id, sorted(completions))
     givers = await _givers(db, barn_id, [g for g in (giver_id(c, reporters) for c in completions.values()) if g])
+    may = {horse["id"]}   # the route has settled that they read this one
+    if not staff:
+        if reader:
+            may.update(await barn_scope.own_horse_ids(db, reader, barn_id))
+        may = await scope.may_read(db, (reader or {}).get("id"), barn_id, events, horse_field="subject_horse_ids", own=may)
     rows, seen = [], set()
     for event in timeline_order(events):
         completion_id = (event.get("payload_snapshot") or {}).get("completion_id")
@@ -230,9 +241,10 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, days: int =
             more = True  # one more dose than the page holds
             break
         seen.add(completion_id)
+        in_part = not staff and scope.in_part(event, may, horse_field="subject_horse_ids")
         row: Dict[str, Any] = {"id": completion_id, "task_id": event.get("task_id")}
         if event.get("category") == "feed":
-            if not staff and event.get("event_type") != "task.completed":
+            if in_part or (not staff and event.get("event_type") != "task.completed"):
                 supplements = "Supplements"   # their text only where the owner timeline shows it: a given feed
             meal = _text(payload.get("meal"))
             row.update({"kind": "supplement", "medication": supplements, "dose": None, "unit": None, "route": None,
@@ -241,7 +253,7 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, days: int =
             row["kind"] = "medication"
             for key, name in DOSE_KEYS:
                 row[name] = _fact(payload.get(key))
-            if row["medication"] is None:
+            if row["medication"] is None and not in_part:
                 row["medication"] = _text((event.get("payload_snapshot") or {}).get("title"))
         row["outcome"] = completion.get("outcome")
         if row["kind"] == "medication":
@@ -255,6 +267,6 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, days: int =
         row["time_known"] = event.get("time_known")
         giver = givers.get(giver_id(completion, reporters)) or {}
         row["given_by"] = {"name": giver.get("name"), "profile_type": giver.get("profile_type")}
-        row.update(staff_text(event, completion) if staff else owner_text(event))
+        row.update(staff_text(event, completion) if staff else owner_text(event, in_part=in_part))
         rows.append(row)
     return {"items": rows, **({"more": True} if more else {})}

@@ -1,0 +1,179 @@
+"""A task's note is typed once for every horse on the task ("Comet fine, Willow colicky, vet called"), and a task event
+reaches the owners of every horse on it. An owner who may not read every horse on the task already loses its title
+(core/task_event_scope). Its note, its reason and the visit's cost must not reach them either: the timeline and the
+medication-given list say that there is a note, and never what it says. Fake DB, no network, no Mongo.
+"""
+from __future__ import annotations
+
+import pytest
+
+import notifications
+import task_engine
+from core import care_dose_list, care_note_release
+from test_care_owner_dose_list import _dose, _items, _world as dose_world
+from test_owner_sees_every_care_item import _ev, timeline_client, timeline_db
+from test_owner_sees_everything import MANAGER, OWNER
+from test_role_scoping_audit_batch3 import OLIVE
+
+AT = "2026-11-02T09:00:00+00:00"
+NOTE = "PRIVATE Willow colicky, her owner is Wren"
+SHARED = "shared_task"
+FIVE = ["feed", "medication", "vet", "farrier", "rehab"]
+
+
+def _read(monkeypatch, *events, shared=True, owns_both=False, **params):
+    """Olive owns h-olive. The other horse on the task is Willow, Wren's, or Olive's too."""
+    db = timeline_db()
+    db.horses.rows.append({"id": "h-willow", "barn_id": "barn-1", "name": "Willow",
+                           "owner_id": "olive" if owns_both else "wren",
+                           "primary_owner_id": "olive" if owns_both else "wren"})
+    for event in events:
+        db.task_events.rows.append({**event, "subject_horse_ids": ["h-olive", "h-willow"] if shared else ["h-olive"]})
+    r = timeline_client(db, OLIVE, monkeypatch).get("/api/horses/h-olive/timeline", params=params)
+    assert r.status_code == 200, r.text
+    return {e["id"]: e for e in r.json()["items"]}
+
+
+@pytest.fixture
+def held(monkeypatch):
+    monkeypatch.delenv("CARE_NOTES_RELEASE_FROM", raising=False)
+
+
+@pytest.fixture
+def released(monkeypatch):
+    monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", "2026-11-01T00:00:00+00:00")
+
+
+# ---------------- the horse timeline ----------------
+
+@pytest.mark.parametrize("category", FIVE)
+def test_a_completed_shared_task_says_there_is_a_note_and_not_what_it_says(monkeypatch, held, category):
+    """These five were always shown whole, with no switch and no tap."""
+    seen = _read(monkeypatch, _ev("done", "task.completed", category, AT, title="PRIVATE for both", notes=NOTE))["done"]
+    assert "PRIVATE" not in str(seen)
+    assert seen["notes_state"] == SHARED
+
+
+def test_a_completed_shared_visit_passes_only_named_facts(monkeypatch, held):
+    """The cost is the whole visit's, so it tells one family what the other's horse cost. A key nobody listed is held."""
+    extra = {"cost": 480.0, "vet_name": "Dr. Lee", "completed_at": "2026-11-02T08:30:00+00:00", "media_ids": ["PRIVATE"],
+             "vet_record_id": "vr-1", "follow_up_task_id": "t-2", "typed_later": "PRIVATE", "payload": {"for": "PRIVATE"}}
+    seen = _read(monkeypatch, _ev("done", "task.completed", "vet", AT, title="PRIVATE", **extra))["done"]
+    snap = seen["payload_snapshot"]
+    assert snap["vet_name"] == "Dr. Lee" and snap["completed_at"] == "2026-11-02T08:30:00+00:00"
+    assert seen["happened_at"] == "2026-11-02T08:30:00+00:00"   # still dated by when it was done
+    assert "PRIVATE" not in str(seen)
+    assert not {"cost", "vet_record_id", "follow_up_task_id"} & set(snap)
+    assert "notes_state" not in seen   # nothing was typed, so nothing is said
+
+
+def test_a_time_that_is_not_a_time_does_not_pass(monkeypatch, held):
+    seen = _read(monkeypatch, _ev("done", "task.completed", "feed", AT, title="AM", completed_at="PRIVATE at nine"))
+    assert "PRIVATE" not in str(seen)
+
+
+@pytest.mark.parametrize("event_type,category,typed", [
+    ("task.completed", "turnout_out", {"notes": NOTE}), ("task.skipped", "medication", {"notes": NOTE}),
+    ("task.voided", "feed", {"reason": NOTE}), ("task.reassigned", "stall_clean", {"reason": NOTE}),
+])
+def test_show_notes_says_there_is_a_note_on_a_shared_task(monkeypatch, released, event_type, category, typed):
+    event = _ev("e", event_type, category, AT, title="PRIVATE for both", **typed)
+    seen = _read(monkeypatch, event, notes=1)["e"]
+    assert "PRIVATE" not in str(seen) and seen["notes_state"] == SHARED
+    assert "notes_state" not in _read(monkeypatch, event)["e"]   # not tapped: as any other held note
+
+
+def test_a_shared_note_follows_the_release_rules_first(monkeypatch):
+    """Nothing is said of a note the reader could not have read anyway: the release off, or moved to a staff note."""
+    skip = _ev("e", "task.skipped", "stall_clean", AT, title="Stall", notes=NOTE)
+    moved = {**skip, "id": "m", care_note_release.REVIEW_FIELD: {"state": "moved"}}
+    monkeypatch.delenv("CARE_NOTES_RELEASE_FROM", raising=False)
+    assert "notes_state" not in _read(monkeypatch, skip, notes=1)["e"]
+    monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", "2026-11-03T00:00:00+00:00")   # typed before it: under review
+    seen = _read(monkeypatch, skip, moved, notes=1)
+    assert seen["e"]["notes_state"] == care_note_release.UNDER_REVIEW
+    assert "notes_state" not in seen["m"] and "PRIVATE" not in str(seen)
+
+
+# ---------------- the medication-given list ----------------
+
+def _shared_dose(db, cid, title="PRIVATE Bute for Bella and Willow", **dose):
+    if not any(h["id"] == "h-willow" for h in db.horses.rows):
+        db.horses.rows.append({"id": "h-willow", "barn_id": "barn-1", "name": "Willow", "primary_owner_id": "wren"})
+    _dose(db, cid, **dose)
+    db.task_events.rows[-1]["subject_horse_ids"] = ["h-bella", "h-willow"]
+    db.task_events.rows[-1]["payload_snapshot"]["title"] = title
+
+
+@pytest.fixture
+def doses_on(monkeypatch):
+    monkeypatch.setenv(care_dose_list.ENV, "1")
+    monkeypatch.delenv("CARE_NOTES_RELEASE_FROM", raising=False)
+
+
+def test_the_given_list_says_there_is_a_note_and_keeps_the_medicine(doses_on):
+    db = dose_world()
+    _shared_dose(db, "c1", notes=NOTE)
+    row = _items(db, OWNER)["c1"]
+    assert "PRIVATE" not in str(row) and "notes" not in row and row["notes_state"] == SHARED
+    assert (row["medication"], row["dose"], row["unit"], row["route"]) == ("Bute", "2", "g", "oral")
+    assert _items(db, MANAGER)["c1"]["notes"] == NOTE   # staff read it as before
+
+
+def test_the_given_list_never_falls_back_to_a_shared_tasks_title(doses_on):
+    db = dose_world()
+    _shared_dose(db, "c1", payload={"dose": 1})
+    row = _items(db, OWNER)["c1"]
+    assert row["medication"] is None and row["dose"] == "1" and "PRIVATE" not in str(row)
+    assert _items(db, MANAGER)["c1"]["medication"].startswith("PRIVATE")
+
+
+def test_a_shared_feeds_supplements_are_not_named(doses_on):
+    """One line typed for the whole feed: "PRIVATE Willow: Regumate, Bella: MSM"."""
+    db = dose_world()
+    _shared_dose(db, "c1", category="feed", payload={"supplements": "PRIVATE Willow: Regumate", "meal": "AM"})
+    row = _items(db, OWNER)["c1"]
+    assert row["medication"] == "Supplements" and row["with_feed"] == "am" and "PRIVATE" not in str(row)
+
+
+def test_a_refused_shared_dose_waits_for_the_release_then_says_there_is_a_note(monkeypatch, doses_on):
+    db = dose_world()
+    _shared_dose(db, "c1", outcome="refused", notes=NOTE)
+    assert "notes_state" not in _items(db, OWNER)["c1"]
+    monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", "2026-11-01T00:00:00+00:00")
+    row = _items(db, OWNER)["c1"]
+    assert row["notes_state"] == SHARED and "PRIVATE" not in str(row)
+
+
+# ---------------- controls: what must stay ----------------
+
+def test_a_task_on_her_horse_alone_still_shows_its_note(monkeypatch, released):
+    done = _ev("done", "task.completed", "vet", AT, title="Exam", notes="Sound", cost=120.0)
+    skip = _ev("skip", "task.skipped", "stall_clean", AT, title="Stall", notes="Shavings late")
+    seen = _read(monkeypatch, done, skip, shared=False, notes=1)
+    assert seen["done"]["payload_snapshot"]["notes"] == "Sound" and seen["done"]["payload_snapshot"]["cost"] == 120.0
+    assert seen["skip"]["payload_snapshot"]["notes"] == "Shavings late"
+    assert not any("notes_state" in e for e in seen.values())
+
+
+def test_an_owner_of_every_horse_on_the_task_still_reads_its_note(monkeypatch, released):
+    done = _ev("done", "task.completed", "feed", AT, title="AM feed", notes="Both ate up")
+    seen = _read(monkeypatch, done, owns_both=True, notes=1)["done"]
+    assert seen["payload_snapshot"]["notes"] == "Both ate up" and seen["payload_snapshot"]["title"] == "AM feed"
+    assert "notes_state" not in seen
+
+
+def test_a_dose_on_her_horse_alone_still_shows_its_note_and_title(doses_on):
+    db = dose_world()
+    _dose(db, "c1", payload={"dose": 1}, notes="Took it in applesauce")
+    row = _items(db, OWNER)["c1"]
+    assert row["medication"] == "Evening bute" and row["notes"] == "Took it in applesauce" and "notes_state" not in row
+
+
+@pytest.mark.parametrize("event_type", ["task.completed", "task.skipped", "task.voided", "task.created",
+                                        "task.reassigned", "task.partial_recorded", "task.outcome_corrected"])
+def test_the_bell_and_email_words_never_carry_a_note(event_type):
+    for outcome in (None, *task_engine.OUTCOMES):
+        words = notifications._summarize({"event_type": event_type, "payload_snapshot": {
+            "title": "AM feed", "outcome": outcome, "notes": NOTE, "reason": NOTE}})
+        assert "PRIVATE" not in words

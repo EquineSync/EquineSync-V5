@@ -22,6 +22,9 @@ from typing import Any, Dict, Iterable, Optional
 AUTO_RELEASE_DAYS = 14
 REVIEW_FIELD = "notes_review"  # T5 writes {"state": "released" | "moved", ...} on a reviewed row
 UNDER_REVIEW = "under_review"
+# A note typed once for a task on several horses, to a reader who may not read every one of them (core.task_event_scope):
+# where the note would have been shown, the owner side is told that there is one, never what it says.
+SHARED_TASK = "shared_task"
 # What the owner side sees where the barn moved a legacy note to a staff note: nothing, as if the record had no note.
 # Founder, 1 Nov 2026 05:14Z: "If staff decides to keep a private note then do not notify owner." No marker, no
 # placeholder, no notification. The staff-side audit entry of the move stays.
