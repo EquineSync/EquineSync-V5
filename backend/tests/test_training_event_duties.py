@@ -352,3 +352,144 @@ def test_a_staff_correction_keeps_the_earlier_outcome_and_snapshots_terms(client
     db[te.EVENTS].update_one({"id": event["id"]}, {"$set": {"status": "cancelled"}})
     refused = assign(client, event, item(duties(client, event), "arrival")["id"], {"user_id": "groom_dy"}, "dy-sn-6")
     assert refused.status_code == 409 and code(refused) == "event_cancelled"
+
+
+# ---------------- issue #1733: who may read and who may sign the work-fee terms ----------------
+
+TERMS = "Grooming at shows: $40/day, Terms v1"
+
+
+def person(db, monkeypatch, uid, role):
+    db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    monkeypatch.setitem(ROLES, uid, role)
+
+
+def guardian_link(db, uid, scopes=("EVENT_SIGNUP",)):
+    db.guardian_links.insert_one({"id": f"gl_{uid}", "barn_id": BARN, "student_profile_id": "sp_teen", "guardian_user_id": uid,
+                                  "status": "active", "authority_scopes": list(scopes)})
+
+
+@pytest.fixture
+def teen(client, db, event, monkeypatch):
+    """A rider of 13 to 17 with a place, their own login, and two guardians who may each sign them up for events."""
+    for uid, role in (("teen", "rider"), ("mum", "parent"), ("dad", "parent")):
+        person(db, monkeypatch, uid, role)
+    db.student_profiles.insert_one({"id": "sp_teen", "barn_id": BARN, "minor_status": "minor_13_to_17", "linked_user_id": "teen"})
+    guardian_link(db, "mum")
+    guardian_link(db, "dad")
+    db.guardian_workflow_consents.insert_one({
+        "id": "gc_mum", "barn_id": BARN, "student_profile_id": "sp_teen", "guardian_user_id": "mum", "workflow": "event_signup",
+        "scope_reference": f"training_event:{event['id']}", "policy_version": "event-signup-v1", "status": "granted",
+        "effective_at": "2026-01-01T00:00:00+00:00", "expires_at": None, "revoked_at": None})
+    db.riders.insert_one({"id": "r_teen", "barn_id": BARN, "full_name": "Teen", "student_profile_id": "sp_teen"})
+    ok(client.post(f"{ROOT}/{event['id']}/entries", headers=h(), json={
+        "request_id": "dy-teen-in", "intent": "enter", "rider_id": "r_teen", "horse_id": None,
+        "division_id": event["divisions"][0]["id"]}))
+    return "r_teen"
+
+
+def with_terms(client, event):
+    ok(plan(client, event, "dy-terms", attendance_rule="whole_event", fee_terms_reference=TERMS))
+
+
+def sign(client, event, user, rider_id):
+    return agree(client, event, f"dy-sign-{user}-{rider_id}", user=user, rider_id=rider_id, scope="whole_event", fee_terms_version=1)
+
+
+def aged_out(db):
+    db.student_profiles.update_one({"id": "sp_teen"}, {"$set": {"minor_status": "adult"}})
+
+
+def scope_missing(db):
+    db.guardian_links.update_one({"id": "gl_mum"}, {"$set": {"authority_scopes": ["LESSON_PARTICIPATION"]}})
+
+
+def link_ended(db):
+    db.guardian_links.update_one({"id": "gl_mum"}, {"$set": {"status": "revoked"}})
+
+
+NOBODY = {"may_read_fee_terms": False, "may_sign": False}
+BOTH = {"may_read_fee_terms": True, "may_sign": True}
+
+
+@pytest.mark.parametrize("reader,rider_id,change,access,status", [
+    ("owner_dy", "r1", None, BOTH, 200),               # an adult rider's own account
+    ("mum", "r_teen", None, BOTH, 200),                # a minor's guardian
+    ("dad", "r_teen", None, BOTH, 200),                # and their other guardian
+    ("teen", "r_teen", None, NOBODY, 403),             # the minor's own login
+    ("teen", "r_teen", aged_out, BOTH, 200),           # who signs for themselves once an adult
+    ("mum", "r_teen", aged_out, NOBODY, 403),          # when a parent no longer decides for them
+    ("mum", "r_teen", scope_missing, NOBODY, 403),     # a guardian not trusted with event sign-up
+    ("mum", "r_teen", link_ended, None, 404),          # a guardian whose link has ended has no rider here at all
+    ("owner2_dy", "r_teen", None, None, 404),          # nor does another family
+])
+def test_the_read_says_who_may_read_and_sign_and_the_write_agrees(client, db, event, teen, reader, rider_id, change, access, status):
+    with_terms(client, event)
+    if change:
+        change(db)
+    view = duties(client, event, reader)
+    assert view["my_riders"].get(rider_id) == access
+    assert sign(client, event, reader, rider_id).status_code == status
+    signed = db.training_event_duties.find_one({"event_id": event["id"]})["agreements"]
+    assert (rider_id in signed) is bool(access and access["may_sign"]) is (status == 200)
+
+
+@pytest.mark.parametrize("reader,change", [("teen", None), ("groom_dy", None), ("mum", aged_out), ("mum", scope_missing), ("mum", link_ended)])
+def test_the_terms_reach_only_a_reader_who_may_read_them(client, db, event, teen, reader, change):
+    with_terms(client, event)
+    if change:
+        change(db)
+    view = duties(client, event, reader)
+    assert view["fee_terms"] is None and view["fee_terms_withheld"] is True
+    assert TERMS not in str(view)
+
+
+@pytest.mark.parametrize("reader", ["owner_dy", "mum", "dad"])
+def test_a_reader_who_may_read_the_terms_gets_their_text_and_version(client, event, teen, reader):
+    with_terms(client, event)
+    view = duties(client, event, reader)
+    assert view["fee_terms"] == {"reference": TERMS, "version": 1} and view["fee_terms_withheld"] is False
+
+
+def test_an_event_without_terms_withholds_nothing(client, event, teen):
+    ok(plan(client, event, "dy-no-terms", attendance_rule="whole_event"))
+    view = duties(client, event, "teen")
+    assert view["fee_terms"] is None and view["fee_terms_withheld"] is False
+    # Attendance alone follows the same rule: the guardian agrees, not the minor.
+    assert view["my_riders"] == {"r_teen": NOBODY} and duties(client, event, "mum")["my_riders"] == {"r_teen": BOTH}
+
+
+def test_a_rider_with_no_place_or_an_event_that_asks_no_attendance_cannot_be_signed_for(client, db, event):
+    db.riders.insert_one({"id": "r3", "barn_id": BARN, "full_name": "Cy", "minor_status": "adult", "account_user_id": "owner_dy"})
+    with_terms(client, event)
+    view = duties(client, event, "owner_dy")["my_riders"]
+    assert view == {"r1": BOTH, "r3": {"may_read_fee_terms": True, "may_sign": False}}
+    assert sign(client, event, "owner_dy", "r3").status_code == 422
+    ok(plan(client, event, "dy-none", attendance_rule="none"))
+    assert duties(client, event, "owner_dy")["my_riders"]["r1"] == {"may_read_fee_terms": True, "may_sign": False}
+    refused = sign(client, event, "owner_dy", "r1")
+    assert refused.status_code == 409 and code(refused) == "attendance_not_asked"
+
+
+def test_the_answer_after_signing_carries_the_same_access(client, event, teen):
+    with_terms(client, event)
+    signed = ok(sign(client, event, "mum", "r_teen"))
+    assert signed["my_riders"] == {"r_teen": BOTH} and signed["fee_terms"]["reference"] == TERMS
+    assert signed["my_agreements"]["r_teen"]["fee_terms_version"] == 1
+
+
+def test_staff_read_the_terms_and_still_cannot_sign_them(client, event, teen):
+    with_terms(client, event)
+    view = duties(client, event)
+    assert view["fee_terms"] == {"reference": TERMS, "version": 1} and "my_riders" not in view
+    refused = sign(client, event, "trainer_dy", "r_teen")
+    assert refused.status_code == 409 and code(refused) == "family_accepts_terms"
+
+
+def test_a_parent_of_a_rider_who_is_now_an_adult_cannot_withdraw_their_agreement(client, db, event, teen):
+    with_terms(client, event)
+    ok(sign(client, event, "mum", "r_teen"))
+    aged_out(db)
+    assert agree(client, event, "dy-wd-1", user="mum", rider_id="r_teen", scope="withdrawn").status_code == 403
+    ok(agree(client, event, "dy-wd-2", user="teen", rider_id="r_teen", scope="withdrawn"))
