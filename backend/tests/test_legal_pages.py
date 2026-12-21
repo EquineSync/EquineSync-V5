@@ -178,7 +178,7 @@ def test_the_privacy_policy_describes_the_ai_assistant_as_built():
     """Version 2026-12-20 (FD-2026-12-18-01): the in-app AI assistant, "where it is turned on". Each claim is tied to the
     code that makes it true, so a change there fails here until the page changes with it."""
     from core import retention
-    from core.assistant import access, reports, tools
+    from core.assistant import access, permission, reports, tools
 
     page = PAGE.read_text(encoding="utf-8")
     privacy = page[page.index("const PRIVACY_SECTIONS"):page.index("export const sectionId")]
@@ -188,19 +188,28 @@ def test_the_privacy_policy_describes_the_ai_assistant_as_built():
         return privacy[start:privacy.index(f'["{number + 1}. ')]
     for number, needle in (
             (2, "Questions to the in-app AI assistant, where it is turned on: what you type in its chat, sent to its AI "
-                "provider with the records it reads to answer you. The conversation itself is not kept (see section 9)."),
+                "provider with the records it reads to answer you and your barn's date and time zone. The conversation "
+                "itself is not kept (see section 9)."),
             (3, "answers your questions from records your account can already open, read with the same access checks as "
                 "the app's own screens: today, a horse's feed plan with the barn's meals, and the lessons on a given "
                 "day."),
-            (3, "It does not change, send or delete your records; all it keeps is the daily count of questions and any "
-                "answer you choose to report (section 9)."),
-            (3, "Young riders' records are left out, and the names we hold for them replaced, before anything reaches the "
-                "AI provider"),
+            (2, "We keep a record of your latest answer to the permission it asks for: which notice you allowed, when, and "
+                "when you withdrew it."),
+            (3, "It does not change, send or delete your records; all it keeps is the record of your permission, the daily "
+                "count of questions and any answer you choose to report (section 9)."),
+            (3, "Before your first question the chat names that provider and asks for your permission, once for your "
+                "account and again if its notice changes; no question is sent until you allow it. You can take it back in "
+                "the chat with \\\"Withdraw Permission\\\": after that, none of your questions go to the provider "
+                "until you allow it again."),
+            (3, "Lessons with a young rider are left out, and names we recognize as a young rider's are replaced, before "
+                "anything reaches the AI provider"),
             (4, "Anthropic (the in-app AI assistant's answers, where it is turned on; under zero data retention it does "
-                "not keep what we send, and no training on your data)"),
+                "not keep what we send, unless the law requires it or to stop misuse, and no training on your data)"),
             (8, "The in-app AI assistant is not offered to any account the platform records as under 18 or to guardians, and "
-                "young riders' records are left out, and the names we hold for them replaced, before anything reaches "
-                "its AI provider"),
+                "lessons with a young rider are left out, and names we recognize as a young rider's are replaced, before "
+                "anything reaches its AI provider"),
+            (9, "consent and attestation records, your permission for the in-app AI assistant among them, signed forms) are "
+                "kept for seven years"),
             (9, "The in-app AI assistant keeps no conversation"),
             (9, "only EquineSync platform staff can read it, and each reading is recorded"),
             (9, "a barn's counts stay with the barn. Your reports and your own counts are in your data export and are "
@@ -213,6 +222,16 @@ def test_the_privacy_policy_describes_the_ai_assistant_as_built():
     assert ("It is offered to barn owners, managers, facility admins, trainers and service providers, and to horse "
             "owners whose recorded date of birth shows they are adults. It is not offered to riders, working students, "
             "grooms, guardians, or any account the platform records as under 18.") in section(3)
+    # The permission: the notice names the provider section 4 names and says of the data what sections 3 and 4 say, the
+    # route refuses a question without it before the question is counted or sent, and the record holds what section 2
+    # says and no more.
+    assert "Anthropic" in permission.NOTICE[0] and permission.given({}) is False
+    assert "doesn't keep them unless the law requires it or to stop misuse" in permission.NOTICE[1]
+    assert "names we recognize as a young rider's are replaced" in permission.NOTICE[1]
+    assert set(permission.record("now")) == {"version", "allowed_at", "withdrawn_at"}
+    route = (BACKEND / "routes" / "assistant_chat.py").read_text(encoding="utf-8")
+    asks = route[route.index('@router.post("/chat")'):]
+    assert asks.index("if not permission.given(user):") < asks.index("counters.reserve(") < asks.index("conversation.ask(")
     # Section 3 names what the tools read, and that they change no record: a new tool, or one that writes, changes it.
     assert [tool.name for tool in tools.TOOLS] == ["horse_feed", "lessons_on_day"], "name what a new tool reads"
     assert all(tool.method == "GET" for tool in tools.TOOLS)
@@ -251,7 +270,10 @@ def test_the_privacy_policy_describes_the_ai_assistant_as_built():
     # The processor is in the register the page points to.
     register = (ROOT / "docs" / "SERVICE_PROVIDER_REGISTER.md").read_text(encoding="utf-8")
     row = next(line for line in register.splitlines() if line.startswith("| Anthropic |"))
-    assert "the records its tools read" in row and "zero data retention on the account, and no training" in row
+    for needle in ("the records its tools read", "young riders' lesson rows left out", "the barn's date and time zone",
+                   "zero data retention on the account (Anthropic still keeps what the law requires or what it needs to "
+                   "stop misuse), and no training", "sent only after the account has allowed it in the chat"):
+        assert needle in row, needle
 
 
 def test_the_store_answers_cover_the_ai_assistant():
@@ -274,20 +296,22 @@ def test_the_store_answers_cover_the_ai_assistant():
                    "| Both, children (Play Families) | Not offered to riders, working students, grooms, guardians, or "
                    "accounts recorded as under 18",
                    '| Play, AI-Generated Content policy (in-app reporting) | "Report This Answer" on every answer.',
-                   "| Apple, guideline 5.1.2(i)"):
+                   "| Apple, guideline 5.1.2(i)", "| Apple, guideline 5.1.1(ii)"):
         assert needle in store, needle
-    # Apple 5.1.2(i): the row says "Not met yet" until a screen of the assistant names its AI provider, comments aside.
-    # The screens are the assistant's components and every page that imports them (the phone page among them).
+    # Apple 5.1.2(i) and 5.1.1(ii): the rows say "Met" while the chat shows the server's notice, which names the
+    # provider, with both answers, and offers the withdrawal. The screens are the assistant's components and every page
+    # that imports them (the phone page among them), comments aside.
     screens = sorted((FRONTEND / "components" / "assistant").glob("*.js*"))
     screens += [page for page in sorted((FRONTEND / "pages").glob("*.jsx"))
                 if "../components/assistant/" in page.read_text(encoding="utf-8")]
     code = "\n".join(line for path in screens if ".test." not in path.name
                      for line in path.read_text(encoding="utf-8").splitlines()
                      if not line.strip().startswith(("//", "*", "/*")))
-    if not re.search(r"\b(anthropic|claude)\b|\bAI provider\b", code, re.IGNORECASE):
-        assert "Not met yet: the chat names no AI provider and asks no permission" in store
-    else:
-        assert "Not met yet" not in store, "the assistant names its provider now: update the 5.1.2(i) row"
+    assert "permission.notice.map(" in code and "{ALLOW_LABEL}" in code and "{NOT_NOW_LABEL}" in code
+    assert "{WITHDRAW_LABEL}" in code and 'api.delete(PERMISSION_PATH)' in code
+    for label in ("Allow and Continue", "Not Now", "Withdraw Permission"):
+        assert f'"{label}"' in code and f'"{label}"' in store, label
+    assert store.count("| Met by the chat: ") == 2 and "Not met yet" not in store
 
 
 def test_a_new_version_reminds_people_who_agreed_to_an_earlier_one_and_never_holds_them(monkeypatch):
