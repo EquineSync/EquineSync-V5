@@ -2163,7 +2163,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "created_at": now,
         }, **({"session": session} if session is not None else {}))   # without one, the call is as before
 
-    def _correction_record(module_key: str, existing: Dict[str, Any], entry: Optional[Dict[str, Any]], user):
+    async def _correction_record(module_key: str, existing: Dict[str, Any], entry: Optional[Dict[str, Any]], user):
         """FF-43-R004 PR 3f: the correction record of an expense correction or a dose record's correction or archive,
         with IDENTITY_FEATURES=audit_context and the kind's own switch on: built from the entry its own history keeps,
         and checked, before anything is written. None with either switch off, or for no correction."""
@@ -2173,8 +2173,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             from core import expense_corrections
             if not expense_corrections.records_on():
                 return None
-            return expense_corrections.record_plan(user, existing, entry, expense_corrections.authority(user),
-                                                   audit_row_id=new_id())
+            return expense_corrections.record_plan(user, existing, entry,
+                                                   await expense_corrections.authority(db, user), audit_row_id=new_id())
         if module_key == MEDICATION_LOG_MODULE:
             from core import dose_corrections
             if not dose_corrections.records_on():
@@ -2478,7 +2478,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                   **({"financial_context": True} if financial_automation else {})}
         # FF-43-R004 PR 3f: the correction's record, built before anything is written; None with a switch off.
         made = (expense_fields or dose_fields or {}).get("corrections")
-        record = _correction_record(module_key, existing, made[-1] if made else None, user)
+        record = await _correction_record(module_key, existing, made[-1] if made else None, user)
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
             fields["horse_ids"] = horse_ids
@@ -2662,7 +2662,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if expense_reason:
             fields["archive_reason"] = expense_reason
         # FF-43-R004 PR 3f: a dose record's archive is a correction, so it writes its record; an expense's is not.
-        record = _correction_record(module_key, existing, fields["corrections"][-1], user) \
+        record = await _correction_record(module_key, existing, fields["corrections"][-1], user) \
             if _was_dose_record(module_key, existing) else None
         if module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: an assignment ends with a reason; it stays as history.

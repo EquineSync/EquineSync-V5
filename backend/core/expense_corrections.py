@@ -115,16 +115,21 @@ def unsaved_answer(error: Exception):
                                   log=logger)
 
 
-def authority(user: Dict[str, Any]) -> Dict[str, str]:
-    """What allowed an expense correction, for its correction record (FF-43-R004 PR 3f): a role that holds
-    ``financial:write``, by its role. No delegation can grant that capability today (core/delegation.
-    DELEGABLE_CAPABILITIES), so anyone else reaching a correction can't be named as allowed, and is refused before
-    anything is written (the owner's answer 7 on #1672: with no delegation found, the correction is refused)."""
-    from core import permissions
+async def authority(db, user: Dict[str, Any]) -> Dict[str, str]:
+    """What allowed an expense correction, for its correction record (FF-43-R004 PR 3f; the owner's answer 7 and the
+    lead's, #1672): a role that holds ``financial:write``, by its role; otherwise the active delegation granting it,
+    as the session reads delegations (core/delegation.delegation_granting), the first by id. With none, the correction
+    is refused before anything is written. No delegation can grant financial:write today
+    (core/delegation.DELEGABLE_CAPABILITIES), so for now every correction is by a role."""
+    from core import delegation, permissions
     role = permissions.user_role(user)
-    if role not in permissions.CAPABILITIES["financial:write"]:
-        raise HTTPException(403, "Only barn owners, managers and admins correct an expense.")
-    return {"kind": "barn_role", "ref": role}
+    if role in permissions.CAPABILITIES["financial:write"]:
+        return {"kind": "barn_role", "ref": role}
+    granted = await delegation.delegation_granting(db, user, "financial:write")
+    if granted is None:
+        raise HTTPException(403, "Only barn owners, managers and admins, or someone they delegated it to, correct an "
+                                 "expense.")
+    return {"kind": "delegation", "ref": granted["id"]}
 
 
 def record_plan(user: Dict[str, Any], existing: Dict[str, Any], entry: Dict[str, Any], authority: Dict[str, str], *,
