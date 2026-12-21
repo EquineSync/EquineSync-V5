@@ -13,6 +13,7 @@ import ReadProblem from "./ReadProblem";
 // - Never silent: logged here with the widget's name, and React's root onCaughtError (index.js) records every error a
 //   boundary catches in analytics and sends it to Sentry when Sentry is on. `onCaught` tells the page, with the
 //   answer that threw, so it can end what depended on the widget.
+// - `notice` draws the failed state in other words than ReadProblem's, given Try again's handler (PageBoundary).
 // - Scope: React boundaries catch render, lifecycle and constructor errors only. Throws in event handlers, in effects'
 //   async callbacks or in promises stay with each read's own handling.
 const UNSET = Symbol("no answer has thrown");
@@ -47,6 +48,7 @@ export default class WidgetBoundary extends React.Component {
 
   render() {
     if (this.state.failed) {
+      if (this.props.notice) return this.props.notice(this.retry);
       return (
         <ReadProblem kind="failed" what={this.props.what} testid={this.props.testid} onRetry={this.retry}
           retrying={Boolean(this.props.retrying)} />
