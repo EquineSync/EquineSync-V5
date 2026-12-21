@@ -79,7 +79,7 @@ def test_the_notice_names_the_provider_and_its_version_changes_with_its_words():
     assert "Anthropic, an AI company" in permission.NOTICE[0]
     words_hash = hashlib.sha256("\n\n".join(permission.NOTICE).encode("utf-8")).hexdigest()
     assert (permission.VERSION, words_hash) == (
-        "2026-12-21", "7d670388144e0ab8fb1cf19a67c0374a049b47148e209d8c53cb939e1dc0cbe8")
+        "2026-12-21", "7413d0349c0ed5552931226fc1f341b597657fac820f753c3ae2f6e45d268282")
     # The first paragraph says which records are sent. A new tool needs its records covered there, and a new version
     # when they are not.
     assert {tool.name for tool in runner.TOOLS} == {"horse_feed", "lessons_on_day"}
@@ -314,7 +314,7 @@ def test_only_the_persons_own_export_returns_the_record(client, barn, asked, mon
     assert permission.FIELD in USER_SECRET_FIELDS and permission.FIELD not in _user_safe(row)
     me = client.get("/api/auth/me", headers=_headers())
     assert me.status_code == 200 and permission.FIELD not in me.text
-    assert _account_export_row(row)[permission.FIELD] == permission.record(FIRST)
+    assert _account_export_row(row).get(permission.FIELD) == permission.record(FIRST)
     assert permission.FIELD not in platform_assist.scrub(row)
     monkeypatch.syspath_prepend(str(pathlib.Path(__file__).resolve().parents[1] / "scripts"))
     import apg_p01a_staging_specimens as specimens
@@ -346,5 +346,5 @@ def test_deletion_and_the_later_clean_up_keep_the_record_and_the_preview_says_so
         await retention.run_retention_job(db, apply=True, trigger="admin",
                                           actor={"id": "support-1", "role": "super_admin", "full_name": "Support"})
         row = await db.users.find_one({"id": "dp-assistant"})
-        assert row["retention_purged_at"] and row[permission.FIELD] == held
+        assert row["retention_purged_at"] and row.get(permission.FIELD) == held
     run_db(check)

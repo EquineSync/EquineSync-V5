@@ -9,7 +9,8 @@ The record is one field on the person's user row: the notice's version, when the
 when. Only the current version counts, so new words ask everyone again, and a record that can't be read counts as
 none. The row holds the latest answer; the audit log is the history, shown to platform readers and not to a barn
 (core/audit_barn_view.ROWS_HIDDEN_FROM_BARN). It is a secret field (core/helpers.USER_SECRET_FIELDS): the chat's own
-routes say where the person stands, and their account export returns the record. Deletion keeps it, as it keeps the other consent records (core/account_lifecycle.DELETION_PREVIEW).
+routes say where the person stands, and their account export returns the record. Deletion keeps it, as it keeps the
+other consent records (core/account_lifecycle.DELETION_PREVIEW).
 """
 from __future__ import annotations
 
@@ -29,7 +30,7 @@ NOTICE = (
     "requires it or to stop misuse. Lessons with a young rider are left out, and names we recognize as a young "
     "rider's are replaced, before anything is sent.",
     "You're asked once for your account, and again if this notice changes. To take your permission back, choose "
-    "Withdraw Permission in this chat. Nothing more is sent to Anthropic after that until you allow it again.",
+    "Withdraw Permission in this chat. After that, none of your questions go to Anthropic until you allow it again.",
 )
 
 NEEDED = "Allow your questions to go to Anthropic before you ask."

@@ -214,6 +214,21 @@ test("a refusal that arrives after the person has allowed it again does not brin
   expect(screen.getByTestId("assistant-ask")).toBeEnabled();
 });
 
+test("a refusal after a withdrawal whose answer was lost brings the notice", async () => {
+  open(GIVEN, new Error("network"));
+  await screen.findByTestId("assistant-withdraw");
+  fireEvent.change(screen.getByTestId("assistant-question"), { target: { value: "What does Hay eat?" } });
+  let refuse;
+  api.post.mockReturnValueOnce(new Promise((resolve, reject) => { refuse = reject; }));
+  await press("assistant-ask");
+  api.delete.mockRejectedValueOnce(new Error("network"));
+  await press("assistant-withdraw");
+  expect(screen.queryByTestId("assistant-permission")).toBeNull();
+  // The withdrawal had been recorded: the question's own refusal is what says so.
+  await act(async () => { refuse(refused(403, "Allow first.", { "x-refusal-code": "assistant_permission_needed" })); });
+  expect(screen.getByTestId("assistant-permission")).toBeInTheDocument();
+});
+
 test("while changed words are being read, the old ones can't be allowed again", async () => {
   open(NOT_GIVEN, new Promise(() => {}));
   await screen.findByTestId("assistant-allow");
