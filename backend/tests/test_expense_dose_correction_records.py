@@ -105,6 +105,24 @@ def test_with_a_session_a_stale_write_is_refused_and_writes_nothing():
     assert _ran(work) == (409, 1)
 
 
+def test_with_a_session_cas_fields_inserts_in_the_caller_s_transaction_and_an_abort_leaves_nothing():
+    async def work(db):
+        rows = db.things
+        await commands.ensure_identity_index(rows)
+        async with await db.client.start_session() as session:
+            session.start_transaction()
+            await commands.cas_fields(rows, {"id": "t1", "barn_id": BARN}, None, {"v": 1}, session=session)
+            inside = await rows.count_documents({"id": "t1"}, session=session)
+            await session.abort_transaction()
+        after_abort = await rows.count_documents({"id": "t1"})
+        async with await db.client.start_session() as session:
+            session.start_transaction()
+            await commands.cas_fields(rows, {"id": "t2", "barn_id": BARN}, None, {"v": 1}, session=session)
+            await session.commit_transaction()
+        return inside, after_abort, await rows.count_documents({"id": "t2"})
+    assert _ran(work) == (1, 0, 1)
+
+
 # --- what allowed a dose correction --------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("user, recorded_by, expected", [
@@ -158,6 +176,31 @@ def test_the_delegation_granting_a_capability_is_the_first_by_id_the_session_wou
         found = await delegation.delegation_granting(db, GROOM, "health:write")
         return found["id"], sorted(await delegation.active_delegated_capabilities(db, GROOM))
     assert _ran(work) == ("dlg_b", ["health:write", "staff:read"])
+
+
+def test_the_delegation_lookup_raises_when_the_store_cannot_answer():
+    """A store that can't answer never reads as "no delegation": the error is raised before anything is written, never
+    a refusal as if the person held nothing by delegation."""
+    import asyncio
+
+    from pymongo.errors import ServerSelectionTimeoutError
+
+    from core import delegation
+
+    class Down:
+        def __getitem__(self, _name):
+            return self
+
+        def find(self, *_args, **_kwargs):
+            return self
+
+        async def to_list(self, _length):
+            raise ServerSelectionTimeoutError("synthetic: no server")
+    try:
+        found = asyncio.run(delegation.delegation_granting(Down(), GROOM, "health:write"))
+    except ServerSelectionTimeoutError:
+        found = "raised"
+    assert found == "raised"
 
 
 @pytest.mark.parametrize("user", [MANAGER, OWNER, {**MANAGER, "id": "adm-1", "role": "admin"}],

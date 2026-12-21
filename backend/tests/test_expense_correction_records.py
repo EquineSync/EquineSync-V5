@@ -233,3 +233,56 @@ def test_a_resend_after_a_lost_commit_answer_is_refused_in_words_that_say_to_rel
                                      reason=REASON, seen=seen))
     assert again == (409, "This expense changed since you opened it. Reload and correct the current version.")
     assert _stored(db, made["id"])["data"]["amount"] == 52 and len(_records(db)) == 1
+
+
+def test_the_answer_is_the_expense_as_stored_with_its_correction(client, barn, on, monkeypatch):
+    """The row the transaction stored, read inside it: never the version before."""
+    db, people = barn
+    made = _create(client, people["owner"])
+    _switch(monkeypatch, f"audit_context,{KIND}")
+    answer = _patch(client, people["owner"], made["id"], {**made["data"], "amount": 52}, reason=REASON)
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == _stored(db, made["id"])
+    assert answer.json()["data"]["amount"] == 52 and len(answer.json()["corrections"]) == 1
+
+
+def test_the_audit_row_names_the_expense_as_stored_after_the_correction(client, barn, on, monkeypatch):
+    db, people = barn
+    made = _create(client, people["owner"])
+    _switch(monkeypatch, f"audit_context,{KIND}")
+    assert _patch(client, people["owner"], made["id"], {**made["data"], "amount": 52},
+                  reason=REASON).status_code == 200
+    (row,) = _audit_rows(db, made["id"])
+    stored = _stored(db, made["id"])
+    assert (row["before"]["data"]["amount"], row["after"]["data"]["amount"]) == (25, 52)
+    assert row["after"]["corrections"] == stored["corrections"]
+
+
+def test_a_second_correction_s_record_copies_the_second_entry(client, barn, on, monkeypatch):
+    db, people = barn
+    made = _create(client, people["owner"])
+    _switch(monkeypatch, f"audit_context,{KIND}")
+    assert _patch(client, people["owner"], made["id"], {**made["data"], "amount": 52},
+                  reason=REASON).status_code == 200
+    second = _patch(client, people["owner"], made["id"], {**made["data"], "amount": 53}, reason="Still one out")
+    assert second.status_code == 200, second.text
+    found = sorted(_records(db), key=lambda record: record["at"])
+    assert [(record["before"], record["after"], record["reason"]["text"]) for record in found] == [
+        ({"amount": 25}, {"amount": 52}, REASON), ({"amount": 52}, {"amount": 53}, "Still one out")]
+
+
+def test_a_failure_is_logged_by_the_expense_module_without_the_error_s_words(client, barn, on, monkeypatch, caplog):
+    db, people = barn
+    made = _create(client, people["owner"])
+    _switch(monkeypatch, f"audit_context,{KIND}")
+
+    async def write(motor_db, row, *, session=None):
+        raise OperationFailure("synthetic secret words", code=2)
+    monkeypatch.setattr(records, "write", write)
+    with caplog.at_level("ERROR"):
+        answered = _answered(lambda: _patch(client, people["owner"], made["id"], {**made["data"], "amount": 52},
+                                            reason=REASON))
+    assert answered == (503, expense_corrections.NOT_SAVED)
+    lines = [(r.name, r.getMessage()) for r in caplog.records if "correction not" in r.getMessage()]
+    assert lines == [("core.expense_corrections", "expense correction not saved (OperationFailure code=2)")]
+    assert not any("secret words" in r.getMessage() for r in caplog.records)

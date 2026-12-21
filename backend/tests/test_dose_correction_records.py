@@ -215,3 +215,46 @@ def test_a_resend_after_a_commit_whose_answer_was_lost_finds_the_correction_made
     assert again.status_code == 200
     assert again.json()["data"]["dosage"] == "2 g" and len(again.json()["corrections"]) == 1
     assert len(_records(db)) == 1
+
+
+def test_the_answer_is_the_dose_record_as_stored_with_its_correction(client, barn, monkeypatch):
+    """The row the transaction stored, read inside it: never the version before."""
+    db, people = barn
+    record_id = _seed(db)
+    _switch(monkeypatch, f"audit_context,{KIND}")
+    answer = _patch(client, people["groom"], record_id, _edit(), reason=REASON)
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == _stored(db, record_id)
+    assert answer.json()["data"]["dosage"] == "2 g" and len(answer.json()["corrections"]) == 1
+
+
+def test_a_dose_record_s_collection_gets_its_identity_index_before_the_transaction(client, barn, monkeypatch):
+    """As cas_fields makes it without a session: the record's path makes it first, outside the transaction. (The test
+    database keeps indexes between tests, so this one starts without it.)"""
+    db, people = barn
+    record_id = _seed(db)
+    _switch(monkeypatch, f"audit_context,{KIND}")
+    db.medication_administration_logs.drop_indexes()
+
+    def indexed():
+        return any(index.get("unique") and list(index["key"]) == [("id", 1)]
+                   for index in db.medication_administration_logs.index_information().values())
+    assert not indexed()
+    assert _patch(client, people["groom"], record_id, _edit(), reason=REASON).status_code == 200
+    assert indexed() and len(_records(db)) == 1
+
+
+def test_a_failure_is_logged_by_the_dose_module_without_the_error_s_words(client, barn, monkeypatch, caplog):
+    db, people = barn
+    record_id = _seed(db)
+    _switch(monkeypatch, f"audit_context,{KIND}")
+
+    async def write(motor_db, row, *, session=None):
+        raise OperationFailure("synthetic secret words", code=2)
+    monkeypatch.setattr(records, "write", write)
+    with caplog.at_level("ERROR"):
+        answered = _answered(lambda: _patch(client, people["groom"], record_id, _edit(), reason=REASON))
+    assert answered == (503, dose_corrections.NOT_SAVED)
+    lines = [(r.name, r.getMessage()) for r in caplog.records if "correction not" in r.getMessage()]
+    assert lines == [("core.dose_corrections", "dose correction not saved (OperationFailure code=2)")]
+    assert not any("secret words" in r.getMessage() for r in caplog.records)
