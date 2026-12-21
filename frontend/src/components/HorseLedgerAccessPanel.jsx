@@ -700,7 +700,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
 
       <div className="mt-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-2">
         <div>
-          <div className="label-eyebrow">Transfer of care</div>
+          <div className="label-eyebrow">Transfer of Care</div>
           <div className={`text-sm ${muted}`}>
             Removing a barn owner, barn manager, or trainer needs a stated reason and is final only when the owner approves the new authorized party. Nothing the removed party already holds is taken away.
           </div>

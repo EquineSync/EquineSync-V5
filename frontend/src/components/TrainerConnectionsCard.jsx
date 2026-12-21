@@ -42,7 +42,7 @@ const stale = (read) => read.status === "failed" && Boolean(read.rows);
 function Frame({ isTrainer, children }) {
   return (
     <Card className="mb-6" data-testid="trainer-connections-card">
-      <h3 className="font-display text-2xl text-equine-ivory mb-1">Trainer connections</h3>
+      <h3 className="font-display text-2xl text-equine-ivory mb-1">Trainer Connections</h3>
       <p className="text-sm text-equine-inkMuted mb-3">
         {isTrainer ? "Clients who accept your invitation let you look after their horses' care and turnout here."
           : "A trainer you connect with can look after your horses' care and turnout here. Either of you can end it."}

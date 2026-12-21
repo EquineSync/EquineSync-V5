@@ -190,7 +190,7 @@ export default function Payments() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add payment profile"
+        title="Add Payment Profile"
         eyebrow="Financial"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/payments/records"

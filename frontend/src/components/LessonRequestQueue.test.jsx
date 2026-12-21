@@ -20,7 +20,7 @@ function serve() {
 async function showQueue(props = {}) {
   const onBooked = jest.fn();
   render(<LessonRequestQueue riders={riders} horses={horses} onBooked={onBooked} {...props} />);
-  await screen.findByRole("heading", { name: "Lesson requests" });
+  await screen.findByRole("heading", { name: "Lesson Requests" });
   return onBooked;
 }
 

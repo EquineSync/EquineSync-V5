@@ -62,7 +62,7 @@ export default function RiderAssessments() {
   if (unavailable) return <p role="status" data-testid="rider-assessments-unavailable">Rider assessments are not available.</p>;
   if (loadError && !rubric) return <div role="alert">{loadError} <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Try again</button></div>;
   return <div data-testid="rider-assessments-page">
-    <PageHeader eyebrow="Program" title="Rider assessments"
+    <PageHeader eyebrow="Program" title="Rider Assessments"
       subtitle="Sign what a rider showed against the barn's rubric. A record is never edited: a correction is a new version with a reason." />
     {!rubric ? <p role="status">Loading the rubric…</p> : <>
       <label className="block text-sm text-equine-inkMuted mb-5 max-w-md">Rider
@@ -159,7 +159,7 @@ function RecordForm({ rubric, horses, riderId, onSaved, requestConfig }) {
     finally { setBusy(false); }
   };
   return <Card>
-    <h2 className="font-display text-2xl text-equine-ivory">Sign an assessment</h2>
+    <h2 className="font-display text-2xl text-equine-ivory">Sign an Assessment</h2>
     <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-3">
       <label className="text-sm">Discipline<select className={input} value={discipline} onChange={(e) => setDiscipline(e.target.value)} data-testid="assessment-discipline">
         <option value="">Choose</option>{rubric.disciplines.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}</select></label>

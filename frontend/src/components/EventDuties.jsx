@@ -112,7 +112,7 @@ function Duties({ data, event, write, staff = [] }) {
       <button type="button" className="btn-secondary" onClick={() => edit(true)}>Edit duty plan</button>}</Card>}
     {!manage && data.my_duties.length === 0 && <p>No duties are assigned to you or your riders.</p>}
     {data.sections.length === 0 && manage && <p>No duty sections are planned.</p>}
-    {!manage && data.my_duties.length > 0 && <Card><h2 className="font-display text-xl">Your duties</h2>
+    {!manage && data.my_duties.length > 0 && <Card><h2 className="font-display text-xl">Your Duties</h2>
       <ul>{familyDuties.map(({ item, label, context }) => <DutyItem key={item.id} familyRider={context}
         outcomeLabel={label} {...{ data, item, event, write }} />)}</ul></Card>}
     {data.sections.map(section => <Card key={section.key}>

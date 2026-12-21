@@ -42,7 +42,7 @@ export default function LessonImpactReview({ horses = [], isTrainer = false }) {
 
   return (
     <Card className="mb-6" data-testid="lesson-impact-review">
-      <h2 className="font-display text-2xl mb-1">A horse's lessons</h2>
+      <h2 className="font-display text-2xl mb-1">A Horse's Lessons</h2>
       <p className="text-sm text-equine-inkMuted mb-3">When a horse can't work, see the lessons and training recorded with it, for one day or up to 32 days.</p>
       <div className="flex flex-wrap items-end gap-2">
         <label className="flex flex-col gap-1 text-sm text-equine-inkMuted">Horse
