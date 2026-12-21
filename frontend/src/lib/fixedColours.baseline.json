@@ -75,9 +75,6 @@
  "components/NotificationsBell.jsx": {
   "white": 1
  },
- "components/OwnerConversationStart.jsx": {
-  "white": 1
- },
  "components/OwnerDigestCard.jsx": {
   "white": 1
  },
@@ -187,9 +184,6 @@
   "white": 1
  },
  "pages/OwnerCareLedger.jsx": {
-  "white": 1
- },
- "pages/ParticipantInbox.jsx": {
   "white": 1
  },
  "pages/PerformanceAnalytics.jsx": {
