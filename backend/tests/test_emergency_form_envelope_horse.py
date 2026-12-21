@@ -380,7 +380,8 @@ def test_a_horse_no_longer_here_cant_be_named_on_a_new_request(on_mongo, case):
 def test_a_horse_no_longer_here_isnt_listed_for_its_owner(on_mongo, case):
     async def scenario(db, api):
         await seed_horse(db)
-        await db.horses.insert_one({"id": "horse-two", "barn_id": BARN, "name": "Dash", "owner_id": "owner", **STAMP})
+        await db.horses.insert_one({"id": "horse-two", "barn_id": BARN, "name": "Dash", "owner_id": "owner", **STAMP,
+                                    "status": "active", "life_status": "alive"})
         listed = await vet_form.owned_horses(db, barn_id=BARN, user_id="owner")
         assert [h["id"] for h in listed] == [HORSE_ID, "horse-two"]
         await GONE[case](db)

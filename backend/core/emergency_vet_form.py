@@ -60,8 +60,7 @@ def printed_name(horse: Dict[str, Any]) -> Optional[str]:
     letter, digit, punctuation mark or symbol; spaces, controls, formatting characters and marks alone don't count."""
     import unicodedata
     name = str(horse.get("name") or "").strip()
-    seen = unicodedata.normalize("NFKC", name)
-    return name if any(unicodedata.category(ch)[0] in "LNPS" for ch in seen) else None
+    return name if any(unicodedata.category(ch)[0] in "LNPS" for ch in name) else None
 
 
 def period_of(horse: Dict[str, Any]) -> List[Optional[str]]:
