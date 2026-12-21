@@ -118,6 +118,12 @@ def test_a_dose_correction_is_allowed_by_management_or_by_its_recorder(user, rec
     assert dose_corrections.authority(user, recorded_by=recorded_by) == expected
 
 
+def test_a_dose_correction_by_someone_who_neither_manages_nor_recorded_it_names_nothing_and_is_refused():
+    with pytest.raises(HTTPException) as refused:
+        dose_corrections.authority(GROOM, recorded_by="someone-else")
+    assert (refused.value.status_code, refused.value.detail) == (403, dose_corrections.NOT_YOURS)
+
+
 # --- what allowed an expense correction (answer 7) -----------------------------------------------------------------
 
 @pytest.mark.parametrize("user", [MANAGER, OWNER, {**MANAGER, "id": "adm-1", "role": "admin"}],
