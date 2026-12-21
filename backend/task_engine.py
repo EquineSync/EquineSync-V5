@@ -1453,13 +1453,15 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             {"_id": 0},
         ).sort("scheduled_at", 1).to_list(1000)
         now = now_utc()
-        # also pull any overdue from prior days that aren't terminal
+        # also pull any overdue from prior days that aren't terminal. An informational task is never overdue (the
+        # watch's rule, core/watch_glance.py), so it stays on its own day's read (G-061).
         overdue_prior = await db.tasks.find(
             {
                 "tenant_id": DEFAULT_TENANT_ID,
                 "barn_id": barn_id,
                 "scheduled_at": {"$lt": iso(start)},
                 "status": {"$nin": ["completed", "skipped", "cancelled"]},
+                "priority": {"$ne": "informational"},
                 **fence,
             },
             {"_id": 0},
@@ -1482,7 +1484,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             st = t["status"]
             prio = t.get("priority", "standard")
             sched = parse_iso(t["scheduled_at"])
-            if prio == "informational":
+            if prio == "informational":  # never overdue, due or next: the watch's rule (FF-48-R004)
                 groups["informational"].append(t)
             elif st in ("completed", "skipped"):
                 groups["completed_today"].append(t)
