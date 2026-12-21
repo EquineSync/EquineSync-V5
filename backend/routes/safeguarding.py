@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, StrictBool
 from core import audit
 from core import safeguarding as sg
 from core import emergency_vet_lists as vet_lists
+from core import emergency_procedures as procedures
 from core import vet_authorization_disclaimer as disclaimer
 from core.client_ip import client_ip
 from core.horse_documents import VIEWER_OWNER, VIEWER_PROVIDER, emergency_record_reader, resolve_horse_for_reader
@@ -117,7 +118,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # #1588: a list the save doesn't send (with the switch off, every list) stays as the current owner stored it, and
         # the whole is checked; an earlier owner's lists, or ones a recorded change of hands ended, are not current.
         from core.emergency_vet_record import current_record, end_by_recorded_changes
-        vet_lists.keep_stored(clean, current_record(await end_by_recorded_changes(db, horse))[0])
+        current = current_record(await end_by_recorded_changes(db, horse))[0]
+        vet_lists.keep_stored(clean, current)
+        procedures.keep_stored(clean, current)   # #1588: the procedure approvals, kept and checked the same way
         clean.update({"updated_at": sg._now_iso(), "updated_by_user_id": user.get("id"), "updated_by_name": user.get("full_name"),
                       # FF-10-R008: the owner, else (the only other way to be the owner reader) a minor owner's guardian.
                       "set_as": "owner" if is_owner_of(user, horse) else "guardian"})
@@ -136,7 +139,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            outcome="success", status_code=200, metadata={"authorized": clean["authorized"], "max_amount": clean["max_amount"], "call_owner_first": clean["call_owner_first"],
                                                                           **({"clause_applies": clean["clause_applies"]} if "clause_applies" in clean else {}),
                                                                           # #1588: how many vets each list holds, never who
-                                                                          **{k: len(v) for k, v in vet_lists.stored(clean).items()}}, _db=db)
+                                                                          **{k: len(v) for k, v in vet_lists.stored(clean).items()},
+                                                                          # #1588: which procedure approvals it holds, never what they say
+                                                                          "procedures": procedures.audit_names(clean)}, _db=db)
         return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": True, **sg.authorization_view({**horse, "emergency_vet_authorization": clean})}
 
     from core import care_editor_commands as editors
@@ -148,7 +153,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await db.horses.find_one({"id": context.get("subject_id")}, {"_id": 0})
         if horse:
             from core.emergency_vet_record import current_record, end_by_recorded_changes
-            vet_lists.keep_stored(clean, current_record(await end_by_recorded_changes(db, horse))[0])
+            current = current_record(await end_by_recorded_changes(db, horse))[0]
+            vet_lists.keep_stored(clean, current)
+            procedures.keep_stored(clean, current)
     editors.bind(router, db, get_current_user, "emergency", "save", write_emergency_authorization, arguments={"horse_id": "subject_id"}, validator=validate_emergency,
                  project_result=lambda row: {"ok": True, "horse_id": row["horse_id"]})
 

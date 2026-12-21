@@ -147,7 +147,8 @@ REDACTION_KEYS = tuple(REDACTIONS)
 # authorization (routes/safeguarding.py, owner-only) is named on it, and whether they set it as a minor owner's guardian
 # (set_as, FF-10-R008), which says the owner is a minor. Dropped with the redaction, and the object kept.
 NESTED_REDACTIONS: Dict[str, Dict[str, tuple]] = {
-    "owner_identity": {"emergency_vet_authorization": ("updated_by_name", "updated_by_user_id", "set_as")},
+    "owner_identity": {"emergency_vet_authorization": ("updated_by_name", "updated_by_user_id", "set_as",
+                                                    "alternate_contact")},   # #1588: a person close to the owner
 }
 
 # What no issuer can redact from a granted view (FD-27 no-hide rule). These
