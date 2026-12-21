@@ -643,6 +643,32 @@ def test_a_refused_adult_rider_is_told_how_to_take_over_and_a_guardian_is_not(cl
     assert sign(client, event, "teen", "r_teen").json()["detail"].endswith(step)
 
 
+def mum_holds_another_riders_account(db):
+    responsibility(db)
+    db.riders.update_one({"id": "r1"}, {"$set": {"account_user_id": "mum"}})
+
+
+def mum_holds_the_account_in_another_barn(db):
+    responsibility(db)
+    db.riders.insert_one({"id": "r_away", "barn_id": "barn_away", "full_name": "Teen", "student_profile_id": "sp_teen", "account_user_id": "mum"})
+
+
+@pytest.mark.parametrize("change,stops", [
+    (aged_out, {"mum": False, "dad": False}),
+    (account_is_theirs, {"mum": False, "dad": False}),
+    (responsibility_is_theirs, {"mum": True, "dad": True}),
+    (both_pay, {"mum": False, "dad": True}),
+    (mum_holds_the_account, {"mum": False, "dad": True}),   # the barn bills her: a job that asks only this keeps her too
+    (mum_holds_another_riders_account, {"mum": True, "dad": True}),
+    (mum_holds_the_account_in_another_barn, {"mum": True, "dad": True}),
+])
+def test_the_shared_rule_says_which_guardians_stop(client, db, event, teen, change, stops):
+    from core import db as database, rider_billing
+    change(db)
+    student = db.student_profiles.find_one({"id": "sp_teen"}, {"_id": 0})
+    assert {who: client.portal.call(rider_billing.guardian_stops, database.db, BARN, student, who) for who in stops} == stops
+
+
 @pytest.mark.parametrize("broken", ["users", "riders", "billing_responsibilities", "trainer_billing_agreements"])
 def test_a_failed_read_of_who_pays_raises_and_never_answers(broken):
     from core import rider_billing

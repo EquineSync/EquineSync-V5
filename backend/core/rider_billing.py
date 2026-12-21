@@ -3,8 +3,8 @@
 Turning 18 changes one thing by itself: messages between a rider and their trainer no longer need a guardian. What else
 a guardian decides goes on until the rider has taken over the billing, and that is something the rider does: they accept
 a billing responsibility or a trainer agreement for themselves, and it is current today. An account staff set for them
-(``riders.account_user_id``) is not an acceptance. A guardian who holds their own accepted, current record for the rider
-goes on beside them until that record ends.
+(``riders.account_user_id``) is not an acceptance. A guardian who still pays goes on beside them: one with their own
+accepted, current record for the rider, until it ends, or the one whose account the barn bills for the rider.
 
 Asked with the barn and the student profile, not a signed-in user, so a background job can ask too. Nothing is written.
 A read that fails raises; it is never an answer.
@@ -54,4 +54,7 @@ async def guardian_stops(db, barn_id: str, student: Dict[str, Any], guardian_use
     """Whether this guardian of an adult rider stops: the rider has taken over, and this guardian pays nothing for them."""
     from core import adulthood
     payers = await accepted_payers(db, barn_id, student)
-    return guardian_user_id not in payers and not payers.isdisjoint(await adulthood.rider_user_ids(db, student))
+    if guardian_user_id in payers or payers.isdisjoint(await adulthood.rider_user_ids(db, student)):
+        return False
+    return not await db.riders.find_one(
+        {"barn_id": barn_id, "student_profile_id": student["id"], "account_user_id": guardian_user_id}, {"_id": 1})
