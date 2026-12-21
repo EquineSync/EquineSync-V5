@@ -88,7 +88,7 @@ export default function BarnCatalogCard({ onChange }) {
             </>
           ) : (
             <>
-              <div className="font-display text-xl w-24 text-right">{money(item.unit_amount)}</div>
+              <div className="font-display text-xl min-w-24 whitespace-nowrap text-right">{money(item.unit_amount)}</div>
               {item.active && <button type="button" className="btn-secondary !py-1.5 !px-3 text-sm" onClick={() => setEditing({ ...editing, [item.id]: String(item.unit_amount) })} data-testid={`catalog-price-edit-${item.id}`}>Change price</button>}
             </>
           )}

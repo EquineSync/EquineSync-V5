@@ -233,6 +233,9 @@ _D08A_ACTION_SUBTYPE = {
     # command were already critical actions (above) and keep that class.
     ("POST", "/api/admin/portal/users/{user_id}/reactivate"): "access_change",
     ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"): "access_change",
+    # G7: the private-recovery key rewrap, an apply run only (a dry run changes nothing and writes no
+    # intent). Its class is the approved table's (docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv:123).
+    ("POST", "/api/admin/retention/recovery/rewrap"): "cryptographic_custody",
 }
 FAIL_CLOSED_ACTIONS = _P01E_FAIL_CLOSED_ACTIONS | frozenset(_D08A_ACTION_SUBTYPE)
 ACTION_CLASS = {**_P01E_ACTION_CLASS, **_D08A_ACTION_SUBTYPE}
@@ -284,9 +287,6 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-release"),
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit
     # (A free period's two reads are G1e fail-closed reads, above, as the subscription reads beside them are.)
-    # added by #406 (merged 15 Oct, outside P01-E): private-recovery key rewrap (its inventory
-    # read is a fail-closed read now, G1c); rewrap is a critical-action candidate for the Founder to classify
-    ("POST", "/api/admin/retention/recovery/rewrap"),
     # #406 editor-command adapters on the portal router (R-420-04). The four source
     # reads (G1b) and the 11 receipts (G1d) are fail-closed reads now, above; the
     # command aliases below call the same portal handlers, which are themselves

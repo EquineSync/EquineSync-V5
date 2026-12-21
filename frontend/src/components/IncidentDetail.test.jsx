@@ -185,6 +185,7 @@ test.each([
     : detail({ horse_id: "horse-1" }) }));
   render(<IncidentDetail incidentId="i1" />);
   const line = await screen.findByTestId("incident-vet-authorization", {}, { timeout: 5000 });
+  expect(line.textContent.startsWith("Authorization Record: ")).toBe(true);   // #1588: the record's name
   expect(line).toHaveTextContent(/reach the current owner before treatment/i);
   if (confirmed) {
     expect(line).toHaveTextContent(/new owner/i);

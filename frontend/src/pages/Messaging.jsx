@@ -75,7 +75,7 @@ function OpenConversation({ requestContext, refresh, sealed, renderMessage, onSh
       <div className="flex items-center justify-between gap-3 mb-2">
         <h2 ref={heading} tabIndex={-1} className="font-display text-2xl focus:outline-none">Conversation</h2>
         <Link to={view === "unread" ? "/messaging/unread" : "/messaging"} className="inline-flex items-center min-h-[44px] text-sm underline" data-testid="message-conversation-close">
-          {view === "unread" ? "Back to unread messages" : "Show all messages"}
+          {view === "unread" ? "Back to Unread Messages" : "Show all messages"}
         </Link>
       </div>
       {state.status === "loading" && <p className="text-sm text-equine-inkMuted" data-testid="message-conversation-loading">Opening the conversation…</p>}
@@ -380,13 +380,13 @@ function MessagingWorkspace({ user, view }) {
 
   return (
     <div data-testid="messaging-page">
-      <PageHeader eyebrow="Communication" title={view === "unread" ? "Unread messages" : "Messaging"}
+      <PageHeader eyebrow="Communication" title={view === "unread" ? "Unread Messages" : "Messaging"}
         subtitle={view === "unread" ? "Messages sent to you that you haven't opened." : "Internal messages and announcements with role-based visibility."} />
       {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} sealed={sealed} renderMessage={renderMessage} onShown={recordOpens} generation={generation} view={view} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-1 min-w-0">
-          <h2 className="font-display text-2xl mb-4">New message</h2>
+          <h2 className="font-display text-2xl mb-4">New Message</h2>
           <CommunicationDraftStatus draft={statusDraft} />
           {attachments.error && <p role="alert">{attachments.error}</p>}
           <form onSubmit={send} className="space-y-3" data-testid="message-form">
