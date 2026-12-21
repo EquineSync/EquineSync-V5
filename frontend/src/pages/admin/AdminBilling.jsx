@@ -567,6 +567,8 @@ const BUTTON_WORDS = {
 // admin_action_uncertain has two meanings. With this outcome the resync stopped partway; otherwise it was done.
 const STOPPED_PARTWAY = { admin_action_uncertain: "This account may have been read again, and the result couldn't be confirmed. "
   + "Check its status, then press Read again to confirm it: it won't run twice." };
+// Beside a try that is not confirmed, once the account was read and the form is no longer offered.
+const NO_BUTTON = "You can't read accounts again from here now, so ask someone who can to check this one.";
 const MAY_HAVE_CHANGED = new Set(["admin_action_uncertain", "admin_action_unresolved"]);
 const EARLIER = "Your earlier try is not confirmed yet: press Read again, and it won't run twice.";
 
@@ -753,7 +755,9 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
         <div className="mb-3 text-[12.5px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-result">{resync.result}</div>
       )}
       {selected && resync.notice && !detail?.resync_enabled && (  // the form that shows it is away while the account is read
-        <div className="mb-3 text-[12.5px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-notice">{resync.notice}</div>
+        <div className="mb-3 text-[12.5px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-notice">
+          {resync.notice}{detail && resync.unknown ? ` ${NO_BUTTON}` : ""}
+        </div>
       )}
       {selected && (
         <KycPayoutHold key={keyOf(selected)} account={selected} name={openName} detail={detail}

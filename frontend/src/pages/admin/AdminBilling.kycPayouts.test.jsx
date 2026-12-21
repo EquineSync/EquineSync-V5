@@ -150,13 +150,22 @@ test("a resync that is done keeps its sentence while the account is read again, 
   expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent).toBe(SAID.done);
 });
 
+test("an unconfirmed try says who can check it once the form is no longer offered", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/admin/billing/kyc/accounts" ? roster : { ...detail, resync_enabled: false } }));
+  await readAgain(runnerRefusal("stopped"));
+  await waitFor(() => expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent)
+    .toBe(`${SAID.stopped} You can't read accounts again from here now, so ask someone who can to check this one.`));
+  expect(screen.queryByTestId("admin-billing-kyc-resync")).not.toBeInTheDocument();
+});
+
 // Decision 3 (17 Dec 2026): the server runs one resync once per key, so a retry sends the same key and the same reason
 // until the server answers for it: with a result, or with a 409 other than "still running". A 403 or a 429 keeps the
 // key; a new reason starts a new resync. So does the next press after such a 409.
 test("a retry after the record could not be saved sends the same key, and a refusal or a new reason a new one", async () => {
   await openAccount({ ...detail, resync_enabled: true });
   const keyOf = (n) => api.post.mock.calls[n][2].headers["Idempotency-Key"];
-  const blocked = "The account's status wasn't refreshed from Stripe, because we couldn't record the action. Nothing was changed. Wait a minute and try once more.";
+  const blocked = "The account's status wasn't refreshed from Stripe, because we couldn't record the action. Nothing was changed. Wait a minute and try once more. If it is refused again, stop: the audit notice at the top of the Admin Portal shows recent audit failures.";
   api.post.mockReset();
   api.post.mockRejectedValueOnce({ response: { status: 503, data: { detail: { code: "audit_unavailable", message: blocked } } } });
   await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
