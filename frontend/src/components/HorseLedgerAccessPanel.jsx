@@ -39,6 +39,10 @@ const EMPTY_GRANT = { category: "provider", target: "", redactions: [], ends_at:
 // the editor opens on this, and it is what "nothing to keep" is measured against.
 const EMPTY_EDITOR_FORM = { grant: EMPTY_GRANT, revokeFor: null, revokeReason: "", extendFor: null, extendTo: "",
   removal: { target_user_id: "", reason: "", successor_user_id: "" }, approveFor: null, successor: "", listing: "" };
+const EMPTY_REMOVAL = EMPTY_EDITOR_FORM.removal;
+const grantTyped = (grant) => JSON.stringify({ ...EMPTY_GRANT, ...grant }) !== JSON.stringify(EMPTY_GRANT);
+const othersTyped = (saved) => Boolean(saved.revokeFor || saved.revokeReason || saved.extendFor || saved.extendTo
+  || Object.values(saved.removal || {}).some(Boolean) || saved.approveFor || saved.successor || saved.listing);
 const detailText = (detail, fallback) => (typeof detail === "string" ? detail : detail?.message || fallback);
 const SECTION_LABEL = {
   medications: "Medications", vet_records: "Vet records", injuries: "Injuries", wellness: "Wellness",
@@ -149,12 +153,22 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     form: { grant: form, revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing },
     setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setExtendFor(saved.extendFor || null); setExtendTo(saved.extendTo || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
     emptyForm: EMPTY_EDITOR_FORM,
-    // FF-07-R009 (h): a share that was recorded is not kept as a draft, so nothing refills the form and no kept copy can
-    // send it again. The panel keeps one copy for its grant, revoke, extend, removal and listing forms, so a recorded
-    // share also clears anything not yet sent in the others. Every other action's own send keeps the copy, as every care
-    // editor does.
-    retainOnSuccess: (result, action) => action !== "create",
-    label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
+    // The panel keeps one copy for its share, end, extend and removal forms, so a recorded action clears only the form
+    // it sent and the copy still holds what is typed in the others (FF-39-R001). FF-07-R009 (h): a recorded share leaves
+    // no copy at all when nothing else is typed, so nothing refills the form and no kept copy can send it again.
+    holdsInput: saved => grantTyped(saved.grant) || othersTyped(saved),
+    retainOnSuccess: (result, action) => action !== "create"
+      || othersTyped({ revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing }),
+    label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: (result, action) => {
+      if (action === "create") { setForm(EMPTY_GRANT); setShowForm(false); }
+      if (action === "revoke") { setRevokeFor(null); setRevokeReason(""); }
+      if (action === "extend") { setExtendFor(null); setExtendTo(""); setExtendReview(null); }
+      if (action === "listing") setListingDraft("");
+      if (action === "request_removal") { setRemoval(EMPTY_REMOVAL); setShowRemoval(false); }
+      // "Finish transfer of care" sends this for its own row, which may not be the row whose form is open.
+      if (action === "approve_removal" && (result?.removal?.id || approveFor) === approveFor) { setApproveFor(null); setSuccessor(""); setImpact(null); setEndGrants([]); }
+      return load();
+    }, onLock: () => { setData(null); setForbidden(true); } });
   const read = editor.read;
   // FF-07-R009: a re-read that failed leaves the list on screen as it was, but whether this person may still share is
   // no longer known, so the page is told no until a read says yes.
@@ -297,7 +311,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
 
   const submitGrant = async () => {
     if (!review) return;
-    const ok = await run(async () => {
+    await run(async () => {
       const r = await editor.execute("create", { ...grantBody(), projection_version: review.projection_version });
       if (!r) { setReview(null); return null; }
       toast.success(r.data?.status === "pending"
@@ -305,14 +319,12 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
         : "Ledger access granted.");
       return r;
     });
-    if (ok) { setForm(EMPTY_GRANT); setShowForm(false); }
   };
 
   const submitRevoke = async (grant) => {
     if (revokeReason.trim().length < 3) { toast.error("Give a short reason."); return; }
-    const ok = await run(() => editor.execute("revoke", { grant_id: grant.id, reason: revokeReason.trim() }),
+    await run(() => editor.execute("revoke", { grant_id: grant.id, reason: revokeReason.trim() }),
       "Access ended. Nothing they already hold is removed.");
-    if (ok) { setRevokeFor(null); setRevokeReason(""); }
   };
 
   const reviewExtend = async (grant) => {
@@ -327,9 +339,8 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   };
   const submitExtend = async (grant) => {
     if (!extendReview) return;
-    const ok = await run(() => editor.execute("extend", { grant_id: grant.id, ends_at: extendReview.ends_at, confirmed: true }),
+    await run(() => editor.execute("extend", { grant_id: grant.id, ends_at: extendReview.ends_at, confirmed: true }),
       `Access extended until ${fmtDate(extendReview.ends_at)}. Nothing else about it changed.`);
-    if (ok) { setExtendFor(null); setExtendTo(""); setExtendReview(null); }
   };
   // The day after the current end date, as a date input wants it: the new end must be later.
   // In the owner's own day, as the end was chosen (endOfDayIso) and as fmtDate shows it: never UTC's day.
@@ -352,12 +363,11 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     e.preventDefault();
     if (!removal.target_user_id.trim()) { toast.error("Choose the custodian to remove."); return; }
     if (removal.reason.trim().length < 5) { toast.error("State why this custodian is being removed."); return; }
-    const ok = await run(() => editor.execute("request_removal", {
+    await run(() => editor.execute("request_removal", {
       target_user_id: removal.target_user_id.trim(),
       reason: removal.reason.trim(),
       successor_user_id: removal.successor_user_id.trim() || null,
     }), isOwner ? "Removal requested. Approve the transfer of care to finish it." : "Removal requested; the owner decides.");
-    if (ok) { setRemoval({ target_user_id: "", reason: "", successor_user_id: "" }); setShowRemoval(false); }
   };
 
   const submitApprove = async (row) => {
@@ -365,10 +375,9 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     const sid = (successor || "").trim();
     if (!sid) { toast.error("Name the new authorized party."); return; }
     if (impact?.stale) { toast.error(impact.stale_message); return; }
-    const ok = await run(() => editor.execute("approve_removal", { removal_id: row.id, successor_user_id: sid,
+    await run(() => editor.execute("approve_removal", { removal_id: row.id, successor_user_id: sid,
                                                                    end_issued_grant_ids: endGrants }),
       "Transfer of care approved.");
-    if (ok) { setApproveFor(null); setSuccessor(""); setImpact(null); setEndGrants([]); }
   };
 
   const openApprove = (row) => {
