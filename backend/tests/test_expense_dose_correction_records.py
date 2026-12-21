@@ -50,6 +50,7 @@ def test_with_a_session_cas_fields_writes_in_the_caller_s_transaction_and_an_abo
             inside = (await rows.find_one({"id": "t1"}, {"_id": 0}, session=session))["v"]
             await session.abort_transaction()
         after_abort = (await rows.find_one({"id": "t1"}, {"_id": 0}))["v"]
+        current = await rows.find_one({"id": "t1"}, {"_id": 0})   # the version the abort left, read again
         async with await db.client.start_session() as session:
             session.start_transaction()
             await commands.cas_fields(rows, {"id": "t1", "barn_id": BARN}, current, {"v": 3}, session=session)
@@ -137,9 +138,11 @@ def test_a_dose_correction_is_allowed_by_management_or_by_its_recorder(user, rec
 
 
 def test_a_dose_correction_by_someone_who_neither_manages_nor_recorded_it_names_nothing_and_is_refused():
-    with pytest.raises(HTTPException) as refused:
-        dose_corrections.authority(GROOM, recorded_by="someone-else")
-    assert (refused.value.status_code, refused.value.detail) == (403, dose_corrections.NOT_YOURS)
+    try:
+        named = dose_corrections.authority(GROOM, recorded_by="someone-else")
+    except HTTPException as refused:
+        named = (refused.status_code, refused.detail)
+    assert named == (403, dose_corrections.NOT_YOURS)
 
 
 # --- what allowed an expense correction (answer 7) -----------------------------------------------------------------

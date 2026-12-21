@@ -153,7 +153,8 @@ def test_a_plan_becoming_a_dose_record_is_no_correction_and_writes_no_record(cli
     db, people = barn
     record_id = _seed(db, status="planned", stamped=False)
     _switch(monkeypatch, f"audit_context,{KIND}")
-    assert _patch(client, people["groom"], record_id, {**DOSE, "status": "administered"}).status_code == 200
+    answered = _answered(lambda: _patch(client, people["groom"], record_id, {**DOSE, "status": "administered"}))
+    assert answered[0] == 200, answered
     assert _stored(db, record_id).get("recorded_by") == "dose_groom" and _records(db) == []
 
 
