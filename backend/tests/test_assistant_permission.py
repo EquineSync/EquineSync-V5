@@ -79,7 +79,7 @@ def test_the_notice_names_the_provider_and_its_version_changes_with_its_words():
     assert "Anthropic, an AI company" in permission.NOTICE[0]
     words_hash = hashlib.sha256("\n\n".join(permission.NOTICE).encode("utf-8")).hexdigest()
     assert (permission.VERSION, words_hash) == (
-        "2026-12-21", "6669e4b929df62e1b16e10c4309af6dd18ab6a38a7bd42237c0e843faf254ede")
+        "2026-12-21", "7d670388144e0ab8fb1cf19a67c0374a049b47148e209d8c53cb939e1dc0cbe8")
     # The first paragraph says which records are sent. A new tool needs its records covered there, and a new version
     # when they are not.
     assert {tool.name for tool in runner.TOOLS} == {"horse_feed", "lessons_on_day"}
@@ -178,13 +178,21 @@ def test_a_slow_answer_does_not_write_over_a_withdrawal_made_after_it(client, ba
     person is told to try again."""
     meanwhile = {**permission.record(FIRST), "withdrawn_at": SECOND}
 
+    rows = []
+
     async def slow(**kwargs):
+        rows.append((kwargs["action"], kwargs["status_code"]))
         barn.users.update_one({"id": "manager"}, {"$set": {permission.FIELD: meanwhile}})
+
+    async def kept(**kwargs):
+        rows.append((kwargs["action"], kwargs["status_code"], kwargs["outcome"]))
     monkeypatch.setattr("core.audit.record_required", slow)
+    monkeypatch.setattr("core.audit.record", kept)
     refused = _allow(client)
     assert refused.status_code == 409, refused.text
     assert refused.json()["detail"] == {"code": "permission_changed", "message": permission.CHANGED_ELSEWHERE}
     assert _held(barn) == meanwhile and ask(client).status_code == 403
+    assert rows[:2] == [("assistant.permission_given", 200), ("assistant.permission_given", 409, "failure")]
 
 
 def test_an_account_that_may_not_ask_cannot_give_it(client, barn, asked):  # noqa: F811

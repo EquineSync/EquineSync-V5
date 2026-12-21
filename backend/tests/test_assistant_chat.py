@@ -31,7 +31,7 @@ NOW = datetime(2026, 12, 20, 17, 0, tzinfo=timezone.utc)   # 10:00 in the barn (
 QUESTION = "What does Hay eat?"
 USAGE = {"input_tokens": 1200, "output_tokens": 300, "cache_read_input_tokens": 1000, "cache_creation_input_tokens": 200}
 BACKEND = Path(__file__).resolve().parents[1]
-ALLOWED = {"given": True, "version": permission.VERSION, "notice": []}   # everyone here, by the model fixture
+ALLOWED = {"given": True, "version": permission.VERSION, "notice": list(permission.NOTICE)}   # by the model fixture
 
 
 # --- the SDK's loggers, put back after each test -------------------------------------------------------------------

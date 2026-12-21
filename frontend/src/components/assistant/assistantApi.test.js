@@ -55,7 +55,7 @@ test("a question the server could not accept, or a refusal with no words, asks t
   expect(refusalOf(failed(500, undefined))).toEqual({ message: NOT_SENT });
 });
 
-test("no connection says nothing was sent", () => {
+test("no answer from the server says so, and not that nothing was sent", () => {
   expect(refusalOf(new Error("Network Error"))).toEqual({ message: NO_CONNECTION, offline: true });
   expect(refusalOf(Object.assign(new Error("refused"), { refusedOnReturn: true }))).toEqual({ message: NOT_SENT });
 });

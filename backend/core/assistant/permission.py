@@ -25,11 +25,11 @@ NOTICE = (
     "Stead's answers come from Anthropic, an AI company. To answer you, EquineSync sends Anthropic your question, the "
     "earlier messages in the open chat, your barn's date and time zone, and the records it reads for the answer, such "
     "as a horse's feed plan or a day's lessons. A lesson can name its trainer and an adult rider.",
-    "Anthropic uses them only to answer you. It doesn't train its AI on them, and doesn't keep them unless the law "
+    "Anthropic uses them to answer you. It doesn't train its AI on them, and doesn't keep them unless the law "
     "requires it or to stop misuse. Lessons with a young rider are left out, and names we recognize as a young "
     "rider's are replaced, before anything is sent.",
-    "You're asked once for your account. To take your permission back, choose Withdraw Permission in this chat. "
-    "Nothing more is sent after that until you allow it again.",
+    "You're asked once for your account, and again if this notice changes. To take your permission back, choose "
+    "Withdraw Permission in this chat. Nothing more is sent to Anthropic after that until you allow it again.",
 )
 
 NEEDED = "Allow your questions to go to Anthropic before you ask."
