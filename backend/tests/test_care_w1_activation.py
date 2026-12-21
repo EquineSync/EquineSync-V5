@@ -14,6 +14,7 @@ import json
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import httpx
 import pytest
@@ -261,8 +262,117 @@ def test_a_second_assignment_for_the_same_horse_and_meal_writes_nothing(_require
         assert (await call(LEAD, "POST", ASSIGN, json=await _body(db))).status_code == 200
         before = {c: await db[c].count_documents({}) for c in ("tasks", "task_templates", "care_assignment_proofs")}
         second = await call(LEAD, "POST", ASSIGN, json=await _body(db, request_id="assign-002"))
-        assert second.status_code == 409 and second.json()["detail"]["code"] == "editor_receipt_pending"
+        assert second.status_code == 200 and second.json() == {"state": "rejected"}
         assert {c: await db[c].count_documents({}) for c in before} == before
+    _run(scenario)
+
+
+W1_RECORDS = ("tasks", "task_events", "task_templates", "care_assignment_proofs", "care_instruction_versions",
+              "care_instruction_selections", "care_instruction_bindings", "audit_log", "notifications")
+
+
+async def _counts(db):
+    return {c: await db[c].count_documents({}) for c in W1_RECORDS}
+
+
+def _check(call, user, request_id, actor="lead"):
+    return call(user, "GET", f"{ASSIGN}/{request_id}", params={"original_actor_id": actor, "original_barn_id": BARN})
+
+
+def test_a_save_that_never_arrived_is_answered_and_a_late_copy_cannot_apply(_require_mongo):
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        asked = await _check(call, LEAD, "assign-001")
+        assert asked.status_code == 200 and asked.json() == {"state": "rejected"}
+        late = await call(LEAD, "POST", ASSIGN, json=await _body(db))
+        assert late.status_code == 409
+        assert set((await _counts(db)).values()) == {0}
+        assert (await _check(call, LEAD, "assign-001")).json() == {"state": "rejected"}   # the same answer again
+        again = await call(LEAD, "POST", ASSIGN, json=await _body(db, request_id="assign-002"))
+        assert again.status_code == 200 and again.json()["state"] == "completed", again.text
+    _run(scenario)
+
+
+@pytest.mark.parametrize("module,step", [(w1, "stage_hay_assignment"), (commands, "guard_domain_operation")],
+                         ids=["before-it-reads-its-claim", "after-it-reads-its-claim"])
+def test_a_check_during_the_save_makes_that_save_write_nothing(_require_mongo, monkeypatch, module, step):
+    """The check answers first, so the save still running must fail: never "nothing was saved" and then saved."""
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        real, answers = getattr(module, step), []
+
+        async def checked_first(*args, **kwargs):
+            if not answers:
+                answers.append(None)   # the check itself takes this step too, once
+                answers[0] = (await _check(call, LEAD, "assign-001")).json()
+            return await real(*args, **kwargs)
+        monkeypatch.setattr(module, step, checked_first)
+        saved = await call(LEAD, "POST", ASSIGN, json=await _body(db))
+        assert answers == [{"state": "rejected"}]
+        assert saved.status_code == 200 and saved.json() == {"state": "rejected"}
+        assert set((await _counts(db)).values()) == {0}
+    _run(scenario)
+
+
+def test_only_the_sender_settles_a_save(_require_mongo, monkeypatch):
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        body = await _body(db)
+        await db.horses.update_one({"id": HORSE}, {"$set": {"name": "Renamed"}})   # so the save writes nothing
+
+        async def not_yet(*args, **kwargs):
+            return None
+        with monkeypatch.context() as patch:
+            patch.setattr(activation, "_close_unsaved", not_yet)
+            assert (await call(LEAD, "POST", ASSIGN, json=body)).status_code == 409
+        claim = {"request_id": "assign-001", "adapter": w1.ADAPTER}
+        other = {**LEAD, "id": "other-lead", "full_name": "Olive Other"}
+        assert (await _check(call, other, "assign-001")).status_code == 409
+        assert (await db[commands.COLLECTION].find_one(claim))["state"] == "pending"
+        assert (await _check(call, GROOM, "never-sent", actor="groom")).status_code == 409
+        assert await db[commands.COLLECTION].count_documents({}) == 1
+        # The same request id with other data settles nothing either.
+        changed = {**body, "data": {**body["data"], "window_minutes_after": 45}}
+        assert (await call(LEAD, "POST", ASSIGN, json=changed)).status_code == 409
+        assert (await db[commands.COLLECTION].find_one(claim))["state"] == "pending"
+        assert (await _check(call, LEAD, "assign-001")).json() == {"state": "rejected"}
+    _run(scenario)
+
+
+def test_a_saved_instruction_is_never_answered_as_not_saved(_require_mongo, monkeypatch):
+    """The receipt cannot be read for a moment: the answer is "not known yet", and the next check finds the save."""
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        read = activation._saved_receipt
+
+        async def unreadable(*args, **kwargs):
+            raise RuntimeError("the store did not answer")
+        with monkeypatch.context() as patch:
+            patch.setattr(activation, "_saved_receipt", unreadable)
+            saved = await call(LEAD, "POST", ASSIGN, json=await _body(db))
+            assert saved.status_code == 409 and saved.json()["detail"]["code"] == "editor_receipt_pending"
+        assert activation._saved_receipt is read
+        assert (await _check(call, LEAD, "assign-001")).json()["state"] == "completed"
+    _run(scenario)
+
+
+def test_the_owner_side_is_told_once_what_the_hay_is_and_what_it_was(_require_mongo):
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        await db.users.insert_one({"id": "owner-1", "role": "horse_owner", "barn_id": BARN, "full_name": "Ona Owner"})
+        await db.horses.update_one({"id": HORSE}, {"$set": {"owner_id": "owner-1", "owner_ids": ["owner-1", "lead"]}})
+        body = await _body(db)
+        saved = await call(LEAD, "POST", ASSIGN, json=body)
+        assert saved.status_code == 200 and saved.json()["state"] == "completed", saved.text
+        await call(LEAD, "POST", ASSIGN, json=body)
+        await _check(call, LEAD, "assign-001")
+        [notice] = await db.notifications.find({}).to_list(10)   # once, and not to the person who set it
+        zone = ZoneInfo("America/Chicago")
+        first, last = (w1.utc(body["data"][k]).astimezone(zone) for k in ("effective_from", "effective_until"))
+        assert notice["user_id"] == "owner-1" and notice["title"] == "Hay Instruction Set"
+        assert notice["summary"] == (
+            f"Juniper's morning hay is 2 lb Timothy at 7:00 AM, {first:%B} {first.day} to {last:%B} {last.day}. "
+            "Set by Lee Lead. This meal had no hay instruction before.")
     _run(scenario)
 
 
@@ -273,7 +383,7 @@ def test_a_legacy_template_for_the_meal_holds_the_assignment(_require_mongo):
                                             "category": "feed", "feed_horse_id": HORSE, "feed_template_id": MEAL,
                                             "active": True})
         r = await call(LEAD, "POST", ASSIGN, json=await _body(db))
-        assert r.status_code == 409
+        assert r.status_code == 200 and r.json() == {"state": "rejected"}
         assert await db.tasks.count_documents({}) == 0 and await db.care_assignment_proofs.count_documents({}) == 0
     _run(scenario)
 
@@ -316,7 +426,7 @@ def test_a_changed_horse_aborts_the_transaction_with_no_records(_require_mongo):
         body = await _body(db)
         await db.horses.update_one({"id": HORSE}, {"$set": {"name": "Renamed"}})
         r = await call(LEAD, "POST", ASSIGN, json=body)
-        assert r.status_code == 409
+        assert r.status_code == 200 and r.json() == {"state": "rejected"}
         for collection in ("tasks", "task_templates", "care_assignment_proofs", "care_instruction_bindings"):
             assert await db[collection].count_documents({}) == 0
         claim = await db[commands.COLLECTION].find_one({"adapter": w1.ADAPTER})
