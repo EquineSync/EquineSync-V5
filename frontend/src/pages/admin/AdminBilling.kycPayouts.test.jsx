@@ -96,9 +96,63 @@ test("a step-up request or Stripe's refusal is said plainly and nothing is claim
   expect(await screen.findByText("Stripe could not be read; nothing was changed. Try again.")).toBeInTheDocument();
 });
 
-// Decision 3 (17 Dec 2026): the server runs one resync once per key, so a retry after a 5xx sends the same key and the
-// same reason; a 4xx answer or a new reason starts a new resync. The server's words are shown as they are, and so is its
-// notice when the resync was done and only its closing record was lost.
+// The runner's own sentences (backend/core/admin_action_claims.py), as the server sends them.
+const RUNNER = {
+  in_progress: [409, { code: "admin_action_in_progress", message: "Another attempt may be applying this action. Repeat it with the same Idempotency-Key in a moment; it will not be applied twice." }],
+  unresolved: [409, { code: "admin_action_unresolved", message: "This action may already have run and its result could not be confirmed, so it is not run again automatically. Check the current state; to run it again, send a new Idempotency-Key." }],
+  stopped: [503, { code: "admin_action_uncertain", audit_outcome: "uncertain", message: "This action started and its result could not be confirmed, so some of it may have been applied. Repeat it with the same Idempotency-Key: it is not run again, and it answers with the result if that was saved. If it was not, check the current state and send a new key to run it again." }],
+  done: [503, { code: "admin_action_uncertain", audit_outcome: "success", audit_outcome_recorded: true, message: "The account's status was refreshed from Stripe. Only its closing record couldn't be saved. It is done: don't run it again." }],
+  store: [503, { code: "admin_action_store_unavailable", message: "The action record could not be read or saved, so this request applied nothing. An earlier attempt may have been applied: repeat it with the same Idempotency-Key, not a new one." }],
+  not_applied: [409, { code: "admin_action_not_applied", message: "Not applied. A later action on this record was saved first. Review the current record; to apply this one, send a new key." }],
+  mismatch: [409, { code: "admin_action_mismatch", message: "This Idempotency-Key belongs to a different request. Use a new key." }],
+  changed: [409, { code: "admin_action_target_changed", message: "This account changed while Stripe was being read (a Stripe update, or a hold, lift or review); nothing was changed. Open it again to see the latest." }],
+  key_required: [428, { code: "admin_action_key_required", message: "Send this action with an Idempotency-Key header that names it; repeat the same key to confirm it after a lost answer. Nothing was applied." }],
+  key_invalid: [422, { code: "admin_action_key_invalid", message: "Idempotency-Key must be 6 to 128 letters, digits, '-' or '_'." }],
+};
+const runnerRefusal = (name) => ({ response: { status: RUNNER[name][0], data: { detail: RUNNER[name][1] } } });
+const SAID = {
+  in_progress: "This account may still be being read again. Press Read again in a moment: it won't run twice.",
+  unresolved: "This account may already have been read again, and the result couldn't be confirmed. Check its status. To read it again, press Read again.",
+  stopped: "This account may have been read again, and the result couldn't be confirmed. Check its status, then press Read again to confirm it: it won't run twice.",
+  done: RUNNER.done[1].message,
+  store: "The record of this action couldn't be read or saved, so this try changed nothing. Wait a minute, then press Read again.",
+  not_applied: "Nothing was changed. To read the account from Stripe, press Read again.",
+  mismatch: "Nothing was changed. To read the account from Stripe, press Read again.",
+  changed: RUNNER.changed[1].message,
+  key_required: "Nothing was changed. To read the account from Stripe, press Read again.",
+  key_invalid: "Nothing was changed. To read the account from Stripe, press Read again.",
+};
+const accountReads = () => api.get.mock.calls.filter(([url]) => url === "/admin/billing/kyc/accounts/individual/u1").length;
+const readAgain = async (error) => {
+  api.post.mockReset();
+  api.post.mockRejectedValueOnce(error);
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+};
+
+// The person has a button, not a key: no answer of the runner tells them what to do with one. After an answer that may
+// have changed the account, the account is read again.
+test.each(Object.keys(RUNNER))("the runner's answer %s is said in terms of the button", async (name) => {
+  await openAccount({ ...detail, resync_enabled: true });
+  const reads = accountReads();
+  await readAgain(runnerRefusal(name));
+  await waitFor(() => expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent).toBe(SAID[name]));
+  expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent).not.toMatch(/idempotency|\bkey\b/i);
+  await screen.findByTestId("admin-billing-kyc-detail");
+  expect(accountReads()).toBe(reads + (["unresolved", "stopped", "done"].includes(name) ? 1 : 0));
+});
+
+test("a resync that is done keeps its sentence while the account is read again, and when that read fails", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  api.get.mockImplementation((url) => (url === "/admin/billing/kyc/accounts" ? Promise.resolve({ data: roster }) : refused()));
+  await readAgain(runnerRefusal("done"));
+  expect(await screen.findByTestId("admin-billing-kyc-detail-error")).toBeInTheDocument();
+  expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent).toBe(SAID.done);
+});
+
+// Decision 3 (17 Dec 2026): the server runs one resync once per key, so a retry sends the same key and the same reason
+// until the server answers for it: with a result, or with a 409 other than "still running". A 403 or a 429 keeps the
+// key; a new reason starts a new resync. So does the next press after such a 409.
 test("a retry after the record could not be saved sends the same key, and a refusal or a new reason a new one", async () => {
   await openAccount({ ...detail, resync_enabled: true });
   const keyOf = (n) => api.post.mock.calls[n][2].headers["Idempotency-Key"];
@@ -163,10 +217,10 @@ test("after a lost answer, a refusal before the resync keeps the key and says th
   await press(refused(429, "Too many requests."), `Too many requests. ${earlier}`);
   await press(Object.assign(new Error("The signed-in session changed in another tab."), { notSent: true }),
     `The signed-in session changed in another tab. ${earlier}`);
-  await press(refused(503, { code: "admin_action_store_unavailable", message: "The action record could not be read." }),
-    `The action record could not be read. ${earlier}`);
-  await press(refused(409, { code: "admin_action_in_progress", message: "Still running." }), "Still running.");
-  await press(refused(409, { code: "admin_action_unresolved", message: "It may already have run." }), "It may already have run.");
+  await press(runnerRefusal("store"), `${SAID.store} ${earlier}`);
+  await press(runnerRefusal("in_progress"), SAID.in_progress);
+  await press(runnerRefusal("unresolved"), SAID.unresolved);
+  await screen.findByTestId("admin-billing-kyc-resync-submit");  // the account was read again
   expect([1, 2, 3, 4, 5, 6, 7].map(keyOf)).toEqual(Array(7).fill(keyOf(0)));
   await press(stepUp, `${code} Nothing was read yet.`);  // the server answered for that key: this is a new resync
   expect(keyOf(8)).not.toBe(keyOf(0));

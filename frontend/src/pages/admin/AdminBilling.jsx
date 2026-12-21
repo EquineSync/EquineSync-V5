@@ -550,35 +550,54 @@ function money(cents, currency) {
 // sent, and sent again with the same reason until the server answers for it: with a result, or with a 409, which is the
 // answer about that key (all but "still running"). A lost answer leaves the try unknown: it keeps its key and its reason,
 // also when the account is left, and a later refusal before the resync (the authenticator step, a sign-in, a rate limit)
-// says nothing about it. The server's own words are shown, including its notice when the resync was done and only its
-// closing record was lost.
+// says nothing about it. The server's own words are shown, including the ones that say the resync was done and only its
+// closing record was lost, except where they tell the caller what to do with a key: the person only has the button.
 const RAN_NOTHING = new Set(["audit_unavailable", "audit_context_invalid"]);
+const PRESS_AGAIN = "Nothing was changed. To read the account from Stripe, press Read again.";
+const BUTTON_WORDS = {
+  admin_action_in_progress: "This account may still be being read again. Press Read again in a moment: it won't run twice.",
+  admin_action_unresolved: "This account may already have been read again, and the result couldn't be confirmed. Check its status. "
+    + "To read it again, press Read again.",
+  admin_action_store_unavailable: "The record of this action couldn't be read or saved, so this try changed nothing. Wait a minute, then press Read again.",
+  admin_action_not_applied: PRESS_AGAIN,
+  admin_action_mismatch: PRESS_AGAIN,
+  admin_action_key_required: PRESS_AGAIN,
+  admin_action_key_invalid: PRESS_AGAIN,
+};
+// admin_action_uncertain has two meanings. With this outcome the resync stopped partway; otherwise it was done.
+const STOPPED_PARTWAY = { admin_action_uncertain: "This account may have been read again, and the result couldn't be confirmed. "
+  + "Check its status, then press Read again to confirm it: it won't run twice." };
+const MAY_HAVE_CHANGED = new Set(["admin_action_uncertain", "admin_action_unresolved"]);
 const EARLIER = "Your earlier try is not confirmed yet: press Read again, and it won't run twice.";
 
 function readAgainRefusal(error, wasUnknown) {
   const status = error?.response?.status;
   const detail = error?.response?.data?.detail;
-  if (status === 409 && detail?.code !== "admin_action_in_progress") {
-    return { over: true, unknown: false, said: adminErrorText(error, "Nothing was changed.") };
+  const code = detail?.code;
+  const reread = MAY_HAVE_CHANGED.has(code);
+  const saidOr = (fallback) => adminErrorText(error, fallback,
+    detail?.audit_outcome === "uncertain" ? { ...BUTTON_WORDS, ...STOPPED_PARTWAY } : BUTTON_WORDS);
+  if (status === 409 && code !== "admin_action_in_progress") {
+    return { over: true, unknown: false, reread, said: saidOr("Nothing was changed.") };
   }
   // The runner took this key again and stopped before the write (the 502 is the route's own: Stripe could not be read).
   // It never does that for a key whose write began, so no earlier try under it changed anything either.
-  if (RAN_NOTHING.has(detail?.code) || (status === 502 && typeof detail === "string")) {
-    return { unknown: false, said: adminErrorText(error, "Nothing was changed.") };
+  if (RAN_NOTHING.has(code) || (status === 502 && typeof detail === "string")) {
+    return { unknown: false, said: saidOr("Nothing was changed.") };
   }
-  const refused = Boolean(error?.notSent) || detail?.code === "admin_action_store_unavailable"
+  const refused = Boolean(error?.notSent) || code === "admin_action_store_unavailable"
     || (status >= 400 && status < 500 && status !== 408 && status !== 409);
   if (!refused) {
-    return { unknown: true, said: adminErrorText(error, "The answer didn't arrive, so it isn't known yet whether the account "
+    return { unknown: true, reread, said: saidOr("The answer didn't arrive, so it isn't known yet whether the account "
       + "was read again. Press Read again: it won't run twice.") };
   }
   const said = privilegedSessionCode(error) === "step_up_required"
     ? `Enter your authenticator code in the box that opened, then press Read again.${wasUnknown ? "" : " Nothing was read yet."}`
-    : error?.notSent ? error.message : adminErrorText(error, "The request was refused before Stripe was read.");
+    : error?.notSent ? error.message : saidOr("The request was refused before Stripe was read.");
   return { unknown: wasUnknown, said: wasUnknown ? `${said} ${EARLIER}` : said };
 }
 
-function KycResync({ account, kept, onKept, onDone }) {
+function KycResync({ account, kept, onKept, onDone, onReread }) {
   const { reason = "", busy = false, notice = null, key = null, keyFor = null, unknown = false } = kept;
 
   const submit = async (event) => {
@@ -597,9 +616,10 @@ function KycResync({ account, kept, onKept, onDone }) {
         : `When Stripe was read, this account's status stayed ${r.data.status}.`;
       onDone(account, r.data.notice ? `${said} ${r.data.notice}` : said);
     } catch (error) {
-      const { over, unknown: still, said } = readAgainRefusal(error, wasUnknown);
+      const { over, unknown: still, reread, said } = readAgainRefusal(error, wasUnknown);
       onKept(account, { busy: false, notice: said, unknown: still, ...(still ? { reason: why } : {}),
         ...(over ? { key: null, keyFor: null } : {}) });
+      if (reread) onReread(account);
     }
   };
 
@@ -732,6 +752,9 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
       {selected && resync.result && (
         <div className="mb-3 text-[12.5px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-result">{resync.result}</div>
       )}
+      {selected && resync.notice && !detail?.resync_enabled && (  // the form that shows it is away while the account is read
+        <div className="mb-3 text-[12.5px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-notice">{resync.notice}</div>
+      )}
       {selected && (
         <KycPayoutHold key={keyOf(selected)} account={selected} name={openName} detail={detail}
                        failed={Boolean(detailErr)}
@@ -768,7 +791,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
             </div>
             <button type="button" className="text-[12px] underline" onClick={() => open(null)}>Close</button>
           </div>
-          {detail.resync_enabled && <KycResync account={selected} kept={resync} onKept={onResync} onDone={resynced} />}
+          {detail.resync_enabled && <KycResync account={selected} kept={resync} onKept={onResync} onDone={resynced} onReread={onChanged} />}
           <AdminTableScroll label="Account payouts table">
           <table className="w-full">
             <thead><tr><th className={th}>Payout</th><th className={th}>Status</th><th className={th}>Amount</th><th className={th}>Arrives</th><th className={th}>Destination</th><th className={th}>Failure</th></tr></thead>
