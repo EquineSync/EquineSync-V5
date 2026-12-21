@@ -211,9 +211,12 @@ def test_the_cards_save_keeps_an_item_it_leaves_out_and_is_refused_without_roles
     kept = _command(client, world, {**BODY, "max_amount": 900}, "procedures-absent")      # an older page sends none
     assert kept.status_code == 200, kept.text
     assert {k: _stored(world)[k] for k in procedures.FIELDS} == STORED
+    from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
+    receipts = world["db"][COMMAND_RECEIPTS].count_documents({})
     refused = _command(client, world, {**BODY, "approvers": []}, "procedures-no-roles")
     assert refused.status_code == 422, refused.text
     assert "Choose who may approve" in str(refused.json()["detail"])
+    assert world["db"][COMMAND_RECEIPTS].count_documents({}) == receipts   # refused before its claim
     assert _stored(world)["approvers"] == ["owner", "trainers"]
 
 
