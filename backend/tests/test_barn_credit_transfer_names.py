@@ -9,7 +9,6 @@ Real loopback routes and Mongo, the harness of test_barn_credit.py.
 """
 import asyncio
 
-from core import barn_credit_ledger as credit
 from tests.test_barn_credit import _seed_credit, _transfer
 from tests.test_financial_allocation_and_disclosure import invoice
 from tests.test_trainer_billing_authority import scenario
@@ -94,6 +93,41 @@ def test_switched_off_the_named_list_is_absent(monkeypatch):
     asyncio.run(scenario(run, monkeypatch))
 
 
-def test_the_barns_own_answers_keep_the_view_they_had():
-    """Only the payer's list gains the name; what the propose and answer routes return is the view as it was."""
-    assert set(credit.transfer_view({k: k for k in VIEW_KEYS})) == VIEW_KEYS
+def test_the_barns_own_answers_keep_the_view_they_had(monkeypatch):
+    """Only the payer's list gains the name: the propose and answer routes return the view as it was."""
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        proposed = await _proposed(c, db, actors, holder)
+        assert set(proposed) == VIEW_KEYS
+        holder["actor"] = actors["payer"]
+        accepted = await c.post(f"{MINE}/{proposed['id']}/accept", json={"confirmed": True})
+        assert accepted.status_code == 200, accepted.text
+        assert set(accepted.json()) == VIEW_KEYS
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_deleted_or_unreadable_recipient_is_never_named(monkeypatch):
+    """A deleted account keeps a placeholder name ("Deleted User"), and a stored name may not be text: neither is shown
+    as the person, and neither fails the list."""
+    for change in ({"account_status": "deleted", "full_name": "Deleted User"}, {"full_name": 12345},
+                   {"full_name": {"first": "Jordan"}}):
+        async def run(c, db, actors, holder, change=change):
+            monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+            await _proposed(c, db, actors, holder)
+            await db.users.update_one({"id": "guardian"}, {"$set": change})
+            holder["actor"] = actors["payer"]
+            listed = await c.get(MINE)
+            assert listed.status_code == 200, (change, listed.text)
+            [row] = listed.json()["transfers"]
+            assert row["recipient_name"] is None, (change, row)
+        asyncio.run(scenario(run, monkeypatch))
+
+
+def test_the_payers_notice_opens_my_bills_where_the_answer_is_given(monkeypatch):
+    """The card that answers a transfer is on My Bills, which a payer can open; /billing is the barn's own page."""
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        tid = (await _proposed(c, db, actors, holder))["id"]
+        notice = await db.notifications.find_one({"user_id": "payer", "event_id": tid}, {"_id": 0})
+        assert notice["link"] == "/my-bills", notice
+    asyncio.run(scenario(run, monkeypatch))

@@ -70,7 +70,7 @@ test("each entry says what happened, which way, and how much", async () => {
   expect(await row("e1")).toContain("+$20.00");
   expect(await row("e2")).toContain("Applied to an invoice");
   expect(await row("e2")).toContain("−$5.00");
-  expect(await row("e3")).toContain("Paid back to you");
+  expect(await row("e3")).toContain("Paid back by the original payment method");   // to whoever paid, not always the holder
   expect(await row("e3")).toContain("−$2.50");
   expect(await row("e4")).toContain("Moved to another person");
   expect(await row("e4")).toContain("−$1.00");
@@ -111,7 +111,7 @@ test("a transfer waiting for an answer says how much, why and until when", async
   render(<BarnCreditCard />);
   const row = await screen.findByTestId("barn-credit-transfer-t-1");
   expect(within(screen.getByTestId("barn-credit-transfers")).getByText("Waiting for Your Answer")).toBeInTheDocument();
-  expect(row).toHaveTextContent("The barn asks to move $7.00 of your credit to Jordan Guardian.");
+  expect(row).toHaveTextContent("This barn asks to move $7.00 of your credit to Jordan Guardian.");
   expect(row).toHaveTextContent("Reason: Split the lesson credit with your sister");
   expect(row).toHaveTextContent("Answer by Dec 17, 2026");
 });
@@ -121,7 +121,7 @@ test.each([[null], [""]])("a transfer whose recipient has no name (%p) says anot
   serve({ transfers: [{ ...waiting, recipient_name: name }] });
   render(<BarnCreditCard />);
   expect(await screen.findByTestId("barn-credit-transfer-t-1")).toHaveTextContent(
-    "The barn asks to move $7.00 of your credit to another person at this barn.");
+    "This barn asks to move $7.00 of your credit to another person at this barn.");
 });
 
 test.each([["Accept", "accept", "Accepting moves $7.00 of your credit to Jordan Guardian. It can't be undone here."],
@@ -150,14 +150,20 @@ test("Cancel takes the answer back without sending it", async () => {
   expect(api.post).not.toHaveBeenCalled();
 });
 
-test("a refused answer is shown in the server's words", async () => {
+test.each([[409, "This transfer is no longer waiting for your answer"], [404, "Not found"]])(
+  "a refused answer (%i) keeps the server's words and reads the list again", async (code, words) => {
   serve({ transfers: [waiting] });
-  api.post.mockRejectedValue({ response: { status: 409, data: { detail: "This transfer is no longer waiting for your answer" } } });
+  api.post.mockRejectedValue({ response: { status: code, data: { detail: words } } });
   render(<BarnCreditCard />);
   const row = await screen.findByTestId("barn-credit-transfer-t-1");
   await userEvent.click(within(row).getByRole("button", { name: "Decline" }));
+  const reads = api.get.mock.calls.length;
+  serve({ transfers: [] });                       // it was answered or lapsed elsewhere: gone on the next read
   await userEvent.click(within(row).getByRole("button", { name: "Confirm Decline" }));
-  expect(await within(row).findByRole("alert")).toHaveTextContent("This transfer is no longer waiting for your answer");
+  await waitFor(() => expect(api.get.mock.calls.length).toBeGreaterThan(reads));
+  expect(await screen.findByTestId("barn-credit-notice")).toHaveTextContent(words);
+  await waitFor(() => expect(screen.queryByTestId("barn-credit-transfer-t-1")).toBeNull());
+  expect(screen.getByTestId("barn-credit-notice")).toHaveTextContent(words);   // the words outlive the row
 });
 
 test("an answer that fails without words says so plainly", async () => {
@@ -180,4 +186,47 @@ test.each([["a read that fails", { myError: new Error("network") }],
   serve();
   await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
   expect(await screen.findByTestId("barn-credit-balance")).toHaveTextContent("$12.50");
+});
+
+// The review of PR 1: the transfer list covers every barn the payer holds credit with, so each one names its barn.
+test("a transfer from another barn names that barn and its credit, never this barn", async () => {
+  serve({ my: credit({ balance_cents: 0, other_barns: [{ barn_id: "barn-2", barn_name: "Willow Farm", balance_cents: 4200, entries: [] }] }),
+          transfers: [{ ...waiting, barn_id: "barn-2" }, { ...waiting, id: "t-2", barn_id: "barn-2", recipient_name: null }] });
+  render(<BarnCreditCard />);
+  expect(await screen.findByTestId("barn-credit-transfer-t-1")).toHaveTextContent(
+    "Willow Farm asks to move $7.00 of your credit with Willow Farm to Jordan Guardian.");
+  expect(screen.getByTestId("barn-credit-transfer-t-2")).toHaveTextContent(
+    "Willow Farm asks to move $7.00 of your credit with Willow Farm to another person at Willow Farm.");
+  expect(screen.getByTestId("barn-credit-transfer-t-1")).not.toHaveTextContent("this barn");
+});
+
+test("a transfer from a barn the card cannot name says another barn", async () => {
+  serve({ my: credit(), transfers: [{ ...waiting, barn_id: "barn-9", recipient_name: null }] });
+  render(<BarnCreditCard />);
+  expect(await screen.findByTestId("barn-credit-transfer-t-1")).toHaveTextContent(
+    "Another barn asks to move $7.00 of your credit with that barn to another person at that barn.");
+});
+
+test.each([["this barn", credit({ balance_cents: 500 }), "barn-1"],
+           ["another barn", credit({ other_barns: [{ barn_id: "barn-2", barn_name: "Willow Farm", balance_cents: 600, entries: [] }] }), "barn-2"]])(
+  "with less credit at %s than the transfer asks, Accept is not offered and Decline still is", async (_name, my, barnId) => {
+  serve({ my, transfers: [{ ...waiting, barn_id: barnId }] });
+  render(<BarnCreditCard />);
+  const row = await screen.findByTestId("barn-credit-transfer-t-1");
+  expect(within(row).getByRole("button", { name: "Accept" })).toBeDisabled();
+  expect(row).toHaveTextContent("Your credit there is less than $7.00, so this can't be accepted now.");
+  expect(within(row).getByRole("button", { name: "Decline" })).toBeEnabled();
+});
+
+test.each([
+  ["a transfer with no id", { transfers: [{ ...waiting, id: undefined }] }],
+  ["a transfer whose amount is not cents", { transfers: [{ ...waiting, amount_cents: "7.00" }] }],
+  ["an entry whose amount is not cents", { my: credit({ entries: [{ id: "e1", kind: "applied", amount_cents: 1.5, at: "2026-12-01T00:00:00Z" }] }) }],
+  ["an entry with no id", { my: credit({ entries: [{ kind: "applied", amount_cents: 100, at: "2026-12-01T00:00:00Z" }] }) }],
+  ["another barn whose balance is not cents", { my: credit({ other_barns: [{ barn_id: "barn-2", barn_name: "Willow", balance_cents: null }] }) }],
+])("%s is never shown as a figure: the credit is unavailable", async (_name, served) => {
+  serve(served);
+  render(<BarnCreditCard />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Your barn credit is unavailable right now.");
+  expect(api.post).not.toHaveBeenCalled();
 });

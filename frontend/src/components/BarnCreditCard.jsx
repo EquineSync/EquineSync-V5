@@ -6,11 +6,11 @@
  * FINANCE_FEATURES does not name barn_credit, and 403 to a minor account:
  * - GET /billing/my-barn-credit: the balance with the active barn, its entries, and any other barn
  *   that still holds some (credit stays with that barn after a horse is sold or moved);
- * - GET /billing/barn-credit-transfers: the barn's requests to move some of it to another person, each
- *   naming who would receive it (recipient_name), which only the payer answers
- *   (POST /billing/barn-credit-transfers/{id}/{accept|decline}).
- * Off or refused, the card shows nothing; while loading too. Any other failure says the credit is
- * unavailable, with a way to read it again.
+ * - GET /billing/barn-credit-transfers: the requests, from any barn holding the payer's credit, to move
+ *   some of it to another person, each naming who would receive it (recipient_name), which only the
+ *   payer answers (POST /billing/barn-credit-transfers/{id}/{accept|decline}).
+ * Off or refused, the card shows nothing; while loading too. Any other failure, or an answer whose
+ * figures are not whole cents, says the credit is unavailable, with a way to read it again.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
@@ -21,27 +21,43 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 const MY = "/billing/my-barn-credit";
 const TRANSFERS = "/billing/barn-credit-transfers";
 
-// What each entry kind did to the payer's credit (the ledger stores the amount unsigned).
+// What each entry kind did to the payer's credit (the ledger stores the amount unsigned). A refund goes
+// back by the payment's own method, which is the original payer's even when the credit came by transfer.
 const ENTRY = {
   surplus: ["Paid more than an invoice owed", 1],
   transferred_in: ["Moved to you", 1],
   returned: ["Given back to your credit", 1],
   unapplied: ["Given back from an invoice", 1],
   applied: ["Applied to an invoice", -1],
-  refunded: ["Paid back to you", -1],
+  refunded: ["Paid back by the original payment method", -1],
   transferred_out: ["Moved to another person", -1],
   clawed_back: ["Taken back after the payment was returned", -1],
 };
 
 const isCents = (value) => Number.isInteger(value);
+const isId = (value) => typeof value === "string" && value.length > 0;
 
+// Every figure the card prints, and every id it answers with, as the routes promise them.
 function validCredit(data) {
-  return data && isCents(data.balance_cents) && Array.isArray(data.entries) && Array.isArray(data.other_barns);
+  return Boolean(data) && isCents(data.balance_cents) && Array.isArray(data.entries) && Array.isArray(data.other_barns)
+    && data.entries.every((entry) => entry && isId(entry.id) && isCents(entry.amount_cents))
+    && data.other_barns.every((barn) => barn && isId(barn.barn_id) && isCents(barn.balance_cents));
+}
+
+function validTransfers(rows) {
+  return Array.isArray(rows) && rows.every((row) => row && isId(row.id) && isCents(row.amount_cents));
+}
+
+// The barn a transfer is from: the active one, or another barn holding the payer's credit (named when the card knows it).
+function barnOf(transfer, credit) {
+  if (transfer.barn_id === credit.barn_id) return { here: true, name: null, balance: credit.balance_cents };
+  const other = credit.other_barns.find((barn) => barn.barn_id === transfer.barn_id);
+  return { here: false, name: other?.barn_name || null, balance: other?.balance_cents ?? 0 };
 }
 
 function EntryRow({ entry }) {
   const [label, sign] = ENTRY[entry.kind] || ["Credit changed", 0];
-  const amount = invoiceMoney(entry.amount_cents || 0);
+  const amount = invoiceMoney(entry.amount_cents);
   return (
     <li className="py-2 hairline flex items-center justify-between gap-3 text-sm" data-testid={`barn-credit-entry-${entry.id}`}>
       <span><span className="text-equine-ink">{label}</span> <span className="text-equine-inkMuted">· {fmtDate(entry.at)}</span></span>
@@ -50,14 +66,21 @@ function EntryRow({ entry }) {
   );
 }
 
-function TransferRow({ transfer, onAnswered, requestConfig, capture, locked }) {
+function TransferRow({ transfer, credit, onAnswered, onRefused, requestConfig, capture, locked }) {
   const [asking, setAsking] = useState(null);   // "accept" | "decline" while waiting for the second click
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const gate = useRef(false);
-  const amount = invoiceMoney(transfer.amount_cents || 0);
-  // Who would receive it (the lead on #1670, 7899468255): the name the server read just now, or these words without one.
-  const recipient = (typeof transfer.recipient_name === "string" && transfer.recipient_name.trim()) || "another person at this barn";
+  const amount = invoiceMoney(transfer.amount_cents);
+  const barn = barnOf(transfer, credit);
+  // Who would receive it (the lead on #1670, 7899468255): the name the server read just now, or words naming the barn.
+  const named = typeof transfer.recipient_name === "string" && transfer.recipient_name.trim();
+  const where = barn.here ? "this barn" : barn.name || "that barn";
+  const recipient = named || `another person at ${where}`;
+  const asks = barn.here ? `This barn asks to move ${amount} of your credit to ${recipient}.`
+    : `${barn.name || "Another barn"} asks to move ${amount} of your credit with ${where} to ${recipient}.`;
+  // Accepting moves credit the barn holds now; with less there, the route refuses it, so it is not offered.
+  const covered = transfer.amount_cents <= barn.balance;
   const answer = async () => {
     if (gate.current || locked || !asking) return;
     gate.current = true;
@@ -69,7 +92,12 @@ function TransferRow({ transfer, onAnswered, requestConfig, capture, locked }) {
       setAsking(null);
       onAnswered();
     } catch (err) {
-      if (current()) setError(refusalText(err, "Your answer could not be saved. Refresh this page and try again."));
+      if (!current()) return;
+      const words = refusalText(err, "Your answer could not be saved. Refresh this page and try again.");
+      const code = err?.response?.status;
+      // Answered or lapsed elsewhere, or no longer this payer's: say why, and read the list as it is now.
+      if (code === 404 || code === 409) onRefused(words);
+      else setError(words);
     } finally {
       if (current()) setBusy(false);
       gate.current = false;
@@ -78,9 +106,10 @@ function TransferRow({ transfer, onAnswered, requestConfig, capture, locked }) {
   const label = asking === "accept" ? "Accept" : "Decline";
   return (
     <li className="py-3 hairline" data-testid={`barn-credit-transfer-${transfer.id}`}>
-      <p className="text-equine-ink">The barn asks to move {amount} of your credit to {recipient}.</p>
+      <p className="text-equine-ink">{asks}</p>
       {transfer.reason && <p className="text-sm">Reason: {transfer.reason}</p>}
       {transfer.expires_at && <p className="text-sm text-equine-inkMuted">Answer by {fmtDate(transfer.expires_at)}</p>}
+      {!covered && <p className="text-sm">Your credit there is less than {amount}, so this can&apos;t be accepted now.</p>}
       {asking ? (
         <div className="mt-2">
           <p className="text-sm">{asking === "accept" ? `Accepting moves ${amount} of your credit to ${recipient}. It can't be undone here.`
@@ -90,7 +119,7 @@ function TransferRow({ transfer, onAnswered, requestConfig, capture, locked }) {
         </div>
       ) : (
         <div className="mt-2">
-          <button type="button" className="btn-primary mr-2" disabled={locked} onClick={() => setAsking("accept")}>Accept</button>
+          <button type="button" className="btn-primary mr-2" disabled={locked || !covered} onClick={() => setAsking("accept")}>Accept</button>
           <button type="button" className="btn-secondary" disabled={locked} onClick={() => setAsking("decline")}>Decline</button>
         </div>
       )}
@@ -102,8 +131,11 @@ function TransferRow({ transfer, onAnswered, requestConfig, capture, locked }) {
 export default function BarnCreditCard() {
   const [state, setState] = useState({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
-  const { capture, requestConfig, locked } = useOperationalContext(() => setState({ status: "loading" }));
+  const [notice, setNotice] = useState("");   // why an answer was refused; it stays after the row is gone
+  const { capture, requestConfig, locked } = useOperationalContext(() => { setState({ status: "loading" }); setNotice(""); });
   const reload = useCallback(() => setAttempt((value) => value + 1), []);
+  const answered = useCallback(() => { setNotice(""); reload(); }, [reload]);
+  const refused = useCallback((words) => { setNotice(words); reload(); }, [reload]);
 
   useEffect(() => {
     if (locked) return undefined;
@@ -113,7 +145,7 @@ export default function BarnCreditCard() {
     setState({ status: "loading" });   // nothing from an earlier read stays on screen meanwhile
     Promise.all([api.get(MY, requestConfig), api.get(TRANSFERS, requestConfig)])
       .then(([mine, waiting]) => {
-        if (!validCredit(mine?.data) || !Array.isArray(waiting?.data?.transfers)) throw new Error("Barn credit unavailable");
+        if (!validCredit(mine?.data) || !validTransfers(waiting?.data?.transfers)) throw new Error("Barn credit unavailable");
         if (current()) setState({ status: "on", credit: mine.data, transfers: waiting.data.transfers });
       })
       .catch((err) => {
@@ -134,11 +166,12 @@ export default function BarnCreditCard() {
     );
   }
   const { credit, transfers } = state;
-  const others = credit.other_barns.filter((barn) => (barn.balance_cents || 0) > 0);
-  if (!credit.balance_cents && !credit.entries.length && !others.length && !transfers.length) return null;
+  const others = credit.other_barns.filter((barn) => barn.balance_cents > 0);
+  if (!credit.balance_cents && !credit.entries.length && !others.length && !transfers.length && !notice) return null;
   return (
     <section className="mt-6 rounded-xl border border-equine-cloud p-5" data-testid="barn-credit" aria-labelledby="barn-credit-title">
       <h2 id="barn-credit-title" className="font-display text-2xl">Barn Credit</h2>
+      {notice && <p role="alert" className="mt-2 text-sm" data-testid="barn-credit-notice">{notice}</p>}
       <p className="mt-2" data-testid="barn-credit-balance">Your credit with this barn: {invoiceMoney(credit.balance_cents)}</p>
       <p className="text-sm text-equine-inkMuted">Credit stays with the barn it was paid to. The barn can apply it to your invoices or pay it back.</p>
       {transfers.length > 0 && (
@@ -146,8 +179,8 @@ export default function BarnCreditCard() {
           <h3 className="label-eyebrow mb-1">Waiting for Your Answer</h3>
           <ul>
             {transfers.map((transfer) => (
-              <TransferRow key={transfer.id} transfer={transfer} onAnswered={reload} requestConfig={requestConfig}
-                           capture={capture} locked={locked} />
+              <TransferRow key={transfer.id} transfer={transfer} credit={credit} onAnswered={answered} onRefused={refused}
+                           requestConfig={requestConfig} capture={capture} locked={locked} />
             ))}
           </ul>
         </div>
