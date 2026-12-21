@@ -20,6 +20,31 @@ The privacy text is structured so each section answers a question the store form
 | Developer identity and contact (Play) | 1 and 15: `support@equine-sync.com`; the legal entity name and mailing address are added at legal review |
 | SMS program disclosures (carrier A2P registration) | 6, and terms section 8 for the program name, frequency, HELP/STOP, and carrier-liability sentences |
 
+### The in-app AI assistant in the store forms
+
+Privacy version `2026-12-20` describes the in-app AI assistant (sections 2, 3, 4, 8 and 9). The store apps are the Capacitor shell around this web app (FD-2026-09-09-23), so the assistant's chat ships inside them. Each store's form includes the rows below from the first submission made while `AI_FEATURES` names `assistant_chat` in production; for a store build already live, the form is edited the same day the switch is turned on, not before.
+
+| Form and question | Answer for the assistant | From |
+| --- | --- | --- |
+| Apple, data types | User Content → Other User Content: the questions typed in the chat, and the conversation and note of an answer a person reports ("Report This Answer"). Usage Data → Product Interaction: a person's daily count of questions (numbers and cost, no text). | Sections 2 and 9; `core/assistant/reports.py`, `core/assistant/counters.py` |
+| Apple, linked to the user | Yes for both: a report and a person's count rows carry the account's user id. | Section 2 |
+| Apple, tracking | No. | Section 3 |
+| Apple, purposes | App Functionality: answering, checking a reported answer, applying the daily limits. | Section 3 |
+| Play, data types | App activity → Other user-generated content (questions; reported conversations). App activity → App interactions (the daily counts). | Sections 2 and 9 |
+| Play, collected or shared | Collected, not shared: Anthropic processes the questions on EquineSync's behalf, under zero data retention and with no training, which is the form's service-provider exemption. | Section 4; `docs/SERVICE_PROVIDER_REGISTER.md` |
+| Play, processed ephemerally | No: a question alone is not kept, but a reported conversation is stored. | Section 9 |
+| Play, required or optional | Optional: no one has to use the assistant. | Section 3 |
+| Play, purposes | App functionality. | Section 3 |
+| Play, deletion | Covered by the account-deletion answer: a person's reports and own counts are deleted with the account. | Sections 9 and 10; `core/account_lifecycle.py` |
+| Both, children (Play Families) | Not offered to accounts recorded as under 18 or to guardians; young riders' records are left out, and the names held for them replaced, before anything reaches the provider. | Section 8; `core/assistant/access.py`, `core/assistant/minors.py` |
+| Play, AI-Generated Content policy (in-app reporting) | "Report This Answer" on every answer. | `frontend/src/components/assistant/AssistantChat.jsx` |
+| Apple, guideline 5.1.2(i) (personal data shared with a third-party AI: disclosure and explicit permission first) | Not met yet: the chat names no AI provider and asks no permission before the first question. It must before the first iOS submission made with the assistant on. | `frontend/src/components/assistant/AssistantChat.jsx` |
+
+Turning the assistant on, in order:
+1. The API with the assistant's routes is live, then the web app with its chat. Privacy version `2026-12-20` is released the same way, API first (see the versioning rule).
+2. `ANTHROPIC_API_KEY` is set and `AI_FEATURES` names `assistant_chat`. A change to the service's environment takes effect after a build.
+3. The store forms carry the rows above, as described before the table.
+
 ## Where the pieces are
 
 | Piece | File |

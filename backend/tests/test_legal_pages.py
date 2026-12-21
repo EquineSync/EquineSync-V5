@@ -254,6 +254,22 @@ def test_the_privacy_policy_describes_the_ai_assistant_as_built():
     assert "the records its tools read" in row and "zero data retention on the account, and no training" in row
 
 
+def test_the_store_answers_cover_the_ai_assistant():
+    """The App Store and Play forms are filled from this doc; its assistant rows follow the page and the chat."""
+    doc = DOC.read_text(encoding="utf-8")
+    store = doc[doc.index("### The in-app AI assistant in the store forms"):doc.index("## Where the pieces are")]
+    for needle in ("`AI_FEATURES` names `assistant_chat`", "Other User Content", "Product Interaction",
+                   "Other user-generated content", "App interactions", "Collected, not shared",
+                   "Report This Answer", "guideline 5.1.2(i)", "`ANTHROPIC_API_KEY`"):
+        assert needle in store, needle
+    # Apple 5.1.2(i): the row says "Not met yet" until the chat itself names the provider before the first question.
+    chat = (ROOT / "frontend" / "src" / "components" / "assistant" / "AssistantChat.jsx").read_text(encoding="utf-8")
+    if "Anthropic" not in chat:
+        assert "Not met yet: the chat names no AI provider and asks no permission" in store
+    else:
+        assert "Not met yet" not in store, "the chat names its provider now: update the 5.1.2(i) row"
+
+
 def test_a_new_version_reminds_people_who_agreed_to_an_earlier_one_and_never_holds_them(monkeypatch):
     """Checked against every published pair, so each new version date is checked with the dates before it."""
     monkeypatch.setenv("IDENTITY_FEATURES", "terms_prompt,terms_hold")
