@@ -109,9 +109,9 @@ test("a retry after the record could not be saved sends the same key, and a refu
   await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
   expect(await screen.findByTestId("admin-billing-kyc-resync-notice")).toHaveTextContent(blocked);
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "admin_action_target_changed",
-    message: "The record changed before this action could be saved; nothing was applied." } } } });
+    message: "This account changed while Stripe was being read (a Stripe update, or a hold, lift or review); nothing was changed. Open it again to see the latest." } } } });
   await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
-  expect(await screen.findByText(/nothing was applied/)).toBeInTheDocument();
+  expect(await screen.findByText(/a hold, lift or review\); nothing was changed\. Open it again/)).toBeInTheDocument();
   expect(keyOf(1)).toBe(keyOf(0));
   api.post.mockRejectedValueOnce({ response: { status: 503, data: { detail: { code: "audit_unavailable", message: blocked } } } });
   await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));

@@ -529,6 +529,8 @@ class Attempt:
         self.no_change: bool = claim.get("state") == NO_CHANGE
         self.no_change_status: Optional[str] = claim.get("no_change_status")
         self.begun = False
+        # What an effect that returns False says instead of the general line: what changed, and what to do next.
+        self.unapplied: Optional[str] = None
         self._renew: Optional[Callable[[], Awaitable[bool]]] = None
         # An alias names the action by its receipt id and already stamps
         # _editor_command_proofs[<receipt id>] in the same update, so the
@@ -1058,7 +1060,7 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
                 if not found:
                     act.no_effect()
                     raise HTTPException(409, _detail(
-                        "admin_action_target_changed",
+                        "admin_action_target_changed", attempt.unapplied or
                         "The record changed before this action could be saved; nothing was applied. "
                         "Read the record again, then send the action with a new Idempotency-Key.", claim, key))
                 act.note(applied_by_earlier_attempt=True)

@@ -313,6 +313,10 @@ def test_an_account_without_onboarding_is_refused_before_any_record(pay):
     assert pay.stripe.reads == [] and _rows(pay) == []
 
 
+CHANGED = ("This account changed while Stripe was being read (a Stripe update, or a hold, lift or review); "
+           "nothing was changed. Open it again to see the latest.")
+
+
 def test_a_webhook_that_lands_while_stripe_is_read_wins_and_frees_the_key(pay):
     def webhook():
         pay.rows.update_one({"id": pay.target}, {"$set": {"stripe_connect_updated_at": "2026-12-20T09:00:00+00:00"}})
@@ -320,11 +324,27 @@ def test_a_webhook_that_lands_while_stripe_is_read_wins_and_frees_the_key(pay):
     key = _key("webhook")
     r = _send(pay, key)
     assert r.json()["detail"]["code"] == "admin_action_target_changed", r.text
-    assert "nothing was applied" in r.json()["detail"]["message"]
+    assert r.json()["detail"]["message"] == CHANGED
     _assert_freed(pay, r, 409)
     assert [row["outcome"] for row in _rows(pay, "outcome")] == ["refused"]
     pay.stripe.during = None
     assert _send(pay, key).status_code == 200 and pay.stripe.reads == [pay.acct, pay.acct]
+
+
+def test_an_account_no_record_carries_at_the_write_is_said_and_frees_the_key(pay, monkeypatch):
+    original, reads = kyc.resolve_account_target, []
+
+    async def resolve(db, account):  # the payee's account moves between the check and the write
+        reads.append(True)
+        if len(reads) == 2:
+            pay.rows.update_one({"id": pay.target}, {"$set": {"stripe_connect_account_id": "acct_moved"}})
+        return await original(db, account)
+    monkeypatch.setattr(kyc, "resolve_account_target", resolve)
+    r = _send(pay, _key("gone"))
+    assert r.json()["detail"]["code"] == "admin_action_target_changed" and len(reads) == 2, r.text
+    assert r.json()["detail"]["message"] == ("No record carries this Connected Account any more; nothing was changed. "
+                                             "Open the account again to see the latest.")
+    _assert_freed(pay, r, 409)
 
 
 def test_an_account_moved_after_its_intent_is_refused_before_stripe_is_read(pay, monkeypatch):

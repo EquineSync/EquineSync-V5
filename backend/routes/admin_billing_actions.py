@@ -2157,10 +2157,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 elig = await kyc.apply_account_update(db, snapshot, now=now_dt, request=request, source="stripe.resync",
                                                       expected_updated_at=seen,
                                                       expected_admin_action_id=standing.get("last_admin_action_id"))
-            except kyc.StaleSnapshot:
-                return False  # its one compare-and-set was acknowledged and matched nothing: nothing was written
-            if elig is None:
-                return False  # nothing carries the account any more: nothing was written
+            except kyc.StaleSnapshot:  # its one compare-and-set was acknowledged and matched nothing
+                attempt.unapplied = ("This account changed while Stripe was being read (a Stripe update, or a hold, lift "
+                                     "or review); nothing was changed. Open it again to see the latest.")
+                return False
+            if elig is None:  # it found no record with this Connected Account, so it wrote nothing
+                attempt.unapplied = ("No record carries this Connected Account any more; nothing was changed. "
+                                     "Open the account again to see the latest.")
+                return False
             return {"previous_status": before, "status": kyc.effective_status(elig, now_dt),
                     "stripe_status": elig.get("stripe_status"), "stripe_account_id": acct, "ledger": target["ledger"],
                     "eligibility": target["eligibility_view"]({**row, "payout_eligibility": elig}, now=now_dt)}

@@ -1101,7 +1101,7 @@ def test_a_webhook_during_the_read_wins_and_the_resync_writes_nothing(monkeypatc
     r = admin.post(RESYNC, json={"reason": "Read it"})
     # Its one compare-and-set matched nothing, so the runner says nothing was applied and frees the key.
     assert r.status_code == 409 and r.json()["detail"]["code"] == "admin_action_target_changed"
-    assert "nothing was applied" in r.json()["detail"]["message"]
+    assert r.json()["detail"]["message"].endswith("nothing was changed. Open it again to see the latest.")
     row = _vet_row(db)
     assert row["payout_eligibility"]["history"][-1]["source"] == "stripe.account.updated"
     assert row["payout_eligibility"]["stripe_status"] != kyc.ELIGIBLE  # the webhook's state stands
