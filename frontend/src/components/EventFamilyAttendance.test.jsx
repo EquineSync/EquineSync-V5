@@ -90,6 +90,33 @@ test("FF-17-R009 a rider without a place is told what is missing", () => {
   expect(agree()).toBeNull();
 });
 
+test("FF-17-R009 a minor sees their guardian's agreement, not the terms version, and cannot withdraw it", () => {
+  open({ fee_terms: null, fee_terms_withheld: true, my_riders: { r1: NOBODY }, my_agreements: { r1: { scope: "whole_event", sections: [], fee_terms_version: 2 } } });
+  expect(screen.getByText(/Casey · whole event/).textContent).toBe("Casey · whole event");
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+test("FF-17-R009 terms that change under an open form are not agreed to by an earlier tick", () => {
+  const { rerender } = open();
+  fireEvent.click(screen.getByRole("checkbox"));
+  expect(agree()).toBeEnabled();
+  const changed = { ...received, version: 8, fee_terms: { reference: "Grooming at shows: $60/day", version: 3 } };
+  rerender(<EventFamilyAttendance data={{ ...changed, ...familyTermsFields(changed) }} event={{ status: "open" }}
+    roster={eventRiders([{ rider_id: "r1", rider_name: "Casey", state: "entered" }])} write={write} />);
+  expect(screen.getByRole("checkbox", { name: /version 3, and agree/ })).not.toBeChecked();
+  expect(agree()).toBeDisabled();
+});
+
+test("FF-17-R009 an event that asks for no attendance lists no one as still to agree, and never asks for a fresh agreement", () => {
+  const { unmount } = open({ attendance_rule: "none" });
+  expect(screen.queryByText(/Not agreed yet/)).toBeNull();
+  unmount();
+  open({ attendance_rule: "none", my_agreements: { r1: { scope: "whole_event", sections: [], fee_terms_version: 1 } } });
+  expect(screen.getByText(/Agreed terms version 1/)).toBeInTheDocument();
+  expect(screen.queryByText(/agree again/)).toBeNull();
+  expect(agree()).toBeNull();
+});
+
 test.each([["a cancelled event", {}, { status: "cancelled" }], ["an event that asks for no attendance", { attendance_rule: "none" }, {}]])(
   "FF-17-R009 %s offers no agreement", (_, change, event) => {
     open(change, event);
