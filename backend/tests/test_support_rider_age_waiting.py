@@ -464,12 +464,23 @@ def _guardian_app(db):
     return app
 
 
-async def _link_again(db):
-    """The barn's two steps: an invitation (accepted here by the same person's account) and the link made from it."""
-    import httpx
+async def _ready_to_link(db):
+    """The barn and its manager, who sends the invitation. Written before any link request runs: two requests at once
+    must never write them together (G-054)."""
     if not await db.barns.find_one({"id": "barn-1"}):
         await db.barns.insert_one({"id": "barn-1", "status": "active"})
     await db.users.update_one({"id": "mgr-1"}, {"$set": {**MANAGER, "account_status": "active"}}, upsert=True)
+
+
+async def _link_again(db):
+    """The barn's two steps: an invitation (accepted here by the same person's account) and the link made from it."""
+    await _ready_to_link(db)
+    return await _link_request(db)
+
+
+async def _link_request(db):
+    """The invitation and the link, for a barn and manager already written (_ready_to_link)."""
+    import httpx
     parent = await db.users.find_one({"id": "par-1"})
     email = parent.get("email") or "par1@example.com"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_guardian_app(db)), base_url="http://test") as client:
@@ -533,20 +544,61 @@ def test_replacing_a_continuing_link_keeps_the_horse_and_is_audited_once(on, aud
     run_db(check)
 
 
-def test_two_link_requests_at_once_leave_one_active_link(on, audit_rows):
+async def _two_link_requests_at_once(db):
     import asyncio
+    await _continuing(db)
+    assert (await _call(db, PA, "rider-1", {"birthdate": _born(15), "reason": REASON})).status_code == 200
+    await _ready_to_link(db)
+    first, second = await asyncio.gather(_link_request(db), _link_request(db))
+    assert 200 in (first.status_code, second.status_code), (first.text, second.text)
+    links = await db.guardian_links.find({"student_profile_id": "stu-1", "guardian_user_id": "par-1"}).to_list(5)
+    [active] = [r for r in links if r["status"] == "active"]
+    assert len(links) == 2 and {r["id"] for r in links} == {"gl-1", active["id"]}
+    for resp in (first, second):
+        assert resp.status_code != 200 or resp.json()["id"] == active["id"], resp.text
 
-    async def check(db):
-        await _continuing(db)
-        assert (await _call(db, PA, "rider-1", {"birthdate": _born(15), "reason": REASON})).status_code == 200
-        first, second = await asyncio.gather(_link_again(db), _link_again(db))
-        assert 200 in (first.status_code, second.status_code), (first.text, second.text)
-        links = await db.guardian_links.find({"student_profile_id": "stu-1", "guardian_user_id": "par-1"}).to_list(5)
-        [active] = [r for r in links if r["status"] == "active"]
-        assert len(links) == 2 and {r["id"] for r in links} == {"gl-1", active["id"]}
-        for resp in (first, second):
-            assert resp.status_code != 200 or resp.json()["id"] == active["id"], resp.text
-    run_db(check)
+
+def test_two_link_requests_at_once_leave_one_active_link(on, audit_rows):
+    run_db(_two_link_requests_at_once)
+
+
+def _upserts_that_can_insert_twice(monkeypatch):
+    """Two `users` upserts of one id at once both insert, as they can where no unique index on `id` stops them: each
+    looks, finds no row, and inserts. A test database has no such index, since run_db (test_care_editor_recovery.py)
+    makes a fresh database for each test. An upsert that finds no row waits up to half a second for a second upsert of
+    that id to have looked. If one did, each waits again after its insert, up to half a second, until the other has
+    inserted, so neither caller reads `users` before both rows are there. Only a `$set`-only
+    `update_one(..., upsert=True)` is diverted."""
+    import asyncio
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    real, looked, inserted = AsyncIOMotorCollection.update_one, [], []
+
+    async def until_two(seen, key):
+        for _ in range(50):
+            if seen.count(key) > 1:
+                return
+            await asyncio.sleep(0.01)
+
+    async def update_one(self, query, update, *args, upsert=False, **kwargs):
+        if self.name != "users" or not upsert or set(update) != {"$set"} or await self.find_one(query):
+            return await real(self, query, update, *args, upsert=upsert, **kwargs)
+        looked.append(query["id"])
+        await until_two(looked, query["id"])
+        result = await self.insert_one({**query, **update["$set"]})
+        inserted.append(query["id"])
+        if looked.count(query["id"]) > 1:
+            await until_two(inserted, query["id"])
+        return result
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", update_one)
+
+
+def test_two_link_requests_at_once_leave_one_active_link_where_upserts_can_insert_twice(on, audit_rows, monkeypatch):
+    """G-054: when both requests also wrote the barn's manager, two upserts could both insert it, and the route reads
+    the acting manager only when exactly one row has that id (core/student_contact_authority.py unique), so both
+    answered 404. The manager is written once before the requests run, so even where upserts insert twice, the race
+    above can only be between the two link requests."""
+    _upserts_that_can_insert_twice(monkeypatch)
+    run_db(_two_link_requests_at_once)
 
 
 def test_a_link_in_any_other_state_still_stands(on, audit_rows):
