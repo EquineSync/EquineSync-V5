@@ -20,6 +20,7 @@ from motor.motor_asyncio import AsyncIOMotorCollection
 from pymongo.errors import AutoReconnect
 
 from core import admin_action_claims as claims
+from core import audit
 from core import audit_policy as ap
 from core import provider_kyc as kyc
 from test_admin_audit_p01e2 import TABLE, _super_admin, _table
@@ -232,6 +233,34 @@ def test_a_resync_whose_closing_row_is_lost_says_it_is_done(pay, monkeypatch):
     assert pay.stripe.reads == [pay.acct] and len(_ledger(pay)) == 1
 
 
+def test_an_action_without_its_own_words_keeps_the_general_ones(pay, monkeypatch):
+    run = claims.run
+
+    async def without_words(*args, **kwargs):
+        return await run(*args, **{**kwargs, "words": None})
+    monkeypatch.setattr(claims, "run", without_words)
+    original = _refusing(monkeypatch, "intent")
+    refused = _send(pay, _key("general"))
+    assert refused.status_code == 503, refused.text
+    assert refused.json()["detail"]["message"] == audit.AuditUnavailable(ACTION).detail["message"] != BLOCKED
+    monkeypatch.setattr(AsyncIOMotorCollection, "insert_one", original)
+    _refusing(monkeypatch, "outcome")
+    done = _send(pay, _key("general-done"))
+    assert done.status_code == 200 and done.json()["audit_outcome_recorded"] is False, done.text
+    assert "notice" not in done.json()
+
+
+def test_an_incomplete_audit_record_keeps_its_own_words(pay, monkeypatch):
+    """Trying again would not help, so it is not told to."""
+    def incomplete(*args, **kwargs):
+        raise audit.AuditContextInvalid(ACTION, "synthetic")
+    monkeypatch.setattr(audit, "required_action", incomplete)
+    r = _send(pay, _key("incomplete"))
+    assert r.json()["detail"]["code"] == "audit_context_invalid", r.text
+    assert r.json()["detail"]["message"] == audit.AuditContextInvalid(ACTION, "synthetic").detail["message"]
+    _assert_freed(pay, r, 503)
+
+
 def test_a_completion_that_is_not_confirmed_says_it_is_done(pay, monkeypatch):
     used = _failing_once(monkeypatch, claims.COLLECTION, "update_one",
                          lambda query, update, *rest: (update.get("$set") or {}).get("state") == claims.COMPLETED)
@@ -314,7 +343,7 @@ def test_a_write_that_stops_after_it_began_leaves_the_key_held(pay, monkeypatch)
     first = _send(pay, key)
     assert used and first.status_code == 503 and first.json()["detail"]["code"] == "admin_action_uncertain", first.text
     said = first.json()["detail"]["message"]  # it may or may not have been applied: not "done"
-    assert said != DONE and "Repeat it with the same Idempotency-Key" in said, said
+    assert said != DONE and "it is not run again" in said, said
     again = _send(pay, key)
     assert again.status_code == 409 and again.json()["detail"]["code"] == "admin_action_unresolved", again.text
     [claim] = _claims(pay)

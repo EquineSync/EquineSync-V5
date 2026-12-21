@@ -544,21 +544,45 @@ function money(cents, currency) {
 // so: FINANCE_FEATURES=connect_resync is on and the reader may run the resync
 // (with IDENTITY_FEATURES=platform_role_matrix on, the founder alone; FF-42-R001
 // H3). Reads Stripe, never writes to it.
-// What it keeps ({reason, busy, notice, result, key, keyFor}) is the page's: the form goes while the account is re-read, and a
+// What it keeps ({reason, busy, notice, result, key, keyFor, unknown}) is the page's: the form goes while the account is re-read, and a
 // refusal that arrives then must still be shown.
 // The server runs one resync once per Idempotency-Key (backend/core/admin_action_claims.py). A key is made when a reason is
-// sent, and sent again with the same reason after a lost answer or a 5xx (the record could not be saved, or the answer
-// did not arrive), so the retry is answered from the first try. An answer, a 4xx, or a new reason ends it: the next press
-// is a new resync. The server's own words are shown, including its notice when the resync was done and only its
-// closing record was lost.
+// sent, and sent again with the same reason until the server answers for it: with a result, or with a 409, which is the
+// answer about that key (all but "still running"). A lost answer leaves the try unknown, and a later refusal before the
+// resync (the authenticator step, a sign-in, a rate limit) says nothing about it, so the key stays and the screen says so.
+// The server's own words are shown, including its notice when the resync was done and only its closing record was lost.
+const NOTHING_RAN = new Set(["audit_unavailable", "audit_context_invalid", "admin_action_store_unavailable"]);
+const EARLIER = "Your earlier try is not confirmed yet: press Read again with the same reason, and it won't run twice.";
+
+function readAgainRefusal(error, wasUnknown) {
+  const status = error?.response?.status;
+  const detail = error?.response?.data?.detail;
+  if (status === 409 && detail?.code !== "admin_action_in_progress") {
+    return { over: true, unknown: false, said: adminErrorText(error, "Nothing was changed.") };
+  }
+  const nothingRan = Boolean(error?.notSent) || NOTHING_RAN.has(detail?.code)
+    || (status === 502 && typeof detail === "string")  // the route's own: Stripe could not be read
+    || (status >= 400 && status < 500 && status !== 408 && status !== 409);
+  if (!nothingRan) {
+    return { unknown: true, said: adminErrorText(error, "The answer didn't arrive, so it isn't known yet whether the account "
+      + "was read again. Press Read again with the same reason: it won't run twice.") };
+  }
+  const said = privilegedSessionCode(error) === "step_up_required"
+    ? `Enter your authenticator code in the box that opened, then press Read again.${wasUnknown ? "" : " Nothing was read yet."}`
+    : error?.notSent ? error.message : adminErrorText(error, "The request was refused before Stripe was read.");
+  return { unknown: wasUnknown, said: wasUnknown ? `${said} ${EARLIER}` : said };
+}
+
 function KycResync({ account, kept, onKept, onDone }) {
-  const { reason = "", busy = false, notice = null, key = null, keyFor = null } = kept;
+  const { reason = "", busy = false, notice = null, key = null, keyFor = null, unknown = false } = kept;
 
   const submit = async (event) => {
     event.preventDefault();
     const why = reason.trim();
     if (busy || why.length < 3) return;
-    const sent = key && keyFor === why ? key : newKey("kyc-resync");
+    const again = Boolean(key) && keyFor === why;
+    const sent = again ? key : newKey("kyc-resync");
+    const wasUnknown = again && unknown;
     onKept(account, { busy: true, notice: null, result: null, key: sent, keyFor: why });
     try {
       const r = await api.post(`/admin/billing/kyc/accounts/${account.kind}/${account.id}/resync`, { reason: why },
@@ -568,14 +592,8 @@ function KycResync({ account, kept, onKept, onDone }) {
         : `When Stripe was read, this account's status stayed ${r.data.status}.`;
       onDone(account, r.data.notice ? `${said} ${r.data.notice}` : said);
     } catch (error) {
-      const status = error?.response?.status;
-      const ended = status >= 400 && status < 500 && error?.response?.data?.detail?.code !== "admin_action_in_progress";
-      onKept(account, { busy: false, ...(ended ? { key: null, keyFor: null } : {}),
-        notice: privilegedSessionCode(error) === "step_up_required"
-          ? "Enter your authenticator code in the box that opened, then press Read again. Nothing was read yet."
-          : adminErrorText(error, ended ? "Stripe could not be read. Nothing was changed."
-            : "The answer didn't arrive, so it isn't known yet whether the account was read again. Press Read again "
-              + "with the same reason: it won't run twice.") });
+      const { over, unknown: still, said } = readAgainRefusal(error, wasUnknown);
+      onKept(account, { busy: false, notice: said, unknown: still, ...(over ? { key: null, keyFor: null } : {}) });
     }
   };
 
@@ -640,7 +658,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
   const readRosterAgain = () => { setErr(null); setReloads((n) => n + 1); };
   const readAccountAgain = () => { setRead(null); setDetailReloads((n) => n + 1); };
   const resynced = (account, result) => {
-    onResync(account, { reason: "", busy: false, result, key: null, keyFor: null });
+    onResync(account, { reason: "", busy: false, result, key: null, keyFor: null, unknown: false });
     onChanged(account);
   };
   // a result already showing when a hold or lift is sent is about the account before it

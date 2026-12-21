@@ -142,6 +142,34 @@ test("a lost answer is not said to have changed nothing, and its retry sends the
   expect(api.post.mock.calls[1][2].headers["Idempotency-Key"]).toBe(api.post.mock.calls[0][2].headers["Idempotency-Key"]);
 });
 
+test("after a lost answer, a refusal before the resync keeps the key and says the earlier try is not confirmed", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  const keyOf = (n) => api.post.mock.calls[n][2].headers["Idempotency-Key"];
+  const press = async (error, words) => {
+    api.post.mockRejectedValueOnce(error);
+    await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+    await waitFor(() => expect(screen.getByTestId("admin-billing-kyc-resync-notice").textContent).toBe(words));
+  };
+  const refused = (status, detailBody) => ({ response: { status, data: { detail: detailBody } } });
+  const earlier = "Your earlier try is not confirmed yet: press Read again with the same reason, and it won't run twice.";
+  const stepUp = refused(403, { code: "step_up_required", message: "Step up." });
+  const code = "Enter your authenticator code in the box that opened, then press Read again.";
+  api.post.mockReset();
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  await press(stepUp, `${code} Nothing was read yet.`);
+  await press(new Error("Network Error"), "The answer didn't arrive, so it isn't known yet whether the account was read again. "
+    + "Press Read again with the same reason: it won't run twice.");
+  await press(stepUp, `${code} ${earlier}`);
+  await press(refused(429, "Too many requests."), `Too many requests. ${earlier}`);
+  await press(Object.assign(new Error("The signed-in session changed in another tab."), { notSent: true }),
+    `The signed-in session changed in another tab. ${earlier}`);
+  await press(refused(409, { code: "admin_action_in_progress", message: "Still running." }), "Still running.");
+  await press(refused(409, { code: "admin_action_unresolved", message: "It may already have run." }), "It may already have run.");
+  expect([1, 2, 3, 4, 5, 6].map(keyOf)).toEqual(Array(6).fill(keyOf(0)));
+  await press(stepUp, `${code} Nothing was read yet.`);  // the server answered for that key: this is a new resync
+  expect(keyOf(7)).not.toBe(keyOf(0));
+});
+
 test("opening another account starts the read-again form afresh", async () => {
   const other = { id: "u2", full_name: "Sam Shoes", status: "not_started", payout_summary: {}, payouts: [], resync_enabled: true };
   await openAccount({ ...detail, resync_enabled: true });
