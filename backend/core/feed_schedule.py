@@ -166,6 +166,40 @@ async def find_task_template(db, *, barn_id: str, horse_id: str, feed_template_i
     )
 
 
+async def versioned_instructions(db, *, barn_id: str, horse_id: str, links: List[Dict[str, Any]],
+                                 now: Optional[datetime] = None) -> Dict[str, Dict[str, Any]]:
+    """What each held meal's versioned instruction says now, by binding id. One whose records are missing or
+    unreadable is left out: the meal still shows as held, and no ration is guessed for it."""
+    from core import care_instruction_versions as w1
+    current = now or now_utc()
+    marked = {l["care_instruction_binding_id"]: l for l in links
+              if isinstance(l.get("care_instruction_binding_id"), str)}
+    if not marked:
+        return {}
+    scope = {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "horse_id": horse_id,
+             w1.MARKER: {"$in": sorted(marked)}}
+    selections = await db.care_instruction_selections.find(scope, {"_id": 0}).to_list(None)
+    versions = {v.get("id"): v for v in await db.care_instruction_versions.find(scope, {"_id": 0}).to_list(None)}
+    out = {}
+    for selection in selections:
+        binding = selection[w1.MARKER]
+        state, interval = w1.instruction_in_force(selection.get("intervals") or [], current)
+        version = versions.get((interval or {}).get("version_id"))
+        content = ((version or {}).get("source") or {}).get("content")
+        if state == w1.UNREADABLE or version is None or version.get(w1.MARKER) != binding or not content:
+            continue
+        ends = [w1.utc(interval["until"])]
+        try:   # tasks stop at the planned horizon even where the instruction itself runs on
+            ends.append(w1.utc(marked[binding].get("materialized_until")))
+        except w1.CareAssignmentHeld:
+            pass
+        planned = min(ends)
+        out[binding] = {"content": content, "time": version.get("local_time"), "planned": current < planned, "shown": {
+            "state": state, "version_id": version["id"], "effective_from": interval["from"],
+            "effective_until": interval["until"], "planned_until": w1.stamp(planned), "zone": version.get("zone")}}
+    return out
+
+
 async def horse_feed_view(db, *, barn_id: str, horse: Dict[str, Any]) -> Dict[str, Any]:
     """Every meal the barn describes, with whether this horse is on it."""
     meals = await db.feed_templates.find({"barn_id": barn_id}, {"_id": 0}).to_list(200)
@@ -174,9 +208,10 @@ async def horse_feed_view(db, *, barn_id: str, horse: Dict[str, Any]) -> Dict[st
     links = await db.task_templates.find(
         {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "category": "feed", "feed_horse_id": horse["id"]},
         {"_id": 0, "id": 1, "feed_template_id": 1, "active": 1, "dtstart": 1,
-         "care_instruction_binding_id": 1},
+         "care_instruction_binding_id": 1, "materialized_until": 1},
     ).to_list(200)
     by_meal = {l.get("feed_template_id"): l for l in links}
+    versioned = await versioned_instructions(db, barn_id=barn_id, horse_id=horse["id"], links=links)
     out = []
     for m in meals:
         link = by_meal.get(m["id"])
@@ -194,6 +229,15 @@ async def horse_feed_view(db, *, barn_id: str, horse: Dict[str, Any]) -> Dict[st
         }
         if held:
             row["care_assignment_held"] = True
+            says = versioned.get(link["care_instruction_binding_id"])
+            if says:
+                # Feeding follows the version, so the reader sees that version's hay and time while it is in force.
+                # Before it starts or once it ends there is no ration to feed, and the state says which.
+                row["care_instruction"] = says["shown"]
+                row["time"] = says["time"]
+                row["on_schedule"] = row["on_schedule"] and says["planned"]
+                if says["shown"]["state"] == "current":
+                    row["ration"] = ration_text(says["content"])
         out.append(row)
     return {"horse_id": horse["id"], "feed_plan": horse.get("feed_plan"), "meals": out}
 

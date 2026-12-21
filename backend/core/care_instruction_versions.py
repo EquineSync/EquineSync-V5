@@ -365,3 +365,38 @@ def resolve_hay_decision(db, *, pending, session, outcome):
     """Internal actual-driver outcome only; never accepts request JSON as proof."""
     from core.recovery_care_editors import resolve_care_decision
     return resolve_care_decision(db, pending=pending, session=session, outcome=outcome)
+
+
+# ---------------------------------------------------------------- reading
+# What an instruction says at one moment, worked out from its stored intervals and never stored itself, so it cannot
+# go stale when an interval ends with nobody touching the record. Pure: grants nothing, writes nothing.
+
+SCHEDULED, CURRENT, ENDED, UNREADABLE = "scheduled", "current", "ended", "unreadable"
+
+
+def interval_state(interval, now):
+    """One half-open interval, the same bounds ``due_instants`` plans with."""
+    start, end = utc(interval["from"]), utc(interval["until"])
+    if not start < end:
+        _hold("invalid_or_unbounded_interval")
+    return SCHEDULED if now < start else CURRENT if now < end else ENDED
+
+
+def instruction_in_force(intervals, now):
+    """(state, interval): the one in force, else the next to start, else the last to end.
+
+    Two in force at once, none at all, or an unreadable one is ``unreadable``: no instruction is guessed.
+    """
+    try:
+        by_state = {}
+        for interval in intervals:
+            by_state.setdefault(interval_state(interval, now), []).append(interval)
+        if len(by_state.get(CURRENT, [])) > 1 or not by_state:
+            return UNREADABLE, None
+        if CURRENT in by_state:
+            return CURRENT, by_state[CURRENT][0]
+        if SCHEDULED in by_state:
+            return SCHEDULED, min(by_state[SCHEDULED], key=lambda i: utc(i["from"]))
+        return ENDED, max(by_state[ENDED], key=lambda i: utc(i["until"]))
+    except (CareAssignmentHeld, KeyError, TypeError):
+        return UNREADABLE, None

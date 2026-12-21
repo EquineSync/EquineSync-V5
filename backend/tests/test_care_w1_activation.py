@@ -45,6 +45,8 @@ def _restore_registries(monkeypatch):
     saved = (care._CARE_POLICIES, memberships._PRINCIPAL_BINDINGS, commands._DOMAIN_GUARD_BINDINGS, w1._W1_BINDINGS)
     monkeypatch.setattr(activation, "PARTICIPANT_EVIDENCE", dict(ALL_PARTICIPANTS))
     monkeypatch.setattr(activation, "SOURCE_RETIREMENT_EVIDENCE", dict(ALL_RETIREMENT))
+    # The writer below is proved as it will run once it is open; the closed tests put the shipped value back.
+    monkeypatch.setattr(activation, "CREATE_OPEN", True)
 
     async def no_audit(**kwargs):
         return None
@@ -159,6 +161,92 @@ def test_end_to_end_assignment_commits_once_and_the_receipt_reads_it_back(_requi
         receipt = await call(LEAD, "GET", f"{ASSIGN}/assign-001",
                              params={"original_actor_id": "lead", "original_barn_id": BARN})
         assert receipt.status_code == 200 and receipt.json() == body
+    _run(scenario)
+
+
+def _shipped():
+    """The module as it ships, in a private copy: the fixture's patches do not reach it."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_w1_shipped_copy", activation.__file__)
+    fresh = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fresh)
+    return fresh
+
+
+def test_new_assignments_ship_closed_and_the_limits_say_so():
+    assert _shipped().CREATE_OPEN is False
+    assert any("CREATE_OPEN" in limit for limit in activation.LIMITS)
+
+
+def test_a_closed_create_claims_and_writes_nothing_and_old_receipts_still_read(_require_mongo, monkeypatch):
+    async def scenario(db, call):
+        assert await _activate(db) is None
+        first = await _body(db)
+        saved = await call(LEAD, "POST", ASSIGN, json=first)
+        assert saved.status_code == 200, saved.text
+        monkeypatch.setattr(activation, "CREATE_OPEN", False)
+        await db.horses.insert_one({"id": "horse-2", "barn_id": BARN, "name": "Hazel"})
+        kept = {c: await db[c].count_documents({}) for c in await db.list_collection_names()}
+        horse = await db.horses.find_one({"id": "horse-2"})
+        other = await _body(db, request_id="assign-002", horse_id="horse-2",
+                            horse_source_version=editors.hay_horse_source_version(horse))
+        other["context"]["subject_id"] = "horse-2"
+        refused = await call(LEAD, "POST", ASSIGN, json=other)
+        assert refused.status_code == 404 and refused.json()["detail"]["code"] == "editor_operation_unavailable"
+        assert await db[commands.COLLECTION].count_documents({"request_id": "assign-002"}) == 0
+        assert {c: await db[c].count_documents({}) for c in await db.list_collection_names()} == kept
+        # A lost answer to the earlier save is still found, by the same request or by its receipt.
+        again = await call(LEAD, "POST", ASSIGN, json=first)
+        assert again.status_code == 200 and again.json() == saved.json()
+        receipt = await call(LEAD, "GET", f"{ASSIGN}/assign-001",
+                             params={"original_actor_id": "lead", "original_barn_id": BARN})
+        assert receipt.status_code == 200 and receipt.json() == saved.json()
+        # The same request while open is accepted, so the refusal above was the closed switch and nothing else.
+        monkeypatch.setattr(activation, "CREATE_OPEN", True)
+        opened = await call(LEAD, "POST", ASSIGN, json=other)
+        assert opened.status_code == 200, opened.text
+    _run(scenario)
+
+
+def test_what_the_preview_shows_is_what_the_command_saves(_require_mongo):
+    """Preview, send its command unchanged, then read it back: the same feedings, hay and author throughout."""
+    async def scenario(db, call):
+        from core import feed_schedule
+
+        assert await _activate(db) is None
+        await db.barns.insert_one({"id": BARN, "timezone": "America/Chicago"})
+        sent = {**PRODUCER_INPUT, "hay_lbs": 2}   # as the setup screen sends a whole amount
+        await db.onboarding_command_receipts.update_one(
+            {"request_id": "save-meal-am"}, {"$set": {"fingerprint": _sha({"data": sent, "base_version": "new"})}})
+        today = datetime.now(timezone.utc).date()
+        read = f"/api/care/w1/horses/{HORSE}/instructions"
+        preview = (await call(LEAD, "GET", f"{read}/{MEAL}/preview", params={
+            "start": str(today + timedelta(days=2)), "end": str(today + timedelta(days=5)), "time": "07:00"})).json()
+        assert preview["problems"] == [] and preview["can_start"] is True, preview
+        assert len(preview["feedings"]) == 4
+        assert await db[commands.COLLECTION].count_documents({}) == await db.tasks.count_documents({}) == 0
+        command = preview["command"]
+        saved = await call(LEAD, "POST", f"/api/editor-commands/{command['adapter']}/{command['action']}", json={
+            "request_id": "from-preview", "base_version": command["base_version"], "context": command["context"],
+            "original_scope": {"actor_id": "lead", "barn_id": BARN}, "data": command["data"]})
+        assert saved.status_code == 200, saved.text
+        planned = [f["scheduled_at"] for f in preview["feedings"]]
+        tasks = await db.tasks.find({}).sort("scheduled_at", 1).to_list(20)
+        assert [t["scheduled_at"] for t in tasks] == planned
+        assert [(t["window_start"], t["window_end"]) for t in tasks] == [
+            (f["window_start"], f["window_end"]) for f in preview["feedings"]]
+        [row] = (await call(LEAD, "GET", read)).json()["meals"]
+        assert row["state"] == "scheduled" and row["reason"]["code"] == "already_versioned"
+        [version] = row["scheduled"]
+        assert version["version_id"] == saved.json()["result"]["version_id"]
+        assert version["hay"] == preview["instruction"]["hay"] == "2 lb Timothy"
+        assert version["set_by"] == {"id": "lead", "name": "Lee Lead"}
+        assert [f["scheduled_at"] for f in row["open_feedings"]] == planned
+        assert {f["status"] for f in row["open_feedings"]} == {"scheduled"}
+        horse = await db.horses.find_one({"id": HORSE})
+        [meal] = (await feed_schedule.horse_feed_view(db, barn_id=BARN, horse=horse))["meals"]
+        assert meal["ration"] is None and meal["care_instruction"]["state"] == "scheduled"
+        assert meal["care_instruction"]["effective_until"] == preview["instruction"]["effective_until"]
     _run(scenario)
 
 

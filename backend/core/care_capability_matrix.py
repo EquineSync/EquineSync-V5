@@ -148,16 +148,21 @@ ACTIONS: Tuple[Action, ...] = (
            ("ai_draft_jobs", "ai_draft_sources")),
     Action("versioned_hay_instruction", "FF-08", ("FF-08-R001", "FF-08-R003", "FF-08-R010"),
            "Assign a versioned hay instruction", HELD,
-           reason="Not active here. It turns on only when its switch is on and every readiness contract "
+           reason="New versioned hay instructions are closed until one can also be changed, ended and planned "
+                  "past 14 days. After that it turns on only when its switch is on and every readiness contract "
                   "holds (GET /api/care/w1/readiness lists each one). Plan changes and the meal schedule keep "
                   "working.",
            prerequisites=("identity_care_authority", "native_transaction_readiness", "environment_switch"),
            switch="core.care_w1_activation",
            switched_routes=_r("POST /api/editor-commands/care_hay_assignment/assign",
                               "GET /api/editor-commands/care_hay_assignment/assign/{request_id}",
+                              "GET /api/care/w1/horses/{horse_id}/instructions",
+                              "GET /api/care/w1/horses/{horse_id}/instructions/{meal_id}/preview",
                               "GET /api/care/w1/readiness"),
            switched_authority="assign: barn_scope.require_barn_lead before the claim, then Identity's A1 policy "
-                              "in the transaction; receipt: Identity's R1 policy; readiness: barn management",
+                              "in the transaction; receipt: Identity's R1 policy; instructions and preview: "
+                              "barn_scope.require_barn_lead and the horse read filter; readiness: platform roles "
+                              "on a privileged session",
            switched_writers=("registered_editor_command_receipts", "care_instruction_bindings",
                              "care_instruction_versions", "care_instruction_selections", "task_templates", "tasks",
                              "task_events", "care_assignment_proofs", "audit_log"),
