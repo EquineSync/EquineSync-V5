@@ -4,6 +4,8 @@ Real app and MongoDB.
 """
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 
 from core import training_events as te
@@ -402,20 +404,29 @@ def aged_out(db):
 
 
 def account_is_theirs(db):
-    """18, and the barn has made the rider's own login the account that pays for them."""
+    """18, and staff have made the rider's own login the account that pays for them. The rider accepted nothing."""
     aged_out(db)
     db.riders.update_one({"id": "r_teen"}, {"$set": {"account_user_id": "teen"}})
 
 
-def responsibility(db, **changes):
+def responsibility(db, payer="teen", **changes):
     aged_out(db)
     db.billing_responsibilities.insert_one({
-        "id": "br_teen", "barn_id": BARN, "payer_user_id": "teen", "rider_id": "r_teen", "student_profile_id": None, "horse_id": None,
+        "id": f"br_{payer}", "barn_id": BARN, "payer_user_id": payer, "rider_id": "r_teen", "student_profile_id": None, "horse_id": None,
         "status": "active", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01", "effective_through": None, **changes})
 
 
 def responsibility_is_theirs(db):
     responsibility(db)
+
+
+def responsibility_names_their_profile(db):
+    responsibility(db, rider_id=None, student_profile_id="sp_teen")
+
+
+def responsibility_is_for_their_own_services(db):
+    """The barn's form stores no rider for "The payer's own services"."""
+    responsibility(db, rider_id=None)
 
 
 def responsibility_is_only_offered(db):
@@ -430,23 +441,60 @@ def responsibility_is_for_another_rider(db):
     responsibility(db, rider_id="r1")
 
 
-def agreement(db, **changes):
+def responsibility_is_for_a_horse(db):
+    responsibility(db, rider_id=None, horse_id="h1")
+
+
+def agreement(db, payer="teen", **changes):
     aged_out(db)
-    db.trainer_billing_agreements.insert_one({"id": "ta_teen", "barn_id": BARN, "program_id": "p1", "status": "active", "versions": [{
-        "version": 1, "status": "accepted", "payer_user_id": "teen", "accepted_by": "teen", "beneficiary": {"kind": "rider", "id": "r_teen"},
-        "effective_from": "2026-01-01", "effective_through": None, **changes}]})
+    db.trainer_billing_agreements.insert_one({"id": f"ta_{payer}", "barn_id": BARN, "program_id": "p1", "status": "active", "versions": [{
+        "version": 1, "status": "accepted", "payer_user_id": payer, "accepted_by": payer, "beneficiary": {"kind": "rider", "id": "r_teen"},
+        "source_hash": "terms-1", "accepted_source_hash": "terms-1", "effective_from": "2026-01-01", "effective_through": None, **changes}]})
 
 
 def agreement_is_theirs(db):
     agreement(db)
 
 
+def agreement_names_their_profile(db):
+    agreement(db, beneficiary={"kind": "student", "id": "sp_teen"})
+
+
 def agreement_is_only_offered(db):
-    agreement(db, status="pending", accepted_by=None)
+    agreement(db, status="pending", accepted_by=None, accepted_source_hash=None)
+
+
+def agreement_was_accepted_for_other_terms(db):
+    agreement(db, accepted_source_hash="terms-0")
+
+
+def agreement_was_accepted_by_someone_else(db):
+    agreement(db, accepted_by="mum")
 
 
 def agreement_is_for_another_rider(db):
     agreement(db, beneficiary={"kind": "rider", "id": "r1"})
+
+
+def both_pay(db):
+    """The rider has accepted a responsibility, and one guardian still holds their own accepted agreement."""
+    responsibility(db)
+    agreement(db, payer="mum")
+
+
+def both_paid(db):
+    responsibility(db)
+    agreement(db, payer="mum", effective_through="2026-01-31")
+
+
+def mum_pays_her_own_services(db):
+    responsibility(db)
+    responsibility(db, payer="mum", rider_id=None)
+
+
+def mum_holds_the_account(db):
+    responsibility(db)
+    db.riders.update_one({"id": "r_teen"}, {"$set": {"account_user_id": "mum"}})
 
 
 def aged_out_scope_missing(db):
@@ -467,8 +515,9 @@ def link_ended(db):
     db.guardian_links.update_one({"id": "gl_mum"}, {"$set": {"status": "revoked"}})
 
 
-NOBODY = {"may_read_fee_terms": False, "may_sign": False}
-BOTH = {"may_read_fee_terms": True, "may_sign": True}
+NOBODY = {"may_read_fee_terms": False, "may_sign": False, "needs_own_billing": False}
+BOTH = {"may_read_fee_terms": True, "may_sign": True, "needs_own_billing": False}
+WAITS = {**NOBODY, "needs_own_billing": True}  # an adult rider, before they take over their own billing
 
 
 @pytest.mark.parametrize("reader,rider_id,change,access,status", [
@@ -478,19 +527,30 @@ BOTH = {"may_read_fee_terms": True, "may_sign": True}
     ("teen", "r_teen", None, NOBODY, 403),             # the minor's own login
     ("mum", "r_teen", aged_out, BOTH, 200),            # turning 18 changes nothing here by itself
     ("dad", "r_teen", aged_out, BOTH, 200),
-    ("teen", "r_teen", aged_out, NOBODY, 403),
+    ("teen", "r_teen", aged_out, WAITS, 403),
     ("mum", "r_teen", aged_out_scope_missing, NOBODY, 403),   # nor does it widen a guardian's authority
-    ("teen", "r_teen", account_is_theirs, BOTH, 200),         # the rider signs once they have taken over the billing
-    ("mum", "r_teen", account_is_theirs, NOBODY, 403),        # and only then does the parent stop
-    ("teen", "r_teen", responsibility_is_theirs, BOTH, 200),
-    ("mum", "r_teen", responsibility_is_theirs, NOBODY, 403),
+    ("teen", "r_teen", account_is_theirs, WAITS, 403),        # an account staff set hands nothing over
+    ("mum", "r_teen", account_is_theirs, BOTH, 200),
+    ("teen", "r_teen", responsibility_is_theirs, BOTH, 200),  # the rider signs once they have accepted their own billing
+    ("mum", "r_teen", responsibility_is_theirs, NOBODY, 403), # and only then does the guardian stop
+    ("teen", "r_teen", responsibility_names_their_profile, BOTH, 200),
+    ("teen", "r_teen", responsibility_is_for_their_own_services, BOTH, 200),
+    ("mum", "r_teen", responsibility_is_for_their_own_services, NOBODY, 403),
     ("teen", "r_teen", agreement_is_theirs, BOTH, 200),
     ("mum", "r_teen", agreement_is_theirs, NOBODY, 403),
-    ("mum", "r_teen", responsibility_is_only_offered, BOTH, 200),       # an offer, an ended one or another rider's
-    ("mum", "r_teen", responsibility_has_ended, BOTH, 200),             # doesn't hand anything over
-    ("mum", "r_teen", responsibility_is_for_another_rider, BOTH, 200),
-    ("mum", "r_teen", agreement_is_only_offered, BOTH, 200),
-    ("mum", "r_teen", agreement_is_for_another_rider, BOTH, 200),
+    ("teen", "r_teen", agreement_names_their_profile, BOTH, 200),
+    ("teen", "r_teen", both_pay, BOTH, 200),                  # while a guardian still pays too, both may
+    ("mum", "r_teen", both_pay, BOTH, 200),
+    ("dad", "r_teen", both_pay, NOBODY, 403),                 # but not the guardian who pays nothing
+    ("mum", "r_teen", both_paid, NOBODY, 403),                # nor one whose own agreement has ended
+    ("mum", "r_teen", mum_pays_her_own_services, NOBODY, 403),
+    ("mum", "r_teen", mum_holds_the_account, BOTH, 200),      # the account keeps a guardian in, never puts one out
+    ("dad", "r_teen", mum_holds_the_account, NOBODY, 403),
+    *[(who, "r_teen", nothing_accepted, access, status)
+      for nothing_accepted in (responsibility_is_only_offered, responsibility_has_ended, responsibility_is_for_another_rider,
+                               responsibility_is_for_a_horse, agreement_is_only_offered, agreement_was_accepted_for_other_terms,
+                               agreement_was_accepted_by_someone_else, agreement_is_for_another_rider)
+      for who, access, status in (("mum", BOTH, 200), ("teen", WAITS, 403))],
     ("teen", "r_teen", aged_out_without_guardians, BOTH, 200),          # an adult with no guardian signs for themselves
     ("mum", "r_teen", scope_missing, NOBODY, 403),     # a guardian not trusted with event sign-up
     ("mum", "r_teen", link_ended, None, 404),          # a guardian whose link has ended has no rider here at all
@@ -507,7 +567,7 @@ def test_the_read_says_who_may_read_and_sign_and_the_write_agrees(client, db, ev
     assert (rider_id in signed) is bool(access and access["may_sign"]) is (status == 200)
 
 
-@pytest.mark.parametrize("reader,change", [("teen", None), ("teen", aged_out), ("groom_dy", None), ("mum", account_is_theirs), ("mum", scope_missing), ("mum", link_ended)])
+@pytest.mark.parametrize("reader,change", [("teen", None), ("teen", aged_out), ("groom_dy", None), ("mum", responsibility_is_theirs), ("mum", scope_missing), ("mum", link_ended)])
 def test_the_terms_reach_only_a_reader_who_may_read_them(client, db, event, teen, reader, change):
     with_terms(client, event)
     if change:
@@ -517,7 +577,7 @@ def test_the_terms_reach_only_a_reader_who_may_read_them(client, db, event, teen
     assert TERMS not in str(view)
 
 
-@pytest.mark.parametrize("reader,change", [("owner_dy", None), ("mum", None), ("dad", None), ("mum", aged_out), ("teen", account_is_theirs)])
+@pytest.mark.parametrize("reader,change", [("owner_dy", None), ("mum", None), ("dad", None), ("mum", aged_out), ("teen", responsibility_is_theirs)])
 def test_a_reader_who_may_read_the_terms_gets_their_text_and_version(client, db, event, teen, reader, change):
     with_terms(client, event)
     if change:
@@ -538,10 +598,10 @@ def test_a_rider_with_no_place_or_an_event_that_asks_no_attendance_cannot_be_sig
     db.riders.insert_one({"id": "r3", "barn_id": BARN, "full_name": "Cy", "minor_status": "adult", "account_user_id": "owner_dy"})
     with_terms(client, event)
     view = duties(client, event, "owner_dy")["my_riders"]
-    assert view == {"r1": BOTH, "r3": {"may_read_fee_terms": True, "may_sign": False}}
+    assert view == {"r1": BOTH, "r3": {**BOTH, "may_sign": False}}
     assert sign(client, event, "owner_dy", "r3").status_code == 422
     ok(plan(client, event, "dy-none", attendance_rule="none"))
-    assert duties(client, event, "owner_dy")["my_riders"]["r1"] == {"may_read_fee_terms": True, "may_sign": False}
+    assert duties(client, event, "owner_dy")["my_riders"]["r1"] == {**BOTH, "may_sign": False}
     refused = sign(client, event, "owner_dy", "r1")
     assert refused.status_code == 409 and code(refused) == "attendance_not_asked"
 
@@ -567,7 +627,42 @@ def test_a_parent_can_withdraw_until_the_adult_rider_takes_over_the_billing(clie
     ok(sign(client, event, "mum", "r_teen"))
     assert agree(client, event, "dy-wd-1", user="teen", rider_id="r_teen", scope="withdrawn").status_code == 403
     ok(agree(client, event, "dy-wd-2", user="mum", rider_id="r_teen", scope="withdrawn"))
-    account_is_theirs(db)
+    responsibility_is_theirs(db)
     ok(sign(client, event, "teen", "r_teen"))
     assert agree(client, event, "dy-wd-3", user="mum", rider_id="r_teen", scope="withdrawn").status_code == 403
     ok(agree(client, event, "dy-wd-4", user="teen", rider_id="r_teen", scope="withdrawn"))
+
+
+def test_a_refused_adult_rider_is_told_how_to_take_over_and_a_guardian_is_not(client, db, event, teen):
+    with_terms(client, event)
+    step = "Ask your barn to send you a billing responsibility. You accept it on My Bills."
+    assert step not in sign(client, event, "teen", "r_teen").json()["detail"]  # a minor has nothing to take over
+    responsibility_is_theirs(db)
+    assert step not in sign(client, event, "mum", "r_teen").json()["detail"]
+    db.billing_responsibilities.delete_many({})
+    assert sign(client, event, "teen", "r_teen").json()["detail"].endswith(step)
+
+
+@pytest.mark.parametrize("broken", ["users", "riders", "billing_responsibilities", "trainer_billing_agreements"])
+def test_a_failed_read_of_who_pays_raises_and_never_answers(broken):
+    from core import rider_billing
+
+    class Rows:
+        def __init__(self, name):
+            self.name = name
+
+        def find(self, *args, **kwargs):
+            return self
+
+        async def to_list(self, length=None):
+            if self.name == broken:
+                raise ConnectionError(self.name)
+            return []
+
+    class Store(dict):
+        __getattr__ = __missing__ = lambda self, name: Rows(name)
+
+    student = {"id": "sp_teen", "linked_user_id": "teen"}
+    for asked in (rider_billing.taken_over(Store(), BARN, student), rider_billing.guardian_stops(Store(), BARN, student, "mum")):
+        with pytest.raises(ConnectionError):
+            asyncio.run(asked)

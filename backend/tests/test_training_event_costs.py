@@ -182,7 +182,12 @@ def test_a_guardian_keeps_the_estimate_and_budget_past_18_until_the_rider_takes_
     assert teen["parties"] == {} and teen["my_budgets"] == {}
     assert budget(client, event, "teen_tc", "tc-18-2", rider_id="r_teen", max_cents=1000).status_code == 404
 
-    db.riders.update_one({"id": "r_teen"}, {"$set": {"account_user_id": "teen_tc"}})
+    db.riders.update_one({"id": "r_teen"}, {"$set": {"account_user_id": "teen_tc"}})  # staff set it: nothing is accepted
+    assert estimate(client, event, "teen_tc")["parties"] == {} and list(estimate(client, event, "guardian_tc")["parties"]) == ["r_teen"]
+
+    db.billing_responsibilities.insert_one({
+        "id": "br_tc", "barn_id": BARN, "payer_user_id": "teen_tc", "rider_id": "r_teen", "status": "active", "version": 1,
+        "accepted_version": 1, "effective_from": "2026-01-01", "effective_through": None})
     assert list(estimate(client, event, "teen_tc")["parties"]) == ["r_teen"]
     ok(budget(client, event, "teen_tc", "tc-18-3", rider_id="r_teen", max_cents=40000))
     guardian = estimate(client, event, "guardian_tc")

@@ -3,13 +3,15 @@ import { isRecord } from "../hooks/useWidgetRead";
 import { words } from "./EventSectionPage";
 import { sectionName } from "./EventDutyPlan";
 
-// FF-17-R009 (#1733): the server says, for each of the reader's riders, whether they may read the work-fee terms and
-// whether they may agree to attendance now. An answer without that offers nothing.
+// FF-17-R009 (#1733): the server says, for each of the reader's riders, whether they may read the work-fee terms,
+// whether they may agree to attendance now, and whether they are an adult rider who hasn't taken over their own billing.
+// An answer without that offers nothing.
 export const validFamilyTerms = data =>
   (data.fee_terms == null || (isRecord(data.fee_terms) && typeof data.fee_terms.reference === "string" && Number.isInteger(data.fee_terms.version))) &&
   (data.fee_terms_withheld === undefined || typeof data.fee_terms_withheld === "boolean") &&
   (data.my_riders === undefined || (isRecord(data.my_riders) && Object.values(data.my_riders).every(access =>
-    isRecord(access) && typeof access.may_read_fee_terms === "boolean" && typeof access.may_sign === "boolean")));
+    isRecord(access) && typeof access.may_read_fee_terms === "boolean" && typeof access.may_sign === "boolean" &&
+    (access.needs_own_billing === undefined || typeof access.needs_own_billing === "boolean"))));
 
 export function familyTermsFields({ fee_terms, fee_terms_withheld, my_riders, my_agreements }) {
   const access = Object.entries(my_riders || {});
@@ -17,7 +19,7 @@ export function familyTermsFields({ fee_terms, fee_terms_withheld, my_riders, my
   return {
     fee_terms: reads && fee_terms ? { reference: fee_terms.reference, version: fee_terms.version } : undefined,
     fee_terms_withheld: my_riders ? fee_terms_withheld === true : undefined,
-    my_riders: my_riders && Object.fromEntries(access.map(([id, { may_read_fee_terms, may_sign }]) => [id, { may_read_fee_terms, may_sign }])),
+    my_riders: my_riders && Object.fromEntries(access.map(([id, { may_read_fee_terms, may_sign, needs_own_billing }]) => [id, { may_read_fee_terms, may_sign, needs_own_billing }])),
     my_agreements: Object.fromEntries(Object.entries(my_agreements).map(([id, { scope, sections, fee_terms_version }]) => [id, {
       scope, sections, fee_terms_version: my_riders?.[id]?.may_read_fee_terms ? fee_terms_version : undefined }])),
   };
@@ -68,7 +70,8 @@ function RiderAttendance({ id, person, data, cancelled, write }) {
       {asks && !current && access.may_sign && <AgreeForm key={data.attendance_rule + ":" + data.fee_terms?.version} {...{ id, name, data, write }} />}
       {asks && !current && !access.may_sign && (access.may_read_fee_terms
         ? <p>{name} needs an entered or waitlisted place before you can agree.</p>
-        : <p>A guardian agrees for a rider until the rider is an adult who pays their own bills.</p>)}
+        : <p>A guardian agrees for a rider until the rider is an adult and has taken over their own billing.
+          {access.needs_own_billing && " Ask your barn to send you a billing responsibility. You accept it on My Bills."}</p>)}
       {agreement && access.may_read_fee_terms && !cancelled && (assigned
         ? <p>{name} has assigned duties. Ask the trainer to unassign them before you withdraw this agreement.</p>
         : <button type="button" className="btn-secondary" onClick={() => write("post", "/duties/attendance",
@@ -81,7 +84,7 @@ export default function EventFamilyAttendance({ data, event, roster, write }) {
   const people = Array.from(roster.values()).filter(({ id }) => data.my_agreements[id] || (data.my_riders?.[id] && data.attendance_rule !== "none"));
   return <>
     {data.fee_terms && <p>Work-fee terms · {data.fee_terms.reference} · Version {data.fee_terms.version}</p>}
-    {data.fee_terms_withheld && <p>This event has work-fee terms. The rider’s guardian reads and accepts them, or an adult rider who pays their own bills.</p>}
+    {data.fee_terms_withheld && <p>This event has work-fee terms. The rider’s guardian reads and accepts them, or an adult rider who has taken over their own billing.</p>}
     {people.length > 0 && <ul className="space-y-4">{people.map(person => <RiderAttendance key={person.id} id={person.id}
       cancelled={event.status === "cancelled"} {...{ person, data, write }} />)}</ul>}
   </>;

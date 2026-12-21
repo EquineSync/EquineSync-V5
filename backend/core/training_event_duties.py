@@ -23,9 +23,9 @@ through Finance. Care tasks stay with Care: duties are event checklist
 items, not Care tasks.
 
 The terms' text can name an amount, so a family reads it, and signs, by the
-rule for an event's money (``training_event_costs.adult_payer_riders``): a
-rider's current guardian until the rider is an adult who has taken over the
-billing, or an adult rider with no guardian for themselves. The family read
+rule for an event's money (``training_event_costs.payer_standing``): a
+rider's current guardian until the rider is an adult and has taken over their
+own billing, or an adult rider with no guardian for themselves. The family read
 says so for each of the reader's riders (``my_riders``), from the same checks
 the attendance write makes.
 """
@@ -134,10 +134,10 @@ def covers(record: Dict[str, Any], agreement: Optional[Dict[str, Any]], section_
     return agreement.get("scope") == "whole_event" or section_key in (agreement.get("sections") or [])
 
 
-async def _signs_for(db, user, event_id: str) -> List[str]:
-    """The riders whose work-fee terms this family reader may read and whose attendance they may agree."""
-    from core.training_event_costs import adult_payer_riders
-    return await adult_payer_riders(db, user, event_id)
+async def _standing(db, user, event_id: str) -> Dict[str, str]:
+    """For each of this family reader's riders: PAYS where they may read the work-fee terms and agree to attendance."""
+    from core.training_event_costs import payer_standing
+    return await payer_standing(db, user, event_id)
 
 
 async def _not_open(db, event, record, rider_id: str) -> Optional[HTTPException]:
@@ -216,13 +216,16 @@ async def duties_view(db, user, event_id: str) -> Dict[str, Any]:
             if assignee.get("rider_id") in own:
                 mine.append({"section": section["title"], "id": item["id"], "label": item["label"], "status": item["status"],
                              "rider_id": assignee["rider_id"]})
-    signs_for = await _signs_for(db, user, event["id"])
+    from core.training_event_costs import NEEDS_OWN_BILLING, PAYS
+    standing = await _standing(db, user, event["id"])
+    signs_for = {rid for rid, how in standing.items() if how == PAYS}
     terms = record.get("fee_terms")
     return {"event_id": record["event_id"], "version": record["version"], "attendance_rule": record["attendance_rule"],
             # Withheld, not absent: a reader who may not read the terms is told there are some.
             "fee_terms": terms if signs_for else None, "fee_terms_withheld": bool(terms) and not signs_for,
             "my_riders": {rid: {"may_read_fee_terms": rid in signs_for,
-                                "may_sign": rid in signs_for and await _not_open(db, event, record, rid) is None}
+                                "may_sign": rid in signs_for and await _not_open(db, event, record, rid) is None,
+                                "needs_own_billing": standing.get(rid) == NEEDS_OWN_BILLING}
                           for rid in sorted(own)},
             "sections": [{"key": s["key"], "title": s["title"]} for s in record["sections"] if s["enabled"]],
             "my_agreements": {rid: a for rid, a in (record.get("agreements") or {}).items() if rid in own},
@@ -311,9 +314,12 @@ async def record_agreement(db, user, event_id: str, body: Dict[str, Any]) -> Dic
         if not staff:
             if rider_id not in await te._own_rider_ids(db, user):
                 raise HTTPException(404, "Rider not found")
-            if rider_id not in await _signs_for(db, user, event["id"]):
-                raise HTTPException(403, "A guardian agrees to attendance and work-fee terms for a rider until the rider "
-                                         "is an adult who pays their own bills.")
+            from core.training_event_costs import NEEDS_OWN_BILLING, PAYS
+            how = (await _standing(db, user, event["id"])).get(rider_id)
+            if how != PAYS:
+                raise HTTPException(403, "A guardian agrees for a rider until the rider is an adult and has taken over their own billing."
+                                    + (" Ask your barn to send you a billing responsibility. You accept it on My Bills."
+                                       if how == NEEDS_OWN_BILLING else ""))
         agreements = dict(record.get("agreements") or {})
         if scope == "withdrawn":
             if any((i.get("assignee") or {}).get("rider_id") == rider_id for s in record["sections"] for i in s["items"]):

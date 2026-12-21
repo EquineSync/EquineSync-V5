@@ -5,7 +5,7 @@ import { eventRiders } from "../lib/eventRiderLabels";
 
 const TERMS = { reference: "Grooming at shows: $40/day", version: 2 };
 const BOTH = { may_read_fee_terms: true, may_sign: true };
-const NOBODY = { may_read_fee_terms: false, may_sign: false };
+const NOBODY = { may_read_fee_terms: false, may_sign: false, needs_own_billing: false };
 const received = { event_id: "ev", version: 7, attendance_rule: "whole_event", fee_terms: TERMS, fee_terms_withheld: false,
   sections: [{ key: "am", title: "Arrival" }, { key: "pm", title: "Departure" }], my_riders: { r1: BOTH }, my_agreements: {}, my_duties: [] };
 const write = jest.fn();
@@ -31,10 +31,16 @@ test("FF-17-R009 a guardian reads the terms, confirms them, and agrees to that v
 
 test("FF-17-R009 a minor is told the terms exist, sees no text and gets no way to accept them", () => {
   open({ fee_terms: null, fee_terms_withheld: true, my_riders: { r1: NOBODY } });
-  expect(screen.getByText("This event has work-fee terms. The rider’s guardian reads and accepts them, or an adult rider who pays their own bills.")).toBeInTheDocument();
-  expect(screen.getByText("A guardian agrees for a rider until the rider is an adult who pays their own bills.")).toBeInTheDocument();
+  expect(screen.getByText("This event has work-fee terms. The rider’s guardian reads and accepts them, or an adult rider who has taken over their own billing.")).toBeInTheDocument();
+  expect(screen.getByText("A guardian agrees for a rider until the rider is an adult and has taken over their own billing.")).toBeInTheDocument();
   expect(screen.queryByRole("button")).toBeNull();
   expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+test("FF-17-R009 an adult rider who hasn't taken over their own billing is told how, and gets no way to agree", () => {
+  open({ fee_terms: null, fee_terms_withheld: true, my_riders: { r1: { ...NOBODY, needs_own_billing: true } } });
+  expect(screen.getByText("A guardian agrees for a rider until the rider is an adult and has taken over their own billing. Ask your barn to send you a billing responsibility. You accept it on My Bills.")).toBeInTheDocument();
+  expect(screen.queryByRole("button")).toBeNull();
 });
 
 test("FF-17-R009 terms sent beside riders the reader may not read them for are never shown", () => {
@@ -127,6 +133,7 @@ test.each([
   ["terms without a version", { fee_terms: { reference: "x" } }],
   ["a rider's access as text", { my_riders: { r1: { may_read_fee_terms: "true", may_sign: true } } }],
   ["a missing sign answer", { my_riders: { r1: { may_read_fee_terms: true } } }],
+  ["a billing mark as text", { my_riders: { r1: { ...BOTH, needs_own_billing: "no" } } }],
   ["a withheld mark that isn't true or false", { fee_terms_withheld: "no" }],
 ])("FF-17-R009 an answer with %s is refused", (_, change) => {
   expect(validFamilyTerms({ ...received, ...change })).toBe(false);
