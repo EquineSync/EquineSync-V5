@@ -277,8 +277,10 @@ def test_the_store_answers_cover_the_ai_assistant():
                    "| Apple, guideline 5.1.2(i)"):
         assert needle in store, needle
     # Apple 5.1.2(i): the row says "Not met yet" until a screen of the assistant names its AI provider, comments aside.
-    screens = sorted((ROOT / "frontend" / "src" / "components" / "assistant").glob("*.js*"))
-    screens.append(ROOT / "frontend" / "src" / "pages" / "AskStead.jsx")
+    # The screens are the assistant's components and every page that imports them (the phone page among them).
+    screens = sorted((FRONTEND / "components" / "assistant").glob("*.js*"))
+    screens += [page for page in sorted((FRONTEND / "pages").glob("*.jsx"))
+                if "../components/assistant/" in page.read_text(encoding="utf-8")]
     code = "\n".join(line for path in screens if ".test." not in path.name
                      for line in path.read_text(encoding="utf-8").splitlines()
                      if not line.strip().startswith(("//", "*", "/*")))
