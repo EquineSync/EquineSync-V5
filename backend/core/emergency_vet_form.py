@@ -9,7 +9,7 @@ to the form. A form made before this rule names no horse and counts for no horse
 The horse is kept under its own key, never ``horse_id``: core/signed_copy_readers and core/signed_copy_footing read
 ``horse_id`` to let a horse's trainers open a signed copy, and this form opens to no new reader.
 """
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -27,6 +27,15 @@ NOT_AN_OWNER = {"code": "authorization_subject_not_owner",
 # The paperwork review's reasons for a horse with no form that counts (core/paperwork_review).
 FROM_AN_EARLIER_OWNERSHIP = "form_from_an_earlier_ownership"
 NAMES_NO_HORSE = "form_names_no_horse"
+
+# Why DocuSign Send issues no new envelope for a form whose binding is no longer current (send_binding).
+SEND_NAMES_NO_HORSE = {"code": "authorization_form_names_no_horse",
+                       "message": "This form names no horse. Make a new request for the horse and its current owner."}
+SEND_HORSE_NOT_HERE = {"code": "authorization_horse_not_found",
+                       "message": "This form's horse isn't a current horse at this barn. Make a new request."}
+SEND_OUTDATED = {"code": "authorization_form_outdated",
+                 "message": "The horse has changed owners since this form was requested. Make a new request for its "
+                            "current owner."}
 
 
 def _live(barn_id: str) -> Dict[str, Any]:
@@ -69,6 +78,24 @@ async def owned_horses(db, *, barn_id: str, user_id: str) -> List[Dict[str, Any]
         {"_id": 0, "id": 1, "name": 1, "ownership_transfer_last_id": 1, "ownership_transfer_last_at": 1, CHANGE: 1},
     ).to_list(None)
     return sorted(rows, key=lambda h: (str(h.get("name") or ""), str(h.get("id") or "")))
+
+
+async def send_binding(db, row: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, str]]]:
+    """For DocuSign Send (routes/docusign_sending): the horse's current name to print on this form's envelope, or why
+    no new envelope is issued for it: it names no horse (made before #1588), its horse isn't a current horse of the
+    request's barn, or the horse's ownership period has moved on since it was requested, so it would count for nobody.
+    (None, None) for any other form. Read from the request itself, never a guardian's copy (which names no horse).
+    The name only: the horse's id is never printed."""
+    if row.get("document_type") != DOCUMENT_TYPE:
+        return None, None
+    if not row.get(HORSE_FIELD):
+        return None, dict(SEND_NAMES_NO_HORSE)
+    horse = await db.horses.find_one({"id": row[HORSE_FIELD], **_live(row["barn_id"])}, {"_id": 0})
+    if not horse:
+        return None, dict(SEND_HORSE_NOT_HERE)
+    if not counts_for(row, horse):
+        return None, dict(SEND_OUTDATED)
+    return (str(horse.get("name") or "").strip() or None), None
 
 
 def counts_for(row: Dict[str, Any], horse: Dict[str, Any]) -> bool:
