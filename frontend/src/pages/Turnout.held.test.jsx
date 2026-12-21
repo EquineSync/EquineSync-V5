@@ -148,3 +148,19 @@ test("a recorded hold shows who was held inside, why, and the manager contact", 
     .toHaveTextContent(/Manager contacted by phone: Sam Manager, .+\. They said: Keep her in/);
   expect(within(row).getByText("Not completed — exception recorded")).toBeInTheDocument();
 });
+
+test("a contact time later than now keeps Save off and says why, so the server is never sent one it refuses",
+  async () => {
+    render(view()); await open(); holdJuniper(); explain();
+    fireEvent.click(screen.getByLabelText("I contacted a manager directly"));
+    fireEvent.change(screen.getByLabelText("How you contacted them"), { target: { value: "phone" } });
+    fireEvent.change(screen.getByLabelText("Who you contacted"), { target: { value: "Sam Manager" } });
+    fireEvent.change(screen.getByLabelText("What they said"), { target: { value: "Keep her in" } });
+    fireEvent.change(screen.getByLabelText("When you contacted them"), { target: { value: "2999-01-01T09:00" } });
+    const save = screen.getByRole("button", { name: "Save turnout record" });
+    expect(save).toBeDisabled();
+    expect(screen.getByText("The contact time can't be later than now.")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("When you contacted them"), { target: { value: "2026-10-19T12:58" } });
+    expect(save).toBeEnabled();
+    expect(screen.queryByText("The contact time can't be later than now.")).not.toBeInTheDocument();
+  });

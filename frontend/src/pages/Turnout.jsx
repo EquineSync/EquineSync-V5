@@ -26,8 +26,12 @@ const HELD_REASON_WORDS = { missing_required_gear: "missing required gear", othe
 const CONTACT_METHODS = { phone: "by phone", in_person: "in person" };
 const NO_CONTACT = { recorded: false, method: "", name: "", at: "", outcome: "" };
 const FIELD = "block w-full border rounded-lg p-2 mt-1";
+// The server refuses a contact time more than five minutes from now; the screen says so before anything is queued.
+const CONTACT_FUTURE_TOLERANCE_MS = 5 * 60 * 1000;
+const contactLater = contact => Boolean(contact.at)
+  && new Date(contact.at).getTime() > Date.now() + CONTACT_FUTURE_TOLERANCE_MS;
 const contactComplete = contact => ["method", "name", "at", "outcome"].every(key => String(contact[key] || "").trim())
-  && !Number.isNaN(new Date(contact.at).getTime());
+  && !Number.isNaN(new Date(contact.at).getTime()) && !contactLater(contact);
 function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, recoveryOnly = false, held = false }) {
   const [mode, setMode] = useState(exception ? "exception" : "move");
   const isException = mode === "exception";
@@ -190,6 +194,8 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
             maxLength={120} value={contact.name} disabled={frozen} onChange={updateContact("name")} /></label>
           <label className="block mt-2">When you contacted them<input type="datetime-local" className={FIELD}
             value={contact.at} disabled={frozen} onChange={updateContact("at")} /></label>
+          {contactLater(contact)
+            && <p role="status" className="text-sm mt-1">The contact time can't be later than now.</p>}
           <label className="block mt-2">What they said<textarea className={FIELD} maxLength={1000}
             value={contact.outcome} disabled={frozen} onChange={updateContact("outcome")} /></label>
         </>}
