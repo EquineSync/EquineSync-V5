@@ -26,7 +26,7 @@ import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import UserStatusBadge from "./UserStatusBadge";
 import AdminTableScroll from "./AdminTableScroll";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
-import KycPayoutHold from "./KycPayoutHold";
+import KycPayoutHold, { newKey } from "./KycPayoutHold";
 import KycReviews from "./KycReviews";
 import FreePeriodsTab from "./FreePeriodsTab";
 
@@ -544,24 +544,36 @@ function money(cents, currency) {
 // so: FINANCE_FEATURES=connect_resync is on and the reader may run the resync
 // (with IDENTITY_FEATURES=platform_role_matrix on, the founder alone; FF-42-R001
 // H3). Reads Stripe, never writes to it.
-// What it keeps ({reason, busy, notice, result}) is the page's: the form goes while the account is re-read, and a refusal that
-// arrives then must still be shown.
+// What it keeps ({reason, busy, notice, result, key, keyFor}) is the page's: the form goes while the account is re-read, and a
+// refusal that arrives then must still be shown.
+// The server runs one resync once per Idempotency-Key (backend/core/admin_action_claims.py). A key is made when a reason is
+// sent, and sent again with the same reason after a lost answer or a 5xx (the record could not be saved, or the answer
+// did not arrive), so the retry is answered from the first try. An answer, a 4xx, or a new reason ends it: the next press
+// is a new resync. The server's own words are shown, including its notice when the resync was done and only its
+// closing record was lost.
 function KycResync({ account, kept, onKept, onDone }) {
-  const { reason = "", busy = false, notice = null } = kept;
+  const { reason = "", busy = false, notice = null, key = null, keyFor = null } = kept;
 
   const submit = async (event) => {
     event.preventDefault();
-    if (busy || reason.trim().length < 3) return;
-    onKept(account, { busy: true, notice: null, result: null });
+    const why = reason.trim();
+    if (busy || why.length < 3) return;
+    const sent = key && keyFor === why ? key : newKey("kyc-resync");
+    onKept(account, { busy: true, notice: null, result: null, key: sent, keyFor: why });
     try {
-      const r = await api.post(`/admin/billing/kyc/accounts/${account.kind}/${account.id}/resync`, { reason: reason.trim() });
-      onDone(account, r.data.changed
+      const r = await api.post(`/admin/billing/kyc/accounts/${account.kind}/${account.id}/resync`, { reason: why },
+        { headers: { "Idempotency-Key": sent } });
+      const said = r.data.changed
         ? `When Stripe was read, this account went from ${r.data.previous_status} to ${r.data.status}.`
-        : `When Stripe was read, this account's status stayed ${r.data.status}.`);
+        : `When Stripe was read, this account's status stayed ${r.data.status}.`;
+      onDone(account, r.data.notice ? `${said} ${r.data.notice}` : said);
     } catch (error) {
-      onKept(account, { busy: false, notice: privilegedSessionCode(error) === "step_up_required"
-        ? "Enter your authenticator code in the box that opened, then press Read again. Nothing was read yet."
-        : adminErrorText(error, "Stripe could not be read. Nothing was changed.") });
+      const status = error?.response?.status;
+      const ended = status >= 400 && status < 500 && error?.response?.data?.detail?.code !== "admin_action_in_progress";
+      onKept(account, { busy: false, ...(ended ? { key: null, keyFor: null } : {}),
+        notice: privilegedSessionCode(error) === "step_up_required"
+          ? "Enter your authenticator code in the box that opened, then press Read again. Nothing was read yet."
+          : adminErrorText(error, "Stripe could not be read. Nothing was changed.") });
     }
   };
 
@@ -626,7 +638,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
   const readRosterAgain = () => { setErr(null); setReloads((n) => n + 1); };
   const readAccountAgain = () => { setRead(null); setDetailReloads((n) => n + 1); };
   const resynced = (account, result) => {
-    onResync(account, { reason: "", busy: false, result });
+    onResync(account, { reason: "", busy: false, result, key: null, keyFor: null });
     onChanged(account);
   };
   // a result already showing when a hold or lift is sent is about the account before it

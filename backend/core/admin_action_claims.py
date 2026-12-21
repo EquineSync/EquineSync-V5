@@ -188,6 +188,23 @@ NOT_APPLIED_REASONS = frozenset({NOT_APPLIED_REASON, REFUSED_REASON, UNRECORDED_
 # The input digest of a claim made by ``seal_unrecorded``: the input is not known there.
 UNKNOWN_INPUT = "0" * 64
 
+# Decision 3 of the 17 Dec 2026 admin plan: an action that could not be recorded first is not performed, and the
+# person is told what did not happen and why, in the action's own words, then what to do next. One that went
+# through and lost only its closing record is said to be done, and not to be repeated.
+TRY_AGAIN = ("Wait a minute and try once more. If it is refused again, stop: the audit notice at the top of the "
+             "Admin Portal shows recent audit failures.")
+DONE_ONCE = "Only its closing record couldn't be saved. It is done: don't run it again."
+
+
+class Words:
+    """An action's own words for decision 3. ``blocked`` says what did not happen and why, for example
+    "The account's status wasn't refreshed from Stripe, because we couldn't record the action. Nothing was
+    changed."; ``done`` says what did, for example "The account's status was refreshed from Stripe."."""
+
+    def __init__(self, *, blocked: str, done: str):
+        self.blocked = f"{blocked} {TRY_AGAIN}"
+        self.done = f"{done} {DONE_ONCE}"
+
 # Set by the editor alias around its call into the canonical handler: the
 # alias's own receipt id is the identity, so both contracts name one action.
 alias_key: ContextVar[Optional[str]] = ContextVar("admin_action_alias_key", default=None)
@@ -681,10 +698,12 @@ def _stopped_rederivation(claim, key, reason):
                                       claim, key, audit_outcome="uncertain", **({"reason": reason} if reason else {})))
 
 
-def _unconfirmed(claim, key, *, outcome, recorded):
+def _unconfirmed(claim, key, *, outcome, recorded, words: Optional[Words] = None):
     """The effect was applied and its completion could not be confirmed. The audit
-    outcome is reported as it was recorded, not as ``uncertain``."""
+    outcome is reported as it was recorded, not as ``uncertain``. An action with its
+    own words (decision 3) says that it is done."""
     return HTTPException(503, _detail("admin_action_uncertain",
+                                      words.done if words is not None else
                                       "This action may have been applied; its confirmation was lost. Repeat it with the "
                                       "same Idempotency-Key to confirm it. It will not be applied twice.",
                                       claim, key, audit_outcome=outcome, audit_outcome_recorded=recorded))
@@ -840,7 +859,7 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
               resource_type: str, resource_id: Optional[str], payload: Any,
               prepare: Prepare, effect: Effect, complete: Complete, receipt: Complete, landed: Landed,
               authorize: Authorize = None, order_group: Optional[str] = None, ordered: bool = True,
-              settles: Tuple[str, ...] = ()) -> Dict[str, Any]:
+              settles: Tuple[str, ...] = (), words: Optional[Words] = None) -> Dict[str, Any]:
     """Run one canonical fail-closed action under a durable identity.
 
     ``authorize()`` the current actor's target-level authority (every path).
@@ -860,6 +879,9 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
     action that only appends. ``settles`` names the other
     actions whose unsettled claims on this record this one may settle (see
     "Siblings"): only actions with this same ``complete`` and ``landed``.
+    ``words`` (decision 3) are the action's own: a refused intent answers with
+    ``words.blocked``, and an action done whose closing record was lost answers
+    with ``words.done`` (as ``notice`` beside a success).
     """
     group = _group(action, order_group) if ordered else None
     key, supplied = request_key(request)
@@ -879,7 +901,8 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
     store = _store(db)
     target = f"{action}|{resource_type}|{resource_id}"
     ctx = {"store": store, "user": user, "request": request, "resource_type": resource_type,
-           "resource_id": resource_id, "complete": complete, "receipt": receipt, "landed": landed, "key": key}
+           "resource_id": resource_id, "complete": complete, "receipt": receipt, "landed": landed, "key": key,
+           "words": words}
 
     now = _now()
     claim = await _read(store, claim_id, key)
@@ -1066,14 +1089,22 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
             raise
         if not started:  # the intent was refused, the holder was fenced, or nothing was applied
             await _release(store, claim, UNCERTAIN if prior_started else OPEN, attempt, no_effect=not prior_started)
+            if (words is not None and not prior_started and type(exc) is audit.AuditUnavailable
+                    and exc.before_effect and isinstance(exc.detail, dict)):
+                # Its intent row was refused before anything ran: blocked, in the action's own words. An earlier
+                # attempt that started keeps the generic answer, since it may have been applied.
+                exc.detail = {**exc.detail, "message": words.blocked}
             raise
         await _release(store, claim, UNCERTAIN, attempt)
         if landed is None and attempt.result is None:
             raise _stopped_rederivation(claim, key, stopped_by) from exc
         raise _uncertain(claim, key) from exc
     if not await _finish(store, claim, attempt, outcome=act.outcome, recorded=act.outcome_recorded):
-        raise _unconfirmed(claim, key, outcome=act.outcome, recorded=act.outcome_recorded)
-    return {**result, **act.summary(), "idempotency_key": key}
+        raise _unconfirmed(claim, key, outcome=act.outcome, recorded=act.outcome_recorded, words=words)
+    answer = {**result, **act.summary(), "idempotency_key": key}
+    if words is not None and act.outcome_recorded is False:
+        answer["notice"] = words.done  # done; only the outcome row was lost
+    return answer
 
 
 async def _seal(store, claim: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -1176,9 +1207,9 @@ async def _settle(ctx: Dict[str, Any], claim: Dict[str, Any], attempt: Attempt) 
                   "initiated_by": attempt.actor.get("id"), "resolved_by": (user or {}).get("id")})
     if not recorded:
         await _release(store, claim, UNCERTAIN, attempt)
-        raise _unconfirmed(claim, key, outcome="success", recorded=False)
+        raise _unconfirmed(claim, key, outcome="success", recorded=False, words=ctx["words"])
     if not await _finish(store, claim, attempt, outcome="success", recorded=True):
-        raise _unconfirmed(claim, key, outcome="success", recorded=True)
+        raise _unconfirmed(claim, key, outcome="success", recorded=True, words=ctx["words"])
     return {**result, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
             "audit_outcome": "success", "audit_outcome_recorded": True, "reconciled": True,
             "idempotency_key": key}
@@ -1208,9 +1239,12 @@ async def _replay(ctx: Dict[str, Any], claim: Dict[str, Any]) -> Dict[str, Any]:
                                               {"$set": {"outcome_recorded": True}})
             except Exception:
                 logger.exception("admin action claim update failed claim=%s", claim["_id"])
-    return {**result, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
-            "audit_outcome": claim.get("outcome"), "audit_outcome_recorded": recorded, "replayed": True,
-            "idempotency_key": ctx["key"]}
+    answer = {**result, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
+              "audit_outcome": claim.get("outcome"), "audit_outcome_recorded": recorded, "replayed": True,
+              "idempotency_key": ctx["key"]}
+    if ctx["words"] is not None and recorded is not True:
+        answer["notice"] = ctx["words"].done  # done, and its closing record is still missing
+    return answer
 
 
 async def _replay_no_change(ctx: Dict[str, Any], claim: Dict[str, Any]) -> Dict[str, Any]:

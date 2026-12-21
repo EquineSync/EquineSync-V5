@@ -78,7 +78,8 @@ test("reading an account again sends the reason, says what changed and reloads t
   await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
   const loads = api.get.mock.calls.filter(([url]) => url === "/admin/billing/kyc/accounts/individual/u1").length;
   await userEvent.click(submit);
-  expect(api.post).toHaveBeenCalledWith("/admin/billing/kyc/accounts/individual/u1/resync", { reason: "Webhook lost" });
+  expect(api.post).toHaveBeenCalledWith("/admin/billing/kyc/accounts/individual/u1/resync", { reason: "Webhook lost" },
+    { headers: { "Idempotency-Key": expect.stringMatching(/^kyc-resync-/) } });
   expect((await screen.findByTestId("admin-billing-kyc-resync-result")).textContent).toBe("When Stripe was read, this account went from pending_verification to eligible.");
   await screen.findByTestId("admin-billing-kyc-detail");
   expect(api.get.mock.calls.filter(([url]) => url === "/admin/billing/kyc/accounts/individual/u1").length).toBe(loads + 1);
@@ -93,6 +94,37 @@ test("a step-up request or Stripe's refusal is said plainly and nothing is claim
   api.post.mockRejectedValueOnce({ response: { status: 502, data: { detail: "Stripe could not be read; nothing was changed. Try again." } } });
   await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
   expect(await screen.findByText("Stripe could not be read; nothing was changed. Try again.")).toBeInTheDocument();
+});
+
+// Decision 3 (17 Dec 2026): the server runs one resync once per key, so a retry after a 5xx sends the same key and the
+// same reason; a 4xx answer or a new reason starts a new resync. The server's words are shown as they are, and so is its
+// notice when the resync was done and only its closing record was lost.
+test("a retry after the record could not be saved sends the same key, and a refusal or a new reason a new one", async () => {
+  await openAccount({ ...detail, resync_enabled: true });
+  const keyOf = (n) => api.post.mock.calls[n][2].headers["Idempotency-Key"];
+  const blocked = "The account's status wasn't refreshed from Stripe, because we couldn't record the action. Nothing was changed. Wait a minute and try once more.";
+  api.post.mockReset();
+  api.post.mockRejectedValueOnce({ response: { status: 503, data: { detail: { code: "audit_unavailable", message: blocked } } } });
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "Webhook lost");
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  expect(await screen.findByTestId("admin-billing-kyc-resync-notice")).toHaveTextContent(blocked);
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "admin_action_target_changed",
+    message: "The record changed before this action could be saved; nothing was applied." } } } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  expect(await screen.findByText(/nothing was applied/)).toBeInTheDocument();
+  expect(keyOf(1)).toBe(keyOf(0));
+  api.post.mockRejectedValueOnce({ response: { status: 503, data: { detail: { code: "audit_unavailable", message: blocked } } } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+  expect(keyOf(2)).not.toBe(keyOf(1));
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), " again");
+  api.post.mockResolvedValueOnce({ data: { changed: false, previous_status: "eligible", status: "eligible",
+    notice: "The account's status was refreshed from Stripe. Only its closing record couldn't be saved. It is done: don't run it again." } });
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
+  expect(keyOf(3)).not.toBe(keyOf(2));
+  expect(api.post.mock.calls[3][1]).toEqual({ reason: "Webhook lost again" });
+  expect((await screen.findByTestId("admin-billing-kyc-resync-result")).textContent).toBe(
+    "When Stripe was read, this account's status stayed eligible. The account's status was refreshed from Stripe. Only its closing record couldn't be saved. It is done: don't run it again.");
 });
 
 test("opening another account starts the read-again form afresh", async () => {
