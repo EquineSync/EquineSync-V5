@@ -6,6 +6,7 @@ import asyncio
 import os
 import sys
 import uuid
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -387,6 +388,77 @@ def test_a_child_known_as_one_only_by_their_rider_profile_isnt_asked(client, wor
     assert _waiting(client, world["owner"]) == []
     assert _approve(client, world["owner"], version).status_code == 404
 
+
+
+def test_a_child_the_barn_records_as_a_minor_on_their_rider_row_doesnt_approve_for_themselves(client, world):
+    """The barn records a rider's age on the riders row (PUT /riders/{id}/age), not on the student profile the row and
+    the child's login link. A child whose profile still says adult, once the barn records a minor's birthdate on their
+    row, isn't asked any more, and the approval they gave before doesn't count: their guardian is asked for them."""
+    db, bid = world["db"], world["bid"]
+    child, child_id = world["owner"], world["owner_id"]
+    db.student_profiles.insert_one({"id": "s_ecc_row", "barn_id": bid, "user_id": child_id, "minor_status": "adult",
+                                    TAG: True})
+    db.users.update_one({"id": child_id}, {"$set": {"student_profile_id": "s_ecc_row"},
+                                           "$unset": {"birthdate": "", "minor_status": ""}})
+    db.riders.insert_one({"id": "r_ecc_row", "barn_id": bid, "user_id": child_id, "student_profile_id": "s_ecc_row",
+                          "name": "Olive Owner", "status": "active", TAG: True})
+    guardian, guardian_id = _account(client, db, bid, "parent", "Gwen Guardian")
+    db.guardian_links.insert_one({"id": "gl_ecc_row", "barn_id": bid, "guardian_user_id": guardian_id,
+                                  "student_profile_id": "s_ecc_row", "status": "active",
+                                  "authority_scopes": ["CARE", "DOCUMENT_SIGNATURE"], TAG: True})
+    version = _save(client, world["mgr"]).json()["current"]
+    assert [v["id"] for v in _waiting(client, child)] == [version["id"]]       # an adult, by every record so far
+    assert _approve(client, child, version).status_code == 200
+    teen = date(date.today().year - 15, 1, 1).isoformat()                     # 15 all this year
+    r = client.put("/api/riders/r_ecc_row/age", headers=world["mgr"], json={"birthdate": teen})
+    assert r.status_code == 200, r.text
+    assert _approve(client, child, version).status_code == 404                # not asked: the row says 15
+    assert [(v["id"], v["for_user_id"]) for v in _waiting(client, guardian) if v["party"] == "barn"] == [
+        (version["id"], child_id)]                                             # the child's own approval doesn't cover
+    assert _approve(client, guardian, version, for_user_id=child_id).status_code == 200
+
+
+def test_a_minor_age_on_the_childs_rider_row_in_another_barn_keeps_them_from_approving_here(client, world):
+    """An age is a fact about the person, not the barn: every rider row linked to the login counts, in every barn, and
+    the strictest known age wins (G-011). The child's profile here and their profile in another barn both say adult.
+    The other barn's row, as POST /riders makes it (linked to that barn's profile only, no user id), then records 14.
+    The clause here doesn't ask the child any more, and the approval they gave doesn't count."""
+    db, bid = world["db"], world["bid"]
+    child, child_id = world["owner"], world["owner_id"]
+    other = f"{bid}_other"
+    db.student_profiles.insert_one({"id": "s_ecc_here", "barn_id": bid, "user_id": child_id, "minor_status": "adult",
+                                    TAG: True})
+    db.student_profiles.insert_one({"id": "s_ecc_there", "barn_id": other, "linked_user_id": child_id,
+                                    "minor_status": "adult", TAG: True})
+    db.users.update_one({"id": child_id}, {"$set": {"student_profile_id": "s_ecc_here"},
+                                           "$unset": {"birthdate": "", "minor_status": ""}})
+    db.riders.insert_one({"id": "r_ecc_there", "barn_id": other, "student_profile_id": "s_ecc_there",
+                          "name": "Olive Owner", "status": "active", "minor_status": "adult", "age": 30, TAG: True})
+    version = _save(client, world["mgr"]).json()["current"]
+    assert _approve(client, child, version).status_code == 200                # an adult, by every record so far
+    assert _approve(client, child, version).status_code == 200                # and still asked
+    fourteen = date(date.today().year - 14, 1, 1).isoformat()                 # 14 all this year
+    # As PUT /riders/{id}/age writes it:
+    db.riders.update_one({"id": "r_ecc_there"}, {"$set": {"age": 14, "birthdate": fourteen,
+                                                          "minor_status": "minor_13_to_17"}})
+    assert _approve(client, child, version).status_code == 404                # not asked: that barn's row says 14
+
+
+def test_an_ended_rider_row_recording_a_minor_beside_a_live_adult_profile_lets_the_owner_approve(client, world):
+    """Only live rider rows compete with the profile (the lead's Training ruling, rider_access.is_live_record). The
+    child's profile says adult; an archived row linking it records 15. The owner still approves for themselves."""
+    db, bid = world["db"], world["bid"]
+    child, child_id = world["owner"], world["owner_id"]
+    db.student_profiles.insert_one({"id": "s_ecc_live", "barn_id": bid, "user_id": child_id, "minor_status": "adult",
+                                    TAG: True})
+    db.users.update_one({"id": child_id}, {"$set": {"student_profile_id": "s_ecc_live"},
+                                           "$unset": {"birthdate": "", "minor_status": ""}})
+    fifteen = date(date.today().year - 15, 1, 1).isoformat()                  # 15 all this year
+    db.riders.insert_one({"id": "r_ecc_ended", "barn_id": bid, "user_id": child_id, "student_profile_id": "s_ecc_live",
+                          "name": "Olive Owner", "status": "archived", "archived_at": "2026-11-01T00:00:00+00:00",
+                          "birthdate": fifteen, "minor_status": "minor_13_to_17", TAG: True})
+    version = _save(client, world["mgr"]).json()["current"]
+    assert _approve(client, child, version).status_code == 200
 
 
 def _link(db, world, client_id, link_id="tcl_ecc"):
@@ -900,11 +972,13 @@ def test_a_child_who_turns_18_is_asked_for_themselves_whatever_their_guardian_ap
 
 def test_covered_never_counts_a_childs_own_approval_for_a_guardians_ask(world, monkeypatch):
     """Where a guardian is asked for a child, the child's own approval never covers it. Tested on `_covered` directly,
-    as a guard of a shape no route makes at one barn and one version: the child approving for themselves while the barn
-    holds them as an adult, then recorded as a minor there with a guardian who counts for them.
-    - PUT /riders/{id}/age changes the rider row, but a guardian's link is to a student profile, and for a rider row
-      with a profile the barn's age for the child is the profile's (core/minor_communication._student_from_rider_row),
-      which that route leaves alone; a row with no profile has no guardian link to count.
+    as a guard of the shape: the child approving for themselves while the barn holds them as an adult, then recorded as
+    a minor there with a guardian who counts for them.
+    - PUT /riders/{id}/age changes the rider row only, and for a rider row with a profile the barn's age for the child
+      is the stricter of the row's and the profile's (core/minor_communication._with_row_status). So a minor's age
+      recorded on the row makes this shape, read through the profile, whose guardian links count; the route test is
+      test_a_child_the_barn_records_as_a_minor_on_their_rider_row_doesnt_approve_for_themselves. A row that links no
+      profile is weighed against the profile naming the login and keeps that profile's id, so its guardian links count.
     - POST /admin/identity/birthdate-corrections/{user_id} refuses an account whose age a barn record holds
       (barn_record_holds_age), which any profile a guardian is linked through is.
     - POST /student-profiles makes a profile without a link to an account.
