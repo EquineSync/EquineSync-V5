@@ -152,8 +152,8 @@ test("R008 a pending slot one 401 clears the still-current week and slot two dra
   await server.reject(401);
 
   expect(screen.queryByRole("link", { name: "Sign in again" })).toBeVisible();
-  expect(screen.queryByRole("heading", { name: "Training week" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Work record" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Training Week" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Work Record" })).not.toBeInTheDocument();
   expect(screen.queryByDisplayValue(draftB)).not.toBeInTheDocument();
   expect(screen.queryByText("Private server response")).not.toBeInTheDocument();
   expect(api.get.mock.calls).toEqual(calls);
@@ -221,7 +221,7 @@ test("R008 the originating editor closes when its own confirmed exception settle
 
   await server.finish();
   expect(notice(/Exception recorded\./i)).toHaveFocus();
-  expect(screen.queryByRole("heading", { name: "Work record" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Work Record" })).not.toBeInTheDocument();
   expectWeekShowsSettledA();
   expect(weekReads()).toEqual([[weekPath, scope.requestConfig], exactWeekRead]);
   expect(api.post).toHaveBeenCalledTimes(1);
