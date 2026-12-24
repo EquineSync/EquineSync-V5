@@ -196,24 +196,38 @@ def test_someone_in_several_barns_is_asked_with_their_role_in_the_messages_barn(
         told = set((await event_for(db, "m-multi"))["recipient_user_ids"])
         assert told == {"dual", "flip", "private"}
         assert await inbox_lists("flip", "m-multi") and await inbox_lists("private", "m-multi")
-        # A trainer at home who is an owner in BARN is asked as an owner: the
-        # participant inbox does not show a provider-visibility message.
-        hidden = message("m-multi-prov", to_user_id="flip", participant_user_ids=["flip", "dual"], visibility="provider")
-        await db.messages.insert_one(dict(hidden))
-        await notices.emit(db, hidden, TRAINER)
-        assert not await inbox_lists("flip", "m-multi-prov")
-        assert (await event_for(db, "m-multi-prov"))["recipient_user_ids"] == ["dual"]
+        # A trainer at home who is an owner in BARN is asked as an owner: a
+        # provider-visibility message that names them lists in the participant
+        # inbox there (G-096), so they are told, as the trainer here is.
+        vet = {"id": "vet", "role": "veterinarian", "barn_id": OTHER, "full_name": "Vet", "email": "vet@example.invalid"}
+        named = message("m-multi-prov", from_user_id="vet", from_name="Vet", to_user_id="flip",
+                        participant_user_ids=["flip", "dual", "vet"], visibility="provider", horse_id="h-prov",
+                        horse_name="Comet", provider_user_id="vet", provider_message=True)
+        await db.messages.insert_one(dict(named))
+        await notices.emit(db, named, vet)
+        assert await inbox_lists("flip", "m-multi-prov")
+        assert set((await event_for(db, "m-multi-prov"))["recipient_user_ids"]) == {"dual", "flip"}
     on_mongo(scenario)
 
 
-def test_a_provider_visibility_message_is_not_in_the_participant_inbox_so_tells_no_participant(on_mongo):
+def test_a_provider_visibility_message_is_in_the_inbox_of_the_participant_it_names_only(on_mongo):
+    """G-096: a provider's message to an owner (core/provider_messaging.send_provider_message) lists in that owner's
+    inbox, so they are told. It once listed for nobody, and so told nobody, while the provider's record said it was
+    sent. Another owner in the barn, never named, still neither reads it nor is told."""
     async def scenario(db, inbox_lists):
-        row = message("m-prov", to_user_id="owner", participant_user_ids=["owner", "vet"], visibility="provider")
+        vet = {"id": "vet", "role": "veterinarian", "barn_id": OTHER, "full_name": "Vet", "email": "vet@example.invalid"}
+        row = message("m-prov", from_user_id="vet", from_name="Vet", to_user_id="owner", participant_user_ids=["owner", "vet"],
+                      visibility="provider", horse_id="h-prov", horse_name="Comet", provider_user_id="vet", provider_message=True)
         await db.messages.insert_one(dict(row))
-        await notices.emit(db, row, TRAINER)
+        await notices.emit(db, row, vet)
         told = set((await event_for(db, "m-prov"))["recipient_user_ids"])
-        assert not await inbox_lists("owner", "m-prov")
-        assert told == {"vet"}
+        assert await inbox_lists("owner", "m-prov") and not await inbox_lists("peer", "m-prov")
+        assert told == {"owner"}
+        # Visibility "provider" chosen by another sender makes no provider's message: it reads as before.
+        marked = message("m-prov-marked", to_user_id="owner", participant_user_ids=["owner"], visibility="provider")
+        await db.messages.insert_one(dict(marked))
+        assert await notices.emit(db, marked, TRAINER) is None
+        assert not await inbox_lists("owner", "m-prov-marked")
     on_mongo(scenario)
 
 

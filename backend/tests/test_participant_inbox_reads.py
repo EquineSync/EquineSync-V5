@@ -59,16 +59,33 @@ def test_current_addressed_read_and_own_outgoing_have_separate_immutable_roots(c
     assert db.message_send_commands.count_documents({})==db.notifications.count_documents({})==0
 
 
-def test_unaddressed_role_notices_internal_provider_and_peer_rows_are_not_conversations(client,isolated_app_database):
+def test_unaddressed_role_notices_internal_and_peer_rows_are_not_conversations(client,isolated_app_database):
     db=seed(isolated_app_database)
-    db.messages.insert_many([row('peer-private','peer'),row('role-notice',None,to_role='horse_owner'),row('barn-notice',None,visibility='owner_visible'),row('internal','owner',visibility='internal'),row('provider','owner',visibility='provider'),row('announcement','owner',announcement_id='broadcast-root'),row('protected','owner',communication_class='safeguarding'),row('cross-barn','owner',barn_id='other-barn')])
+    db.messages.insert_many([row('peer-private','peer'),row('role-notice',None,to_role='horse_owner'),row('barn-notice',None,visibility='owner_visible'),row('internal','owner',visibility='internal'),row('announcement','owner',announcement_id='broadcast-root'),row('protected','owner',communication_class='safeguarding'),row('cross-barn','owner',barn_id='other-barn')])
     body=list_body(client)
     assert [item['conversation_id'] for item in body['items']]==['incoming-owner']
-    for identity in ['peer-private','role-notice','barn-notice','internal','provider','announcement','protected','cross-barn','missing']:
+    for identity in ['peer-private','role-notice','barn-notice','internal','announcement','protected','cross-barn','missing']:
         response=client.get('/api/messages/conversations/'+identity,headers=headers())
         assert response.status_code==404,response.text
         assert 'Addressed content' not in response.text
 
+
+
+def test_a_provider_message_is_a_conversation_for_the_reader_it_names_only(client,isolated_app_database):
+    # G-096: a service provider's message about a horse (core/provider_messaging.send_provider_message) reads here for
+    # the person it names, read only. It once read for nobody, so the owner never saw it. Another owner here, never
+    # named, still doesn't.
+    db=seed(isolated_app_database)
+    db.users.insert_one({'id':'vet','barn_id':'other-barn','role':'veterinarian','full_name':'Vet','account_status':'active','role_status':'active','minor_status':'adult'})
+    db.messages.insert_one(row('provider','owner',from_user_id='vet',participant_user_ids=['owner','vet'],visibility='provider',horse_id='shared-horse',horse_name='Comet',provider_user_id='vet',provider_message=True))
+    assert [item['conversation_id'] for item in list_body(client)['items']]==['provider','incoming-owner']
+    response=client.get('/api/messages/conversations/provider',headers=headers())
+    assert response.status_code==200,response.text
+    assert response.json()['capabilities']['reply'] is False
+    assert 'provider' not in {item['conversation_id'] for item in list_body(client,('peer','horse_owner'))['items']}
+    response=client.get('/api/messages/conversations/provider',headers=headers('peer'))
+    assert response.status_code==404,response.text
+    assert 'Addressed content' not in response.text
 
 @pytest.mark.parametrize('change',['revoked','pending_review','other_facility_only','wrong_role','disabled_user'])
 def test_current_membership_dominates_stale_home_profile(client,isolated_app_database,change):
