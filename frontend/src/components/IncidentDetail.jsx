@@ -143,6 +143,14 @@ export default function IncidentDetail({ incidentId, onChanged }) {
               {s.note && <div className="text-equine-inkMuted">{s.note}</div>}
             </div>
           ))}
+        {/* FF-41-R003 PR 2: who on the owner side was told, and when (told, never whether they read it). */}
+        {Array.isArray(data.owners_told) && <div className="mt-3 text-sm" data-testid="incident-owners-told">
+          <div className="label-eyebrow mb-1">Owners told</div>
+          {data.owners_told.length === 0 ? <div className="text-equine-inkMuted">No owner has been told.</div>
+            : data.owners_told.map((t) => <div key={`${t.why}-${t.user_id}`} className="py-1 hairline">
+              {t.name || "An owner"}, told {when(t.told_at)}{" "}
+              {t.why === "escalated" ? "when it was escalated to the owner" : "when it was reported"}</div>)}
+        </div>}
         {!resolved && canEscalate && (
           <div className="mt-2 space-y-2">
             <select disabled={editor.busy || editor.pending || editor.locked} value={level} onChange={(e) => setLevel(e.target.value)} data-testid="incident-escalate-level" className={input}>
