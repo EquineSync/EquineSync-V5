@@ -844,28 +844,29 @@ async def delete_retained(db, user, move_id: str, *, report: Optional[Dict[str, 
     held: Dict[str, int] = {}
     trace: Optional[Dict[Any, Any]] = {} if holds and retention.hold_trace_enabled() else None
 
-    # The clinical side: every row to archive, chosen before anything is written.
+    # The clinical side: what to archive in each collection, as a query, chosen before anything is written.
     here = {"horse_id": horse_id, "barn_id": source}
-    to_archive: Dict[str, List[Any]] = {}
-    orders = await db.medications.find({"$and": [medication_orders.deletable_orders(horse_id, source, kept),
-                                                 ra.NOT_ARCHIVED]}, {"_id": 1, "id": 1}).to_list(None)
-    to_archive["medications"] = [m["_id"] for m in orders]
-    med_ids = [m["id"] for m in orders if m.get("id")]
-    logs = await db.medication_logs.find({"barn_id": source, "medication_id": {"$in": med_ids}, **ra.NOT_ARCHIVED},
-                                         {"_id": 1}).to_list(None) if med_ids else []
-    to_archive["medication_logs"] = [log["_id"] for log in logs]
+    to_archive: Dict[str, Optional[Dict[str, Any]]] = {}
+    orders_query = {"$and": [medication_orders.deletable_orders(horse_id, source, kept), ra.NOT_ARCHIVED]}
+    orders = await db.medications.find(not_archived(orders_query), {"_id": 0, "id": 1}).to_list(None)
+    to_archive["medications"] = orders_query if orders else None
+    med_ids = sorted({m["id"] for m in orders if m.get("id")})
+    to_archive["medication_logs"] = {"barn_id": source, "medication_id": {"$in": med_ids}, **ra.NOT_ARCHIVED} \
+        if med_ids else None
     kept_for_other: Dict[str, int] = {}
     for name in ("vet_records", "farrier_history", "injuries", "wellness"):
         visit = name in svr.NOTE_FIELDS
-        found = await db[name].find({**(svr.listing_every_horse(here) if visit else here), **ra.NOT_ARCHIVED},
-                                    {"_id": 1, "horse_id": 1, "horse_ids": 1}).to_list(None)
-        chosen = []
-        for record in found:
-            if visit and await _needed_by_another_horse(db, record, horse_id, source):
-                kept_for_other[name] = kept_for_other.get(name, 0) + 1
-            else:
-                chosen.append(record["_id"])
-        to_archive[name] = chosen
+        query = {**(svr.listing_every_horse(here) if visit else here), **ra.NOT_ARCHIVED}
+        found = await db[name].find(query, {"_id": 1, "id": 1, "horse_id": 1, "horse_ids": 1}).to_list(None)
+        needed = [record for record in found
+                  if visit and await _needed_by_another_horse(db, record, horse_id, source)]
+        if needed:
+            kept_for_other[name] = len(needed)
+            # Each by its _id, or its id where a store has none: one with neither leaves out every row without an id,
+            # which keeps too much, never too little.
+            query = {"$and": [query, {"$nor": [{"_id": r["_id"]} if "_id" in r else {"id": r.get("id")}
+                                               for r in needed]}]}
+        to_archive[name] = query if len(found) > len(needed) else None
 
     async def unheld(name: str, query: Dict[str, Any]) -> Dict[str, Any]:
         """``query`` less the rows a hold covers, which are counted (and traced) as kept back. With no hold, ``query``."""
@@ -880,24 +881,38 @@ async def delete_retained(db, user, move_id: str, *, report: Optional[Dict[str, 
 
     # The rest: what's deleted, less what a hold keeps.
     to_delete = {name: await unheld(name, dict(here)) for name in DELETED_COLLECTIONS}
+    bound: Dict[str, List[Dict[str, Any]]] = {}
     if te.CURRENT.get():
-        # The editor's bound (te.delete_many counts the same query): every step is counted before anything changes.
-        over = [name for name, ids in to_archive.items() if len(ids) > te.REMOVAL_LIMIT]
+        # The editor's bound, counted as te.delete_many counts it, before anything changes: every step's rows. The
+        # rows archived are exactly the rows read here, as te.delete_many binds its own.
+        over = []
+        for name, query in to_archive.items():
+            if query is not None:
+                bound[name] = await db[name].find(query).to_list(te.REMOVAL_LIMIT + 1)
+                if len(bound[name]) > te.REMOVAL_LIMIT:
+                    over.append(name)
         for name, query in to_delete.items():
-            if await db[name].count_documents(query) > te.REMOVAL_LIMIT:
+            if len(await db[name].find(query).to_list(te.REMOVAL_LIMIT + 1)) > te.REMOVAL_LIMIT:
                 over.append(name)
         if over:
             raise HTTPException(409, "This removal requires a bounded review.")
 
     now = _now()
     archived: Dict[str, int] = {}
-    for name, ids in to_archive.items():
-        if not ids:
+    stamp = {"$set": {ra.ARCHIVED_AT: now, ra.ARCHIVED_BY_MOVE: row["id"]}}
+    for name, query in to_archive.items():
+        if query is None:
             continue
-        result = await db[name].update_many({"_id": {"$in": ids}, **ra.NOT_ARCHIVED},
-                                            {"$set": {ra.ARCHIVED_AT: now, ra.ARCHIVED_BY_MOVE: row["id"]}})
-        if te.CURRENT.get() and result.modified_count != len(ids):
-            raise HTTPException(409, "A retained record changed. Check the held action.")
+        if name in bound:
+            rows = bound[name]
+            if not rows:
+                continue
+            result = await db[name].update_many(
+                {"$and": [query, {"$expr": {"$in": ["$$ROOT", {"$literal": rows}]}}]}, stamp)
+            if result.modified_count != len(rows):
+                raise HTTPException(409, "A retained record changed. Check the held action.")
+        else:
+            result = await db[name].update_many(query, stamp)
         archived[name] = result.modified_count
     deleted: Dict[str, int] = {}
     for name, query in to_delete.items():
