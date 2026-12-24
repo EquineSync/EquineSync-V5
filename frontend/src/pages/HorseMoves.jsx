@@ -28,9 +28,12 @@ export const OWNER_OUTCOME = {
   no_account: "The owner has no account yet; the new barn can invite them.",
 };
 
+const EMPTY_DECISION = {verb:"",reason:""};
+const EMPTY_MOVE = {kind:"facility",horseId:"",query:"",barn:null,trainerId:"",note:""};
+
 function MoveRow({ move, onSaved, minor }) {
-  const [form,setForm]=useState({verb:"",reason:""});
-  const editor=useCareEditor({name:"horse_move_action",subjectId:move.id,form,setForm,label:"Horse move decision",onSuccess:onSaved});
+  const [form,setForm]=useState(EMPTY_DECISION);
+  const editor=useCareEditor({name:"horse_move_action",subjectId:move.id,form,setForm,emptyForm:EMPTY_DECISION,label:"Horse move decision",onSuccess:onSaved});
   const onAct=async(row,verb)=>{
     if(verb==="decline"){setForm({...form,verb});return;}
     if(["approve","delete-my-training","delete-retained"].includes(verb)&&!window.confirm(verb.startsWith("delete") ? `Permanently remove only the eligible records for ${row.horse_name}? This cannot be undone.` : `Confirm this current move decision for ${row.horse_name}?`))return;
@@ -85,7 +88,7 @@ export default function HorseMoves() {
   const [trainerId, setTrainerId] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  const editor=useCareEditor({name:"horse_move",subjectId:null,form:{kind,horseId,query,barn,trainerId,note},setForm:saved=>{setKind(saved.kind||"facility");setHorseId(saved.horseId||"");setQuery(saved.query||"");setBarn(saved.barn||null);setTrainerId(saved.trainerId||"");setNote(saved.note||"");},label:"Start a horse move",onSuccess:()=>load(),onLock:()=>{setMoves([]);setHorses([]);setTrainers([]);setBarns(null);}});
+  const editor=useCareEditor({name:"horse_move",subjectId:null,form:{kind,horseId,query,barn,trainerId,note},setForm:saved=>{setKind(saved.kind||"facility");setHorseId(saved.horseId||"");setQuery(saved.query||"");setBarn(saved.barn||null);setTrainerId(saved.trainerId||"");setNote(saved.note||"");},emptyForm:EMPTY_MOVE,label:"Start a horse move",onSuccess:()=>{setBarns(null);return load();},onLock:()=>{setMoves([]);setHorses([]);setTrainers([]);setBarns(null);}});
   const read=editor.read;
 
   const load = useCallback(() => read("/horse-moves").then((r) => setMoves(Array.isArray(r.data) ? r.data : [])).catch(() => setMoves([])), [read]);
@@ -110,7 +113,7 @@ export default function HorseMoves() {
     try {
       if (kind === "facility") { if(!await editor.execute("facility", { horse_id: horseId, destination_barn_id: barn.id, note: note.trim() || null }))return; }
       else { if(!await editor.execute("trainer", { horse_id: horseId, new_trainer_user_id: trainerId, note: note.trim() || null }))return; }
-      toast.success("Move started"); setHorseId(""); setBarn(null); setBarns(null); setQuery(""); setNote(""); setTrainerId(""); load();
+      toast.success("Move started");
     } catch (err) { fail(err, "Could not start the move"); }
     finally { setBusy(false); }
   };
