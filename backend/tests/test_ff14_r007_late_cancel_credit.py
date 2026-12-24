@@ -185,7 +185,7 @@ def test_a_late_cancel_credit_returned_after_expiry_follows_the_terms_and_says_w
     package = c.package(credits=2)
     late = c.lesson(_soon(3))
     ok(_family_cancel(c, late))
-    assert c.stored(late)["package_allocation_state"] == "used"
+    assert c.stored(late)["package_allocation_state"] == "late_cancel"  # the credit it used (package_late_cancel.USED)
     c.db.trainer_package_purchases.update_one({"id": package}, {"$set": {
         "credit_expires_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
         "credit_expiry": {"expires": True, "expires_after_days": 30, "at_expiry": "forfeit", "refund_form": None,
