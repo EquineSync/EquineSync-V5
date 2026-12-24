@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { api, tokens, activeBarn, sessionIdentity, SESSION_INVALIDATED_EVENT, resumeLostDeviceClear } from "../lib/api";
+import { forgetLostDeviceQuestion } from "../lib/deviceClear";
 import { resetMessageViews } from "../lib/messageViews";
 import { setWriteQueueContext } from "../lib/writeQueue";
 import { requestRecoveryLeave, sealRecovery } from "../lib/recoveryLifecycle";
@@ -163,6 +164,8 @@ export const AuthProvider = ({ children }) => {
   const finishSession = useCallback((data) => {
     pendingMfa.current = null;
     generation.current += 1;
+    // FF-39-R009: a sign-in ends any lost-device question this device kept (guarded like resumeLostDeviceClear below).
+    if (typeof forgetLostDeviceQuestion === "function") forgetLostDeviceQuestion();
     sessionIdentity.set(data.user);
     tokens.set({ token: data.token, refresh_token: data.refresh_token });
     setUser(data.user);
@@ -182,6 +185,10 @@ export const AuthProvider = ({ children }) => {
 
   const firstFactor = useCallback(async (path, credentials, signal) => {
     pendingMfa.current = null;
+    // FF-39-R009: a lost-device question this device kept is answered before anyone signs in on it, so a yes clears
+    // what the earlier session left, never the next person's work. On the sign-in page a yes only clears; the
+    // sign-in then goes on (lib/deviceClear.js, lib/loginReturn.js).
+    if (typeof resumeLostDeviceClear === "function") await resumeLostDeviceClear().catch(() => false);
     const current = beginSignIn();
     // A remembered device (see verifyMfa) skips the second factor for 30 days.
     track(EVENTS.LOGIN_STARTED);

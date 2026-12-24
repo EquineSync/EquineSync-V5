@@ -4,6 +4,7 @@ import axios from "axios";
 import * as loginReturn from "./loginReturn";
 import { registerRecoveryLifecycle } from "./recoveryLifecycle";
 import { api, resumeLostDeviceClear, sessionIdentity, tokens } from "./api";
+import * as deviceClear from "./deviceClear";
 import { LOST_DEVICE_NOTICE, PROOF_KEY } from "./deviceClear";
 
 const refusedSession = () => Object.assign(new Error("refresh refused"), { response: { status: 401 } });
@@ -35,6 +36,8 @@ test("a device reported lost clears what it kept, confirms, and says why on the 
       ["/auth/device-clear", { refresh_token: "refresh-a" }],
       ["/auth/device-clear/done", { refresh_token: "refresh-a" }],
     ]);
+    // Asked with a time limit: a stalled answer counts as none, and is asked again at the next start.
+    expect(posts.mock.calls[1][2]).toEqual({ timeout: 10000 });
     expect(localStorage.getItem("equine_write_queue_v1")).toBeNull();
     expect(tokens.getRefresh()).toBeNull();
     expect(redirect).toHaveBeenCalledTimes(1);
@@ -71,8 +74,73 @@ test("asked with no answer, the device asks again at its next start", async () =
   jest.restoreAllMocks();
   const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
   const posts = serverSays(true);
-  expect(await resumeLostDeviceClear()).toBe(true);
+  expect(await resumeLostDeviceClear()).toBe("cleared");
   expect(redirect).toHaveBeenCalledWith(undefined, { notice: LOST_DEVICE_NOTICE });
   expect(posts.mock.calls.map(([url]) => url.replace(/^.*\/api/, ""))).toEqual(["/auth/device-clear", "/auth/device-clear/done"]);
   expect(localStorage.length).toBe(0);
+});
+
+test("a newer sign-in made while the question was out keeps its session when the answer is no", async () => {
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  let answer;
+  jest.spyOn(axios, "post").mockImplementation((url) => {
+    if (url.endsWith("/auth/refresh")) return Promise.reject(refusedSession());
+    return new Promise((resolve) => { answer = resolve; });
+  });
+  const unregister = registerRecoveryLifecycle({ seal: jest.fn(async () => true) });
+  try {
+    const outcome = api.get("/invoices", { adapter: refusedRequest }).catch((error) => error);
+    for (let i = 0; i < 40 && !answer; i += 1) await Promise.resolve();
+    expect(answer).toBeDefined();
+    sessionIdentity.set({ id: "person-b", barn_id: "barn-a" });
+    tokens.set({ token: "token-b", refresh_token: "refresh-b" });
+    answer({ data: { clear: false } });
+    await outcome;
+    expect(tokens.getAccess()).toBe("token-b"); expect(tokens.getRefresh()).toBe("refresh-b");
+    expect(redirect).not.toHaveBeenCalled();
+  } finally { unregister(); }
+});
+
+test("a yes clears the device even after a sign-in made while the question was out", async () => {
+  // The owner reported this device lost: whatever was signed in on it since is cleared with the rest.
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  let answer;
+  jest.spyOn(axios, "post").mockImplementation((url) => {
+    if (url.endsWith("/auth/refresh")) return Promise.reject(refusedSession());
+    if (url.endsWith("/auth/device-clear/done")) return Promise.resolve({ data: { ok: true } });
+    return new Promise((resolve) => { answer = resolve; });
+  });
+  const unregister = registerRecoveryLifecycle({ seal: jest.fn(async () => true) });
+  try {
+    const outcome = api.get("/invoices", { adapter: refusedRequest }).catch((error) => error);
+    for (let i = 0; i < 40 && !answer; i += 1) await Promise.resolve();
+    tokens.set({ token: "token-b", refresh_token: "refresh-b" });
+    answer({ data: { clear: true } });
+    await outcome;
+    expect(tokens.getRefresh()).toBeNull();
+    expect(redirect).toHaveBeenCalledWith(undefined, { notice: LOST_DEVICE_NOTICE });
+  } finally { unregister(); }
+});
+
+test("many requests waiting on one refused refresh ask the question once", async () => {
+  jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  const posts = serverSays(false);
+  const unregister = registerRecoveryLifecycle({ seal: jest.fn(async () => true) });
+  try {
+    await Promise.all(["/a", "/b", "/c", "/d"].map((path) => api.get(path, { adapter: refusedRequest }).catch((error) => error)));
+    expect(posts.mock.calls.filter(([url]) => url.endsWith("/auth/device-clear"))).toHaveLength(1);
+  } finally { unregister(); }
+});
+
+test("a clearing left incomplete opens the sign-in page without claiming the device was cleared", async () => {
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  jest.spyOn(axios, "post").mockRejectedValue(refusedSession());
+  jest.spyOn(deviceClear, "answerLostDevice").mockResolvedValue("incomplete");
+  const unregister = registerRecoveryLifecycle({ seal: jest.fn(async () => true) });
+  try {
+    await api.get("/invoices", { adapter: refusedRequest }).catch((error) => error);
+    expect(tokens.getRefresh()).toBeNull();
+    expect(redirect).toHaveBeenCalledTimes(1);
+    expect(redirect).toHaveBeenCalledWith();
+  } finally { unregister(); }
 });

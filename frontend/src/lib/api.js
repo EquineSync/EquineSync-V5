@@ -162,13 +162,28 @@ api.interceptors.request.use((config) => {
 
 // Sent with no session, as a refresh is: the lost-device question (lib/deviceClear.js) comes from a device whose
 // session has just been refused.
-const postWithoutSession = (path, body) => axios.post(`${API}${path}`, body);
+const LOST_QUESTION_TIMEOUT_MS = 10000;   // past this it counts as no answer, and is asked again at the next start
+const postWithoutSession = (path, body) => axios.post(`${API}${path}`, body, { timeout: LOST_QUESTION_TIMEOUT_MS });
+// One question at a time per refused token, however many requests were waiting on its refresh.
+let lostQuestion = null;
+const askIfLost = (refreshToken) => {
+  if (lostQuestion?.token !== refreshToken) {
+    const question = { token: refreshToken };
+    question.answer = answerLostDevice(refreshToken, { post: postWithoutSession })
+      .finally(() => { if (lostQuestion === question) lostQuestion = null; });
+    lostQuestion = question;
+  }
+  return lostQuestion.answer;
+};
 // FF-39-R009: a lost-device question left without an answer is asked again when the app next starts. A yes clears
 // the device (a sign-in made on it since included) and opens the sign-in page with the reason.
 export const resumeLostDeviceClear = async () => {
-  const cleared = await resumeDeviceClear({ post: postWithoutSession });
-  if (cleared) { sessionIdentity.set(null); tokens.clear(); redirectToLoginAfterExpiry(undefined, { notice: LOST_DEVICE_NOTICE }); }
-  return cleared;
+  const answer = await resumeDeviceClear({ post: postWithoutSession });
+  if (answer) {
+    sessionIdentity.set(null); tokens.clear();
+    redirectToLoginAfterExpiry(undefined, answer === "cleared" ? { notice: LOST_DEVICE_NOTICE } : undefined);
+  }
+  return answer;
 };
 
 // One refresh per exact confirmed session (deduplicates its 401 storm without
@@ -285,12 +300,14 @@ api.interceptors.response.use(
         if (!sameRefreshSession()) return Promise.reject(refreshErr);
         // FF-39-R009: a device its owner reported lost clears what the app kept here (lib/deviceClear.js). Any other
         // refused session keeps it, locked, unless a newer sign-in took over while the question was out.
-        const cleared = await answerLostDevice(refreshToken, { post: postWithoutSession });
-        if (!cleared && !sameRefreshSession()) return Promise.reject(refreshErr);
+        const lost = await askIfLost(refreshToken);
+        if (!lost && !sameRefreshSession()) return Promise.reject(refreshErr);
         sessionIdentity.set(null);
         tokens.clear();
         // Founder answer 13: a child's login a guardian now manages ends with that reason on the sign-in page.
-        if (cleared) redirectToLoginAfterExpiry(undefined, { notice: LOST_DEVICE_NOTICE });
+        // The reason is given only when everything is gone; a clearing left incomplete is tried again at the next start.
+        if (lost === "cleared") redirectToLoginAfterExpiry(undefined, { notice: LOST_DEVICE_NOTICE });
+        else if (lost) redirectToLoginAfterExpiry();
         else if (refreshErr?.response?.data?.detail === GUARDIAN_MANAGED_MESSAGE) redirectToLoginAfterExpiry(undefined, { notice: GUARDIAN_MANAGED_MESSAGE });
         else redirectToLoginAfterExpiry();
         return Promise.reject(refreshErr);

@@ -109,7 +109,7 @@ def test_a_lost_phone_is_signed_out_asked_to_clear_and_counted_cleared_only_once
     row = _row(listing["devices"], phone["refresh_token"])
     assert row["label"] == "Safari on iPhone" and row["active_at"]
     # The list names the device and when it was last active: no address, no token.
-    assert set(row) == {"id", "label", "active_at", "hint"}
+    assert set(row) == {"id", "label", "active_at", "signed_in", "hint"} and row["signed_in"] is True
     assert phone["refresh_token"] not in r.text and laptop["refresh_token"] not in r.text
     assert _check(client, phone["refresh_token"]) == {"clear": False}   # nothing is cleared before it is asked
 
@@ -146,16 +146,19 @@ def test_a_lost_phone_is_signed_out_asked_to_clear_and_counted_cleared_only_once
     user_id = again["user"]["id"]
     assert db.audit_log.count_documents({"action": "auth.lost_device", "resource_id": user_id}) == 1
     assert db.audit_log.count_documents({"action": "auth.lost_device.cleared", "resource_id": user_id}) == 1
+    # The confirmation is filed where the report was: under the person's own barn.
+    reported = db.audit_log.find_one({"action": "auth.lost_device", "resource_id": user_id})
+    confirmed = db.audit_log.find_one({"action": "auth.lost_device.cleared", "resource_id": user_id})
+    assert confirmed.get("barn_id") == reported.get("barn_id")
 
 
-def test_report_lost_refuses_this_device_an_ended_session_and_someone_elses(client, isolated_app_database):
+def test_report_lost_refuses_this_device_an_expired_session_and_someone_elses(client, isolated_app_database):
     db = isolated_app_database
     email = _signup(client)
     laptop = _login(client, email, LAPTOP_UA)
     phone = _login(client, email, PHONE_UA)
     devices = client.get("/api/auth/devices", headers=_bearer(laptop)).json()["devices"]
     this_one = _row(devices, laptop["refresh_token"])
-    old_phone = _row(devices, phone["refresh_token"])
 
     lost = lambda row: client.post(f"/api/auth/devices/{row['id']}/lost",  # noqa: E731
                                    json={"refresh_token": laptop["refresh_token"]}, headers=_bearer(laptop))
@@ -165,15 +168,62 @@ def test_report_lost_refuses_this_device_an_ended_session_and_someone_elses(clie
     theirs = client.get("/api/auth/devices", headers=_bearer(someone_else)).json()["devices"][0]
     assert lost(theirs).status_code == 404
 
-    # The phone renews its session: the row it had is gone, so that row can't be reported.
-    renewed = client.post("/api/auth/refresh", json={"refresh_token": phone["refresh_token"]})
-    assert renewed.status_code == 200, renewed.text
-    assert lost(old_phone).status_code == 404
+    # A session past its 30 days is no device to clear: its token can no longer be presented.
+    old = _row(devices, phone["refresh_token"])
+    db.refresh_tokens.update_one({"id": old["id"]}, {"$set": {"expires_at": "2026-01-01T00:00:00+00:00"}})
+    assert lost(old).status_code == 404
 
     # Nothing was asked and nobody was signed out.
     assert db.device_clear_requests.count_documents({}) == 0
     assert client.get("/api/auth/me", headers=_bearer(laptop)).status_code == 200
     assert client.get("/api/auth/me", headers=_bearer(someone_else)).status_code == 200
+
+
+def test_a_row_renewed_after_the_list_was_read_reports_the_device_it_became(client, isolated_app_database):
+    db = isolated_app_database
+    email = _signup(client)
+    laptop = _login(client, email, LAPTOP_UA)
+    phone = _login(client, email, PHONE_UA)
+    listed = _row(client.get("/api/auth/devices", headers=_bearer(laptop)).json()["devices"], phone["refresh_token"])
+    renewed = client.post("/api/auth/refresh", json={"refresh_token": phone["refresh_token"]}).json()
+    r = client.post(f"/api/auth/devices/{listed['id']}/lost", json={"refresh_token": laptop["refresh_token"]},
+                    headers=_bearer(laptop))
+    assert r.status_code == 200, r.text
+    assert db.device_clear_requests.find_one({})["token_hash"] == _sha(renewed["refresh_token"])
+    assert _check(client, renewed["refresh_token"]) == {"clear": True}
+
+
+def test_a_device_signed_out_with_the_others_can_still_be_reported_and_so_can_a_second_one(client, isolated_app_database):
+    db = isolated_app_database
+    email = _signup(client)
+    laptop = _login(client, email, LAPTOP_UA)
+    phone = _login(client, email, PHONE_UA)
+    tablet = _login(client, email, "Mozilla/5.0 (iPad; CPU OS 18_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "
+                                   "Version/18.1 Mobile/15E148 Safari/604.1")
+    # The owner's first move is sign out everywhere; the phone's copy is still on it, locked.
+    assert client.post("/api/auth/logout-all", headers=_bearer(laptop)).status_code == 200
+    laptop = _login(client, email, LAPTOP_UA)
+    devices = client.get("/api/auth/devices", headers=_bearer(laptop)).json()["devices"]
+    phone_row, tablet_row = _row(devices, phone["refresh_token"]), _row(devices, tablet["refresh_token"])
+    assert phone_row["signed_in"] is False and tablet_row["signed_in"] is False
+    assert _row(devices, laptop["refresh_token"])["signed_in"] is True
+
+    report = lambda row, me: client.post(f"/api/auth/devices/{row['id']}/lost",  # noqa: E731
+                                         json={"refresh_token": me["refresh_token"]}, headers=_bearer(me))
+    assert report(phone_row, laptop).status_code == 200
+    laptop = _login(client, email, LAPTOP_UA)   # the report signed this device out too
+    assert report(tablet_row, laptop).status_code == 200
+    # Reporting the phone again keeps the one request it has.
+    laptop = _login(client, email, LAPTOP_UA)
+    assert report(phone_row, laptop).status_code == 200
+    assert db.device_clear_requests.count_documents({"token_hash": _sha(phone["refresh_token"])}) == 1
+
+    assert _check(client, phone["refresh_token"]) == {"clear": True}
+    assert _check(client, tablet["refresh_token"]) == {"clear": True}
+    client.post("/api/auth/device-clear/done", json={"refresh_token": phone["refresh_token"]})
+    laptop = _login(client, email, LAPTOP_UA)
+    states = {c["label"]: c["state"] for c in client.get("/api/auth/devices", headers=_bearer(laptop)).json()["clearing"]}
+    assert states == {"Safari on iPhone": "cleared", "Safari on iPad": "pending"}
 
 
 def test_a_phone_that_renewed_as_it_was_reported_is_still_asked_to_clear(client, isolated_app_database):
@@ -189,3 +239,16 @@ def test_a_phone_that_renewed_as_it_was_reported_is_still_asked_to_clear(client,
     assert _check(client, renewed["refresh_token"]) == {"clear": True}
     assert client.post("/api/auth/device-clear/done", json={"refresh_token": renewed["refresh_token"]}).json() == {"ok": True}
     assert db.device_clear_requests.find_one({"user_id": first["user_id"]})["state"] == "cleared"
+
+
+def test_a_phone_whose_renewal_answer_was_lost_is_still_asked_to_clear(client, isolated_app_database):
+    db = isolated_app_database
+    email = _signup(client)
+    phone = _login(client, email, PHONE_UA)
+    # The phone renewed, but the answer never reached it: it still holds the token before the one reported.
+    renewed = client.post("/api/auth/refresh", json={"refresh_token": phone["refresh_token"]}).json()
+    second = db.refresh_tokens.find_one({"token_hash": _sha(renewed["refresh_token"])})
+    db.device_clear_requests.insert_one({"id": uuid.uuid4().hex, "user_id": second["user_id"], "token_hash": second["token_hash"],
+                                         "label": "Safari on iPhone", "state": "pending", "requested_at": second["created_at"],
+                                         "cleared_at": None})
+    assert _check(client, phone["refresh_token"]) == {"clear": True}

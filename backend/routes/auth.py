@@ -1432,7 +1432,7 @@ def build_router(db) -> APIRouter:
     # confirmed clearing what the app kept on it (core/lost_device.py).
     @router.get("/auth/devices")
     async def list_devices(user=Depends(get_current_user)):
-        return {"devices": await lost_device.live_sessions(db, user["id"]),
+        return {"devices": await lost_device.live_sessions(db, user),
                 "clearing": await lost_device.clearing_requests(db, user["id"])}
 
     @router.post("/auth/devices/{session_id}/lost")
@@ -1456,8 +1456,10 @@ def build_router(db) -> APIRouter:
     async def device_clear_done(body: RefreshBody, request: Request):
         cleared = await lost_device.confirm_cleared(db, body.refresh_token)
         if cleared:
+            # Filed under the person's own barn, as their other session records are.
+            owner = await db.users.find_one({"id": cleared["user_id"]}, {"_id": 0, "id": 1, "email": 1, "role": 1, "barn_id": 1})
             await audit.record(
-                action="auth.lost_device.cleared", user={"id": cleared["user_id"]}, request=request,
+                action="auth.lost_device.cleared", user=owner or {"id": cleared["user_id"]}, request=request,
                 resource_type="session", resource_id=cleared["user_id"], metadata={"clearing_id": cleared["id"]},
             )
         return {"ok": True}

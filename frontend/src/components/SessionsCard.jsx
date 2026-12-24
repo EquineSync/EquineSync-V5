@@ -14,8 +14,8 @@ import { tokenHint } from "../lib/deviceClear";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "./Primitives";
 
-const body = "text-equine-silver/70 text-[15px]";
-const detail = "text-equine-silver/70 text-sm";
+const body = "text-equine-inkMuted text-[15px]";
+const detail = "text-equine-inkMuted text-sm";
 
 const clearingWords = (request) => (request.state === "cleared"
   ? `Cleared ${fmtDateTime(request.cleared_at)}: the device confirmed it.`
@@ -30,6 +30,7 @@ export default function SessionsCard() {
   const [thisDevice, setThisDevice] = useState(null);
   const [unread, setUnread] = useState(false);
   const [losing, setLosing] = useState(null);
+  const [reads, setReads] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -40,12 +41,13 @@ export default function SessionsCard() {
         setDevices(data?.devices || []);
         setClearing(data?.clearing || []);
         setThisDevice(hint);
+        setUnread(false);
       } catch {
         if (live) setUnread(true);
       }
     })();
     return () => { live = false; };
-  }, []);
+  }, [reads]);
 
   const signOutEverywhere = async () => {
     setBusy(true);
@@ -63,11 +65,13 @@ export default function SessionsCard() {
     setBusy(true);
     try {
       await api.post(`/auth/devices/${encodeURIComponent(device.id)}/lost`, { refresh_token: tokens.getRefresh() });
-      toast.success(`Signed out on every device. ${device.label} is cleared when it next connects.`);
+      toast.success(`Signed out on every device. ${device.label} is asked to clear when it next connects; until then, a copy may remain on it.`);
       await logout();
     } catch (err) {
       toast.error(err?.response?.data?.detail || "The device couldn't be reported lost. Try again.");
       setBusy(false);
+      // The list may have changed meanwhile (a device signed in again, or its session ran out): read it again.
+      if (err?.response?.status === 404) { setLosing(null); setReads((n) => n + 1); }
     }
   };
 
@@ -109,7 +113,7 @@ export default function SessionsCard() {
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
                       <p className="text-equine-ivory text-[15px]">{device.label}{here ? " (this device)" : ""}</p>
-                      <p className={detail}>Active {fmtDateTime(device.active_at)}</p>
+                      <p className={detail}>{device.signed_in === false ? `Signed out. Last active ${fmtDateTime(device.active_at)}` : `Active ${fmtDateTime(device.active_at)}`}</p>
                     </div>
                     {!here && losing !== device.id && (
                       <button type="button" onClick={() => setLosing(device.id)} disabled={busy} data-testid={`sessions-lost-${device.id}`} className="btn-secondary min-h-[44px]">
@@ -124,7 +128,7 @@ export default function SessionsCard() {
                       </p>
                       <div className="mt-3 flex flex-wrap items-center gap-2">
                         <button type="button" onClick={() => reportLost(device)} disabled={busy} data-testid="sessions-lost-confirm" className="btn-primary disabled:opacity-50">
-                          {busy ? "Signing out…" : "Yes, Report Lost"}
+                          {busy ? "Signing Out…" : "Yes, Report Lost"}
                         </button>
                         <button type="button" onClick={() => setLosing(null)} disabled={busy} data-testid="sessions-lost-cancel" className="btn-secondary">Cancel</button>
                       </div>

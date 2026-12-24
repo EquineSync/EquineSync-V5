@@ -20,6 +20,7 @@ import SessionsCard from "./SessionsCard";
 const DEVICES = [
   { id: "s-here", label: "Chrome on Mac", active_at: "2026-12-24T04:00:00Z", hint: "aaaa" },
   { id: "s-phone", label: "Safari on iPhone", active_at: "2026-12-23T18:00:00Z", hint: "bbbb" },
+  { id: "s-tablet", label: "Safari on iPad", active_at: "2026-12-20T09:00:00Z", hint: "cccc", signed_in: false },
 ];
 const listing = (clearing = []) => api.get.mockResolvedValue({ data: { devices: DEVICES, clearing } });
 
@@ -75,7 +76,7 @@ test("Report Lost warns first, then reports with this device's token and signs t
   fireEvent.click(screen.getByTestId("sessions-lost-confirm"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/auth/devices/s-phone/lost", { refresh_token: "refresh-here" }));
   await waitFor(() => expect(logout).toHaveBeenCalled());
-  expect(toast.success).toHaveBeenCalledWith("Signed out on every device. Safari on iPhone is cleared when it next connects.");
+  expect(toast.success).toHaveBeenCalledWith("Signed out on every device. Safari on iPhone is asked to clear when it next connects; until then, a copy may remain on it.");
 });
 
 test("cancelling the warning reports nothing", async () => {
@@ -90,13 +91,23 @@ test("cancelling the warning reports nothing", async () => {
 test("a refused report keeps the person signed in and says why", async () => {
   const logout = jest.fn();
   useAuth.mockReturnValue({ logout });
-  api.post.mockRejectedValue({ response: { status: 404, data: { detail: "That device is no longer signed in." } } });
+  api.post.mockRejectedValue({ response: { status: 404, data: { detail: "That device isn't on your list any more." } } });
   render(<SessionsCard />);
   fireEvent.click(await screen.findByTestId("sessions-lost-s-phone"));
   fireEvent.click(screen.getByTestId("sessions-lost-confirm"));
-  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("That device is no longer signed in."));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("That device isn't on your list any more."));
   expect(logout).not.toHaveBeenCalled();
-  expect(screen.getByTestId("sessions-lost-confirm")).not.toBeDisabled();
+  // The list is read again, so it shows the devices as they are now.
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(screen.queryByTestId("sessions-lost-warning")).not.toBeInTheDocument();
+});
+
+test("a device signed out with the others is shown so, and can still be reported lost", async () => {
+  useAuth.mockReturnValue({ logout: jest.fn() });
+  render(<SessionsCard />);
+  const tablet = await screen.findByTestId("sessions-device-s-tablet");
+  expect(tablet).toHaveTextContent("Signed out. Last active [2026-12-20T09:00:00Z]");
+  expect(screen.getByTestId("sessions-lost-s-tablet")).toHaveTextContent("Report Lost");
 });
 
 test("a lost device reads waiting until it confirms clearing, and cleared once it has", async () => {

@@ -24,10 +24,17 @@ from typing import Optional
 
 from fastapi import HTTPException
 
+from core.session_epochs import epoch
+
 REQUESTS = "device_clear_requests"
 PUSH_TOKENS = "push_device_tokens"   # notifications.PUSH_TOKEN_COLLECTION
 HINT_LENGTH = 16
 LINEAGE_STEPS = 3   # renewals walked back from the token a device presents
+FORWARD_STEPS = 2   # and forward, for a device whose renewal answer was lost
+FOLLOW_STEPS = 5    # renewals a report follows from the row the list showed
+# A session ended for every device at once (sign out everywhere, a lost report, a password reset or a second factor
+# turned off) keeps this reason, so its device can still be reported lost: what it keeps stays on it, locked.
+ALL_SESSIONS_ENDED = "all_sessions_ended"
 LISTED_REQUESTS = 20
 
 _SYSTEMS = (
@@ -69,16 +76,33 @@ def _live(row: dict, now: datetime) -> bool:
         return False
 
 
-async def live_sessions(db, user_id: str) -> list:
-    """Each signed-in device: the refresh token it holds now. A renewal replaces the row, so ``active_at`` is when
-    the device last signed in or renewed. ``hint`` is the start of the token's hash, so a device can find its own row."""
+def _signed_in(row: dict, user: dict) -> bool:
+    if row.get("revoked") or row.get("revoked_at"):
+        return False
+    try:
+        return epoch(row.get("session_version", 0)) == epoch(user.get("session_version", 0))
+    except ValueError:
+        return False
+
+
+# A device's current row: not renewed, not expired, and either still signed in or ended with every other session.
+_REPORTABLE = {"rotated_to": None, "$or": [{"revoked": False}, {"revoked_reason": ALL_SESSIONS_ENDED}]}
+
+
+async def live_sessions(db, user: dict) -> list:
+    """Each device the person signed in on in the last 30 days: the refresh token it holds now. A renewal replaces
+    the row, so ``active_at`` is when the device last signed in or renewed. ``signed_in`` is false once its session
+    was ended with every other one: it can still be reported lost. ``hint`` is the start of the token's hash, so a
+    device can find its own row."""
     now = datetime.now(timezone.utc)
     rows = await db.refresh_tokens.find(
-        {"user_id": user_id, "revoked": False, "rotated_to": None},
-        {"_id": 0, "id": 1, "token_hash": 1, "user_agent": 1, "created_at": 1, "expires_at": 1},
+        {"user_id": user["id"], **_REPORTABLE},
+        {"_id": 0, "id": 1, "token_hash": 1, "user_agent": 1, "created_at": 1, "expires_at": 1, "revoked": 1,
+         "revoked_at": 1, "session_version": 1},
     ).sort("created_at", -1).to_list(50)
     return [{"id": row["id"], "label": device_label(row.get("user_agent")), "active_at": row.get("created_at"),
-             "hint": row["token_hash"][:HINT_LENGTH]} for row in rows if row.get("id") and _live(row, now)]
+             "signed_in": _signed_in(row, user), "hint": row["token_hash"][:HINT_LENGTH]}
+            for row in rows if row.get("id") and _live(row, now)]
 
 
 def _view(request: dict) -> dict:
@@ -91,16 +115,30 @@ async def clearing_requests(db, user_id: str) -> list:
     return [_view(row) for row in rows]
 
 
+async def _current_row(db, user_id: str, session_id: str) -> Optional[dict]:
+    """The row the list showed, or the row it was renewed into since: a device renews every few hours."""
+    fields = {"_id": 0, "id": 1, "token_hash": 1, "user_agent": 1, "expires_at": 1, "rotated_to": 1, "revoked": 1,
+              "revoked_reason": 1}
+    row = await db.refresh_tokens.find_one({"id": session_id, "user_id": user_id}, fields)
+    for _ in range(FOLLOW_STEPS):
+        if not row or not row.get("rotated_to"):
+            break
+        row = await db.refresh_tokens.find_one({"id": row["rotated_to"], "user_id": user_id}, fields)
+    reportable = row and not row.get("rotated_to") and (not row.get("revoked") or row.get("revoked_reason") == ALL_SESSIONS_ENDED)
+    return row if reportable and _live(row, datetime.now(timezone.utc)) else None
+
+
 async def ask_to_clear(db, user_id: str, session_id: str, current_refresh: Optional[str]) -> dict:
-    """Record the request for one of the person's live sessions. Ending the sessions is the caller's next step, so
-    the request exists before the device is first refused."""
-    row = await db.refresh_tokens.find_one(
-        {"id": session_id, "user_id": user_id, "revoked": False, "rotated_to": None},
-        {"_id": 0, "token_hash": 1, "user_agent": 1, "expires_at": 1})
-    if not row or not _live(row, datetime.now(timezone.utc)):
-        raise HTTPException(404, "That device is no longer signed in.")
+    """Record the request for one of the person's devices. Ending the sessions is the caller's next step, so the
+    request exists before the device is first refused. Reporting a device twice keeps one request."""
+    row = await _current_row(db, user_id, session_id)
+    if not row:
+        raise HTTPException(404, "That device isn't on your list any more.")
     if current_refresh and _hash(current_refresh) == row["token_hash"]:
         raise HTTPException(409, "This is the device you are using.")
+    asked = await db[REQUESTS].find_one({"user_id": user_id, "token_hash": row["token_hash"], "state": "pending"}, {"_id": 0})
+    if asked:
+        return _view(asked)
     request = {"id": secrets.token_urlsafe(12), "user_id": user_id, "token_hash": row["token_hash"],
                "label": device_label(row.get("user_agent")), "state": "pending", "requested_at": _now(),
                "cleared_at": None}
@@ -109,14 +147,23 @@ async def ask_to_clear(db, user_id: str, session_id: str, current_refresh: Optio
 
 
 async def _lineage(db, raw: str) -> list:
-    """The presented token's hash, and the hashes of the tokens it was renewed from: a device that renewed in the
-    moment it was reported holds a successor of the token the report named."""
+    """The presented token's hash, the hashes of the tokens it was renewed from (a device that renewed in the moment
+    it was reported holds a successor of the token the report named), and of the tokens it was renewed into (a
+    device whose renewal answer was lost still holds the one before)."""
+    first = await db.refresh_tokens.find_one({"token_hash": _hash(raw)}, {"_id": 0, "id": 1, "rotated_to": 1})
     hashes = [_hash(raw)]
-    row = await db.refresh_tokens.find_one({"token_hash": hashes[0]}, {"_id": 0, "id": 1})
+    row = first
     for _ in range(LINEAGE_STEPS):
         if not row or not row.get("id"):
             break
         row = await db.refresh_tokens.find_one({"rotated_to": row["id"]}, {"_id": 0, "id": 1, "token_hash": 1})
+        if row and row.get("token_hash"):
+            hashes.append(row["token_hash"])
+    row = first
+    for _ in range(FORWARD_STEPS):
+        if not row or not row.get("rotated_to"):
+            break
+        row = await db.refresh_tokens.find_one({"id": row["rotated_to"]}, {"_id": 0, "id": 1, "token_hash": 1, "rotated_to": 1})
         if row and row.get("token_hash"):
             hashes.append(row["token_hash"])
     return hashes
@@ -129,13 +176,16 @@ async def pending_for(db, raw: str) -> Optional[dict]:
 
 
 async def confirm_cleared(db, raw: str) -> Optional[dict]:
-    """The device says it cleared: mark its pending request, once."""
-    request = await pending_for(db, raw)
+    """The device says it cleared: mark its pending requests (one report, or the same device reported twice), once."""
+    if not raw:
+        return None
+    lineage = await _lineage(db, raw)
+    request = await db[REQUESTS].find_one({"token_hash": {"$in": lineage}, "state": "pending"}, {"_id": 0})
     if not request:
         return None
-    done = await db[REQUESTS].update_one({"id": request["id"], "state": "pending"},
-                                         {"$set": {"state": "cleared", "cleared_at": _now()}})
-    return request if done.modified_count == 1 else None
+    done = await db[REQUESTS].update_many({"user_id": request["user_id"], "token_hash": {"$in": lineage}, "state": "pending"},
+                                          {"$set": {"state": "cleared", "cleared_at": _now()}})
+    return request if done.modified_count else None
 
 
 async def end_push(db, user_id: str, reason: str) -> int:

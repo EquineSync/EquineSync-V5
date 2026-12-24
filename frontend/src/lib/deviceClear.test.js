@@ -1,7 +1,7 @@
 // FF-39-R009: a device clears what the app keeps on it only when the server says its owner reported it lost, and
 // confirms only once everything is gone.
 import { webcrypto } from "crypto";
-import { answerLostDevice, clearThisDevice, PROOF_KEY, resumeDeviceClear, tokenHint } from "./deviceClear";
+import { answerLostDevice, clearThisDevice, forgetLostDeviceQuestion, PROOF_KEY, resumeDeviceClear, tokenHint } from "./deviceClear";
 
 const answered = (data) => ({ data });
 const noAnswer = () => Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
@@ -52,7 +52,7 @@ test("a device reported lost clears every store, then confirms", async () => {
     calls.push({ path, kept: window.localStorage.length, deleted: [...browser.deleted] });
     return answered(path === "/auth/device-clear" ? { clear: true } : { ok: true });
   });
-  expect(await answerLostDevice("refresh-lost", { post, browser })).toBe(true);
+  expect(await answerLostDevice("refresh-lost", { post, browser })).toBe("cleared");
   expect(window.localStorage.length).toBe(0);
   expect(window.sessionStorage.length).toBe(0);
   expect(browser.deleted.sort()).toEqual(["equinesync_private_attachments_v1", "equinesync_protected_recovery_v1", "left-by-an-older-build"]);
@@ -67,12 +67,12 @@ test("a device reported lost clears every store, then confirms", async () => {
 test("a store that could not be cleared is not confirmed, and is tried again at the next start", async () => {
   keep();
   const post = jest.fn(async (path) => answered(path === "/auth/device-clear" ? { clear: true } : { ok: true }));
-  await answerLostDevice("refresh-lost", { post, browser: fakeBrowser({ failing: ["equinesync_protected_recovery_v1"] }) });
+  expect(await answerLostDevice("refresh-lost", { post, browser: fakeBrowser({ failing: ["equinesync_protected_recovery_v1"] }) })).toBe("incomplete");
   expect(post.mock.calls.map(([path]) => path)).toEqual(["/auth/device-clear"]);
   expect(window.localStorage.getItem(PROOF_KEY)).toBe("refresh-lost");
 
   const browser = fakeBrowser();
-  expect(await resumeDeviceClear({ post, browser })).toBe(true);
+  expect(await resumeDeviceClear({ post, browser })).toBe("cleared");
   expect(post.mock.calls.map(([path]) => path)).toEqual(["/auth/device-clear", "/auth/device-clear", "/auth/device-clear/done"]);
   expect(browser.deleted).toContain("equinesync_protected_recovery_v1");
   expect(window.localStorage.getItem(PROOF_KEY)).toBeNull();
@@ -86,14 +86,14 @@ test("with no answer the device keeps its proof and asks again at the next start
   expect(window.localStorage.getItem("equine_write_queue_v1")).not.toBeNull();   // nothing cleared on no answer
 
   const post = jest.fn(async (path) => answered(path === "/auth/device-clear" ? { clear: true } : { ok: true }));
-  expect(await resumeDeviceClear({ post, browser: fakeBrowser() })).toBe(true);
+  expect(await resumeDeviceClear({ post, browser: fakeBrowser() })).toBe("cleared");
   expect(window.localStorage.length).toBe(0);
 });
 
 test("cleared but unconfirmed for want of an answer: the confirmation is sent at the next start", async () => {
   keep();
   const post = jest.fn(async (path) => { if (path === "/auth/device-clear") return answered({ clear: true }); throw noAnswer(); });
-  expect(await answerLostDevice("refresh-lost", { post, browser: fakeBrowser() })).toBe(true);
+  expect(await answerLostDevice("refresh-lost", { post, browser: fakeBrowser() })).toBe("cleared");
   expect(window.localStorage.getItem("equine_write_queue_v1")).toBeNull();
   expect(window.localStorage.getItem(PROOF_KEY)).toBe("refresh-lost");
   const again = jest.fn(async (path) => answered(path === "/auth/device-clear" ? { clear: true } : { ok: true }));
@@ -112,6 +112,14 @@ test("a server fault or a rate limit is asked again; any other refusal is an ans
   expect(await resumeDeviceClear({ post: async () => { throw refused(422); }, browser: fakeBrowser() })).toBe(false);
   expect(window.localStorage.getItem(PROOF_KEY)).toBeNull();
   expect(await resumeDeviceClear({ post: jest.fn(), browser: fakeBrowser() })).toBe(false);   // nothing kept, nothing asked
+});
+
+test("a sign-in ends a kept question, so a later yes can't clear the next person's work", async () => {
+  window.localStorage.setItem(PROOF_KEY, "refresh-lost");
+  forgetLostDeviceQuestion();
+  const post = jest.fn();
+  expect(await resumeDeviceClear({ post, browser: fakeBrowser() })).toBe(false);
+  expect(post).not.toHaveBeenCalled();
 });
 
 test("clearing a browser without IndexedDB or caches still clears its storage", async () => {

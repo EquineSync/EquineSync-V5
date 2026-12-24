@@ -55,8 +55,9 @@ const askAgain = (error) => !error?.response || error.response.status === 429 ||
 const keepProof = (browser, raw) => { try { browser.localStorage?.setItem(PROOF_KEY, raw); } catch { /* not kept */ } };
 const dropProof = (browser) => { try { browser.localStorage?.removeItem(PROOF_KEY); } catch { /* storage unavailable */ } };
 
-// `post(path, body)` sends without this device's session (it has just been refused). Answers whether this device
-// was reported lost and cleared.
+// `post(path, body)` sends without this device's session (it has just been refused). Answers false when this device
+// was not reported lost (or the question is still open), "cleared" when every store is gone and the clearing was
+// sent to be confirmed, and "incomplete" when it was asked but something could not be cleared.
 export const answerLostDevice = async (refreshToken, { post, browser = host() }) => {
   if (!refreshToken || !post) return false;
   let asked;
@@ -69,14 +70,18 @@ export const answerLostDevice = async (refreshToken, { post, browser = host() })
   if (!asked?.clear) { dropProof(browser); return false; }
   const complete = await clearThisDevice(browser);
   // Clearing removed any kept proof with the rest; it is kept again until the confirmation is sent.
-  if (!complete) { keepProof(browser, refreshToken); return true; }
+  if (!complete) { keepProof(browser, refreshToken); return "incomplete"; }
   try {
     await post("/auth/device-clear/done", { refresh_token: refreshToken });
   } catch (error) {
     if (askAgain(error)) keepProof(browser, refreshToken);
   }
-  return true;
+  return "cleared";
 };
+
+// A sign-in on this device ends any question it kept: the device is in someone's hands again, and a later yes would
+// clear their work. Its report then stays "not cleared yet" on the owner's screen, which is true.
+export const forgetLostDeviceQuestion = (browser = host()) => dropProof(browser);
 
 export const resumeDeviceClear = async ({ post, browser = host() }) => {
   let proof = null;
