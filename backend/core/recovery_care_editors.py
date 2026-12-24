@@ -16,7 +16,11 @@ FORMS = {
     "plan_change": {"section", "field", "value", "reason", "effective", "notify"},
     "miss": {"reason", "action"},
     "emergency": {"authorized", "max_amount", "call_owner_first", "conditions", "preferred_vet", "preferred_vet_phone", "notes", "clause_applies",
-                  "approved_vets", "excluded_vets"},   # #1588, read only while CARE_EMERGENCY_VET_LISTS_ENABLED is on
+                  "approved_vets", "excluded_vets",   # #1588, read only while CARE_EMERGENCY_VET_LISTS_ENABLED is on
+                  # #1588: the procedure approvals, read only while CARE_EMERGENCY_PROCEDURES_ENABLED is on
+                  "approvers", "surgery_or_referral", "referral_hospital", "transport", "insurance", "alternate_contact",
+                  "euthanasia_if_unreachable", "drug_reactions", "euthanasia_wait_minutes", "aftercare_plan",
+                  "other_instructions"},
     "correction": {"field", "value", "reason", "evidence"},
     "reconcile": {"sourceId", "reason"},
     "passport": {"passport_number", "registry_name", "microchip_number", "issued_by", "document_url", "notes"},

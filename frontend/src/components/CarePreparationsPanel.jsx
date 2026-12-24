@@ -10,9 +10,9 @@ const KINDS = { hay: "Hay", feed: "Feed", supplement: "Supplement", water: "Wate
 const OUTCOMES = { prepared: "Prepared", partial: "Partly prepared", not_prepared: "Not prepared" };
 const CHECKS = { pass: "Passed", fail: "Failed", not_applicable: "Not applicable" };
 
-const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
-const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-sm text-equine-inkMuted";
-const card = "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
+const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-inkMuted/10 px-4 py-2 rounded disabled:opacity-40";
+const input = "w-full rounded bg-equine-black/40 border border-equine-inkMuted/20 p-2 text-sm text-equine-inkMuted";
+const card = "rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4";
 
 const errorText = (e, fallback) => {
   const detail = e?.response?.data?.detail;
@@ -175,7 +175,7 @@ export default function CarePreparationsPanel({ horseId, role, merged = false })
             <ul className="grid gap-2">
               {state.rows.map((p) => (
                 <li key={p.id} className={`${card} grid gap-1 text-sm text-equine-inkMuted`} data-testid={`care-prep-${p.id}`}>
-                  <div className="text-equine-silver">{OUTCOMES[p.outcome] || p.outcome} · {fmtDateTime(p.prepared_at)} · {p.prepared_by_name || "A team member"}</div>
+                  <div className="text-equine-inkMuted">{OUTCOMES[p.outcome] || p.outcome} · {fmtDateTime(p.prepared_at)} · {p.prepared_by_name || "A team member"}</div>
                   {(p.items || []).map((i, j) => <div key={j}>{itemWords(i)}</div>)}
                   {(p.checklist || []).map((c, j) => <div key={`c${j}`}>Check: {c.item}, {CHECKS[c.result] || c.result}</div>)}
                   {p.reason ? <div>Why: {p.reason}</div> : null}

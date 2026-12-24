@@ -74,12 +74,20 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def consent_time(now: Optional[datetime] = None) -> str:
+    return (now or _now()).astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
 def _reference_line(ref: str) -> str:
     return f"Reference: {ref}"
 
 
 def _note(lead: Dict[str, Any], ref: str) -> str:
-    lines = ["These details were typed on the website and have not been verified.", "",
+    # A lead held before these were kept has none of them: its form showed the first wording.
+    lines = ["These details were typed on the website and have not been verified.",
+             f"Consent: yes, {lead.get('consent_at') or 'time not recorded'}, "
+             f"consent wording {lead.get('consent_version') or '1'}",
+             f"Source: website lead form, page {lead.get('source_page') or 'not recorded'}", "",
              f"Name: {lead.get('name')}", f"Role: {lead.get('role') or 'not given'}"]
     for label, key in (("Barn or business", "barn_name"), ("Horses", "horse_count"), ("Phone", "phone")):
         if lead.get(key) not in (None, ""):

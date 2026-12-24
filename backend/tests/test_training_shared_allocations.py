@@ -24,12 +24,12 @@ DOWNSTREAM = (
 CASES = {
     "days": (
         {ADA: {"start_date": START, "end_date": END}, OZ: {"start_date": END, "end_date": END}},
-        {ADA: 6668, OZ: 3333}, [ADA],
+        {ADA: 6667, OZ: 3334}, [OZ],
     ),
     "fixed": ({ADA: {"cents": 5500}, OZ: {"cents": 4501}}, {ADA: 5500, OZ: 4501}, []),
     "percentages": (
         {ADA: {"basis_points": 2500}, OZ: {"basis_points": 7500}},
-        {ADA: 2501, OZ: 7500}, [ADA],
+        {ADA: 2500, OZ: 7501}, [OZ],
     ),
 }
 
@@ -51,7 +51,7 @@ def winter_show(client, db, on, monkeypatch):
         "scope_reference": f"training_event:{event['id']}", "policy_version": "event-signup-v1",
         "status": "granted", "effective_at": "2026-01-01T00:00:00+00:00", "expires_at": None, "revoked_at": None,
     })
-    # Oz enters first. The remaining cent still goes to the first stable rider ID.
+    # Oz enters first. Entry order never decides the remaining cent: the largest remainder does, then stable rider ID.
     for seq, (rider, horse, division) in enumerate(((OZ, None, 0), (ADA, "h1", 0), (ADA, "h2", 1), (TIA, "h3", 0))):
         ok(client.post(path + "/entries", headers=h(), json={
             "request_id": f"split-entry-{seq}", "intent": "enter", "rider_id": rider, "horse_id": horse,
@@ -108,7 +108,7 @@ def reopen(client, event, receipt):
 
 def assert_split(shown, body, cents, remainder, roster):
     assert {key: shown[key] for key in body} == body
-    assert shown["rounding_rule"] == ("exact_cents" if body["method"] == "fixed" else "floor_then_rider_id")
+    assert shown["rounding_rule"] == ("exact_cents" if body["method"] == "fixed" else "largest_remainder_then_rider_id")
     assert shown["remainder_recipients"] == remainder
     assert sum(row["cents"] for row in shown["rows"]) == shown["total_cents"] == sum(cents.values())
     assert len(shown["rows"]) == len(cents)
@@ -165,11 +165,12 @@ def test_tc_winter_show_previews_all_methods_with_exact_cents_and_no_writes(clie
     }
     before = database_rows(db)
     body = preview_body()
-    assert_split(preview(client, winter_show, body), body, CASES["days"][1], [ADA], roster)
+    assert_split(preview(client, winter_show, body), body, CASES["days"][1], CASES["days"][2], roster)
     assert database_rows(db) == before
 
     # Put a zero-weight rider first while two positive parties leave a cent.
-    # This catches a rounder that distributes to all rider IDs, including zero.
+    # This catches a rounder that distributes to all rider IDs, including zero. With largest remainder the cent goes to
+    # Oz (remainder 6667 of 10000) ahead of curious (3333); floor-then-rider-ID would have given it to curious.
     curious = "r_curious"
     ok(client.post(f"{ROOT}/{winter_show['id']}/entries", headers=h(), json={
         "request_id": "split-zero-weight-control", "intent": "enter", "rider_id": curious,
@@ -179,10 +180,31 @@ def test_tc_winter_show_previews_all_methods_with_exact_cents_and_no_writes(clie
         ADA: {"basis_points": 0}, OZ: {"basis_points": 6667}, curious: {"basis_points": 3333},
     })
     before = database_rows(db)
-    assert_split(preview(client, winter_show, body), body, {ADA: 0, curious: 3334, OZ: 6667},
-                 [curious], active_entries(db, winter_show))
+    assert_split(preview(client, winter_show, body), body, {ADA: 0, curious: 3333, OZ: 6668},
+                 [OZ], active_entries(db, winter_show))
     assert database_rows(db) == before
 
+
+
+@pytest.mark.parametrize("weights,cents,recipients", [
+    # Largest remainder, not rider ID: r_b's 6000 beats r_a's 3000 (floor-then-rider-ID gave the cent to r_a).
+    ({"r_c": 7000, "r_a": 1000, "r_b": 2000}, {"r_a": 0, "r_b": 1, "r_c": 2}, ["r_b"]),
+    # Two cents left: r_c (6668) first, then r_a and r_b tie at 6666 and stable rider ID takes r_a, whatever the input
+    # order (floor-then-rider-ID gave them to r_a and r_b).
+    ({"r_c": 3334, "r_b": 3333, "r_a": 3333}, {"r_a": 1, "r_b": 0, "r_c": 1}, ["r_a", "r_c"]),
+    # A tie alone: stable rider ID. A zero weight never gets a cent.
+    ({"r_c": 5000, "r_b": 5000, "r_a": 0}, {"r_a": 0, "r_b": 1, "r_c": 0}, ["r_b"]),
+])
+def test_ff36_r002_left_cents_go_to_the_largest_remainders_then_stable_rider_id(weights, cents, recipients):
+    from core.training_shared_allocations import calculate
+
+    total = sum(cents.values())
+    body = {"line_id": LINE, "label": "Shared hauling", "currency": "USD", "total_cents": total, "method": "percentages",
+            "inputs": {rid: {"basis_points": value} for rid, value in weights.items()}}
+    got = calculate(body, {"start_date": START, "end_date": END}, [{"rider_id": rid} for rid in weights])
+    assert {row["rider_id"]: row["cents"] for row in got["rows"]} == cents
+    assert got["remainder_recipients"] == recipients
+    assert got["rounding_rule"] == "largest_remainder_then_rider_id"
 
 def test_tc_approval_retry_impact_and_withdrawals_preserve_v1_then_link_v2(client, db, winter_show):
     roster = active_entries(db, winter_show)
@@ -200,7 +222,7 @@ def test_tc_approval_retry_impact_and_withdrawals_preserve_v1_then_link_v2(clien
     assert receipt["approved_by_user_id"] == "trainer_tc" and receipt["request_id"] == command["request_id"]
     stamp = datetime.fromisoformat(receipt["approved_at"])
     assert stamp.utcoffset() is not None
-    assert_split(receipt, body, CASES["days"][1], [ADA], roster)
+    assert_split(receipt, body, CASES["days"][1], CASES["days"][2], roster)
     stored_v1 = db[ALLOCATIONS].find_one({"barn_id": BARN, "event_id": winter_show["id"], "id": receipt["id"]})
     assert stored_v1 is not None and stored_v1["version"] == 1
     for key in ("line_id", "method", "total_cents", "inputs", "rows", "rounding_rule",
@@ -239,7 +261,7 @@ def test_tc_approval_retry_impact_and_withdrawals_preserve_v1_then_link_v2(clien
     assert view["receipt"] == receipt
     disposition, = view["withdrawals"]
     assert {key: disposition[key] for key in ("rider_id", "approved_cents", "status", "entry_id", "entry_version")} == {
-        "rider_id": OZ, "approved_cents": 3333, "status": "unresolved", "entry_id": oz["id"],
+        "rider_id": OZ, "approved_cents": CASES["days"][1][OZ], "status": "unresolved", "entry_id": oz["id"],
         "entry_version": source["version"],
     }
     # The fixture has a real signup consent. It does not cover the hauling line.
@@ -270,7 +292,7 @@ def test_named_withdrawal_beyond_active_page_reviews_complete_queue_and_saved_sp
     body = preview_body()
     approval = approval_body(body, preview(client, event, body), "split-off-page-approval")
     receipt = ok(approve(client, event, approval))
-    assert {row["rider_id"]: row["cents"] for row in receipt["rows"]} == {ADA: 6668, OZ: 3333}
+    assert {row["rider_id"]: row["cents"] for row in receipt["rows"]} == CASES["days"][1]
     template = entries.find_one({**scope, "id": target["id"]}, {"_id": 0})
 
     def row(key, state, division_id, **extra):
@@ -323,7 +345,7 @@ def test_named_withdrawal_beyond_active_page_reviews_complete_queue_and_saved_sp
     assert shown["waitlist"] == [{"division": "Open", "places_freed": 1, "waiting": 2,
                                  "other_requests": 3, "admitted_automatically": 0}]
     assert shown["shared_allocations"] == [{"allocation_id": receipt["id"], "version": 1, "label": body["label"]}]
-    assert shown["shared_allocation_approved_cents"] == {receipt["id"]: 3333}
+    assert shown["shared_allocation_approved_cents"] == {receipt["id"]: CASES["days"][1][OZ]}
     assert database_rows(db) == before
 
     live_waiter = tail[0]
@@ -366,7 +388,7 @@ def test_named_withdrawal_beyond_active_page_reviews_complete_queue_and_saved_sp
     view = reopen(client, event, receipt)
     assert view["receipt"] == receipt
     assert view["withdrawals"] == [{"rider_id": OZ, "entry_id": target["id"], "entry_version": exited["version"],
-                                   "withdrawn_at": exited["updated_at"], "approved_cents": 3333,
+                                   "withdrawn_at": exited["updated_at"], "approved_cents": CASES["days"][1][OZ],
                                    "status": "unresolved", "accepted_term": None}]
     committed = database_rows(db)
     ok(client.post(target_path, headers=h(), json=command))
@@ -420,7 +442,7 @@ def test_legacy_cancelled_event_reads_only_supported_withdrawal_evidence(client,
     read = reopen(client, event, receipt)
     assert read["receipt"] == receipt
     approved, = [row for row in read["receipt"]["rows"] if row["rider_id"] == OZ]
-    assert approved["cents"] == 3333 and approved["entries"] == [{"id": target["id"], "version": target["version"]}]
+    assert approved["cents"] == CASES["days"][1][OZ] and approved["entries"] == [{"id": target["id"], "version": target["version"]}]
     oz_withdrawals = [row for row in read["withdrawals"] if row["rider_id"] == OZ]
     if history == "still-entered":
         assert stored["active"] and stored["state"] == te.ENTERED
@@ -429,7 +451,7 @@ def test_legacy_cancelled_event_reads_only_supported_withdrawal_evidence(client,
     else:
         assert stored["state"] == te.WITHDRAWN and stored["withdrawn_from_state"] == te.ENTERED
         assert oz_withdrawals == [{"rider_id": OZ, "entry_id": target["id"], "entry_version": stored["version"],
-                                  "withdrawn_at": stored["updated_at"], "approved_cents": 3333,
+                                  "withdrawn_at": stored["updated_at"], "approved_cents": CASES["days"][1][OZ],
                                   "status": "unresolved", "accepted_term": None}]
         assert OZ not in read.get("unavailable_entry_history", [])
     assert database_rows(db) == before
@@ -443,7 +465,7 @@ def test_approved_withdrawal_facts_follow_actual_event_participation(client, db,
     original, = [row for row in roster if row["rider_id"] == OZ]
     body = preview_body()
     receipt = ok(approve(client, show, approval_body(body, preview(client, show, body), "split-withdrawal-history")))
-    assert_split(receipt, body, CASES["days"][1], [ADA], roster)
+    assert_split(receipt, body, CASES["days"][1], CASES["days"][2], roster)
     stored = db[ALLOCATIONS].find_one({**scope, "id": receipt["id"]})
     downstream = collection_rows(db, DOWNSTREAM)
     ref = {"allocation_id": receipt["id"], "version": 1, "label": body["label"]}
@@ -466,7 +488,7 @@ def test_approved_withdrawal_facts_follow_actual_event_participation(client, db,
         return {"rider_id": OZ, "entry_id": row["id"], "entry_version": row["version"], "withdrawn_at": row["updated_at"]}
 
     def disposition(fact):
-        return {**fact, "approved_cents": 3333, "status": "unresolved", "accepted_term": None}
+        return {**fact, "approved_cents": CASES["days"][1][OZ], "status": "unresolved", "accepted_term": None}
 
     if journey in {"continuous", "final-exit"}:
         later = enter_oz(show, 1, "split-next-division")
@@ -609,7 +631,7 @@ def test_complete_5000_entry_preview_refuses_approval_after_5001st_entry(client,
     assert len(roster) == 5000
     before = database_rows(db)
     shown = preview(client, winter_show, body)
-    assert_split(shown, body, CASES["days"][1], [ADA], roster)
+    assert_split(shown, body, CASES["days"][1], CASES["days"][2], roster)
     ordinary = estimate(client, winter_show)
     assert {rid: party["total_cents"] for rid, party in ordinary["parties"].items()} == {ADA: 5001, OZ: 5000}
     assert {party["rider_id"]: party["entry_ids"] for party in ordinary["shared_allocation_parties"]} == {
@@ -812,7 +834,7 @@ def test_same_barn_manager_can_edit_training_but_only_trainer_can_use_shared_all
     path = allocation_path(winter_show)
     body = preview_body()
     guest_preview = ok(client.post(path + "/preview", headers=active, json=body))
-    assert_split(guest_preview, body, CASES["days"][1], [ADA], active_entries(db, winter_show))
+    assert_split(guest_preview, body, CASES["days"][1], CASES["days"][2], active_entries(db, winter_show))
     shown = preview(client, winter_show, body)
     command = approval_body(body, shown, "split-trainer-only")
     receipt = ok(approve(client, winter_show, command))
@@ -875,7 +897,7 @@ def test_impact_membership_store_failure_is_retryable(client, db, winter_show, g
         {"allocation_id": receipt["id"], "version": 1, "label": receipt["label"]},
     ]
     if target == "entry":
-        assert recovered["shared_allocation_approved_cents"] == {receipt["id"]: 3333}
+        assert recovered["shared_allocation_approved_cents"] == {receipt["id"]: CASES["days"][1][OZ]}
     assert database_rows(db) == before
     # Capability refusal can log an audit. Keep it outside the read-only snapshot.
     assert client.get(path, headers=home, params=params).status_code == 404

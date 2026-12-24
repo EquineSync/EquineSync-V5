@@ -240,7 +240,8 @@ def test_a_current_instruction_shows_its_own_hay_dates_and_who_set_it(monkeypatc
     assert row["current"] == {
         "version_id": "bind-1-v1", "hay_type": "Orchard", "amount": 3.5, "unit": "lb", "hay": "3.5 lb Orchard",
         "effective_from": _at(days=-1), "effective_until": _at(days=3), "zone": ZONE, "local_time": "06:30",
-        "set_at": _at(days=-9), "set_by": {"id": "manager-1", "name": "Manager 1"}}   # not who described the meal
+        "set_at": _at(days=-9), "set_by": {"id": "manager-1", "name": "Manager 1"},   # not who described the meal
+        "owner_side": None}   # saved before owner notices were kept
     assert row["scheduled"] == row["history"] == []
     assert row["reason"]["code"] == "already_versioned"
 
