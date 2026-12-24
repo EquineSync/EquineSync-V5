@@ -81,14 +81,8 @@
  "components/HealthReviewGrantToggle.jsx": {
   "name": 1
  },
- "components/HorseDocumentsSection.jsx": {
-  "name": 12
- },
  "components/HorseEquipmentLinks.jsx": {
   "name": 1
- },
- "components/HorseIdentityPanel.jsx": {
-  "name": 15
  },
  "components/HorseLedgerAccessPanel.jsx": {
   "white": 3,
@@ -196,9 +190,6 @@
  "components/OwnerDormantProvidersPanel.jsx": {
   "name": 6
  },
- "components/OwnerHandoverPanel.jsx": {
-  "name": 16
- },
  "components/OwnerIncidentsPanel.jsx": {
   "name": 1
  },
@@ -305,9 +296,6 @@
  },
  "components/TrainingProgramRunnersCard.jsx": {
   "name": 1
- },
- "components/TransferContinuity.jsx": {
-  "name": 5
  },
  "components/TurnoutRequestsPanel.jsx": {
   "name": 2
@@ -476,14 +464,8 @@
  "pages/HorseProfile.jsx": {
   "name": 13
  },
- "pages/HorseStays.jsx": {
-  "name": 18
- },
- "pages/HorseTransfers.jsx": {
-  "name": 22
- },
  "pages/Horses.jsx": {
-  "name": 7
+  "name": 1
  },
  "pages/Incidents.jsx": {
   "name": 4
