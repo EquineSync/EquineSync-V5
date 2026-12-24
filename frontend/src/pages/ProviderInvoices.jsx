@@ -11,6 +11,7 @@ import { ProviderCheckoutScope, ProviderPlanLink, showsPlanLink } from "../compo
 import { statusTone } from "../lib/invoices";
 import useDisputes from "../features/disputes/useDisputes";
 import ProviderDisputesSection from "../features/disputes/ProviderDisputes";
+import { useOwnVisits, visitLabel } from "../features/disputes/Remedies";
 
 // Provider invoicing (routes/service_provider_payments.py) with the KYC-3
 // payee choice (FD-2026-09-09-10): a practice member bills either
@@ -36,7 +37,7 @@ export default function ProviderInvoices() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
-  const [form, setForm] = useState({ horse_id: "", due_date: "", notes: "", discount: "", tax_rate: "" });
+  const [form, setForm] = useState({ horse_id: "", visit_id: "", due_date: "", notes: "", discount: "", tax_rate: "" });
   const [lines, setLines] = useState([emptyLine()]);
   const [payee, setPayee] = useState("");
   const [choiceRequired, setChoiceRequired] = useState(false);
@@ -57,6 +58,10 @@ export default function ProviderInvoices() {
   // center's own answer, whatever the other reads do: without the capability the visit list is never asked for, since
   // each refusal writes a denied audit row.
   const [visitAccess, setVisitAccess] = useState({ reading: true });
+  // FF-46-R008: an invoice may name the visit it bills only while the center says invoice_visits is true (the
+  // service_closure switch; the route refuses a visit_id otherwise). False, missing (an older server) or not yet read:
+  // no visit choice, and no visit list is asked for on its account.
+  const [invoiceVisits, setInvoiceVisits] = useState(false);
   const [brandingForm, setBrandingForm] = useState({ business_name: "", tagline: "", footer: "" });
   const [logoUrl, setLogoUrl] = useState(null);
   const [logoBusy, setLogoBusy] = useState(false);
@@ -68,10 +73,10 @@ export default function ProviderInvoices() {
   const brandingEdited = useRef(false);
   const privateForm = useMemo(() => ({ invoice: form, lines, payee, branding: brandingForm, recurring: recForm, actionFor, actionReason, refundCents, logoAttachment }), [form, lines, payee, brandingForm, recForm, actionFor, actionReason, refundCents, logoAttachment]);
   const editor = useFinanceEditor({ adapter: "provider_finance", subjectId: "provider-invoices", form: privateForm,
-    emptyForm: { invoice: { horse_id: "", due_date: "", notes: "", discount: "", tax_rate: "" }, lines: [emptyLine()], payee: "", branding: { business_name: "", tagline: "", footer: "" }, recurring: { horse_id: "", description: "", amount: "", cadence: "monthly", day_of_month: "1", weekday: "monday", start_date: "", due_days: "14" }, actionFor: null, actionReason: "", refundCents: "", logoAttachment: null },
+    emptyForm: { invoice: { horse_id: "", visit_id: "", due_date: "", notes: "", discount: "", tax_rate: "" }, lines: [emptyLine()], payee: "", branding: { business_name: "", tagline: "", footer: "" }, recurring: { horse_id: "", description: "", amount: "", cadence: "monthly", day_of_month: "1", weekday: "monday", start_date: "", due_days: "14" }, actionFor: null, actionReason: "", refundCents: "", logoAttachment: null },
     setForm: value => { setForm(value.invoice); setLines(value.lines); setPayee(value.payee); setBrandingForm(value.branding); setRecForm(value.recurring); setActionFor(value.actionFor); setActionReason(value.actionReason); setRefundCents(value.refundCents); setLogoAttachment(value.logoAttachment); },
     label: "Provider invoicing", retainOnSuccess: () => true, onRestore: () => { restored.current = true; setChoiceRequired(false); },
-    onLock: () => { setHorses([]); setInvoices([]); setPayeeOptions(null); setLogoUrl(null); setRecurring([]); setCenterRead(false); setVisitAccess((was) => ({ ...was, horseIds: null })); }, onSuccess: (result,action) => {if(action==="confirm_logo")setLogoAttachment(null);return load(false);} });
+    onLock: () => { setHorses([]); setInvoices([]); setPayeeOptions(null); setLogoUrl(null); setRecurring([]); setCenterRead(false); setVisitAccess((was) => ({ ...was, horseIds: null })); setInvoiceVisits(false); }, onSuccess: (result,action) => {if(action==="confirm_logo")setLogoAttachment(null);return load(false);} });
   const { capture, requestConfig, setError: setRecoveryError } = editor;
   const privateFiles = usePrivateAttachments({ adapter: "provider_finance", subjectId: "provider-invoices", sourceVersion: "everyday-editor:v1" });
 
@@ -85,6 +90,7 @@ export default function ProviderInvoices() {
           const listed = answer.data?.shared_horses || [];
           if (current()) setVisitAccess({ reading: false, capability: answer.data?.entitlements?.capabilities?.client_notes,
             horseIds: listed.length < 500 ? listed.map((horse) => horse.id) : null });
+          if (current()) setInvoiceVisits(answer.data?.invoice_visits === true);
           return answer;
         }, (err) => {
           if (current()) setVisitAccess((was) => ({ ...was, reading: false }));
@@ -139,6 +145,13 @@ export default function ProviderInvoices() {
   );
   const showPayeeChoice = Boolean(payeeOptions?.practice_accounts_enabled) && (payeeOptions?.practices || []).length > 0;
 
+  // The visits this invoice may name (core/provider_service_closure.link_for_invoice): the provider's own (the list is
+  // theirs), not cancelled, with the invoice's horse on it.
+  const ownVisits = useOwnVisits({ capture, requestConfig }, invoiceVisits ? "invoice" : null, visitAccess);
+  const visitChoices = useMemo(() => (invoiceVisits && ownVisits.ready
+    ? ownVisits.items.filter((visit) => (visit.horse_ids || []).includes(form.horse_id) && visit.status !== "cancelled")
+    : []), [invoiceVisits, ownVisits.ready, ownVisits.items, form.horse_id]);
+
   const subtotal = lines.reduce((sum, l) => sum + (Number(l.amount) || 0), 0);
 
   const setLine = (index, patch) => setLines((current) => current.map((l, i) => (i === index ? { ...l, ...patch } : l)));
@@ -168,12 +181,14 @@ export default function ProviderInvoices() {
         discount: Number(form.discount) || 0,
         tax_rate: Number(form.tax_rate) || 0,
       };
+      // Only a visit still offered: a draft restored from before, or for another horse, names none.
+      if (visitChoices.some((visit) => visit.id === form.visit_id)) body.visit_id = form.visit_id;
       const chosen = payeeBody();
       if (chosen) body.payee = chosen;
       if (!await editor.execute("create", { payload: body })) return;
       toast.success("Invoice recorded. Review the saved invoice for its payee and notification status.");
       setLines([emptyLine()]);
-      setForm((f) => ({ ...f, due_date: "", notes: "", discount: "", tax_rate: "" }));
+      setForm((f) => ({ ...f, visit_id: "", due_date: "", notes: "", discount: "", tax_rate: "" }));
       await load(false);
     } catch (err) {
       const detail = err?.response?.data?.detail;
@@ -323,11 +338,21 @@ export default function ProviderInvoices() {
 
               <label className="block mb-4">
                 <div className="label-eyebrow-muted mb-1.5">Horse</div>
-                <select value={form.horse_id} onChange={(e) => setForm({ ...form, horse_id: e.target.value })} className={fieldClass} data-testid="provider-invoice-horse">
+                <select value={form.horse_id} onChange={(e) => setForm({ ...form, horse_id: e.target.value, visit_id: "" })} className={fieldClass} data-testid="provider-invoice-horse">
                   {horses.length === 0 && <option value="">No horses shared with you yet</option>}
                   {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
                 </select>
               </label>
+
+              {visitChoices.length > 0 && (
+                <label className="block mb-4">
+                  <div className="label-eyebrow-muted mb-1.5">Visit (optional)</div>
+                  <select value={form.visit_id || ""} onChange={(e) => setForm({ ...form, visit_id: e.target.value })} className={fieldClass} data-testid="provider-invoice-visit">
+                    <option value="">No visit</option>
+                    {visitChoices.map((visit) => <option key={visit.id} value={visit.id}>{visitLabel(visit)}</option>)}
+                  </select>
+                </label>
+              )}
 
               <div className="label-eyebrow-muted mb-1.5">Line items</div>
               <div className="space-y-2 mb-3" data-testid="provider-invoice-lines">
