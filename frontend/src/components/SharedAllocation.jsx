@@ -12,6 +12,13 @@ const text = value => typeof value === "string" && value.length > 0;
 const validDate = value => text(value) && Number.isFinite(Date.parse(value));
 const basisPoints = value => /^\d+(?:\.\d{1,2})?$/.test(value) ? eventCents(value) : null;
 
+// FF-36-R002: how the cents left over were given, in the words of the rule the split records. A split approved before
+// largest remainder keeps "floor_then_rider_id" and its own words.
+const REMAINDER_WORDS = {
+  largest_remainder_then_rider_id: "Remaining cent per rider, largest fraction of a cent first, then stable rider ID order",
+  floor_then_rider_id: "Remaining cent per rider in stable rider ID order",
+};
+
 function validSplit(split) {
   if (!split || !Object.hasOwn(labels, split.method) || split.currency !== "USD" ||
       !text(split.line_id) || !text(split.label) || !text(split.preview_version) || !cents(split.total_cents) ||
@@ -85,7 +92,7 @@ function SplitTable({ split, withdrawals = [], unknown = [], parties, contributi
             {term && <p>Term {term.id} · v{term.term_version} · accepted <time dateTime={term.accepted_at}>{term.accepted_at}</time></p>}
           </td></tr>;
       })}</tbody></table>
-    {split.remainder_recipients.length > 0 && <p>Remaining cent per rider in stable rider ID order · {
+    {split.remainder_recipients.length > 0 && <p>{REMAINDER_WORDS[split.rounding_rule] || "Remaining cent per rider"} · {
       split.remainder_recipients.map(id => names.get(id)).join(", ")}</p>}
     <p>Total · {eventMoney(split.total_cents)}</p>
   </>;

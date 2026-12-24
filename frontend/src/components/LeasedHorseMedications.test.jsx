@@ -103,7 +103,7 @@ test('each horse is a heading over its two lists',async()=>{
   show();
   expect(await screen.findByRole('heading',{level:3,name:'Bella'})).toBeInTheDocument();
   expect(await screen.findByRole('heading',{level:4,name:'Medications'})).toBeInTheDocument();
-  expect(await screen.findByRole('heading',{level:4,name:'Medication and supplements given'})).toBeInTheDocument();
+  expect(await screen.findByRole('heading',{level:4,name:'Doses Given'})).toBeInTheDocument();
 });
 
 // The lead's B12 ruling: a rider-role lessee asks for a care change from their leased horse's entry, with the same

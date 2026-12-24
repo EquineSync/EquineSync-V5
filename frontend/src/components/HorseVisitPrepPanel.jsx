@@ -145,7 +145,7 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
       {lists.map((list) => (
         <article key={list.id} className="mt-4 border-t border-equine-hairline pt-3" data-testid={`${testid}-list-${list.id}`}>
           <h3 className="text-equine-ink text-[15px]">
-            {list.template_name || "Visit prep"} · for {fmtDate(list.day)}
+            {list.template_name || "Visit Prep"} · for {fmtDate(list.day)}
           </h3>
           <div className="text-sm text-equine-inkMuted">From {list.professional?.name || "the provider"}</div>
           {closed.has(list.id) ? (

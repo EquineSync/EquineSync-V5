@@ -1119,7 +1119,7 @@ function EquipmentDrawer({ horseId, mode, equipment, onClose, onSaved }) {
 
   return (
     <Drawer open={true}
-            title={mode === "edit" ? "Edit equipment" : "Add equipment"}
+            title={mode === "edit" ? "Edit Equipment" : "Add Equipment"}
             eyebrow="Equipment · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
@@ -1247,7 +1247,7 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
 
   return (
     <Drawer open={true}
-            title={mode === "edit" ? "Edit provider assignment" : "Assign provider"}
+            title={mode === "edit" ? "Edit Provider Assignment" : "Assign Provider"}
             eyebrow="Providers · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
@@ -1583,7 +1583,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
 
       {/* WS-D4: unsent, sending, not-saved and held items for this horse, then the held-for-review list */}
       <PendingWrites kinds={["daily_check", "daily_check_amend"]} horseId={horseId} testid="daily-check-pending" />
-      <SyncConflictsCard horseId={horseId} title="Daily checks held for review" />
+      <SyncConflictsCard horseId={horseId} title="Held for Review" />
 
       {/* Recent list */}
       {checks.length === 0 ? (
@@ -1877,8 +1877,8 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
   return (
     <Drawer
       open={true}
-      eyebrow={isAmend ? "Amend · Daily check" : "New · Daily check"}
-      title={CHECK_TYPE_LABELS[checkType] || "Daily check"}
+      eyebrow={isAmend ? "Amend · Daily Check" : "New · Daily Check"}
+      title={CHECK_TYPE_LABELS[checkType] || "Daily Check"}
       onClose={() => recovery.guardLeave(onClose)} onSave={save} saving={saving} error={error}
       saveLabel={isAmend ? "Save amendment" : "Record check"}
     >
