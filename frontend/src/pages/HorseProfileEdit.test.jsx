@@ -10,7 +10,7 @@ import { api } from "../lib/api";
 let mockUser = { id: "u-1", role: "trainer", barn_id: "barn-a" };
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), patch: jest.fn() }, activeBarn: { get: () => null } }));
-jest.mock("../components/BackLink", () => () => <div data-testid="stub-back" />);
+jest.mock("../components/BackLink", () => ({ fallback }) => <div data-testid="stub-back">{fallback}</div>);
 
 const HORSE = { id: "h-1", name: "Bella", discipline: "Hunter", allergies: ["hay"], insurance: null, status: "active",
   wellness_score: 8, training_goals: "Flying changes" };
@@ -242,4 +242,15 @@ test("the horse page offers the editor by the server's answer where it has one, 
   expect(offersProfileEdit(groom, { id: "h-1", photo: { can_edit: true } })).toBe(true);
   expect(offersProfileEdit(manager, { id: "h-1", lifecycle_state: "merged", photo: { can_edit: true } })).toBe(false);
   expect(offersProfileEdit(manager, null)).toBe(false);
+});
+
+test("Back goes to the owner page for the owner side, else to the horse page, when nothing was recorded", async () => {
+  for (const [role, home] of [["horse_owner", "/owner/horses/h-1"], ["parent", "/owner/horses/h-1"], ["rider", "/owner/horses/h-1"],
+    ["trainer", "/horses/h-1"], ["barn_manager", "/horses/h-1"]]) {
+    mockUser = { id: "u-1", role, barn_id: "barn-a" };
+    const { unmount } = mount();
+    await screen.findByTestId("horse-profile-edit-name");
+    expect(screen.getByTestId("stub-back")).toHaveTextContent(home);
+    unmount();
+  }
 });
