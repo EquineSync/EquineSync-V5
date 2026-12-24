@@ -299,21 +299,21 @@ export default function HealthCareLogs() {
 
   const sheetConfig = {
     farrier: {
-      title: "Add farrier record",
+      title: "Add Farrier Record",
       fields: FARrier_FIELDS,
       endpoint: "/feature-modules/farrier-history/records",
       initialValues: { service_type: "trim", status: "scheduled" },
       testidPrefix: "farrier-history-add",
     },
     meds: {
-      title: "Add medication log",
+      title: "Add Medication Log",
       fields: MED_FIELDS,
       endpoint: "/feature-modules/medication-logs/records",
       initialValues: { status: "administered", administered_at: new Date().toISOString().slice(0, 16) },
       testidPrefix: "medication-log-add",
     },
     injury: {
-      title: "Add injury case",
+      title: "Add Injury Case",
       fields: INJURY_FIELDS,
       endpoint: "/feature-modules/injury-tracking/records",
       initialValues: { severity: "watch", status: "open", observed_at: new Date().toISOString().slice(0, 16) },
