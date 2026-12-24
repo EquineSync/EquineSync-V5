@@ -1115,15 +1115,15 @@ class TaskEngine:
                 new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
             from core.care_hay_change import as_read, settled   # FF-08-R003: one taken off the plan is off it again
             new_status = settled(task, new_status)
-            if hay:   # before its status: until that says so too, the next withdrawal finishes this one
-                await care_hay_fed.tell_withdrawn(self, task, {**canonical, "voided_reason": reason,
-                                                               "voided_by_user_id": user["id"]})
             await self.db.tasks.update_one(
                 {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id, **as_read(task)},
                 {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
             )
             task["status"] = new_status
-            if not hay:
+            if hay:
+                await care_hay_fed.tell_withdrawn(self, task, {**canonical, "voided_reason": reason,
+                                                               "voided_by_user_id": user["id"]})
+            else:
                 await self.emit_event(
                     tenant_id=tenant_id,
                     event_type="task.voided",
