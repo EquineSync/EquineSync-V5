@@ -211,7 +211,8 @@ async def project(db, user, context, row, *, include_replies=True, scan_filter=T
         requested = [item['id'] for item in refs[:50] if isinstance(item, dict) and isinstance(item.get('id'), str)]
         from core import attachment_scan
         # FF-31-R002 PR C (attachment_read_recheck): every file as it stands now. A withheld one shows as a placeholder
-        # with no filename; a file that isn't readable yet is left out, as PR B leaves it.
+        # (attachment_scan.placeholder: never its own name, type or size); a file that isn't readable yet is left out,
+        # as PR B leaves it.
         recheck = scan_filter and attachment_scan.recheck_enabled()
         scan = attachment_scan.clean_clause() if scan_filter and not recheck else {}
         assets = await db.message_attachments.find({'id': {'$in': requested}, 'message_id': row['id'], 'barn_id': context['barn_id'], 'status': 'uploaded', **scan}, {'_id': 0, 'id': 1, 'filename': 1, 'mime_type': 1, 'byte_size': 1, 'scan_state': 1, 'scan_legacy': 1, 'withheld': 1, 'scan_result.evidence.bound': 1}).to_list(None if recheck else 50)
