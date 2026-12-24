@@ -6,6 +6,9 @@ purchase's ``lesson_credit_events``, and reopening that lesson marks the entry `
 lesson's own start time, read only from the purchase's barn, because ``completed_at`` is when the lesson was marked
 delivered, which a trainer may have corrected or recorded later.
 
+Each purchase also lists ``credit_removals``: credits its trainer removed, with the reason the buyer reads
+(FF-14-R007 b, core/package_credit_removal).
+
 Shown while TRAINING_FEATURES names ``packages``. Read only. A failed read raises, so no list shows a history with
 lessons missing from it.
 """
@@ -30,7 +33,7 @@ async def with_credit_uses(db, rows: List[Dict[str, Any]], *, zones: bool = Fals
     ``barn_timezone``, for a list that spans barns (a trainer's)."""
     if not on():
         return rows
-    from core import barn_clock
+    from core import barn_clock, package_credit_removal
     wanted: Dict[Optional[str], set] = {}
     for row in rows:
         for entry in _entries(row):
@@ -50,5 +53,5 @@ async def with_credit_uses(db, rows: List[Dict[str, Any]], *, zones: bool = Fals
                  "used_at": e.get("completed_at"), "returned": e.get("restored") is True,
                  "returned_at": e.get("restored_at") if e.get("restored") is True else None} for e in _entries(row)]
         uses.sort(key=lambda use: str(use["used_at"] or ""))
-        out.append({**row, "credit_uses": uses, **({"barn_timezone": names[row.get("barn_id")]} if zones else {})})
+        out.append({**row, "credit_uses": uses, "credit_removals": package_credit_removal.removals(row), **({"barn_timezone": names[row.get("barn_id")]} if zones else {})})
     return out

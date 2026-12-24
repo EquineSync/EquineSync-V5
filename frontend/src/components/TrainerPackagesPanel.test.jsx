@@ -422,3 +422,98 @@ test("each purchase opens its credit history on the purchase's barn clock", asyn
   expect(within(history).getAllByRole("listitem").map((item) => item.textContent)).toEqual(uses.map((use) => creditLine(use, "America/Denver")));
   expect(screen.queryByTestId("trainer-package-sale-history-tpp_none")).toBeNull();
 });
+
+describe("FF-14-R007 (b) removing unused credits", () => {
+  const sale = (changes = {}) => ({ id: "tpp_r", package_name: "Ten Lessons", price: 1, status: "active", lesson_credits_total: 10,
+    lesson_credits_remaining: 4, credit_uses: [], credit_removals: [], ...changes });
+  let sales;
+  beforeEach(() => {
+    sales = [sale()];
+    api.get.mockImplementation((url) => {
+      if (url.startsWith("/editor-sources/")) return Promise.resolve({ data: { source_version: "source-v1" } });
+      if (url === "/trainer/packages") return Promise.resolve({ data: [legacyPkg] });
+      if (url === "/trainer/package-purchases") return Promise.resolve({ data: sales });
+      return Promise.resolve({ data: [] });
+    });
+  });
+  const reads = () => api.get.mock.calls.filter(([url]) => url === "/trainer/package-purchases").length;
+  const open = async () => {
+    render(<TrainerPackagesPanel />);
+    await userEvent.click(await screen.findByRole("button", { name: "Remove Credits from Ten Lessons" }));
+    return within(screen.getByTestId("trainer-package-remove-sheet-tpp_r"));
+  };
+  const fill = async (sheet, credits = "2", reason = "Missed lesson on 2 December") => {
+    await userEvent.clear(sheet.getByLabelText("Credits to remove"));
+    await userEvent.type(sheet.getByLabelText("Credits to remove"), credits);
+    await userEvent.type(sheet.getByLabelText("Reason the buyer will read"), reason);
+    await userEvent.click(sheet.getByLabelText("I understand these credits can’t be refunded or given back."));
+  };
+
+  test("the trainer removes credits with a reason, against the balance they read, once", async () => {
+    const sheet = await open();
+    expect(sheet.getByText(/has 4 credits left/)).toBeVisible();
+    expect(sheet.getByText(/gone for good: they can’t be refunded or given back/)).toBeVisible();
+    await userEvent.type(sheet.getByLabelText("Reason the buyer will read"), "Missed lesson");
+    expect(sheet.getByRole("button", { name: "Remove Credits" })).toBeDisabled();  // not until it's understood
+    await userEvent.clear(sheet.getByLabelText("Reason the buyer will read"));
+    await fill(sheet);
+    api.post.mockImplementation(async (url, body) => {
+      sales = [sale({ lesson_credits_remaining: 2 })];
+      return { data: { credits_removed: body.credits, lesson_credits_remaining: 2 } };
+    });
+    const before = reads();
+    await userEvent.click(sheet.getByRole("button", { name: "Remove Credits" }));
+    await waitFor(() => expect(screen.queryByTestId("trainer-package-remove-sheet-tpp_r")).toBeNull());
+    expect(api.post).toHaveBeenCalledTimes(1);
+    const [path, body, config] = api.post.mock.calls[0];
+    expect(path).toBe("/trainer/package-purchases/tpp_r/remove-credits");
+    expect(body).toEqual({ request_id: expect.stringMatching(/^.{8,128}$/), credits: 2, reason: "Missed lesson on 2 December", remaining_seen: 4 });
+    expect(config).toMatchObject({ _expectedUser: "author", _expectedBarn: "barn" });
+    expect(toast.success).toHaveBeenCalledWith("2 credits removed");
+    await waitFor(() => expect(reads()).toBe(before + 1));
+  });
+
+  test.each([["0"], ["5"], ["1.5"], ["two"]])("a count of %s, outside what is left, is never sent", async (credits) => {
+    const sheet = await open();
+    await fill(sheet, credits);
+    expect(sheet.getByRole("button", { name: "Remove Credits" })).toBeDisabled();
+  });
+
+  test("a lost answer is checked with the same request, and a refusal then never says nothing was removed", async () => {
+    const sheet = await open();
+    await fill(sheet);
+    api.post.mockRejectedValueOnce(new Error("Network Error"));
+    await userEvent.click(sheet.getByRole("button", { name: "Remove Credits" }));
+    expect(await sheet.findByRole("alert")).toHaveTextContent("We couldn’t confirm this removal. Check again. It won’t be removed twice.");
+    expect(sheet.queryByRole("button", { name: "Cancel" })).toBeNull();
+    api.post.mockRejectedValueOnce({ response: { status: 403, data: { detail: "Not your purchase." } } });
+    await userEvent.click(sheet.getByRole("button", { name: "Check Again" }));
+    expect(await sheet.findByRole("alert")).toHaveTextContent("We couldn’t confirm whether credits were removed. Check the purchase before you try again.");
+    expect(api.post.mock.calls[1]).toEqual(api.post.mock.calls[0]);
+    expect(screen.queryByText(/No credits were removed|Not your purchase/)).toBeNull();
+  });
+
+  test("a refusal shows the server's words and reads the purchases again", async () => {
+    const sheet = await open();
+    await fill(sheet);
+    const before = reads();
+    api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "package_credits_booked", effect: "not_recorded",
+      message: "Booked lessons will use 3 credits from this purchase. You can remove up to 1." } } } });
+    await userEvent.click(sheet.getByRole("button", { name: "Remove Credits" }));
+    expect(await sheet.findByRole("alert")).toHaveTextContent("You can remove up to 1.");
+    await waitFor(() => expect(reads()).toBe(before + 1));
+    expect(sheet.getByRole("button", { name: "Remove Credits" })).toBeInTheDocument();
+  });
+
+  test.each([
+    ["an older server that lists no removals", { credit_removals: undefined }],
+    ["a purchase on hold", { financial_projection: { hold: "A financial action needs confirmation." } }],
+    ["a purchase with no credits left", { lesson_credits_remaining: 0, status: "depleted" }],
+    ["a pending purchase", { status: "pending" }],
+  ])("%s offers no removal", async (_name, changes) => {
+    sales = [sale(changes)];
+    render(<TrainerPackagesPanel />);
+    expect(await screen.findByTestId("trainer-package-sale-tpp_r")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /Remove Credits/ })).toBeNull();
+  });
+});

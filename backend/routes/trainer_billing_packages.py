@@ -299,6 +299,15 @@ class CreditSettingsIn(BaseModel):
     spend_scope: str = Field(..., min_length=1, max_length=40)
 
 
+class RemoveCreditsIn(BaseModel):
+    """FF-14-R007 (b): remove lesson credits no lesson used (core/package_credit_removal). ``remaining_seen`` is the
+    balance the trainer read, so a change since is refused rather than removed against."""
+    request_id: str = Field(..., min_length=8, max_length=128)
+    credits: int = Field(..., gt=0)
+    reason: str = Field(..., min_length=1, max_length=500)
+    remaining_seen: int = Field(..., ge=0)
+
+
 class PurchaseRefundIn(BaseModel):
     """Terms 4.1: the trainer's own cancellation policy decides whether and how
     much of their proceeds go back; Option C decides the fee. `lesson_credits`
@@ -994,6 +1003,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(length=len(ids) or 1) if ids else []
         names = {r["id"]: r.get("full_name") for r in rows}
         return [{**w, name_key: names.get(w.get(key))} for w in wallets]
+
+    @router.post("/trainer/package-purchases/{purchase_id}/remove-credits")
+    async def remove_credits(purchase_id: str, body: RemoveCreditsIn, request: Request, user=Depends(get_current_user)):
+        """FF-14-R007 (b): the purchase's own trainer removes credits, with a reason the buyer reads. Not refundable after."""
+        _require_trainer(user)
+        from core import package_credit_removal as removal
+        result = await removal.remove(db, user, purchase_id, request_id=body.request_id, credits=body.credits,
+                                      reason=body.reason, remaining_seen=body.remaining_seen)
+        if result.pop("fresh"):
+            await audit.record(
+                action="trainer_package.credits_removed", user=user, request=request,
+                resource_type="trainer_package_purchase", resource_id=purchase_id,
+                metadata={"credits": result["credits_removed"], "remaining_before": result["remaining_before"],
+                          "remaining_after": result["remaining_after"], "correction_id": result["correction_id"]},
+                _db=db,
+            )
+        return result
 
     @router.get("/trainer/credit-wallets")
     async def trainer_credit_wallets(user=Depends(get_current_user)):

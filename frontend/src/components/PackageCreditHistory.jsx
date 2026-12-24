@@ -3,6 +3,8 @@
  * reopened. Both purchase lists send `credit_uses` while TRAINING_FEATURES names packages
  * (core/package_credit_history.py). Without it, or with an answer this screen can't read, nothing is shown, so a
  * partial history is never taken for the whole of it.
+ * FF-14-R007 (b): `credit_removals` lists credits the trainer removed, each with the reason the buyer reads. An older
+ * server sends none; a list this screen can't read hides the whole history, as above.
  */
 import React, { useId, useState } from "react";
 import { barnTime } from "../lib/barnTime";
@@ -14,6 +16,14 @@ const isUse = (use) => Boolean(use) && typeof use === "object" && text(use.lesso
 
 export function validCreditUses(uses) {
   return Array.isArray(uses) && uses.every(isUse);
+}
+
+const count = (value) => Number.isSafeInteger(value) && value >= 0;
+const isRemoval = (r) => Boolean(r) && typeof r === "object" && Number.isSafeInteger(r.credits) && r.credits > 0
+  && text(r.reason) && text(r.at) && count(r.remaining_before) && count(r.remaining_after);
+
+export function removalLine(removal, zone) {
+  return `${removal.credits} credit${removal.credits === 1 ? "" : "s"} removed by the trainer ${barnTime(removal.at, zone)}: ${removal.reason.trim()}`;
 }
 
 // The lesson's own start time when the server could read it from the purchase's barn; otherwise the time the lesson
@@ -30,17 +40,24 @@ export default function PackageCreditHistory({ purchase, testId, className = "" 
   const [open, setOpen] = useState(false);
   const listId = useId();
   const uses = purchase?.credit_uses;
-  if (!validCreditUses(uses) || uses.length === 0) return null;
+  const removals = purchase?.credit_removals === undefined ? [] : purchase.credit_removals;
+  if (!validCreditUses(uses) || !Array.isArray(removals) || !removals.every(isRemoval)) return null;
+  if (uses.length === 0 && removals.length === 0) return null;
   const returned = uses.filter((use) => use.returned).length;
   const spent = uses.length - returned;
+  const removed = removals.reduce((sum, r) => sum + r.credits, 0);
+  // One list in time order: a use by when its lesson was marked delivered, a removal by when it was made.
+  const lines = [...uses.map((use, i) => ({ at: use.used_at || "", key: `use-${use.lesson_id}-${i}`, text: creditLine(use, purchase.barn_timezone) })),
+    ...removals.map((r, i) => ({ at: r.at, key: `removed-${i}`, text: removalLine(r, purchase.barn_timezone) }))]
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
   return (
     <div className={`mt-1 text-sm ${className}`.trim()} data-testid={testId}>
       <button type="button" aria-expanded={open} aria-controls={listId} onClick={() => setOpen((shown) => !shown)}
         className="text-[color:var(--es-text)] underline underline-offset-2">Credit History</button>
-      <span className="text-equine-inkMuted"> · {spent} credit{spent === 1 ? "" : "s"} used{returned ? `, ${returned} returned` : ""}</span>
+      <span className="text-equine-inkMuted"> · {spent} credit{spent === 1 ? "" : "s"} used{returned ? `, ${returned} returned` : ""}{removed ? `, ${removed} removed` : ""}</span>
       {open && (
         <ul id={listId} className="mt-1 space-y-0.5 text-equine-inkMuted">
-          {uses.map((use, index) => <li key={`${use.lesson_id}-${index}`}>{creditLine(use, purchase.barn_timezone)}</li>)}
+          {lines.map((line) => <li key={line.key}>{line.text}</li>)}
         </ul>
       )}
     </div>
