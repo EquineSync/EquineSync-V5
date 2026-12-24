@@ -40,6 +40,9 @@ FREE_PERIOD = "free_period"
 # names a plan (core/billing_provisioning.plan_name). Off, every plan is named as before. The Stripe products are
 # renamed by hand before it is switched on; nothing here calls Stripe.
 PLAN_NAMES = "plan_names"
+# FF-33-R004 PR 1 (Q10 on #1670): a provider invoice whose payee account changed since it was issued is refused at
+# checkout until it is reissued, as trainer agreements are (core/provider_payee.account_changed_since_issue).
+PAYEE_CONTINUITY = "payee_continuity"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
