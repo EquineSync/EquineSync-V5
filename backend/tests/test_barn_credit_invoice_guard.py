@@ -55,6 +55,30 @@ def test_an_invoice_the_guard_allows_reads_true_and_the_guards_keys_go_nowhere(m
     asyncio.run(scenario(run, monkeypatch))
 
 
+def test_the_guard_is_given_a_copy_of_the_invoice_each_time(monkeypatch):
+    """The lead's condition: on an allowed answer the guard writes its scope reference and state token onto the
+    document it is given, so the read hands it a fresh copy for each control, never the invoice it read."""
+    async def run(c, db, actors, holder):
+        import routes.financial_reconciliation as reconciliation
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        await _student_invoice(db, "adult", "adult", "1998-06-01")
+        copied = []
+        real = reconciliation.deepcopy
+
+        def spy(value, *args):
+            out = real(value, *args)
+            if isinstance(value, dict) and value.get("id") == "invoice":
+                copied.append(out)
+            return out
+        monkeypatch.setattr(reconciliation, "deepcopy", spy)
+        holder["actor"] = actors["facility"]
+        read = await c.get(READ)
+        assert read.status_code == 200, read.text
+        assert len(copied) == 2 and copied[0] is not copied[1]   # one fresh copy per control
+        assert GUARD_KEYS <= set(copied[0])   # the guard wrote onto the copy it was given
+    asyncio.run(scenario(run, monkeypatch))
+
+
 def test_a_minors_invoice_without_consent_reads_false_and_no_denial_is_audited(monkeypatch):
     async def run(c, db, actors, holder):
         from routes import billing as billing_routes

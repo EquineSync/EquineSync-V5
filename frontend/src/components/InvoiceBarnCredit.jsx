@@ -15,7 +15,9 @@
  * - POST /invoices/{id}/barn-credit-transfers: asks the payer to move some of their credit to another adult at the
  *   barn, chosen from GET /billing/responsibility-candidates. Nothing moves unless the payer accepts, on My Bills.
  * Amounts are typed in dollars and sent as exact cents through the invoice editor's own parse (usdCents). Each write
- * carries a request id kept until its fields change, so sending it again after a lost answer never does it twice.
+ * carries a request id. It is kept while the answer is uncertain (none came back, the server failed, or a 409 asks for
+ * the same request again), so sending it again never does it twice, and the panel reads the credit again meanwhile; a
+ * form with such a request stays open to finish it. A definite refusal, or a changed field, makes the next send new.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
@@ -87,6 +89,13 @@ function amountOf(text) {
   return { cents: parsed.cents };
 }
 
+// A failure whose request may still have been done, or may be finished by sending the same request again.
+function uncertain(err) {
+  const code = err?.response?.status;
+  if (!code || code >= 500) return true;
+  return code === 409 && /repeat the same request/i.test(refusalText(err, ""));
+}
+
 const validDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && !Number.isNaN(Date.parse(value))
   && new Date(value).toISOString().slice(0, 10) === value;
 
@@ -101,8 +110,8 @@ function EntryRow({ entry }) {
   );
 }
 
-function Field({ field, value, onChange }) {
-  const common = { className: "input mt-1", value, onChange };
+function Field({ field, value, onChange, inputRef }) {
+  const common = { className: "input mt-1", value, onChange, ref: inputRef };
   return (
     <label className="block text-sm mt-2">{field.label}
       {field.options ? (
@@ -116,13 +125,18 @@ function Field({ field, value, onChange }) {
 }
 
 // One write: its fields, a check before sending, a second click that says what it will do, then the request.
-function CreditForm({ testId, title, confirmLabel, fields, check, words, send, fallback, onDone, onClose, locked, capture }) {
+function CreditForm({ testId, title, confirmLabel, fields, check, words, send, fallback, onDone, onClose, onUncertain,
+                      onPending, locked, capture }) {
   const [values, setValues] = useState(() => Object.fromEntries(fields.map((field) => [field.name, ""])));
   const [step, setStep] = useState("edit");   // "edit" | "confirm"
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const requestId = useRef(newRequestId());
   const gate = useRef(false);
+  const firstField = useRef(null);
+  const sentence = useRef(null);
+  // Each step moves focus to what it shows: the first field to edit, or the sentence to confirm.
+  useEffect(() => { (step === "confirm" ? sentence : firstField).current?.focus(); }, [step]);
   const change = (name) => (event) => {
     requestId.current = newRequestId();   // different fields are a different request
     const next = event.target.value;
@@ -139,11 +153,20 @@ function CreditForm({ testId, title, confirmLabel, fields, check, words, send, f
     const current = capture();
     setBusy(true); setError("");
     try {
-      await send(values, requestId.current);
+      const response = await send(values, requestId.current);
       if (!current()) return;
-      onDone(values);
+      onPending(false);
+      onDone(values, response);
     } catch (err) {
-      if (current()) setError(refusalText(err, fallback));
+      if (!current()) return;
+      setError(refusalText(err, fallback));
+      if (uncertain(err)) {
+        onPending(true);   // keep this form open, and its id, until the request is finished
+        onUncertain();
+      } else {
+        requestId.current = newRequestId();   // that request was refused for good: the next send is a new one
+        onPending(false);
+      }
     } finally {
       if (current()) setBusy(false);
       gate.current = false;
@@ -154,13 +177,14 @@ function CreditForm({ testId, title, confirmLabel, fields, check, words, send, f
       <h4 className="label-eyebrow mb-1">{title}</h4>
       {step === "edit" ? (
         <>
-          {fields.map((field) => <Field key={field.name} field={field} value={values[field.name]} onChange={change(field.name)} />)}
+          {fields.map((field, index) => <Field key={field.name} field={field} value={values[field.name]} onChange={change(field.name)}
+                                               inputRef={index === 0 ? firstField : undefined} />)}
           <button type="button" className="btn-primary mt-2 mr-2" disabled={locked} onClick={proceed}>Continue</button>
           <button type="button" className="btn-secondary mt-2" onClick={onClose}>Cancel</button>
         </>
       ) : (
         <>
-          <p className="text-sm">{words(values)}</p>
+          <p className="text-sm" tabIndex={-1} ref={sentence}>{words(values)}</p>
           <button type="button" className="btn-primary mt-2 mr-2" disabled={busy || locked} onClick={submit}>{confirmLabel}</button>
           <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => { setStep("edit"); setError(""); }}>Back</button>
         </>
@@ -186,8 +210,11 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
   const [state, setState] = useState({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const [open, setOpen] = useState(null);       // "apply" | "transfer" | "overpayment"
+  const [pending, setPending] = useState(false); // the open form's request may still be done; keep it open to finish
   const [message, setMessage] = useState("");
-  const { capture, requestConfig, locked } = useOperationalContext(() => { setState({ status: "loading" }); setOpen(null); setMessage(""); });
+  const { capture, requestConfig, locked } = useOperationalContext(() => {
+    setState({ status: "loading" }); setOpen(null); setPending(false); setMessage("");
+  });
   const reload = useCallback(() => setAttempt((value) => value + 1), []);
   const base = `/invoices/${invoice.id}`;
 
@@ -199,8 +226,9 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
     api.get(`${base}/barn-credit`, requestConfig)
       .then(async ({ data }) => {
         if (!validCredit(data)) throw new Error("Barn credit unavailable");
-        // Propose Transfer needs this read too; refused, the panel stays and the button does not show.
-        const people = data.payer_user_id
+        // Propose Transfer needs this read too, so it is made only when a transfer could be offered; refused, the panel
+        // stays and the button does not show.
+        const people = data.payer_user_id && data.balance_cents > 0 && data.can_propose_transfer === true
           ? await api.get(CANDIDATES, requestConfig).then(({ data: rows }) => (Array.isArray(rows) ? rows : []), () => [])
           : [];
         if (current()) setState({ status: "on", credit: data, people });
@@ -230,17 +258,20 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
   const canApply = balance > 0 && owed > 0;
   // Each guarded control shows only where the read's guard answer is true; where it is false, one line says why.
   const overpaymentFits = owed > 0;
-  const transferFits = balance > 0 && people.length > 0;
   const canOverpay = overpaymentFits && credit.can_record_overpayment === true;
-  const canTransfer = transferFits && credit.can_propose_transfer === true;
+  const canTransfer = balance > 0 && people.length > 0 && credit.can_propose_transfer === true;
   const consent = consentLine(overpaymentFits && credit.can_record_overpayment === false,
-    transferFits && credit.can_propose_transfer === false);
+    balance > 0 && credit.can_propose_transfer === false);
+  // A form whose request may still be done stays open, so the same request can finish it, whatever the panel now shows.
+  const shows = (which, allowed) => open === which && (allowed || pending);
   const heldRefusal = (cents) => (cents > balance ? `The payer's credit with this barn is ${invoiceMoney(balance)}, less than that.` : "");
   const reasonRefusal = (reason) => (reason.trim().length < 3 ? "Enter a reason of at least 3 characters." : "");
   const nameOf = (id) => people.find((person) => person.id === id)?.full_name;
-  const close = () => setOpen(null);
-  const done = (words) => { setOpen(null); setMessage(words); reload(); onChanged?.(); };
-  const shared = { locked, capture, onClose: close };
+  const close = () => { setOpen(null); setPending(false); };
+  const done = (words) => { setOpen(null); setPending(false); setMessage(words); reload(); onChanged?.(); };
+  // An uncertain answer: read the credit as it is now, and let the page read the invoice again.
+  const recheck = () => { reload(); onChanged?.(); };
+  const shared = { locked, capture, onClose: close, onUncertain: recheck, onPending: setPending };
   const start = (which) => () => { setMessage(""); setOpen(which); };
 
   return (
@@ -262,7 +293,7 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
           {canOverpay && <button type="button" className="btn-secondary" disabled={locked} onClick={start("overpayment")}>Record Overpayment</button>}
         </div>
       )}
-      {open === "apply" && canApply && (
+      {shows("apply", canApply) && (
         <CreditForm {...shared} testId="invoice-barn-credit-apply" title="Apply Credit" confirmLabel="Confirm Apply" fields={[AMOUNT, REASON]}
           check={({ amount, reason }) => {
             const { cents, refusal } = amountOf(amount);
@@ -275,7 +306,7 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
           fallback="The credit could not be applied. Try again; the same request is never applied twice."
           onDone={({ amount }) => done(`Applied ${invoiceMoney(amountOf(amount).cents)} of the payer's credit to this invoice.`)} />
       )}
-      {open === "transfer" && canTransfer && (
+      {shows("transfer", canTransfer) && (
         <CreditForm {...shared} testId="invoice-barn-credit-transfer" title="Propose Transfer" confirmLabel="Confirm Proposal"
           fields={[{ name: "recipient", label: "Move to", placeholder: "Choose a person", options: people.map((p) => [p.id, p.full_name]) }, AMOUNT, REASON]}
           check={({ recipient, amount, reason }) => {
@@ -289,7 +320,7 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
           fallback="The proposal could not be sent. Try again; the same request is never sent twice."
           onDone={() => done("Sent to the payer to answer. Nothing moves unless they accept.")} />
       )}
-      {open === "overpayment" && canOverpay && (
+      {shows("overpayment", canOverpay) && (
         <CreditForm {...shared} testId="invoice-barn-credit-overpayment" title="Record Overpayment" confirmLabel="Confirm Payment"
           fields={[{ ...AMOUNT, label: "Amount received ($)" },
             { name: "method", label: "How it was received", placeholder: "Choose how it was received", options: Object.entries(METHODS) },
@@ -304,15 +335,17 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
           }}
           words={({ amount }) => {
             const cents = amountOf(amount).cents;
-            return `Recording ${invoiceMoney(cents)} received: ${invoiceMoney(owed)} pays this invoice, and ${invoiceMoney(cents - owed)} becomes the payer's credit with this barn.`;
+            return `Recording ${invoiceMoney(cents)} received: ${invoiceMoney(owed)} pays this invoice as it stands now, and ${invoiceMoney(cents - owed)} becomes the payer's credit with this barn.`;
           }}
           send={({ amount, method, date, reason, evidence }, requestId) => api.post(`${base}/overpayment`,
             { request_id: requestId, amount_received_cents: amountOf(amount).cents, payment_method: method, received_date: date,
               reason: reason.trim(), evidence_reference: evidence.trim(), confirmed: true }, requestConfig)}
           fallback="The payment could not be recorded. Try again; the same request is never recorded twice."
-          onDone={({ amount }) => {
-            const cents = amountOf(amount).cents;
-            done(`Recorded ${invoiceMoney(cents)} received. ${invoiceMoney(cents - owed)} is now the payer's credit with this barn.`);
+          onDone={({ amount }, response) => {
+            // The server splits the payment by what the invoice owed when it arrived; say the credit it made.
+            const made = response?.data?.credit?.amount_cents;
+            const received = `Recorded ${invoiceMoney(amountOf(amount).cents)} received.`;
+            done(isCents(made) ? `${received} ${invoiceMoney(made)} is now the payer's credit with this barn.` : received);
           }} />
       )}
     </section>
