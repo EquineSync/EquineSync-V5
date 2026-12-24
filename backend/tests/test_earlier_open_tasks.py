@@ -20,6 +20,10 @@ from zoneinfo import ZoneInfo
 import pytest
 
 import task_engine
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from test_community_help import MANAGER, _seeded_db
+from test_community_help import _task as _help_task
 from test_today_informational_prior_days import BARN, HORSE, YESTERDAY, ZONE, _today, world  # noqa: F401
 
 
@@ -119,3 +123,34 @@ def test_the_watch_counts_every_task_as_the_task_engine_reads_it(client, world, 
     upcoming = next((t["id"] for t, state in states if state == "scheduled" and t["scheduled_at"] >= body["as_of"]),
                     None)
     assert (body["next"] or {}).get("id") == upcoming
+
+
+# ---- the capped read's order at the cap (the Care lead's ruling of 24 Dec 2026) -----------------------------------
+
+def _read_holding(rows):
+    """GET /tasks/today as a barn manager, on the in-memory store holding only these tasks, in this order."""
+    db = _seeded_db()
+    db.tasks.rows = [dict(row) for row in rows]
+
+    async def current():
+        return dict(MANAGER)
+    app = FastAPI()
+    app.include_router(task_engine.build_router(db, current), prefix="/api")
+    response = TestClient(app).get("/api/tasks/today")
+    assert response.status_code == 200, response.text[:300]
+    return response.json()
+
+
+def test_two_tasks_at_the_boundary_time_come_back_the_same_each_read(monkeypatch):
+    """The capped read sorts on scheduled_at and then id. So when two open tasks share the time at which the cap falls,
+    neither which one is kept nor the order of those listed depends on the order the database returns them in. The
+    in-memory store returns tied rows in the order it holds them, which each read below changes."""
+    monkeypatch.setattr(task_engine, "EARLIER_DAYS_CAP", 2)
+    newest = _help_task("e-new", "feed", ["horse-1"], hours_ago=71)
+    tied = [_help_task(task_id, "feed", ["horse-1"], hours_ago=72) for task_id in ("e-a", "e-b")]
+    assert tied[0]["scheduled_at"] == tied[1]["scheduled_at"]
+    for held in ([newest, *tied], [newest, *tied[::-1]], [*tied[::-1], newest], [*tied, newest]):
+        body = _read_holding(held)
+        # The second key keeps e-b, the later id, beside the newest; e-a is the one left out.
+        assert [t["id"] for t in body["groups"]["due_now"]] == ["e-b", "e-new"], [t["id"] for t in held]
+        assert body["earlier_days_not_shown"] == 1

@@ -1469,7 +1469,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             earlier = {"$and": [earlier, fence]}
         # G-062: past the cap the newest are kept, listed oldest first as before, and the answer says how many older
         # ones are left out. The count runs only when the list comes back full.
-        overdue_prior = await db.tasks.find(earlier, {"_id": 0}).sort("scheduled_at", -1).to_list(EARLIER_DAYS_CAP)
+        # Then on id, so which of two tasks at the same time falls past the cap doesn't depend on the order the database
+        # returns ties in.
+        overdue_prior = await db.tasks.find(earlier, {"_id": 0}).sort(
+            [("scheduled_at", -1), ("id", -1)]).to_list(EARLIER_DAYS_CAP)
         overdue_prior.reverse()
         earlier_not_shown = 0
         if len(overdue_prior) >= EARLIER_DAYS_CAP:
