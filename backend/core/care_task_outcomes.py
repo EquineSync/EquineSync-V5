@@ -364,6 +364,20 @@ async def _meet_the_hold(db, user: Dict[str, Any], barn_id: str, task_id: str, b
         await cir.require_reviewed(db, user, barn_id, task.get("linked_horse_ids") or [], after, None, task)
 
 
+async def fenced_from_task(db, *, barn_id: str, task_id: str, user: Dict[str, Any]) -> bool:
+    """FD-27 for one task by id, the fence Today's read applies (``horse_scope.fence_clause`` on ``linked_horse_ids``):
+    True when the task names any horse whose owner removed this reader. Both correction routes then answer as for a
+    task id that isn't here, so the answer never confirms that the task exists (#2282). A reader no owner removed is
+    never fenced, and what they read is unchanged."""
+    from core.horse_scope import fence_clause
+    fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
+    if not fence:
+        return False
+    scope = {"id": task_id, "barn_id": barn_id}
+    return bool(await db.tasks.find_one(scope, {"_id": 0, "id": 1})) \
+        and not await db.tasks.find_one({**scope, **fence}, {"_id": 0, "id": 1})
+
+
 async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: str, body: CorrectionIn,
                   is_lead: bool, now: Optional[datetime] = None) -> Dict[str, Any]:
     """Append a correction to one recorded outcome and settle the task's status.
@@ -372,8 +386,8 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
     author and client id, so a retry after any failure resumes the same
     correction instead of losing it."""
     task = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0})
-    if not task:
-        raise HTTPException(404, "Task not found")
+    if not task or await fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):
+        raise HTTPException(404, "Task not found")   # FD-27: a removed reader gets what an unknown id gets
     if task.get("category") in TURNOUT_CATEGORIES | HOOK_CATEGORIES:
         raise HTTPException(409, {"code": "care_correction_not_supported",
                                   "message": "This kind of task keeps its own record. Void the outcome and "

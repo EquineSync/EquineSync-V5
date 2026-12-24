@@ -49,6 +49,9 @@ def build_router(*, db, get_current_user, engine=None) -> APIRouter:
     @router.get("/tasks/{task_id}/outcome-corrections")
     async def list_corrections(task_id: str, user=Depends(get_current_user)):
         barn_scope.require_barn_staff(user, "Barn staff read care outcome corrections")
-        return {"items": await outcomes.history(db, barn_id=resolve_barn_id(user), task_id=task_id)}
+        barn_id = resolve_barn_id(user)
+        if await outcomes.fenced_from_task(db, barn_id=barn_id, task_id=task_id, user=user):
+            return {"items": []}   # FD-27: what a task id that isn't here gets (#2282)
+        return {"items": await outcomes.history(db, barn_id=barn_id, task_id=task_id)}
 
     return router
