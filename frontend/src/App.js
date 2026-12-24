@@ -141,6 +141,9 @@ import ServiceProviderDashboard from "./features/dashboards/ServiceProviderDashb
 import ProviderInvoices from "./pages/ProviderInvoices";
 import ProviderVisits from "./pages/ProviderVisits";
 import ProviderHorses from "./pages/ProviderHorses";
+import ServicePlanList from "./features/servicePlans/ServicePlanList";
+import ServicePlanDetail from "./features/servicePlans/ServicePlanDetail";
+import ServicePlanOffer from "./features/servicePlans/ServicePlanOffer";
 import ProviderRecommendations from "./pages/ProviderRecommendations";
 import ProviderDirectory from "./features/directory/ProviderDirectory";
 
@@ -427,6 +430,13 @@ function App() {
               <Route path="/service-provider/visit-requests" element={permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/horses" element={permit(<ProviderHorses />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/recommendations" element={permit(<ProviderRecommendations />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              {/* FF-46-R006: recurring service plans. The server's notices link to the two lists; a plan's owner side is any
+                  adult owner of the horse whatever their role, so the owner pages are not role-gated (the server scopes them). */}
+              <Route path="/service-provider/service-plans" element={permit(<ServicePlanList side="provider" />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              <Route path="/service-provider/service-plans/new" element={permit(<ServicePlanOffer />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              <Route path="/service-provider/service-plans/:planId" element={permit(<ServicePlanDetail side="provider" />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              <Route path="/me/service-plans" element={<ServicePlanList side="owner" />} />
+              <Route path="/me/service-plans/:planId" element={<ServicePlanDetail side="owner" />} />
               {/* FF-27-R004/R005: the provider directory. GET /directory/providers takes any signed-in person, so the
                   route is not role-gated; the page shows nothing until that route answers (404 while it is switched off). */}
               <Route path="/directory" element={<ProviderDirectory />} />
