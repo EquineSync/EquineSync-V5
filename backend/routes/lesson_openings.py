@@ -90,6 +90,21 @@ def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
         response.headers.update(headers)
         return view
 
+    @router.get("/horses/{horse_id}/group-lessons")
+    async def horse_group_lessons(horse_id: str, response: Response, before: Optional[str] = None,
+                                  user=Depends(get_current_user)):
+        """A horse's owner side and its current lessee read the group lessons the horse is in, with the other horses
+        (core/lesson_group_horses). Never a rider's name."""
+        from core import lesson_group_horses
+        headers = {"Cache-Control": "private, no-store", "Vary": "Authorization, X-Active-Barn"}
+        try:
+            view = await lesson_group_horses.group_lessons(db, user, horse_id, before)
+        except HTTPException as refused:
+            refused.headers = {**(refused.headers or {}), **headers}
+            raise
+        response.headers.update(headers)
+        return view
+
     @router.post("/my-lessons/group-lessons/join")
     async def join_group(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         from core import lesson_group_bookings

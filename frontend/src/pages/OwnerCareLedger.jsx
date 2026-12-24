@@ -39,6 +39,7 @@ import OwnerHandoverPanel from "../components/OwnerHandoverPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 import TrainingProgramOwnerUpdates from "../components/TrainingProgramOwnerUpdates";
 import TrainingWeekPanel from "../components/TrainingWeekPanel";
+import HorseGroupLessons from "../components/HorseGroupLessons";
 import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
 import OwnerProviderServices from "../components/OwnerProviderServices";
 import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
@@ -360,6 +361,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         <TrainingEnrollmentsPanel horseId={horseId} />
       </section>
       {!staffPreview && <TrainingWeekPanel horseId={horseId} user={user} scope={scope} ownerView />}
+      {/* Group lessons, part B: the group lessons this horse is in, with the other horses (never a rider's name). */}
+      {!staffPreview && <HorseGroupLessons key={horseId} horseId={horseId} />}
       <LifeEventsPanel horseId={horseId} />
       {/* care_status banner */}
       <section
