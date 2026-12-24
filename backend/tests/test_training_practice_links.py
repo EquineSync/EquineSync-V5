@@ -72,7 +72,8 @@ def test_the_sessions_trainer_is_offered_and_links_items_on_lists_they_keep(clie
     linked = ok(link(client, done, "plink-1", items=[practice["own"], practice["taught"]]))
     assert sorted((p["item_id"], p["rider_id"], p["text"], p["linked_by_user_id"]) for p in linked["practice_links"]) == sorted([
         (practice["own"]["id"], "r_own", "Item own", "trainer_pu"), (practice["taught"]["id"], "r_taught", "Item taught", "trainer_pu")])
-    assert linked["goal_links"] == [] and not linked.get("goal_link_history")
+    # No goal was ever linked: the work record reads as main's has always read it, with no goal links.
+    assert linked["goal_links"] is None and linked["goal_link_history"] is None
     assert [e["item_ids"] for e in linked["practice_link_history"]] == [ids([practice["own"], practice["taught"]], "id")]
     again = ok(link(client, done, "plink-1", items=[practice["own"], practice["taught"]]))  # the same request, sent again
     assert again["version"] == linked["version"] and len(again["practice_link_history"]) == 1
@@ -133,7 +134,7 @@ def test_an_owner_update_shows_the_linked_goals_for_the_horse_as_published(clien
     d = isolated_app_database
     d.training_plans.insert_one({"id": "plan_h1_b", "barn_id": BARN, "data": {
         "horse_id": "h1", "goal": "  Steady\n  contact ", "trainer_user_id": "trainer_pu"}})
-    linked = ok(link(client, done, "pg-1", goals=["plan_h1", "plan_h1_b"]))
+    linked = ok(link(client, done, "pgoal-1", goals=["plan_h1", "plan_h1_b"]))
     shown = ok(shown_preview(client, linked))
     assert shown["goals"] == ["Lengthen stride", "Steady contact"]
     published = ok(shown_publish(client, linked, shown["preview_version"]))
@@ -146,7 +147,7 @@ def test_an_owner_update_shows_the_linked_goals_for_the_horse_as_published(clien
 
 
 def test_an_archived_plan_is_left_out_and_an_update_without_goals_shows_none(client, done, isolated_app_database):
-    linked = ok(link(client, done, "pg-1", goals=["plan_h1"]))
+    linked = ok(link(client, done, "pgoal-1", goals=["plan_h1"]))
     isolated_app_database.training_plans.update_one({"id": "plan_h1"}, {"$set": {"archived_at": "2026-12-01T00:00:00Z"}})
     shown = ok(shown_preview(client, linked))
     assert shown["goals"] == []
@@ -156,7 +157,7 @@ def test_an_archived_plan_is_left_out_and_an_update_without_goals_shows_none(cli
 
 
 def test_a_goal_change_between_preview_and_publish_asks_for_a_new_preview(client, done, isolated_app_database):
-    linked = ok(link(client, done, "pg-1", goals=["plan_h1"]))
+    linked = ok(link(client, done, "pgoal-1", goals=["plan_h1"]))
     shown = ok(shown_preview(client, linked))
     isolated_app_database.training_plans.update_one({"id": "plan_h1"}, {"$set": {"data.goal": "Lengthen and balance"}})
     stale = shown_publish(client, linked, shown["preview_version"])
@@ -165,7 +166,7 @@ def test_a_goal_change_between_preview_and_publish_asks_for_a_new_preview(client
 
 
 def test_practice_links_never_reach_the_owner(client, done, practice):
-    linked = ok(link(client, done, "pg-1", goals=["plan_h1"], items=[practice["own"]]))
+    linked = ok(link(client, done, "pgoal-1", goals=["plan_h1"], items=[practice["own"]]))
     ok(shown_publish(client, linked, ok(shown_preview(client, linked))["preview_version"]))
     for path in ("/api/horses/h1/training-updates", "/api/horses/h1/training-week"):
         answer = client.get(path, headers=h("owner_pu"))
@@ -175,7 +176,7 @@ def test_practice_links_never_reach_the_owner(client, done, practice):
 
 def test_an_older_app_previews_and_publishes_the_text_without_goals(client, done):
     """An app that never shows the goal line never publishes one: its preview and publication carry no goals."""
-    linked = ok(link(client, done, "pg-1", goals=["plan_h1"]))
+    linked = ok(link(client, done, "pgoal-1", goals=["plan_h1"]))
     old = ok(preview(client, linked))
     assert old["goals"] == []
     mixed = shown_publish(client, linked, old["preview_version"])  # a goal line it was never shown is not published

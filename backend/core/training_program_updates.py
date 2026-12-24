@@ -567,10 +567,11 @@ def _practice_on() -> bool:
 
 
 def practice_links_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    """A work record's practice links while practice lists are on (FF-16 reads need that switch); otherwise none shown."""
+    """A work record's practice links, and who changed them when (as its goal links show theirs), while practice lists
+    are on (FF-16 reads need that switch); otherwise none shown."""
     if not _practice_on():
         return {}
-    return {"practice_links": row.get("practice_links") or []}
+    return {"practice_links": row.get("practice_links") or [], "practice_link_history": row.get("practice_link_history") or []}
 
 
 async def _linkable(db, row, item_ids: List[str]) -> Dict[str, Dict[str, Any]]:
