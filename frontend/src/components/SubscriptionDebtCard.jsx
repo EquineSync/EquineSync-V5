@@ -53,7 +53,8 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
   const nextFee = debt.fee_next_cents || 0;
   // Stripe couldn't confirm the amount just now: what's on record may be stale, so it isn't stated.
   const unconfirmed = debt.fee_confirmed === false;
-  const feeName = unconfirmed ? "reinstatement fee" : `${formatCents(nextFee)} reinstatement fee`;
+  const feeAmount = unconfirmed ? "" : `${formatCents(nextFee)} `;
+  const feeName = `${feeAmount}reinstatement fee`;
   const balance = debt.balance_cents || 0;
   const taxNote = debt.tax_at_checkout ? " Any tax is added at checkout." : "";
   const urls = debt.invoice_urls || [];
@@ -111,7 +112,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
                 data-testid="subscription-pay-fee-btn"
                 className="px-4 py-2 rounded-full text-sm tracking-wide font-medium bg-equine-action text-equine-onAction hover:bg-equine-actionHover disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
               >
-                {busy ? "Opening…" : `Pay the ${feeName}`} <ArrowRight className="w-3.5 h-3.5" />
+                {busy ? "Opening…" : `Pay the ${feeAmount}Reinstatement Fee`} <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
             {urls.map((url, i) => (

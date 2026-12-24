@@ -252,7 +252,7 @@ describe("on the web while Checkout would refuse (GET /subscriptions/me says it 
     await show();
     expect(screen.getByTestId("subscription-own-no-plan-words").textContent).toBe("You don't have a plan of your own.");
     expect(screen.queryByTestId("subscription-provider-plan")).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Continue to (monthly|annual) payment/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Continue to (Monthly|Annual) Payment/ })).not.toBeInTheDocument();
     expect(document.body).not.toHaveTextContent(/coming soon|available soon/i);
     expect(api.post).not.toHaveBeenCalled();
   });

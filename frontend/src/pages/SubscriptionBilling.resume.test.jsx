@@ -118,7 +118,9 @@ test("a plan sold only on the six-month cycle resumes on it", async () => {
   serve({ tier_code: "advanced_barn", name: "Advanced", has_six_month: true, six_month_price_cents: 99900 }, "canceled",
     "advanced_barn");
   render(view());
-  expect(await screen.findByTestId("subscription-resume-advanced_barn-six_month")).toBeEnabled();
+  const resume = await screen.findByTestId("subscription-resume-advanced_barn-six_month");
+  expect(resume).toBeEnabled();
+  expect(resume).toHaveTextContent("Resume Six-Month");
   expect(screen.queryByTestId("subscription-resume-billing-setup-pending")).not.toBeInTheDocument();
 });
 
