@@ -157,6 +157,9 @@ export default function IncidentDetail({ incidentId, onChanged }) {
         ) : canResolve && (
           <div className="mt-3 space-y-2">
             <input disabled={editor.busy || editor.pending || editor.locked} value={resolution} onChange={(e) => setResolution(e.target.value)} placeholder="How it was resolved" data-testid="incident-resolve-text" className={input} />
+            {/* FF-41-R003 PR 1: the owner side reads the resolution (backend/core/incident_reading.py). */}
+            {data.horse_id && <p className="text-sm text-equine-inkMuted" data-testid="incident-resolve-owner-note">
+              This horse's owner can read this.</p>}
             <button type="button" disabled={!resolution.trim() || busy === "resolve" || editor.disabled} onClick={() => act("resolve", () => editor.execute("resolve", { resolution: resolution.trim() }), "Incident resolved")} data-testid="incident-resolve-submit" className="btn-secondary text-sm !py-2 w-full disabled:opacity-40">Mark resolved</button>
           </div>
         )}

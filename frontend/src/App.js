@@ -19,6 +19,7 @@ import LoginRedirect from "./components/LoginRedirect";
 import Landing from "./pages/Landing";
 import RolePage from "./pages/RolePage";
 import OurStory from "./pages/OurStory";
+import PressPage from "./pages/PressPage";
 import { HowItWorksPage, JoinPage, PricingPage } from "./pages/SitePages";
 import Signup from "./pages/Signup";
 import LegalPage from "./pages/LegalPage";
@@ -55,6 +56,7 @@ import Inventory from "./pages/Inventory";
 import Settings from "./pages/Settings";
 import YourData from "./pages/YourData";
 import BlockedPeople from "./pages/BlockedPeople";
+import ScreensAtNight from "./pages/ScreensAtNight";
 import RiderHealth from "./pages/RiderHealth";
 import MyProfile from "./pages/MyProfile";
 import Account from "./pages/Account";
@@ -352,6 +354,7 @@ function App() {
             <Route path="/for/:role" element={isNativeShell() ? <Navigate to="/login" replace /> : <RolePage />} />
             <Route path="/how-it-works" element={isNativeShell() ? <Navigate to="/login" replace /> : <HowItWorksPage />} />
             <Route path="/our-story" element={isNativeShell() ? <Navigate to="/login" replace /> : <OurStory />} />
+            <Route path="/press" element={isNativeShell() ? <Navigate to="/login" replace /> : <PressPage />} />
             <Route path="/pricing" element={isNativeShell() ? <Navigate to="/login" replace /> : <PricingPage />} />
             <Route path="/join" element={isNativeShell() ? <Navigate to="/login" replace /> : <JoinPage />} />
             <Route path="/enroll" element={<Enrollment />} />
@@ -585,6 +588,7 @@ function App() {
               <Route path="/settings" element={permit(<Settings />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/your-data" element={permit(<YourData />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/blocked-people" element={permit(<BlockedPeople />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
+              <Route path="/settings/screens-at-night" element={permit(<ScreensAtNight />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/rider-health" element={permit(<RiderHealth />, BN17D_DIRECT_ROUTE_ROLES.accountSettings)} />
               <Route path="/settings/import" element={permit(<BulkImport />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/settings/inbox/gmail" element={permit(<InboxGmail />, BN17D_DIRECT_ROUTE_ROLES.aiDraftWorkflow)} />
