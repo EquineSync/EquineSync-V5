@@ -335,6 +335,37 @@ def test_staff_apply_a_request_from_the_second_horse(monkeypatch):
     assert row["id"] == "req-1"
 
 
+@pytest.mark.parametrize("asked_from, moved", [("h-bella", "h-willow"), ("h-willow", "h-bella")])
+def test_a_request_made_stale_by_the_other_horses_move_tells_its_asker_with_the_stale_sentence(
+        monkeypatch, asked_from, moved):
+    """A move's copy moves the visit's version on (clinical_corrections.carry_copy), so a request asked from the other
+    horse's side before the move can't be applied as asked. The next read makes it stale and tells its asker with the
+    sentence for an entry that changed. It is never dropped, and it never gets the words for a merge or a move."""
+    from core import clinical_correction_requests as ccr
+    db = _world("h-willow")
+    next(r for r in db.vet_records.rows if r["id"] == "vr-shared")["correction_version"] = 1   # the copy's raise
+    next(h for h in db.horses.rows if h["id"] == moved)["barn_id"] = "barn-2"   # the original stays at barn-1
+    asker = "owner-1" if asked_from == "h-bella" else "owner-2"
+    row = {"id": "req-1", "collection": "vet_records", "record_id": "vr-shared", "horse_id": asked_from,
+           "route": "barn", "status": "pending", "record_version": 0, "kind": "typed_wrong",
+           "changes": {"vet_name": "Dr Vail"}, "requested_by_user_id": asker, "reason": "It reads wrong."}
+    db.clinical_correction_requests.rows.append(dict(row))
+    sent = []
+
+    async def tell(_db, _row, *, user_ids, summary, **_kw):
+        sent.append((user_ids, summary))
+        return True
+
+    async def limited(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(ccr, "_tell", tell)
+    monkeypatch.setattr(ccr, "_limited", limited)
+    stored = asyncio.run(ccr._repaired(db, dict(row)))
+    assert stored["status"] == "stale" and not stored.get("stale_because"), stored
+    assert sent == [([asker], ccr.STALE_WORDS)]
+
+
 def test_the_staff_ledger_lists_the_shared_visit_in_full_under_the_second_horse():
     """Vet history missing from a horse's own ledger is a care risk: staff read the visit under every horse on it."""
     health = _get(ledger_client(_world("h-willow"), MANAGER), "/api/horse-ledger/h-bella")["health"]
@@ -354,10 +385,20 @@ def test_staff_list_the_shared_visit_in_full_under_the_second_horse():
     _one(_get(_care(db, MANAGER), "/api/vet-records"), "vr-shared")
 
 
-def test_the_manager_preview_of_the_owner_summary_lists_the_shared_visit_under_the_second_horse():
-    summary = _get(ledger_client(_world("h-willow"), MANAGER), "/api/horse-ledger/h-bella/owner-summary")
-    row = _one(summary["visible_sections"]["health"]["vet_records_recent"], "vr-shared")
-    assert row["cost"] == 450.0
+@pytest.mark.parametrize("owns_both", [False, True])
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_the_manager_preview_of_the_owner_summary_reads_the_shared_visit_as_the_owner_does(first, owns_both):
+    """A manager's preview of the owner page equals the owner's own read, held fields included, under either horse."""
+    def row(user):
+        client = ledger_client(_world(first, owns_both=owns_both), user)
+        summary = _get(client, "/api/horse-ledger/h-bella/owner-summary")
+        return _one(summary["visible_sections"]["health"]["vet_records_recent"], "vr-shared")
+    preview = row(MANAGER)
+    assert preview == row(OWNER)
+    if owns_both:
+        assert preview["cost"] == 450.0
+    else:
+        _held(preview)
 
 
 # ---------------- from the independent review of #2256 ----------------

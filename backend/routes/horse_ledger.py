@@ -3294,15 +3294,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
         keep = horse.get("barn_id")
         meds = await db.medications.find(here, {"_id": 0}).to_list(200)
         med_logs = await _medication_logs(user, horse)
-        # G-071 (core/shared_visit_records): as on the ledger. The barn's staff (a manager's preview) read it in full.
+        # G-071 (core/shared_visit_records): as on the owner side of the ledger. A manager's preview of this page reads
+        # a visit for several horses as the horse's owner side does, held fields included: with co-owners, a horse on it
+        # counts as theirs only if it is every owner's, so the preview never shows more than one of them reads.
         from core import shared_visit_records
-        staff = barn_scope.is_barn_staff(user)
         vet_records = await db.vet_records.find(shared_visit_records.listing_every_horse(here),
                                                 {"_id": 0}).sort("date", -1).to_list(20)
-        if not staff:
+        if barn_scope.is_barn_staff(user):
+            from core.horse_documents import owner_user_ids
+            owners = await db.users.find({"id": {"$in": owner_user_ids(horse)}}, {"_id": 0}).to_list(20)
+            theirs = [await shared_visit_records.own_horses_on(db, owner, vet_records, horse.get("barn_id"))
+                      for owner in owners]
+            mine = set.intersection(*theirs) if theirs else set()
+        else:
             mine = await shared_visit_records.own_horses_on(db, user, vet_records, horse.get("barn_id"))
-            vet_records = shared_visit_records.for_readers(vet_records, mine | {horse["id"]}, shared_visit_records.VET,
-                                                           prefer=horse["id"])
+        vet_records = shared_visit_records.for_readers(vet_records, mine | {horse["id"]}, shared_visit_records.VET,
+                                                       prefer=horse["id"])
         injuries = await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50)
         # 14d: the owner reads who recorded each entry, including at a barn the horse has left. Only the owner side: a
         # manager's preview of this page is the current barn's staff, and a lessee isn't the owner.
