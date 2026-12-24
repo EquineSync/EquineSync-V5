@@ -30,6 +30,10 @@ LIMITS = [
 RIDES_SHOWN = "A ride shows here only if its rider added it from their own device, on a day the program runs."
 RIDES_NOT_FOR_THIS_READER = "Rides that riders add show only to the horse's people, its own trainer and barn managers."
 RIDES_NOT_IN_THIS_APP = "Rides that riders add are not shown in this version of the app."
+# FF-13-R002 C3: the third line, true for each app. An app that shows planned days off asks for them (days_off=shown).
+DAYS_OFF_SHOWN = "Days off show here with who planned them. Turnout is not recorded here."
+DAYS_OFF_NOT_IN_THIS_APP = "Days off planned for this horse are not shown in this version of the app. Turnout is not recorded here."
+DAY_OFF_CLASH = "A day off is planned and a session is recorded for this day; a person should check it."
 RIDE_FIELDS = {"_id": 0, "id": 1, "horse_id": 1, "ride_date": 1, "duration_seconds": 1}
 
 _LESSON_OWNER_VISIBILITY = ("owner_visible", "shared_with_owner")
@@ -203,17 +207,12 @@ def _session(kind, row, horse_id, zone, visible_days, assigned_days, owner, deta
     return day, entry
 
 
-async def week(db, user, horse_id: str, week_of: str | None = None, *, rides_shown: bool = False) -> Dict[str, Any]:
-    from core import barn_clock, barn_grants, barn_members, horse_ledger_grants, rider_health, rider_ride_entries
+async def _horse_reader(db, user, horse_id: str) -> Dict[str, Any]:
+    """The horse and who this person is on its week: the week's own checks, in its order, before any day is read."""
+    from core import barn_clock, barn_members, horse_ledger_grants
     from core import training_programs as tp
     from core.tenancy import barn_filter, find_barn_doc
 
-    try:
-        monday = date.fromisoformat(week_of) if isinstance(week_of, str) else None
-    except ValueError:
-        monday = None
-    if week_of is not None and (monday is None or monday.weekday() != 0):
-        raise HTTPException(422, "week_of must be a Monday (YYYY-MM-DD).")
     if not isinstance(horse_id, str) or not horse_id or len(horse_id) > 100:
         raise HTTPException(422, "horse_id is required.")
 
@@ -237,12 +236,42 @@ async def week(db, user, horse_id: str, week_of: str | None = None, *, rides_sho
         raise HTTPException(503, {"code": "barn_date_unavailable",
                                   "message": "The barn's date can't be read right now. Try again in a moment."}) from None
     zone = barn_clock.zone_for(barn.get("timezone"))
-    today = tp._utc_now().astimezone(zone).date()
+    return {"horse": horse, "role": members[uid], "owner": owner, "zone": zone,
+            "today": tp._utc_now().astimezone(zone).date()}
+
+
+async def reader(db, user, horse_id: str, days) -> Dict[str, Any]:
+    """FF-13-R002 C3: the week's reader rule for these days, as week() applies it. ``today`` is an ISO date here."""
+    from core import training_programs as tp
+
+    who = await _horse_reader(db, user, horse_id)
+    today = who["today"].isoformat()
+    assigned_days = set()
+    if who["role"] in tp.TRAINER_ROLES:
+        assigned_days = await _assigned_days(db, who["horse"], user["id"], today, list(days))
+    return {**who, "today": today, "assigned_days": assigned_days,
+            "visible_days": [day for day in days if who["owner"] or day in assigned_days]}
+
+
+async def week(db, user, horse_id: str, week_of: str | None = None, *, rides_shown: bool = False,
+               days_off_shown: bool = False) -> Dict[str, Any]:
+    from core import barn_grants, rider_health, rider_ride_entries
+    from core import training_days_off as days_off
+    from core import training_programs as tp
+
+    try:
+        monday = date.fromisoformat(week_of) if isinstance(week_of, str) else None
+    except ValueError:
+        monday = None
+    if week_of is not None and (monday is None or monday.weekday() != 0):
+        raise HTTPException(422, "week_of must be a Monday (YYYY-MM-DD).")
+    who = await _horse_reader(db, user, horse_id)
+    horse, owner, zone, today, uid = who["horse"], who["owner"], who["zone"], who["today"], user["id"]
     if monday is None:
         monday = today - timedelta(days=today.weekday())
     days = [(monday + timedelta(days=i)).isoformat() for i in range(7)]
     assigned_days = set()
-    if members[uid] in tp.TRAINER_ROLES:
+    if who["role"] in tp.TRAINER_ROLES:
         assigned_days = await _assigned_days(db, horse, uid, today.isoformat(), days)
     visible_days = [day for day in days if owner or day in assigned_days]
     if not visible_days:
@@ -250,8 +279,9 @@ async def week(db, user, horse_id: str, week_of: str | None = None, *, rides_sho
 
     detail_trainers = {uid}
     if assigned_days:
-        detail_trainers.update(await barn_grants.cover_grantor_ids(db, {**user, "role": members[uid]}))
+        detail_trainers.update(await barn_grants.cover_grantor_ids(db, {**user, "role": who["role"]}))
     limits = list(LIMITS)
+    limits[2] = DAYS_OFF_SHOWN if days_off_shown else DAYS_OFF_NOT_IN_THIS_APP
     rides = None
     if rider_health.enabled():
         # Who reads a rider-added ride is the training log's rule, on top of the week's own.
@@ -281,9 +311,23 @@ async def week(db, user, horse_id: str, week_of: str | None = None, *, rides_sho
         finally:
             await rows.close()
 
+    out_days = [{"date": day, "sessions": sessions,
+                 "review": "More than one session is recorded for this day; a person should check it."
+                 if sum(1 for entry in sessions if entry["counts_toward_review"]) > 1 else None}
+                for day, sessions in by_day.items()]
+    if days_off_shown:
+        # FF-13-R002 C3: each day's planned day off and whether this reader may plan one. A clash is flagged, never blocked.
+        planned = await days_off.live_on(db, horse, visible_days)
+        named = await days_off.names(db, planned.values())
+        who = {**who, "today": today.isoformat(), "assigned_days": assigned_days}
+        owner_side = await days_off.acting_owner(db, user, who)
+        for entry in out_days:
+            row = planned.get(entry["date"])
+            planner = days_off.side(who, owner_side, entry["date"])
+            entry["day_off"] = days_off.view(row, named, may_remove=days_off.may_remove(
+                user, who, row, who["today"], planner)) if row else None
+            entry["may_plan_day_off"] = row is None and planner is not None and entry["date"] >= who["today"]
+            if days_off.clash(row, entry["sessions"]):
+                entry["review"] = DAY_OFF_CLASH
     return {"horse": {"id": horse["id"], "name": horse.get("name")}, "week_of": days[0], "barn_timezone": str(zone),
-            "days": [{"date": day, "sessions": sessions,
-                      "review": "More than one session is recorded for this day; a person should check it."
-                      if sum(1 for entry in sessions if entry["counts_toward_review"]) > 1 else None}
-                     for day, sessions in by_day.items()],
-            "truncated": truncated, "limits": limits}
+            "days": out_days, "truncated": truncated, "limits": limits}
