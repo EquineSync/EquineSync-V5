@@ -118,8 +118,16 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
     }
     finally { setBusy(false); }
   };
-  // FF-06-R010 (b): start again from the horse as it stands, dropping what was typed.
-  const startFromCurrent = async () => { setConflict(null); setError(""); editing.current = false; operation.current = null; await load(); };
+  // FF-06-R010 (b), as Use Theirs on the profile editor (FF-06-R010 a): for each field changed since, the horse as it stands
+  // (read again with the conflict) replaces what was typed. Other typed fields and the note stay, and nothing is sent: Save
+  // Changes then sends what is left, as a new change.
+  const takeTheirs = () => {
+    const named = conflict.fields;
+    setForm((now) => ({ ...now, ...Object.fromEntries(FIELDS.filter(([key]) => named.includes(key)).map(([key]) => [key, text(data.values[key])])) }));
+    if (named.includes("date_of_birth")) setBirth(birthForm(data));
+    editing.current = Object.keys(conflict.typed).some((key) => !named.includes(key));   // anything typed left to keep
+    setConflict(null); setError("");
+  };
   const retry = async (row) => {
     setBusy(true); setError("");
     try {
@@ -233,8 +241,8 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
           <textarea required className={input} rows={3} value={note} onChange={(e) => setNote(e.target.value)} data-testid="identity-note" />
         </label>}
         {error && <p role="alert" className="text-sm" data-testid="identity-error">{error}</p>}
-        {conflict && <div className="space-y-2 text-sm" data-testid="identity-conflict">
-          {conflict.fields.length > 0 && <ul className="space-y-2">
+        {conflict?.fields.length > 0 && <div className="space-y-2 text-sm" data-testid="identity-conflict">
+          <ul className="space-y-2">
             {conflict.fields.map((key) => (
               <li key={key} data-testid={`identity-conflict-${key}`}>
                 <div className="font-medium">{LABELS[key] || FIELDS.find(([field]) => field === key)?.[1] || key.replace(/_/g, " ")}</div>
@@ -242,8 +250,8 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
                 {key in conflict.typed && <div>Yours: {shown(conflict.typed[key])}</div>}
               </li>
             ))}
-          </ul>}
-          <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={startFromCurrent} data-testid="identity-use-current">Use These Values</button>
+          </ul>
+          <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={takeTheirs} data-testid="identity-use-theirs">Use Theirs</button>
         </div>}
         <button type="submit" className="btn-secondary min-h-11" disabled={!dirty || busy} data-testid="identity-save">{busy ? "Saving…" : canEdit ? "Save Changes" : "Send to the owner"}</button>
       </form>
