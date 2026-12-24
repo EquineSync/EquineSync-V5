@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pytest
 
-from test_ff14_r002_allowance_counting import FAMILY_ON, _family_cancel, _soon, ctx, ok, refused, state  # noqa: F401
+from test_ff14_r002_allowance_counting import FAMILY_ON, _family_cancel, _soon, _student, ctx, ok, refused, state  # noqa: F401
 
 ON = FAMILY_ON + ",packages"
 PACKAGE_FIELDS = ("package_credit_purchase_id", "package_credit_event_id", "package_allocation_state",
@@ -109,10 +109,25 @@ def test_the_family_is_told_before_a_cancel_that_counts(on):
     assert row["late_cancel_counts"] is True and row["late_cancel_credits"] is True
 
 
-def test_a_package_under_review_holds_the_credit_and_the_cancel_still_stands(on):
+def _refund_claimed(c, package):
+    c.db.trainer_package_purchases.update_one({"id": package}, {"$set": {"financial_effect": {"kind": "refund", "state": "claimed"}}})
+
+
+def _agreement_undecided(c, package):
+    """Two agreements could count the lesson, and which goes first isn't decided: the allowance's decision is review
+    (as test_two_counting_agreements_for_one_lesson_need_review). Unlike a claimed refund, nothing on the purchase
+    itself refuses the credit's write, so only the review check holds it."""
+    student = _student(c)
+    c.agreement(count=1, period="weekly", start="2026-01-01", through="2099-12-31")
+    c.agreement(count=1, period="weekly", start="2026-01-01", through="2099-12-31",
+                beneficiary={"kind": "student", "id": student})
+
+
+@pytest.mark.parametrize("why", [_refund_claimed, _agreement_undecided], ids=["refund_claimed", "agreement_undecided"])
+def test_a_package_under_review_holds_the_credit_and_the_cancel_still_stands(on, why):
     c = on
     package = c.package(credits=2)
-    c.db.trainer_package_purchases.update_one({"id": package}, {"$set": {"financial_effect": {"kind": "refund", "state": "claimed"}}})
+    why(c, package)
     before = purchase(c, package)
     late = c.lesson(_soon(3))
     assert ok(_family_cancel(c, late))["late"] is True
