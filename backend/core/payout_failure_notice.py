@@ -9,7 +9,10 @@ changes that. Behind FINANCE_FEATURES=payout_failure_notice (core/finance_featur
   tells (core/provider_payouts.record_payout_event); an operator's backfill of old payouts records them quietly.
 - Once for each payout and person: the row's id names both (``notice_id``) and is written by an upsert that only
   inserts, so a delivery to each of the three Connect webhooks, Stripe's retries and two deliveries at once all leave
-  one row. A delivery interrupted after the payout was stored is finished by Stripe's retry of the same event.
+  one row. Once they are written the payout row is marked (``DONE_FIELD``) and a repeat does no more work. A delivery
+  stopped before that mark is finished by Stripe's retry of the same event.
+- The words give the amount and the page to open, never where the money was sent: Stripe's events name the bank
+  account or card by an id only, and no Stripe id is shown.
 - A ``billing`` notice, so C77's account-and-billing rule (core/in_app_notices.ACCOUNT_AND_BILLING_CATEGORIES) applies.
 - The alert (``ALERT_KEY``, read by routes/admin_portal/alerts.py) lists each payee account with a failed payout newer
   than its last paid one, so it ends by itself once a later payout is paid. Its rows are read as they are; nothing is
@@ -27,62 +30,55 @@ from core import audit
 from core import finance_features
 
 COLLECTION = "provider_payouts"           # core/provider_payouts.COLLECTION (not imported: that module imports this one)
+DONE_FIELD = "failure_notice_at"          # on the payout row, once its notices are written
 EVENT_TYPE = "provider.payout.failed"
 CATEGORY = "billing"
 TITLE = "Payout Failed"
 ALERT_KEY = "provider_payout_failed"
 ALERT_LIMIT = 500
-# The kinds of destination Stripe pays out to, in the payee's words. Any other kind is not named.
-DESTINATIONS = {"bank_account": "bank account", "card": "debit card"}
+# Stripe's zero-decimal currencies: their amounts are whole units, not cents (Stripe's currency documentation).
+ZERO_DECIMAL = frozenset({"bif", "clp", "djf", "gnf", "jpy", "kmf", "krw", "mga", "pyg", "rwf", "ugx", "vnd", "vuv",
+                          "xaf", "xof", "xpf"})
 
 
 def switched_on() -> bool:
     return finance_features.enabled(finance_features.PAYOUT_FAILURE_NOTICE)
 
 
-def money(cents: Any, currency: Any) -> Optional[str]:
-    """``$1,200.00`` for dollars; any other currency as ``9.90 EUR``. None when Stripe gave no whole amount."""
-    if not isinstance(cents, int) or isinstance(cents, bool):
+def money(amount: Any, currency: Any) -> Optional[str]:
+    """``$1,200.00`` for dollars; another currency as ``9.90 EUR``, or ``1,000 JPY`` for one with no cents. Stripe gives
+    the amount in the currency's smallest unit. None when it gave no whole amount."""
+    if not isinstance(amount, int) or isinstance(amount, bool):
         return None
-    figure = f"{Decimal(cents) / 100:,.2f}"
     code = currency.lower() if isinstance(currency, str) and currency else "usd"
+    if code in ZERO_DECIMAL:
+        return f"{amount:,} {code.upper()}"
+    figure = f"{Decimal(amount) / 100:,.2f}"
     return f"${figure}" if code == "usd" else f"{figure} {code.upper()}"
 
 
-def sent_to(destination: Any) -> str:
-    """`` to the bank account ending in 6789``, from Stripe's expanded destination; nothing when Stripe sent only an id
-    or a kind this does not name (no Stripe id is ever shown)."""
-    if not isinstance(destination, Mapping):
-        return ""
-    kind, last4 = DESTINATIONS.get(destination.get("object")), destination.get("last4")
-    if not kind or not isinstance(last4, str) or not last4.isdigit():
-        return ""
-    return f" to the {kind} ending in {last4}"
-
-
-def words(*, amount: Optional[str], destination: Any, where: str, name: Optional[str] = None) -> str:
+def words(*, amount: Optional[str], where: str, name: Optional[str] = None) -> str:
     """The notice's one sentence. ``where`` is the page the step-up notice names (provider_kyc's targets); ``name``
     is the practice's or barn's, as the step-up notice prefixes it."""
     prefix = f"{name}: " if name else ""
     of_amount = f" of {amount}" if amount else ""
-    return (f"{prefix}Stripe could not send a payout{of_amount}{sent_to(destination)}. "
-            f"Open {where} to check your payout details.")
+    return f"{prefix}Stripe could not send a payout{of_amount}. Open {where} to check your payout details."
 
 
 def notice_id(payout_id: str, user_id: str) -> str:
     return f"payout-failed:{payout_id}:{user_id}"
 
 
-async def tell(db, *, payout: Mapping[str, Any], destination: Any, target: Mapping[str, Any], owner: Mapping[str, Any],
+async def tell(db, *, payout: Mapping[str, Any], target: Mapping[str, Any], owner: Mapping[str, Any],
                recipients: List[Mapping[str, Any]], now: datetime, request=None) -> int:
     """Write the notice for this failed payout to each recipient who does not have it yet. Returns how many were
-    written now; the payout's audit row names them."""
+    written now; the payout's audit row names them, and apart from them anyone whose guardians got it instead (C47)."""
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
     name = owner.get("name") if target.get("kind") in ("practice", "barn") else None
-    summary = words(amount=money(payout.get("amount_cents"), payout.get("currency")), destination=destination,
-                    where=target["where"], name=name)
+    summary = words(amount=money(payout.get("amount_cents"), payout.get("currency")), where=target["where"], name=name)
     at = now.isoformat()
     written: List[str] = []
+    to_guardians: List[str] = []
     for person in recipients:
         user_id = person.get("id")
         if not isinstance(user_id, str) or not user_id:
@@ -95,46 +91,56 @@ async def tell(db, *, payout: Mapping[str, Any], destination: Any, target: Mappi
         except DuplicateKeyError:
             continue          # another delivery of the same event wrote it at the same moment
         if getattr(result, "upserted_id", None) is not None:
-            written.append(user_id)
-    if written:
+            guardians = in_app_notices.outcome(result) == in_app_notices.GUARDIAN_ONLY
+            (to_guardians if guardians else written).append(user_id)
+    if written or to_guardians:
         await audit.record(
             action="provider.payout.failure_notice", actor_email="stripe-webhook", actor_role="system",
             barn_id=owner.get("id") if target.get("kind") == "barn" else None, request=request,
             resource_type="provider_payout", resource_id=payout["id"],
-            metadata={"owner_kind": target.get("kind"), "owner_id": owner.get("id"), "recipient_user_ids": written},
+            metadata={"owner_kind": target.get("kind"), "owner_id": owner.get("id"), "recipient_user_ids": written,
+                      "guardian_only_user_ids": to_guardians},
         )
-    return len(written)
+    return len(written) + len(to_guardians)
 
 
-def _when(row: Mapping[str, Any]) -> str:
-    return row.get("created") or row.get("first_seen_at") or ""
+# When a payout was made: Stripe's creation time, or when this app first saw it where Stripe gave none. The same rule
+# places paid and failed payouts.
+_WHEN = {"$ifNull": ["$created", {"$ifNull": ["$first_seen_at", ""]}]}
 
 
 async def failing_payees(db, *, limit: int = ALERT_LIMIT) -> List[Dict[str, Any]]:
     """Each payee account with a failed payout newer than its last paid one, oldest failure first: who owns it, how
     many such failures and when the first and last were made. Accounts no payee owns are left out (nothing could name
-    them: no Stripe id is shown)."""
-    accounts = await db[COLLECTION].distinct("account_id", {"status": "failed", "owner_id": {"$ne": None}})
+    them: no Stripe id is shown).
+
+    Two queries whatever the number of accounts: the accounts that have a failed payout (through the startup index on
+    ``status`` and ``account_id``), then one aggregation over those accounts' paid and failed payouts."""
+    accounts = [account for account in await db[COLLECTION].distinct(
+        "account_id", {"status": "failed", "owner_id": {"$ne": None}}) if account]
+    if not accounts:
+        return []
+    rows = await db[COLLECTION].aggregate([
+        {"$match": {"account_id": {"$in": accounts}, "status": {"$in": ["failed", "paid"]}}},
+        {"$project": {"_id": 0, "account_id": 1, "status": 1, "id": 1, "owner_kind": 1, "owner_id": 1, "when": _WHEN}},
+        {"$group": {"_id": "$account_id",
+                    "last_paid": {"$max": {"$cond": [{"$eq": ["$status", "paid"]}, "$when", None]}},
+                    "payouts": {"$push": {"id": "$id", "status": "$status", "when": "$when",
+                                          "owner_kind": "$owner_kind", "owner_id": "$owner_id"}}}},
+        {"$project": {"failures": {"$filter": {"input": "$payouts", "cond": {"$and": [
+            {"$eq": ["$$this.status", "failed"]},
+            {"$ne": [{"$ifNull": ["$$this.owner_id", None]}, None]},
+            {"$gt": ["$$this.when", {"$ifNull": ["$last_paid", ""]}]}]}}}}},
+        {"$match": {"failures.0": {"$exists": True}}},
+    ]).to_list(None)
     found: List[Dict[str, Any]] = []
-    for account_id in accounts:
-        if not account_id:
-            continue
-        last_paid = await db[COLLECTION].find_one({"account_id": account_id, "status": "paid"},
-                                                  {"_id": 0, "created": 1, "first_seen_at": 1},
-                                                  sort=[("created", -1), ("first_seen_at", -1)])
-        rows = await db[COLLECTION].find(
-            {"account_id": account_id, "status": "failed", "owner_id": {"$ne": None}},
-            {"_id": 0, "id": 1, "created": 1, "first_seen_at": 1, "owner_kind": 1, "owner_id": 1},
-        ).to_list(1000)
-        since = _when(last_paid) if last_paid else ""
-        failures = sorted((row for row in rows if _when(row) > since), key=_when)
-        if not failures:
-            continue
+    for row in rows:
+        failures = sorted(row["failures"], key=lambda payout: payout["when"])
         newest = failures[-1]
-        found.append({"account_id": account_id, "owner_kind": newest.get("owner_kind"),
+        found.append({"account_id": row["_id"], "owner_kind": newest.get("owner_kind"),
                       "owner_id": newest.get("owner_id"), "count": len(failures),
-                      "payout_ids": [row["id"] for row in failures],
-                      "oldest_at": _when(failures[0]), "newest_at": _when(newest)})
+                      "payout_ids": [payout["id"] for payout in failures],
+                      "oldest_at": failures[0]["when"], "newest_at": newest["when"]})
     found.sort(key=lambda item: item["oldest_at"])
     return found[:limit]
 

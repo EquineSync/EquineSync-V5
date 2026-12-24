@@ -103,8 +103,9 @@ test("a paid barn still restricted names the barn and the account its debt is fi
   expect(within(screen.getByTestId("admin-alerts-row-own")).queryByText(/debt filed on/)).not.toBeInTheDocument();
 });
 
-// FF-33-R007 PR 2: a payee whose payout failed after its last paid one. The payee was told in the app; the row
-// shows the provider or practice it opens, or the barn by name.
+// FF-33-R007 PR 2: a payee whose payout failed after its last paid one. Whether the payee was told depends on how the
+// failure was recorded (a backfill tells nobody), so the words don't say so. The row shows the provider or practice it
+// opens, or the barn by name.
 test("a failed payout is shown in words, with the payee's record", async () => {
   api.get.mockResolvedValue({ data: { items: [
     { ...row("payout-vet", "warning"), key: "provider_payout_failed", count: 2,
@@ -114,7 +115,7 @@ test("a failed payout is shown in words, with the payee's record", async () => {
   render(<AdminAlerts />);
   const group = await screen.findByTestId("admin-alerts-group-provider_payout_failed");
   expect(within(group).getByText(
-    "A payout to a provider, practice or barn failed, and no later payout has been paid. The payee was told in the app to check their payout details",
+    "A payout to a provider, practice or barn failed, and no later payout has been paid. The payee needs to check their payout details",
   )).toBeInTheDocument();
   expect(within(group).queryByText("provider_payout_failed")).not.toBeInTheDocument();
   expect(within(screen.getByTestId("admin-alerts-row-payout-vet")).getByText(/user · vet-1/)).toBeInTheDocument();

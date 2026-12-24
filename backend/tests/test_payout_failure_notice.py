@@ -40,9 +40,9 @@ TITLE = "Payout Failed"
 VET_ACCOUNT, PRACTICE_ACCOUNT, BARN_ACCOUNT = "acct_vet", "acct_practice", "acct_barn"
 
 
-def words(*, amount="$24.63", sent_to=" to the bank account ending in 6789", where="Provider > Payments", name=None):
+def words(*, amount="$24.63", where="Provider > Payments", name=None):
     prefix = f"{name}: " if name else ""
-    return f"{prefix}Stripe could not send a payout of {amount}{sent_to}. Open {where} to check your payout details."
+    return f"{prefix}Stripe could not send a payout of {amount}. Open {where} to check your payout details."
 
 
 def _ts(year, month, day):
@@ -178,19 +178,68 @@ def test_a_practice_tells_its_representative_and_a_barn_its_managers_each_named(
     assert len(told(db)) == 3
 
 
-def test_the_words_say_where_the_money_went_when_stripe_names_it(client, isolated_app_database, on):
+def test_the_words_give_the_amount_in_its_currency_and_never_a_stripe_id(client, isolated_app_database, on):
     db = isolated_app_database
     _vet(db)
-    deliver(client, failed("evt_card", payout_id="po_card", amount=120000,
-                           destination={"object": "card", "last4": "4242"}))
-    deliver(client, failed("evt_bare", payout_id="po_bare", amount=5, destination="ba_hidden"))
-    deliver(client, failed("evt_eur", payout_id="po_eur", amount=990, currency="eur", destination=None))
+    deliver(client, failed("evt_large", payout_id="po_large", amount=120000, destination="ba_hidden"))
+    deliver(client, failed("evt_small", payout_id="po_small", amount=5))
+    deliver(client, failed("evt_eur", payout_id="po_eur", amount=990, currency="eur"))
+    deliver(client, failed("evt_jpy", payout_id="po_jpy", amount=1000, currency="jpy"))   # yen have no cents
     by_payout = {row["event_id"]: row["summary"] for row in told(db)}
-    assert by_payout == {
-        "po_card": words(amount="$1,200.00", sent_to=" to the debit card ending in 4242"),
-        "po_bare": words(amount="$0.05", sent_to=""),                 # an id only: nothing to name, and no id shown
-        "po_eur": words(amount="9.90 EUR", sent_to=""),
-    }
+    assert by_payout == {"po_large": words(amount="$1,200.00"), "po_small": words(amount="$0.05"),
+                         "po_eur": words(amount="9.90 EUR"), "po_jpy": words(amount="1,000 JPY")}
+    assert not any("ba_" in summary or "6789" in summary for summary in by_payout.values())
+
+
+def test_the_notice_opens_the_billing_page_as_the_step_up_notice_does(client, isolated_app_database, on):
+    from core.notification_links import link_for
+    db = isolated_app_database
+    _vet(db)
+    deliver(client, failed("evt_failed"))
+    [notice] = told(db)
+    assert link_for(notice, db.users.find_one({"id": "vet-1"}, {"_id": 0})) == ("/billing", "Open billing")
+
+
+def test_a_repeat_after_the_notice_is_written_does_no_more_work(client, isolated_app_database, on, monkeypatch):
+    from core import payout_failure_notice as notice
+    db = isolated_app_database
+    _vet(db)
+    deliver(client, failed("evt_failed"))
+    calls = []
+    real = notice.tell
+
+    async def counted(*args, **kwargs):
+        calls.append(kwargs["payout"]["id"])
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(notice, "tell", counted)
+    for webhook in WEBHOOKS:
+        client.post(webhook, json=failed("evt_failed"))
+    deliver(client, failed("evt_again"))              # another failed event of the same payout
+    assert calls == [] and len(told(db)) == 1
+
+
+def test_a_notice_only_guardians_got_is_audited_as_theirs(monkeypatch):
+    from core import audit, in_app_notices
+    from core import payout_failure_notice as notice
+    rows = []
+
+    async def record(**kwargs):
+        rows.append(kwargs)
+
+    async def update_one(db, filter, update, **kwargs):
+        minor = update["$setOnInsert"]["user_id"] == "minor-1"
+        return in_app_notices._Result(upserted_id="copy" if minor else "row", guardian_only=minor)
+    monkeypatch.setattr(audit, "record", record)
+    monkeypatch.setattr(in_app_notices, "update_one", update_one)
+    target = {"kind": "barn", "where": "Billing > Payouts"}
+    told_now = asyncio.run(notice.tell(None, payout={"id": "po_1", "amount_cents": 100, "currency": "usd"},
+                                       target=target, owner={"id": "barn-1", "name": "Oak Hill"},
+                                       recipients=[{"id": "owner-1"}, {"id": "minor-1"}],
+                                       now=datetime(2026, 12, 1, tzinfo=timezone.utc)))
+    assert told_now == 2
+    [row] = rows
+    assert row["metadata"]["recipient_user_ids"] == ["owner-1"]
+    assert row["metadata"]["guardian_only_user_ids"] == ["minor-1"]
 
 
 def test_each_failed_payout_tells_once_and_nothing_else_does(client, isolated_app_database, on):
@@ -302,6 +351,46 @@ def test_the_alert_lists_a_payee_while_a_failure_is_newer_than_its_last_paid_pay
     # A failure after that is listed again, counted from the last paid payout.
     deliver(client, failed("evt_6", payout_id="po_6", created=day[6]))
     assert {row["count"] for row in alerts(client, db) if row["drill_in"]} == {1}
+
+
+def test_a_payout_with_no_creation_time_is_placed_by_when_it_was_first_seen(client, isolated_app_database, on):
+    db = isolated_app_database
+    _vet(db)
+
+    def row(payout_id, status, created, first_seen):
+        db.provider_payouts.insert_one({"id": payout_id, "account_id": VET_ACCOUNT, "owner_kind": "individual",
+                                        "owner_id": "vet-1", "status": status, "created": created,
+                                        "first_seen_at": first_seen})
+    row("po_paid_dec1", "paid", _iso(_ts(2026, 12, 1)), _iso(_ts(2026, 12, 1)))
+    row("po_failed_dec5", "failed", _iso(_ts(2026, 12, 5)), _iso(_ts(2026, 12, 5)))
+    row("po_paid_unknown", "paid", None, _iso(_ts(2026, 12, 10)))     # paid after the failure, by when it was seen
+    assert alerts(client, db) == []
+
+
+def test_the_alert_reads_the_payouts_in_two_queries_however_many_accounts(monkeypatch):
+    from core import payout_failure_notice as notice
+    calls = []
+
+    class Rows:
+        def __init__(self, rows):
+            self.rows = rows
+
+        async def to_list(self, length):
+            return self.rows
+
+    class Payouts:
+        async def distinct(self, key, query):
+            calls.append("distinct")
+            return [f"acct_{n}" for n in range(50)]
+
+        def aggregate(self, pipeline):
+            calls.append("aggregate")
+            return Rows([])
+
+        def __getattr__(self, name):
+            raise AssertionError(f"the alert read the payouts with {name}")
+    asyncio.run(notice.failing_payees({notice.COLLECTION: Payouts()}))
+    assert calls == ["distinct", "aggregate"]
 
 
 def test_a_practice_is_named_in_its_alert(client, isolated_app_database, on):

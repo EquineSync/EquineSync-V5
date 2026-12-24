@@ -84,12 +84,16 @@ async def record_payout_event(db, event: Dict[str, Any], *, request=None,
             owner_kind, owner_id = target["kind"], row.get("id")
 
     async def told(stored: Dict[str, Any]) -> Dict[str, Any]:
-        """The payee's notice, for a failed payout (FF-33-R007 PR 2). Safe to repeat: each person is told once."""
+        """The payee's notice, for a failed payout (FF-33-R007 PR 2). Safe to repeat: each person is told once, and
+        once the notices are written the row is marked so a repeat does no more work."""
         if tell and resolved and event_type == "payout.failed" and stored.get("status") == "failed" \
-                and failure_notice.switched_on():
+                and not stored.get(failure_notice.DONE_FIELD) and failure_notice.switched_on():
             target, owner, recipients = resolved
-            await failure_notice.tell(db, payout=stored, destination=obj.get("destination"), target=target,
-                                      owner=owner, recipients=recipients, now=current, request=request)
+            await failure_notice.tell(db, payout=stored, target=target, owner=owner, recipients=recipients,
+                                      now=current, request=request)
+            mark = {failure_notice.DONE_FIELD: _iso(current)}
+            await db[COLLECTION].update_one({"id": stored["id"]}, {"$set": mark})
+            return {**stored, **mark}
         return stored
     destination = obj.get("destination")
     destination_label = None
