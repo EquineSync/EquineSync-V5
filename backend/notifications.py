@@ -1135,8 +1135,9 @@ async def drain_once(db, mailer=None) -> int:
 
 
 async def _phone_pass(db) -> None:
-    """Phone notifications PR 1 (COMMS_FEATURES=phone_notifications): the phone sender's pass, on every round of this
-    loop and on its own: a failure in it never stops the round, and one in the round never stops it."""
+    """Phone notifications PR 1 (COMMS_FEATURES=phone_notifications): one pass of the phone sender. It runs in a loop
+    of its own (_phone_loop), so a slow or stuck email drain never holds a safety push back; a failure in it is
+    logged and the loop goes on."""
     from core import phone_notifications as phone   # call time: harnesses stub core modules
     if not phone.enabled():
         return
@@ -1147,10 +1148,17 @@ async def _phone_pass(db) -> None:
 
 
 def _loop_interval(poll_seconds: float) -> float:
-    """The wait between rounds: NOTIFY_POLL_SECONDS (10 by default), and never more than a minute while the phone
-    sender is on (its safety pushes go on the next pass at any hour)."""
+    """The phone loop's wait between passes: NOTIFY_POLL_SECONDS (10 by default), and never more than a minute while
+    the phone sender is on (its safety pushes go on the next pass at any hour)."""
     from core import phone_notifications as phone
     return phone.pass_interval_seconds(poll_seconds) if phone.enabled() else poll_seconds
+
+
+async def _phone_loop(db, sleep, poll_seconds: float) -> None:
+    """The phone sender's own loop beside the email drain. With the switch off each round does nothing."""
+    while True:
+        await _phone_pass(db)
+        await sleep(_loop_interval(poll_seconds))
 
 
 async def start_dispatcher(db, mailer=None, *, sleep=None, poll_seconds=None):
@@ -1173,15 +1181,24 @@ async def start_dispatcher(db, mailer=None, *, sleep=None, poll_seconds=None):
     sleep = sleep or asyncio.sleep
     poll = POLL_INTERVAL_SECONDS if poll_seconds is None else poll_seconds
     await sleep(8)  # let server settle after startup
-    while True:
+    # Phone notifications PR 1: the phone pass keeps its own time (at most a minute apart), whatever the drain does.
+    phone_loop = asyncio.create_task(_phone_loop(db, sleep, poll))
+    try:
+        while True:
+            try:
+                n = await drain_once(db, mailer)
+                if n:
+                    logger.info("Notifications: dispatched %d events", n)
+            except Exception:
+                logger.exception("Notification loop failed")
+            await sleep(poll)
+    finally:
+        # Cancelled (or stopped for any reason): the phone loop stops with it; the supervisor starts both again.
+        phone_loop.cancel()
         try:
-            n = await drain_once(db, mailer)
-            if n:
-                logger.info("Notifications: dispatched %d events", n)
-        except Exception:
-            logger.exception("Notification loop failed")
-        await _phone_pass(db)
-        await sleep(_loop_interval(poll))
+            await phone_loop
+        except (asyncio.CancelledError, Exception):   # its cancellation, or how it ended: the dispatcher's stands
+            pass
 
 
 NOTIFICATION_ID_INDEX = "notifications_id_unique"

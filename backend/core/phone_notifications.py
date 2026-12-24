@@ -21,28 +21,39 @@ How it works:
   that is (the lead's pin): the 30 minutes are for the first pickup only.
 - **Quiet hours** hold same-day pushes only: the reader's own window, else the barn's, read as their email reads them
   (core/recipient_quiet_hours ``effective`` and ``hold_until``; their own window only while that feature is on, as
-  for their email). A safety push goes on the next pass, at any hour.
-- **An account that isn't active gets no push** (``principal_is_current``, read at send time).
+  for their email). A safety push goes on the next pass, at any hour: the pass runs in a loop of its own beside the
+  email drain (notifications._phone_loop), at most ``PASS_INTERVAL_MAX_SECONDS`` apart.
+- **An account that isn't active gets no push** (``principal_is_current``, read at send time), and a utility
+  failure's push goes only to a reader who holds a lead role in its barn (``facility_maintenance.LEAD_ROLES``; the
+  lead's answer 3): a facility contact who isn't a lead keeps the in-app notice and gets ``not_sent``/``not_a_lead``.
 - **The lock screen doesn't change** (core/lock_screen, FF-48-R003): every push is the fixed title and its class's
   preview, with data ``{"type": "update", "privacy": "generic"}``. No id, name or word of the notice.
 - **Devices**: every enabled FCM registration of the reader (``push_device_tokens``). One FCM answers as no longer
   registered (``UNREGISTERED``) or invalid (``INVALID_ARGUMENT``: the message is fixed, so the token is what it
   refused) is disabled with ``disabled_reason`` ``push_service_unregistered`` or ``push_service_invalid`` and the
-  time. Matching tokens to sign-out-everywhere and suspension is PR 2.
+  time. Matching tokens to sign-out-everywhere and suspension is PR 2. The service-account token is fetched once per
+  push, in a worker thread (google-auth's refresh is a blocking request), and sent as each device's bearer.
 - **Outcomes are kept apart (FF-29-R011).** One ``notifications.DELIVERY_COLLECTION`` row per notice, reader and
   channel ``push``, keyed as every delivery is (``notifications._delivery_key``), taken compare-and-set before
   anything is sent, so a retry or two passes at once never push twice. ``accepted`` is FCM taking it, for
-  ``device_count`` devices, never "delivered" or "read". A push is tried once: ``failed`` is not tried again, and a
-  pass that stopped between taking a push and recording what FCM said leaves it ``outcome_unknown`` once its lease
-  ends, never sent again. Nothing here changes an in-app notice or an email record.
+  ``device_count`` devices, never "delivered" or "read". Anything that fails before a send is tried gives the push
+  back for the next pass (a first pickup taken again while under 30 minutes old; a released push waiting again as it
+  was). Once a send is tried, a push is tried once: ``failed`` only when FCM refused it or no connection was made,
+  ``outcome_unknown`` when an error came after the request may have reached FCM, or when a pass stopped between
+  taking a push and recording what FCM said (once its lease ends); neither is sent again. Each row is decided at its
+  own time in the pass (its start plus how long the pass has run). Nothing here changes an in-app notice or an email
+  record.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+import httpx
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
@@ -55,8 +66,8 @@ CHANNEL = "push"
 STATE_COLLECTION = "phone_notification_state"
 SWITCH_ROW = "switch"
 
-# Every pass of the notification dispatcher (notifications.start_dispatcher) runs this one, and the dispatcher waits
-# at most this long between passes while the switch is on: NOTIFY_POLL_SECONDS, 10 by default, or this if larger.
+# The notification dispatcher (notifications.start_dispatcher) runs this pass in a loop of its own, beside the email
+# drain, waiting NOTIFY_POLL_SECONDS (10 by default) between passes, and never more than this.
 PASS_INTERVAL_MAX_SECONDS = 60
 FIRST_PICKUP = timedelta(minutes=30)
 LEASE = timedelta(minutes=5)   # a pass takes moments; past this, one that took a push and never said is gone
@@ -100,6 +111,7 @@ NOT_SENT = "not_sent"
 UNKNOWN = "outcome_unknown"
 ACCOUNT_NOT_ACTIVE = "account_not_active"
 NOTICE_GONE = "notice_gone"
+NOT_A_LEAD = "not_a_lead"   # a utility failure's push goes to the barn's leads only (the lead's answer 3)
 UNREGISTERED = "push_service_unregistered"
 INVALID = "push_service_invalid"
 _DROP = {"UNREGISTERED": UNREGISTERED, "INVALID_ARGUMENT": INVALID}
@@ -181,6 +193,10 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+# Each row is decided at its own time: the pass's start plus how long the pass has run (a stand-in clock in tests).
+_monotonic = time.monotonic
+
+
 def _iso(value: datetime) -> str:
     return value.astimezone(timezone.utc).isoformat()
 
@@ -209,19 +225,27 @@ def _deliveries(db):
 
 async def send_pass(db, *, now: Optional[datetime] = None) -> Dict[str, int]:
     """One pass: first pickups of new notice rows, then deferred pushes whose quiet hours have ended. Returns how many
-    of each outcome it recorded. With the switch off it reads and writes nothing."""
+    of each outcome it recorded. With the switch off it reads and writes nothing. One row's failure never stops the
+    others: a push that failed before anything was sent is given back for the next pass (``_give_back``)."""
     if not enabled():
         return {}
     now = (now or _now()).astimezone(timezone.utc)
+    started = _monotonic()
+
+    def at() -> datetime:   # this row's own time
+        return now + timedelta(seconds=max(0.0, _monotonic() - started))
     first_on = await _first_seen_on(db, now)
     await _close_stale(db, now)
     counts: Dict[str, int] = {}
-    for row in await _first_pickups(db, now, first_on):
-        state = await _first_pickup(db, row, now)
-        if state:
-            counts[state] = counts.get(state, 0) + 1
-    for delivery_id in await _due(db, now):
-        state = await _release(db, delivery_id, now)
+    work = [(_first_pickup, row) for row in await _first_pickups(db, now, first_on)]
+    work += [(_release, delivery_id) for delivery_id in await _due(db, now)]
+    for step, item in work:
+        try:
+            state = await step(db, item, at())
+        except Exception as exc:   # an error after a send was tried: the push stays as recorded (unknown after its lease)
+            logger.warning("phone notification pass: one push stopped (%s); the rest of the pass goes on",
+                           type(exc).__name__)
+            state = None
         if state:
             counts[state] = counts.get(state, 0) + 1
     return counts
@@ -279,7 +303,7 @@ async def _first_pickup(db, row: Dict[str, Any], now: datetime) -> Optional[str]
         await _deliveries(db).insert_one(record)
     except DuplicateKeyError:
         return None   # another pass took it
-    return await _decide(db, record, row, now)
+    return await _decide(db, record, row, now, first_pickup=True)
 
 
 async def _due(db, now: datetime) -> List[str]:
@@ -298,19 +322,56 @@ async def _release(db, delivery_id: str, now: datetime) -> Optional[str]:
         return_document=ReturnDocument.AFTER)
     if record is None:
         return None   # another pass took it
-    row = await db.notifications.find_one({"id": record["notice_id"], "user_id": record["user_id"]}, {"_id": 0})
-    if row is None:
-        return await _settle(db, record, NOT_SENT, now, reason=NOTICE_GONE)
-    return await _decide(db, record, row, now)
+    return await _decide(db, record, None, now, first_pickup=False)
 
 
-async def _decide(db, record: Dict[str, Any], row: Dict[str, Any], now: datetime) -> str:
+async def _decide(db, record: Dict[str, Any], row: Optional[Dict[str, Any]], now: datetime, *,
+                  first_pickup: bool) -> Optional[str]:
+    """Decide this push and send it. Anything that fails before a send is tried gives the push back, so the next pass
+    tries again: a first pickup's row is removed (while it is under FIRST_PICKUP old, the next pass takes it again), a
+    released push waits again as it was. Once a send has been tried, the outcome is recorded as it stands."""
+    try:
+        plan = await _plan(db, record, row, now)
+    except Exception as exc:
+        logger.warning("phone notification push for notice %s, reader %s not tried (%s); given back for the next pass",
+                       record.get("notice_id"), record.get("user_id"), type(exc).__name__)
+        await _give_back(db, record, now, first_pickup=first_pickup)
+        return None
+    if isinstance(plan, str):
+        return plan   # settled without a send
+    return await _send(db, record, now, **plan)
+
+
+async def _give_back(db, record: Dict[str, Any], now: datetime, *, first_pickup: bool) -> None:
+    held = {"_id": record["_id"], "attempt_token": record["attempt_token"], "state": SENDING}
+    try:
+        if first_pickup:
+            await _deliveries(db).delete_one(held)
+        else:
+            await _deliveries(db).update_one(held, {"$set": {
+                "state": DEFERRED, "until": record.get("until"), "window": record.get("window"),
+                "reason": record.get("reason"), "updated_at": _iso(now)}, "$unset": {"lease_until": ""}})
+    except Exception as exc:   # its lease ends and the next pass reads it as not known: never sent twice
+        logger.warning("phone notification push for notice %s, reader %s could not be given back (%s)",
+                       record.get("notice_id"), record.get("user_id"), type(exc).__name__)
+
+
+async def _plan(db, record: Dict[str, Any], row: Optional[Dict[str, Any]], now: datetime) -> Any:
+    """Everything before a send: the outcome when the push is settled without one (a state), or what to send
+    ({"cls", "devices", "bearer"}). Nothing here contacts FCM."""
     from core import fcm_push
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    if row is None:   # a released push: its notice, as it is now
+        row = await db.notifications.find_one({"id": record["notice_id"], "user_id": record["user_id"]}, {"_id": 0})
+        if row is None:
+            return await _settle(db, record, NOT_SENT, now, reason=NOTICE_GONE)
     cls, event = classify(row) or (record["class"], record["event"])   # read from the row, as at its first pickup
-    user = await db.users.find_one({"id": record["user_id"]}, {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1})
+    user = await db.users.find_one({"id": record["user_id"]}, {**PRINCIPAL_STATUS_PROJECTION, "barn_id": 1,
+                                                                "role": 1})
     if not principal_is_current(user):
         return await _settle(db, record, NOT_SENT, now, reason=ACCOUNT_NOT_ACTIVE)
+    if event == "utility_failure" and not await _is_lead(db, row, user):
+        return await _settle(db, record, NOT_SENT, now, reason=NOT_A_LEAD)
     if cls == SAME_DAY:
         from notifications import _get_user_prefs
         prefs = await _get_user_prefs(db, record["user_id"])
@@ -330,16 +391,44 @@ async def _decide(db, record: Dict[str, Any], row: Dict[str, Any], now: datetime
         {"_id": 1, "push_token": 1}).to_list(None) if d.get("push_token")]
     if not devices:
         return await _settle(db, record, NO_DEVICE, now)
-    body = SAFETY_PREVIEW if cls == SAFETY else SAME_DAY_PREVIEW
     from core.lock_screen import require_generic
-    require_generic(TITLE, body, DATA)   # before anything is sent (fcm_push.send_message checks again)
-    accepted, failed, errors = 0, 0, {}
+    require_generic(TITLE, SAFETY_PREVIEW if cls == SAFETY else SAME_DAY_PREVIEW, DATA)
+    # One token for every device of this push, fetched off the event loop: google-auth's refresh is a blocking request.
+    bearer = await asyncio.to_thread(fcm_push.access_token)
+    return {"cls": cls, "devices": devices, "bearer": bearer}
+
+
+async def _is_lead(db, row: Mapping[str, Any], user: Mapping[str, Any]) -> bool:
+    """The reader holds a lead role in the notice's barn (their home barn's role, or a second barn's membership)."""
+    from core import facility_maintenance as fm
+    if row.get("barn_id"):
+        person = await fm.barn_principal(db, row["barn_id"], user.get("id"))
+        return bool(person) and person.get("role") in fm.LEAD_ROLES
+    return user.get("role") in fm.LEAD_ROLES
+
+
+# What FCM can be said not to have received: the connection never opened. Anything else that stops a send may come
+# after Google took it, so its outcome is not known.
+_NOTHING_SENT = (httpx.ConnectError, httpx.ConnectTimeout)
+
+
+async def _send(db, record: Dict[str, Any], now: datetime, *, cls: str, devices: List[Dict[str, Any]],
+                bearer: str) -> str:
+    from core import fcm_push
+    body = SAFETY_PREVIEW if cls == SAFETY else SAME_DAY_PREVIEW
+    accepted, failed, unknown, errors = 0, 0, 0, {}
     for device in devices:
         try:
-            answer = await fcm_push.send_message(device["push_token"], title=TITLE, body=body, data=dict(DATA))
-        except Exception:
-            logger.exception("phone notification push failed for one device")
-            answer = {"provider_ok": False, "error": "send_error"}
+            answer = await fcm_push.send_message(device["push_token"], title=TITLE, body=body, data=dict(DATA),
+                                                 bearer=bearer)
+        except _NOTHING_SENT as exc:
+            logger.warning("phone notification push: no connection to FCM for one device (%s)", type(exc).__name__)
+            answer = {"provider_ok": False, "error": "connect_error"}
+        except Exception as exc:
+            logger.warning("phone notification push: no answer for one device (%s)", type(exc).__name__)
+            unknown += 1
+            errors["no_answer"] = errors.get("no_answer", 0) + 1
+            continue
         if answer.get("provider_ok"):
             accepted += 1
             continue
@@ -351,10 +440,10 @@ async def _decide(db, record: Dict[str, Any], row: Dict[str, Any], now: datetime
         if reason:
             await db.push_device_tokens.update_one({"_id": device["_id"], "enabled": True}, {"$set": {
                 "enabled": False, "disabled_at": _iso(now), "disabled_reason": reason, "updated_at": _iso(now)}})
+    counts = {"devices_failed": failed, "devices_unknown": unknown, **({"device_errors": errors} if errors else {})}
     if accepted:
-        return await _settle(db, record, ACCEPTED, now, device_count=accepted, devices_failed=failed,
-                             **({"device_errors": errors} if errors else {}))
-    return await _settle(db, record, FAILED, now, devices_failed=failed, device_errors=errors)
+        return await _settle(db, record, ACCEPTED, now, device_count=accepted, **counts)
+    return await _settle(db, record, UNKNOWN if unknown else FAILED, now, **counts)
 
 
 async def _barn_of(db, row: Mapping[str, Any], user: Mapping[str, Any]) -> Optional[str]:
