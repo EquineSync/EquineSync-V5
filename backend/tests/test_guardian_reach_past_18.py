@@ -197,7 +197,10 @@ def test_the_kept_link_is_found_however_the_profile_names_the_rider(world, way):
     async def check(m):
         comet = await _horse(m, "h_g18")
         assert await cii.owner_side_basis(m, PARENT, comet, BARN) == cii.OWNER_SIDE_GUARDIAN, way
-        assert await owner_update_readers.guardian_minors(m, PARENT) == {"kid_g18": "kid_g18", "rider_g18": "rider_g18"}
+        # Owner updates keep the lead's rule of 3 Nov: a rider row alone never makes someone recorded as an adult a
+        # ward (a mis-keyed legacy row fails toward privacy).
+        expected = {"kid_g18": "kid_g18"} if way == "a rider row" else {"kid_g18": "kid_g18", "rider_g18": "rider_g18"}
+        assert await owner_update_readers.guardian_minors(m, PARENT) == expected, way
     _motor(world, check)
 
 
