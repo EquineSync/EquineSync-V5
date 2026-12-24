@@ -11,6 +11,9 @@ A reopened lesson gives its credit back to the balance only before the purchase'
 the lesson's id whose ``at`` is the event's ``restored_at``. Each use says which (``returned_to``), so a credit that
 was forfeited or is owed as a refund is never shown as returned.
 
+Each use says what used the credit (``kind``), read before anything else: ``late_cancel`` for a family's late cancel
+(FF-14-R007 part b), whose ``completed_at`` is the cancel's time and which only the trainer gives back, else ``lesson``.
+
 Shown while TRAINING_FEATURES names ``packages``. Read only. A failed read raises, so no list shows a history with
 lessons missing from it.
 """
@@ -63,7 +66,8 @@ async def with_credit_uses(db, rows: List[Dict[str, Any]], *, zones: bool = Fals
             names[barn_id] = getattr(await barn_clock.barn_zone(db, barn_id), "key", None)
     out = []
     for row in rows:
-        uses = [{"lesson_id": e["lesson_id"], "lesson_start": starts.get((row.get("barn_id"), e["lesson_id"])),
+        uses = [{"lesson_id": e["lesson_id"], "kind": "late_cancel" if e.get("kind") == "late_cancel" else "lesson",
+                 "lesson_start": starts.get((row.get("barn_id"), e["lesson_id"])),
                  "used_at": e.get("completed_at"), "returned": e.get("restored") is True,
                  "returned_at": e.get("restored_at") if e.get("restored") is True else None,
                  "returned_to": _returned_to(row, e)} for e in _entries(row)]
