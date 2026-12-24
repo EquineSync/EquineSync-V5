@@ -511,5 +511,21 @@ def validate_authorization(body: Dict[str, Any]) -> Dict[str, Any]:
         choice = body.get("clause_applies")
         if choice is not None and choice != "" and not (isinstance(choice, str) and choice in CLAUSE_APPLIES):
             raise HTTPException(422, "clause_applies is \"barn\", \"trainer\" or left empty")
-        out["clause_applies"] = choice or None
+        if choice is not None:          # left out or null: the route keeps the stored choice (keep_clause_choice)
+            out["clause_applies"] = choice or None
     return out
+
+
+def keep_clause_choice(clean: Dict[str, Any], row: Any) -> Dict[str, Any]:
+    """The lead on #1588 (8021765743): a save that leaves the clause choice out, or sends null, keeps the current owner's
+    stored choice. An older copy of the app sends none, and the route replaces the whole record, so the choice would be
+    cleared and the trainer's clause would then apply unseen. An empty value clears it. ``row`` is the current record
+    (core/emergency_vet_record.current_record): an earlier owner's choice never carries. As with the procedure items,
+    with CARE_EMERGENCY_CLAUSE_ENABLED off the body's choice isn't read and the stored one stays as it is."""
+    if "clause_applies" not in clean:
+        stored = row.get("clause_applies") if isinstance(row, dict) else None
+        if stored in CLAUSE_APPLIES:
+            clean["clause_applies"] = stored
+        elif clause_choice_offered():
+            clean["clause_applies"] = None      # nothing chosen: the trainer's applies
+    return clean
