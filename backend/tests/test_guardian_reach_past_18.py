@@ -61,7 +61,8 @@ def world(isolated_app_database):
                              **ages.get(uid, {"minor_status": "adult"})})
     db.student_profiles.insert_many([
         {"id": "sp_g18", "barn_id": BARN, "minor_status": "adult", "user_id": "rider_g18", "status": "active"},
-        {"id": "sp_kid18", "barn_id": BARN, "minor_status": "minor_13_to_17", "user_id": "kid_g18", "status": "active"}])
+        {"id": "sp_kid18", "barn_id": BARN, "minor_status": "minor_13_to_17", "user_id": "kid_g18",
+         "status": "active"}])
     db.guardian_links.insert_many([
         {"id": "gl_g18", "barn_id": BARN, "guardian_user_id": "parent_g18", "student_profile_id": "sp_g18",
          "status": "active", "authority_scopes": SCOPES},
@@ -223,9 +224,11 @@ def test_member_sharing_reads_and_changes_for_the_adult_rider_through_the_kept_l
                       json={"care": False}).status_code == 200                   # the rider decides too
     # Without the link: nothing.
     world.guardian_links.update_one({"id": "gl_g18"}, {"$set": {"status": "revoked"}})
-    assert [row["horse_id"] for row in client.get("/api/horses/member-sharing", headers=h("parent_g18")).json()] == ["h_kid18"]
+    listed = client.get("/api/horses/member-sharing", headers=h("parent_g18")).json()
+    assert [row["horse_id"] for row in listed] == ["h_kid18"]
     assert client.get("/api/horses/h_g18/member-sharing", headers=h("parent_g18")).status_code == 404
-    assert client.put("/api/horses/h_g18/member-sharing", headers=h("parent_g18"), json={"care": True}).status_code == 404
+    refused = client.put("/api/horses/h_g18/member-sharing", headers=h("parent_g18"), json={"care": True})
+    assert refused.status_code == 404
     assert world.horses.find_one({"id": "h_g18"})["member_sharing"]["care"] is False
 
 
@@ -259,7 +262,8 @@ def test_the_parent_still_manages_the_adult_riders_tack_list_and_the_rider_chang
     assert [i["name"] for i in client.get(TACK, params=FOR_RIDER, headers=h("parent_g18")).json()] == ["Jumping saddle"]
     # The adult rider's own list is theirs to change.
     assert client.get(f"{TACK}/capabilities", headers=h("rider_g18")).json()["read_only"] is False
-    own = client.post(TACK, headers=h("rider_g18"), json={"request_id": "g18-tack-2", "name": "Bridle", "category": "bridle"})
+    own = client.post(TACK, headers=h("rider_g18"),
+                      json={"request_id": "g18-tack-2", "name": "Bridle", "category": "bridle"})
     assert own.status_code == 200, own.text
     assert sorted(i["name"] for i in client.get(TACK, headers=h("rider_g18")).json()) == ["Bridle", "Jumping saddle"]
     assert client.get(ORDERS, params=FOR_RIDER, headers=h("parent_g18")).status_code == 200
@@ -276,7 +280,8 @@ def test_without_a_kept_link_nobody_reads_the_adult_riders_list(client, world, l
 
 # --- contact blocks: nothing to change -------------------------------------------------------------------------------
 
-def test_a_parent_paying_for_a_rider_who_turned_18_counts_without_a_link_as_before(isolated_app_database, switched_on):
+def test_a_parent_paying_for_a_rider_who_turned_18_counts_without_a_link_as_before(isolated_app_database,
+                                                                                   switched_on):  # noqa: F811
     """For an adult beneficiary the payer's link isn't read (trainer_billing_authority.subject needs a guardian only for
     a minor), so a parent who still pays keeps the trainer unblockable after 18. A minor's payer needs the link."""
     db = cb._seed(isolated_app_database)
