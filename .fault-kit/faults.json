@@ -1,0 +1,314 @@
+{
+ "head": "20b5a242233d5c637a3325bb7d58ee823159c7de",
+ "pytest_files": [
+  "backend/tests/test_incident_notice_settings.py"
+ ],
+ "jest_files": [
+  "src/components/NotificationPrefsCard.incidents.test.jsx"
+ ],
+ "tests": {
+  "default_moderate": {
+   "runner": "pytest",
+   "file": "backend/tests/test_incident_notice_settings.py",
+   "name": "test_an_incident_below_urgent_tells_the_owner_side_by_default[moderate]"
+  },
+  "switched_off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_incident_notice_settings.py",
+   "name": "test_someone_who_switched_it_off_is_not_told"
+  },
+  "app_switch": {
+   "runner": "pytest",
+   "file": "backend/tests/test_incident_notice_settings.py",
+   "name": "test_the_apps_own_switch_is_followed"
+  },
+  "rule_incident": {
+   "runner": "pytest",
+   "file": "backend/tests/test_incident_notice_settings.py",
+   "name": "test_a_rule_that_includes_incidents_tells_them[rule1]"
+  },
+  "rule_star": {
+   "runner": "pytest",
+   "file": "backend/tests/test_incident_notice_settings.py",
+   "name": "test_a_rule_that_includes_incidents_tells_them[*]"
+  },
+  "urgent": {
+   "runner": "pytest",
+   "file": "backend/tests/test_incident_notice_settings.py",
+   "name": "test_urgent_and_emergency_ignore_the_setting"
+  },
+  "route_keeps": {
+   "runner": "pytest",
+   "file": "backend/tests/test_incident_notice_settings.py",
+   "name": "test_an_older_card_s_save_through_the_route_keeps_the_switch_as_stored[switch0]"
+  },
+  "editor_keeps": {
+   "runner": "pytest",
+   "file": "backend/tests/test_incident_notice_settings.py",
+   "name": "test_an_older_card_s_save_through_the_editor_keeps_the_switch_as_stored[switch0]"
+  },
+  "no_rules": {
+   "runner": "pytest",
+   "file": "backend/tests/test_incident_notice_settings.py",
+   "name": "test_a_save_with_no_rules_at_all_keeps_an_off_switch[route]"
+  },
+  "names_it": {
+   "runner": "pytest",
+   "file": "backend/tests/test_incident_notice_settings.py",
+   "name": "test_a_save_that_names_the_switch_changes_it[route]"
+  },
+  "meanwhile": {
+   "runner": "pytest",
+   "file": "backend/tests/test_incident_notice_settings.py",
+   "name": "test_the_route_never_writes_back_a_switch_another_save_changed_meanwhile"
+  },
+  "card_words": {
+   "runner": "jest",
+   "file": "src/components/NotificationPrefsCard.incidents.test.jsx",
+   "name": "the switch is named in Title Case and says urgent and emergency incidents are sent whatever it says"
+  },
+  "card_default": {
+   "runner": "jest",
+   "file": "src/components/NotificationPrefsCard.incidents.test.jsx",
+   "name": "with no rule saved, the switch is on"
+  },
+  "card_empty": {
+   "runner": "jest",
+   "file": "src/components/NotificationPrefsCard.incidents.test.jsx",
+   "name": "a saved empty list reads as off"
+  },
+  "card_incident": {
+   "runner": "jest",
+   "file": "src/components/NotificationPrefsCard.incidents.test.jsx",
+   "name": "a saved rule of [\"incident\"] reads as on"
+  },
+  "card_off": {
+   "runner": "jest",
+   "file": "src/components/NotificationPrefsCard.incidents.test.jsx",
+   "name": "turning it off saves an empty list and keeps the task rules"
+  },
+  "card_on": {
+   "runner": "jest",
+   "file": "src/components/NotificationPrefsCard.incidents.test.jsx",
+   "name": "turning it back on saves every category"
+  }
+ },
+ "faults": [
+  {
+   "id": "S1-default-follows-nothing",
+   "what": "a report below Urgent names its level",
+   "file": "backend/core/incident_owner_notices.py",
+   "old": "else f\"{name}: an incident was reported.\"",
+   "new": "else f\"{name}: an incident was reported ({incident.get('severity')}).\"",
+   "test": "default_moderate"
+  },
+  {
+   "id": "S2-switch-ignored",
+   "what": "the incident switch is not read",
+   "file": "backend/core/incident_owner_notices.py",
+   "old": "if REPORTED in rules and not _rule_allows(rules[REPORTED]):",
+   "new": "if False:",
+   "test": "switched_off"
+  },
+  {
+   "id": "S3-app-switch-ignored",
+   "what": "the app's master switch is not read",
+   "file": "backend/core/incident_owner_notices.py",
+   "old": "if prefs.get(\"inbox_enabled\") is False:",
+   "new": "if False:",
+   "test": "app_switch"
+  },
+  {
+   "id": "S4-incident-category-refused",
+   "what": "a rule holding \"incident\" reads as off",
+   "file": "backend/core/incident_owner_notices.py",
+   "old": "bool({\"*\", \"incident\"} & set(rules))",
+   "new": "bool({\"*\"} & set(rules))",
+   "test": "rule_incident"
+  },
+  {
+   "id": "S5-star-string-refused",
+   "what": "a rule of \"*\" reads as off",
+   "file": "backend/core/incident_owner_notices.py",
+   "old": "if rules == \"*\":\n        return True",
+   "new": "if rules == \"*\":\n        return False",
+   "test": "rule_star"
+  },
+  {
+   "id": "S6-urgent-follows-setting",
+   "what": "Urgent and Emergency follow the setting too",
+   "file": "backend/core/incident_owner_notices.py",
+   "old": "    if not level:\n        people = await wants_other_incidents(db, people)",
+   "new": "    people = await wants_other_incidents(db, people)",
+   "test": "urgent"
+  },
+  {
+   "id": "S7-dict-loses-switch",
+   "what": "rules sent without the switch drop the stored one",
+   "file": "backend/core/incident_owner_notices.py",
+   "old": "        return {**sent, REPORTED: stored[REPORTED]}",
+   "new": "        return sent",
+   "test": "route_keeps"
+  },
+  {
+   "id": "S8-none-loses-switch",
+   "what": "a save with no rules drops the stored switch",
+   "file": "backend/core/incident_owner_notices.py",
+   "old": "        return {REPORTED: stored[REPORTED]}",
+   "new": "        return sent",
+   "test": "no_rules"
+  },
+  {
+   "id": "S9-stored-always-wins",
+   "what": "a save that names the switch can't change it",
+   "file": "backend/core/incident_owner_notices.py",
+   "old": "        return {**sent, REPORTED: stored[REPORTED]}\n    return sent",
+   "new": "        return {**sent, REPORTED: stored[REPORTED]}\n    return {**sent, REPORTED: stored[REPORTED]}",
+   "test": "names_it"
+  },
+  {
+   "id": "S10-route-skips-keep",
+   "what": "the preferences route writes the rules as sent",
+   "file": "backend/notifications.py",
+   "old": "\"inbox_rules\": notices.keeps_switch(sent[\"inbox_rules\"], stored)",
+   "new": "\"inbox_rules\": sent[\"inbox_rules\"]",
+   "test": "route_keeps"
+  },
+  {
+   "id": "S11-route-no-cas",
+   "what": "the route writes whatever the rules became meanwhile",
+   "file": "backend/notifications.py",
+   "old": "{\"user_id\": user[\"id\"], \"inbox_rules\": stored},",
+   "new": "{\"user_id\": user[\"id\"]},",
+   "test": "meanwhile"
+  },
+  {
+   "id": "S12-editor-skips-keep",
+   "what": "the card's editor save writes the rules as sent",
+   "file": "backend/core/notification_editor_commands.py",
+   "old": "fields['inbox_rules']=keeps_switch(fields['inbox_rules'],(current or {}).get('inbox_rules'))",
+   "new": "pass",
+   "test": "editor_keeps"
+  },
+  {
+   "id": "J1-default-off",
+   "what": "with no rule saved, the card shows the switch off",
+   "file": "frontend/src/components/NotificationPrefsCard.jsx",
+   "old": "if (!rules || !Object.prototype.hasOwnProperty.call(rules, INCIDENTS)) return true;",
+   "new": "if (!rules || !Object.prototype.hasOwnProperty.call(rules, INCIDENTS)) return false;",
+   "test": "card_default"
+  },
+  {
+   "id": "J2-empty-list-on",
+   "what": "the card shows a saved empty list as on",
+   "file": "frontend/src/components/NotificationPrefsCard.jsx",
+   "old": "return rule === \"*\" || (Array.isArray(rule) && (rule.includes(\"*\") || rule.includes(\"incident\")));",
+   "new": "return rule === \"*\" || Array.isArray(rule);",
+   "test": "card_empty"
+  },
+  {
+   "id": "J3-incident-category-off",
+   "what": "the card shows a rule holding \"incident\" as off",
+   "file": "frontend/src/components/NotificationPrefsCard.jsx",
+   "old": "(rule.includes(\"*\") || rule.includes(\"incident\"))",
+   "new": "rule.includes(\"*\")",
+   "test": "card_incident"
+  },
+  {
+   "id": "J4-off-saves-all",
+   "what": "turning it off saves every category",
+   "file": "frontend/src/components/NotificationPrefsCard.jsx",
+   "old": "[INCIDENTS]: on ? [\"*\"] : []",
+   "new": "[INCIDENTS]: [\"*\"]",
+   "test": "card_off"
+  },
+  {
+   "id": "J5-save-drops-task-rules",
+   "what": "changing the switch drops the task rules",
+   "file": "frontend/src/components/NotificationPrefsCard.jsx",
+   "old": "inbox_rules: { ...(p.inbox_rules || {}), [INCIDENTS]",
+   "new": "inbox_rules: { [INCIDENTS]",
+   "test": "card_on"
+  },
+  {
+   "id": "J6-old-line",
+   "what": "the card keeps the line the lead replaced",
+   "file": "frontend/src/components/NotificationPrefsCard.jsx",
+   "old": "Urgent and emergency incidents are sent whatever this setting says.",
+   "new": "Urgent and emergency incidents are always sent.",
+   "test": "card_words"
+  },
+  {
+   "id": "J7-sentence-case",
+   "what": "the label is in sentence case",
+   "file": "frontend/src/components/NotificationPrefsCard.jsx",
+   "old": "const INCIDENTS_LABEL = \"Other Incidents on My Horses\";",
+   "new": "const INCIDENTS_LABEL = \"Other incidents on my horses\";",
+   "test": "card_words"
+  },
+  {
+   "id": "J8-no-name",
+   "what": "the switch has no accessible name",
+   "file": "frontend/src/components/NotificationPrefsCard.jsx",
+   "old": "    aria-label={label}\n",
+   "new": "",
+   "test": "card_words"
+  }
+ ],
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (S2's)",
+   "file": "backend/core/incident_owner_notices.py",
+   "old": "if REPORTED in rules and not _rule_allows(rules[REPORTED]):",
+   "new": "if False:",
+   "test": "switched_off",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment",
+   "file": "backend/core/incident_owner_notices.py",
+   "old": "    A save with no rules at all keeps",
+   "new": "    A save that sends no rules at all keeps",
+   "test": "switched_off",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-an-import-that-exists",
+   "what": "control: an import that exists",
+   "file": "backend/core/incident_owner_notices.py",
+   "old": "import logging\n",
+   "new": "import logging\nimport re as _kit_unused  # noqa: F401\n",
+   "test": "switched_off",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-a-broken-import",
+   "what": "control: an import that does not exist",
+   "file": "backend/core/incident_owner_notices.py",
+   "old": "import logging\n",
+   "new": "import logging\nfrom core import no_such_module_for_the_kit\n",
+   "test": "switched_off",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-screen-real",
+   "what": "control: a real screen fault (J1's)",
+   "file": "frontend/src/components/NotificationPrefsCard.jsx",
+   "old": "if (!rules || !Object.prototype.hasOwnProperty.call(rules, INCIDENTS)) return true;",
+   "new": "if (!rules || !Object.prototype.hasOwnProperty.call(rules, INCIDENTS)) return false;",
+   "test": "card_default",
+   "expect": "caught"
+  },
+  {
+   "id": "C6-screen-comment",
+   "what": "control: a screen comment",
+   "file": "frontend/src/components/NotificationPrefsCard.jsx",
+   "old": "// server reads it (core/incident_owner_notices)",
+   "new": "// server reads it (in core/incident_owner_notices)",
+   "test": "card_default",
+   "expect": "passed"
+  }
+ ]
+}
