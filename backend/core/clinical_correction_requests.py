@@ -467,7 +467,10 @@ async def _changed_while_saving(db, row: Dict[str, Any]) -> bool:
 
 async def _barn_part(db, horse: Dict[str, Any], collection: str, record_id: str, body: Dict[str, Any], *,
                      reader: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    entry = await db[collection].find_one({"id": record_id, "horse_id": horse["id"]}, {"_id": 0})
+    from core import shared_visit_records as svr
+    here = {"id": record_id, "horse_id": horse["id"]}
+    # G-071: a vet visit for several horses is stored once, under its first horse; the owner of any horse on it asks
+    entry = await db[collection].find_one(svr.listing_every_horse(here) if collection == svr.VET else here, {"_id": 0})
     if not entry or entry.get("correction_state") == cc.WRONG_HORSE or entry.get(cc.REMOVED_COPY):
         raise HTTPException(404, "Record not found")   # read as removed, or not this horse's
     if entry.get("correction_state") in cc.MARKED:
@@ -481,7 +484,6 @@ async def _barn_part(db, horse: Dict[str, Any], collection: str, record_id: str,
         # they may ask about, and their own horses. On a visit shared with another family's horse its held fields read
         # as held, so a request is never refused for matching a value the requester was not shown: the refusal would
         # say what that value is.
-        from core import shared_visit_records as svr
         seen = entry
         if reader is not None:
             mine = await svr.own_horses_on(db, reader, [entry], horse.get("barn_id")) | {horse["id"]}
@@ -715,8 +717,10 @@ def _cant_apply(row: Dict[str, Any], entry: Dict[str, Any], horse: Optional[Dict
     """Why a waiting barn request can never be applied as asked, or "" when it can: its entry is no longer on the
     request's horse ("merged": a duplicate merge moved the entry to the profile that was kept, CodeRabbit on #1702);
     its horse has left the barn that entered the entry ("moved"); or the entry changed since it was asked
-    ("changed", 14a)."""
-    if entry.get("horse_id") != row.get("horse_id"):
+    ("changed", 14a). A visit for several horses is on each of them (G-071): its ``horse_ids`` count, as a merge
+    rewrites them too."""
+    others = entry.get("horse_ids")
+    if row.get("horse_id") not in {entry.get("horse_id"), *(others if isinstance(others, list) else [])}:
         return "merged"
     if horse and entry.get("barn_id") != horse.get("barn_id"):
         return "moved"

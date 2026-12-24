@@ -663,12 +663,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             )
         ], keep_barn=horse.get("barn_id"))
         med_logs = await _medication_logs(user, horse)
-        # G-071 (core/shared_visit_records): the owner side reads a visit for several horses under this horse even when
-        # another horse is first on it, held where another family's horse is on it too. Staff read it as before.
+        # G-071 (core/shared_visit_records): a visit for several horses lists under this horse even when another horse
+        # is first on it. Staff read it in full; the owner side reads it held where another family's horse is on it.
         from core import shared_visit_records
         vet_records = without_author([
             v async for v in db.vet_records.find(
-                shared_visit_records.listing_every_horse(here) if owner_view else here, {"_id": 0},
+                shared_visit_records.listing_every_horse(here), {"_id": 0},
             ).sort("date", -1).limit(20)
         ], keep_barn=horse.get("barn_id"))
         if owner_view:   # this horse is the reader's to read here, wherever it is now; a visit's others are checked
@@ -3294,10 +3294,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         keep = horse.get("barn_id")
         meds = await db.medications.find(here, {"_id": 0}).to_list(200)
         med_logs = await _medication_logs(user, horse)
-        # G-071 (core/shared_visit_records): as on the ledger, for anyone but the barn's staff (a manager's preview).
+        # G-071 (core/shared_visit_records): as on the ledger. The barn's staff (a manager's preview) read it in full.
         from core import shared_visit_records
         staff = barn_scope.is_barn_staff(user)
-        vet_records = await db.vet_records.find(here if staff else shared_visit_records.listing_every_horse(here),
+        vet_records = await db.vet_records.find(shared_visit_records.listing_every_horse(here),
                                                 {"_id": 0}).sort("date", -1).to_list(20)
         if not staff:
             mine = await shared_visit_records.own_horses_on(db, user, vet_records, horse.get("barn_id"))

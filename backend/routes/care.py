@@ -240,12 +240,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     async def _owner_side_visits(user, collection: str, query: Dict,
                                  horse_id: Optional[str] = None) -> List[Dict[str, Any]]:
-        """G-071 (core/shared_visit_records): anyone but barn staff reads a vet or farrier visit for several horses
-        under each of their own horses on it, held where another family's horse is on it too. Staff read it as
-        before."""
-        if barn_scope.is_barn_staff(user):
-            return await list_collection(collection, query, sort_field="date")
+        """G-071 (core/shared_visit_records): a vet or farrier visit for several horses lists under each horse on it.
+        Barn staff read it in full; anyone else reads it under each of their own horses on it, held where another
+        family's horse is on it too."""
         rows = await list_collection(collection, shared_visit_records.listing_every_horse(query), sort_field="date")
+        if barn_scope.is_barn_staff(user):
+            return rows
         mine = await shared_visit_records.own_horses_on(db, user, rows)
         return shared_visit_records.for_readers(rows, mine, collection, prefer=horse_id)
 

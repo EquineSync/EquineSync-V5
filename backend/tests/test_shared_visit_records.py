@@ -299,6 +299,67 @@ def test_a_correction_request_on_a_visit_for_her_horse_alone_is_read_as_before(m
     assert refused.value.status_code == 422
 
 
+@pytest.mark.parametrize("field", ["cost", "notes", "document_url", "title"])
+def test_the_owner_of_the_second_horse_can_ask_for_a_correction_and_is_shown_nothing_held(monkeypatch, field):
+    """Bella is second on the visit, which is stored under Willow. Olive may still ask about it from Bella's side, her
+    request is read against what she was shown, and nothing held comes back to her."""
+    stored = _vet("h-willow")[field]
+    receipt, created = _ask(monkeypatch, _world("h-willow"), {field: stored})
+    assert created and receipt["changes"] == {field: stored} and receipt["horse_id"] == "h-bella"
+    told = {k: v for k, v in receipt.items() if k != "changes"}   # what she typed comes back to her as typed
+    assert not [w for w in PRIVATE if w in str(told)], told
+
+
+def test_a_request_from_the_second_horse_is_on_the_visit_and_one_from_neither_is_not():
+    """At decision time a request whose horse is anywhere on the visit can be applied; one whose horse is on neither
+    place (a duplicate merge moved the entry) still reads as merged."""
+    from core import clinical_correction_requests as ccr
+    entry, bella = _vet("h-willow"), {"id": "h-bella", "barn_id": "barn-1"}
+    asked = {"horse_id": "h-bella", "record_version": 0}
+    assert ccr._cant_apply(asked, entry, bella) == ""
+    assert ccr._cant_apply({**asked, "horse_id": "h-other"}, entry, bella) == "merged"
+    assert ccr._cant_apply(asked, {**entry, "horse_ids": "h-bella"}, bella) == "merged"   # not a list: not on it
+
+
+def test_staff_apply_a_request_from_the_second_horse(monkeypatch):
+    """The barn corrects the visit from the record itself, whose own horse is Willow: the request Olive asked from
+    Bella's side is still the one it answers."""
+    from core import clinical_correction_requests as ccr
+    db = _world("h-willow")
+    db.clinical_correction_requests.rows.append({
+        "id": "req-1", "collection": "vet_records", "record_id": "vr-shared", "horse_id": "h-bella", "route": "barn",
+        "status": "pending", "record_version": 0, "kind": "typed_wrong", "changes": {"vet_name": "Dr Vail"}})
+    willow = next(h for h in db.horses.rows if h["id"] == "h-willow")
+    row = asyncio.run(ccr.to_apply(db, dict(MANAGER), "vet_records", _vet("h-willow"), willow, "req-1",
+                                   now="2026-12-24T09:00:00+00:00"))
+    assert row["id"] == "req-1"
+
+
+def test_the_staff_ledger_lists_the_shared_visit_in_full_under_the_second_horse():
+    """Vet history missing from a horse's own ledger is a care risk: staff read the visit under every horse on it."""
+    health = _get(ledger_client(_world("h-willow"), MANAGER), "/api/horse-ledger/h-bella")["health"]
+    row = _one(health["vet_records_recent"], "vr-shared")
+    assert (row["cost"], row["notes"], row["title"]) == (450.0, _vet()["notes"], _vet()["title"])
+
+
+
+def test_staff_list_the_shared_visit_in_full_under_the_second_horse():
+    """The same on the care routes a horse's records are read from: the visit lists in full under Bella, its second
+    horse, for barn staff, and a staff read of the whole barn lists it once."""
+    db = _world("h-willow")
+    vet = _one(_get(_care(db, MANAGER), "/api/vet-records", horse_id="h-bella"), "vr-shared")
+    assert (vet["notes"], vet["cost"]) == (_vet()["notes"], 450.0)
+    farrier = _one(_get(_care(db, MANAGER), "/api/farrier-history", horse_id="h-bella"), "fh-shared")
+    assert farrier["trim_notes"] == _farrier()["trim_notes"]
+    _one(_get(_care(db, MANAGER), "/api/vet-records"), "vr-shared")
+
+
+def test_the_manager_preview_of_the_owner_summary_lists_the_shared_visit_under_the_second_horse():
+    summary = _get(ledger_client(_world("h-willow"), MANAGER), "/api/horse-ledger/h-bella/owner-summary")
+    row = _one(summary["visible_sections"]["health"]["vet_records_recent"], "vr-shared")
+    assert row["cost"] == 450.0
+
+
 # ---------------- from the independent review of #2256 ----------------
 
 FARRIER = {"id": "prov-farrier", "role": "farrier", "barn_id": "barn-1", "email": "farrier@x.test", "full_name": "Fay"}
