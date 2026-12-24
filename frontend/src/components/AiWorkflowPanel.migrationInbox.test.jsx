@@ -582,13 +582,13 @@ test.each(["receipt_review_required", "receipt_budget_exhausted"])("a restored G
   const first = within(screen.getByRole("region", { name: "Source Feed board" }));
   const second = within(screen.getByRole("region", { name: "Source Second receipt" }));
   expect(first.getByText("Request extraction")).toBeDisabled();
-  fireEvent.click(first.getByText("Review receipt destination"));
-  fireEvent.click(await first.findByText("Confirm receipt destination"));
+  fireEvent.click(first.getByText("Review Receipt Destination"));
+  fireEvent.click(await first.findByText("Confirm Receipt Destination"));
   await waitFor(() => expect(first.getByText("Request extraction")).toBeEnabled());
   expect(second.getByText("Request extraction")).toBeDisabled();
   expect(mockRecovery.value.sources[0].attachment).toEqual(attachment);
   fireEvent.click(first.getByText("Request extraction"));
-  expect(await first.findByText("Review receipt destination")).toBeVisible();
+  expect(await first.findByText("Review Receipt Destination")).toBeVisible();
   expect(posts("/ai/workflows/w1/commands")[0][1].payload.receipt_review_version).toEqual(choice.version);
   expect(first.getByText("Request extraction")).toBeDisabled();
 });

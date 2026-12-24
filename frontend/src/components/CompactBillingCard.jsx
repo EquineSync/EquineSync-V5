@@ -43,7 +43,7 @@ export default function CompactBillingCard() {
     <section className="rounded-2xl border border-equine-hairline bg-white p-6" aria-labelledby="compact-billing-heading" data-testid="compact-billing-card">
       <h2 id="compact-billing-heading" className="font-display text-2xl text-equine-ink">Billing</h2>
       {!current && <p className="mt-3 text-sm" role="status">Loading your balance…</p>}
-      {current?.error && <div className="mt-3" role="alert"><p>Your balance is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((n) => n + 1)}>Try again</button></div>}
+      {current?.error && <div className="mt-3" role="alert"><p>Your balance is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((n) => n + 1)}>Try Again</button></div>}
       {data?.status === "review_required" && <div className="mt-3 text-sm"><p>Some bills need review before a balance can be shown. Open Billing for details.</p>{data.reconciliation?.map((r, index) => <p key={`${r.invoice_id}:${index}`} className="mt-2">{r.reason} {r.next_action}</p>)}</div>}
       {data?.status === "ready" && <>
         <p className="mt-2 text-sm text-equine-inkMuted">{data.facility_name}</p>
@@ -58,7 +58,7 @@ export default function CompactBillingCard() {
           </div>
         ))}
       </>}
-      <Link to="/my-bills" className="btn-secondary inline-flex mt-4">View bills</Link>
+      <Link to="/my-bills" className="btn-secondary inline-flex mt-4">View Bills</Link>
     </section>
   );
 }

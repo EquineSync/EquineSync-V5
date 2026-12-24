@@ -10,6 +10,7 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { CheckCircle2, ArrowRight, RefreshCw } from "lucide-react";
 import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import PackageCreditHistory from "../components/PackageCreditHistory";
 
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral", failed: "critical" };
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
@@ -123,6 +124,7 @@ export default function TrainerPackagePurchase() {
             {row.status === "active" && (
               <div className="text-sm text-equine-inkMuted">{row.lesson_credits_remaining} credit{row.lesson_credits_remaining === 1 ? "" : "s"} ready to use.</div>
             )}
+            <PackageCreditHistory purchase={row} testId="trainer-package-purchase-history" />
           </div>
         )}
         <div className="mt-5">

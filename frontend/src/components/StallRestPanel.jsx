@@ -14,9 +14,11 @@ import RehabReviewItems from "./RehabReviewItems";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[15px]";
 
+const EMPTY_ORDER = { reason: "", review_date: "", turnout: "none", hand_walk_minutes: "", restrictions_notes: "" };
+
 export default function StallRestPanel({ horseId, canManage = false, readOnly = false, className = "" }) {
   const [data, setData] = useState(null);
-  const [form, setForm] = useState({ reason: "", review_date: "", turnout: "none", hand_walk_minutes: "", restrictions_notes: "" });
+  const [form, setForm] = useState(EMPTY_ORDER);
   const [ending, setEnding] = useState(false);
   const [endReason, setEndReason] = useState("");
   const [outcome, setOutcome] = useState("returned_to_work");
@@ -25,11 +27,11 @@ export default function StallRestPanel({ horseId, canManage = false, readOnly = 
   const [limitsLane, setLimitsLane] = useState(false);
   const [revising, setRevising] = useState(null);
 
-  const startEditor = useCareEditor({ name: "stall_start", subjectId: horseId, form, setForm,
+  const startEditor = useCareEditor({ name: "stall_start", subjectId: horseId, form, setForm, emptyForm: EMPTY_ORDER,
     enabled: canManage && !readOnly, onSuccess: () => load(), label: "Stall-rest instructions", onLock: () => setData(null) });
   const endEditor = useCareEditor({ name: "stall_end", subjectId: horseId, form: { endReason, outcome },
     setForm: saved => { setEndReason(saved.endReason || ""); setOutcome(saved.outcome || "returned_to_work"); },
-    enabled: canManage && !readOnly, onSuccess: () => { setEnding(false); return load(); }, label: "Ending stall rest", onRestore: () => setEnding(true) });
+    enabled: canManage && !readOnly, onSuccess: () => { setEnding(false); setEndReason(""); return load(); }, label: "Ending stall rest", onRestore: () => setEnding(true) });
   const read = startEditor.read;
   const load = useCallback(() => read(`/horses/${horseId}/stall-rest`).then((r) => setData(r.data)).catch(() => setData(null)), [horseId, read]);
   useEffect(() => { load(); }, [load]);
@@ -44,7 +46,7 @@ export default function StallRestPanel({ horseId, canManage = false, readOnly = 
     try {
       const result = await startEditor.execute("start", { ...form, hand_walk_minutes: form.hand_walk_minutes ? Number(form.hand_walk_minutes) : null, review_date: form.review_date || null });
       if (!result) return;
-      toast.success("Stall rest started"); setForm({ reason: "", review_date: "", turnout: "none", hand_walk_minutes: "", restrictions_notes: "" }); load();
+      toast.success("Stall rest started");
     } catch (err) { toast.error(err?.response?.data?.detail || "Could not start stall rest"); }
     finally { setBusy(false); }
   };
@@ -69,7 +71,7 @@ export default function StallRestPanel({ horseId, canManage = false, readOnly = 
   const end = async () => {
     if (endEditor.disabled) return;
     setBusy(true);
-    try { if (!await endEditor.execute("end", { reason: endReason.trim(), outcome })) return; toast.success("Stall rest ended"); setEnding(false); setEndReason(""); load(); }
+    try { if (!await endEditor.execute("end", { reason: endReason.trim(), outcome })) return; toast.success("Stall rest ended"); }
     catch (err) { toast.error(err?.response?.data?.detail || "Could not end stall rest"); }
     finally { setBusy(false); }
   };
