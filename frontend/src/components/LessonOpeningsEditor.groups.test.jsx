@@ -102,7 +102,7 @@ test("saving hidden names sends the versioned toggle and leaves only counts on t
   const change = within(card.getByRole("form", { name: "Change opening lop_group" }));
   await userEvent.click(change.getByLabelText("Show participant names"));
   api.patch.mockImplementation(() => { rows = [{ ...group, show_names: false, version: 4 }]; return reply(rows[0]); });
-  await userEvent.click(change.getByRole("button", { name: "Save changes" }));
+  await userEvent.click(change.getByRole("button", { name: "Save Changes" }));
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/lesson-openings/lop_group",
     expect.objectContaining({ request_id: expect.any(String), version: 3, show_names: false }), expect.anything()));
   readRoster = () => reply({ ...roster, show_names: false, booked: [], waitlist: [] });
@@ -224,7 +224,7 @@ test("an unconfirmed group publish keeps its request separate while the private 
   await userEvent.click(card.getByRole("button", { name: "Change" }));
   await userEvent.click(card.getByLabelText("Show participant names"));
   api.patch.mockImplementation(() => { groupEnabled = false; rows = []; return reply({}); });
-  await userEvent.click(card.getByRole("button", { name: "Save changes" }));
+  await userEvent.click(card.getByRole("button", { name: "Save Changes" }));
   await waitFor(() => expect(form.queryByLabelText("Opening type")).toBeNull());
   await fillTime(form);
   api.post.mockImplementation(() => { groupEnabled = true; return reply({}); });

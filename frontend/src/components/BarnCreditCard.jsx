@@ -10,10 +10,10 @@
  *   some of it to another person, each naming who would receive it (recipient_name), which only the
  *   payer answers (POST /billing/barn-credit-transfers/{id}/{accept|decline}).
  * Off or refused, the card shows nothing; while loading too. That covers 404 (the switch is off), 403 (a minor
- * account) and 402: the billing router sits behind the facility gate (server.py), which answers 402 to an owner
- * whose workspace hasn't paid before the switch can answer at all, and these reads are not among the calls that pay
- * a bill already issued (core/tenancy.py BILL_PAYMENT_ROUTES; the lead on #2199, 7904353674). Any other failure, or
- * an answer whose figures are not whole cents, says the credit is unavailable, with a way to read it again.
+ * account) and 402. These reads, and the answer to a transfer, pass the facility gate for an owner whose workspace
+ * hasn't paid (core/tenancy.py BILL_PAYMENT_ROUTES; decided 24 Dec 2026), so they answer that owner as they answer a
+ * paying one. 402 still means off, since another gated call can send it. Any other failure, or an answer whose
+ * figures are not whole cents, says the credit is unavailable, with a way to read it again.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
@@ -23,7 +23,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 const MY = "/billing/my-barn-credit";
 const TRANSFERS = "/billing/barn-credit-transfers";
-// Answers that mean the card has nothing to show: unpaid workspace (402), minor account (403), switch off (404).
+// Answers that mean the card has nothing to show: payment required (402), minor account (403), switch off (404).
 const OFF = new Set([402, 403, 404]);
 // The ledger returns this many entries, the newest first (core/barn_credit_ledger.entries).
 const HISTORY_LIMIT = 100;
@@ -201,7 +201,7 @@ export default function BarnCreditCard() {
       )}
       {others.length > 0 && (
         <div className="mt-4" data-testid="barn-credit-other-barns">
-          <h3 className="label-eyebrow mb-1">Credit with Other Barns</h3>
+          <h3 className="label-eyebrow mb-1">Credit With Other Barns</h3>
           <ul>
             {others.map((barn) => (
               <li key={barn.barn_id} className="py-2 hairline flex items-center justify-between gap-3 text-sm"

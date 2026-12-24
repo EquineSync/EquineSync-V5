@@ -120,9 +120,9 @@ test.each(["minor_13_to_17", "under_13", "unknown"])("a %s facility-role account
   mockUser = { ...mockUser, minor_status }; render(<AiInvoiceDraftPanel />); expect(api.get).not.toHaveBeenCalled(); expect(mockRecovery).toBeNull();
 });
 test("named unavailable lane discloses its reason and ordinary manual path", async () => {
-  capability = { available: false, label: "AI invoice draft preparation", reason: "This lane is not activated.", manual_path: "/billing" };
+  capability = { available: false, label: "AI Invoice Drafts", reason: "This lane is not activated.", manual_path: "/billing" };
   render(<AiInvoiceDraftPanel />); await screen.findByText("This lane is not activated.");
-  expect(screen.getByRole("heading", { name: "AI invoice draft preparation" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "AI Invoice Drafts" })).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Use manual Billing" })).toHaveAttribute("href", "/billing"); expect(mockRecovery).toBeNull();
 });
 test("a facility identity change unmounts private data and ignores the former response", async () => {

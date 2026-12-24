@@ -3,7 +3,9 @@
  * reopened. Both purchase lists send `credit_uses` while TRAINING_FEATURES names packages
  * (core/package_credit_history.py). Without it, or with an answer this screen can't read, nothing is shown, so a
  * partial history is never taken for the whole of it. A lesson reopened after the credits expired doesn't give its
- * credit back: it is forfeited or set aside for a refund (`returned_to`), and it says so.
+ * credit back: it is forfeited or set aside for a refund (`returned_to`), and it says so. A purchase older than the
+ * per-lesson record spent some credits with no use listed: the server counts them (`unlisted_credits`), and they are
+ * counted here too, so the history adds up to what the purchase spent.
  */
 import React, { useId, useState } from "react";
 import { barnTime } from "../lib/barnTime";
@@ -15,6 +17,9 @@ const isUse = (use) => Boolean(use) && typeof use === "object" && text(use.lesso
   && textOrNull(use.lesson_start)
   && textOrNull(use.used_at) && typeof use.returned === "boolean"
   && (use.returned ? textOrNull(use.returned_at) && WHERE.includes(use.returned_to) : use.returned_at === null && use.returned_to === null);
+
+// Sent only when some were spent with no use listed, so anything but a whole number above 0 is an answer this can't read.
+const validUnlisted = (count) => count === undefined || (Number.isInteger(count) && count > 0);
 
 export function validCreditUses(uses) {
   return Array.isArray(uses) && uses.every(isUse);
@@ -51,11 +56,12 @@ export default function PackageCreditHistory({ purchase, testId, className = "" 
   const [open, setOpen] = useState(false);
   const listId = useId();
   const uses = purchase?.credit_uses;
-  if (!validCreditUses(uses) || uses.length === 0) return null;
+  if (!validCreditUses(uses) || uses.length === 0 || !validUnlisted(purchase.unlisted_credits)) return null;
+  const unlisted = purchase.unlisted_credits || 0;
   const returned = uses.filter((use) => use.returned_to === "balance").length;
   const forfeited = uses.filter((use) => use.returned_to === "forfeited").length;
   const refund = uses.filter((use) => use.returned_to === "refund_due").length;
-  const spent = uses.length - returned - forfeited - refund;
+  const spent = uses.length - returned - forfeited - refund + unlisted;
   return (
     <div className={`mt-1 text-sm ${className}`.trim()} data-testid={testId}>
       <button type="button" aria-expanded={open} aria-controls={listId} onClick={() => setOpen((shown) => !shown)}
@@ -63,6 +69,7 @@ export default function PackageCreditHistory({ purchase, testId, className = "" 
       <span className="text-equine-inkMuted"> · {spent} credit{spent === 1 ? "" : "s"} used{returned ? `, ${returned} returned` : ""}{forfeited ? `, ${forfeited} forfeited` : ""}{refund ? `, ${refund} set aside for a refund` : ""}</span>
       {open && (
         <ul id={listId} className="mt-1 space-y-0.5 text-equine-inkMuted">
+          {unlisted > 0 && <li>{unlisted} credit{unlisted === 1 ? "" : "s"} used before uses were listed.</li>}
           {uses.map((use, index) => <li key={`${use.lesson_id}-${index}`}>{creditLine(use, purchase.barn_timezone)}</li>)}
         </ul>
       )}

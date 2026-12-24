@@ -2,6 +2,7 @@ import { invoiceAgingState, invoiceAgingText, validAgingBasis } from "../lib/inv
 import { localInvoiceDate } from "../lib/invoiceLocalDate";
 import { invoiceServicePeriod, invoiceServicePeriodText } from "../lib/invoiceServicePeriods";
 import InvoiceFinancialReview from "../components/InvoiceFinancialReview";
+import InvoiceBarnCredit from "../components/InvoiceBarnCredit";
 import { FacilityTaxSettings, InvoiceTaxDetails } from "../components/FacilityInvoiceTax";
 import BarnZoneMissing from "../components/BarnZoneMissing";
 import { Link } from "react-router-dom";
@@ -247,6 +248,7 @@ function InvoiceRow({ inv, onSend, onRecover, pendingRequest, sending, onChanged
           <InvoiceAttachments invoiceId={inv.id} attachments={inv.attachments} />
           <InvoiceDocumentActions invoiceId={inv.id} invoiceNumber={inv.invoice_number} />
           {inv.status !== "draft" && <InvoiceFinancialReview invoice={inv} onChanged={onChanged} reviewRequest={reviewRequest} />}
+          {inv.status !== "draft" && <InvoiceBarnCredit invoice={inv} onChanged={onChanged} />}
         </div>
       )}
     </div>
@@ -325,7 +327,7 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
   };
   return (
     <div className="rounded-xl border border-equine-hairline p-4 mb-4 flex flex-wrap items-center gap-3" role="dialog" ref={promptRef} tabIndex={-1} aria-labelledby={`send-date-title-${inv.id}`} data-testid={`send-date-prompt-${inv.id}`}>
-      <h2 id={`send-date-title-${inv.id}`} className="w-full text-[15px] font-medium">Review invoice {inv.invoice_number || ""} before sending</h2>
+      <h2 id={`send-date-title-${inv.id}`} className="w-full text-[15px] font-medium">Review Invoice {inv.invoice_number || ""}</h2>
       <div className="text-sm text-equine-ink flex-1 min-w-[200px]">
         {oldDraft ? `${inv.invoice_number} is dated ${fmtDate(originalIssue)}. Change the invoice date to today, the send date?` : needsDueDate ? `${inv.invoice_number} needs a due date before sending.` : `Review invoice ${inv.invoice_number || ""} before sending.`}
       </div>

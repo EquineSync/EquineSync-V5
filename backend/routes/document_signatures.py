@@ -169,6 +169,7 @@ def _manager_request_row(doc: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _owner_document_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
+    from core import guardian_envelopes  # call time: harnesses stub core modules
     projected = _projection(doc)
     return {
         "id": projected.get("id"),
@@ -180,7 +181,12 @@ def _owner_document_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         "status": projected.get("local_status") or projected.get("status") or "draft",
         # FF-30-R010/R007: an unrecognised provider status or an automatic
         # email reply is shown beside the status, which it does not change.
-        "provider_attention": projected.get("provider_attention") is True,
+        # A request sent to each guardian has no envelope of its own (each
+        # copy has), so its flag was only ever staff's, about its copies:
+        # never on a guardian's own page (the independent review of round 6
+        # on #2117, finding 3; core/guardian_envelopes.STAFF_FLAG now).
+        "provider_attention": projected.get("provider_attention") is True
+        and not doc.get(guardian_envelopes.FANOUT_FIELD),
         "delivery_state": projected.get("delivery_state"),
         "launch_behavior": projected.get("launch_behavior"),
         "required_signer_count": projected.get("required_signer_count") or 0,
@@ -468,7 +474,7 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             from core import agreement_amendments  # call time: harnesses stub core modules
             if not agreement_amendments.enabled():
                 raise HTTPException(status_code=403, detail="Permission denied")
-            return await _guardian_changes_only(user)
+            return await _guardian_changes_only(user, document)
 
         request_clauses = _owner_document_access_clauses(user)
         form_clauses = _owner_form_access_clauses(user)
@@ -478,6 +484,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                 "live_signing_enabled": False,
                 "provider_live_activation": "disabled",
             }
+
+        supplemental = set()   # listed only for a change waiting for this person as a guardian
 
         async def rows_in(barn_id: str):
             # A guardian's own DocuSign copy (core/guardian_envelopes.py) is shown through its request.
@@ -503,8 +511,13 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             if request_clauses and agreement_amendments.enabled() and barn_id == resolve_barn_id(user):
                 # FF-30-R009 PR C2b: a minor's agreement with a change waiting for this person as one of its deciding
                 # guardians now, though the request doesn't name them (a guardian only linked to the student).
-                requests += await agreement_amendments.guardian_waiting_requests(
-                    database, user=user, barn_id=barn_id, listed_ids=[row.get("id") for row in requests])
+                # Each is kept only once the last check below finds the change waiting for them (CodeRabbit
+                # 4971749783 on #2095), as _guardian_changes_only keeps its own.
+                found = await agreement_amendments.guardian_waiting_requests(
+                    database, user=user, barn_id=barn_id, listed_ids=[row.get("id") for row in requests],
+                    document=document)
+                supplemental.update(row["id"] for row in found)
+                requests += found
             forms = await database.digital_forms.find(
                 form_query,
                 {"_id": 0},
@@ -565,6 +578,8 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             for doc in documents:
                 if doc["kind"] == "document_request" and doc["id"] in waiting:
                     doc["amendment_waiting"] = waiting[doc["id"]]
+            documents = [doc for doc in documents
+                         if doc["kind"] != "document_request" or doc["id"] not in supplemental or doc["id"] in waiting]
         documents.sort(
             key=lambda row: str(row.get("updated_at") or row.get("created_at") or ""),
             reverse=True,
@@ -587,14 +602,14 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             "provider_live_activation": "disabled",
         }
 
-    async def _guardian_changes_only(user: Dict[str, Any]) -> Dict[str, Any]:
+    async def _guardian_changes_only(user: Dict[str, Any], document: Optional[str] = None) -> Dict[str, Any]:
         """FF-30-R009 PR C2b, the owner's answer to Q2 on #1701 (7804555541): "Guardians and parents should be one in
         the same". A verified guardian decides a change to their child's agreement as its parent, whatever else their
         role in this barn, so an account whose role My Documents doesn't otherwise open for (a manager, a groom) finds
         here the changes waiting for them as a guardian in the active barn, and nothing else."""
         from core import agreement_amendments  # call time: harnesses stub core modules
         rows = await agreement_amendments.guardian_waiting_requests(
-            database, user=user, barn_id=resolve_barn_id(user), listed_ids=[])
+            database, user=user, barn_id=resolve_barn_id(user), listed_ids=[], document=document)
         waiting = await agreement_amendments.waiting_for(database, user=user, requests=rows)
         documents = []
         for row in rows:
@@ -805,7 +820,9 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             {"_id": 0},
         ).sort("created_at", -1).to_list(500)
         from core import owner_document_contexts  # call time: harnesses stub core modules
-        listed = [_manager_request_row(row) for row in rows]
+        from core import guardian_envelopes  # call time: harnesses stub core modules
+        guarded = await guardian_envelopes.students_guarded_by(database, user)
+        listed = [guardian_envelopes.without_staff_flags(_manager_request_row(row), row, user, guarded) for row in rows]
         await boarding_agreement_terms.annotate_draft_offers(database, rows, listed, user)
         from core import docusign_envelopes  # call time: harnesses stub core modules
         if docusign_envelopes.enabled():
@@ -973,7 +990,9 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         doc = await _load_request_or_404(database, user, request_id)
         if (doc.get("status") or "") not in LOCAL_DOCUMENT_REQUEST_STATUSES:
             doc["local_status"] = "provider_attention"
-        return _projection(doc)
+        from core import guardian_envelopes  # call time: harnesses stub core modules
+        return guardian_envelopes.without_staff_flags(_projection(doc), doc, user,
+                                                      await guardian_envelopes.students_guarded_by(database, user))
 
     @router.post("/document-signatures/requests/{request_id}/acknowledgement-offer")
     async def offer_acknowledgement(request_id: str, request: Request, user=Depends(get_current_user)):

@@ -8,7 +8,7 @@ import { canSetBarnClock } from '../lib/barnZones';
 import { createDraftJournal } from '../lib/protectedDraftJournal';
 import { registerRecoveryLifecycle } from '../lib/recoveryLifecycle';
 
-const label = (adapter, subject) => adapter === 'engine_turnout' ? 'Turnout record' : adapter === 'onboarding_barn' ? 'Facility profile'
+const label = (adapter, subject) => adapter === 'engine_turnout' ? 'Turnout record' : adapter === 'care_hay_assignment' ? 'Hay instruction' : adapter === 'onboarding_barn' ? 'Facility profile'
   : adapter === 'onboarding_staff' ? 'Team invitations'
     : adapter === 'onboarding_csv' ? `${(subject || 'Records').replace(/_/g, ' ')} CSV import`
       : adapter.startsWith('onboarding_') ? `${(subject || 'Facility').replace(/[_-]/g, ' ')} setup`
@@ -39,6 +39,7 @@ export const privateDraftHome = (adapter, subject, record, role) => {
     const tab = ['passport','correction','reconcile'].includes(name) ? 'identity' : name.startsWith('stall_') ? 'overview' : 'care';
     return `${horseHome}?tab=${tab}&careDraft=${name}${target}`;
   }
+  if (adapter === 'care_hay_assignment') return `${horseHome}?tab=feed&careDraft=hay_instruction${target}`;   // FF-08-R010
   if (adapter === 'medication_order') return `/horses/${encoded}?tab=medications&careDraft=medication_order`;   // FF-10-R010
   if (adapter.startsWith("admin_")) return adapter === "admin_emergency_access_editor" ? "/admin/portal/emergency-access" : adapter === "admin_assist_editor" ? "/admin/portal/assist" : adapter === "admin_support_editor" ? `/admin/portal/support?ticket=${encoded}` : adapter.startsWith("admin_facility_") ? `/admin/portal/facilities?facility=${encoded}` : `/admin/portal/users?user=${encoded}&action=${encodeURIComponent(record || "")}`;
   if (adapter.startsWith("provider_") && adapter.endsWith("_editor")) return "/dashboard/service-provider";
