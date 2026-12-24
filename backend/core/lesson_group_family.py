@@ -4,14 +4,16 @@ from collections import Counter
 from fastapi import HTTPException
 from pymongo.errors import PyMongoError
 
-from core import barn_clock, lesson_group_bookings as groups, lesson_group_roster as roster
+from core import barn_clock, lesson_group_bookings as groups, lesson_group_roster as roster, lesson_outcome
 from core import lesson_openings as lo
+from core.rider_ride_entries import NOT_RIDDEN_ATTENDANCE
 from core.schedule_participant_availability import effective_participants
 from core.tenancy import resolve_barn_id
 
 # Ended or removed lessons cannot establish a family's present enrollment.
 SCHEDULED = {**groups.ACTIVE, "completed": {"$ne": True}, "status": {"$nin": ["completed", "cancelled"]}}
-OCCURRENCE_FIELDS = {"_id": 0, **dict.fromkeys(("rider_id", "substitute_rider_id", "start_time", "duration_min", "group_date"), 1)}
+OCCURRENCE_FIELDS = {"_id": 0, **dict.fromkeys(("rider_id", "substitute_rider_id", "start_time", "duration_min", "group_date",
+                                                  "horse_id", "substitute_horse_id", "actuals_history"), 1)}
 OPENING_FIELDS = {"_id": 0, **dict.fromkeys(("id", "barn_id", "weekday", "start", "duration_min", "valid_from", "valid_to", "show_names"), 1)}
 
 
@@ -99,13 +101,28 @@ async def _enrollment(db, user, opening_id, day, rider_id, session):
         raise HTTPException(404, "Group participants unavailable")
     zone, now = await barn_clock.barn_zone(store, barn), lo._now()
     scope = {"barn_id": barn, "group_opening_id": opening_id, "group_date": day, **SCHEDULED}
-    riders = [effective_participants(row)["rider"] async for row in db.lessons.find(scope, OCCURRENCE_FIELDS, session=session)
-              if _start(row, opening, zone, now)]
+    riders, horses = [], []
+    async for row in db.lessons.find(scope, OCCURRENCE_FIELDS, session=session):
+        if not _start(row, opening, zone, now):
+            continue
+        riders.append(effective_participants(row)["rider"])
+        # The lesson's horse, by the shared rule; None while none is chosen. A no-show or a late cancel rides no horse.
+        if lesson_outcome.attendance(row) not in NOT_RIDDEN_ATTENDANCE:
+            horses.append(lesson_outcome.ridden_horse(row))
     if rider_id not in riders:
         raise HTTPException(404, "Group participants unavailable")
     if riders.count(rider_id) != 1:
         raise HTTPException(409, "This group booking needs review.")
-    return opening, riders
+    return opening, riders, horses
+
+
+async def _horse_names(db, session, barn_id, horse_ids):
+    """The barn's name for each horse (a horse with no record in this barn isn't named)."""
+    if not horse_ids:
+        return {}
+    rows = await db.horses.find({"barn_id": barn_id, "id": {"$in": sorted(horse_ids)}},
+                                {"_id": 0, "id": 1, "name": 1, "barn_name": 1}, session=session).to_list(len(horse_ids))
+    return {row["id"]: row.get("barn_name") or row.get("name") for row in rows if row.get("barn_name") or row.get("name")}
 
 
 async def participants(db, user, opening_id, day, rider_id):
@@ -114,19 +131,24 @@ async def participants(db, user, opening_id, day, rider_id):
     rider_id = lo._te()._id(rider_id, "rider_id")
     try:
         async with await db.client.start_session(snapshot=True) as session:
-            opening, enrolled = await _enrollment(db, user, opening_id, day, rider_id, session)
+            opening, enrolled, horses = await _enrollment(db, user, opening_id, day, rider_id, session)
             shown = opening.get("show_names") is True
             if shown:
                 others = [rid for rid in enrolled if rid != rider_id]
                 labels = await roster._rider_labels(db, session, opening["barn_id"], others)
+            # The horses are shown whether rider names are or not (Rian, 21 Dec: owners must know which horses are
+            # together). Only names in name order and a count, never paired with a rider or in booking order.
+            names = await _horse_names(db, session, opening["barn_id"], {h for h in horses if h})
         # Re-check in a new snapshot; a cancelled or substituted-out child no longer grants access.
         async with await db.client.start_session(snapshot=True) as session:
-            current, latest_riders = await _enrollment(db, user, opening_id, day, rider_id, session)
+            current, latest_riders, latest_horses = await _enrollment(db, user, opening_id, day, rider_id, session)
         groups._on()
         shown = shown and current.get("show_names") is True
-        if shown and Counter(latest_riders) != Counter(enrolled):
+        if (shown and Counter(latest_riders) != Counter(enrolled)) or Counter(latest_horses) != Counter(horses):
             raise HTTPException(409, "Group participants changed. Refresh and try again.")
         return {"opening_id": opening_id, "date": day, "rider_id": rider_id, "show_names": shown, "booked_count": len(latest_riders),
-                "booked": sorted(labels, key=str.casefold) if shown else []}
+                "booked": sorted(labels, key=str.casefold) if shown else [],
+                "horses": sorted((names[h] for h in set(horses) if h in names), key=str.casefold),
+                "horses_not_chosen": horses.count(None)}
     except PyMongoError:
         raise HTTPException(503, "Group participants are unavailable. Try again.") from None

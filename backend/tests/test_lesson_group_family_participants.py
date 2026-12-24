@@ -36,7 +36,7 @@ def test_participants_are_for_booked_families_and_contain_only_short_labels(clie
     result = participants(client, opening)
     assert "no-store" in result.headers["cache-control"] and "Authorization" in result.headers["vary"]
     expected = {"opening_id": opening["id"], "date": gt.DAY3.isoformat(), "rider_id": "r_a", "show_names": True,
-                "booked_count": 2, "booked": ["Tia T."]}
+                "booked_count": 2, "booked": ["Tia T."], "horses": [], "horses_not_chosen": 2}
     assert gt.ok(result) == expected
     assert gt.ok(participants(client, opening, "guardian_g")) == {**expected, "rider_id": "r_m", "booked": ["Ada A."]}
     assert participants(client, opening, "rider_b", rider="r_a").status_code == 404
@@ -69,7 +69,8 @@ def test_participant_count_only_when_hidden_or_visibility_missing(client, db, mo
     for flag in [False, None, "true", 1]:
         db.lesson_openings.update_one({"id": opening["id"]}, {"$set": {"show_names": flag}})
         assert gt.ok(participants(client, opening)) == {"opening_id": opening["id"], "date": gt.DAY3.isoformat(),
-                                                        "rider_id": "r_a", "show_names": False, "booked_count": 1, "booked": []}
+                                                        "rider_id": "r_a", "show_names": False, "booked_count": 1, "booked": [],
+                                                        "horses": [], "horses_not_chosen": 1}
 
 
 def test_participant_authority_and_names_follow_effective_rider_and_exact_scope(client, db):
@@ -293,3 +294,109 @@ def test_occurrence_has_one_unambiguous_enrollment_in_fall_back_hour():
     assert _start(row, opening, zone, now) is not None
     assert _start({**row, "start_time": "2026-11-01T07:30:00+00:00"}, opening, zone, now) is None
     assert _start(row, {**opening, "valid_to": True}, zone, now) is None
+
+
+# Horses in a group lesson (Rian, 21 Dec: the owners of each horse need to know; it can't be hidden from them).
+
+def horse(db, horse_id, name, **fields):
+    db.horses.insert_one({"id": horse_id, "barn_id": gt.BARN, "name": name, "status": "active", **fields})
+
+
+def ride(db, rider, **fields):
+    db.lessons.update_one({"rider_id": rider}, {"$set": fields})
+
+
+def horses_of(result):
+    return result["horses"], result["horses_not_chosen"]
+
+
+def test_the_panel_names_the_lessons_horses_without_pairing_them_with_riders(client, db):
+    opening = gt.ok(gt.make_group(client))
+    gt.ok(gt.join(client, opening))
+    gt.ok(gt.join(client, opening, rider="r_m", user="guardian_g"))
+    horse(db, "h_z", "Zephyr")
+    horse(db, "h_b", "Bramble", barn_name="Bram")
+    ride(db, "r_a", horse_id="h_z")
+    assert horses_of(gt.ok(participants(client, opening))) == (["Zephyr"], 1)  # no horse yet: counted, not dropped
+    ride(db, "r_m", horse_id="h_b")
+    for actor in ("rider_a", "guardian_g"):
+        result = gt.ok(participants(client, opening, actor))
+        # By name, never in booking order (the first rider booked rides Zephyr), and the barn's name first.
+        assert horses_of(result) == (["Bram", "Zephyr"], 0)
+        assert set(result) == {"opening_id", "date", "rider_id", "show_names", "booked_count", "booked", "horses",
+                               "horses_not_chosen"}
+        assert "h_z" not in str(result) and "h_b" not in str(result)
+    ride(db, "r_m", horse_id="h_z")  # one horse ridden in turn is one horse in the lesson
+    assert horses_of(gt.ok(participants(client, opening))) == (["Zephyr"], 0)
+
+
+def test_hidden_rider_names_still_show_the_horses_and_the_count(client, db):
+    opening = gt.ok(gt.make_group(client))
+    gt.ok(gt.join(client, opening))
+    gt.ok(gt.join(client, opening, rider="r_m", user="guardian_g"))
+    opening = gt.ok(gt.patch(client, opening, show_names=False))
+    horse(db, "h_z", "Zephyr")
+    ride(db, "r_m", horse_id="h_z")
+    result = gt.ok(participants(client, opening))
+    assert (result["show_names"], result["booked"], result["booked_count"]) == (False, [], 2)
+    assert horses_of(result) == (["Zephyr"], 1)
+
+
+def test_the_horse_is_the_substitute_then_the_planned_one_for_the_current_start(client, db):
+    opening = gt.ok(gt.make_group(client))
+    gt.ok(gt.join(client, opening))
+    for horse_id, name in (("h_plan", "Planned"), ("h_sub", "Substitute"), ("h_old", "Earlier")):
+        horse(db, horse_id, name)
+    ride(db, "r_a", horse_id="h_plan")
+    # A horse recorded for an earlier start of this lesson, before it moved, is not this occurrence's horse.
+    db.lessons.update_one({"rider_id": "r_a"}, {"$push": {"actuals_history": {
+        "request_id": "earlier-1", "actual_horse_id": "h_old", "attendance": "attended", "lesson_start_time": "2026-01-05T10:00:00-06:00"}}})
+    assert horses_of(gt.ok(participants(client, opening))) == (["Planned"], 0)
+    ride(db, "r_a", substitute_horse_id="h_sub")
+    assert horses_of(gt.ok(participants(client, opening))) == (["Substitute"], 0)
+
+
+def test_a_late_cancel_marked_before_the_start_takes_its_horse_out(client, db):
+    opening = gt.ok(gt.make_group(client))
+    gt.ok(gt.join(client, opening))
+    gt.ok(gt.join(client, opening, rider="r_m", user="guardian_g"))
+    horse(db, "h_z", "Zephyr")
+    horse(db, "h_b", "Bramble")
+    ride(db, "r_a", horse_id="h_z")
+    ride(db, "r_m", horse_id="h_b")
+    row = db.lessons.find_one({"rider_id": "r_m"})
+    db.lessons.update_one({"id": row["id"]}, {"$set": {"attendance": "late_cancel"}, "$push": {"actuals_history": {
+        "request_id": "late-1", "actual_horse_id": None, "attendance": "late_cancel", "lesson_start_time": row["start_time"]}}})
+    result = gt.ok(participants(client, opening))
+    assert horses_of(result) == (["Zephyr"], 0)
+    assert result["booked_count"] == 2  # the riders are counted as before
+
+
+def test_a_horse_change_during_the_read_is_refused_even_with_names_hidden(client, db, monkeypatch):
+    from core import lesson_group_family as family
+    opening = gt.ok(gt.make_group(client))
+    gt.ok(gt.join(client, opening))
+    opening = gt.ok(gt.patch(client, opening, show_names=False))
+    horse(db, "h_z", "Zephyr")
+    horse(db, "h_b", "Bramble")
+    ride(db, "r_a", horse_id="h_z")
+    ready, resume = Event(), Event()
+    names = family._horse_names
+
+    async def paused(*args):
+        out = await names(*args)
+        ready.set()
+        assert await asyncio.to_thread(resume.wait, 10)
+        return out
+
+    monkeypatch.setattr(family, "_horse_names", paused)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(participants, client, opening)
+        try:
+            assert ready.wait(10)
+            ride(db, "r_a", substitute_horse_id="h_b")
+        finally:
+            resume.set()
+        response = future.result(15)
+    assert response.status_code == 409 and "Zephyr" not in response.text
+    assert horses_of(gt.ok(participants(client, opening))) == (["Bramble"], 0)

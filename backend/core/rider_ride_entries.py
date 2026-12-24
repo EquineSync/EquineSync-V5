@@ -95,12 +95,6 @@ NOT_RIDDEN_STATUS = ("cancelled", "canceled", "late_cancelled")
 NOT_RIDDEN_ATTENDANCE = ("no_show", "late_cancel")
 
 
-def _current_actuals(row: Dict[str, Any]) -> Dict[str, Any]:
-    current = [e for e in row.get("actuals_history") or []
-               if isinstance(e, dict) and e.get("lesson_start_time") == row.get("start_time")]
-    return current[-1] if current else {}
-
-
 # An owner record's own people. Never ``account_user_id``: that is the account that pays, never an owner (founder C27,
 # 2 Nov 2026: "Owners only"; CodeRabbit on #1641). The same fields as FF-07-R001's ``leasee_grants.RECORD_PEOPLE_FIELDS``,
 # copied so this module imports nothing at load (a test keeps them equal). The owner portal's shared lookup
@@ -162,7 +156,7 @@ async def may_add_to(db, actor: Dict[str, Any], person: Dict[str, Any], barn_id:
                 continue   # a substitute rode it in this rider's place
             if lesson_outcome.attendance(row) in NOT_RIDDEN_ATTENDANCE:
                 continue
-            horse = _current_actuals(row).get("actual_horse_id") or row.get("substitute_horse_id") or row.get("horse_id")
+            horse = lesson_outcome.ridden_horse(row)
             if horse and _local_day(row.get("start_time"), tz) == day:
                 ids.add(horse)
     if not ids:
