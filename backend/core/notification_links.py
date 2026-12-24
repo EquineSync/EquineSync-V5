@@ -84,9 +84,9 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         # (DocumentHandoffsReceived): the owner's horse page, or the Care Ledger tab for the barn's people.
         horse = _one_horse(notification)
         if horse and role in OWNER_ROLES:
-            return f"/owner/horses/{horse}", "Open documents"
+            return f"/owner/horses/{horse}", "Open Documents"
         if horse and role in STAFF_ROLES:
-            return f"/horses/{horse}?tab=care", "Open documents"
+            return f"/horses/{horse}?tab=care", "Open Documents"
         return None
     if et.startswith("document."):
         return ("/owner-documents", "Open documents") if role in OWNER_ROLES else ("/documents", "Open documents")

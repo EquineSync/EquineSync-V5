@@ -62,8 +62,8 @@ def test_each_named_recipient_is_told_in_the_app_and_by_email(client, isolated_a
         assert m["text"].startswith("Pdh-Vet sent you documents for Bella (Visit results).")
         assert "Pdh-Vet sent you documents for Bella (Visit results)." in m["html"]
     # The bell opens the page where each of them reads the documents.
-    assert bell_link(client, OWNER, "horse_owner") == ("/owner/horses/pdh-horse", "Open documents")
-    assert bell_link(client, MANAGER, "barn_manager") == ("/horses/pdh-horse?tab=care", "Open documents")
+    assert bell_link(client, OWNER, "horse_owner") == ("/owner/horses/pdh-horse", "Open Documents")
+    assert bell_link(client, MANAGER, "barn_manager") == ("/horses/pdh-horse?tab=care", "Open Documents")
     note = stored_notice(db, hid)
     assert (note["told"], note["in_app"], note["in_app_failed"], note["email"]) == (2, 2, 0, {"sent": 2})
     # The provider's answer is the shape it was: the outcome is kept on the handoff, not sent back.
@@ -156,15 +156,71 @@ def test_someone_named_whom_the_read_path_refuses_is_not_told(client, isolated_a
 
 
 @pytest.mark.parametrize("role,expected", [
-    ("horse_owner", ("/owner/horses/h1", "Open documents")),
-    ("parent", ("/owner/horses/h1", "Open documents")),
-    ("rider", ("/owner/horses/h1", "Open documents")),
-    ("trainer", ("/horses/h1?tab=care", "Open documents")),
-    ("admin", ("/horses/h1?tab=care", "Open documents")),
-    ("barn_owner", ("/horses/h1?tab=care", "Open documents")),
+    ("horse_owner", ("/owner/horses/h1", "Open Documents")),
+    ("parent", ("/owner/horses/h1", "Open Documents")),
+    ("rider", ("/owner/horses/h1", "Open Documents")),
+    ("trainer", ("/horses/h1?tab=care", "Open Documents")),
+    ("admin", ("/horses/h1?tab=care", "Open Documents")),
+    ("barn_owner", ("/horses/h1?tab=care", "Open Documents")),
     ("veterinarian", None),
 ])
 def test_the_bell_opens_the_page_each_reader_reads_handoffs_on(role, expected):
     row = {"event_type": notices.EVENT_TYPE, "subject_horse_ids": ["h1"]}
     assert link_for(row, {"role": role}) == expected
     assert link_for({**row, "subject_horse_ids": []}, {"role": role}) is None
+
+
+def test_a_create_sent_again_with_its_request_id_tells_nobody_twice(client, isolated_app_database, enabled, sent):
+    """The same create with one request id (its answer was lost, say) is answered from the stored handoff: one handoff,
+    one bell row and one email per reader, one audit row. The same id on a different handoff is refused, and tells
+    nobody; a new id is a new handoff, told again."""
+    db = seed(isolated_app_database)
+    first = handoff(client, request_id="pdh-request-0001")
+    assert first.status_code == 201, first.text
+    again = handoff(client, request_id="pdh-request-0001")
+    assert again.status_code == 201, again.text
+    assert again.json() == first.json()
+    assert db.provider_document_handoffs.count_documents({}) == 1
+    assert db.notifications.count_documents({"event_type": notices.EVENT_TYPE}) == 2
+    assert sorted(m["to"] for m in sent) == sorted([OWNER + "@example.invalid", MANAGER + "@example.invalid"])
+    assert db.audit_log.count_documents({"action": "provider.document.handoff_created"}) == 1
+    other = handoff(client, request_id="pdh-request-0001", recipient_user_ids=[OWNER])
+    assert other.status_code == 409 and other.json()["detail"] == "That request id belongs to a different handoff."
+    assert len(sent) == 2 and db.provider_document_handoffs.count_documents({}) == 1
+    fresh = handoff(client, request_id="pdh-request-0002")
+    assert fresh.status_code == 201 and fresh.json()["id"] != first.json()["id"]
+    assert len(sent) == 4 and db.notifications.count_documents({"event_type": notices.EVENT_TYPE}) == 4
+
+
+def test_two_sends_of_one_request_meet_at_the_insert_and_only_the_first_tells(
+        client, isolated_app_database, enabled, sent, monkeypatch):
+    """A second send that looked before the first one stored the handoff finds it at the insert (the key is the row's
+    _id), and is answered from it without telling anyone."""
+    from core import provider_document_handoffs as handoffs
+    db = seed(isolated_app_database)
+    first = handoff(client, request_id="pdh-request-race")
+    assert first.status_code == 201, first.text
+
+    async def looked_too_early(db, key, user):
+        looked_too_early.calls += 1
+        return None if looked_too_early.calls == 1 else await real(db, key, user)
+    looked_too_early.calls, real = 0, handoffs._prior
+    monkeypatch.setattr(handoffs, "_prior", looked_too_early)
+    again = handoff(client, request_id="pdh-request-race")
+    assert again.status_code == 201, again.text
+    assert again.json() == first.json() and looked_too_early.calls == 2
+    assert db.provider_document_handoffs.count_documents({}) == 1
+    assert len(sent) == 2 and db.notifications.count_documents({"event_type": notices.EVENT_TYPE}) == 2
+
+
+def test_the_bell_names_a_purpose_as_the_received_list_does():
+    """notices.PURPOSE_LABEL copies DocumentHandoffsReceived.jsx's PURPOSE_LABEL, so the bell and the screen say the
+    same thing; this reads the screen's file and compares the two."""
+    import re
+    from pathlib import Path
+    source = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "components"
+              / "DocumentHandoffsReceived.jsx").read_text()
+    block = re.search(r"export const PURPOSE_LABEL = \{(.*?)\};", source, re.S)
+    assert block, "PURPOSE_LABEL not found in DocumentHandoffsReceived.jsx"
+    screen = dict(re.findall(r'(\w+):\s*"([^"]*)"', block.group(1)))
+    assert screen == notices.PURPOSE_LABEL
