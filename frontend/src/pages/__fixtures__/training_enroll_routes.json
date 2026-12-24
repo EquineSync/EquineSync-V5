@@ -1,0 +1,431 @@
+{
+  "responses": {
+    "archived": {
+      "detail": {
+        "code": "program_not_active",
+        "message": "This program is a draft or archived. Choose a published program."
+      },
+      "status": 409
+    },
+    "bad_dates": {
+      "detail": "effective_to cannot be before effective_from.",
+      "status": 422
+    },
+    "enroll": {
+      "decided_at": null,
+      "decided_by_user_id": null,
+      "effective_from": "2026-11-02",
+      "effective_to": null,
+      "end_reason": null,
+      "ended_at": null,
+      "ended_by_user_id": null,
+      "handed_over_to_enrollment_id": null,
+      "handover_from_enrollment_id": null,
+      "handover_reason": null,
+      "horse_id": "h1",
+      "id": "ten_d291d053d7584f9fa125474d",
+      "owner_accepted_at": null,
+      "owner_accepted_by_user_id": null,
+      "program_id": "tpg_ce3f58a2ab9c4d23b7b2d531",
+      "proposed_at": "2026-12-24T11:47:21.546205+00:00",
+      "proposed_by_user_id": "trainer_tp",
+      "state": "proposed",
+      "terms": {
+        "commitment": {
+          "days": [
+            "mon",
+            "tue"
+          ],
+          "sessions_per_week": 5
+        },
+        "discipline": "Dressage",
+        "exception_policy": "A session the trainer cancels is made up within the week.",
+        "name": "Five-day flat program",
+        "update_cadence": "weekly"
+      },
+      "terms_version": 1,
+      "trainer_accepted_at": null,
+      "trainer_accepted_by_user_id": null,
+      "trainer_name": "trainer_tp",
+      "trainer_user_id": "trainer_tp",
+      "version": 1
+    },
+    "horse_list": {
+      "horse_id": "h1",
+      "items": [
+        {
+          "can": {
+            "accept": false,
+            "decline": false,
+            "end": true,
+            "handover": false,
+            "trainer_accept": false,
+            "trainer_decline": false
+          },
+          "decided_at": null,
+          "decided_by_user_id": null,
+          "effective_from": "2026-11-02",
+          "effective_to": null,
+          "end_reason": null,
+          "ended_at": null,
+          "ended_by_user_id": null,
+          "handed_over_to_enrollment_id": null,
+          "handover_from_enrollment_id": null,
+          "handover_reason": null,
+          "horse_id": "h1",
+          "id": "ten_d291d053d7584f9fa125474d",
+          "owner_accepted_at": null,
+          "owner_accepted_by_user_id": null,
+          "program_id": "tpg_ce3f58a2ab9c4d23b7b2d531",
+          "proposed_at": "2026-12-24T11:47:21.546205+00:00",
+          "proposed_by_user_id": "trainer_tp",
+          "state": "proposed",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Five-day flat program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1,
+          "trainer_accepted_at": null,
+          "trainer_accepted_by_user_id": null,
+          "trainer_name": "trainer_tp",
+          "trainer_user_id": "trainer_tp",
+          "version": 1
+        }
+      ],
+      "note": "Enrollment is not ownership. Nothing here charges or changes a fee."
+    },
+    "manager_enroll": {
+      "decided_at": null,
+      "decided_by_user_id": null,
+      "effective_from": "2026-11-02",
+      "effective_to": "2027-02-26",
+      "end_reason": null,
+      "ended_at": null,
+      "ended_by_user_id": null,
+      "handed_over_to_enrollment_id": null,
+      "handover_from_enrollment_id": null,
+      "handover_reason": null,
+      "horse_id": "h1",
+      "id": "ten_6d4f19492e4d4ad89ec6c162",
+      "owner_accepted_at": null,
+      "owner_accepted_by_user_id": null,
+      "program_id": "tpg_f59f2e8eec07442c8666f9c1",
+      "proposed_at": "2026-12-24T11:47:21.690094+00:00",
+      "proposed_by_user_id": "manager_tp",
+      "state": "proposed",
+      "terms": {
+        "commitment": {
+          "days": [
+            "mon",
+            "tue"
+          ],
+          "sessions_per_week": 5
+        },
+        "discipline": "Dressage",
+        "exception_policy": "A session the trainer cancels is made up within the week.",
+        "name": "Hack and hill program",
+        "update_cadence": "weekly"
+      },
+      "terms_version": 1,
+      "trainer_accepted_at": null,
+      "trainer_accepted_by_user_id": null,
+      "trainer_name": "trainer_2",
+      "trainer_user_id": "trainer_2",
+      "version": 1
+    },
+    "manager_programs": {
+      "items": [
+        {
+          "created_at": "2026-12-24T11:47:21.279996+00:00",
+          "draft_by_user_id": null,
+          "draft_terms": null,
+          "earlier_terms": [],
+          "id": "tpg_ce3f58a2ab9c4d23b7b2d531",
+          "status": "active",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Five-day flat program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1,
+          "trainer_user_id": "trainer_tp",
+          "updated_at": "2026-12-24T11:47:21.279996+00:00",
+          "version": 1
+        },
+        {
+          "created_at": "2026-12-24T11:47:21.321095+00:00",
+          "draft_by_user_id": null,
+          "draft_terms": null,
+          "earlier_terms": [],
+          "id": "tpg_625711e3caef4fe28e7d136c",
+          "status": "archived",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Two-day groundwork program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1,
+          "trainer_user_id": "trainer_tp",
+          "updated_at": "2026-12-24T11:47:21.358395+00:00",
+          "version": 2
+        },
+        {
+          "created_at": "2026-12-24T11:47:21.415131+00:00",
+          "draft_by_user_id": null,
+          "draft_terms": null,
+          "earlier_terms": [],
+          "id": "tpg_f59f2e8eec07442c8666f9c1",
+          "status": "active",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Hack and hill program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1,
+          "trainer_user_id": "trainer_2",
+          "updated_at": "2026-12-24T11:47:21.415131+00:00",
+          "version": 1
+        }
+      ]
+    },
+    "off": {
+      "detail": "Not found",
+      "status": 404
+    },
+    "overlap": {
+      "detail": {
+        "code": "already_enrolled",
+        "message": "This horse already has an enrollment in this program for those dates."
+      },
+      "status": 409
+    },
+    "programs": {
+      "items": [
+        {
+          "created_at": "2026-12-24T11:47:21.279996+00:00",
+          "draft_by_user_id": null,
+          "draft_terms": null,
+          "earlier_terms": [],
+          "id": "tpg_ce3f58a2ab9c4d23b7b2d531",
+          "status": "active",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Five-day flat program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1,
+          "trainer_user_id": "trainer_tp",
+          "updated_at": "2026-12-24T11:47:21.279996+00:00",
+          "version": 1
+        },
+        {
+          "created_at": "2026-12-24T11:47:21.321095+00:00",
+          "draft_by_user_id": null,
+          "draft_terms": null,
+          "earlier_terms": [],
+          "id": "tpg_625711e3caef4fe28e7d136c",
+          "status": "archived",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Two-day groundwork program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1,
+          "trainer_user_id": "trainer_tp",
+          "updated_at": "2026-12-24T11:47:21.358395+00:00",
+          "version": 2
+        }
+      ]
+    },
+    "programs_after": {
+      "items": [
+        {
+          "created_at": "2026-12-24T11:47:21.279996+00:00",
+          "draft_by_user_id": null,
+          "draft_terms": null,
+          "earlier_terms": [
+            {
+              "replaced_at": "2026-12-24T11:47:21.778009+00:00",
+              "terms": {
+                "commitment": {
+                  "days": [
+                    "mon",
+                    "tue"
+                  ],
+                  "sessions_per_week": 5
+                },
+                "discipline": "Dressage",
+                "exception_policy": "A session the trainer cancels is made up within the week.",
+                "name": "Five-day flat program",
+                "update_cadence": "weekly"
+              },
+              "terms_version": 1
+            }
+          ],
+          "id": "tpg_ce3f58a2ab9c4d23b7b2d531",
+          "status": "active",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Five-day flat program",
+            "update_cadence": "after_each_session"
+          },
+          "terms_version": 2,
+          "trainer_user_id": "trainer_tp",
+          "updated_at": "2026-12-24T11:47:21.778075+00:00",
+          "version": 2
+        },
+        {
+          "created_at": "2026-12-24T11:47:21.321095+00:00",
+          "draft_by_user_id": null,
+          "draft_terms": null,
+          "earlier_terms": [],
+          "id": "tpg_625711e3caef4fe28e7d136c",
+          "status": "archived",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Two-day groundwork program",
+            "update_cadence": "weekly"
+          },
+          "terms_version": 1,
+          "trainer_user_id": "trainer_tp",
+          "updated_at": "2026-12-24T11:47:21.358395+00:00",
+          "version": 2
+        }
+      ]
+    },
+    "refused": {
+      "detail": "Insufficient permissions",
+      "status": 403
+    },
+    "terms_changed": {
+      "detail": {
+        "code": "terms_changed",
+        "current": {
+          "created_at": "2026-12-24T11:47:21.279996+00:00",
+          "draft_by_user_id": null,
+          "draft_terms": null,
+          "earlier_terms": [
+            {
+              "replaced_at": "2026-12-24T11:47:21.778009+00:00",
+              "terms": {
+                "commitment": {
+                  "days": [
+                    "mon",
+                    "tue"
+                  ],
+                  "sessions_per_week": 5
+                },
+                "discipline": "Dressage",
+                "exception_policy": "A session the trainer cancels is made up within the week.",
+                "name": "Five-day flat program",
+                "update_cadence": "weekly"
+              },
+              "terms_version": 1
+            }
+          ],
+          "id": "tpg_ce3f58a2ab9c4d23b7b2d531",
+          "status": "active",
+          "terms": {
+            "commitment": {
+              "days": [
+                "mon",
+                "tue"
+              ],
+              "sessions_per_week": 5
+            },
+            "discipline": "Dressage",
+            "exception_policy": "A session the trainer cancels is made up within the week.",
+            "name": "Five-day flat program",
+            "update_cadence": "after_each_session"
+          },
+          "terms_version": 2,
+          "trainer_user_id": "trainer_tp",
+          "updated_at": "2026-12-24T11:47:21.778075+00:00",
+          "version": 2
+        },
+        "message": "The program's terms changed. Review them again."
+      },
+      "status": 409
+    }
+  },
+  "sent": {
+    "enroll": {
+      "effective_from": "2026-11-02",
+      "horse_id": "h1",
+      "program_id": "tpg_ce3f58a2ab9c4d23b7b2d531",
+      "terms_version": 1
+    },
+    "manager_enroll": {
+      "effective_from": "2026-11-02",
+      "effective_to": "2027-02-26",
+      "horse_id": "h1",
+      "program_id": "tpg_f59f2e8eec07442c8666f9c1",
+      "terms_version": 1
+    }
+  }
+}

@@ -317,9 +317,10 @@ function HorseProfileBody({id,user}) {
       </Row>} /></StaffCorrectionRequestsProvider>}
       {tab === "Wellness" && <List items={wellness} failed={failedLists.wellness} onRetry={retry} render={(w) => <Row title={`Wellness check · ${fmtDate(w.created_at)}`} sub={`Appetite ${w.appetite}/5 · Energy ${w.energy}/5 · Coat ${w.coat_quality}/5`} right={<StatusPill tone={w.status === "normal" ? "success" : "warning"}>{w.status}</StatusPill>} />} />}
       {tab === "Training" && <>
-        {/* FF-13-R001 (D1): the horse's training programs, and End for whoever may end one; hidden while programs are off. */}
+        {/* FF-13-R001 (D1): the horse's training programs, and End for whoever may end one; hidden while programs are off.
+            C3: management and a program's trainer enroll the horse in a published program here. */}
         <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 empty:hidden">
-          <TrainingEnrollmentsPanel key={id} horseId={id} />
+          <TrainingEnrollmentsPanel key={id} horseId={id} user={user} />
         </section>
         <TrainingWeekPanel horseId={id} user={user} scope={scope} />
         {/* FF-48-R005 PR D: rides its riders added from their own device (day and length only); hidden while off. */}
