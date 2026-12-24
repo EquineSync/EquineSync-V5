@@ -6,6 +6,7 @@ jest.mock("../lib/api", () => ({ api: { post: jest.fn() }, activeBarn: { get: ()
 jest.mock("../components/Logo", () => ({ Logo: () => <span>Logo</span> }));
 import { useAuth } from "../context/AuthContext";
 import Login from "./Login";
+import LoginVerify from "./LoginVerify";
 import LoginRedirect from "../components/LoginRedirect";
 import { redirectToLoginAfterExpiry } from "../lib/loginReturn";
 
@@ -13,18 +14,24 @@ const mockAuthContext = createContext(null);
 const completeOwner = { id: "owner", role: "horse_owner", role_intake_completed: true };
 const exact = "/my-bills?invoice_id=exact&facility_id=barn-a#details";
 let loginCalls, mfaCalls;
-function Provider({ children, nextUser = completeOwner, mfa = false, failure = false, initialUser = null }) {
+// verifyFailures: errors the code step answers with, one per attempt, before it succeeds.
+function Provider({ children, nextUser = completeOwner, mfa = false, failure = false, initialUser = null, verifyFailures = [] }) {
   const [user, setUser] = useState(initialUser);
   const login = async (...args) => { loginCalls.push(args); if (failure) throw new Error("refused"); if (mfa) return { mfa_required: true, challenge: "challenge" }; setUser(nextUser); return nextUser; };
-  const verifyMfa = async (...args) => { mfaCalls.push(args); setUser(nextUser); return nextUser; };
+  const verifyMfa = async (...args) => { mfaCalls.push(args); if (verifyFailures.length) throw verifyFailures.shift(); setUser(nextUser); return nextUser; };
   return <mockAuthContext.Provider value={{ user, login, verifyMfa }}>{children}</mockAuthContext.Provider>;
 }
 function Proof() { const l = useLocation(), navigate = useNavigate(); return <><output data-testid="location">{l.pathname}{l.search}{l.hash}</output><button onClick={() => navigate(-1)}>Back proof</button></>; }
 function ProtectedProof() { return useAuth().user ? <div data-testid="invoice-page">Invoice</div> : <LoginRedirect />; }
 function renderFlow(options = {}, entry = exact, previousEntries = ["/before"]) {
   return render(<MemoryRouter initialEntries={[...previousEntries, entry]} initialIndex={previousEntries.length}><Provider {...options}><Proof /><Routes>
-    <Route path="/login" element={<Login />} /><Route path="/my-bills" element={<ProtectedProof />} />
+    <Route path="/login" element={<Login />} /><Route path="/login/verify" element={<LoginVerify />} />
+    <Route path="/my-bills" element={<ProtectedProof />} />
     <Route path="*" element={<div>Landing</div>} /></Routes></Provider></MemoryRouter>);
+}
+async function enterCode() {
+  fireEvent.change(await screen.findByTestId("login-mfa-code"), { target: { value: "123456" } });
+  await act(async () => { fireEvent.click(screen.getByTestId("login-submit")); });
 }
 async function submitLogin() {
   fireEvent.change(await screen.findByTestId("login-email"), { target: { value: "owner@example.com" } });
@@ -43,11 +50,44 @@ test("guard -> actual login form -> exact invoice preserves query/hash and Back"
 
 test("MFA keeps the target but does not reach it before actual second-factor success", async () => {
   renderFlow({ mfa: true }); await submitLogin(); await screen.findByTestId("login-mfa");
-  expect(screen.getByTestId("location")).toHaveTextContent("/login");
+  // The code page's address carries neither the target nor the challenge.
+  expect(screen.getByTestId("location").textContent).toBe("/login/verify");
   expect(screen.queryByTestId("invoice-page")).not.toBeInTheDocument();
-  fireEvent.change(screen.getByTestId("login-mfa-code"), { target: { value: "123456" } });
-  await act(async () => { fireEvent.click(screen.getByTestId("login-submit")); }); await screen.findByTestId("invoice-page");
+  await enterCode(); await screen.findByTestId("invoice-page");
   expect(screen.getByTestId("location")).toHaveTextContent(exact); expect(mfaCalls).toHaveLength(1);
+  // The finished sign-in replaced the code page: Back reaches the sign-in entry, which sends this signed-in
+  // person to their landing, never to the code page or a replay of the invoice.
+  await act(async () => { fireEvent.click(screen.getByText("Back proof")); });
+  await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/owner"));
+  expect(screen.queryByTestId("login-mfa")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("invoice-page")).not.toBeInTheDocument();
+  expect(mfaCalls).toHaveLength(1);
+});
+
+test("an expired code step goes back to sign-in with the message and keeps the invoice target", async () => {
+  const expired = Object.assign(new Error("401"), { response: { status: 401, data: { detail: "Sign in again" } } });
+  renderFlow({ mfa: true, verifyFailures: [expired] }); await submitLogin(); await enterCode();
+  await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/login"));
+  expect(screen.getByTestId("login-error")).toHaveTextContent("Sign in again");
+  expect(screen.queryByTestId("invoice-page")).not.toBeInTheDocument();
+  await submitLogin(); await enterCode(); await screen.findByTestId("invoice-page");
+  expect(screen.getByTestId("location")).toHaveTextContent(exact);
+  expect(loginCalls).toHaveLength(2); expect(mfaCalls).toHaveLength(2);
+});
+
+test.each(["//outside.example/x", "/login/verify", "/admin/portal/users"])("a forged %s target through the code page still lands on the role's own page", async returnTo => {
+  renderFlow({ mfa: true }, { pathname: "/login", state: { returnTo } }); await submitLogin(); await enterCode();
+  await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/owner"));
+  expect(mfaCalls).toHaveLength(1);
+});
+
+test("Start over on the code page keeps the invoice target for the next sign-in", async () => {
+  renderFlow({ mfa: true }); await submitLogin(); await screen.findByTestId("login-mfa");
+  await act(async () => { fireEvent.click(screen.getByTestId("login-mfa-back")); });
+  await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/login"));
+  expect(mfaCalls).toHaveLength(0);
+  await submitLogin(); await enterCode(); await screen.findByTestId("invoice-page");
+  expect(screen.getByTestId("location")).toHaveTextContent(exact);
 });
 
 test("failed authentication retains sign-in and exposes no invoice", async () => {

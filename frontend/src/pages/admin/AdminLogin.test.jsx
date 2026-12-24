@@ -1,10 +1,12 @@
 // P01-C (ADM-003 part 1): the admin sign-in completes the MFA challenge and honours a safe internal redirect.
+// The code is asked for on its own page (AdminLoginVerify, /admin/portal/login/verify); the sign-in page hands it
+// the challenge and the safe redirect in router state only.
 // The page passes remember_device=false. Since P01-D (D-03) the server ignores a saved device token for a
 // platform role; these page tests do not exercise the device token at all.
 // P01-D (R-465-05): a platform user whose privileged session the server refused is not bounced back to the
 // portal; the form stays, and submitting ends the refused sign-in before signing in again.
 import React from "react";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 const mockNavigate = jest.fn();
@@ -16,7 +18,8 @@ jest.mock("../../context/AuthContext", () => ({ useAuth: () => mockAuth }));
 const mockLogin = mockAuth.login;
 const mockVerifyMfa = mockAuth.verifyMfa;
 const auth = mockAuth;
-import AdminLogin, { safeRedirectTarget, ADMIN_HOME } from "./AdminLogin";
+import AdminLogin, { safeRedirectTarget, ADMIN_HOME, ADMIN_LOGIN_VERIFY } from "./AdminLogin";
+import AdminLoginVerify from "./AdminLoginVerify";
 
 const PLATFORM = { id: "u-sup", email: "sup@equinesync.test", role: "horse_owner", platform_role: "support_admin" };
 const CUSTOMER = { id: "u-cust", email: "cust@example.test", role: "horse_owner" };
@@ -68,19 +71,72 @@ test("a wrong password shows the server's message and does not navigate", async 
 });
 
 // ---------------------------------------------------------------------------
-// The MFA challenge
+// The MFA challenge: the sign-in page hands it to the code page
 // ---------------------------------------------------------------------------
 
-test("a challenge turns the form into the code step; the code completes sign-in and honours the redirect", async () => {
+test("a challenge sends the person to the code page with the challenge and the safe redirect in router state only", async () => {
   mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal-1" });
-  mockVerifyMfa.mockImplementation(async () => { auth.user = PLATFORM; return PLATFORM; });
   renderAt("/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fsupport");
   fillCredentials();
-  expect(await screen.findByTestId("admin-login-mfa")).toBeInTheDocument();
+  await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith(ADMIN_LOGIN_VERIFY, {
+    state: { challenge: "chal-1", redirect: "/admin/portal/support" },
+  }));
+  expect(mockNavigate).toHaveBeenCalledTimes(1);
+  expect(mockNavigate.mock.calls[0][0]).not.toContain("chal-1");
+  expect(mockVerifyMfa).not.toHaveBeenCalled();
+});
+
+test("an unsafe redirect is handed to the code page as the dashboard", async () => {
+  mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal-1" });
+  renderAt("/admin/portal/login?redirect=https%3A%2F%2Fevil.example%2Fx");
+  fillCredentials();
+  await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith(ADMIN_LOGIN_VERIFY, {
+    state: { challenge: "chal-1", redirect: ADMIN_HOME },
+  }));
+});
+
+test.each([
+  ["Sign in again"],
+  ["Too many codes tried. Sign in again."],
+])("the sign-in page shows the code page's %p from router state", (notice) => {
+  render(<MemoryRouter initialEntries={[{ pathname: "/admin/portal/login", state: { notice } }]}><AdminLogin /></MemoryRouter>);
+  expect(screen.getByTestId("admin-login-error")).toHaveTextContent(notice);
+  expect(screen.getByTestId("admin-login-email")).toBeInTheDocument();
+});
+
+test("any other text in router state is never shown on the sign-in page", () => {
+  render(<MemoryRouter initialEntries={[{ pathname: "/admin/portal/login", state: { notice: "Enter your card number to continue" } }]}><AdminLogin /></MemoryRouter>);
+  expect(screen.queryByTestId("admin-login-error")).toBeNull();
+});
+
+// ---------------------------------------------------------------------------
+// The code page (/admin/portal/login/verify)
+// ---------------------------------------------------------------------------
+
+const HANDOVER = { challenge: "chal-1", redirect: "/admin/portal/support" };
+const SIGN_IN_WITH_REDIRECT = "/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fsupport";
+
+function renderVerify(state = HANDOVER) {
+  return render(<MemoryRouter initialEntries={[{ pathname: ADMIN_LOGIN_VERIFY, state }]}><AdminLoginVerify /></MemoryRouter>);
+}
+
+// The code page takes the challenge out of its own history entry once read; that replace goes nowhere.
+const destinations = () => mockNavigate.mock.calls.filter(([to]) => to !== ADMIN_LOGIN_VERIFY);
+
+function enterCode(code) {
+  fireEvent.change(screen.getByTestId("admin-login-mfa-code"), { target: { value: code } });
+  fireEvent.click(screen.getByTestId("admin-login-submit"));
+}
+
+test("the code page asks only for the code; the code completes sign-in and honours the redirect", async () => {
+  mockVerifyMfa.mockImplementation(async () => { auth.user = PLATFORM; return PLATFORM; });
+  renderVerify();
+  expect(screen.getByTestId("admin-login-mfa")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Enter Your Code" })).toBeInTheDocument();
   expect(screen.queryByTestId("admin-login-email")).toBeNull();
+  expect(screen.queryByTestId("admin-login-password")).toBeNull();
   expect(screen.getByTestId("admin-login-submit")).toBeDisabled();
   expect(screen.getByTestId("admin-login-submit")).toHaveTextContent("Verify code");
-  expect(mockNavigate).not.toHaveBeenCalled();
   fireEvent.change(screen.getByTestId("admin-login-mfa-code"), { target: { value: " 123456 " } });
   expect(screen.getByTestId("admin-login-submit")).not.toBeDisabled();
   fireEvent.click(screen.getByTestId("admin-login-submit"));
@@ -88,53 +144,77 @@ test("a challenge turns the form into the code step; the code completes sign-in 
   await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/admin/portal/support", { replace: true }));
 });
 
-test("the admin surface never offers to remember the device", async () => {
-  mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal-1" });
-  renderAt();
-  fillCredentials();
-  await screen.findByTestId("admin-login-mfa");
+test("the code page keeps today's code-step words", () => {
+  renderVerify();
+  expect(screen.getByLabelText("Authenticator code")).toBe(screen.getByTestId("admin-login-mfa-code"));
+  expect(screen.getByTestId("admin-login-mfa-code")).toHaveAttribute("placeholder", "6 digits, or a recovery code");
+  expect(screen.getByTestId("admin-login-mfa")).toHaveTextContent("Lost the app? A recovery code works once. Start over");
+});
+
+test("the code page reads the challenge once and takes it out of its history entry", () => {
+  renderVerify();
+  expect(mockNavigate).toHaveBeenCalledWith(ADMIN_LOGIN_VERIFY, { replace: true, state: null });
+  expect(destinations()).toEqual([]);
+});
+
+test.each([
+  ["no router state (typed URL, bookmark, new tab)", null],
+  ["an empty challenge", { challenge: "", redirect: "/admin/portal/support" }],
+  ["only a redirect", { redirect: "/admin/portal/support" }],
+])("a visit to the code page with %s goes to the sign-in page in its place", (_name, state) => {
+  renderVerify(state);
+  expect(mockNavigate).toHaveBeenCalledWith("/admin/portal/login", { replace: true });
+  expect(screen.queryByTestId("admin-login-mfa")).toBeNull();
+});
+
+test.each([
+  ["https://evil.example/x"],
+  ["/admin/portal/login/verify"],
+  [undefined],
+])("a redirect of %p in router state is checked again and lands on the dashboard", async (redirect) => {
+  mockVerifyMfa.mockImplementation(async () => { auth.user = PLATFORM; return PLATFORM; });
+  renderVerify({ challenge: "chal-1", redirect });
+  enterCode("123456");
+  await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith(ADMIN_HOME, { replace: true }));
+  expect(mockNavigate).not.toHaveBeenCalledWith(expect.stringContaining("evil"), expect.anything());
+});
+
+test("the admin surface never offers to remember the device", () => {
+  renderVerify();
   expect(screen.queryByTestId("admin-login-mfa-remember")).toBeNull();
   expect(screen.queryByRole("checkbox")).toBeNull();
 });
 
-test("a wrong code shows the message and stays on the code step", async () => {
-  mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal-1" });
+test("a wrong code shows the message and stays on the code page", async () => {
   mockVerifyMfa.mockRejectedValue(httpError(401, "That code did not match"));
-  renderAt();
-  fillCredentials();
-  await screen.findByTestId("admin-login-mfa");
-  fireEvent.change(screen.getByTestId("admin-login-mfa-code"), { target: { value: "000000" } });
-  fireEvent.click(screen.getByTestId("admin-login-submit"));
+  renderVerify();
+  enterCode("000000");
   expect(await screen.findByTestId("admin-login-error")).toHaveTextContent("That code did not match");
   expect(screen.getByTestId("admin-login-mfa")).toBeInTheDocument();
-  expect(mockNavigate).not.toHaveBeenCalled();
+  expect(destinations()).toEqual([]);
 });
 
 test.each([
   [401, "Sign in again"],
   [423, "Too many codes tried. Sign in again."],
-])("a %s %s response returns to the credentials step", async (status, detail) => {
-  mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal-1" });
+])("a %s %s response goes back to the sign-in page with the message and the redirect", async (status, detail) => {
   mockVerifyMfa.mockRejectedValue(httpError(status, detail));
-  renderAt();
-  fillCredentials();
-  await screen.findByTestId("admin-login-mfa");
-  fireEvent.change(screen.getByTestId("admin-login-mfa-code"), { target: { value: "111111" } });
-  fireEvent.click(screen.getByTestId("admin-login-submit"));
-  expect(await screen.findByTestId("admin-login-error")).toHaveTextContent(detail);
-  expect(screen.queryByTestId("admin-login-mfa")).toBeNull();
-  expect(screen.getByTestId("admin-login-email")).toBeInTheDocument();
-  expect(mockNavigate).not.toHaveBeenCalled();
+  renderVerify();
+  enterCode("111111");
+  await waitFor(() => expect(destinations()).toEqual([[SIGN_IN_WITH_REDIRECT, { replace: true, state: { notice: detail } }]]));
 });
 
-test("start over abandons the challenge", async () => {
-  mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal-1" });
-  renderAt();
-  fillCredentials();
-  await screen.findByTestId("admin-login-mfa");
+test("an ended challenge with the dashboard as target goes back to the plain sign-in page", async () => {
+  mockVerifyMfa.mockRejectedValue(httpError(401, "Sign in again"));
+  renderVerify({ challenge: "chal-1", redirect: ADMIN_HOME });
+  enterCode("111111");
+  await waitFor(() => expect(destinations()).toEqual([["/admin/portal/login", { replace: true, state: { notice: "Sign in again" } }]]));
+});
+
+test("start over abandons the challenge and goes back to the sign-in page with the redirect", () => {
+  renderVerify();
   fireEvent.click(screen.getByTestId("admin-login-mfa-back"));
-  expect(screen.queryByTestId("admin-login-mfa")).toBeNull();
-  expect(screen.getByTestId("admin-login-email")).toBeInTheDocument();
+  expect(destinations()).toEqual([[SIGN_IN_WITH_REDIRECT, { replace: true, state: null }]]);
   expect(mockVerifyMfa).not.toHaveBeenCalled();
 });
 
@@ -149,14 +229,10 @@ function deferred() {
 }
 
 async function reachPendingVerification() {
-  mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal-1" });
   const d = deferred();
   mockVerifyMfa.mockReturnValue(d.promise);
-  renderAt("/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fsupport");
-  fillCredentials();
-  await screen.findByTestId("admin-login-mfa");
-  fireEvent.change(screen.getByTestId("admin-login-mfa-code"), { target: { value: "123456" } });
-  fireEvent.click(screen.getByTestId("admin-login-submit"));
+  renderVerify();
+  enterCode("123456");
   await waitFor(() => expect(mockVerifyMfa).toHaveBeenCalledWith("chal-1", "123456", false));
   return d;
 }
@@ -168,8 +244,7 @@ test("while verification is pending, Start over is disabled and a click keeps th
   expect(screen.getByTestId("admin-login-mfa-back")).toBeDisabled();
   fireEvent.click(screen.getByTestId("admin-login-mfa-back"));
   expect(screen.getByTestId("admin-login-mfa")).toBeInTheDocument();
-  expect(screen.queryByTestId("admin-login-email")).toBeNull();
-  expect(mockNavigate).not.toHaveBeenCalled();
+  expect(destinations()).toEqual([]);
   d.resolve(PLATFORM);
 });
 
@@ -177,11 +252,10 @@ test("a delayed success after the pending period still lands on the safe redirec
   const d = await reachPendingVerification();
   fireEvent.click(screen.getByTestId("admin-login-mfa-back"));   // ignored while pending
   expect(screen.getByTestId("admin-login-mfa")).toBeInTheDocument();
-  expect(screen.queryByTestId("admin-login-email")).toBeNull();
   auth.user = PLATFORM;
   d.resolve(PLATFORM);
   await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/admin/portal/support", { replace: true }));
-  expect(mockNavigate).toHaveBeenCalledTimes(1);
+  expect(destinations()).toEqual([["/admin/portal/support", { replace: true }]]);
 });
 
 test("a retryable failure re-enables the controls and Start over then works", async () => {
@@ -191,17 +265,11 @@ test("a retryable failure re-enables the controls and Start over then works", as
   expect(screen.getByTestId("admin-login-mfa-back")).not.toBeDisabled();
   expect(screen.getByTestId("admin-login-submit")).not.toBeDisabled();
   fireEvent.click(screen.getByTestId("admin-login-mfa-back"));
-  expect(screen.queryByTestId("admin-login-mfa")).toBeNull();
-  expect(screen.getByTestId("admin-login-email")).toBeInTheDocument();
-  expect(screen.queryByTestId("admin-login-error")).toBeNull();
-  expect(mockNavigate).not.toHaveBeenCalled();
+  expect(destinations()).toEqual([[SIGN_IN_WITH_REDIRECT, { replace: true, state: null }]]);
 });
 
-test("Start over is enabled before any verification is sent", async () => {
-  mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal-1" });
-  renderAt();
-  fillCredentials();
-  await screen.findByTestId("admin-login-mfa");
+test("Start over is enabled before any verification is sent", () => {
+  renderVerify();
   expect(screen.getByTestId("admin-login-mfa-back")).not.toBeDisabled();
 });
 
@@ -210,16 +278,12 @@ test("Start over is enabled before any verification is sent", async () => {
 // ---------------------------------------------------------------------------
 
 test("a customer account that completes the challenge is shown forbidden, not the portal", async () => {
-  mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal-1" });
   mockVerifyMfa.mockImplementation(async () => { auth.user = CUSTOMER; return CUSTOMER; });
-  renderAt("/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fsupport");
-  fillCredentials();
-  await screen.findByTestId("admin-login-mfa");
-  fireEvent.change(screen.getByTestId("admin-login-mfa-code"), { target: { value: "123456" } });
-  fireEvent.click(screen.getByTestId("admin-login-submit"));
+  renderVerify();
+  enterCode("123456");
   await waitFor(() => expect(mockVerifyMfa).toHaveBeenCalled());
   expect(await screen.findByTestId("admin-forbidden")).toBeInTheDocument();
-  expect(mockNavigate).not.toHaveBeenCalled();
+  expect(destinations()).toEqual([]);
 });
 
 test("a signed-in customer sees forbidden without any sign-in call", () => {
@@ -255,6 +319,9 @@ test.each([
   [null, ADMIN_HOME],
   ["", ADMIN_HOME],
   ["/admin/portal/login", ADMIN_HOME],
+  ["/admin/portal/login/verify", ADMIN_HOME],
+  ["/admin/portal/login/verify/", ADMIN_HOME],
+  ["/admin/portal/login/anything", ADMIN_HOME],
   ["/admin/portal", ADMIN_HOME],
   ["/login", ADMIN_HOME],
   ["/dashboard/owner", ADMIN_HOME],
@@ -298,11 +365,16 @@ test.each(["expired_idle", "revoked", "mfa_not_proven", "enrolment_required", "n
   fillCredentials();
   await waitFor(() => expect(mockLogin).toHaveBeenCalledWith("sup@equinesync.test", "securepass1"));
   expect(order).toEqual(["logout", "login"]);
-  await screen.findByTestId("admin-login-mfa");
-  fireEvent.change(screen.getByTestId("admin-login-mfa-code"), { target: { value: "222222" } });
-  fireEvent.click(screen.getByTestId("admin-login-submit"));
+  await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith(ADMIN_LOGIN_VERIFY, {
+    state: { challenge: "chal-2", redirect: "/admin/portal/users" },
+  }));
+  // The code page, with what the sign-in page handed it.
+  cleanup(); mockNavigate.mockClear();
+  renderVerify({ challenge: "chal-2", redirect: "/admin/portal/users" });
+  enterCode("222222");
   await waitFor(() => expect(mockVerifyMfa).toHaveBeenCalledWith("chal-2", "222222", false));
   await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith("/admin/portal/users", { replace: true }));
+  expect(order).toEqual(["logout", "login", "verify"]);
 });
 
 test("a refused sign-out keeps the form up with the reason and does not sign in", async () => {
