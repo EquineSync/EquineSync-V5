@@ -26,6 +26,9 @@ beforeEach(()=>{jest.clearAllMocks();sessionStorage.clear();
   api.get.mockImplementation(path=>path==='/tasks/today'?Promise.resolve({data:{groups:{due_now:tasks},counts:{}}})
     :path==='/horses'?Promise.resolve({data:[{id:'comet',name:'Comet'}]})
     :path==='/care/instruction-reviews/mine'?mine():Promise.reject({response:{status:404}}));});
+const other=(id,outcome,reason)=>{fireEvent.click(screen.getByTestId(`other-outcome-btn-${id}`));fireEvent.click(screen.getByTestId(`task-outcome-choice-${outcome}-${id}`));
+ fireEvent.change(screen.getByTestId(`task-outcome-reason-${id}`),{target:{value:reason}});fireEvent.click(screen.getByTestId(`task-outcome-record-${id}`));};
+const chooseAll=(ids,outcome='done')=>ids.forEach(id=>fireEvent.click(screen.getByTestId(`bulk-outcome-choice-${outcome}-${id}`)));
 test('an urgent unreviewed change holds done on that horse only; skipping still records',async()=>{
  await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
  expect(await screen.findByTestId('task-instruction-review-comet')).toHaveTextContent('Urgent');
@@ -34,13 +37,24 @@ test('an urgent unreviewed change holds done on that horse only; skipping still 
  expect(enqueueComplete).not.toHaveBeenCalled();
  fireEvent.click(screen.getByTestId('complete-btn-gate'));
  await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledWith('gate',{outcome:'done',evidence_attachments:[]}));
- fireEvent.click(screen.getByTestId('skip-btn-muck'));
+ other('muck','skipped','Stall is being repaired');
  await waitFor(()=>expect(enqueueSkip).toHaveBeenCalledTimes(1));
+});
+test('Partly Done is held like Done, and an issue is not (C65: only outcomes that say the care was done)',async()=>{
+ await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
+ await screen.findByTestId('task-instruction-review-comet');
+ other('muck','partial','Half the stall');
+ await waitFor(()=>expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Care instructions for Comet changed urgently')));
+ expect(enqueueComplete).not.toHaveBeenCalled();
+ fireEvent.change(screen.getByTestId('task-outcome-reason-muck'),{target:{value:'Wheelbarrow broke'}});
+ fireEvent.click(screen.getByTestId('task-outcome-choice-issue-muck'));fireEvent.click(screen.getByTestId('task-outcome-record-muck'));
+ await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledWith('muck',{outcome:'issue',payload_actual:{reason:'Wheelbarrow broke'},evidence_attachments:[]}));
 });
 test('a bulk completion that includes a held horse is not sent',async()=>{
  await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
  await screen.findByTestId('task-instruction-review-comet');
  fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
+ chooseAll(['muck','gate']);
  fireEvent.click(screen.getByTestId('bulk-complete-confirm'));
  await waitFor(()=>expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Care instructions for Comet changed urgently')));
  expect(enqueueBulkComplete).not.toHaveBeenCalled();
@@ -181,6 +195,7 @@ test('a bulk completion sent while held instructions could not be checked says t
  await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
  await screen.findByTestId('instruction-reviews-unchecked');
  fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
+ chooseAll(['muck','gate']);
  fireEvent.click(screen.getByTestId('bulk-complete-confirm'));
  await waitFor(()=>expect(toast.success).toHaveBeenCalledWith("2 completions sent. Held instructions couldn't be checked, so these may still be refused.",expect.anything()));
 });

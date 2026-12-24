@@ -22,7 +22,7 @@ import ReassignTask from "./ReassignTask";
  */
 const TodayGroup = ({
   groupKey, items, horses, onComplete, onSkip,
-  onSelectToggle, selectedSet, bulkMode, syncStateForTask,
+  onSelectToggle, selectedSet, bulkMode, syncStateForTask, bulkChoices = {}, onBulkChoice,
   onSelectGroup, onFeedReviewChange, instructionReviews, reassign = null, timezone, localDate,
 }) => {
   const meta = GROUP_META[groupKey];
@@ -97,6 +97,8 @@ const TodayGroup = ({
                   onSelectToggle={onSelectToggle}
                   selected={selectedSet.has(t.id)}
                   bulkMode={bulkMode}
+                  bulkChoice={bulkChoices[t.id]}
+                  onBulkChoice={onBulkChoice}
                   syncStateForTask={syncStateForTask}
                   onFeedReviewChange={onFeedReviewChange}
                   instructionReviews={instructionReviews}

@@ -1468,6 +1468,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             t["status"] = engine._derive_status(t, now)
         from core import care_rehab_limits  # FF-10-R007: the limits in force, read now
         await care_rehab_limits.decorate(db, user, barn_id, items + overdue_prior)
+        from core import care_task_outcomes  # FF-21-R004: what each recorded task's record says (an issue isn't done)
+        await care_task_outcomes.decorate_recorded(db, barn_id, items + overdue_prior)
 
         groups = {
             "overdue_critical": [],

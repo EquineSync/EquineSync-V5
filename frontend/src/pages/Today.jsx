@@ -13,6 +13,8 @@ import { Check, Sparkles, Layers } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { toast } from "sonner";
 import { dosesLeftToMedications } from "../lib/doseOutcomes";
+import { completes, isTurnout, labelOf, optimisticStatus, reasonOf } from "../lib/taskOutcomes";
+import { emptyChoice, outcomeReady } from "../components/today/TaskOutcomeForm";
 
 // C58: where dose outcomes are on, a dose says the amount given, so it is recorded on the Medications screen. Asked only
 // when a dose is being recorded here, so a page with none makes no extra request.
@@ -155,6 +157,10 @@ export default function Today() {
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
   // Optimistic overlay: { [task_id]: 'completed' | 'skipped' }
   const [optimistic, setOptimistic] = useState({});
+  // FF-21-R004: the outcome recorded with each optimistic status, so an issue never reads as complete before the read.
+  const [optimisticOutcome, setOptimisticOutcome] = useState({});
+  // FF-21-R005: each selected row's own outcome in bulk mode, { [task_id]: choice }. Empty until the worker chooses (C5).
+  const [bulkChoices, setBulkChoices] = useState({});
   // Sync state map: { [task_id]: 'queued' | 'syncing' | 'failed' }
   const [queueState, setQueueState] = useState({});
   const submissions = useRef(new Set());
@@ -163,7 +169,7 @@ export default function Today() {
   // FF-01-R006 (R006-1c-4): the lock also ends the spinner and the sync time, as the engine task pages' lock ends their
   // loading. The page is sealed from then on: if the read that was out comes back, it is out of scope and shows nothing,
   // so it can never end them.
-  const scope = useOperationalContext(() => { setData(null); setPulseOn(false); showFailure(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); setLoading(false); setLastSyncedAt(null); submissions.current.clear(); feedReviews.current.clear(); });
+  const scope = useOperationalContext(() => { setData(null); setPulseOn(false); showFailure(null); setHorses({}); setSelected(new Set()); setBulkChoices({}); setOptimistic({}); setOptimisticOutcome({}); setQueueState({}); setLoading(false); setLastSyncedAt(null); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
   // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off).
@@ -211,7 +217,7 @@ export default function Today() {
       // Removing the tasks is this read's word on them: an older answer never brings them back.
       if (kind !== "failed") shownSeq.current = mine;
       // Removing the tasks also ends bulk mode, so nothing can be sent for tasks no longer shown.
-      if (kind !== "failed") { setData(null); setHorses({}); setLastSyncedAt(null); setSelected(new Set()); setBulkMode(false); }
+      if (kind !== "failed") { setData(null); setHorses({}); setLastSyncedAt(null); setSelected(new Set()); setBulkChoices({}); setBulkMode(false); }
       // Once the sign-in has ended, the line stays until a read shows the server accepted the session: an answer, or
       // a 403, which it gives only after the sign-in check. A failed read says nothing about the sign-in, and nor
       // does a 404, which a route that is not there gives before that check.
@@ -280,7 +286,7 @@ export default function Today() {
   // on a refused refresh, so nothing is sent for tasks that are not shown. A failed refresh is then said by the
   // boundary's own line, never as "this list may be out of date" with no list on screen.
   const [undrawn, setUndrawn] = useState(null);
-  const listCaught = useCallback((answer) => { setSelected(new Set()); setBulkMode(false); setUndrawn(answer); }, []);
+  const listCaught = useCallback((answer) => { setSelected(new Set()); setBulkChoices({}); setBulkMode(false); setUndrawn(answer); }, []);
   const listOut = Boolean(data) && undrawn === data;
 
   // Periodic light refresh — no jank.
@@ -312,6 +318,7 @@ export default function Today() {
         // A record the server just refused is no longer shown as done: the task returns to its own group with its
         // failed state (and any instruction-review flag). Only at the refusal, so a later attempt shows as before.
         setOptimistic((prev) => withoutRefused(prev, taskIds));
+        setOptimisticOutcome((prev) => withoutRefused(prev, taskIds));
       }
       lastFailed = failed;
       for (const item of q) {
@@ -355,41 +362,53 @@ export default function Today() {
     });
   }, []);
 
-  const applyOptimistic = (taskId, status) => {
+  // A partial shows no status of its own until the read: with outcomes on, it leaves the task open.
+  const applyOptimistic = (taskId, status, outcome) => {
+    if (!status) return;
     setOptimistic((s) => ({ ...s, [taskId]: status }));
+    setOptimisticOutcome((s) => ({ ...s, [taskId]: outcome }));
   };
+  // The words of a saved record: a completion says so as before; any other outcome names itself.
+  const savedWords = (outcome) => (outcome === "done" ? "completion saved for synchronization"
+    : `recorded as ${labelOf(outcome)}, saved for synchronization`);
 
   const onComplete = async (task, options = {}) => {
     if (scope.locked || submissions.current.has(task.id)) return false;
-    if(!feedReady(task)){toast.error("Review the current feed instructions before recording completion.");return false;}
-    if(instructionReviews.isHeld(task, options.outcome || "done")){toast.error(instructionReviews.message([task], horses));return false;}
+    const outcome = options.outcome || "done";
+    // FF-21-R004: only an outcome that says the care was done waits for the feed instructions to be reviewed.
+    if(completes(outcome)&&!feedReady(task)){toast.error("Review the current feed instructions before recording completion.");return false;}
+    if(instructionReviews.isHeld(task, outcome)){toast.error(instructionReviews.message([task], horses));return false;}
     submissions.current.add(task.id); const current = scope.capture();
     try {
       // Held before asking, so a second tap while the answer is awaited makes no second record.
       if (task.category === "medication" && await dosesLeftToMedications()) { toast.error(DOSE_ON_MEDICATIONS); return false; }
       if (!current()) return false;
       if (["turnout_out", "turnout_in"].includes(task.category) && getPendingForTask(task.id).length) { toast.error("Check this turnout’s saved outcome before making another record."); return false; }
-      await enqueueComplete(task.id, { outcome: "done", ...options, ...(["turnout_out", "turnout_in"].includes(task.category) ? { turnout: true } : {}) });
+      await enqueueComplete(task.id, { ...options, outcome, ...(isTurnout(task) ? { turnout: true } : {}) });
       if (!current()) return false;
-      if (!["turnout_out", "turnout_in"].includes(task.category)) applyOptimistic(task.id, "completed");
-      toast.success(`${task.title}: ${instructionReviews.unchecked ? UNCHECKED_ONE : "completion saved for synchronization"}`, { duration: 2200 });
+      if (!isTurnout(task)) applyOptimistic(task.id, optimisticStatus(outcome), outcome);
+      toast.success(`${task.title}: ${instructionReviews.unchecked ? UNCHECKED_ONE : savedWords(outcome)}`, { duration: 2200 });
       return true;
     } catch { if (current()) toast.error("The completion could not be saved. Keep this page open and try again."); return false; }
     finally { submissions.current.delete(task.id); }
   };
 
-  const onSkip = async task => {
+  // FF-21-R004: Not Done and Refused say why in the worker's own words; nothing here writes a reason for them.
+  const onSkip = async (task, { refused = false, reason = "" } = {}) => {
     if (scope.locked || submissions.current.has(task.id)) return false;
+    const why = String(reason || "").trim();
+    if (!why) { toast.error("Say why this task was not done."); return false; }
     submissions.current.add(task.id); const current = scope.capture();
     try {
       // C58: a dose not given says why in the person's own words, on the Medications screen.
       if (task.category === "medication" && await dosesLeftToMedications()) { toast.error(DOSE_ON_MEDICATIONS); return false; }
       if (!current()) return false;
       if (["turnout_out", "turnout_in"].includes(task.category) && getPendingForTask(task.id).length) { toast.error("Check this turnout’s saved outcome before making another record."); return false; }
-      await enqueueSkip(task.id, { refused: false, reason: "Skipped from Today", ...(["turnout_out", "turnout_in"].includes(task.category) ? { turnout: true } : {}) });
+      const outcome = refused ? "refused" : "skipped";
+      await enqueueSkip(task.id, { refused, reason: why, ...(isTurnout(task) ? { turnout: true } : {}) });
       if (!current()) return false;
-      if (!["turnout_out", "turnout_in"].includes(task.category)) applyOptimistic(task.id, "skipped");
-      toast(`${task.title}: skip saved for synchronization`, { duration: 2200 });
+      if (!isTurnout(task)) applyOptimistic(task.id, "skipped", outcome);
+      toast(`${task.title}: ${savedWords(outcome)}`, { duration: 2200 });
       return true;
     } catch { if (current()) toast.error("The skip could not be saved. Keep this page open and try again."); return false; }
     finally { submissions.current.delete(task.id); }
@@ -403,28 +422,39 @@ export default function Today() {
     });
   };
 
+  // FF-21-R005: a row in bulk reads as a rehab session with limits in force (its form asks what was done on its own).
+  const observedRehab = (task) => task.category === "rehab" && Boolean(task.current_limits);
+  const onBulkChoice = useCallback((id, choice) => setBulkChoices((prev) => ({ ...prev, [id]: choice })), []);
+  const endBulk = () => { setSelected(new Set()); setBulkChoices({}); setBulkMode(false); };
+
   const doBulkComplete = async () => {
     if (selected.size === 0 || scope.locked) return;
     const ids = Array.from(selected); if (ids.some(id => submissions.current.has(id))) return;
     const chosen=GROUP_ORDER.flatMap(key=>data.groups[key]||[]).filter(task=>ids.includes(task.id));
-    if(chosen.some(task=>!feedReady(task))){toast.error("Review the current feed instructions for each selected feeding task first.");return;}
-    if(chosen.some(task=>instructionReviews.isHeld(task))){toast.error(instructionReviews.message(chosen.filter(task=>instructionReviews.isHeld(task)), horses));return;}
+    // FF-21-R005: every row says its own outcome, with a reason where one is asked; nothing is sent until all do (C5).
+    const rows=chosen.map(task=>({task,choice:bulkChoices[task.id]||emptyChoice()}));
+    if(rows.some(({task,choice})=>!outcomeReady(task,choice,false))){toast.error("Choose an outcome for each selected task, with a reason where one is asked.");return;}
+    const doing=rows.filter(({choice})=>completes(choice.outcome)).map(({task})=>task);
+    if(doing.some(task=>!feedReady(task))){toast.error("Review the current feed instructions for each selected feeding task first.");return;}
+    const held=rows.filter(({task,choice})=>instructionReviews.isHeld(task,choice.outcome)).map(({task})=>task);
+    if(held.length){toast.error(instructionReviews.message(held, horses));return;}
     // FF-10-R007 slice 2: a rehab session with limits in force records what was done, so it is logged on its own.
-    const observed=chosen.filter(task=>task.category==="rehab"&&task.current_limits);
+    const observed=doing.filter(observedRehab);
     if(observed.length){toast.error(`Log ${observed.map(task=>{const names=(task.linked_horse_ids||[]).map(id=>horses[id]?.name).filter(Boolean);return `${task.title||"the rehab session"}${names.length?` (${names.join(", ")})`:""}`;}).join(", ")} ${observed.length===1?"on its own":"one at a time"}, so what was done is recorded.`);return;}
     ids.forEach(id => submissions.current.add(id)); const current = scope.capture();
     try {
       if(chosen.some(task=>task.category==="medication")&&await dosesLeftToMedications()){toast.error(DOSE_ON_MEDICATIONS);return;}
       if (!current()) return;
-      const turnoutRows = GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ids.includes(task.id) && ["turnout_out", "turnout_in"].includes(task.category));
+      const turnoutRows = chosen.filter(isTurnout);
       if (turnoutRows.some(task => getPendingForTask(task.id).length)) throw new Error("Review the existing turnout outcome first");
-      await enqueueBulkComplete(ids, { shared_note: "Bulk completed via Today view", turnout_task_ids: GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ids.includes(task.id) && ["turnout_out", "turnout_in"].includes(task.category)).map(task => task.id) });
+      await enqueueBulkComplete(rows.map(({task,choice})=>({ task_id: task.id, outcome: choice.outcome, reason: reasonOf(choice) })),
+        { shared_note: "Recorded in bulk on Today", turnout_task_ids: turnoutRows.map(task => task.id) });
       if (!current()) return;
-      const turnoutIds = new Set(GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ["turnout_out", "turnout_in"].includes(task.category)).map(task => task.id));
-      ids.filter(id => !turnoutIds.has(id)).forEach(id => applyOptimistic(id, "completed"));
-      toast.success(`${ids.length} completions ${instructionReviews.unchecked ? UNCHECKED_MANY : "saved for synchronization"}`, { duration: 2200 });
-      setSelected(new Set()); setBulkMode(false);
-    } catch (failure) { if (current()) toast.error(failure?.partialQueueSave ? failure.message : "The selected completions could not be saved. Your selection is still here."); }
+      rows.filter(({task})=>!isTurnout(task)).forEach(({task,choice}) => applyOptimistic(task.id, optimisticStatus(choice.outcome), choice.outcome));
+      const allDone = rows.every(({choice})=>choice.outcome==="done");
+      toast.success(`${ids.length} ${allDone ? "completions" : "outcomes"} ${instructionReviews.unchecked ? UNCHECKED_MANY : "saved for synchronization"}`, { duration: 2200 });
+      endBulk();
+    } catch (failure) { if (current()) toast.error(failure?.partialQueueSave ? failure.message : "The selected outcomes could not be saved. Your selection is still here."); }
     finally { ids.forEach(id => submissions.current.delete(id)); }
   };
 
@@ -439,7 +469,7 @@ export default function Today() {
         seenIds.add(t.id);
         const override = optimistic[t.id];
         const mergedStatus = override || t.status;
-        const merged = { ...t, status: mergedStatus };
+        const merged = { ...t, status: mergedStatus, ...(override ? { recorded_outcome: optimisticOutcome[t.id] } : {}) };
         if (filter && merged.category !== filter) continue;
         if (override === "completed" || override === "skipped") {
           out.completed_today.push(merged);
@@ -449,7 +479,7 @@ export default function Today() {
       }
     }
     return out;
-  }, [data, optimistic, filter]);
+  }, [data, optimistic, optimisticOutcome, filter]);
 
   const totalActionable = grouped
     ? (grouped.overdue_critical.length + grouped.due_now.length
@@ -462,8 +492,10 @@ export default function Today() {
     for (const key of GROUP_ORDER) (data.groups[key] || []).forEach((t) => set.add(t.category));
     return Array.from(set);
   }, [data]);
-  const selectedFeedHeld = data && GROUP_ORDER.flatMap(key=>data.groups[key]||[])
-    .some(task=>selected.has(task.id)&&!feedReady(task));
+  const selectedRows = data ? GROUP_ORDER.flatMap(key=>data.groups[key]||[]).filter(task=>selected.has(task.id)) : [];
+  const selectedFeedHeld = selectedRows.some(task=>completes(bulkChoices[task.id]?.outcome)&&!feedReady(task));
+  // FF-21-R005: Record All waits until every selected row has its outcome (and its reason where one is asked).
+  const bulkUnchosen = selectedRows.filter(task=>!outcomeReady(task,bulkChoices[task.id]||emptyChoice(),false)).length;
   // FF-21-R003 (the lead's ruling C, B22): Reassign only for the roles the route allows (require_barn_lead), and only
   // while this read says the move is governed. A missing or non-true field is off, as production has it today.
   const lead = isBarnLead(scope.user);
@@ -528,7 +560,7 @@ export default function Today() {
           <div className="ml-auto pl-2 flex items-center gap-2">
             <button
               data-testid="bulk-mode-toggle"
-              onClick={() => { setBulkMode((v) => !v); setSelected(new Set()); }}
+              onClick={() => { setBulkMode((v) => !v); setSelected(new Set()); setBulkChoices({}); }}
               className={`shrink-0 inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[40px] rounded-full text-sm tracking-wide border transition-colors ${
                 bulkMode ? "bg-equine-lavender text-equine-navy border-equine-lilac" : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
               }`}
@@ -610,6 +642,8 @@ export default function Today() {
               onSelectToggle={toggleSelect}
               selectedSet={selected}
               bulkMode={bulkMode}
+              bulkChoices={bulkChoices}
+              onBulkChoice={onBulkChoice}
               syncStateForTask={syncStateForTask}
               onSelectGroup={selectGroup}
               onFeedReviewChange={reportFeedReview}
@@ -639,9 +673,10 @@ export default function Today() {
               shell's mobile navigation. */}
           <div className="pointer-events-auto bg-equine-chosen text-white shadow-2xl rounded-full pl-5 pr-2 py-2 flex items-center gap-3 animate-fade-in">
           <span className="text-sm">{selected.size} selected</span>
+          {bulkUnchosen > 0 && <span className="text-sm" data-testid="bulk-unchosen">{bulkUnchosen} still {bulkUnchosen === 1 ? "needs" : "need"} an outcome</span>}
           {selectedFeedHeld && <span className="text-sm">Review selected feed instructions first.</span>}
           <button
-            onClick={() => setSelected(new Set())}
+            onClick={() => { setSelected(new Set()); setBulkChoices({}); }}
             className="text-sm text-white underline underline-offset-2 px-2"
           >
             Clear
@@ -649,10 +684,10 @@ export default function Today() {
           <Button
             data-testid="bulk-complete-confirm"
             onClick={doBulkComplete}
-            disabled={Boolean(selectedFeedHeld)}
+            disabled={Boolean(selectedFeedHeld) || bulkUnchosen > 0}
             className="rounded-full bg-equine-lavender text-equine-navy hover:bg-white"
           >
-            <Check className="w-4 h-4 mr-1.5" strokeWidth={2.5} /> Complete all
+            <Check className="w-4 h-4 mr-1.5" strokeWidth={2.5} /> Record All
           </Button>
           </div>
         </div>

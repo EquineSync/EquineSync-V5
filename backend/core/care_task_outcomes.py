@@ -514,6 +514,41 @@ async def _tell_if_error(db, task: Dict[str, Any], row: Dict[str, Any], user: Di
         await care_dose_outcomes.after_record(db, task, corrected, user)
 
 
+# FF-21-R004: what Today shows a recorded task as. A task closed by an issue reads "completed", and with this switch off
+# a partial closes one too, so the status alone would call either complete.
+RECORDED_FIELD = "recorded_outcome"
+_RECORDED_STATUSES = frozenset({"completed", "skipped", OPEN_STATUS})
+
+
+async def decorate_recorded(db, barn_id: str, tasks: List[Dict[str, Any]]) -> None:
+    """Set ``recorded_outcome`` on each task a live record speaks for: the outcome of the completion that closed it, or,
+    on a task still open, ``partial`` where a live progress record stands. Read whatever the switch says, since a
+    partial recorded with it off closed its task. A task with no live record gets no field, and nothing is written."""
+    ids = [t["id"] for t in tasks if t.get("status") in _RECORDED_STATUSES and isinstance(t.get("id"), str)]
+    if not ids:
+        return
+    rows = await db.task_completions.find(
+        {"barn_id": barn_id, "task_id": {"$in": ids}, "voided": {"$ne": True}},
+        {"_id": 0, "task_id": 1, "outcome": 1, PROGRESS_FIELD: 1, "server_received_at": 1},
+    ).sort("server_received_at", 1).to_list(None)
+    closing: Dict[str, str] = {}
+    progress = set()
+    for row in rows:
+        outcome = row.get("outcome")
+        if outcome not in OUTCOMES:
+            continue
+        if row.get(PROGRESS_FIELD):
+            progress.add(row["task_id"])
+        else:
+            closing.setdefault(row["task_id"], outcome)   # the first live one closed it; a later one is a duplicate
+    for task in tasks:
+        if task.get("status") == OPEN_STATUS:
+            if task.get("id") in progress:
+                task[RECORDED_FIELD] = "partial"
+        elif task.get("status") in _RECORDED_STATUSES and task.get("id") in closing:
+            task[RECORDED_FIELD] = closing[task["id"]]
+
+
 async def mark_audited(db, key: str) -> None:
     await db[CORRECTIONS].update_one({"_id": key}, {"$set": {"audited": True}})
 
