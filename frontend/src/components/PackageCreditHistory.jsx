@@ -11,7 +11,8 @@ import { barnTime } from "../lib/barnTime";
 const text = (value) => typeof value === "string" && value.trim() !== "";
 const textOrNull = (value) => value === null || text(value);
 const WHERE = ["balance", "forfeited", "refund_due"];
-const isUse = (use) => Boolean(use) && typeof use === "object" && text(use.lesson_id) && textOrNull(use.lesson_start)
+const isUse = (use) => Boolean(use) && typeof use === "object" && text(use.lesson_id) && ["lesson", "late_cancel"].includes(use.kind)
+  && textOrNull(use.lesson_start)
   && textOrNull(use.used_at) && typeof use.returned === "boolean"
   && (use.returned ? textOrNull(use.returned_at) && WHERE.includes(use.returned_to) : use.returned_at === null && use.returned_to === null);
 
@@ -21,7 +22,9 @@ export function validCreditUses(uses) {
 
 // The lesson's own start time when the server could read it from the purchase's barn; otherwise the time the lesson
 // was marked delivered, which is what the credit record holds.
+// What used the credit is read first: a late cancel's time is when it was cancelled, and only the trainer gives it back.
 export function creditLine(use, zone) {
+  if (use.kind === "late_cancel") return lateCancelLine(use, zone);
   const lesson = use.lesson_start ? `Lesson on ${barnTime(use.lesson_start, zone)}`
     : use.used_at ? `Lesson marked delivered ${barnTime(use.used_at, zone)}` : "A lesson";
   if (!use.returned) return `${lesson}: 1 credit used.`;
@@ -32,6 +35,16 @@ export function creditLine(use, zone) {
   }
   return use.returned_at ? `${lesson}: credit returned ${barnTime(use.returned_at, zone)}, when the lesson was reopened.`
     : `${lesson}: credit returned when the lesson was reopened.`;
+}
+
+function lateCancelLine(use, zone) {
+  const what = use.lesson_start ? `Late cancel of the lesson on ${barnTime(use.lesson_start, zone)}`
+    : use.used_at ? `Late cancel ${barnTime(use.used_at, zone)}` : "A late cancel";
+  if (!use.returned) return `${what}: 1 credit used.`;
+  const when = use.returned_at ? ` ${barnTime(use.returned_at, zone)}` : "";
+  if (use.returned_to === "balance") return `${what}: credit given back by the trainer${when}.`;
+  return `${what}: given back by the trainer${when} after the credits expired, so the credit was ${use.returned_to === "forfeited"
+    ? "forfeited" : "set aside for a refund"}, not returned.`;
 }
 
 export default function PackageCreditHistory({ purchase, testId, className = "" }) {

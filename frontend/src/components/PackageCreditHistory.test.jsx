@@ -6,9 +6,9 @@ import PackageCreditHistory, { creditLine, validCreditUses } from "./PackageCred
 import { barnTime } from "../lib/barnTime";
 
 const ZONE = "America/Denver";
-const used = { lesson_id: "l-1", lesson_start: "2026-12-02T16:00:00+00:00", used_at: "2026-12-02T17:30:00+00:00", returned: false, returned_at: null, returned_to: null };
-const back = { lesson_id: "l-2", lesson_start: "2026-12-09T16:00:00+00:00", used_at: "2026-12-09T17:30:00+00:00", returned: true, returned_at: "2026-12-10T09:00:00+00:00", returned_to: "balance" };
-const unknown = { lesson_id: "l-3", lesson_start: null, used_at: "2026-12-16T17:30:00+00:00", returned: false, returned_at: null, returned_to: null };
+const used = { lesson_id: "l-1", kind: "lesson", lesson_start: "2026-12-02T16:00:00+00:00", used_at: "2026-12-02T17:30:00+00:00", returned: false, returned_at: null, returned_to: null };
+const back = { lesson_id: "l-2", kind: "lesson", lesson_start: "2026-12-09T16:00:00+00:00", used_at: "2026-12-09T17:30:00+00:00", returned: true, returned_at: "2026-12-10T09:00:00+00:00", returned_to: "balance" };
+const unknown = { lesson_id: "l-3", kind: "lesson", lesson_start: null, used_at: "2026-12-16T17:30:00+00:00", returned: false, returned_at: null, returned_to: null };
 const purchase = (credit_uses, extra = {}) => ({ id: "p1", barn_timezone: ZONE, credit_uses, ...extra });
 
 test("each use names its lesson on the barn's clock, and a returned credit says when and why", () => {
@@ -48,6 +48,20 @@ test.each([
   expect(screen.getAllByRole("listitem")[1]).toHaveTextContent(`so the credit was ${words}, not returned.`);
 });
 
+test("a late cancel's credit is named as a late cancel, never as a lesson marked delivered", async () => {
+  const late = { ...used, kind: "late_cancel", used_at: "2026-12-02T15:00:00+00:00" };
+  expect(creditLine(late, ZONE)).toBe(`Late cancel of the lesson on ${barnTime(late.lesson_start, ZONE)}: 1 credit used.`);
+  expect(creditLine({ ...late, lesson_start: null }, ZONE)).toBe(`Late cancel ${barnTime(late.used_at, ZONE)}: 1 credit used.`);
+  expect(creditLine({ ...late, lesson_start: null, used_at: null }, ZONE)).toBe("A late cancel: 1 credit used.");
+  const back = { ...late, returned: true, returned_at: "2026-12-03T09:00:00+00:00", returned_to: "balance" };
+  expect(creditLine(back, ZONE)).toBe(`Late cancel of the lesson on ${barnTime(late.lesson_start, ZONE)}: credit given back by the trainer ${barnTime(back.returned_at, ZONE)}.`);
+  expect(creditLine({ ...back, returned_to: "forfeited" }, ZONE)).toBe(`Late cancel of the lesson on ${barnTime(late.lesson_start, ZONE)}: given back by the trainer ${barnTime(back.returned_at, ZONE)} after the credits expired, so the credit was forfeited, not returned.`);
+  render(<PackageCreditHistory purchase={purchase([late, back])} testId="history" />);
+  expect(screen.getByTestId("history")).toHaveTextContent("1 credit used, 1 returned");
+  await userEvent.click(screen.getByRole("button", { name: "Credit History" }));
+  expect(screen.getAllByRole("listitem").map((item) => item.textContent).join(" ")).not.toMatch(/marked delivered|reopened/);
+});
+
 test("one credit used, none returned, is counted in the singular", () => {
   render(<PackageCreditHistory purchase={purchase([used])} testId="history" />);
   expect(screen.getByTestId("history")).toHaveTextContent("1 credit used");
@@ -75,6 +89,8 @@ test.each([
   ["a returned flag that is not true or false", [{ ...used, returned: "no" }]],
   ["a return time on a credit not returned", [{ ...used, returned_at: "2026-12-10T09:00:00+00:00" }]],
   ["a use that is not a record", [null]],
+  ["a use that doesn't say what used it", [{ ...used, kind: undefined }]],
+  ["a use of a kind this screen doesn't know", [{ ...used, kind: "no_show" }]],
   ["a returned credit that doesn't say where it went", [{ ...back, returned_to: undefined }]],
   ["a returned credit sent somewhere this screen doesn't know", [{ ...back, returned_to: "elsewhere" }]],
   ["a credit not returned that says where it went", [{ ...used, returned_to: "balance" }]],
