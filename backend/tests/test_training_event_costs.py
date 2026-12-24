@@ -329,3 +329,127 @@ def test_with_the_switch_off_the_estimate_and_the_limit_answer_404(client, db, e
     assert client.get(f"{ROOT}/{event['id']}/estimate", headers=h("adult_tc")).status_code == 404
     assert client.put(f"{ROOT}/{event['id']}/budget", headers=h("adult_tc"), json={
         "request_id": "tc-off-1", "version": 0, "rider_id": "r_adult", "max_cents": 1, "share_with_trainer": True}).status_code == 404
+
+
+# FF-17-R006 (issue 1764, item 3): a family's limit has its own version, one count per rider, apart from the lines'.
+
+def limit(client, event, user, rid, rider_id, *, limit_version, **body):
+    version = estimate(client, event, user)["version"]
+    return client.put(f"{ROOT}/{event['id']}/budget", headers=h(user), json={
+        "request_id": rid, "version": version, "limit_version": limit_version, "rider_id": rider_id, **body})
+
+
+def test_a_familys_limit_leaves_the_trainers_open_estimate_saveable(client, event):
+    ok(set_items(client, event))
+    open_view = estimate(client, event)
+    ok(limit(client, event, "adult_tc", "tc-lv-1", "r_adult", limit_version=0, max_cents=40000))
+    after = estimate(client, event)
+    assert (after["version"], after["estimate_version"]) == (open_view["version"], open_view["estimate_version"])
+    saved = ok(set_items(client, event, rid="tc-lv-items", items=ITEMS[:1], version=open_view["version"]))
+    assert saved["version"] == open_view["version"] + 1
+    assert estimate(client, event, "adult_tc")["my_budgets"]["r_adult"]["max_cents"] == 40000
+
+
+def test_two_families_save_their_limits_from_the_same_read(client, event):
+    ok(set_items(client, event))
+    read = {user: estimate(client, event, user)["version"] for user in ("adult_tc", "guardian_tc")}
+    for user, rider, cents in (("adult_tc", "r_adult", 40000), ("guardian_tc", "r_teen", 25000)):
+        ok(client.put(f"{ROOT}/{event['id']}/budget", headers=h(user), json={
+            "request_id": f"tc-two-{user}", "version": read[user], "limit_version": 0, "rider_id": rider, "max_cents": cents}))
+    adult, guardian = estimate(client, event, "adult_tc"), estimate(client, event, "guardian_tc")
+    assert adult["my_budgets"]["r_adult"]["max_cents"] == 40000 and adult["limit_versions"] == {"r_adult": 1}
+    assert guardian["my_budgets"]["r_teen"]["max_cents"] == 25000 and guardian["limit_versions"] == {"r_teen": 1}
+
+
+def test_a_limit_write_keeps_another_familys_limit_saved_at_the_same_moment(client, db, event, monkeypatch):
+    ok(set_items(client, event))
+    payers = tc.adult_payer_riders
+
+    async def meanwhile(db_, user, event_id):
+        # Another family saves its limit after this write has read the record, before it stores.
+        db[tc.COSTS].update_one({"event_id": event["id"]}, {
+            "$set": {"budgets.r_adult": {"max_cents": 40000, "share_with_trainer": False, "set_by_user_id": "adult_tc", "at": "2026-12-24T00:00:00+00:00"}},
+            "$inc": {"budget_versions.r_adult": 1}})
+        return await payers(db_, user, event_id)
+
+    version = estimate(client, event, "guardian_tc")["version"]
+    monkeypatch.setattr(tc, "adult_payer_riders", meanwhile)
+    ok(client.put(f"{ROOT}/{event['id']}/budget", headers=h("guardian_tc"), json={
+        "request_id": "tc-race", "version": version, "limit_version": 0, "rider_id": "r_teen", "max_cents": 25000}))
+    monkeypatch.setattr(tc, "adult_payer_riders", payers)
+    stored = db[tc.COSTS].find_one({"event_id": event["id"]})
+    assert stored["budgets"]["r_adult"]["max_cents"] == 40000 and stored["budgets"]["r_teen"]["max_cents"] == 25000
+
+
+def test_a_removed_limit_keeps_its_count_so_an_older_screen_cannot_put_it_back(client, event):
+    ok(limit(client, event, "adult_tc", "tc-rm-1", "r_adult", limit_version=0, max_cents=40000))
+    ok(limit(client, event, "adult_tc", "tc-rm-2", "r_adult", limit_version=1, max_cents=None))
+    view = estimate(client, event, "adult_tc")
+    assert view["my_budgets"] == {} and view["limit_versions"] == {"r_adult": 2}
+    stale = limit(client, event, "adult_tc", "tc-rm-3", "r_adult", limit_version=1, max_cents=30000)
+    assert stale.status_code == 409 and code(stale) == "limit_changed"
+    assert estimate(client, event, "adult_tc")["my_budgets"] == {}
+    ok(limit(client, event, "adult_tc", "tc-rm-4", "r_adult", limit_version=2, max_cents=30000))
+    assert estimate(client, event, "adult_tc")["my_budgets"]["r_adult"]["max_cents"] == 30000
+
+
+def test_the_same_limit_request_twice_is_one_change(client, event):
+    body = {"request_id": "tc-twice", "version": 0, "limit_version": 0, "rider_id": "r_adult", "max_cents": 40000}
+    put = lambda json: client.put(f"{ROOT}/{event['id']}/budget", headers=h("adult_tc"), json=json)
+    first, again = ok(put(body)), ok(put(body))
+    assert first["limit_versions"] == again["limit_versions"] == {"r_adult": 1}
+    reused = put({**body, "max_cents": 1})
+    assert reused.status_code == 409 and code(reused) == "request_id_reused"
+
+
+def test_a_limit_saved_before_any_lines_leaves_the_first_lines_write_at_version_0(client, db, event):
+    assert db[tc.COSTS].count_documents({}) == 0
+    ok(limit(client, event, "adult_tc", "tc-first", "r_adult", limit_version=0, max_cents=40000))
+    stored = db[tc.COSTS].find_one({"event_id": event["id"]})
+    assert "version" not in stored and stored["items"] == [] and stored["budget_versions"] == {"r_adult": 1}
+    assert estimate(client, event)["version"] == 0
+    assert ok(set_items(client, event, version=0))["version"] == 1
+    assert estimate(client, event, "adult_tc")["my_budgets"]["r_adult"]["max_cents"] == 40000
+
+
+def test_a_record_from_before_limits_had_their_own_count(client, db, event):
+    ok(set_items(client, event))
+    db[tc.COSTS].update_one({"event_id": event["id"]}, {"$set": {"version": 5, "budgets": {"r_adult": {
+        "max_cents": 100, "share_with_trainer": False, "set_by_user_id": "adult_tc", "at": "2026-12-01T00:00:00+00:00"}}}})
+    view = estimate(client, event, "adult_tc")
+    assert view["version"] == 5 and view["limit_versions"] == {"r_adult": 0} and view["my_budgets"]["r_adult"]["max_cents"] == 100
+    ok(limit(client, event, "adult_tc", "tc-legacy", "r_adult", limit_version=0, max_cents=200))
+    assert estimate(client, event)["version"] == 5
+    assert ok(set_items(client, event, rid="tc-legacy-items", version=5))["version"] == 6
+
+
+def test_an_older_screen_without_the_limit_count_still_saves_and_moves_only_the_limit(client, event):
+    ok(set_items(client, event))
+    before = estimate(client, event)
+    ok(budget(client, event, "adult_tc", "tc-old-1", rider_id="r_adult", max_cents=40000))
+    assert estimate(client, event)["version"] == before["version"]
+    assert estimate(client, event, "adult_tc")["limit_versions"] == {"r_adult": 1}
+    stale = client.put(f"{ROOT}/{event['id']}/budget", headers=h("adult_tc"), json={
+        "request_id": "tc-old-2", "version": before["version"] - 1, "rider_id": "r_adult", "max_cents": 1})
+    assert stale.status_code == 409 and code(stale) == "estimate_changed"
+
+
+@pytest.mark.parametrize("value", ["1", True, -1, 1.0, None])
+def test_a_limit_version_is_a_whole_number(client, event, value):
+    response = client.put(f"{ROOT}/{event['id']}/budget", headers=h("adult_tc"), json={
+        "request_id": "tc-lv-bad", "version": 0, "limit_version": value, "rider_id": "r_adult", "max_cents": 1})
+    assert response.status_code == 422
+
+
+def test_the_staff_read_carries_no_limit_counts(client, event):
+    ok(limit(client, event, "adult_tc", "tc-staff", "r_adult", limit_version=0, max_cents=40000))
+    view = estimate(client, event)
+    assert "limit_versions" not in view and "adult_riders" not in view
+
+
+# Item 4: the family read says which of its riders are adults, so the screen can say who shares a limit.
+
+def test_the_family_read_says_which_of_its_riders_are_adults(client, event):
+    assert estimate(client, event, "adult_tc")["adult_riders"] == ["r_adult"]
+    assert estimate(client, event, "guardian_tc")["adult_riders"] == []
+    assert estimate(client, event, "teen_tc")["adult_riders"] == []
