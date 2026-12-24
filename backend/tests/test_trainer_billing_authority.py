@@ -26,6 +26,14 @@ def test_trainer_proposal_draft_accepts_raw_partial_period_fields():
         })
 
 
+@pytest.mark.parametrize("rate", ["", "1", "2"])
+def test_trainer_proposal_draft_keeps_the_group_lesson_rate(rate):
+    """FF-14-R002: the form's group rate is a draft field, so a proposal that chose one can be saved before it is sent."""
+    from core.input_recovery import validate_payload
+
+    validate_payload("trainer_billing_binding", {"form": {"group_lesson_quarters": rate}, "pendingCreate": None})
+
+
 def terms(**changes):
     return {'request_id': 'binding-request-001', 'program_id': None, 'program_name': 'North trainer program', 'agreement_id': None,
         'payer_user_id': 'payer', 'beneficiary': {'kind': 'rider', 'id': 'rider'}, 'source_reference': 'signed-source-2026',

@@ -2210,8 +2210,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """FF-14-R002, EX5 ("trainer may select for credits to be returned (this applies for any late cancel credit)",
         21 Nov 2026 20:39:35Z): return the allowance unit a family's late cancel used, in the trainer's coverage
         transaction. A completed lesson's unit is returned by undoing the completion. Behind allowance_counting, except
-        that a unit used while it was on can still be returned after (as reopen returns one). No screen reaches this
-        yet (round 3)."""
+        that a unit used while it was on can still be returned after (as reopen returns one). The trainer's lesson list
+        offers it (components/LateCancelReturn.jsx)."""
         from core import lesson_allowance as allowance
         from core import lesson_coverage_safety as coverage
         from core.finance_editor_commands import assert_source_record
