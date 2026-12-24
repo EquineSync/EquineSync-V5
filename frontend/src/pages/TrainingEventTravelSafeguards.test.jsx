@@ -51,7 +51,7 @@ test.each([
 
 test("FF-17-R007 server can_consent true still offers no location consent action", async () => {
   open("itinerary", false);
-  const title = await screen.findByRole("heading", { name: "Location consent" });
+  const title = await screen.findByRole("heading", { name: "Location Consent" });
   const consent = within(title.parentElement);
   expect(consent.queryByText("Location consent · Not given")).not.toBeNull();
   expect(consent.queryAllByRole("button")).toHaveLength(0);

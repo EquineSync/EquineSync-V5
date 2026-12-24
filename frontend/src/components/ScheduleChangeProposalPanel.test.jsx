@@ -31,7 +31,7 @@ async function ask(overrides={}){
   for(const [label,value] of Object.entries(fields)) fireEvent.change(screen.getByLabelText(label),{target:{value}});
   fireEvent.click(screen.getByText('Check current source and agreements'));
 }
-async function fill(overrides={}){await ask(overrides);await screen.findByText('Current agreement requirements');}
+async function fill(overrides={}){await ask(overrides);await screen.findByText('Current Agreement Requirements');}
 async function approve(){await fill();fireEvent.click(screen.getByRole('checkbox'));fireEvent.click(screen.getByText('Confirm reviewed proposal for agreement'));}
 beforeEach(()=>{
  mockUser={id:'trainer',barn_id:'barn',role:'trainer'};mockLocked=false;mockPreserve=jest.fn().mockResolvedValue(true);jest.clearAllMocks();

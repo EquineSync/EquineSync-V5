@@ -342,7 +342,7 @@ test("R003 planning from a historical review day defaults to that day and return
   expect(api.post.mock.calls).toEqual([[`/training-enrollments/${enrollment.id}/work`, {
     date: reviewDate, slot: 1, planned_category: "lunge", request_id: expect.any(String),
   }, scope]]);
-  const queue = within(await screen.findByRole("region", { name: "Open work for this day" }));
+  const queue = within(await screen.findByRole("region", { name: "Open This Day" }));
   expect(await queue.findByRole("button", { name: `Record completion for Comet, ${reviewDate}, slot 1` })).toBeVisible();
   expect(queue.getByText("Planned activity · Lunge")).toBeVisible();
   expect(screen.getByLabelText("Review day")).toHaveValue(reviewDate);

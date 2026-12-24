@@ -126,10 +126,10 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
     </Card>
   );
   if (!data) return null;
-  // "ready" means nothing is held. A saved authorization keeps its private copy, and saying so straight after the save would
-  // read as if it hadn't happened; any other time a closed card can hold a draft someone kept on purpose, which is theirs to see.
+  // "ready" means nothing is held. Straight after a save the copy is completed and opened again, which is nothing to say;
+  // any other time a closed card can hold a draft someone kept on purpose, which is theirs to see.
   const status = editor.recovery?.status;
-  const settled = !editing && (status === "ready" || (justSaved && ["account", "device"].includes(status))) && !editor.recovery?.error
+  const settled = !editing && (status === "ready" || (justSaved && ["completed", "preparing"].includes(status))) && !editor.recovery?.error
     && !editor.recovery?.retainedCopies && !editor.pending && !editor.error && !editor.sourceError && !editor.noticeRepair && !editor.sourceReview;
   const begin = () => { setJustSaved(false); setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "", ...(data.clause_choice_offered ? { clause_applies: data.clause_applies ?? null } : {}), ...(data.vet_lists_offered ? Object.fromEntries(VET_LISTS.map((l) => [l.key, (data[l.key] || []).map(vetRow)])) : {}), ...(data.procedures_offered ? procedureForm(data) : {}) }); setEditing(true); };
   const save = async (e) => {

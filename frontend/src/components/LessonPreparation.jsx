@@ -30,7 +30,7 @@ function SharedPreparation({ sources, ask }) {
     ["rider", "guardian"].includes(ask.thread) && typeof ask.draft === "string" && ask.draft.trim();
   return <>
     {!guardianOnly && sources.homework?.length > 0 && <>
-      <h5 className="font-semibold">Shared practice</h5>
+      <h5 className="font-semibold">Shared Practice</h5>
       <ul className="list-disc pl-5">{sources.homework.map(item => <li key={item.source.id}>
         <p>{item.text}</p>
         {item.source.text_version != null && <p className="text-sm">Practice item version {item.source.text_version}</p>}
@@ -38,7 +38,7 @@ function SharedPreparation({ sources, ask }) {
       </li>)}</ul>
     </>}
     {!guardianOnly && sources.feedback?.length > 0 && <>
-      <h5 className="font-semibold">Shared trainer feedback</h5>
+      <h5 className="font-semibold">Shared Trainer Feedback</h5>
       <ul className="list-disc pl-5">{sources.feedback.map(item => <li key={item.source.report_id}>
         <p>{item.text}</p>
         {item.source.item_version != null && <p className="text-sm">Feedback on practice item version {item.source.item_version}</p>}
@@ -46,7 +46,7 @@ function SharedPreparation({ sources, ask }) {
       </li>)}</ul>
     </>}
     {sources.gaps?.length > 0 && <>
-      <h5 className="font-semibold">Preparation gaps</h5>
+      <h5 className="font-semibold">Preparation Gaps</h5>
       <ul className="list-disc pl-5">{sources.gaps.map(text => <li key={text}>{text}</li>)}</ul>
     </>}
     {!guardianOnly && canCopy && <TrainerDraft ask={ask} />}
@@ -97,7 +97,7 @@ export default function LessonPreparation({ lessonId, zone }) {
     {selected?.loading && <p role="status">Reading the current lesson…</p>}
     {selected?.error && <p role="alert">{selected.error}</p>}
     {result && <div className="mt-3 space-y-2">
-      <h4 className="font-semibold">Your lesson preparation</h4>
+      <h4 className="font-semibold">Your Lesson Preparation</h4>
       <p>{result.message}</p>
       <p className="text-sm">Source: Recorded lesson schedule. Checked {when(result.source?.checked_at)}. {result.source?.recorded_as_of ? `Record updated ${when(result.source.recorded_as_of)}.` : "Record update time is not available."}</p>
       <dl>
@@ -109,9 +109,9 @@ export default function LessonPreparation({ lessonId, zone }) {
         <dt>Meeting place</dt><dd>{result.facts.location_name || "Not recorded"}</dd>
       </dl>
       {result.available && <>
-        <h5 className="font-semibold">Preparation checklist</h5>
+        <h5 className="font-semibold">Preparation Checklist</h5>
         <ul className="list-disc pl-5">{result.checklist.map((text, index) => <li key={index}>{text}</li>)}</ul>
-        {result.questions.length > 0 && <><h5 className="font-semibold">Confirm with your trainer</h5><ul className="list-disc pl-5">{result.questions.map((item) => <li key={item.field}>{item.text}</li>)}</ul></>}
+        {result.questions.length > 0 && <><h5 className="font-semibold">Ask Your Trainer</h5><ul className="list-disc pl-5">{result.questions.map((item) => <li key={item.field}>{item.text}</li>)}</ul></>}
         <SharedPreparation sources={result.shared_sources} ask={result.ask_trainer} />
       </>}
     </div>}

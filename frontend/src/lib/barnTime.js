@@ -28,3 +28,10 @@ export const barnDate = (value, zone) => {
     return null;
   }
 };
+
+// FF-01-R003: a task's time on the barn's clock, with its date when it falls on another barn day than the read's, so a
+// task carried over from an earlier day never reads as today's. With no zone or barn day to compare, it names the date.
+export const CLOCK_TIME = { hour: "numeric", minute: "2-digit" };
+export const DAY_AND_CLOCK_TIME = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+export const barnTaskTime = (value, zone, localDate, missing = "") =>
+  barnTime(value, zone, localDate && barnDate(value, zone) === localDate ? CLOCK_TIME : DAY_AND_CLOCK_TIME, missing);

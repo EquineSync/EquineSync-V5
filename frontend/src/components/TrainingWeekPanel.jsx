@@ -182,7 +182,7 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage, 
       {read.state === "refused" && returnTo && <button type="button" className="btn-secondary"
         onClick={() => setPage({ weekOf: returnTo, returnTo: null })}>Return to week of {returnTo}</button>}
     </> : <>
-      <h2 className="font-display text-xl">Training week</h2>
+      <h2 className="font-display text-xl">Training Week</h2>
       <div className="flex flex-wrap items-center gap-3">
         <button type="button" className="btn-secondary" onClick={() => move(-7)}>Previous week</button>
         <span>Week of {read.data.week_of} · {read.data.barn_timezone}</span>

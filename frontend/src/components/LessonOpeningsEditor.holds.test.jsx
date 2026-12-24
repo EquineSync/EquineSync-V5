@@ -44,7 +44,7 @@ test("holding a rider sends the rider and first week, and offers only the openin
   expect(await screen.findByRole("status")).toHaveTextContent("Held every week for Ada from Nov 24, 2026.");
   expect(await within(item).findByText("Held every week for Ada from Nov 24, 2026.")).toBeInTheDocument();
   expect(firstWeek(item)).toHaveValue("");                          // the next hold starts from a blank form
-  expect(within(item).getByText(/Other families don't see a held time; the rider's own family sees it under Your standing times\./)).toBeInTheDocument();
+  expect(within(item).getByText(/Other families don't see a held time; the rider's own family sees it under Your Standing Times\./)).toBeInTheDocument();
 });
 
 test("an opening for every rider offers every rider, and the choice is sent", async () => {

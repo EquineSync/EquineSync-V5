@@ -63,7 +63,7 @@ const refusal = status => ({ response: { status, data: { detail: "Private comman
 const button = name => screen.getByRole("button", { name, exact: true });
 const click = name => fireEvent.click(button(name));
 const change = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-const workDetail = () => screen.getByRole("heading", { name: "Work record" }).closest("section");
+const workDetail = () => screen.getByRole("heading", { name: "Work Record" }).closest("section");
 const readNewNotes = () => screen.queryByText(correctedNotes, { selector: "p" });
 
 function deferred() {
@@ -184,7 +184,7 @@ test.each([403, 404])("a late work refusal (%i) fences reopened detail until the
   expect(screen.queryByText(oldNotes)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Correct record" })).not.toBeInTheDocument();
   expect(screen.queryByText("Private command detail")).not.toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Training week" })).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Training Week" })).toBeVisible();
 
   await finishReauthorization();
   // A new open is also a permitted way to return to the independently authorized detail.
@@ -203,7 +203,7 @@ test("a late refusal for A leaves the independently opened slot two draft and we
 
   await server.reject(404);
   expect(screen.queryByText(/work record for .*slot 1 is unavailable/i)).toBeVisible();
-  expect(screen.queryByRole("heading", { name: "Training week" })).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Training Week" })).toBeVisible();
   expect(screen.queryByLabelText("Exception reason")).toHaveValue(draftB);
   expect(screen.queryByText("Private command detail")).not.toBeInTheDocument();
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -277,7 +277,7 @@ test("a failed background week refresh hides stale review and preserves the othe
 
   const priorReads = api.get.mock.calls.length;
   await act(async () => { click("Try again"); });
-  expect(screen.queryByRole("heading", { name: "Training week" })).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Training Week" })).toBeVisible();
   expect(screen.queryByText(review)).not.toBeInTheDocument();
   const slotOne = button(`View work record for ${monday}, slot 1`).closest("li");
   expect(within(slotOne).queryByText("exception")).toBeVisible();
@@ -295,8 +295,8 @@ test.each([401, 403])("a background week access failure (%i) clears the other ed
   await server.finish();
   if (status === 401) expect(screen.queryByRole("link", { name: "Sign in again" })).toBeVisible();
   else expect(screen.queryByText("This view is unavailable.")).toBeVisible();
-  expect(screen.queryByRole("heading", { name: "Training week" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Work record" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Training Week" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Work Record" })).not.toBeInTheDocument();
   expect(screen.queryByDisplayValue(draftB)).not.toBeInTheDocument();
   expect(screen.queryByText(review)).not.toBeInTheDocument();
   expect(api.post).toHaveBeenCalledTimes(1);
