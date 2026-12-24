@@ -563,8 +563,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # A package's expiry is a cutoff against lesson times, so a family reads it on the barn's clock.
         zone = getattr(await barn_clock.barn_zone(db, resolve_barn_id(user)), "key", None)
         from core.package_credit_history import with_credit_uses
-        return await with_credit_uses(db, [{**package_terms.shown_purchase(row), "financial_projection": project_package_purchase(row),
-                                            "barn_timezone": zone} for row in rows])
+        shown = await with_credit_uses(db, [{**package_terms.shown_purchase(row), "financial_projection": project_package_purchase(row),
+                                             "barn_timezone": zone} for row in rows])
+        # FF-14-R007 (b): a buyer reads each removal in credit_removals, never the stored record, which names the
+        # trainer's account and the request id.
+        return [{k: v for k, v in row.items() if k != "credit_corrections"} for row in shown]
 
     # ---------------- Guardian/minor payment guard ----------------
     # Faithful copy of routes/billing.py's subject-resolution + gate closures,

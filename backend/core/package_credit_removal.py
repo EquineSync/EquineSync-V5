@@ -10,8 +10,11 @@ here is not refundable afterwards.
 A removal is refused:
 - on a purchase that is not active (a pending or failed payment, or one already depleted or refunded);
 - while a financial effect is claimed (a refund in flight) or the purchase's projection holds it;
+- while its credits have expired and the expiry hasn't been applied yet (the hourly sweep does that), or its expiry
+  can't be read: the purchase's terms, not the trainer, say what happens to expired credits;
 - below zero, and below the credits that lessons already booked, or asked for and not yet answered, will use
-  (``booked_floor``), counted again just before the write;
+  (``booked_floor``), counted when the request is handled, just before the write. The compare-and-set guards the
+  balance, not bookings: a lesson booked between that count and the write isn't counted;
 - when the balance the trainer saw has changed since (``remaining_seen``).
 
 Each removal appends one entry to ``credit_corrections`` with the balance before and after. The list is append-only.
@@ -186,6 +189,12 @@ async def remove(db, user: Dict[str, Any], purchase_id: str, *, request_id: str,
     if (row.get("financial_effect") is not None or project_package_purchase(row)["hold"] or type(remaining) is not int
             or not (isinstance(payer, str) and payer)):  # a buyer who can't be told is never removed from
         raise _refuse(409, "lesson_package_review_required", "No credits removed. This purchase needs review first.")
+    from core import package_terms
+    if not package_terms.usable_for(row, None, now):  # the same test a lesson's completion uses, at this moment
+        if package_terms._instant(row.get("credit_expires_at")) is None:  # terms that expire, with no readable date
+            raise _refuse(409, "lesson_package_review_required", "No credits removed. This purchase needs review first.")
+        raise _refuse(409, "package_credits_expired",
+                      "These credits have expired, so none can be removed. The purchase's terms say what happens to them.")
     if remaining != remaining_seen:
         raise _refuse(409, "package_balance_changed", "The credits left on this purchase changed. Read it again.")
     if credits > remaining:

@@ -449,6 +449,13 @@ describe("FF-14-R007 (b) removing unused credits", () => {
     await userEvent.click(sheet.getByLabelText("I understand these credits can’t be refunded or given back."));
   };
 
+  test("while a removal is open, the other purchase actions say why they wait", async () => {
+    await open();
+    expect(screen.getByRole("button", { name: "Remove Credits from Ten Lessons" })).toBeDisabled();
+    expect(screen.getByText("Finish or cancel removing credits before starting anything else.")).toBeVisible();
+    expect(screen.queryByText(/Finish or cancel the current refund/)).not.toBeInTheDocument();
+  });
+
   test("the trainer removes credits with a reason, against the balance they read, once", async () => {
     const sheet = await open();
     expect(sheet.getByText(/has 4 credits left/)).toBeVisible();

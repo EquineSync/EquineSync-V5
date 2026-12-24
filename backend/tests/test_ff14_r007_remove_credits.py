@@ -51,7 +51,9 @@ def test_the_trainer_removes_credits_and_the_buyer_reads_the_reason(on):
         "kind": "removed", "credits": 2, "reason": REASON, "by_user_id": on.trainer, "remaining_before": 4,
         "remaining_after": 2}
     shown = [{"credits": 2, "reason": REASON, "at": entry["at"], "remaining_before": 4, "remaining_after": 2}]
-    assert family_row(on, purchase)["credit_removals"] == shown
+    family = family_row(on, purchase)
+    # The buyer reads the removal, never the raw record with the trainer's id and the request id.
+    assert family["credit_removals"] == shown and "credit_corrections" not in family
     trainer_row = next(r for r in ok(on.call("GET", "/trainer/package-purchases")) if r["id"] == purchase)
     assert trainer_row["credit_removals"] == shown
     [audit] = list(on.db.audit_log.find({"action": "trainer_package.credits_removed", "resource_id": purchase}))
@@ -201,11 +203,41 @@ def test_a_purchase_that_expires_before_a_booked_lesson_keeps_no_credit_for_it(o
     on.db.trainer_package_purchases.update_one({"id": purchase}, {"$set": {
         "credit_expiry": {"expires": True, "expires_after_days": 30, "at_expiry": "forfeit", "refund_form": None,
                           "terms_version": 1},
-        "credit_expires_at": "2027-02-01T00:00:00+00:00"}})
-    after = on.lesson("2027-03-01T10:00:00-06:00")
+        "credit_expires_at": "2098-02-01T00:00:00+00:00"}})  # far ahead: expired credits are never removed
+    after = on.lesson("2098-03-01T10:00:00-06:00")
     ok(remove(on, purchase, credits=1))  # that lesson can't use this purchase, so it keeps nothing here
-    on.db.lessons.update_one({"id": after}, {"$set": {"start_time": "2027-01-15T10:00:00-06:00"}})
+    on.db.lessons.update_one({"id": after}, {"$set": {"start_time": "2098-01-15T10:00:00-06:00"}})
     refused(remove(on, purchase, credits=1), "package_credits_booked")  # one before the expiry can
+
+
+def _expiring(on, purchase, at_expiry, expires_at):
+    on.db.trainer_package_purchases.update_one({"id": purchase}, {"$set": {
+        "credit_expiry": {"expires": True, "expires_after_days": 30, "at_expiry": at_expiry,
+                          "refund_form": "account_credit" if at_expiry == "refund" else None, "terms_version": 1},
+        "credit_expires_at": expires_at}})
+
+
+@pytest.mark.parametrize("at_expiry", ["forfeit", "refund"])
+def test_credits_that_have_expired_are_never_removed_before_the_expiry_is_applied(on, monkeypatch, at_expiry):
+    # Under refund terms a removal here would take away a refund the buyer's terms promise; under forfeit terms the
+    # credits are gone anyway. Either way the expiry, not the trainer, says what happens to them.
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",credit_expiry")
+    purchase = on.package(credits=3)
+    _expiring(on, purchase, at_expiry, "2026-01-01T00:00:00+00:00")
+    before = on.db.trainer_package_purchases.find_one({"id": purchase}, {"_id": 0})
+    detail = refused(remove(on, purchase, credits=1), "package_credits_expired")
+    assert detail["message"] == ("These credits have expired, so none can be removed. "
+                                 "The purchase's terms say what happens to them.")
+    assert on.db.trainer_package_purchases.find_one({"id": purchase}, {"_id": 0}) == before
+
+
+def test_a_purchase_whose_expiry_cannot_be_read_needs_review_before_any_removal(on, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",credit_expiry")
+    purchase = on.package(credits=3)
+    _expiring(on, purchase, "forfeit", "not a date")
+    before = on.db.trainer_package_purchases.find_one({"id": purchase}, {"_id": 0})
+    refused(remove(on, purchase, credits=1), "lesson_package_review_required")
+    assert on.db.trainer_package_purchases.find_one({"id": purchase}, {"_id": 0}) == before
 
 
 def _async_db(c):

@@ -253,7 +253,9 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
       )}
       {removing && <RemoveCreditsSheet key={removing.id} purchase={purchases.find((p) => p.id === removing.id) || removing}
         scope={{ capture, requestConfig }} onDone={() => { setRemoving(null); load(); }} refresh={() => load()} onCancel={() => setRemoving(null)} />}
-      {(refunding || confirming) && <p role="status" className="text-sm text-equine-inkMuted mt-3">Finish or cancel the current refund before opening another.</p>}
+      {/* One purchase action at a time: each button above waits while another is open, and this says why. */}
+      {(refunding || confirming || removing) && <p role="status" className="text-sm text-equine-inkMuted mt-3">
+        {removing ? "Finish or cancel removing credits before starting anything else." : "Finish or cancel the current refund before opening another."}</p>}
       {confirming && <RefundDueSheet key={confirming.id} purchase={confirmPurchase || confirming} accountCredit={wallets.status}
         balanceCurrent={Boolean(purchasesCurrent && confirmPurchase && refundDue(confirmPurchase).held && !confirmPurchase.financial_projection?.hold)}
         onDone={() => { setConfirming(null); setWalletVersion((v) => v + 1); load(); }} onCancel={() => setConfirming(null)}
