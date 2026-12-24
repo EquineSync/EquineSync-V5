@@ -9,6 +9,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { newRequestId } from "../lib/riderAssessments";
 import { StatusPill } from "./Primitives";
+import EnrollInProgram from "../features/trainingPrograms/EnrollInProgram";
 
 const STATE = {
   proposed: { label: "waiting for the owner", tone: "warning" },
@@ -66,7 +67,9 @@ function Terms({ terms }) {
   );
 }
 
-export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
+// `user`: the signed-in person, given where an enrollment may be proposed (the horse's Training tab); without it the
+// panel only reads and answers, as on the owner's care ledger.
+export default function TrainingEnrollmentsPanel({ horseId, user = null, className = "" }) {
   const [items, setItems] = useState(null);
   const [note, setNote] = useState("");
   const [hidden, setHidden] = useState(false);
@@ -332,6 +335,7 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
   return (
     <div className={className} data-testid="training-enrollments-panel">
       <div className="label-eyebrow mb-2">Training Programs</div>
+      {user && <EnrollInProgram horseId={horseId} user={user} defaultStart={today()} onEnrolled={load} />}
       {notice && (
         <p role={notice.ok ? "status" : "alert"} className={`text-sm mb-2 ${notice.ok ? "" : "text-equine-clay"}`}
           data-testid="training-enrollments-notice">{notice.text}</p>
