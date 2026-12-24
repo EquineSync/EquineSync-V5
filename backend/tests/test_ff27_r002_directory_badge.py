@@ -49,7 +49,8 @@ def test_a_claim_never_shows_and_the_reviewed_credential_shows_without_its_numbe
     cid = claim(client)
     assert badges(client) == []                     # claimed, waiting for review: never a badge
     decide(client, cid, "verify", 0, expires_at=EXPIRES, **VERIFY)
-    assert badges(client) == [{"kind": "veterinary_license", "label": "Veterinary licence", "jurisdiction": "us-ky",
+    # The jurisdiction as the credential stores it: routes/provider_credentials.py upper-cases it at the claim.
+    assert badges(client) == [{"kind": "veterinary_license", "label": "Veterinary licence", "jurisdiction": "US-KY",
                                "restricted": False, "expires_at": EXPIRES}]
     text = json.dumps(search(client).json())
     for secret in ("SYN-0001", "Synthetic State Board", "board.example.invalid", "Synthetic rehearsal record", ADMIN):
