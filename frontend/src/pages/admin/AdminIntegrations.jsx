@@ -29,12 +29,12 @@ const STATUS_TONE = {
   },
   not_configured: {
     Icon: Pause,
-    cls: "bg-equinesync-frost text-equinesync-graphite/60",
+    cls: "bg-equinesync-frost text-equinesync-graphite/70",
     label: "Not configured",
   },
   disabled: {
     Icon: Pause,
-    cls: "bg-equinesync-frost text-equinesync-graphite/60",
+    cls: "bg-equinesync-frost text-equinesync-graphite/70",
     label: "Disabled",
   },
   // ADM-009 / P01-G: what the portal could not read is unavailable, not healthy;
@@ -54,7 +54,7 @@ const STATUS_TONE = {
 // A counter the server could not read arrives as null; a genuine zero is 0 (Codex R-417-02).
 const Count = ({ value, testid }) =>
   value === null || value === undefined ? (
-    <dd data-testid={testid} data-unavailable="true" className="text-equinesync-graphite/60 italic">unavailable</dd>
+    <dd data-testid={testid} data-unavailable="true" className="text-equinesync-graphite/70 italic">unavailable</dd>
   ) : (
     <dd data-testid={testid} className="text-equinesync-graphite tabular-nums">{value}</dd>
   );
@@ -72,7 +72,7 @@ const StatusPill = ({ status }) => {
   return (
     <span
       data-testid={`integration-status-${status}`}
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] tracking-[0.18em] uppercase ${tone.cls}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[14px] tracking-[0.18em] uppercase ${tone.cls}`}
     >
       <Icon className="w-3 h-3" />
       {tone.label}
@@ -98,7 +98,7 @@ const Card = ({ row, onOpen }) => (
   >
     <div className="flex items-start justify-between">
       <div>
-        <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           {row.slug}
         </div>
         <h2 className="mt-2 font-display text-xl text-equinesync-graphite font-medium">
@@ -107,8 +107,8 @@ const Card = ({ row, onOpen }) => (
       </div>
       <StatusPill status={row.status_label} />
     </div>
-    <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2 text-[12.5px]">
-      <dt className="text-equinesync-graphite/55">Configured</dt>
+    <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2 text-[14px]">
+      <dt className="text-equinesync-graphite/70">Configured</dt>
       <dd
         data-testid={`integration-${row.slug}-configured`}
         className="text-equinesync-graphite"
@@ -117,7 +117,7 @@ const Card = ({ row, onOpen }) => (
       </dd>
       {row.observed && (
         <>
-          <dt className="text-equinesync-graphite/55">Observed</dt>
+          <dt className="text-equinesync-graphite/70">Observed</dt>
           <dd data-testid={`integration-${row.slug}-observed`} className="text-equinesync-graphite">
             {observedText(row)}
           </dd>
@@ -125,7 +125,7 @@ const Card = ({ row, onOpen }) => (
       )}
       {row.last_successful_event_at !== undefined && (
         <>
-          <dt className="text-equinesync-graphite/55">Last event</dt>
+          <dt className="text-equinesync-graphite/70">Last event</dt>
           <dd className="text-equinesync-graphite tabular-nums">
             {formatTs(row.last_successful_event_at)}
           </dd>
@@ -133,19 +133,19 @@ const Card = ({ row, onOpen }) => (
       )}
       {row.stale_count !== undefined && (
         <>
-          <dt className="text-equinesync-graphite/55">Stale / retries</dt>
+          <dt className="text-equinesync-graphite/70">Stale / retries</dt>
           <Count value={row.stale_count} testid={`integration-${row.slug}-stale-count`} />
         </>
       )}
       {row.pending_email_count !== undefined && (
         <>
-          <dt className="text-equinesync-graphite/55">Pending emails</dt>
+          <dt className="text-equinesync-graphite/70">Pending emails</dt>
           <Count value={row.pending_email_count} testid={`integration-${row.slug}-pending-emails`} />
         </>
       )}
       {row.scheduler_enabled !== undefined && (
         <>
-          <dt className="text-equinesync-graphite/55">Scheduler</dt>
+          <dt className="text-equinesync-graphite/70">Scheduler</dt>
           <dd className="text-equinesync-graphite">
             {row.scheduler_enabled ? "Enabled" : "Disabled"}
           </dd>
@@ -183,13 +183,13 @@ export default function AdminIntegrations() {
     <div className="max-w-6xl mx-auto" data-testid="admin-integrations-page">
       <div className="mb-6 flex items-end justify-between flex-wrap gap-3">
         <div>
-          <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+          <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
             Admin Portal · Integrations
           </div>
           <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">
             Integrations
           </h1>
-          <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
+          <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
             Read-only operational visibility into connected services. No
             retry, disable, or mutation controls in this phase.
           </p>
@@ -198,7 +198,7 @@ export default function AdminIntegrations() {
           type="button"
           onClick={() => setReloadKey((k) => k + 1)}
           data-testid="admin-integrations-refresh"
-          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-equinesync-graphite/15 text-[12.5px] text-equinesync-graphite hover:bg-equinesync-frost"
+          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-equinesync-graphite/15 text-[14px] text-equinesync-graphite hover:bg-equinesync-frost"
         >
           <RefreshCcw className="w-3.5 h-3.5" /> Refresh
         </button>
@@ -207,7 +207,7 @@ export default function AdminIntegrations() {
       {err && (
         <div
           data-testid="admin-integrations-error"
-          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
         >
           <span className="inline-flex items-center gap-2">
             <AlertOctagon className="w-3.5 h-3.5" /> {err}
@@ -217,14 +217,14 @@ export default function AdminIntegrations() {
 
       {loading ? (
         <div
-          className="rounded-2xl border border-equinesync-graphite/10 bg-white p-10 text-center text-[13px] text-equinesync-graphite/55"
+          className="rounded-2xl border border-equinesync-graphite/10 bg-white p-10 text-center text-[14px] text-equinesync-graphite/70"
           data-testid="admin-integrations-loading"
         >
           Loading integrations…
         </div>
       ) : (items && items.length === 0) ? (
         <div
-          className="rounded-2xl border border-equinesync-graphite/10 bg-white p-10 text-center text-[13px] text-equinesync-graphite/55"
+          className="rounded-2xl border border-equinesync-graphite/10 bg-white p-10 text-center text-[14px] text-equinesync-graphite/70"
           data-testid="admin-integrations-empty"
         >
           <Plug className="w-5 h-5 mx-auto mb-3 text-equinesync-slate" />
