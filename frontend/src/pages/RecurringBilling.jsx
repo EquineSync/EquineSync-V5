@@ -93,7 +93,7 @@ export default function RecurringBilling() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="recurring-add">
-              <Plus className="w-4 h-4" /> Add rule
+              <Plus className="w-4 h-4" /> Add Rule
             </button>
           </div>
         }
@@ -131,7 +131,7 @@ export default function RecurringBilling() {
           <div className="font-display text-2xl text-equine-ivory mb-1">No recurring rules</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add a board, training, lesson, or custom recurring charge.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="recurring-empty-add">
-            <Plus className="w-4 h-4" /> Add first rule
+            <Plus className="w-4 h-4" /> Add First Rule
           </button>
         </Empty>
       ) : (
@@ -188,7 +188,7 @@ export default function RecurringBilling() {
         endpoint="/feature-modules/recurring-billing/records"
         initialValues={{ frequency: "monthly", status: "draft" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save rule"
+        submitLabel="Save Rule"
         testidPrefix="recurring-add"
         onCreated={load}
       />
