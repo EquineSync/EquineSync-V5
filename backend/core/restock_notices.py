@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 PREFIX = "restock_request."
 EVENT_TYPES = {"decline": PREFIX + "declined", "cancel": PREFIX + "cancelled"}
 CATEGORY = "inventory"
-# Not on the founder's allowlist of schedule and system notices (minor_communication.NOTICE_TEMPLATE_ALLOWLIST):
+# Not on the allowlist of schedule and system notices (minor_communication.NOTICE_TEMPLATE_ALLOWLIST):
 # the email carries words a manager wrote to the requester, so the minor rules apply in full, as for an owner update.
 EMAIL_TEMPLATE = "restock_request_notice"
 TENANT = "default"   # task_engine.DEFAULT_TENANT_ID: every dispatcher event carries it; the barn is barn_id

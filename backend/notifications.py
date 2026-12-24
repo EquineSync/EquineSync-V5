@@ -959,7 +959,7 @@ async def _dispatch_event(db, event: dict, mailer):
         from core import restock_notices
         if restock_notices.is_restock_event(event.get("event_type")):
             # FF-24-R003: words a manager wrote to the requester, not a schedule or system notice on the
-            # founder's allowlist, so the minor rules apply in full (a 13 to 17 requester's guardians are copied).
+            # allowlist, so the minor rules apply in full (a 13 to 17 requester's guardians are copied).
             resolution = await resolve_delivery_recipients(
                 db, channel="email", recipient_user_ids=email_wanted,
                 source={"kind": "task_event", "id": event.get("id")},

@@ -176,7 +176,7 @@ def make_minor(db, status):
 @pytest.mark.parametrize("c47", [False, True], ids=["c47-off", "c47-on"])
 @pytest.mark.parametrize("status", sorted(AGES))
 def test_a_young_requester_is_told_under_the_full_minor_rules(client, db, monkeypatch, status, c47):
-    """The email always follows the full rules (it is not on the founder's allowlist): under 13 or unknown age, the
+    """The email always follows the full rules (it is not on the allowlist of schedule and system notices): under 13 or unknown age, the
     guardian instead; 13 to 17, the requester and a guardian copy. The bell row is written as every bell row is: as
     given with C47 off, and by the same rules with it on."""
     make_minor(db, status)
