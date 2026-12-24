@@ -2,7 +2,8 @@
 
 Planned 20 Dec 2026, at the founder's request. This is a plan,
 not a build. No night colors are in the app. The approved design rule `NAV-REQ-014`
-(`docs/stead/v0.3.1/EquineSync_Core_Navigation_Visual_System_PIA_Section_V0_3_1_Founder_Approved.md`) still applies:
+(in the approved Core Navigation Visual System section, V0.3.1,
+`EquineSync_Core_Navigation_Visual_System_PIA_Section_V0_3_1_Founder_Approved.md`) still applies:
 no dark choice is offered until every component, icon, chart, contrast and offline state has been checked in it.
 This plan is the "later approved change package" that rule asks for. The founder answered its three questions on
 20 Dec 2026 (see "Decided"); the screen set is still approved before step 3 lands.
