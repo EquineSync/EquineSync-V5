@@ -23,6 +23,7 @@ from core.ai_cited_summaries import Spec, fail
 from core.ai_features import ASSISTANT_HORSE_WEEK
 from core.ai_minor_names import barn_minor_names, day, redactor, scrub
 from core.barn_scope import role_of
+from core.retained_archive import not_archived
 
 FEATURE = ASSISTANT_HORSE_WEEK
 ROLES = frozenset({"horse_owner"})
@@ -157,22 +158,22 @@ async def sources(db, reader, horse_id):
     # G-071 (core/shared_visit_records): a visit for several horses is listed for each of them, and its title is the
     # whole visit's, so where another family's horse is on it the summary reads "Vet visit".
     from core import shared_visit_records as svr
-    vets = await db.vet_records.find({**svr.listing_every_horse(here), **NOT_MARKED, "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
+    vets = await db.vet_records.find(not_archived({**svr.listing_every_horse(here), **NOT_MARKED, "date": {"$gte": first, "$lte": last}}), {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
     mine = await svr.own_horses_on(db, reader, vets, horse.get("barn_id")) | {horse["id"]}
     vets = svr.for_readers(vets, mine, svr.VET, prefer=horse["id"])
     for row in take(vets):
         rows.append({"id": "vet:" + row["id"], "kind": "vet_record", "label": clean(f"Vet record {day(row.get('date'))}", 120),
                      "values": {"title": clean(row.get("title"), 200), "date": row.get("date")}, "as_of": row.get("date")})
-    meds = await db.medications.find({**here, "active": {"$ne": False}}, {"_id": 0}).sort([("name", 1), ("id", 1)]).to_list(100)
+    meds = await db.medications.find(not_archived({**here, "active": {"$ne": False}}), {"_id": 0}).sort([("name", 1), ("id", 1)]).to_list(100)
     for row in take(meds):
         rows.append({"id": "medication:" + row["id"], "kind": "medication", "label": clean(f"Medication: {row.get('name') or 'recorded'}", 120),
                      "values": {"name": clean(row.get("name"), 120), "dosage": clean(row.get("dosage"), 120),
                                 "frequency": clean(row.get("frequency"), 120)}, "as_of": row.get("updated_at")})
-    injuries = await db.injuries.find({**here, **NOT_MARKED, "status": {"$ne": "resolved"}}, {"_id": 0}).sort([("id", 1)]).to_list(100)
+    injuries = await db.injuries.find(not_archived({**here, **NOT_MARKED, "status": {"$ne": "resolved"}}), {"_id": 0}).sort([("id", 1)]).to_list(100)
     for row in take(injuries):
         rows.append({"id": "injury:" + row["id"], "kind": "injury", "label": clean(f"Injury: {row.get('title') or 'recorded'}", 120),
                      "values": {"title": clean(row.get("title"), 200), "status": clean(row.get("status"), 50)}, "as_of": row.get("updated_at")})
-    wellness = await db.wellness.find({**here, "created_at": {"$gte": since}}, {"_id": 0}).sort([("created_at", -1), ("id", 1)]).to_list(100)
+    wellness = await db.wellness.find(not_archived({**here, "created_at": {"$gte": since}}), {"_id": 0}).sort([("created_at", -1), ("id", 1)]).to_list(100)
     for row in take(wellness):
         # No score: a number that reads like a health score never reaches the AI.
         rows.append({"id": "wellness:" + row["id"], "kind": "wellness", "label": clean(f"Wellness check {day(row.get('created_at'))}", 120),

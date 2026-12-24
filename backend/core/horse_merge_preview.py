@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from core import hlc_features
 from core import horse_merge_registry as registry
+from core.retained_archive import not_archived
 
 FEATURE = hlc_features.MERGE_MOVES_RECORDS
 IDENTITY_FIELDS = ("name", "breed", "color", "age", "height_hands", "microchip_number", "tattoo_number", "registry_numbers",
@@ -401,7 +402,7 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any], user: Opt
     stays = {c: n for c, n in [(c, await staying(c, field)) for c, field in registry.SHOWN_STAYING.items()] if n}
     running = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.RUNNING_MONEY.items()] if n}
     differences = [f for f in IDENTITY_FIELDS if source.get(f) not in (None, "", []) and source.get(f) != target.get(f)]
-    medicines = await db.medications.find({"barn_id": barn_id, "horse_id": {"$in": [source_id, target_id]}, "status": "active"},
+    medicines = await db.medications.find(not_archived({"barn_id": barn_id, "horse_id": {"$in": [source_id, target_id]}, "status": "active"}),
                                           {"_id": 0, "horse_id": 1, "name": 1}).to_list(200)
     named = {h: {str(m.get("name") or "").strip().lower() for m in medicines if m.get("horse_id") == h} for h in (source_id, target_id)}
     flagged = sorted((named[source_id] & named[target_id]) - {""})

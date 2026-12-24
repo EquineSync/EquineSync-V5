@@ -20,3 +20,13 @@ COLLECTIONS = ("medications", "medication_logs", "vet_records", "farrier_history
 
 # A row this removal hasn't archived: the stamp is missing or empty.
 NOT_ARCHIVED: Dict[str, Any] = {ARCHIVED_AT: None}
+
+
+def not_archived(query: Any = None) -> Dict[str, Any]:
+    """``query`` less the rows the old barn's removal archived. The stamp is added beside the query's own fields, so a
+    store that only matches plain fields still reads it; a query that already names the field is wrapped in ``$and``."""
+    if not query:
+        return dict(NOT_ARCHIVED)
+    if isinstance(query, dict) and ARCHIVED_AT not in query:
+        return {**query, **NOT_ARCHIVED}
+    return {"$and": [query, NOT_ARCHIVED]}

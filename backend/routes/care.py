@@ -36,6 +36,7 @@ from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core import audit, barn_scope, billing_access, care_task_outcomes, health_module_fence, rider_access
 from core import shared_visit_records   # G-071: a vet or farrier visit for several horses
 from core.care_task_outcomes import MED_OCCURRENCE_FIELD
+from core.retained_archive import not_archived
 
 
 def _now_utc() -> datetime:
@@ -385,13 +386,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if is_provider_user(user):
             grants = await provider_grants(db, user)
             med = await db.medications.find_one(
-                {"id": medication_id, **grant_care_filter(grants)},
+                not_archived({"id": medication_id, **grant_care_filter(grants)}),
                 {"_id": 0, "id": 1, "horse_id": 1, "barn_id": 1},
             )
             if not med:
                 raise HTTPException(404, "Medication not found")
             return med
-        med = await db.medications.find_one(barn_filter(user, {"id": medication_id}), {"_id": 0, "id": 1, "horse_id": 1, "barn_id": 1})
+        med = await db.medications.find_one(not_archived(barn_filter(user, {"id": medication_id})), {"_id": 0, "id": 1, "horse_id": 1, "barn_id": 1})
         if not med or med.get("horse_id") in await fenced_horse_ids(db, user, med.get("barn_id")):  # FD-27: no forward access
             raise HTTPException(404, "Medication not found")
         return med
@@ -438,7 +439,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         overlaps = [
             _medication_log_conflict_row(row)
             for row in await db.medication_logs.find(
-                query,
+                not_archived(query),
                 {"_id": 0},
             ).sort("scheduled_time", 1).to_list(25)
         ]
@@ -710,7 +711,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 med = await _require_medication(user, medication_id)
                 rows = await list_collection("medication_logs", {"medication_id": medication_id, "barn_id": med.get("barn_id")}, sort_field="scheduled_time")
                 return [_med_log_for_reader(row, user) for row in rows]
-            meds = await db.medications.find(await _care_scope(user), {"_id": 0, "id": 1, "barn_id": 1}).to_list(1000)
+            meds = await db.medications.find(not_archived(await _care_scope(user)),
+                                             {"_id": 0, "id": 1, "barn_id": 1}).to_list(1000)
             if not meds:
                 return []
             rows = await list_collection("medication_logs", _provider_medication_log_filter(meds), sort_field="scheduled_time")
@@ -718,7 +720,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not barn_scope.is_barn_staff(user):
             # Audit finding 12: a log row carries no horse id, so a non-staff
             # reader is scoped through the medications of their own horses.
-            own_meds = await db.medications.find(await care_read_filter(db, user), {"_id": 0, "id": 1, "horse_id": 1}).to_list(1000)
+            own_meds = await db.medications.find(not_archived(await care_read_filter(db, user)), {"_id": 0, "id": 1, "horse_id": 1}).to_list(1000)
             ids = [m["id"] for m in own_meds if m.get("id")]
             if medication_id and medication_id not in ids:
                 return []
@@ -734,7 +736,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         fenced = await fenced_horse_ids(db, user)
         if fenced:
             fenced_meds = [m["id"] for m in await db.medications.find(
-                barn_filter(user, {"horse_id": {"$in": fenced}}), {"_id": 0, "id": 1}).to_list(None)]
+                not_archived(barn_filter(user, {"horse_id": {"$in": fenced}})), {"_id": 0, "id": 1}).to_list(None)]
             if medication_id in fenced_meds:
                 return []
             extra.setdefault("medication_id", {"$nin": fenced_meds})
@@ -751,7 +753,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         queued = bool(body.client_write_id and body.queued_at)
         if body.client_log_id:
             existing = await db.medication_logs.find_one(
-                barn_filter(user, {"client_log_id": body.client_log_id}),
+                not_archived(barn_filter(user, {"client_log_id": body.client_log_id})),
                 {"_id": 0},
             )
             if existing:
@@ -766,7 +768,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # A void gives up the key, so the voided slot is found by its instant, however either time was written.
             instant = _med_instant(body.scheduled_time)
             voided = next((row for row in await db.medication_logs.find(
-                barn_filter(user, {"medication_id": body.medication_id, "status": "voided"}),
+                not_archived(barn_filter(user, {"medication_id": body.medication_id, "status": "voided"})),
                 {"_id": 0, "id": 1, "scheduled_time": 1}).to_list(500)
                 if _med_instant(row.get("scheduled_time")) == instant), None)
             if voided:
@@ -786,7 +788,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # WS-D4: a queued note cannot answer a review prompt; hold it.
             overlaps = conflict.get("overlaps") or []
             match = await db.medication_logs.find_one(
-                barn_filter(user, {"id": overlaps[0]["id"]}), {"_id": 0}) if overlaps and overlaps[0].get("id") else None
+                not_archived(barn_filter(user, {"id": overlaps[0]["id"]})), {"_id": 0}) if overlaps and overlaps[0].get("id") else None
             match = match or {"id": None}
             held = await _fr.open_sync_conflict(
                 db, kind="medication_log", barn_id=med["barn_id"], horse_id=med.get("horse_id"),
@@ -816,7 +818,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         async def lost_the_dose():
             """Someone took this dose between the overlap check and the write."""
             if body.client_log_id:
-                row = await db.medication_logs.find_one(barn_filter(user, {"client_log_id": body.client_log_id}), {"_id": 0})
+                row = await db.medication_logs.find_one(not_archived(barn_filter(user, {"client_log_id": body.client_log_id})), {"_id": 0})
                 if row:
                     _fr.require_replay_author(row, "completed_by", user)
                     return {**clean(row), "duplicate": True}
@@ -834,7 +836,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 await db.medication_logs.update_one(key, {"$setOnInsert": doc}, upsert=True)
             except DuplicateKeyError:
                 return await lost_the_dose()
-            row = clean(await db.medication_logs.find_one(key, {"_id": 0}))
+            row = clean(await db.medication_logs.find_one(not_archived(key), {"_id": 0}))
             if row.get("id") != doc["id"]:
                 # A concurrent request stored this key first; it answers only its author.
                 _fr.require_replay_author(row, "completed_by", user)
@@ -851,7 +853,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.patch("/medication-logs/{log_id}")
     async def patch_med_log(log_id: str, body: MedLogPatchIn, user=Depends(get_current_user)):
         _reject_provider_care_write(user)
-        existing = await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0})
+        existing = await db.medication_logs.find_one(not_archived(barn_filter(user, {"id": log_id})), {"_id": 0})
         if not existing:
             raise HTTPException(404, "Medication log not found")
         med = await _require_log_medication(user, existing)
@@ -916,12 +918,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             action="updated",
             field_paths=_med_log_field_paths(updates),
         )
-        return _med_log_for_reader(await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0}), user)
+        return _med_log_for_reader(await db.medication_logs.find_one(not_archived(barn_filter(user, {"id": log_id})), {"_id": 0}), user)
 
     @router.post("/medication-logs/{log_id}/void")
     async def void_med_log(log_id: str, body: MedLogVoidIn, user=Depends(get_current_user)):
         _reject_provider_care_write(user)
-        existing = await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0})
+        existing = await db.medication_logs.find_one(not_archived(barn_filter(user, {"id": log_id})), {"_id": 0})
         if not existing:
             raise HTTPException(404, "Medication log not found")
         med = await _require_log_medication(user, existing)
@@ -946,7 +948,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             action="voided",
             field_paths=_med_log_field_paths({"status": "voided", "void_reason": None}),
         )
-        return _med_log_for_reader(await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0}), user)
+        return _med_log_for_reader(await db.medication_logs.find_one(not_archived(barn_filter(user, {"id": log_id})), {"_id": 0}), user)
 
     # ---------------- Feed Tasks (legacy collection — kept for back-compat) ----------------
 
@@ -1067,7 +1069,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # corrections under every horse on it.
         fence = await fence_clause(db, user, "horse_ids") \
             if collection == "vet_records" and barn_scope.is_barn_staff(user) else {}
-        row = await db[collection].find_one({"$and": [query, fence]} if fence else query, {"_id": 0})
+        row = await db[collection].find_one(not_archived({"$and": [query, fence]} if fence else query), {"_id": 0})
         if not row:
             raise HTTPException(404, "Record not found")
         horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0}) if row.get("horse_id") else None

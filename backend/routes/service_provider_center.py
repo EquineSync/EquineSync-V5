@@ -28,6 +28,7 @@ from core.provider_access import (
     redact_for_grants,
     require_provider_horse_access,
 )
+from core.retained_archive import not_archived
 
 
 PROVIDER_NOTE_CATEGORIES = {"vet", "farrier", "body_worker", "rehab", "other"}
@@ -137,9 +138,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         # visit") and only the granted horse is named.
         from core import shared_visit_records as svr
         listed = svr.listing_every_horse(grant_care_filter(grants))
-        vet_records = svr.for_providers(await db.vet_records.find({**listed, **NOT_ON_THE_WRONG_HORSE}, {"_id": 0})
+        vet_records = svr.for_providers(await db.vet_records.find(not_archived({**listed, **NOT_ON_THE_WRONG_HORSE}),
+                                                                  {"_id": 0})
                                         .sort("date", -1).to_list(50), grants, svr.VET)
-        farrier = svr.for_providers(await db.farrier_history.find(listed, {"_id": 0}).sort("date", -1).to_list(50),
+        farrier = svr.for_providers(await db.farrier_history.find(not_archived(listed),
+                                                                  {"_id": 0}).sort("date", -1).to_list(50),
                                     grants, svr.FARRIER)
         # Another provider's note (its title, category and dates are typed words too) shows only on a horse this
         # provider holds through a share the owner side issued (the founder, 31 Oct: "only shared at owner's

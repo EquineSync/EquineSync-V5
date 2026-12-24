@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from core import delegation
 from core.horse_scope import HORSE_NOT_FOUND, fenced_horse_ids
 from core.permissions import CAPABILITIES, user_role
+from core.retained_archive import not_archived
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +88,7 @@ class Fence:
         """``query`` limited to the rows ``hides`` lets through, for a find or a count."""
         if collection not in COLLECTIONS:
             return query
-        names = await db[collection].distinct("data.horse_name", query)
+        names = await db[collection].distinct("data.horse_name", not_archived(query))
         fenced = sorted(self.fenced)
         return {"$and": [query, {
             **{field: {"$nin": fenced} for field in ID_FIELDS},
