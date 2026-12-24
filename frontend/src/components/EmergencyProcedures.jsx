@@ -19,7 +19,6 @@ const PARTS = {
 };
 
 const either = (words) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} or ${words[words.length - 1]}`);
-const label = (pairs, value) => (pairs.find(([v]) => v === value) || [])[1];
 
 // Who may approve, for a record that authorizes treatment: the roles the owner named, or, for a record saved before
 // the roles, the clause's default.
@@ -31,18 +30,37 @@ export const approversLine = (a) => {
 };
 
 const partsLine = (value, field) => PARTS[field].map(([k]) => value?.[k]).filter(Boolean).join(" · ");
+const amount = (a) => (a?.authorized && a.max_amount ? ` of ${a.currency || "USD"} ${Number(a.max_amount).toLocaleString()}` : "");
+
+// The lead's review of #2215, point 2: each answer says when it applies, in the clause's own words (paragraph 4,
+// backend/core/emergency_care_clause.py), and promises nothing beyond it. Read alone, "Permitted" could be taken as a
+// wider permission than the record gives.
+export const surgeryLine = (a) => ({
+  allowed: `Allowed, up to the approval limit${amount(a)}.`,
+  not_allowed: "Not allowed without the owner's consent.",
+  after_reaching_owner: "Only after reaching the owner.",
+}[a?.surgery_or_referral] || null);
+
+const unreachable = (a) => (a?.alternate_contact?.name
+  ? "neither the owner nor the alternate contact can be reached after reasonable efforts"
+  : "the owner can't be reached after reasonable efforts");
+export const euthanasiaLine = (a) => ({
+  permitted: "Permitted only if the attending veterinarian determines in writing that it is necessary to end severe "
+    + `suffering, and ${unreachable(a)}.`,
+  not_permitted: "Not permitted without the owner's consent.",
+}[a?.euthanasia_if_unreachable] || null);
 
 // The stored items, as staff and the owner read them.
 export function ProceduresView({ data }) {
   if (!data?.set) return null;
   const who = approversLine(data);
   const rows = [
-    ["surgery", "Surgery or Referral", label(SURGERY, data.surgery_or_referral)],
+    ["surgery", "Surgery or Referral", surgeryLine(data)],
     ["hospital", "Referral Hospital", data.referral_hospital && partsLine(data.referral_hospital, "referral_hospital")],
     ["transport", "Transport", data.transport],
     ["insurance", "Insurance", data.insurance && partsLine(data.insurance, "insurance")],
     ["alternate", "Alternate Contact", data.alternate_contact && partsLine(data.alternate_contact, "alternate_contact")],
-    ["euthanasia", "Humane Euthanasia When the Owner Can't Be Reached", label(EUTHANASIA, data.euthanasia_if_unreachable)],
+    ["euthanasia", "Humane Euthanasia", euthanasiaLine(data)],
     ["reactions", "Drug Reactions", data.drug_reactions],
   ].filter(([, , text]) => text);
   if (!who && !rows.length) return null;
@@ -80,7 +98,7 @@ export function ProceduresFields({ form, setForm, disabled }) {
   const roles = form.approvers || [];
   const toggle = (role) => setForm({ ...form, approvers: roles.includes(role) ? roles.filter((r) => r !== role) : [...roles, role] });
   const put = (field, k, value) => setForm({ ...form, [field]: { ...(form[field] || {}), [k]: value } });
-  const select = (key, title, pairs) => (
+  const select = (key, title, pairs, hint) => (
     <label className="block">
       <div className="label-eyebrow mb-1.5">{title}</div>
       <select disabled={disabled} value={form[key] || ""} onChange={(e) => setForm({ ...form, [key]: e.target.value })}
@@ -88,6 +106,7 @@ export function ProceduresFields({ form, setForm, disabled }) {
         <option value="">Not stated</option>
         {pairs.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
       </select>
+      <div className="text-sm text-equine-inkMuted mt-1" data-testid={`emergency-authorization-${key}-hint`}>{hint}</div>
     </label>
   );
   const parts = (field, title) => (
@@ -119,8 +138,12 @@ export function ProceduresFields({ form, setForm, disabled }) {
           <div className="text-sm text-equine-inkMuted mt-1">Choose at least one before you save.</div>
         )}
       </div>
-      {select("surgery_or_referral", "Surgery or Referral", SURGERY)}
-      {select("euthanasia_if_unreachable", "Humane Euthanasia When You Can't Be Reached", EUTHANASIA)}
+      {select("surgery_or_referral", "Surgery or Referral", SURGERY,
+        "Allowed means up to your approval limit. Above it, or if not stated, staff need your consent.")}
+      {select("euthanasia_if_unreachable", "Humane Euthanasia When You Can't Be Reached", EUTHANASIA,
+        "Permitted only if the attending veterinarian determines in writing that it is necessary to end severe "
+        + "suffering, and neither you nor your alternate contact, if you name one, can be reached. If not stated, it is not "
+        + "permitted.")}
       {parts("referral_hospital", "Referral Hospital")}
       <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Transport</div>
         <textarea disabled={disabled} rows={2} maxLength={300} value={form.transport || ""} onChange={(e) => setForm({ ...form, transport: e.target.value })}

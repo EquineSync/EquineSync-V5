@@ -1,7 +1,7 @@
 // #1588: the owner's emergency procedure approvals on the Authorization Record.
 import React from "react";
 import { render, screen, fireEvent } from "@testing-library/react";
-import { ProceduresFields, ProceduresView, approversLine, procedureForm, withProcedures, PROCEDURE_KEYS } from "./EmergencyProcedures";
+import { ProceduresFields, ProceduresView, approversLine, euthanasiaLine, procedureForm, surgeryLine, withProcedures, PROCEDURE_KEYS } from "./EmergencyProcedures";
 
 const SET = { set: true, authorized: true, max_amount: 2500, currency: "USD" };
 const ITEMS = {
@@ -24,12 +24,14 @@ test("who may approve names the chosen roles in the clause's order, or says the 
 test("the read view shows each stored item under its name", () => {
   render(<ProceduresView data={{ ...SET, ...ITEMS }} />);
   expect(screen.getByTestId("emergency-authorization-approvers")).toHaveTextContent("The barn's owner or trainers may approve up to USD 2,500.");
-  expect(screen.getByTestId("emergency-authorization-procedure-surgery")).toHaveTextContent("Surgery or Referral:Only After Reaching the Owner");
+  expect(screen.getByTestId("emergency-authorization-procedure-surgery")).toHaveTextContent("Surgery or Referral:Only after reaching the owner.");
   expect(screen.getByTestId("emergency-authorization-procedure-hospital")).toHaveTextContent("Valley Equine Hospital · 555-0199");
   expect(screen.getByTestId("emergency-authorization-procedure-transport")).toHaveTextContent("The barn manager.");
   expect(screen.getByTestId("emergency-authorization-procedure-insurance")).toHaveTextContent("Mane Mutual · MM-4411 · 555-0123");
   expect(screen.getByTestId("emergency-authorization-procedure-alternate")).toHaveTextContent("Sam Rivers · 555-0177 · Sister");
-  expect(screen.getByTestId("emergency-authorization-procedure-euthanasia")).toHaveTextContent("Permitted");
+  expect(screen.getByTestId("emergency-authorization-procedure-euthanasia")).toHaveTextContent(
+    "Humane Euthanasia:Permitted only if the attending veterinarian determines in writing that it is necessary to end severe "
+    + "suffering, and neither the owner nor the alternate contact can be reached after reasonable efforts.");
   expect(screen.getByTestId("emergency-authorization-procedure-reactions")).toHaveTextContent("Penicillin: hives.");
 });
 
@@ -75,4 +77,29 @@ test("the owner ticks who may approve and fills the items", () => {
   expect(screen.queryByText("Choose at least one before you save.")).toBeNull();
   fireEvent.click(screen.getByTestId("emergency-authorization-approver-owner"));
   expect(form.approvers).toEqual(["trainers"]);
+});
+
+// The lead's review of #2215, point 2: read alone, each answer says when it applies, in the clause's own words.
+test("the surgery and euthanasia lines say when they apply, and promise nothing beyond the clause", () => {
+  expect(surgeryLine({ ...SET, surgery_or_referral: "allowed" })).toBe("Allowed, up to the approval limit of USD 2,500.");
+  expect(surgeryLine({ set: true, authorized: false, max_amount: 2500, surgery_or_referral: "allowed" })).toBe("Allowed, up to the approval limit.");
+  expect(surgeryLine({ ...SET, surgery_or_referral: "not_allowed" })).toBe("Not allowed without the owner's consent.");
+  expect(surgeryLine({ ...SET, surgery_or_referral: "after_reaching_owner" })).toBe("Only after reaching the owner.");
+  expect(surgeryLine(SET)).toBeNull();
+  const written = "Permitted only if the attending veterinarian determines in writing that it is necessary to end severe suffering, and ";
+  expect(euthanasiaLine({ ...SET, euthanasia_if_unreachable: "permitted", alternate_contact: ITEMS.alternate_contact }))
+    .toBe(written + "neither the owner nor the alternate contact can be reached after reasonable efforts.");
+  expect(euthanasiaLine({ ...SET, euthanasia_if_unreachable: "permitted" }))
+    .toBe(written + "the owner can't be reached after reasonable efforts.");
+  expect(euthanasiaLine({ ...SET, euthanasia_if_unreachable: "not_permitted" })).toBe("Not permitted without the owner's consent.");
+  expect(euthanasiaLine(SET)).toBeNull();
+});
+
+test("the form says under each choice when it applies", () => {
+  render(<ProceduresFields form={{ authorized: true, ...procedureForm({}) }} setForm={() => {}} disabled={false} />);
+  expect(screen.getByTestId("emergency-authorization-surgery_or_referral-hint"))
+    .toHaveTextContent("Allowed means up to your approval limit. Above it, or if not stated, staff need your consent.");
+  expect(screen.getByTestId("emergency-authorization-euthanasia_if_unreachable-hint")).toHaveTextContent(
+    "Permitted only if the attending veterinarian determines in writing that it is necessary to end severe suffering, and "
+    + "neither you nor your alternate contact, if you name one, can be reached. If not stated, it is not permitted.");
 });

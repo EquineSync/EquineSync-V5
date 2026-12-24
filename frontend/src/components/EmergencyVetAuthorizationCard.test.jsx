@@ -407,12 +407,14 @@ test("staff who read the record see every stored item, the insurance and the alt
     alternate_contact: ALTERNATE, euthanasia_if_unreachable: "permitted", drug_reactions: "None known" } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
   expect(await screen.findByTestId("emergency-authorization-approvers")).toHaveTextContent("The barn's owner, manager or trainers may approve up to USD 800.");
-  expect(screen.getByTestId("emergency-authorization-procedure-surgery")).toHaveTextContent("Not Allowed");
+  expect(screen.getByTestId("emergency-authorization-procedure-surgery")).toHaveTextContent("Not allowed without the owner's consent.");
   expect(screen.getByTestId("emergency-authorization-procedure-hospital")).toHaveTextContent("Hill Equine Hospital · 555-0199");
   expect(screen.getByTestId("emergency-authorization-procedure-transport")).toHaveTextContent("Owner hauls");
   expect(screen.getByTestId("emergency-authorization-procedure-insurance")).toHaveTextContent("Pasture Mutual");
   expect(screen.getByTestId("emergency-authorization-procedure-alternate")).toHaveTextContent("Sam Reed · 555-0142 · Sister");
-  expect(screen.getByTestId("emergency-authorization-procedure-euthanasia")).toHaveTextContent("Permitted");
+  expect(screen.getByTestId("emergency-authorization-procedure-euthanasia")).toHaveTextContent(
+    "Permitted only if the attending veterinarian determines in writing that it is necessary to end severe suffering, and "
+    + "neither the owner nor the alternate contact can be reached after reasonable efforts.");
   expect(screen.getByTestId("emergency-authorization-procedure-reactions")).toHaveTextContent("None known");
   expect(screen.queryByTestId("emergency-authorization-edit")).toBeNull();
 });

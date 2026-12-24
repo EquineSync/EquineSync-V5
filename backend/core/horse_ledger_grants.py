@@ -146,9 +146,14 @@ REDACTION_KEYS = tuple(REDACTIONS)
 # Who a redaction hides can also sit inside an object on the horse: the owner who set the emergency veterinary
 # authorization (routes/safeguarding.py, owner-only) is named on it, and whether they set it as a minor owner's guardian
 # (set_as, FF-10-R008), which says the owner is a minor. Dropped with the redaction, and the object kept.
+# #1588: the authorization's procedure approvals (core/emergency_procedures) hold the horse's insurance, which
+# billing_identity withholds, and the owner's alternate contact, a person close to the owner whom emergency_contacts and
+# owner_identity each withhold.
 NESTED_REDACTIONS: Dict[str, Dict[str, tuple]] = {
     "owner_identity": {"emergency_vet_authorization": ("updated_by_name", "updated_by_user_id", "set_as",
-                                                    "alternate_contact")},   # #1588: a person close to the owner
+                                                    "alternate_contact")},
+    "billing_identity": {"emergency_vet_authorization": ("insurance",)},
+    "emergency_contacts": {"emergency_vet_authorization": ("alternate_contact",)},
 }
 
 # What no issuer can redact from a granted view (FD-27 no-hide rule). These

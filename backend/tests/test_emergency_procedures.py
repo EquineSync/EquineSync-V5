@@ -231,3 +231,53 @@ def test_the_switch_is_registered_with_the_others_and_off_unless_set(monkeypatch
     for value in ("", "0", "false", "off"):
         monkeypatch.setenv(procedures.ENV, value)
         assert procedures.enabled() is False, value
+
+
+# --- a provider's grant redactions (the lead's review of #2215, point 1) ----------------------------------------
+
+def _granted_horse(db, redactions):
+    """A horse with every item stored, shared with a provider on a grant that withholds ``redactions``."""
+    from test_provider_visits_screen_contract import BARN, OWNER, VET
+    db.horses.insert_one({"id": "proc-h1", "barn_id": BARN, "name": "Willow", "owner_id": OWNER,
+                          "emergency_vet_authorization": {**BODY, **STORED, "updated_at": "2026-11-01T10:00:00+00:00",
+                                                          "updated_by_user_id": OWNER, "updated_by_name": "Olive"}})
+    db.horse_access_grants.insert_one({
+        "id": "proc-g1", "barn_id": BARN, "horse_id": "proc-h1", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": VET, "granted_by_user_id": OWNER, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": redactions, "ends_at": None,
+        "starts_at": "2026-01-01T00:00:00+00:00", "created_at": "2026-01-01T00:00:00+00:00"})
+
+
+@pytest.mark.parametrize("redactions,hidden", [
+    ([], set()),
+    (["billing_identity"], {"insurance"}),               # "Billing and insurance identity"
+    (["emergency_contacts"], {"alternate_contact"}),     # "Emergency contacts"
+    (["owner_identity"], {"alternate_contact"}),         # a person close to the owner
+])
+def test_each_grant_redaction_drops_only_its_own_item_for_a_provider(client, isolated_app_database, redactions, hidden):
+    from test_provider_visits_screen_contract import VET, h, seed
+    db = isolated_app_database
+    seed(db)
+    _granted_horse(db, redactions)
+    view = client.get("/api/horses/proc-h1/emergency-authorization", headers=h(VET))
+    assert view.status_code == 200, view.text
+    assert view.json()["viewer"] == "provider"
+    horse = client.get("/api/horses/proc-h1", headers=h(VET))        # core/provider_access.provider_horse_view
+    assert horse.status_code == 200, horse.text
+    on_horse = horse.json()["emergency_vet_authorization"]
+    for read in (view.json(), on_horse):
+        assert {k for k in procedures.FIELDS if k not in read} == hidden
+        assert {k: read[k] for k in procedures.FIELDS if k not in hidden} == \
+            {k: STORED[k] for k in procedures.FIELDS if k not in hidden}
+    for words in (["MM-4411", "Mane Mutual"] if "insurance" in hidden else []) + \
+            (["Sam Rivers", "555-0177"] if "alternate_contact" in hidden else []):
+        assert words not in view.text and words not in horse.text, words
+
+
+def test_the_nested_redactions_name_the_new_items_under_their_own_redactions():
+    from core import horse_ledger_grants as hlg
+    row = {**BODY, **STORED}
+    for key, gone in (("billing_identity", {"insurance"}), ("emergency_contacts", {"alternate_contact"}),
+                      ("owner_identity", {"alternate_contact"})):
+        redacted = hlg.redact_horse({"emergency_vet_authorization": row}, [key])["emergency_vet_authorization"]
+        assert set(row) - set(redacted) == gone, key
