@@ -496,6 +496,17 @@ export default function Today() {
   const selectedFeedHeld = selectedRows.some(task=>completes(bulkChoices[task.id]?.outcome)&&!feedReady(task));
   // FF-21-R005: Record All waits until every selected row has its outcome (and its reason where one is asked).
   const bulkUnchosen = selectedRows.filter(task=>!outcomeReady(task,bulkChoices[task.id]||emptyChoice(),false)).length;
+  // The founder, 24 Dec 2026: "Rest Done" may fill Done, but never into a medication dose row or a task an urgent
+  // unreviewed change holds; it says how many rows it fills, and each filled row shows Done before Record All. It only
+  // fills rows nobody has chosen for, and never a rehab session with limits, which bulk refuses as Done; Record All
+  // still sends, and still waits for a feed review.
+  const restDoneRows = selectedRows.filter(task => !bulkChoices[task.id]?.outcome && task.category !== "medication"
+    && !instructionReviews.isHeld(task, "done") && !observedRehab(task));
+  const fillRestDone = () => setBulkChoices(prev => {
+    const next = { ...prev };
+    restDoneRows.forEach(task => { if (!next[task.id]?.outcome) next[task.id] = emptyChoice("done"); });
+    return next;
+  });
   // FF-21-R003 (the lead's ruling C, B22): Reassign only for the roles the route allows (require_barn_lead), and only
   // while this read says the move is governed. A missing or non-true field is off, as production has it today.
   const lead = isBarnLead(scope.user);
@@ -675,6 +686,18 @@ export default function Today() {
           <span className="text-sm">{selected.size} selected</span>
           {bulkUnchosen > 0 && <span className="text-sm" data-testid="bulk-unchosen">{bulkUnchosen} still {bulkUnchosen === 1 ? "needs" : "need"} an outcome</span>}
           {selectedFeedHeld && <span className="text-sm">Review selected feed instructions first.</span>}
+          {restDoneRows.length > 0 && (
+            <button
+              type="button"
+              data-testid="bulk-rest-done"
+              onClick={fillRestDone}
+              aria-label={`Rest Done (${restDoneRows.length}): fills ${restDoneRows.length} ${restDoneRows.length === 1 ? "row" : "rows"} with Done`}
+              title="Fills Done into the selected rows with no outcome yet. Medication doses and held tasks stay yours to choose."
+              className="text-sm text-white underline underline-offset-2 px-2"
+            >
+              Rest Done ({restDoneRows.length})
+            </button>
+          )}
           <button
             onClick={() => { setSelected(new Set()); setBulkChoices({}); }}
             className="text-sm text-white underline underline-offset-2 px-2"
