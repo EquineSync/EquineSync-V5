@@ -368,7 +368,7 @@ async def staff_read(db, user, root_id):
                 continue
             if recheck and item['id'] in shown:
                 continue
-            if recheck and (item['id'] in held or attachment_scan.withheld(item)):   # a placeholder, no filename
+            if recheck and (item['id'] in held or attachment_scan.withheld(item)):   # a placeholder, never its own name
                 assets.append(attachment_scan.placeholder(item))
                 shown.add(item['id'])
             elif (attachment_scan.readable(item) and isinstance(item.get('filename'), str)

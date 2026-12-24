@@ -236,7 +236,7 @@ export default function ReassignTask({ task, reassign }) {
               disabled={busy || reassign.locked} data-testid={`${testid}-send`}>
               {busy ? "Moving…" : moved ? "Try again" : "Move this task"}</button>
             <button type="button" className="btn-secondary min-h-[44px]" onClick={() => reassign.keep(task.id)} disabled={busy}
-              data-testid={`${testid}-keep`}>Keep it as it is</button>
+              data-testid={`${testid}-keep`}>Keep as Is</button>
           </div>
         </div>
       )}
