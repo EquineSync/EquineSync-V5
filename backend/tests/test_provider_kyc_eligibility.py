@@ -990,7 +990,17 @@ class _RetrieveStripe:
 def _resync_client(monkeypatch, db, fake, user=BILLING_ADMIN, on=True):
     monkeypatch.setenv("FINANCE_FEATURES", "connect_resync" if on else "")
     monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda *a, **k: fake)
-    return _client(build_admin_router, user, db)
+    return auto_keyed(_client(build_admin_router, user, db))  # decision 3: it runs under the action runner
+
+
+def _resync_rows(captured):
+    """The resync's audit rows: an intent, then its linked outcome (core/admin_action_claims.py)."""
+    return [c for c in captured if c["action"] in ("admin.billing.kyc.resync", "admin.billing.kyc.resync.intent")]
+
+
+def _never_succeeded(captured):
+    """A refusal after the intent leaves a linked ``refused`` outcome row and no success."""
+    return all(c.get("outcome") in ("intent", "refused") for c in _resync_rows(captured))
 
 
 def test_a_resync_heals_a_stale_account_from_stripe_and_is_ledgered_and_audited(monkeypatch):
@@ -1015,8 +1025,11 @@ def test_a_resync_heals_a_stale_account_from_stripe_and_is_ledgered_and_audited(
         "kyc.resync", "vet-1", "Webhook lost during the A2 secret correction")
     assert (entry["previous_status"], entry["new_status"]) == (kyc.PENDING_VERIFICATION, kyc.ELIGIBLE)
     audited = [c for c in captured if c["action"] == "admin.billing.kyc.resync"]
-    assert len(audited) == 1 and audited[0]["resource_id"] == "acct_1"
+    assert len(audited) == 1 and audited[0]["outcome"] == "success"
+    assert (audited[0]["resource_type"], audited[0]["resource_id"]) == ("individual_payout_account", "vet-1")
+    assert audited[0]["metadata"]["stripe_account_id"] == "acct_1"
     assert audited[0]["metadata"]["reason"] == "Webhook lost during the A2 secret correction"
+    assert entry["audit_action_id"] == audited[0]["metadata"]["action_id"] == body["audit_action_id"]
     # The detail's action list shows it, and the same Stripe state again changes nothing but is still recorded.
     assert "kyc.resync" in [a["action"] for a in admin.get("/api/admin/billing/kyc/accounts/individual/vet-1").json()["actions"]]
     again = admin.post(RESYNC, json={"reason": "Checking again"})
@@ -1054,7 +1067,7 @@ def test_a_resync_stripe_refuses_changes_nothing(monkeypatch, error, status):
     r = admin.post(RESYNC, json={"reason": "Read it again"})
     assert r.status_code == status and "nothing was changed" in r.json()["detail"]
     assert _vet_row(db) == before and db.billing_actions.rows == []
-    assert not [c for c in captured if c["action"] == "admin.billing.kyc.resync"]
+    assert _resync_rows(captured) and _never_succeeded(captured)
 
 
 def test_a_resync_refuses_without_onboarding_another_owner_or_another_account(monkeypatch):
@@ -1086,11 +1099,13 @@ def test_a_webhook_during_the_read_wins_and_the_resync_writes_nothing(monkeypatc
             "disabled_reason": "requirements.past_due"}), now=NOW + timedelta(minutes=1)))
     admin = _resync_client(monkeypatch, db, _RetrieveStripe(_account(), during=webhook_lands))
     r = admin.post(RESYNC, json={"reason": "Read it"})
-    assert r.status_code == 409 and "changed while Stripe was being read" in r.json()["detail"]
+    # Its one compare-and-set matched nothing, so the runner says nothing was applied and frees the key.
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "admin_action_target_changed"
+    assert r.json()["detail"]["message"].endswith("nothing was changed. Open it again to see the latest.")
     row = _vet_row(db)
     assert row["payout_eligibility"]["history"][-1]["source"] == "stripe.account.updated"
     assert row["payout_eligibility"]["stripe_status"] != kyc.ELIGIBLE  # the webhook's state stands
-    assert db.billing_actions.rows == [] and not [c for c in captured if c["action"] == "admin.billing.kyc.resync"]
+    assert db.billing_actions.rows == [] and _never_succeeded(captured)
 
 
 def _just_before_the_write(monkeypatch, db, change):
@@ -1119,11 +1134,11 @@ def test_a_webhook_that_lands_inside_the_write_still_wins(monkeypatch):
     done = _just_before_the_write(monkeypatch, db, webhook)
     admin = _resync_client(monkeypatch, db, _RetrieveStripe(_account()))
     r = admin.post(RESYNC, json={"reason": "Read it"})
-    assert done and r.status_code == 409 and "changed while Stripe was being read" in r.json()["detail"]
+    assert done and r.status_code == 409 and r.json()["detail"]["code"] == "admin_action_target_changed"
     row = _vet_row(db)
     assert row["payout_eligibility"]["history"][-1]["source"] == "stripe.account.updated"
     assert row["payout_eligibility"]["stripe_status"] != kyc.ELIGIBLE and row["stripe_connect_status"] != "active"
-    assert db.billing_actions.rows == [] and not [c for c in captured if c["action"] == "admin.billing.kyc.resync"]
+    assert db.billing_actions.rows == [] and _never_succeeded(captured)
 
 
 def test_a_hold_placed_inside_the_write_is_never_erased(monkeypatch):
@@ -1149,7 +1164,7 @@ def test_a_resync_keeps_an_admin_hold_and_logs_a_hold_placed_during_the_read(mon
     _capture_audit(monkeypatch)
     db = _DB()
     _seed_vet(db, _account(requirements={"currently_due": ["individual.id_number"]}))
-    admin = auto_keyed(_resync_client(monkeypatch, db, _RetrieveStripe(_account())))
+    admin = _resync_client(monkeypatch, db, _RetrieveStripe(_account()))
     assert admin.post(HOLD, json={"action": "hold", "reason": "Identity mismatch reported by a barn"}).status_code == 200
     r = admin.post(RESYNC, json={"reason": "Read it"})
     assert r.status_code == 200 and (r.json()["previous_status"], r.json()["status"]) == (kyc.ADMIN_HOLD, kyc.ADMIN_HOLD)
