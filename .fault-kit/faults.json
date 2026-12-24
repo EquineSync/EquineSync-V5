@@ -1,0 +1,357 @@
+{
+ "head": "94dbd4cdff7a2e7f2819d353f681c7958e08a2a4",
+ "tests": {
+  "t1": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_the_clinical_side_is_archived_and_the_rest_removed"
+  },
+  "t2": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_a_held_clinical_row_is_archived_too"
+  },
+  "t3": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_a_visit_shared_with_a_horse_still_here_stays_and_that_horse_still_reads_it"
+  },
+  "t4": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_a_horse_back_here_after_its_own_removal_still_needs_the_visit"
+  },
+  "t5": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_a_horse_that_left_twice_needs_the_visit_until_both_stays_are_removed"
+  },
+  "t6": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_a_visit_shared_with_a_horse_that_left_waits_for_that_horse_s_removal"
+  },
+  "t7": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_a_removal_held_open_has_run_for_a_shared_visit"
+  },
+  "t8": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_a_visit_naming_something_that_isn_t_a_horse_id_stays"
+  },
+  "t9": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_removal_holds.py",
+   "name": "test_the_removal_stays_open_and_a_later_run_after_the_hold_lifts_removes_the_rest"
+  },
+  "t10": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_removal_holds.py",
+   "name": "test_the_bound_refuses_more_than_it_allows_before_anything_changes"
+  },
+  "t11": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_removal_holds.py",
+   "name": "test_a_deleted_step_past_the_bound_is_refused_before_anything_is_archived"
+  },
+  "t12": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_removal_holds.py",
+   "name": "test_the_barn_sees_only_a_total_and_the_audit_row_names_the_hold"
+  },
+  "t13": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_a_farrier_record_is_there_on_day_31_gone_after_seven_years_and_kept_longer_while_held"
+  },
+  "t14": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_no_30_day_pass_takes_a_row_this_removal_archived[farrier_history]"
+  },
+  "t15": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_a_hold_keeps_an_archived_record_past_seven_years"
+  },
+  "t16": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_the_old_barn_reads_no_archived_row"
+  },
+  "t17": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_an_archived_vet_record_can_t_be_corrected_or_marked"
+  },
+  "t18": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_the_farrier_history_module_leaves_out_an_archived_row"
+  },
+  "t19": {
+   "runner": "pytest",
+   "file": "backend/tests/test_horse_move_clinical_archive.py",
+   "name": "test_an_archived_row_never_travels_and_a_horse_back_here_gets_its_history_in_sight"
+  },
+  "t20": {
+   "runner": "pytest",
+   "file": "backend/tests/test_clinical_archive_read_guard.py",
+   "name": "test_every_direct_read_leaves_out_an_archived_row"
+  },
+  "jest1": {
+   "runner": "jest",
+   "file": "src/pages/HorseMoves.test.jsx",
+   "name": "removing what the old barn kept says the health records are archived, not deleted"
+  }
+ },
+ "pytest_files": [
+  "backend/tests/test_clinical_archive_read_guard.py",
+  "backend/tests/test_horse_move_clinical_archive.py",
+  "backend/tests/test_horse_move_removal_holds.py"
+ ],
+ "jest_files": [
+  "src/pages/HorseMoves.test.jsx"
+ ],
+ "controls": [
+  {
+   "id": "S1",
+   "test": "t1",
+   "file": "backend/core/horse_moves.py",
+   "old": "# What the removal deletes; the clinical side (core/retained_archive.COLLECTIONS) is archived instead.",
+   "new": "# (self-test) What the removal deletes; the clinical side (core/retained_archive.COLLECTIONS) is archived instead.",
+   "expect": "passed"
+  },
+  {
+   "id": "S2",
+   "test": "t1",
+   "file": "backend/core/retained_archive.py",
+   "old": "ARCHIVED_AT = \"retained_archived_at\"",
+   "new": "ARCHIVED_AT = ((\"retained_archived_at\"",
+   "expect": "not run"
+  },
+  {
+   "id": "S3",
+   "test": "t1",
+   "file": "backend/core/horse_moves.py",
+   "old": "{\"$set\": {ra.ARCHIVED_AT: now, ra.ARCHIVED_BY_MOVE: row[\"id\"]}}",
+   "new": "{\"$set\": {ra.ARCHIVED_AT: now}}",
+   "expect": "caught"
+  },
+  {
+   "id": "S4",
+   "test": "jest1",
+   "file": "frontend/src/pages/HorseMoves.jsx",
+   "old": "{move.retained_deleted_at && <div className=\"text-sm",
+   "new": "{move.retained_deleted_at && <div data-kit=\"self-test\" className=\"text-sm",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "N1",
+   "test": "t1",
+   "file": "backend/core/horse_moves.py",
+   "old": "        result = await db[name].update_many({\"_id\": {\"$in\": ids}, **ra.NOT_ARCHIVED},\n                                            {\"$set\": {ra.ARCHIVED_AT: now, ra.ARCHIVED_BY_MOVE: row[\"id\"]}})\n        if te.CURRENT.get() and result.modified_count != len(ids):\n            raise HTTPException(409, \"A retained record changed. Check the held action.\")\n        archived[name] = result.modified_count",
+   "new": "        result = await db[name].delete_many({\"_id\": {\"$in\": ids}})\n        if te.CURRENT.get() and result.deleted_count != len(ids):\n            raise HTTPException(409, \"A retained record changed. Check the held action.\")\n        archived[name] = result.deleted_count"
+  },
+  {
+   "id": "N2",
+   "test": "t1",
+   "file": "backend/core/horse_moves.py",
+   "old": "{\"$set\": {ra.ARCHIVED_AT: now, ra.ARCHIVED_BY_MOVE: row[\"id\"]}}",
+   "new": "{\"$set\": {ra.ARCHIVED_AT: now}}"
+  },
+  {
+   "id": "N3",
+   "test": "t1",
+   "file": "backend/core/horse_moves.py",
+   "old": "    to_archive[\"medication_logs\"] = [log[\"_id\"] for log in logs]",
+   "new": "    to_archive[\"medication_logs\"] = []"
+  },
+  {
+   "id": "N4",
+   "test": "t2",
+   "file": "backend/core/horse_moves.py",
+   "old": "        to_archive[name] = chosen\n",
+   "new": "        to_archive[name] = [i for i in chosen if not any(retention.hold_clauses(name, holds))]\n"
+  },
+  {
+   "id": "N5",
+   "test": "t3",
+   "file": "backend/core/horse_moves.py",
+   "old": "            if visit and await _needed_by_another_horse(db, record, horse_id, source):",
+   "new": "            if False:"
+  },
+  {
+   "id": "N6",
+   "test": "t4",
+   "file": "backend/core/horse_moves.py",
+   "old": "        if horse is not None and horse.get(\"barn_id\") == source:\n            return True\n",
+   "new": "        if False:\n            return True\n"
+  },
+  {
+   "id": "N7",
+   "test": "t5",
+   "file": "backend/core/horse_moves.py",
+   "old": "if not moves or not all(_removal_ran(move) for move in moves):",
+   "new": "if not moves or not any(_removal_ran(move) for move in moves):"
+  },
+  {
+   "id": "N8",
+   "test": "t6",
+   "file": "backend/core/horse_moves.py",
+   "old": "if not moves or not all(_removal_ran(move) for move in moves):",
+   "new": "if not moves:"
+  },
+  {
+   "id": "N9",
+   "test": "t7",
+   "file": "backend/core/horse_moves.py",
+   "old": "    return bool(move.get(\"retained_deleted_at\") or move.get(\"retained_partly_deleted_at\"))",
+   "new": "    return bool(move.get(\"retained_deleted_at\"))"
+  },
+  {
+   "id": "N10",
+   "test": "t8",
+   "file": "backend/core/horse_moves.py",
+   "old": "        if not isinstance(other, str) or not other:\n            return True\n",
+   "new": "        if not isinstance(other, str) or not other:\n            continue\n"
+  },
+  {
+   "id": "N11",
+   "test": "t1",
+   "file": "backend/core/horse_moves.py",
+   "old": "\"retained_kept_for_other_horse\": kept_for_other, \"retained_kept_back\": kept_back}",
+   "new": "\"retained_kept_for_other_horse\": {}, \"retained_kept_back\": kept_back}"
+  },
+  {
+   "id": "N12",
+   "test": "t1",
+   "file": "backend/core/horse_moves.py",
+   "old": "    for name, n in deleted.items():\n        counts[name]",
+   "new": "    for name, n in {**deleted, **archived}.items():\n        counts[name]"
+  },
+  {
+   "id": "N13",
+   "test": "t9",
+   "file": "backend/core/horse_moves.py",
+   "old": "    archived_counts = dict(row.get(\"retained_archived_counts\") or {})",
+   "new": "    archived_counts = {}"
+  },
+  {
+   "id": "N14",
+   "test": "t10",
+   "file": "backend/core/horse_moves.py",
+   "old": "        over = [name for name, ids in to_archive.items() if len(ids) > te.REMOVAL_LIMIT]",
+   "new": "        over = []"
+  },
+  {
+   "id": "N15",
+   "test": "t11",
+   "file": "backend/core/horse_moves.py",
+   "old": "            if await db[name].count_documents(query) > te.REMOVAL_LIMIT:\n                over.append(name)",
+   "new": "            if False:\n                over.append(name)"
+  },
+  {
+   "id": "N16",
+   "test": "t12",
+   "file": "backend/routes/horse_moves.py",
+   "old": "                    \"retained_archived_counts\": row.get(\"retained_archived_counts\"),\n",
+   "new": ""
+  },
+  {
+   "id": "N17",
+   "test": "t13",
+   "file": "backend/core/retention.py",
+   "old": "       for name in retained_archive.COLLECTIONS}",
+   "new": "       for name in ()}"
+  },
+  {
+   "id": "N18",
+   "test": "t14",
+   "file": "backend/core/retention.py",
+   "old": "            query = {\"$and\": [query, {\"$nor\": [CLINICAL_RECORD_COLLECTIONS[name][1]]}]}",
+   "new": "            pass"
+  },
+  {
+   "id": "N19",
+   "test": "t15",
+   "file": "backend/core/retention.py",
+   "old": "            db, name, {\"$and\": [{field: {\"$lte\": clinical_cutoff}}, rows]},\n            holds=holds, apply=apply,",
+   "new": "            db, name, {\"$and\": [{field: {\"$lte\": clinical_cutoff}}, rows]},\n            holds=[], apply=apply,"
+  },
+  {
+   "id": "N20",
+   "test": "t16",
+   "file": "backend/core/retained_archive.py",
+   "old": "        return {**query, **NOT_ARCHIVED}",
+   "new": "        return dict(query)"
+  },
+  {
+   "id": "N21",
+   "test": "t16",
+   "file": "backend/core/helpers.py",
+   "old": "        q = retained_archive.not_archived(q)",
+   "new": "        q = q"
+  },
+  {
+   "id": "N22",
+   "test": "t17",
+   "file": "backend/routes/care.py",
+   "old": "row = await db[collection].find_one(not_archived({\"$and\": [query, fence]} if fence else query), {\"_id\": 0})",
+   "new": "row = await db[collection].find_one({\"$and\": [query, fence]} if fence else query, {\"_id\": 0})"
+  },
+  {
+   "id": "N23",
+   "test": "t18",
+   "file": "backend/routes/backlog.py",
+   "old": "    return retained_archive.not_archived(query) if mod.get(\"collection\") in retained_archive.COLLECTIONS else query",
+   "new": "    return query"
+  },
+  {
+   "id": "N24",
+   "test": "t19",
+   "file": "backend/core/horse_moves.py",
+   "old": "        rows = await db[name].find(not_archived({**(svr.listing_every_horse(here) if visit else here),\n                                                 **(clinical_corrections.NOT_ON_THE_WRONG_HORSE if corrected else {})}),",
+   "new": "        rows = await db[name].find({**(svr.listing_every_horse(here) if visit else here),\n                                    **(clinical_corrections.NOT_ON_THE_WRONG_HORSE if corrected else {})},"
+  },
+  {
+   "id": "N25",
+   "test": "t19",
+   "file": "backend/core/horse_moves.py",
+   "old": "if origin and await db[name].find_one(not_archived(svr.listing_every_horse(there) if visit else there),",
+   "new": "if origin and await db[name].find_one(svr.listing_every_horse(there) if visit else there,"
+  },
+  {
+   "id": "N26",
+   "test": "t20",
+   "file": "backend/routes/dashboard.py",
+   "old": "        active_injuries = await db.injuries.count_documents(not_archived({\n",
+   "new": "        active_injuries = await db.injuries.count_documents(({\n"
+  },
+  {
+   "id": "F1",
+   "test": "jest1",
+   "file": "frontend/src/pages/HorseMoves.jsx",
+   "old": ">Remove the Records We Kept</button>",
+   "new": ">Delete the records we kept</button>"
+  },
+  {
+   "id": "F2",
+   "test": "jest1",
+   "file": "frontend/src/pages/HorseMoves.jsx",
+   "old": "records are kept for at least seven years, and your barn won't see them.",
+   "new": "records are kept for seven years, and your barn won't see them."
+  },
+  {
+   "id": "F3",
+   "test": "jest1",
+   "file": "frontend/src/pages/HorseMoves.jsx",
+   "old": " A vet or farrier visit shared with another horse whose records you still keep stays, for that horse.",
+   "new": ""
+  }
+ ]
+}
