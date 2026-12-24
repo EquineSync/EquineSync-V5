@@ -5,7 +5,8 @@ import axios from "axios";
 import { act, render, screen } from "@testing-library/react";
 import { AuthProvider, useAuth } from "./AuthContext";
 import { api, tokens, sessionIdentity } from "../lib/api";
-import { PROOF_KEY } from "../lib/deviceClear";
+import * as loginReturn from "../lib/loginReturn";
+import { LOST_DEVICE_NOTICE, PROOF_KEY } from "../lib/deviceClear";
 
 jest.mock("../native/voiceSession", () => ({ startVoiceSessionSync: () => () => {} }));
 jest.mock("../native/storeBilling", () => ({ configureStoreBilling: jest.fn(), logOutStoreBilling: jest.fn(async () => {}) }));
@@ -85,6 +86,19 @@ test("a yes that comes back after another session was confirmed still stops the 
   await act(async () => { release({ clear: true }); });
   expect((await result).message).toContain("session changed");
   expect(sent).not.toContain("/auth/login");
+});
+
+test("another tab's clearing signs this tab out with the reason, and clears this tab's session storage", async () => {
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  answers = [noAnswer()];
+  await started();
+  sessionStorage.setItem("equine_today_filter", "mine");
+  act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "equine_token", storageArea: localStorage })); });
+  expect(redirect).not.toHaveBeenCalled();   // one key changed elsewhere is not a clearing
+  act(() => { window.dispatchEvent(new StorageEvent("storage", { key: null, storageArea: localStorage })); });
+  expect(redirect).toHaveBeenCalledTimes(1);
+  expect(redirect).toHaveBeenCalledWith(undefined, { notice: LOST_DEVICE_NOTICE });
+  expect(sessionStorage.getItem("equine_today_filter")).toBeNull();
 });
 
 test("signing up or accepting an invitation ends a kept question too", async () => {

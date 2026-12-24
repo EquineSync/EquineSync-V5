@@ -35,7 +35,8 @@ const deleteDatabase = (indexedDB, name) => new Promise((resolve) => {
   } catch { settle(false); }
 });
 
-// Clears every store this site keeps in this browser. Answers whether all of it is gone.
+// Clears every store this site keeps in this browser. Answers whether all of it is gone. Its local storage clear is the
+// app's only one: another tab reads a whole-store clear as this clearing (context/AuthContext.jsx), so keep it so.
 export const clearThisDevice = async (browser = host()) => {
   let complete = true;
   for (const storage of [browser.localStorage, browser.sessionStorage]) {

@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { api, tokens, activeBarn, sessionIdentity, SESSION_INVALIDATED_EVENT, resumeLostDeviceClear } from "../lib/api";
-import { codeAsked, codeAskedAtSignIn, forgetLostDeviceQuestion } from "../lib/deviceClear";
+import { codeAsked, codeAskedAtSignIn, forgetLostDeviceQuestion, LOST_DEVICE_NOTICE } from "../lib/deviceClear";
+import { redirectToLoginAfterExpiry } from "../lib/loginReturn";
 import { resetMessageViews } from "../lib/messageViews";
 import { setWriteQueueContext } from "../lib/writeQueue";
 import { requestRecoveryLeave, sealRecovery } from "../lib/recoveryLifecycle";
@@ -141,6 +142,14 @@ export const AuthProvider = ({ children }) => {
     // recovery provider's capture listener can first stop dirty Back.
     const historyResume = () => { if (tokens.getAccess() || sessionIdentity.get()) resume(); };
     const storage = event => {
+      // FF-39-R009: only a lost-device clearing empties the whole store at once (lib/deviceClear.js clearThisDevice).
+      // Another tab of this browser cleared what the app kept here, this tab's session with it: this tab clears its own
+      // session storage and opens the sign-in page with the reason.
+      if (event.key === null && event.storageArea === window.localStorage) {
+        try { window.sessionStorage.clear(); } catch { /* storage unavailable */ }
+        redirectToLoginAfterExpiry(undefined, { notice: LOST_DEVICE_NOTICE });
+        return;
+      }
       if (event.key === null || ["equine_token", "equine_refresh_token", "equine_active_barn"].includes(event.key)) resume();
     };
     window.addEventListener("popstate", historyResume);

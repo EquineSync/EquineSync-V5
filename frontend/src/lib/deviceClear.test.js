@@ -1,6 +1,8 @@
 // FF-39-R009: a device clears what the app keeps on it only when the server says its owner reported it lost, and
 // confirms only once everything is gone.
 import { webcrypto } from "crypto";
+import fs from "fs";
+import path from "path";
 import { answerLostDevice, clearThisDevice, forgetLostDeviceQuestion, PROOF_KEY, resumeDeviceClear, tokenHint } from "./deviceClear";
 
 const answered = (data) => ({ data });
@@ -163,6 +165,21 @@ test("while this device still holds the session it asks about, the question is k
   const held = () => "refresh-lost";
   expect(await answerLostDevice("refresh-lost", { post: async () => { throw noAnswer(); }, browser: fakeBrowser(), held })).toBe(false);
   expect(window.localStorage.getItem(PROOF_KEY)).toBe("refresh-lost");
+});
+
+test("the lost-device clearing is the app's only whole local storage clear, which other tabs rely on", () => {
+  const src = path.resolve(__dirname, "..");
+  const found = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.(js|jsx)$/.test(entry.name) && !/\.test\.(js|jsx)$/.test(entry.name) && !full.includes("testSupport")
+               && /localStorage\??\.clear\(/.test(fs.readFileSync(full, "utf8"))) found.push(path.relative(src, full));
+    }
+  };
+  walk(src);
+  expect(found).toEqual([]);   // lib/deviceClear.js clears it through `storage?.clear()`, its only caller
 });
 
 test("clearing a browser without IndexedDB or caches still clears its storage", async () => {
