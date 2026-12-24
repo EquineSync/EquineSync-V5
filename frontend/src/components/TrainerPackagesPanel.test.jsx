@@ -459,7 +459,7 @@ describe("FF-14-R007 (b) removing unused credits", () => {
     await fill(sheet);
     api.post.mockImplementation(async (url, body) => {
       sales = [sale({ lesson_credits_remaining: 2 })];
-      return { data: { credits_removed: body.credits, lesson_credits_remaining: 2 } };
+      return { data: { credits_removed: body.credits, lesson_credits_remaining: 2, notice: "written" } };
     });
     const before = reads();
     await userEvent.click(sheet.getByRole("button", { name: "Remove Credits" }));
@@ -469,8 +469,24 @@ describe("FF-14-R007 (b) removing unused credits", () => {
     expect(path).toBe("/trainer/package-purchases/tpp_r/remove-credits");
     expect(body).toEqual({ request_id: expect.stringMatching(/^.{8,128}$/), credits: 2, reason: "Missed lesson on 2 December", remaining_seen: 4 });
     expect(config).toMatchObject({ _expectedUser: "author", _expectedBarn: "barn" });
-    expect(toast.success).toHaveBeenCalledWith("2 credits removed");
+    expect(toast.success).toHaveBeenCalledWith("2 credits removed. The buyer’s notice is in their notices.");
+    expect(sheet.queryByText(/sent/i)).toBeNull();
     await waitFor(() => expect(reads()).toBe(before + 1));
+  });
+
+  test.each([
+    ["owed", "1 credit removed. The buyer’s notice isn’t written yet. It will be tried again."],
+    [undefined, "1 credit removed."],
+    ["sent", "1 credit removed."],
+  ])("a notice of %s says only what the server confirmed", async (notice, words) => {
+    toast.success.mockClear();
+    const sheet = await open();
+    expect(sheet.getByText(/The buyer is told in their notices/)).toBeVisible();
+    await fill(sheet, "1");
+    api.post.mockResolvedValueOnce({ data: { credits_removed: 1, lesson_credits_remaining: 3, notice } });
+    await userEvent.click(sheet.getByRole("button", { name: "Remove Credits" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
+    expect(toast.success).toHaveBeenCalledWith(words);
   });
 
   test.each([["0"], ["5"], ["1.5"], ["two"]])("a count of %s, outside what is left, is never sent", async (credits) => {

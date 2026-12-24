@@ -8,6 +8,12 @@ import { newRequestId, refusalText } from "../lib/recordWrites";
 // be refunded. The balance the trainer read is sent too, so a change since is refused, never removed against.
 // A lost answer is asked again with the same request, so it is never removed twice. A refusal of that second ask
 // doesn't prove the first did nothing, so it never says nothing was removed: the list is read again.
+// The buyer is told in their notices. The answer's notice says whether that notice is written yet; the words never
+// say it was sent, and an answer that doesn't say adds nothing about it.
+const NOTICE = {
+  written: "The buyer’s notice is in their notices.",
+  owed: "The buyer’s notice isn’t written yet. It will be tried again.",
+};
 const UNSURE = [408, 429];
 const UNCONFIRMED = "We couldn’t confirm this removal. Check again. It won’t be removed twice.";
 const UNKNOWN = "We couldn’t confirm whether credits were removed. Check the purchase before you try again.";
@@ -34,7 +40,8 @@ export default function RemoveCreditsSheet({ purchase, scope, onDone, refresh, o
       const { data } = await api.post(`/trainer/package-purchases/${encodeURIComponent(purchase.id)}/remove-credits`, body, scope.requestConfig);
       if (!current()) return;
       if (data?.credits_removed !== body.credits || !Number.isSafeInteger(data?.lesson_credits_remaining)) throw new Error("The removal was not confirmed");
-      toast.success(`${body.credits} credit${body.credits === 1 ? "" : "s"} removed`);
+      const told = ["written", "owed"].includes(data?.notice) ? ` ${NOTICE[data.notice]}` : "";
+      toast.success(`${body.credits} credit${body.credits === 1 ? "" : "s"} removed.${told}`);
       onDone();
     } catch (err) {
       if (!current()) return;
@@ -56,7 +63,7 @@ export default function RemoveCreditsSheet({ purchase, scope, onDone, refresh, o
     <div className="mt-2 rounded-lg border border-equine-hairline px-3 py-3 space-y-2 text-sm" data-testid={`trainer-package-remove-sheet-${purchase.id}`}>
       <h3 className="font-semibold text-equine-ink">Remove Credits</h3>
       <p>Remove credits no lesson used, for example a missed or cancelled lesson. {purchase.package_name || "This purchase"} has {left} credit{left === 1 ? "" : "s"} left.
-        Removed credits are gone for good: they can’t be refunded or given back. The buyer sees the reason in the purchase’s Credit History.</p>
+        Removed credits are gone for good: they can’t be refunded or given back. The buyer is told in their notices and sees the reason in the purchase’s Credit History.</p>
       <fieldset disabled={busy || Boolean(sent)} className="space-y-2">
         <label htmlFor={countId} className="block">Credits to remove</label>
         <input id={countId} type="text" inputMode="numeric" value={credits} onChange={(e) => setCredits(e.target.value)} className={`${field} w-28`} />
