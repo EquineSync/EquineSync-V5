@@ -8,6 +8,7 @@ import { RECEIPT_NOT_RETURNED, isAuditUnavailable } from "../lib/adminErrorText"
 export const REVIEW_REQUIRED = "review-required-after-rejected-payment";
 // Beside "Withdraw this action" the server's own words ("... Keep this input held.") would say the opposite of the button.
 const NO_RECEIPT = "The original action has no available receipt.";
+const NOT_SAVED = "Nothing was saved. What you entered is still here.";
 
 const originalScopeValid = value => value !== null && typeof value === "object" && !Array.isArray(value)
   && Object.keys(value).sort().join(",") === "actor_id,barn_id" && ["actor_id", "barn_id"].every(key =>
@@ -44,13 +45,16 @@ const scopeHeld = "This action's original context is unavailable. Keep the saved
 // its exact input in the private draft, and once the receipt read finds the claim
 // the identical command is sent once. The server never runs a claimed command again:
 // it authorizes, repairs (a lost link, an email that failed to queue) and records it.
+// settlesRejected (domain protocol only): this command's receipt answers exactly {state: "rejected"} only once its save
+// can no longer take effect (core/care_w1_activation._close_unsaved), so that answer releases the attempt and keeps the
+// input. Without it, a rejected domain receipt stays held as before.
 // holdsInput(form), optional: whether the person has typed anything in the form. With it, only typed input or a held
 // action is kept, restored and asked about on leaving, not a value the page filled in or a form emptied by its own send.
 export default function useRegisteredEditor({ adapter, subjectId, recordId = null, recoveryDraftId,
   sourceVersion = "everyday-editor:v1", routePrefix = "", form, setForm, emptyForm = {},
   baseVersion = "new", setBaseVersion, enabled = true, label,
   onSuccess, onRestore, onLock, onDiscard, onRejected, retainOnSuccess, recoveryMetadata = {}, retainedSnapshot, dirty: dirtyOverride,
-  holdsInput, retainOriginalScope = false, validateDomainResult, resendOnRecovery = false }) {
+  holdsInput, retainOriginalScope = false, validateDomainResult, resendOnRecovery = false, settlesRejected = false }) {
   const domainProtocol = retainOriginalScope === true;
   const resend = resendOnRecovery === true && !domainProtocol;
   const [pendingCreate, setPending] = useState(null);
@@ -161,6 +165,15 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     if (domainProtocol ? !originalAttemptValid(attempt) || !domainEnvelope
       : receipt?.request_id !== attempt.request_id || receipt?.adapter !== adapter || receipt?.action !== attempt.action) {
       throw new Error("This action is still awaiting a verified receipt. Check again without submitting another action.");
+    }
+    if (domainProtocol && settlesRejected === true && Object.keys(receipt).join(",") === "state" && receipt.state === "rejected") {
+      // The copy without the attempt is saved first; only then does the form come back, with what was typed.
+      await recovery.preserve(value(null));
+      if (!receiptCurrent()) return null;
+      assignPending(null);
+      await rejected();
+      if (current()) setError(NOT_SAVED);
+      return null;
     }
     if (!domainProtocol && receipt?.rejection_code === "command_not_applied") {
       const exactAttempt = () => current() && pendingRef.current === attempt && attemptGeneration.current === generation;
