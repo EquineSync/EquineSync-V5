@@ -587,6 +587,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             # event from several Connect endpoints must not write it twice.
             await db.provider_payouts.create_index("id", unique=True)
             await db.provider_payouts.create_index("account_id")
+            # The failed-payout alert's first read: the accounts with a failed payout (FF-33-R007 PR 2).
+            await db.provider_payouts.create_index([("status", 1), ("account_id", 1)])
             await db.provider_practices.create_index("stripe_connect_account_id")
             await db.provider_practice_memberships.create_index(
                 [("practice_id", 1), ("user_id", 1)], unique=True

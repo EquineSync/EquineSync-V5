@@ -11,7 +11,7 @@ import { CommunicationDraftStatus } from "./OwnerUpdateEditors";
 // stays in Private drafts if the way in goes (the switch, or their last horse). A check that merely failed can be retried.
 const ROOT = "/messages/owner-conversations";
 const EMPTY_FORM = { subject: "", body: "" };
-const FIELD = "block w-full rounded-lg border p-3 mt-1 text-[color:var(--es-text)] bg-white";
+const FIELD = "block w-full rounded-lg border p-3 mt-1 text-[color:var(--es-text)] bg-equine-surface";
 
 export default function OwnerConversationStart({ request, onStarted }) {
   const [may, setMay] = useState(false);

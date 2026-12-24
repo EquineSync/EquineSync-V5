@@ -101,7 +101,7 @@ export default function BlockedPeople() {
   } else {
     body = (
       <>
-        <h2 className="font-display text-2xl text-equine-ivory">Blocked in {list.barn}</h2>
+        <h2 className="font-display text-2xl text-equine-ink">Blocked in {list.barn}</h2>
         {!list.complete && (
           <p className="mt-2 text-[15px] text-equine-ink">Only your {LISTED} most recent blocks are shown here.</p>
         )}
@@ -115,7 +115,7 @@ export default function BlockedPeople() {
               <li key={row.id} aria-label={row.name} className="rounded-xl border border-equine-hairline p-4">
                 <div className="flex items-start justify-between gap-3 flex-wrap">
                   <div className="min-w-0">
-                    <p className="text-[15px] text-equine-ivory font-medium">{row.name}</p>
+                    <p className="text-[15px] text-equine-ink font-medium">{row.name}</p>
                     <p className="text-sm text-equine-inkMuted">{`Blocked on ${fmtDate(row.blocked_at)}`}</p>
                   </div>
                   <StatusPill tone={row.in_effect ? "success" : "warning"}>

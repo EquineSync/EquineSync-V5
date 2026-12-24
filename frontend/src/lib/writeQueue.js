@@ -366,7 +366,7 @@ const attemptItem = async (item, context) => {
   if (!saveAttempt(item, context) || !sameContext(context, currentContext)) return false;
   try {
     const method = (item.method || "post").toLowerCase();
-    const res = await api[method](item.path, item.body, { _expectedUser: context.userId, _expectedBarn: context.barnId, headers: { "X-Active-Barn": context.barnId } });
+    const res = await api[method](item.path, item.body, { _expectedUser: context.userId, _expectedBarn: context.barnId, _queued: true, headers: { "X-Active-Barn": context.barnId } });
     const data = res?.data || {};
     if (isTurnoutCommand(item)) {
       const receipt = data.submission_receipt || data.completion;

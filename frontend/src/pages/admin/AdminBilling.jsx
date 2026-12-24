@@ -79,7 +79,7 @@ function TabHeader({ active, onChange }) {
           aria-selected={active === key}
           onClick={() => onChange(key)}
           data-testid={`admin-billing-tab-${key}`}
-          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[12.5px] tracking-wide transition-colors ${
+          className={`inline-flex items-center gap-2 px-4 py-2 rounded-lg text-[14px] tracking-wide transition-colors ${
             active === key
               ? "bg-equinesync-graphite text-equinesync-frost"
               : "bg-equinesync-frost text-equinesync-graphite/70 hover:text-equinesync-graphite"
@@ -132,21 +132,21 @@ function PaymentsTab() {
     <div data-testid="admin-billing-payments">
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3">
         <div className="min-w-[180px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Status</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Status</label>
           <select
             value={status}
             onChange={(e) => { setCursor(0); setStatus(e.target.value); }}
             data-testid="admin-billing-payments-status-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
           >
             {PAY_STATUSES.map((o) => (<option key={o} value={o}>{o || "Any status"}</option>))}
           </select>
         </div>
-        <div className="text-[11.5px] text-equinesync-graphite/55 ml-auto">{total.toLocaleString()} total</div>
+        <div className="text-[14px] text-equinesync-graphite/70 ml-auto">{total.toLocaleString()} total</div>
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-billing-payments-error">{err}</div>
       )}
 
@@ -157,15 +157,15 @@ function PaymentsTab() {
           </div>
         )}
         {!loading && items && items.length === 0 && (
-          <div className="p-10 text-center text-[13px] text-equinesync-graphite/50" data-testid="admin-billing-payments-empty">
+          <div className="p-10 text-center text-[14px] text-equinesync-graphite/70" data-testid="admin-billing-payments-empty">
             No payments match the current filters.
           </div>
         )}
         {items && items.length > 0 && (
           <AdminTableScroll label="Payments table">
-          <table className="w-full text-[13px]" data-testid="admin-billing-payments-table">
+          <table className="w-full text-[14px]" data-testid="admin-billing-payments-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
-              <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
+              <tr className="text-left text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">
                 <th className="px-4 py-3 font-medium">Facility</th>
                 <th className="px-4 py-3 font-medium">Amount</th>
                 <th className="px-4 py-3 font-medium">Status</th>
@@ -183,17 +183,17 @@ function PaymentsTab() {
                 >
                   <td className="px-4 py-3">
                     <div className="text-equinesync-graphite font-medium">{p.facility_name || p.barn_id || "—"}</div>
-                    <div className="text-equinesync-graphite/55 text-[11.5px] font-mono">{p.admin_ref}</div>
+                    <div className="text-equinesync-graphite/70 text-[14px] font-mono">{p.admin_ref}</div>
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{formatMoney(p.amount_cents)}</td>
                   <td className="px-4 py-3">
-                    {p.status ? <UserStatusBadge value={p.status} /> : <span className="text-equinesync-graphite/35">—</span>}
+                    {p.status ? <UserStatusBadge value={p.status} /> : <span className="text-equinesync-graphite/70">—</span>}
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65">
+                  <td className="px-4 py-3 text-equinesync-graphite/70">
                     <span className="whitespace-nowrap">{p.period_start ? formatTs(p.period_start) : "—"} →</span>{" "}
                     <span className="whitespace-nowrap">{p.period_end ? formatTs(p.period_end) : "—"}</span>
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(p.due_date)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/70 whitespace-nowrap">{formatTs(p.due_date)}</td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{p.payment_failure_count ?? 0}</td>
                 </tr>
               ))}
@@ -202,7 +202,7 @@ function PaymentsTab() {
           </AdminTableScroll>
         )}
         {items && items.length > 0 && (
-          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
+          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[14px] text-equinesync-graphite/70"
                data-testid="admin-billing-payments-pagination">
             <div>Showing {cursor + 1}–{cursor + items.length} of {total.toLocaleString()}</div>
             <div className="flex gap-2">
@@ -265,21 +265,21 @@ function EventsTab() {
     <div data-testid="admin-billing-events">
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3">
         <div className="min-w-[220px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Processing status</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Processing status</label>
           <select
             value={processingStatus}
             onChange={(e) => { setCursor(0); setProcessingStatus(e.target.value); }}
             data-testid="admin-billing-events-status-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
           >
             {EVENT_STATUSES.map((o) => (<option key={o} value={o}>{o || "Any status"}</option>))}
           </select>
         </div>
-        <div className="text-[11.5px] text-equinesync-graphite/55 ml-auto">{total.toLocaleString()} total</div>
+        <div className="text-[14px] text-equinesync-graphite/70 ml-auto">{total.toLocaleString()} total</div>
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-billing-events-error">{err}</div>
       )}
 
@@ -290,15 +290,15 @@ function EventsTab() {
           </div>
         )}
         {!loading && items && items.length === 0 && (
-          <div className="p-10 text-center text-[13px] text-equinesync-graphite/50" data-testid="admin-billing-events-empty">
+          <div className="p-10 text-center text-[14px] text-equinesync-graphite/70" data-testid="admin-billing-events-empty">
             No webhook events match the current filters.
           </div>
         )}
         {items && items.length > 0 && (
           <AdminTableScroll label="Webhook events table">
-          <table className="w-full text-[13px]" data-testid="admin-billing-events-table">
+          <table className="w-full text-[14px]" data-testid="admin-billing-events-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
-              <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
+              <tr className="text-left text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">
                 <th className="px-4 py-3 font-medium">Event type</th>
                 <th className="px-4 py-3 font-medium">Facility</th>
                 <th className="px-4 py-3 font-medium">Status</th>
@@ -315,19 +315,19 @@ function EventsTab() {
                 >
                   <td className="px-4 py-3">
                     <div className="text-equinesync-graphite font-medium">{ev.event_type || "—"}</div>
-                    <div className="text-equinesync-graphite/55 text-[11.5px] font-mono">{ev.admin_ref}</div>
+                    <div className="text-equinesync-graphite/70 text-[14px] font-mono">{ev.admin_ref}</div>
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{ev.facility_name || ev.barn_id || "—"}</td>
                   <td className="px-4 py-3">
-                    {ev.processing_status ? <UserStatusBadge value={ev.processing_status} /> : <span className="text-equinesync-graphite/35">—</span>}
+                    {ev.processing_status ? <UserStatusBadge value={ev.processing_status} /> : <span className="text-equinesync-graphite/70">—</span>}
                     {ev.operator_note ? (
-                      <div className="text-equinesync-graphite/65 text-[11.5px] mt-1" data-testid={`admin-billing-event-note-${ev.admin_ref}`}>
+                      <div className="text-equinesync-graphite/70 text-[14px] mt-1" data-testid={`admin-billing-event-note-${ev.admin_ref}`}>
                         Note: {ev.operator_note}
                       </div>
                     ) : null}
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{ev.retry_count ?? 0}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(ev.event_created_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/70 whitespace-nowrap">{formatTs(ev.event_created_at)}</td>
                 </tr>
               ))}
             </tbody>
@@ -335,7 +335,7 @@ function EventsTab() {
           </AdminTableScroll>
         )}
         {items && items.length > 0 && (
-          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
+          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[14px] text-equinesync-graphite/70"
                data-testid="admin-billing-events-pagination">
             <div>Showing {cursor + 1}–{cursor + items.length} of {total.toLocaleString()}</div>
             <div className="flex gap-2">
@@ -377,7 +377,7 @@ function StagePill({ label, value, tone }) {
       data-testid={`admin-dunning-stage-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
       className={`rounded-lg border px-3 py-2 ${toneCls}`}
     >
-      <div className="text-[9.5px] tracking-[0.22em] uppercase">{label}</div>
+      <div className="text-[14px] tracking-[0.22em] uppercase">{label}</div>
       <div className="mt-1 font-display text-xl font-medium leading-tight">{value ?? "—"}</div>
     </div>
   );
@@ -431,23 +431,23 @@ function DunningTab() {
 
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3">
         <div className="min-w-[180px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Stage</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Stage</label>
           <select
             value={stage}
             onChange={(e) => { setCursor(0); setStage(e.target.value); }}
             data-testid="admin-billing-dunning-stage-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
           >
             {DUNNING_STAGES.map((o) => (
               <option key={o} value={o}>{o ? DUNNING_STAGE_LABEL[o] : "Any stage"}</option>
             ))}
           </select>
         </div>
-        <div className="text-[11.5px] text-equinesync-graphite/55 ml-auto">{total.toLocaleString()} total</div>
+        <div className="text-[14px] text-equinesync-graphite/70 ml-auto">{total.toLocaleString()} total</div>
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-billing-dunning-error">{err}</div>
       )}
 
@@ -458,15 +458,15 @@ function DunningTab() {
           </div>
         )}
         {!loading && items && items.length === 0 && (
-          <div className="p-10 text-center text-[13px] text-equinesync-graphite/50" data-testid="admin-billing-dunning-empty">
+          <div className="p-10 text-center text-[14px] text-equinesync-graphite/70" data-testid="admin-billing-dunning-empty">
             No accounts are currently in dunning.
           </div>
         )}
         {items && items.length > 0 && (
           <AdminTableScroll label="Dunning table">
-          <table className="w-full text-[13px]" data-testid="admin-billing-dunning-table">
+          <table className="w-full text-[14px]" data-testid="admin-billing-dunning-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
-              <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
+              <tr className="text-left text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">
                 <th className="px-4 py-3 font-medium">Facility</th>
                 <th className="px-4 py-3 font-medium">Stage</th>
                 <th className="px-4 py-3 font-medium">Started</th>
@@ -483,13 +483,13 @@ function DunningTab() {
                 >
                   <td className="px-4 py-3">
                     <div className="text-equinesync-graphite font-medium">{d.facility_name || d.barn_id || "—"}</div>
-                    <div className="text-equinesync-graphite/55 text-[11.5px] font-mono">{d.admin_ref}</div>
+                    <div className="text-equinesync-graphite/70 text-[14px] font-mono">{d.admin_ref}</div>
                   </td>
                   <td className="px-4 py-3">
                     <UserStatusBadge value={d.dunning_stage} />
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(d.dunning_started_at)}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(d.dunning_last_transition_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/70 whitespace-nowrap">{formatTs(d.dunning_started_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/70 whitespace-nowrap">{formatTs(d.dunning_last_transition_at)}</td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{formatMoney(d.dunning_fee_cents)}</td>
                 </tr>
               ))}
@@ -498,7 +498,7 @@ function DunningTab() {
           </AdminTableScroll>
         )}
         {items && items.length > 0 && (
-          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
+          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[14px] text-equinesync-graphite/70"
                data-testid="admin-billing-dunning-pagination">
             <div>Showing {cursor + 1}–{cursor + items.length} of {total.toLocaleString()}</div>
             <div className="flex gap-2">
@@ -627,22 +627,22 @@ function KycResync({ account, kept, onKept, onDone, onReread }) {
 
   return (
     <form onSubmit={submit} className="mb-3 border-t border-equinesync-graphite/10 pt-3" data-testid="admin-billing-kyc-resync">
-      <label className="block text-[12.5px] text-equinesync-graphite/85 mb-1" htmlFor="kyc-resync-reason">
+      <label className="block text-[14px] text-equinesync-graphite/85 mb-1" htmlFor="kyc-resync-reason">
         Read this account again from Stripe
       </label>
-      <div className="text-[12px] text-equine-inkMuted mb-2">
+      <div className="text-[14px] text-equine-inkMuted mb-2">
         For an account whose Stripe update never arrived. It rewrites payout eligibility from what Stripe says now.
       </div>
       <div className="flex gap-2">
         <input id="kyc-resync-reason" value={reason} readOnly={unknown} onChange={(e) => onKept(account, { reason: e.target.value })} maxLength={2000}
                placeholder="Why (kept in the billing log)" data-testid="admin-billing-kyc-resync-reason"
-               className="flex-1 border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[13px]" />
+               className="flex-1 border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[14px]" />
         <button type="submit" disabled={busy || reason.trim().length < 3} data-testid="admin-billing-kyc-resync-submit"
-                className="px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px] disabled:opacity-50">
+                className="px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[14px] disabled:opacity-50">
           {busy ? "Reading…" : "Read again"}
         </button>
       </div>
-      {notice && <div className="mt-2 text-[12.5px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-notice">{notice}</div>}
+      {notice && <div className="mt-2 text-[14px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-notice">{notice}</div>}
     </form>
   );
 }
@@ -693,10 +693,10 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
   const holdChanged = (account, patch) => { if (patch.busy) onResync(account, { result: null }); onHold(account, patch); };
 
   const rosterFailed = err && (
-    <div className="text-[13px] mb-3">
+    <div className="text-[14px] mb-3">
       <div className="font-medium text-equinesync-graphite" role="alert" data-testid="admin-billing-kyc-error">{String(err)}</div>
       <button type="button" onClick={readRosterAgain} data-testid="admin-billing-kyc-retry"
-              className="mt-2 px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px]">
+              className="mt-2 px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[14px]">
         Try again
       </button>
     </div>
@@ -705,19 +705,19 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
   if (err && !roster) {
     return rosterFailed;
   }
-  if (!roster) return <div className="text-[13px] text-equinesync-graphite/60">Loading…</div>;
+  if (!roster) return <div className="text-[14px] text-equinesync-graphite/70">Loading…</div>;
 
   const items = roster.items || [];
   const openItem = selected ? items.find((it) => it.kind === selected.kind && it.id === selected.id) : null;
   const openName = (openItem && openItem.full_name) || (selected && selected.id) || "";
-  const th = "text-left text-[11px] uppercase tracking-wider text-equinesync-graphite/55 font-medium px-3 py-2";
-  const td = "px-3 py-2 text-[13px] text-equinesync-graphite/85 align-top";
+  const th = "text-left text-[14px] uppercase tracking-wider text-equinesync-graphite/70 font-medium px-3 py-2";
+  const td = "px-3 py-2 text-[14px] text-equinesync-graphite/85 align-top";
 
   return (
     <div data-testid="admin-billing-kyc">
       {rosterFailed}
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4">
-        <div className="text-[12.5px] text-equinesync-graphite/70 mb-3">
+        <div className="text-[14px] text-equinesync-graphite/70 mb-3">
           Payout eligibility per provider and trainer account, with the payouts Stripe has reported. A failed first payout is the FD-2026-09-19-01 tripwire.
         </div>
         <div className="overflow-x-auto">
@@ -737,7 +737,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
                     <td className={td}>
                       <button type="button" className="underline text-left" onClick={() => open({ kind: it.kind, id: it.id })}
                               data-testid={`admin-billing-kyc-open-${it.id}`}>{it.full_name || it.id}</button>
-                      <div className="text-[11.5px] text-equinesync-graphite/55">{it.kind}{it.email ? ` · ${it.email}` : ""}</div>
+                      <div className="text-[14px] text-equinesync-graphite/70">{it.kind}{it.email ? ` · ${it.email}` : ""}</div>
                     </td>
                     <td className={td}>{it.role || ""}</td>
                     <td className={td} data-testid={`admin-billing-kyc-status-${it.id}`}>{it.status}</td>
@@ -752,10 +752,10 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
         </div>
       </div>
       {selected && resync.result && (
-        <div className="mb-3 text-[12.5px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-result">{resync.result}</div>
+        <div className="mb-3 text-[14px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-result">{resync.result}</div>
       )}
       {selected && resync.notice && !detail?.resync_enabled && (  // the form that shows it is away while the account is read
-        <div className="mb-3 text-[12.5px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-notice">
+        <div className="mb-3 text-[14px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-notice">
           {resync.notice}{detail && resync.unknown ? ` ${NO_BUTTON}` : ""}
         </div>
       )}
@@ -770,18 +770,18 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
                     entry={reviews[keyOf(selected)]} onEntry={onReview} onAnswer={onReviewAnswer} />
       )}
       {selected && !detail && !detailErr && (
-        <div className="text-[13px] text-equinesync-graphite/60" data-testid="admin-billing-kyc-detail-loading">Loading {openName}…</div>
+        <div className="text-[14px] text-equinesync-graphite/70" data-testid="admin-billing-kyc-detail-loading">Loading {openName}…</div>
       )}
       {selected && detailErr && (
         <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-kyc-detail-failed">
-          <div className="text-[13.5px] text-equinesync-graphite mb-1">{openName}</div>
-          <div className="text-[13px] font-medium text-equinesync-graphite" role="alert" data-testid="admin-billing-kyc-detail-error">{String(detailErr)}</div>
+          <div className="text-[14px] text-equinesync-graphite mb-1">{openName}</div>
+          <div className="text-[14px] font-medium text-equinesync-graphite" role="alert" data-testid="admin-billing-kyc-detail-error">{String(detailErr)}</div>
           <div className="mt-2 flex gap-3">
             <button type="button" onClick={readAccountAgain} data-testid="admin-billing-kyc-detail-retry"
-                    className="px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px]">
+                    className="px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[14px]">
               Try again
             </button>
-            <button type="button" className="text-[12px] underline" onClick={() => open(null)}
+            <button type="button" className="text-[14px] underline" onClick={() => open(null)}
                     data-testid="admin-billing-kyc-detail-failed-close">Close</button>
           </div>
         </div>
@@ -789,11 +789,11 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
       {selected && detail && (
         <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-kyc-detail">
           <div className="flex items-center justify-between mb-2">
-            <div className="text-[13.5px] text-equinesync-graphite">
+            <div className="text-[14px] text-equinesync-graphite">
               {detail.full_name || detail.id} · {detail.status}
               {detail.payout_summary?.first_payout_failed && <span className="ml-2 rounded-full bg-equinesync-lilac/40 px-2 font-medium text-equinesync-graphite" data-testid="admin-billing-kyc-tripwire">first payout failed</span>}
             </div>
-            <button type="button" className="text-[12px] underline" onClick={() => open(null)}>Close</button>
+            <button type="button" className="text-[14px] underline" onClick={() => open(null)}>Close</button>
           </div>
           {detail.resync_enabled && <KycResync account={selected} kept={resync} onKept={onResync} onDone={resynced} onReread={onChanged} />}
           <AdminTableScroll label="Account payouts table">
@@ -872,11 +872,11 @@ export default function AdminBilling() {
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-billing-page">
       <div className="mb-6">
-        <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           Admin Portal · Billing
         </div>
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Billing Control Center</h1>
-        <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
+        <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
           Payments, webhook health, nonpayment notices and payout readiness, with reviews of payout accounts and holds on new payments to a payee, and the free periods administrators give. Historical provider fee tiers are retired; current payment quotes use the approved fee schedule.
         </p>
       </div>

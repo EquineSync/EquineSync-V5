@@ -172,14 +172,14 @@ export default function AdminLogin() {
           >
             <ShieldCheck className="w-5 h-5 text-equinesync-lilac" strokeWidth={1.6} />
           </div>
-          <div className="mt-5 text-[10px] tracking-[0.36em] text-equinesync-lilac">
+          <div className="mt-5 text-[14px] tracking-[0.36em] text-equinesync-lilac">
             EquineSync
           </div>
           {/* Its own colour: the global h1 rule sets --ink (dark), which measured 1.08:1 on this graphite page. */}
           <h1 className="mt-2 font-display text-3xl tracking-tight font-medium text-equinesync-frost">
             Admin Portal
           </h1>
-          <p className="mt-3 text-[13px] text-equinesync-frost/60 max-w-sm mx-auto">
+          <p className="mt-3 text-[14px] text-equinesync-frost/60 max-w-sm mx-auto">
             Platform administration access. Standard barn-admin accounts
             cannot sign in here — only users with a platform role.
           </p>
@@ -192,7 +192,7 @@ export default function AdminLogin() {
         >
           {refusedCode && !mfa && (
             <div role="status" data-testid="admin-login-reauth" data-code={refusedCode}
-                 className="rounded-lg border border-equinesync-lilac/30 bg-equinesync-graphite/40 px-3.5 py-3 text-[13px] text-equinesync-frost/80">
+                 className="rounded-lg border border-equinesync-lilac/30 bg-equinesync-graphite/40 px-3.5 py-3 text-[14px] text-equinesync-frost/80">
               {signInAgainText(refusedCode, "Your current sign-in cannot use the admin portal.")} Sign in again with your
               password and a code from your authenticator app; the current sign-in ends when you do.
             </div>
@@ -202,7 +202,7 @@ export default function AdminLogin() {
               <div>
                 <label
                   htmlFor="admin-login-email"
-                  className="text-[11px] tracking-[0.22em] uppercase text-equinesync-frost/60"
+                  className="text-[14px] tracking-[0.22em] uppercase text-equinesync-frost/60"
                 >
                   Work email
                 </label>
@@ -211,7 +211,7 @@ export default function AdminLogin() {
                   type="email"
                   required
                   autoFocus
-                  autoComplete="email"
+                  autoComplete="username"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   data-testid="admin-login-email"
@@ -222,7 +222,7 @@ export default function AdminLogin() {
               <div>
                 <label
                   htmlFor="admin-login-password"
-                  className="text-[11px] tracking-[0.22em] uppercase text-equinesync-frost/60"
+                  className="text-[14px] tracking-[0.22em] uppercase text-equinesync-frost/60"
                 >
                   Password
                 </label>
@@ -245,7 +245,7 @@ export default function AdminLogin() {
             <div data-testid="admin-login-mfa">
               <label
                 htmlFor="admin-login-mfa-code"
-                className="text-[11px] tracking-[0.22em] uppercase text-equinesync-frost/60"
+                className="text-[14px] tracking-[0.22em] uppercase text-equinesync-frost/60"
               >
                 Authenticator code
               </label>
@@ -262,7 +262,7 @@ export default function AdminLogin() {
                 className={inputClass}
                 placeholder="6 digits, or a recovery code"
               />
-              <div className="mt-2 text-[12px] text-equinesync-frost/60">
+              <div className="mt-2 text-[14px] text-equinesync-frost/60">
                 Lost the app? A recovery code works once.{" "}
                 <button
                   type="button"
@@ -280,7 +280,7 @@ export default function AdminLogin() {
           {err && (
             <div
               data-testid="admin-login-error"
-              className="rounded-lg border border-white/10 bg-equinesync-graphite/60 px-3.5 py-2.5 text-[12.5px] text-equinesync-frost/85 inline-flex items-center gap-2"
+              className="rounded-lg border border-white/10 bg-equinesync-graphite/60 px-3.5 py-2.5 text-[14px] text-equinesync-frost/85 inline-flex items-center gap-2"
             >
               <AlertOctagon className="w-3.5 h-3.5 text-equinesync-lilac" />
               {err}
@@ -291,13 +291,13 @@ export default function AdminLogin() {
             type="submit"
             disabled={submitting || (mfa && !code.trim())}
             data-testid="admin-login-submit"
-            className="w-full rounded-lg bg-equinesync-lilac text-equinesync-graphite font-medium px-4 py-2.5 text-[13px] tracking-wide hover:bg-equinesync-lilac/90 disabled:opacity-60"
+            className="w-full rounded-lg bg-equinesync-lilac text-equinesync-graphite font-medium px-4 py-2.5 text-[14px] tracking-wide hover:bg-equinesync-lilac/90 disabled:opacity-60"
           >
             {submitting ? "Signing in…" : mfa ? "Verify code" : "Sign in to Admin Portal"}
           </button>
         </form>
 
-        <div className="mt-6 text-center text-[11.5px] tracking-wide text-equinesync-frost/60">
+        <div className="mt-6 text-center text-[14px] tracking-wide text-equinesync-frost/60">
           Not a platform admin?{" "}
           <a
             href="/login"

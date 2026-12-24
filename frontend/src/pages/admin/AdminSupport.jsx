@@ -84,11 +84,11 @@ function AdminSupportBody() {
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-support-page">
       <div className="mb-6">
-        <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           Admin Portal · Support
         </div>
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Support inbox</h1>
-        <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
+        <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
           Tickets submitted by users. Status changes, assignments, and internal notes
           are audit-logged. Note bodies stay in the ticket record only.
         </p>
@@ -103,27 +103,27 @@ function AdminSupportBody() {
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
            data-testid="admin-support-filters">
         <div className="flex-1 min-w-[220px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Search</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Search</label>
           <input type="text" value={q}
                  onChange={(e) => { setCursor(0); setQ(e.target.value); }}
                  placeholder="Subject or submitter email"
                  data-testid="admin-support-search"
-                 className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost text-[13px] focus:outline-none focus:border-equinesync-slate" />
+                 className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost text-[14px] focus:outline-none focus:border-equinesync-slate" />
         </div>
         <div className="min-w-[160px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Status</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Status</label>
           <select value={status}
                   onChange={(e) => { setCursor(0); setStatus(e.target.value); }}
                   data-testid="admin-support-status-filter"
-                  className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]">
+                  className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]">
             {STATUS_OPTIONS.map((o) => (<option key={o} value={o}>{o || "Any status"}</option>))}
           </select>
         </div>
-        <div className="text-[11.5px] text-equinesync-graphite/55 ml-auto">{total.toLocaleString()} total</div>
+        <div className="text-[14px] text-equinesync-graphite/70 ml-auto">{total.toLocaleString()} total</div>
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-support-error">{err}</div>
       )}
 
@@ -134,15 +134,15 @@ function AdminSupportBody() {
           </div>
         )}
         {!loading && items && items.length === 0 && (
-          <div className="p-10 text-center text-[13px] text-equinesync-graphite/50" data-testid="admin-support-empty">
+          <div className="p-10 text-center text-[14px] text-equinesync-graphite/70" data-testid="admin-support-empty">
             No tickets match the current filters.
           </div>
         )}
         {items && items.length > 0 && (
           <AdminTableScroll label="Support tickets table">
-          <table className="w-full text-[13px]" data-testid="admin-support-table">
+          <table className="w-full text-[14px]" data-testid="admin-support-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
-              <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
+              <tr className="text-left text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">
                 <th className="px-4 py-3 font-medium">Subject</th>
                 <th className="px-4 py-3 font-medium hidden lg:table-cell">Type</th>
                 <th className="px-4 py-3 font-medium">Facility</th>
@@ -160,19 +160,19 @@ function AdminSupportBody() {
                   <td className="px-4 py-3">
                     <AdminRowOpen record={t.admin_ref} onOpen={() => setOpenRef(t.admin_ref)}>
                       <span className="block text-equinesync-graphite font-medium">{t.subject || "—"}</span>{" "}
-                      <span className="block text-equinesync-graphite/55 text-[11.5px] font-mono">{t.admin_ref}</span>
+                      <span className="block text-equinesync-graphite/70 text-[14px] font-mono">{t.admin_ref}</span>
                     </AdminRowOpen>
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden lg:table-cell">
+                  <td className="px-4 py-3 text-equinesync-graphite/70 hidden lg:table-cell">
                     <div className="capitalize">{(t.category || "support").replace(/_/g, " ")}</div>
-                    <div className="text-[11.5px] capitalize">{t.severity || "medium"}</div>
+                    <div className="text-[14px] capitalize">{t.severity || "medium"}</div>
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{t.facility_name || t.barn_id || "—"}</td>
                   <td className="px-4 py-3">
-                    {t.status ? <UserStatusBadge value={t.status} /> : <span className="text-equinesync-graphite/35">—</span>}
+                    {t.status ? <UserStatusBadge value={t.status} /> : <span className="text-equinesync-graphite/70">—</span>}
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75 hidden md:table-cell">{t.assignee_email || "Unassigned"}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden xl:table-cell">{formatTs(t.updated_at)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/70 hidden xl:table-cell">{formatTs(t.updated_at)}</td>
                 </tr>
               ))}
             </tbody>
@@ -180,7 +180,7 @@ function AdminSupportBody() {
           </AdminTableScroll>
         )}
         {items && items.length > 0 && (
-          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
+          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[14px] text-equinesync-graphite/70"
                data-testid="admin-support-pagination">
             <div>Showing {cursor + 1}–{cursor + items.length} of {total.toLocaleString()}</div>
             <div className="flex gap-2">
