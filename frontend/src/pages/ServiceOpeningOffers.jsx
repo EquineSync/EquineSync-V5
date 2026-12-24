@@ -29,19 +29,19 @@ const writeCopy = {
 const stepLabels = new Map([["agreement", "Agreement to sign"], ["guardian", "Guardian or adult age to confirm"],
   ["payer", "Payer to set up"]]);
 
-// FF-46-R004: where staff do each step, as a link under it, shown only to someone that page's route admits (App.js),
-// so a link never opens a refusal. Two of App.js's lists are written there in place, so they are repeated here:
+// FF-46-R004: where staff do each step, as a link under it named as that page's menu entry (lib/roleNavigation.js),
+// shown only to someone that page's route admits (App.js), so a link never opens a refusal. Two of App.js's lists are written there in place, so they are repeated here:
 // /riders is BN17D_DIRECT_ROUTE_ROLES.facilityDirectory, and /billing/responsibilities is written on its route.
 // Nothing here clears a step: each belongs to its own workflow (core/service_openings.py), and the list says so.
 const RIDERS_ROLES = ["admin", "barn_owner"];
 const BILLING_RESPONSIBILITY_ROLES = ["admin", "barn_owner", "barn_manager"];
 const stepLink = (step, row) => {
-  if (step === "agreement") return { label: "Forms and Signatures", to: "/forms-signatures", roles: ROLE_GROUPS.documents };
+  if (step === "agreement") return { label: "Forms & Signatures", to: "/forms-signatures", roles: ROLE_GROUPS.documents };
   if (step === "guardian") {
     return row.riderId ? { label: "Rider Profile", to: riderProfilePath(row.riderId), roles: PROFILE_READERS }
       : { label: "Riders", to: "/riders", roles: RIDERS_ROLES };
   }
-  if (step === "payer") return { label: "Billing Responsibilities", to: "/billing/responsibilities", roles: BILLING_RESPONSIBILITY_ROLES };
+  if (step === "payer") return { label: "Who Pays", to: "/billing/responsibilities", roles: BILLING_RESPONSIBILITY_ROLES };
   return null;
 };
 // In a router a Link; outside one (a test rendering the panel alone), a plain address.

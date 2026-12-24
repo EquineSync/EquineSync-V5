@@ -21,10 +21,10 @@ const ROLES = ["admin", "barn_owner", "barn_manager", "trainer"];   // whoever /
 const SENTENCE = "Each step is done on its own page. This list doesn't change when a step is done there.";
 // [step, does the place name a rider, the link's words, its address, the roles that see it]
 const LINKS = [
-  ["agreement", false, "Forms and Signatures", "/forms-signatures", ROLES],
+  ["agreement", false, "Forms & Signatures", "/forms-signatures", ROLES],
   ["guardian", true, "Rider Profile", "/rider-profiles/rider1", ROLES],
   ["guardian", false, "Riders", "/riders", ["admin", "barn_owner"]],
-  ["payer", false, "Billing Responsibilities", "/billing/responsibilities", ["admin", "barn_owner", "barn_manager"]],
+  ["payer", false, "Who Pays", "/billing/responsibilities", ["admin", "barn_owner", "barn_manager"]],
 ];
 const CASES = LINKS.flatMap(([step, named, words, to, roles]) => ROLES.map(role => [step, named, words, to, role, roles.includes(role)]));
 
