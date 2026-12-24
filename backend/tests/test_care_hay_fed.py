@@ -569,6 +569,19 @@ def test_a_withdrawal_whose_event_failed_writes_it_when_sent_again(client, morni
     morning.withdraw(client, morning.seven, expect=404)
 
 
+def test_two_withdrawals_left_without_their_events_are_both_told(client, morning, monkeypatch):
+    """A part and the rest, withdrawn by two people at once, and the server stopped before either was told."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    both = [morning.record(client, morning.seven, "partial", key="a-part-of-it")["completion"]["id"],
+            morning.record(client, morning.seven)["completion"]["id"]]
+    for _ in both:
+        morning.withdraw(client, morning.seven)
+    morning.db.task_events.delete_many({"event_type": "task.voided"})
+    morning.withdraw(client, morning.seven)
+    assert sorted(morning.voided()) == sorted((record, "wrong horse") for record in both)
+    morning.withdraw(client, morning.seven, expect=404)
+
+
 def test_a_withdrawal_that_stopped_before_the_day_was_looked_at_is_the_one_finished(client, morning, monkeypatch):
     """A part of 7:00, then the rest. The rest's withdrawal says so on 7:00 and stops, with 8:00 still stood down."""
     monkeypatch.setenv(outcomes.ENV, "true")
@@ -976,19 +989,25 @@ def test_any_other_task_is_recorded_and_withdrawn_as_before(client, morning, mon
     plain = {"id": "plain", "tenant_id": "default", "barn_id": BARN, "title": "Grain", "category": "feed",
              "status": "scheduled", "scheduled_at": seven(DAY), "linked_horse_ids": [HORSE], "priority": "standard"}
     morning.db.tasks.insert_one(dict(plain, _id="plain"))
-    real, looked = fed._settle_once, []
+    settle, once, asked, looked = fed.settle, fed._settle_once, [], []
 
-    async def seen(db, scope, task_id, *rest):
-        looked.append((task_id, await real(db, scope, task_id, *rest)))
-        return looked[-1][1]
-    monkeypatch.setattr(fed, "_settle_once", seen)
+    async def asks(engine, task, **who):
+        asked.append(task["id"])
+        return await settle(engine, task, **who)
+
+    async def looks(db, scope, task_id, *rest):
+        looked.append(task_id)
+        await once(db, scope, task_id, *rest)
+    monkeypatch.setattr(fed, "settle", asks)
+    monkeypatch.setattr(fed, "_settle_once", looks)
     for task_id in ("plain", morning.eight):
         morning.record(client, task_id, key=f"done-{task_id}")
         assert morning.task(task_id)["status"] == "completed" and looked == []
+    assert asked == [morning.eight]
     for task_id in ("plain", morning.eight):
         morning.withdraw(client, task_id)
         assert morning.task(task_id)["status"] in fed.WAITING
-    assert looked == [(morning.eight, False)] and morning.told() == []
+    assert looked == [morning.eight] and morning.told() == []
     for task_id in ("plain", morning.eight):
         morning.withdraw(client, task_id, expect=404)
     assert len(morning.voided()) == 2

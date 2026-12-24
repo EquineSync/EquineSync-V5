@@ -166,7 +166,7 @@ async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) ->
                 await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
                                                write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
         except Exception:
-            # The record is stored and stands. It is still an error, because sending it again puts the day right.
+            # What was written stands. It is still an error, because sending it again puts the day right.
             _log.exception("care_hay_fed: a day's feedings were not put right after task %s was recorded", task["id"])
             raise
     finished = None
@@ -177,8 +177,8 @@ async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) ->
 
 
 async def _tell_withdrawn(engine, feeding: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
-    """Write the event of a withdrawn record, which the owners' counts leave it out by, unless it has one. Its id is the
-    record's: one request can begin a withdrawal and another finish it."""
+    """Write the event of a withdrawn record, which the owners' counts leave it out by, unless it is there under this
+    id. The id is the record's: one request can begin a withdrawal and another finish it."""
     try:
         await engine.emit_event(tenant_id=w1.TENANT, event_type="task.voided", task=feeding,
                                 actor_user_id=record["voided_by_user_id"], event_id=f"evt_voided_{record['id']}",
@@ -188,7 +188,7 @@ async def _tell_withdrawn(engine, feeding: Mapping[str, Any], record: Mapping[st
         return False
 
 
-async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Optional[str], session) -> bool:
+async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Optional[str], session) -> None:
     from core import care_task_outcomes as outcomes
     from task_engine import TaskEngine
 
@@ -201,7 +201,7 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
     versions = {v["id"]: v for v in await db.care_instruction_versions.find(scope, session=session).to_list(None)}
     mine = versions.get(row.get("instruction_version_id"))
     if not template or not mine:
-        return False
+        return
     clock, at = ZoneInfo(mine["zone"]), w1.utc(row["scheduled_at"])
     day = at.astimezone(clock).date()
     times = {name: _planned_at(v, day) for name, v in versions.items()}
@@ -216,11 +216,10 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
     records = await db.task_completions.find(
         {"barn_id": scope["barn_id"], "task_id": {"$in": [r["id"] for r in rows]}, "voided": {"$ne": True}},
         {"_id": 0, "task_id": 1, "outcome": 1, outcomes.PROGRESS_FIELD: 1}, session=session).to_list(None)
-    unsaid = 0
     for feeding in rows:
         status = recorded_status(feeding, [c for c in records if c["task_id"] == feeding["id"]])
         if status != feeding["status"]:   # written, so that the next change and every list go by it too
-            feeding["status"], unsaid = status, unsaid + 1
+            feeding["status"] = status
             await db.tasks.update_one({"_id": feeding["_id"]}, {"$set": {"status": status, "updated_at": now}},
                                       session=session)
     selection = await db.care_instruction_selections.find_one(scope, session=session) or {}
@@ -284,4 +283,3 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
             "subject_horse_ids": [horse_id], "location_id": None, "actor_user_id": actor_id, "occurred_at": now,
             "payload_snapshot": {"status": fields.get("status", moved["status"]),
                                  "given_task_id": (given or {}).get("id")}}, session=session)
-    return bool(steps or unsaid)
