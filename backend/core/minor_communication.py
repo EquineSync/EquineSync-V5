@@ -705,22 +705,28 @@ async def _profile_of(db: Any, *, barn_id: str, user_id: str) -> Optional[Dict[s
 async def _linked_to_a_guardian(db: Any, user_ids: List[str]) -> bool:
     """Whether any guardian link, in any status, names a student profile one of these people could be: the one their
     account names, one that names them, or a rider row's. A quick test before each person's profile is resolved, so
-    the many people with no link at all cost four reads in all."""
-    profile_ids = {str(row["student_profile_id"]) for row in await db.users.find(
-        {"id": {"$in": user_ids}}, {"_id": 0, "student_profile_id": 1}).to_list(len(user_ids))
-        if row.get("student_profile_id")}
-    profile_ids |= {str(row["id"]) for row in await db[STUDENT_PROFILE_COLLECTION].find(
-        {"$or": [{f: {"$in": user_ids}} for f in _STUDENT_USER_FIELDS]}, {"_id": 0, "id": 1}).to_list(None)
-        if row.get("id")}
-    riders = getattr(db, "riders", None)
+    the many people with no link at all cost four reads in all. Each collection is reached as _age_source reaches
+    one, so a store that has none of a kind (some test stores) simply has no such row."""
+    links = getattr(db, GUARDIAN_LINK_COLLECTION, None)
+    if links is None:
+        return False
+    profile_ids: set = set()
+    users, profiles, riders = (getattr(db, name, None) for name in ("users", STUDENT_PROFILE_COLLECTION, "riders"))
+    if users is not None:
+        profile_ids |= {str(row["student_profile_id"]) for row in await users.find(
+            {"id": {"$in": user_ids}}, {"_id": 0, "student_profile_id": 1}).to_list(len(user_ids))
+            if row.get("student_profile_id")}
+    if profiles is not None:
+        profile_ids |= {str(row["id"]) for row in await profiles.find(
+            {"$or": [{f: {"$in": user_ids}} for f in _STUDENT_USER_FIELDS]}, {"_id": 0, "id": 1}).to_list(None)
+            if row.get("id")}
     if riders is not None:
         profile_ids |= {str(row["student_profile_id"]) for row in await riders.find(
             {"$or": [{f: {"$in": user_ids}} for f in _RIDER_USER_FIELDS]}, {"_id": 0, "student_profile_id": 1}
         ).to_list(None) if row.get("student_profile_id")}
     if not profile_ids:
         return False
-    return await db[GUARDIAN_LINK_COLLECTION].find_one(
-        {"student_profile_id": {"$in": sorted(profile_ids)}}, {"_id": 1}) is not None
+    return await links.find_one({"student_profile_id": {"$in": sorted(profile_ids)}}, {"_id": 1}) is not None
 
 
 def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict[str, Any]], *,
