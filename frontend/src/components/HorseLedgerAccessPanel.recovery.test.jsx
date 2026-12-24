@@ -54,3 +54,18 @@ test("a recorded share keeps the reason typed for ending someone else's access",
   expect(await screen.findByTestId("ledger-revoke-reason")).toHaveValue("Exam finished");
   expect([...kept.values()].join()).not.toContain("Pre-purchase exam");
 });
+
+test("a row opened while a share is on its way stays open once the share is recorded", async () => {
+  let answer; const held = new Promise((resolve) => { answer = resolve; });
+  const reply = api.post.getMockImplementation();
+  api.post.mockImplementation((path, body) => (path.endsWith("/create") ? held.then(() => reply(path, body)) : reply(path, body)));
+  show(); await press("ledger-grant-open");
+  type("ledger-grant-target", "vet-1"); type("ledger-grant-purpose", "Pre-purchase exam");
+  await press("ledger-grant-review"); await press("ledger-grant-submit");
+  await waitFor(() => expect(api.post.mock.calls.some(([path]) => path.endsWith("/create"))).toBe(true));
+  fireEvent.click(screen.getByTestId("ledger-grant-revoke-g1"));
+  expect(screen.getByTestId("ledger-revoke-reason")).toBeInTheDocument();
+  answer(); await settle();
+  await waitFor(() => expect(screen.queryByTestId("ledger-grant-target")).toBeNull());   // the share was recorded and its form closed
+  expect(screen.getByTestId("ledger-revoke-reason")).toBeInTheDocument();
+});

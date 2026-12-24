@@ -148,6 +148,10 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   }, [approveFor, horseId]);
 
   const [listing, setListingDraft] = useState("");
+  // The other forms as the panel has them now: a share settles renders after it was pressed, and a row opened meanwhile
+  // must not be closed by the form the share was pressed in.
+  const others = useRef({});
+  others.current = { revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing };
   // Someone who only reads this list has no draft to keep, so the recovery check never runs for them and can't show as a fault.
   const editor = useCareEditor({ name: "access_ledger", subjectId: horseId, enabled: data?.people_shown === true,
     form: { grant: form, revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing },
@@ -157,8 +161,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     // it sent and the copy still holds what is typed in the others (FF-39-R001). FF-07-R009 (h): a recorded share leaves
     // no copy at all when nothing else is typed, so nothing refills the form and no kept copy can send it again.
     holdsInput: saved => grantTyped(saved.grant) || othersTyped(saved),
-    retainOnSuccess: (result, action) => action !== "create"
-      || othersTyped({ revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing }),
+    retainOnSuccess: (result, action) => action !== "create" || othersTyped(others.current),
     label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: (result, action) => {
       if (action === "create") { setForm(EMPTY_GRANT); setShowForm(false); }
       if (action === "revoke") { setRevokeFor(null); setRevokeReason(""); }
@@ -166,7 +169,8 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       if (action === "listing") setListingDraft("");
       if (action === "request_removal") { setRemoval(EMPTY_REMOVAL); setShowRemoval(false); }
       // "Finish transfer of care" sends this for its own row, which may not be the row whose form is open.
-      if (action === "approve_removal" && (result?.removal?.id || approveFor) === approveFor) { setApproveFor(null); setSuccessor(""); setImpact(null); setEndGrants([]); }
+      const open = others.current.approveFor;
+      if (action === "approve_removal" && (result?.removal?.id || open) === open) { setApproveFor(null); setSuccessor(""); setImpact(null); setEndGrants([]); }
       return load();
     }, onLock: () => { setData(null); setForbidden(true); } });
   const read = editor.read;
