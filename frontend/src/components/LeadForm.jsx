@@ -1,7 +1,7 @@
 // The website's demo request (FF-45-R004). Shown only when the server says the
 // form is on; the lead goes to the CRM and EquineSync keeps no lead record.
 import React, { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { api } from "../lib/api";
 
 const ROLE_LABELS = {
@@ -18,9 +18,15 @@ const ROLE_LABELS = {
 export const leadFormTiming = { minTokenAgeMs: 4000 };
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// The consent words below, and their version. New words need a new version, added to CONSENT_VERSIONS in
+// backend/routes/public_leads.py after the old ones, which stay: a page opened earlier still sends its own.
+export const CONSENT_VERSION = "1";
+export const CONSENT_WORDS = "EquineSync may contact me about a demo. See the privacy policy.";
+
 const EMPTY = { name: "", email: "", phone: "", barn_name: "", role: "", horse_count: "", message: "", consent: false, company_website: "" };
 
 export default function LeadForm() {
+  const { pathname } = useLocation();
   const [form, setForm] = useState(null);
   const [tokenAt, setTokenAt] = useState(0);
   const [values, setValues] = useState(EMPTY);
@@ -54,6 +60,8 @@ export default function LeadForm() {
         phone: values.phone || null, barn_name: values.barn_name || null, message: values.message || null,
         horse_count: values.horse_count === "" ? null : Number(values.horse_count),
         company_website: values.company_website || null,
+        // Only a server that lists the wordings accepts these two; an older one refuses any field it does not know.
+        ...(Array.isArray(form.consent_versions) ? { consent_version: CONSENT_VERSION, source_page: pathname } : {}),
       });
       setState("sent");
     } catch (err) {
@@ -69,6 +77,11 @@ export default function LeadForm() {
         } catch {
           setError("This form timed out. Please reload the page and send it again.");
         }
+        return;
+      }
+      if (err?.response?.data?.detail?.code === "consent_wording_changed") {
+        // Nothing was sent, and what was typed stays on the page.
+        setError("This form has changed since the page opened. Please reload the page and send it again.");
         return;
       }
       setError(err?.response?.status === 429 ? "Too many requests. Please try again later."
@@ -111,7 +124,7 @@ export default function LeadForm() {
         </div>
         <label className="flex items-start gap-2">
           <input type="checkbox" checked={values.consent} onChange={set("consent")} data-testid="lead-form-consent" />
-          <span>EquineSync may contact me about a demo. See the <Link to="/privacy" className="underline">privacy policy</Link>.</span>
+          <span data-testid="lead-form-consent-words">EquineSync may contact me about a demo. See the <Link to="/privacy" className="underline">privacy policy</Link>.</span>
         </label>
         {error && <p role="alert" className="text-equine-clay" data-testid="lead-form-error">{error}</p>}
         <button type="submit" className="btn-primary" disabled={state === "sending"} data-testid="lead-form-submit">

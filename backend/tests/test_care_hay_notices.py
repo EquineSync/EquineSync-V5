@@ -1,0 +1,165 @@
+"""The owner side is told once of each hay instruction saved (FF-08-R003), and a notice not written stays owed."""
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+from core import care_hay_notices as notices  # noqa: E402
+from core import care_item_instructions as ci  # noqa: E402
+from core import minor_communication  # noqa: E402
+from tests.test_care_hay_view import BARN, LEAD, _at, _fake, _instruction, _read  # noqa: E402
+
+VERSION = "bind-1-v1"
+_real_notify = notices._notify
+
+
+class _Rows:
+    """Owner records read with ``async for``, as core/turnout_approvals reads them; the shared fake's cursor can't."""
+    def __init__(self, rows):
+        self.rows = list(rows)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self.rows:
+            raise StopAsyncIteration
+        return self.rows.pop(0)
+
+
+def _setup(monkeypatch, *, owners=("owner-1",), minors=None, speaks=None, fail=()):
+    db = _fake()
+    _instruction(db, [(_at(days=1), _at(days=3))])
+    db.horses.rows[0].update(owner_id=owners[0], secondary_owner_ids=list(owners[1:]))
+    db.seed("users", [{"id": o, "role": "horse_owner"} for o in owners]
+            + [{"id": "trainer-owner", "role": "trainer"}, {"id": "parent-1", "role": "parent"}])
+    sent = []
+    db.owners.find = lambda query, projection=None: _Rows([])   # owners named on the horse itself, no owner records
+
+    async def resolve(db_, *, barn_id, user_ids):
+        return [{"user_id": m, "guardian_user_ids": g} for m, g in (minors or {}).items() if m in list(user_ids)]
+
+    async def speaks_for(db_, user, horse, barn_id):
+        return user["id"] in speaks if speaks is not None else True
+
+    async def notify(db_, user_ids, **notice):
+        written = [u for u in user_ids if u not in fail]
+        sent.extend((u, notice["event_id"], (notice["link"], notice["link_label"]), notice["title"], notice["summary"])
+                    for u in written)
+        return written
+    monkeypatch.setattr(minor_communication, "resolve_minor_recipients", resolve)
+    monkeypatch.setattr(ci, "speaks_for_horse", speaks_for)
+    monkeypatch.setattr(notices, "_notify", notify)
+    return db, sent
+
+
+def _owe(db, actor=LEAD):
+    asyncio.run(notices.owe(db, barn_id=BARN, version_id=VERSION, horse_id="horse-1",
+                            actor={**actor, "full_name": "Lee Lead"}))
+    return asyncio.run(notices.settle(db, barn_id=BARN, version_id=VERSION))
+
+
+def test_each_reader_is_told_once_what_it_is_and_was_who_set_it_and_when(monkeypatch):
+    db, sent = _setup(monkeypatch, owners=("owner-1", "trainer-owner"))
+    row = _owe(db)
+    assert row["state"] == "written" and row["told"] == ["owner-1", "trainer-owner"]
+    links = {who: link for who, _v, link, _t, _s in sent}
+    # The owner's own horse page shows no feed yet, so its label names the horse and promises no feed view.
+    assert links == {"owner-1": ("/owner/horses/horse-1", "Open Comet"),
+                     "trainer-owner": ("/horses/horse-1?tab=feed", "Open Feed")}
+    (_, version, _, title, summary) = sent[0]
+    assert (version, title) == (VERSION, "Hay Instruction Set")
+    assert summary == ("Lee Lead set Comet's morning hay on Dec 12. Before: no hay instruction. Now: 3.5 lb Orchard at "
+                       "6:30 AM, Dec 22 to Dec 24.")
+
+
+def test_who_and_when_survive_any_cut(monkeypatch):
+    db, sent = _setup(monkeypatch)
+    db.horses.rows[0]["name"] = "Northern Starlight Dancer of the Western Ridge"
+    db.care_instruction_versions.rows[0]["source"]["content"]["hay_type"] = "Orchard Grass and Alfalfa Mix, " * 4
+    asyncio.run(notices.owe(db, barn_id=BARN, version_id=VERSION, horse_id="horse-1",
+                            actor={**LEAD, "full_name": "Alexandra Montgomery-Whitfield"}))
+    asyncio.run(notices.settle(db, barn_id=BARN, version_id=VERSION))
+    summary = sent[0][4]
+    assert len(summary) <= 200 and summary.startswith(
+        "Alexandra Montgomery-Whitfield set Northern Starlight Dancer of the Western Ridge's morning hay on Dec 12.")
+
+
+def test_a_notice_the_writer_held_back_is_not_counted_as_told(monkeypatch):
+    db, _ = _setup(monkeypatch)
+    from core import in_app_notices
+
+    async def held(db_, query, update, upsert=False, **kwargs):
+        return in_app_notices._Result(held=True)
+    monkeypatch.setattr(notices, "_notify", _real_notify)
+    monkeypatch.setattr(in_app_notices, "update_one", held)
+    assert _owe(db)["state"] == "owed"
+
+
+def test_two_tries_at_once_never_turn_written_back_into_owed(monkeypatch):
+    db, _ = _setup(monkeypatch)
+    _owe(db)
+    db[notices.OWED].rows[0]["state"] = "written"
+    asyncio.run(notices._record(db, VERSION, people=["owner-1", "owner-9"], written={"owner-1"}))
+    assert db[notices.OWED].rows[0]["state"] == "written"
+
+
+def test_a_retry_writes_nothing_more(monkeypatch):
+    db, sent = _setup(monkeypatch)
+    _owe(db)
+    _owe(db)
+    asyncio.run(notices.settle_for_horse(db, barn_id=BARN, horse_id="horse-1"))
+    assert [who for who, *_ in sent] == ["owner-1"]
+    assert len(db[notices.OWED].rows) == 1
+
+
+def test_a_notice_not_written_stays_owed_and_the_next_read_writes_it(monkeypatch):
+    db, sent = _setup(monkeypatch, owners=("owner-1", "owner-2"), fail={"owner-2"})
+    row = _owe(db)
+    assert row["state"] == "owed" and row["told"] == ["owner-1"]
+    told = _read(db)["meals"][0]["scheduled"][0]["owner_side"]
+    assert told["state"] == "owed"   # the screen never says "told" before every notice is written
+    monkeypatch.setattr(notices, "_notify", _writes_all(sent))
+    told = _read(db)["meals"][0]["scheduled"][0]["owner_side"]
+    # Compared whole, so a read that never tried again fails here, on this check, and not on a missing field.
+    assert told == {"state": "told", "people": 2, "at": db[notices.OWED].rows[0].get("written_at")}
+    assert told["at"] is not None
+    assert [who for who, *_ in sent] == ["owner-1", "owner-2"]   # the one told before is not told again
+
+
+def _writes_all(sent):
+    async def notify(db_, user_ids, **notice):
+        sent.extend((u, notice["event_id"], (notice["link"], notice["link_label"]), notice["title"], notice["summary"])
+                    for u in user_ids)
+        return list(user_ids)
+    return notify
+
+
+def test_a_minor_owners_guardians_are_told_and_never_the_minor(monkeypatch):
+    db, sent = _setup(monkeypatch, owners=("minor-1",), minors={"minor-1": ["parent-1", "parent-gone"]},
+                      speaks={"parent-1", "minor-1"})
+    db.users.rows.append({"id": "parent-gone", "role": "parent"})
+    _owe(db)
+    assert [who for who, *_ in sent] == ["parent-1"]   # a guardian whose link no longer stands is not told either
+
+
+def test_the_person_who_set_it_is_not_told_and_another_barn_owes_nothing(monkeypatch):
+    db, sent = _setup(monkeypatch, owners=("owner-1",))
+    row = _owe(db, actor={"id": "owner-1"})
+    assert row["state"] == "written" and row["told"] == [] and sent == []
+    assert asyncio.run(notices.settle(db, barn_id="other-barn", version_id=VERSION)) is None
+
+
+@pytest.mark.parametrize("state", ["owed", "written"])
+def test_how_many_were_told_and_never_whether_they_read_it(monkeypatch, state):
+    db, _ = _setup(monkeypatch)
+    db.seed(notices.OWED, [{"_id": VERSION, "id": VERSION, "barn_id": BARN, "horse_id": "horse-1", "state": state,
+                            "told": ["owner-1"], "written_at": "2026-12-12T00:00:00Z"}])
+    assert set(asyncio.run(notices.told(db, barn_id=BARN, version_ids=[VERSION]))[VERSION]) == {"state", "people", "at"}

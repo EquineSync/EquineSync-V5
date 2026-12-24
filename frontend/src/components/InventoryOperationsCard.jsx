@@ -395,7 +395,7 @@ export default function InventoryOperationsCard({ items: pageItems = [], onStock
   const items = stock.length ? stock : pageItems.map((i) => ({ id: i.id, name: i.name, unit: i.unit }));
   return (
     <Card hover={false} className="mb-6" data-testid="inventory-operations">
-      <div className="label-eyebrow-muted mb-3">Stock records</div>
+      <div className="label-eyebrow-muted mb-3">Stock Records</div>
       {(caps.usage || caps.expiry) && <Items items={stock} caps={caps} reload={reload} />}
       {caps.purchasing && caps.can_designate && <Purchasers />}
       {caps.purchasing && <PurchaseOrders items={items} caps={caps} orders={orders} vendors={vendors} reload={reload} />}

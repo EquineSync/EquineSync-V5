@@ -3,53 +3,20 @@
 // from lib/roleShowcaseContent.js. A role with no page yet sends the reader to
 // the landing page's role switcher, opened on that role; an unknown role goes
 // to the top of the landing page.
+//
+// Lilac air, like the rest of the public site (founder, 14 Dec 2026, and 20 Dec
+// 2026 for these pages): the site's own header and footer, a lavender-to-frost
+// opening band, light sections, and charcoal words on every lilac or lavender
+// ground. No navy blocks.
 import React, { useEffect, useLayoutEffect } from "react";
 import { Link, Navigate, useParams } from "react-router-dom";
 import { ArrowRight, Check } from "lucide-react";
-import { Logo } from "../components/Logo";
 import { ROLES, ROLE_ORDER, roleById } from "../lib/roleShowcaseContent";
 import { RoleCapture, RoleRow, SyncLine } from "../components/landing/RoleShowcase";
+import { BUTTON_OUTLINE, BUTTON_PRIMARY } from "../lib/siteButtons";
+import { SiteFooter, SiteHeader } from "./Landing";
 
-const EYEBROW_DARK = "text-sm tracking-[0.06em] uppercase text-equine-lavenderSoft font-medium mb-4";
-const EYEBROW_LIGHT = "text-sm tracking-[0.06em] uppercase text-equine-navy font-semibold mb-4";
-
-function RoleHeader() {
-  return (
-    <header
-      className="px-5 md:px-12 py-4 md:py-6 flex items-center justify-between gap-3 max-w-7xl mx-auto"
-      style={{ paddingTop: "max(1rem, env(safe-area-inset-top))" }}
-    >
-      <div className="min-w-0">
-        <span className="hidden min-[360px]:block md:hidden">
-          <Logo onNavy size={34} wordmarkSize={16} withTagline={false} />
-        </span>
-        <span className="min-[360px]:hidden">
-          <Logo onNavy size={36} withText={false} />
-        </span>
-        <span className="hidden md:block">
-          <Logo onNavy size={44} wordmarkSize={22} withTagline={false} />
-        </span>
-      </div>
-      <nav className="flex items-center gap-3.5 md:gap-6 shrink-0 pl-3 md:pl-0" aria-label="Main">
-        <Link to="/#for-your-role" className="hidden lg:inline text-sm tracking-wide text-white/70 hover:text-white transition-colors">
-          All roles
-        </Link>
-        <Link to="/pricing" className="hidden sm:inline text-sm tracking-wide text-white/70 hover:text-white transition-colors">
-          Pricing
-        </Link>
-        <Link to="/login" className="text-sm tracking-wide text-white/70 hover:text-white transition-colors whitespace-nowrap">
-          Sign in
-        </Link>
-        <Link
-          to="/enroll"
-          className="bg-equine-lavenderSoft text-equine-navyDeep hover:bg-white transition-colors px-3.5 md:px-5 py-1.5 md:py-2 text-sm md:text-base tracking-wide font-medium rounded-full whitespace-nowrap"
-        >
-          Join EquineSync
-        </Link>
-      </nav>
-    </header>
-  );
-}
+const EYEBROW = "text-sm tracking-[0.04em] text-equine-charcoal font-semibold mb-4";
 
 const SWITCHER = { pathname: "/", hash: "#for-your-role" };
 
@@ -66,7 +33,7 @@ function OtherRoles({ current }) {
           <li key={id}>
             <Link
               to={role.path}
-              className="tap-44 inline-flex items-center rounded-full border border-white/20 px-5 text-base tracking-wide text-white/80 hover:text-white hover:border-equine-lavenderSoft/60 transition-colors"
+              className="tap-44 inline-flex items-center rounded-full border border-equine-field bg-white px-5 text-base font-medium text-equine-charcoal hover:bg-equine-lilacMist transition-colors"
             >
               {role.who}
             </Link>
@@ -100,36 +67,28 @@ export default function RolePage() {
   const othersTitle = page.othersTitle || ["Everyone who cares for a horse ", "sees their part", "."];
 
   return (
-    <div className="min-h-screen w-full bg-equine-navyDeep text-white font-sans" data-testid={`role-page-${role.id}`}>
-      <RoleHeader />
+    <div className="es-light min-h-screen w-full bg-equine-frost text-equine-ink font-sans" data-testid={`role-page-${role.id}`}>
+      <SiteHeader />
 
       <main>
-        {/* Lighter at the top, the page's own navy at the foot, so the hero
-            runs into the functions below with no seam. */}
-        <section className="relative overflow-hidden bg-gradient-to-b from-equine-navy to-equine-navyDeep">
-          <div className="max-w-7xl mx-auto px-6 md:px-12 pt-10 pb-16 md:pt-14 md:pb-20">
+        {/* The other pages' opening band (PageIntro), with the role's capture beside the words. */}
+        <section className="bg-gradient-to-b from-equine-lavender via-equine-lilacMist to-equine-frost">
+          <div className="max-w-7xl mx-auto px-6 md:px-12 pt-12 md:pt-16 pb-16 md:pb-20">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-12 items-center">
               <div className="lg:col-span-6">
-                <div className={EYEBROW_DARK}>{page.eyebrow}</div>
-                <h1 className="es-hero text-5xl md:text-6xl leading-[1.04] text-white">
+                <div className={EYEBROW}>{page.eyebrow}</div>
+                <h1 className="es-hero text-5xl md:text-6xl leading-[1.04] text-equine-charcoal">
                   {page.title[0]}
                   <em className="es-hero-accent">{page.title[1]}</em>
                   {page.title[2]}
                 </h1>
-                <p className="mt-7 text-lg leading-relaxed text-white/75 max-w-xl">{page.body}</p>
+                <p className="mt-7 text-lg leading-relaxed text-equine-charcoal max-w-xl">{page.body}</p>
                 <div className="mt-9 flex flex-wrap items-center gap-4">
-                  <Link
-                    to={role.signup}
-                    className="group bg-white text-equine-navyDeep hover:bg-equine-lavenderSoft transition-all px-8 py-4 text-base tracking-wide font-medium rounded-full inline-flex items-center gap-2"
-                    data-testid="role-page-join"
-                  >
+                  <Link to={role.signup} className={`${BUTTON_PRIMARY} px-8 py-4 text-base`} data-testid="role-page-join">
                     {role.join}
                     <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" aria-hidden="true" />
                   </Link>
-                  <Link
-                    to="/pricing"
-                    className="text-base tracking-wide text-white hover:text-equine-lavenderSoft transition-colors px-6 py-4 rounded-full border border-white/25 hover:border-equine-lavenderSoft/60"
-                  >
+                  <Link to="/pricing" className={`${BUTTON_OUTLINE} px-6 py-4 text-base`}>
                     See pricing
                   </Link>
                 </div>
@@ -141,7 +100,7 @@ export default function RolePage() {
           </div>
         </section>
 
-        <section className="border-b border-white/10" data-testid="role-page-functions">
+        <section className="bg-equine-frost border-b border-equine-hairline" data-testid="role-page-functions">
           <div className="max-w-7xl mx-auto px-6 md:px-12 pb-20 md:pb-24">
             <div className="flex items-center gap-4 mb-14">
               <SyncLine className="max-w-[160px]" />
@@ -152,20 +111,20 @@ export default function RolePage() {
           </div>
         </section>
 
-        <section className="border-b border-equine-hairline bg-equine-tertiary text-equine-ink" data-testid="role-page-more">
+        <section className="border-b border-equine-hairline bg-equine-lilacMist text-equine-charcoal" data-testid="role-page-more">
           <div className="max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-24">
             <div className="max-w-3xl mb-12">
-              <div className={EYEBROW_LIGHT}>{role.who}</div>
-              <h2 className="es-hero text-4xl md:text-5xl text-equine-ink">{page.more.title}</h2>
+              <div className={EYEBROW}>{role.who}</div>
+              <h2 className="es-hero text-4xl md:text-5xl text-equine-charcoal">{page.more.title}</h2>
             </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
               {page.more.groups.map((group) => (
                 <div key={group.title} className="rounded-2xl border border-equine-hairline bg-white p-6">
-                  <h3 className="font-display text-xl leading-snug text-equine-ink">{group.title}</h3>
-                  <ul className="mt-4 space-y-2.5 text-base leading-relaxed text-equine-inkMuted">
+                  <h3 className="font-display text-xl leading-snug text-equine-charcoal">{group.title}</h3>
+                  <ul className="mt-4 space-y-2.5 text-base leading-relaxed text-equine-charcoal">
                     {group.points.map((point) => (
                       <li key={point} className="flex items-start gap-2">
-                        <Check className="w-3.5 h-3.5 mt-1 text-equine-navy flex-shrink-0" aria-hidden="true" />
+                        <Check className="w-3.5 h-3.5 mt-1 text-equine-deepIce flex-shrink-0" aria-hidden="true" />
                         <span>{point}</span>
                       </li>
                     ))}
@@ -176,12 +135,12 @@ export default function RolePage() {
           </div>
         </section>
 
-        <section className="bg-equine-navyDeep">
+        <section className="bg-equine-frost text-equine-charcoal">
           <div className="max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-24">
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 items-end">
               <div className="lg:col-span-7">
-                <div className={EYEBROW_DARK}>Everyone around the horse</div>
-                <h2 className="es-hero text-4xl md:text-5xl text-white">
+                <div className={EYEBROW}>Everyone around the horse</div>
+                <h2 className="es-hero text-4xl md:text-5xl text-equine-charcoal">
                   {othersTitle[0]}
                   <em className="es-hero-accent">{othersTitle[1]}</em>
                   {othersTitle[2]}
@@ -191,10 +150,7 @@ export default function RolePage() {
                 </div>
               </div>
               <div className="lg:col-span-5 lg:text-right">
-                <Link
-                  to={role.signup}
-                  className="group inline-flex items-center gap-2 rounded-full bg-equine-lavenderSoft px-8 py-4 text-base font-medium tracking-wide text-equine-navyDeep hover:bg-white transition-colors"
-                >
+                <Link to={role.signup} className={`${BUTTON_PRIMARY} px-8 py-4 text-base`}>
                   {role.join}
                   <ArrowRight className="w-4 h-4 group-hover:translate-x-0.5 transition-transform" aria-hidden="true" />
                 </Link>
@@ -204,20 +160,7 @@ export default function RolePage() {
         </section>
       </main>
 
-      <footer className="border-t border-white/10 py-10 px-6 md:px-12">
-        <div className="max-w-7xl mx-auto mb-8 flex justify-center">
-          <Logo onNavy variant="stacked" align="center" size={120} wordmarkSize={30} taglineSize={15} linkTo={null} />
-        </div>
-        <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-sm tracking-wide text-white/65">
-          <div>© EquineSync · Built by horse owners and equestrians for the people and facilities who care for horses</div>
-          <div className="flex gap-6">
-            <Link to="/" className="hover:text-white transition-colors">Home</Link>
-            <Link to="/login" className="hover:text-white transition-colors">Sign in</Link>
-            <Link to="/privacy" className="hover:text-white transition-colors">Privacy</Link>
-            <Link to="/terms" className="hover:text-white transition-colors">Terms</Link>
-          </div>
-        </div>
-      </footer>
+      <SiteFooter />
     </div>
   );
 }
