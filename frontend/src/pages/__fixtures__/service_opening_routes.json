@@ -1,0 +1,196 @@
+{
+  "responses": {
+    "bad_dates": {
+      "detail": "desired_end must not be before desired_start",
+      "status": 422
+    },
+    "detail": {
+      "barn_id": "so-barn",
+      "capacity": 1,
+      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_by": "so-manager",
+      "id": "sopen_contract",
+      "label": "Stall row B",
+      "others": [],
+      "places_free": 1,
+      "places_held": 0,
+      "queue": [
+        {
+          "acceptance": null,
+          "contact_email": "inquiry@example.invalid",
+          "contact_name": "Synthetic Full Inquiry",
+          "created_at": "2026-12-24T10:00:00+00:00",
+          "desired_end": "2030-08-01",
+          "desired_start": "2030-05-01",
+          "history": [
+            {
+              "at": "2026-12-24T10:00:00+00:00",
+              "by": "so-manager",
+              "event": "recorded"
+            }
+          ],
+          "horse_id": "so-h1",
+          "id": "sint_full",
+          "needs": "A quiet stall near the arena",
+          "offer": null,
+          "offer_seconds_left": null,
+          "opening_id": "sopen_contract",
+          "priority": "high",
+          "rider_id": "so-r-adult",
+          "state": "waiting",
+          "user_id": null
+        },
+        {
+          "acceptance": null,
+          "contact_email": null,
+          "contact_name": "Synthetic Name Only",
+          "created_at": "2026-12-24T10:00:00+00:00",
+          "desired_end": null,
+          "desired_start": null,
+          "history": [
+            {
+              "at": "2026-12-24T10:00:00+00:00",
+              "by": "so-manager",
+              "event": "recorded"
+            }
+          ],
+          "horse_id": null,
+          "id": "sint_name",
+          "needs": null,
+          "offer": null,
+          "offer_seconds_left": null,
+          "opening_id": "sopen_contract",
+          "priority": "normal",
+          "rider_id": null,
+          "state": "waiting",
+          "user_id": null
+        }
+      ],
+      "service": "board",
+      "starts_on": null,
+      "status": "open"
+    },
+    "detail_empty": {
+      "barn_id": "so-barn",
+      "capacity": 1,
+      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_by": "so-manager",
+      "id": "sopen_contract",
+      "label": "Stall row B",
+      "others": [],
+      "places_free": 1,
+      "places_held": 0,
+      "queue": [],
+      "service": "board",
+      "starts_on": null,
+      "status": "open"
+    },
+    "horses": [
+      {
+        "barn_id": "so-barn",
+        "id": "so-h1",
+        "name": "Bella"
+      }
+    ],
+    "interest": {
+      "acceptance": null,
+      "contact_email": "inquiry@example.invalid",
+      "contact_name": "Synthetic Full Inquiry",
+      "created_at": "2026-12-24T10:00:00+00:00",
+      "desired_end": "2030-08-01",
+      "desired_start": "2030-05-01",
+      "history": [
+        {
+          "at": "2026-12-24T10:00:00+00:00",
+          "by": "so-manager",
+          "event": "recorded"
+        }
+      ],
+      "horse_id": "so-h1",
+      "id": "sint_full",
+      "needs": "A quiet stall near the arena",
+      "offer": null,
+      "offer_seconds_left": null,
+      "opening_id": "sopen_contract",
+      "priority": "high",
+      "rider_id": "so-r-adult",
+      "state": "waiting",
+      "user_id": null
+    },
+    "interest_name_only": {
+      "acceptance": null,
+      "contact_email": null,
+      "contact_name": "Synthetic Name Only",
+      "created_at": "2026-12-24T10:00:00+00:00",
+      "desired_end": null,
+      "desired_start": null,
+      "history": [
+        {
+          "at": "2026-12-24T10:00:00+00:00",
+          "by": "so-manager",
+          "event": "recorded"
+        }
+      ],
+      "horse_id": null,
+      "id": "sint_name",
+      "needs": null,
+      "offer": null,
+      "offer_seconds_left": null,
+      "opening_id": "sopen_contract",
+      "priority": "normal",
+      "rider_id": null,
+      "state": "waiting",
+      "user_id": null
+    },
+    "list": {
+      "items": [
+        {
+          "barn_id": "so-barn",
+          "capacity": 1,
+          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_by": "so-manager",
+          "id": "sopen_contract",
+          "label": "Stall row B",
+          "others": [],
+          "places_free": 1,
+          "places_held": 0,
+          "queue": [],
+          "service": "board",
+          "starts_on": null,
+          "status": "open"
+        }
+      ]
+    },
+    "riders": [
+      {
+        "barn_id": "so-barn",
+        "full_name": "Synthetic Rider",
+        "id": "so-r-adult",
+        "minor_status": "adult",
+        "needs_age": false
+      },
+      {
+        "age": 15,
+        "barn_id": "so-barn",
+        "id": "so-r-age15",
+        "needs_age": false
+      }
+    ]
+  },
+  "sent": {
+    "full": {
+      "contact_email": "inquiry@example.invalid",
+      "contact_name": "Synthetic Full Inquiry",
+      "desired_end": "2030-08-01",
+      "desired_start": "2030-05-01",
+      "horse_id": "so-h1",
+      "needs": "A quiet stall near the arena",
+      "priority": "high",
+      "rider_id": "so-r-adult"
+    },
+    "name_only": {
+      "contact_name": "Synthetic Name Only",
+      "priority": "normal"
+    }
+  }
+}
