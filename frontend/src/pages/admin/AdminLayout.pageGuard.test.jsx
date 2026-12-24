@@ -35,7 +35,7 @@ test("a portal page that throws leaves the portal's menu and top bar, and anothe
   });
   const content = within(screen.getByTestId("admin-content"));
   expect(content.getByRole("alert")).toHaveTextContent("This page could not be shown. Try again, or open another page from the menu.");
-  expect(content.queryByText(/synthetic/i)).not.toBeInTheDocument();
+  expect(content.getByTestId("page-problem").textContent).toBe("This page could not be shown. Try again, or open another page from the menu.Try again");
   expect(screen.getByTestId("platform-sidebar")).toBeInTheDocument();
   expect(screen.getByTestId("platform-topbar")).toBeInTheDocument();
   expect(caught).toHaveLength(1);

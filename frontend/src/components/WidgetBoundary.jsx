@@ -10,6 +10,8 @@ import ReadProblem from "./ReadProblem";
 //   again, and the widget stays out until a new answer arrives. The answer that threw is remembered, so only a newer
 //   one is drawn: the same answer is never drawn into the same throw again. `retrying` makes Try again wait.
 //   `onRetry` and `resetKey` are given together: without a `resetKey`, no new answer could bring the widget back.
+// - A whole page (PageBoundary, `resetKey` alone): a new key, such as the next page's address, draws it again, and Try
+//   again mounts it afresh, as for a card with its own read.
 // - Never silent: logged here with the widget's name, and React's root onCaughtError (index.js) records every error a
 //   boundary catches in analytics and sends it to Sentry when Sentry is on. `onCaught` tells the page, with the
 //   answer that threw, so it can end what depended on the widget.

@@ -28,7 +28,11 @@ function Filtered() {
   const [params, setParams] = useSearchParams();
   return <div><input aria-label="Note" /><button onClick={() => setParams({ view: "week" })}>Week</button><output data-testid="view">{params.get("view") || "day"}</output></div>;
 }
-function Back() { const navigate = useNavigate(); return <button onClick={() => navigate(-1)}>Browser back</button>; }
+function Back() {
+  const navigate = useNavigate();
+  return <><button onClick={() => navigate(-1)}>Browser back</button>
+    <button onClick={() => navigate("/horses?from=redirect", { replace: true })}>Redirect here</button></>;
+}
 
 const show = (path = "/horses") => render(
   <MemoryRouter initialEntries={[path]}>
@@ -89,6 +93,15 @@ test("another page opens from the menu, and going back draws the first page afre
   expect(mounts).toBe(1);
   fireEvent.click(screen.getByRole("button", { name: "Browser back" }));
   expect(await screen.findByTestId("payment-page")).toBeInTheDocument();
+  expect(mounts).toBe(2);
+});
+
+test("a redirect to the same page clears the notice and draws the page afresh", async () => {
+  show(); await settle();
+  breakPage();
+  fireEvent.click(screen.getByRole("button", { name: "Redirect here" }));
+  expect(await screen.findByTestId("payment-page")).toBeInTheDocument();
+  expect(screen.queryByTestId("page-problem")).not.toBeInTheDocument();
   expect(mounts).toBe(2);
 });
 
