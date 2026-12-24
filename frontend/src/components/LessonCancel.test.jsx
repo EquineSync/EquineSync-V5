@@ -28,10 +28,30 @@ test("nothing is sent until the person has seen the rule and confirmed", async (
   expect(screen.queryByTestId("lesson-cancel-late")).not.toBeInTheDocument();
 });
 
-test("the words never mention a credit, a charge or a fee", async () => {
+test("a lesson whose late cancel uses nothing never mentions a credit, a charge or a fee", async () => {
   show(lesson(2));
   await open();
   expect(document.body.textContent).not.toMatch(/credit|charge|fee|refund/i);
+  expect(screen.queryByTestId("lesson-cancel-uses")).not.toBeInTheDocument();
+});
+
+test("FF-14-R007 where a late cancel uses what the lesson would have, the family is told before they confirm", async () => {
+  show(lesson(2, { late_cancel_counts: true }));
+  await open();
+  expect(screen.getByTestId("lesson-cancel-uses")).toHaveTextContent(
+    "If this lesson would use a lesson from your agreement or a package credit, a late cancel uses it too. Your trainer can give it back.");
+  expect(document.body.textContent).not.toMatch(/charge|fee|refund/i);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["a value that isn't true", { late_cancel_counts: "true" }],
+  ["a group lesson", { late_cancel_counts: true, group_cancel_policy: "direct" }],
+])("FF-14-R007 %s says nothing about a credit", async (_name, extra) => {
+  show(lesson(2, extra));
+  await open();
+  expect(screen.queryByTestId("lesson-cancel-uses")).not.toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/credit/i);
 });
 
 test("inside 24 hours it says so before they confirm", async () => {

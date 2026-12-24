@@ -101,7 +101,7 @@ def with_offset(value, zone):
 
 
 async def family_lessons(db, user, rows):
-    from core import lesson_openings, lesson_group_vacancies as vacancies
+    from core import lesson_openings, lesson_group_vacancies as vacancies, package_late_cancel
     groups_visible = lesson_openings._group_on()
     group_rules = vacancies.available()
     rows = [row for row in rows if not row.get('deleted_at')]
@@ -112,6 +112,8 @@ async def family_lessons(db, user, rows):
             | ({'group': True} if groups_visible and vacancies.is_group(row) else {})
             | ({'group_cancel_policy': 'waitlist' if row.get('group_waitlist_entry_id') else 'direct'}
                if group_rules and vacancies.is_group(row) else {})
+            # FF-14-R007-b: a late cancel of this lesson uses what the lesson would have used, so the family is told.
+            | ({'late_cancel_counts': True} if package_late_cancel.counts(row) else {})
             | dict(zip(('location_name', 'location_source'), lesson_arena.location(row, arenas, row.get('location_name'))))
             | {'start_time': with_offset(row.get('start_time'), zone), 'status': family_status(row), 'completed': bool(row.get('completed')),
                # FF-15-R010 slice 4 (lead, 3 Nov): the booking state (a stop shows "stopped", never why) and attendance.

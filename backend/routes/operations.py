@@ -2215,9 +2215,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core import lesson_allowance as allowance
         from core import lesson_coverage_safety as coverage
         from core.finance_editor_commands import assert_source_record
+        from core import package_late_cancel as late_credit
         initial = await db.lessons.find_one(await _session_scope(user, lesson_id), {"_id": 0})
-        # Off, only a lesson with a unit used, or a return to answer again, reaches the route (as if it weren't there).
-        if not allowance.on() and not any((initial or {}).get(field) for field in ("allowance_use_id", "allowance_returned_use_id")):
+        # Off, only a lesson with a unit or a package credit used, or a return to answer again, reaches the route (as if
+        # it weren't there).
+        if not allowance.on() and not any((initial or {}).get(field) for field in ("allowance_use_id", "allowance_returned_use_id")) \
+                and not late_credit.ever_used(initial):
             raise HTTPException(404, "Not found")
         if not initial:
             raise HTTPException(404, "Lesson not found")
@@ -2230,6 +2233,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
         async def recorded(existing, session=None) -> bool:
             """Whether this request is the return already recorded on the lesson (same id, actor and note)."""
+            if late_credit.recorded(existing, body.request_id, user["id"], note):
+                return True
             if not existing.get("allowance_returned_use_id"):
                 return False
             prior = await db[allowance.COLLECTION].find_one(barn_filter(user, {
@@ -2247,6 +2252,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if await recorded(initial):
             return clean(initial)
 
+        async def credit_back(existing, scope, session):
+            """FF-14-R007-b: the package credit a family's late cancel used goes back (core/package_late_cancel)."""
+            fields = await late_credit.return_credit(db, user, existing, trainer_id=trainer_id, request_id=body.request_id,
+                                                     note=note, at=now, session=session)
+            changed = await db.lessons.update_one({**scope, "package_allocation_state": late_credit.USED, "cancel_late": True,
+                "package_credit_event_id": existing["package_credit_event_id"],
+                "updated_at": existing["updated_at"] if "updated_at" in existing else {"$exists": False}},
+                proven_update({"$set": {**fields, "updated_at": now}}), session=session)
+            if changed.matched_count != 1:
+                raise HTTPException(409, "This session changed. Review the current record before another action.")
+            metadata = {"trainer_package_purchase_id": existing["package_credit_purchase_id"],
+                        "package_credit_event_id": existing["package_credit_event_id"], "trainer_id": trainer_id}
+            await db.lesson_training_events.insert_one({"id": new_id(), "barn_id": user.get("barn_id") or "primary",
+                "collection": "lessons", "record_id": lesson_id, "event_type": "lesson.package_credit_returned",
+                "metadata": {**metadata, "rider_id": existing.get("rider_id")}, "created_at": now,
+                "created_by_user_id": user["id"]}, session=session)
+            return await db.lessons.find_one(scope, {"_id": 0}, session=session), ("lesson.package_credit_returned", metadata)
+
         async def apply(session):
             scope = await _session_scope(user, lesson_id)
             existing = await db.lessons.find_one(scope, {"_id": 0}, session=session)
@@ -2258,11 +2281,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if await recorded(existing, session):
                 return existing, None  # a retry of the return that was recorded: nothing written
             cancelled = bool(existing.get("cancelled") or existing.get("status") == "cancelled")
-            if not (cancelled and existing.get("cancel_late") is True and existing.get("allowance_state") == "used"
-                    and existing.get("allowance_use_id")):
+            unit = (cancelled and existing.get("cancel_late") is True and existing.get("allowance_state") == "used"
+                    and bool(existing.get("allowance_use_id")))
+            if not unit and not late_credit.returnable(existing):
                 raise HTTPException(409, not_returnable)
             assert_source_record("lessons", existing)
             await coverage.bind_authority(db, user, existing, session, check_safety=False)
+            if not unit:
+                return await credit_back(existing, scope, session)
             use_id = existing["allowance_use_id"]
             if not await allowance.return_use(db, user, existing, kind="late_cancel", reason="trainer_returned", at=now,
                                               session=session, request_id=body.request_id, note=note):
@@ -2277,13 +2303,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "collection": "lessons", "record_id": lesson_id, "event_type": "lesson.allowance_returned",
                 "metadata": {"allowance_use_id": use_id, "rider_id": existing.get("rider_id"), "trainer_id": trainer_id},
                 "created_at": now, "created_by_user_id": user["id"]}, session=session)
-            return await db.lessons.find_one(scope, {"_id": 0}, session=session), use_id
+            return await db.lessons.find_one(scope, {"_id": 0}, session=session), (
+                "lesson.allowance_returned", {"allowance_use_id": use_id, "trainer_id": trainer_id})
 
-        result, use_id = await coverage.transaction(db, user, trainer_id, apply)
-        if use_id is not None:
-            await audit.record(action="lesson.allowance_returned", user=user, request=request, resource_type="lesson",
-                               resource_id=lesson_id, outcome="success", status_code=200,
-                               metadata={"allowance_use_id": use_id, "trainer_id": trainer_id})
+        result, done = await coverage.transaction(db, user, trainer_id, apply)
+        if done is not None:
+            action, metadata = done
+            await audit.record(action=action, user=user, request=request, resource_type="lesson",
+                               resource_id=lesson_id, outcome="success", status_code=200, metadata=metadata)
         return clean(result)
 
     @router.get("/calendar-import/trainer-options")

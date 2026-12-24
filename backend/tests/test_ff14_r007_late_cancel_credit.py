@@ -1,0 +1,177 @@
+"""FF-14-R007-b part 1 (EX5, TR-8): a family's late cancel of a lesson uses a package credit when no agreement unit
+covers it, as the completed lesson would have, and the trainer can return the credit. With allowance_counting and
+packages both on. The fixture is test_ff14_r002_allowance_counting's: the real app on a real database."""
+from __future__ import annotations
+
+from uuid import uuid4
+
+import pytest
+
+from test_ff14_r002_allowance_counting import FAMILY_ON, _family_cancel, _soon, ctx, ok, refused, state  # noqa: F401
+
+ON = FAMILY_ON + ",packages"
+PACKAGE_FIELDS = ("package_credit_purchase_id", "package_credit_event_id", "package_allocation_state",
+                  "package_allocation_reason", "lesson_credits_remaining", "package_return")
+
+
+@pytest.fixture
+def on(ctx, monkeypatch):  # noqa: F811 (the shared fixture)
+    monkeypatch.setenv("TRAINING_FEATURES", ON)
+    return ctx
+
+
+def purchase(c, purchase_id):
+    return c.db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
+
+
+def give_back(c, lesson, request_id=None, reason="Family emergency", role="trainer"):
+    return c.call("POST", f"/lessons/{lesson}/allowance-return",
+                  {"request_id": request_id or "return-" + uuid4().hex, "reason": reason}, role=role)
+
+
+def family_row(c, lesson):
+    rows = [row for row in ok(c.call("GET", "/my-lessons", role="rider"))["lessons"] if row["id"] == lesson]
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def test_a_late_cancel_with_no_unit_uses_one_package_credit(on):
+    c = on
+    package = c.package(credits=2)
+    late, other = c.lesson(_soon(3)), c.lesson(_soon(4))
+    request = {"request_id": "cancel-" + uuid4().hex}
+    view = ok(c.call("POST", f"/my-lessons/{late}/cancel", request, role="rider"))
+    assert view["late"] is True and not set(PACKAGE_FIELDS) & set(view)
+    row = purchase(c, package)
+    event, = row["lesson_credit_events"]
+    assert (row["lesson_credits_remaining"], row["status"]) == (1, "active")
+    assert (event["lesson_id"], event["kind"], event["restored"]) == (late, "late_cancel", False)
+    assert isinstance(event["cancelled_at"], str) and event["completed_at"] == event["cancelled_at"]
+    stored = c.stored(late)
+    assert (stored["package_credit_purchase_id"], stored["package_credit_event_id"], stored["package_allocation_state"],
+            stored["lesson_credits_remaining"]) == (package, event["id"], "late_cancel", 1)
+    cancelled, = c.db.lesson_training_events.find({"record_id": late, "event_type": "lesson.cancelled"}, {"_id": 0})
+    assert (cancelled["metadata"]["trainer_package_purchase_id"], cancelled["metadata"]["package_credit_event_id"]) == (
+        package, event["id"])
+    assert not set(PACKAGE_FIELDS) & set(family_row(c, late))
+    # The same request again writes nothing, and the cancelled lesson can't be completed into a second credit.
+    ok(c.call("POST", f"/my-lessons/{late}/cancel", request, role="rider"))
+    completed = c.complete(late)
+    assert completed.status_code == 409 and "Cancelled lessons" in completed.text
+    assert purchase(c, package)["lesson_credit_events"] == row["lesson_credit_events"]
+    ok(_family_cancel(c, other))
+    row = purchase(c, package)
+    assert (row["lesson_credits_remaining"], row["status"], len(row["lesson_credit_events"])) == (0, "depleted", 2)
+
+
+def test_an_agreement_unit_covers_a_late_cancel_before_a_package_credit(on):
+    c = on
+    c.agreement(count=1, period="contract_term", start="2026-01-01", through="2099-12-31")
+    package = c.package(credits=2)
+    first, second = c.lesson(_soon(3)), c.lesson(_soon(4))
+    ok(_family_cancel(c, first))
+    assert state(c, first) == "used" and purchase(c, package)["lesson_credit_events"] == []
+    assert not set(PACKAGE_FIELDS) & set(c.stored(first))
+    ok(_family_cancel(c, second))
+    assert state(c, second) == "none_left" and c.stored(second)["package_allocation_state"] == "late_cancel"
+    assert purchase(c, package)["lesson_credits_remaining"] == 1
+
+
+def test_an_early_cancel_and_a_trainers_cancel_use_no_credit(on):
+    c = on
+    package = c.package(credits=2)
+    before = purchase(c, package)
+    early, trainer_cancelled = c.lesson(_soon(72)), c.lesson(_soon(3))
+    assert ok(_family_cancel(c, early))["late"] is False
+    ok(c.call("POST", f"/lessons/{trainer_cancelled}/cancel", {"reason": "Trainer unwell"}))
+    assert purchase(c, package) == before
+    assert not set(PACKAGE_FIELDS) & (set(c.stored(early)) | set(c.stored(trainer_cancelled)))
+
+
+@pytest.mark.parametrize("features", [FAMILY_ON, "lessons,lesson_notices,client_cancel,packages"],
+                         ids=["packages_off", "allowance_counting_off"])
+def test_without_both_switches_a_late_cancel_uses_no_credit(ctx, monkeypatch, features):  # noqa: F811
+    monkeypatch.setenv("TRAINING_FEATURES", features)
+    package = ctx.package(credits=2)
+    before = purchase(ctx, package)
+    late = ctx.lesson(_soon(3))
+    assert "late_cancel_counts" not in family_row(ctx, late)
+    assert ok(_family_cancel(ctx, late))["late"] is True
+    assert purchase(ctx, package) == before and not set(PACKAGE_FIELDS) & set(ctx.stored(late))
+
+
+def test_the_family_is_told_before_a_cancel_that_counts(on):
+    lesson = on.lesson(_soon(48))
+    assert family_row(on, lesson)["late_cancel_counts"] is True
+
+
+def test_a_package_under_review_holds_the_credit_and_the_cancel_still_stands(on):
+    c = on
+    package = c.package(credits=2)
+    c.db.trainer_package_purchases.update_one({"id": package}, {"$set": {"financial_effect": {"kind": "refund", "state": "claimed"}}})
+    before = purchase(c, package)
+    late = c.lesson(_soon(3))
+    assert ok(_family_cancel(c, late))["late"] is True
+    stored = c.stored(late)
+    assert stored["cancelled"] is True and stored["attendance"] == "late_cancel"
+    assert (stored["package_allocation_state"], stored["package_allocation_reason"]) == ("held", "late_cancel_review")
+    assert not stored.get("package_credit_event_id") and purchase(c, package) == before
+    refused(give_back(c, late), "lesson_allowance_not_returnable")
+
+
+def test_the_trainer_returns_a_late_cancel_credit_once(on):
+    c = on
+    package = c.package(credits=2)
+    late = c.lesson(_soon(3))
+    ok(_family_cancel(c, late))
+    assert give_back(c, late, role="rider").status_code == 403
+    request = "return-" + uuid4().hex
+    returned = ok(give_back(c, late, request))
+    assert returned["package_allocation_state"] == "returned"
+    row = purchase(c, package)
+    event, = row["lesson_credit_events"]
+    assert (row["lesson_credits_remaining"], row["status"]) == (2, "active")
+    assert (event["restored"], event["restored_reason"], event["restored_at"] is not None) == (True, "trainer_returned", True)
+    record = c.stored(late)["package_return"]
+    assert (record["request_id"], record["by_user_id"], record["note"]) == (request, c.trainer, "Family emergency")
+    assert not set(PACKAGE_FIELDS) & set(family_row(c, late))
+    # The same request answers as it stands; the same id with other words, or a new one, is refused.
+    ok(give_back(c, late, request))
+    assert purchase(c, package) == row
+    refused(give_back(c, late, request, reason="Something else"), "request_id_reused")
+    refused(give_back(c, late), "lesson_allowance_not_returnable")
+    assert c.db.lesson_training_events.count_documents({"record_id": late, "event_type": "lesson.package_credit_returned"}) == 1
+
+
+def test_a_credit_used_while_on_can_still_be_returned_after_the_switches_are_off(on, monkeypatch):
+    c = on
+    package = c.package(credits=2)
+    late = c.lesson(_soon(3))
+    ok(_family_cancel(c, late))
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,lesson_notices,client_cancel")
+    ok(give_back(c, late))
+    assert purchase(c, package)["lesson_credits_remaining"] == 2
+
+
+def test_a_refund_in_progress_holds_the_return(on):
+    c = on
+    package = c.package(credits=2)
+    late = c.lesson(_soon(3))
+    ok(_family_cancel(c, late))
+    # A refund claimed on the purchase since: no credit moves until it is confirmed.
+    c.db.trainer_package_purchases.update_one({"id": package}, {"$set": {"financial_effect": {"kind": "refund", "state": "claimed"}}})
+    before = purchase(c, package)
+    refused(give_back(c, late), "lesson_package_review_required")
+    assert purchase(c, package) == before and c.stored(late)["package_allocation_state"] == "late_cancel"
+
+
+def test_a_staff_correction_of_the_late_mark_never_uses_a_second_credit(on):
+    c = on
+    package = c.package(credits=2)
+    late = c.lesson(_soon(3))
+    ok(_family_cancel(c, late))
+    ok(c.call("POST", f"/lessons/{late}/actuals",
+              {"request_id": "correct-" + uuid4().hex, "attendance": "not_recorded", "reason": "They told me a week ago"}))
+    assert c.complete(late).status_code == 409
+    assert len(purchase(c, package)["lesson_credit_events"]) == 1
+    assert c.stored(late)["package_allocation_state"] == "late_cancel"  # the trainer returns it with the return action
