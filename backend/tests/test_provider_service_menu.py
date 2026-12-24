@@ -885,8 +885,8 @@ def test_an_open_grant_beside_a_hiding_one_shows_the_owner(client, isolated_app_
     assert seen_by_provider(client, rid)[0]["requester_name"] == OWNER.title()
 
 
-def test_requests_are_still_read_and_answered_when_the_grants_cannot_be(client, isolated_app_database, enabled,
-                                                                       monkeypatch):
+def test_requests_are_still_read_and_answered_when_the_grants_cannot_be(
+        client, isolated_app_database, enabled, monkeypatch):
     """Then nobody is named, and an answer already saved isn't reported as failed."""
     from core import horse_granted_providers as granted
     db = seed(isolated_app_database)
