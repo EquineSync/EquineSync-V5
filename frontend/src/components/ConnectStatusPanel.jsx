@@ -50,11 +50,11 @@ const TONE = {
 };
 
 const NEXT_ACTION_LABEL = {
-  start_onboarding: "Start onboarding",
-  finish_onboarding: "Finish onboarding",
-  complete_verification: "Complete verification",
+  start_onboarding: "Start Onboarding",
+  finish_onboarding: "Finish Onboarding",
+  complete_verification: "Complete Verification",
   attest_authorized_representative: "Attest as the Authorized Representative",
-  contact_support: "Contact support",
+  contact_support: "Contact Support",
   none: null,
 };
 
@@ -91,7 +91,7 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
           <div role="alert" className="text-equine-clay text-sm py-2 flex items-center gap-3 flex-wrap" data-testid={`${testid}-read-failed`}>
             <span>Could not load payout status.</span>
             <button type="button" className="btn-secondary min-h-[44px]" onClick={retry} disabled={retrying} aria-busy={retrying || undefined}>
-              {retrying ? "Trying again…" : "Try again"}
+              {retrying ? "Trying Again…" : "Try Again"}
             </button>
           </div>
         )}

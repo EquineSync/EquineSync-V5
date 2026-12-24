@@ -14,7 +14,7 @@ import { useAuth } from "../context/AuthContext";
 import { Card, StatusPill } from "./Primitives";
 import OwnerReadsHint from "./OwnerReadsHint";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-sm";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink focus:border-equine-lilac outline-none text-sm";
 const humanize = (v) => String(v || "").replace(/_/g, " ");
 export const restrictionText = (r) => {
   if (!r) return "";
@@ -101,7 +101,7 @@ export default function CareWatch({ recoveryMissId, onAcknowledged }) {
             <div key={m.id} className="py-2 hairline" data-testid={`care-miss-${m.id}`}>
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="text-equine-ivory text-[15px] break-words">{m.task_title || humanize(m.category)}{m.horse_names?.length ? ` · ${m.horse_names.join(", ")}` : ""}</div>
+                  <div className="text-equine-ink text-[15px] break-words">{m.task_title || humanize(m.category)}{m.horse_names?.length ? ` · ${m.horse_names.join(", ")}` : ""}</div>
                   <div className="text-sm text-equine-inkMuted">Due {fmtDate(m.scheduled_at)} {fmtTime(m.scheduled_at)} · missed {fmtDate(m.missed_at)} {fmtTime(m.missed_at)}</div>
                 </div>
                 {canAck && ackFor !== m.id && <button type="button" onClick={() => requestRecoveryLeave(() => setAckFor(m.id))} data-testid={`care-miss-ack-${m.id}`} className="btn-secondary text-sm !py-1.5 !px-3 whitespace-nowrap">Acknowledge</button>}
@@ -123,7 +123,7 @@ export default function CareWatch({ recoveryMissId, onAcknowledged }) {
           {orders.map((o) => (
             <div key={o.id} className="py-2 hairline flex items-start justify-between gap-3" data-testid={`care-stall-rest-${o.horse_id}`}>
               <div className="min-w-0">
-                <div className="text-equine-ivory text-[15px]">{o.horse_name || o.horse_id}</div>
+                <div className="text-equine-ink text-[15px]">{o.horse_name || o.horse_id}</div>
                 <div className="text-sm text-equine-inkMuted">{restrictionText(o.restrictions)}{o.review_date ? ` · review ${fmtDate(o.review_date)}` : ""}</div>
                 <div className="text-sm text-equine-inkMuted">{o.reason}</div>
               </div>
