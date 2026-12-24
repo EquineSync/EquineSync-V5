@@ -42,7 +42,11 @@ export function openStaffNotes(event, reload = () => window.location.reload()) {
   });
 }
 
-export default function OwnerReadsHint({ horseId = null }) {
+// G-067: a note on a task for several horses was typed once for all of them, so an owner reads it only where they may
+// read every horse on the task (core/task_event_scope); anyone else is told there is a note.
+export const SEVERAL_HORSES = "An owner can read this only if every horse on the task is theirs.";
+
+export default function OwnerReadsHint({ horseId = null, horseCount = 1 }) {
   const { user } = useAuth() || {};
   const barnId = activeBarn?.get?.() || user?.barn_id || null;
   const [canWriteStaffNote, setCanWriteStaffNote] = useState(false);
@@ -54,7 +58,7 @@ export default function OwnerReadsHint({ horseId = null }) {
   }, [horseId, user?.id, barnId]);
   return (
     <span className="block text-sm text-equine-inkMuted mt-1" data-testid="owner-reads-hint">
-      The horse's owner can read this.
+      {horseCount > 1 ? SEVERAL_HORSES : "The horse's owner can read this."}
       {canWriteStaffNote && (
         <> <a href={`/horses/${encodeURIComponent(horseId)}?tab=care#staff-notes`} className="underline text-equine-deepIce"
               onClick={(event) => {
