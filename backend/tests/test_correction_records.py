@@ -717,6 +717,8 @@ def test_deleting_the_operator_or_the_person_corrected_and_the_later_clean_up_ke
 
     async def check(db):
         await db[corrections.COLLECTION].insert_many([dict(made), dict(about)])
+        # The dose record's row is still there, so its record isn't one a run finds left behind (PR 3g).
+        await db.medication_administration_logs.insert_one({"id": "dose_9", "barn_id": "barn-dg"})
         for uid in ("dg-staff", "dg-rider"):
             await db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": "Synthetic Person",
                                        "role": "rider", "barn_id": "barn-dg", "account_status": "active"})

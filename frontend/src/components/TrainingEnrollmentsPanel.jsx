@@ -331,7 +331,7 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
 
   return (
     <div className={className} data-testid="training-enrollments-panel">
-      <div className="label-eyebrow mb-2">Training programs</div>
+      <div className="label-eyebrow mb-2">Training Programs</div>
       {notice && (
         <p role={notice.ok ? "status" : "alert"} className={`text-sm mb-2 ${notice.ok ? "" : "text-equine-clay"}`}
           data-testid="training-enrollments-notice">{notice.text}</p>

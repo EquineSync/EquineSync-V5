@@ -11,6 +11,7 @@ agreement goes to every verified guardian (core/guardian_envelopes.py).
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -29,6 +30,8 @@ from core.document_workflows import (
 )
 from core.tenancy import resolve_barn_id
 from routes.document_signatures import DOCUMENT_MANAGER_ROLES
+
+logger = logging.getLogger(__name__)
 
 
 class DocuSignSendIn(BaseModel):
@@ -223,6 +226,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if body.boarding_recovery_only or not await _earlier_attempts(db, doc):
                     raise HTTPException(status_code=409, detail=_refusal(off))
                 new_envelope_refused = new_envelope_refused or off
+        # #1588: an emergency veterinary care authorization prints the horse it names, and a new one is issued only
+        # while that binding is current (core/emergency_vet_form.send_binding). One that names no horse, whose horse
+        # left the barn, or whose horse changed owners since it was requested would count for nobody, so staff make a
+        # new request. An attempt that may already have reached DocuSign is still looked up, as with a template that
+        # isn't approved: found, it is recorded; none there, the refusal stands. Read from the request, never a
+        # guardian's copy (which names no horse), and printed on every copy.
+        from core import emergency_vet_form
+        horse_name, unbound = await emergency_vet_form.send_binding(db, doc)
+        if unbound:
+            stale = envelopes.SendRefused(409, unbound["code"], unbound["message"])
+            if body.boarding_recovery_only or not await _earlier_attempts(db, doc):
+                raise HTTPException(status_code=409, detail=_refusal(stale))
+            new_envelope_refused = new_envelope_refused or stale
         barn_id = resolve_barn_id(user)
 
         async def agreement_text():
@@ -313,14 +329,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     refused = _held(stopped)
                     if copies_unconfirmed:
                         guardians = True
-                        student = await _load_student_profile(db, user, doc.get("subject_student_profile_id"))
+                        try:
+                            student = await _load_student_profile(db, user, doc.get("subject_student_profile_id"))
+                        except HTTPException:
+                            # The copies are looked up without it; nobody can be checked as a guardian, so nobody is
+                            # told (CodeRabbit 4971749807 on #2095).
+                            student = None
                 if guardians:
                     return await _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode,
-                                                    refused if refused is not None else new_envelope_refused)
+                                                    refused if refused is not None else new_envelope_refused,
+                                                    horse_name=horse_name)
                 written = await envelopes.send(
                     db, collection=DOCUMENT_REQUESTS_COLLECTION, doc=doc, title=title,
                     text_row=text_row, signers=signers, send_mode=send_mode, extra_update={},
-                    new_envelope_refused=new_envelope_refused, refused=refused)
+                    new_envelope_refused=new_envelope_refused, refused=refused, horse_name=horse_name)
         except envelopes.SendRefused as refused:
             if isinstance(getattr(refused, "held", None), HTTPException):
                 raise refused.held   # a refusal before the send, answered as it was
@@ -364,7 +386,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                    "$lt": (clock - timedelta(seconds=amendments.VOID_CLAIM_SECONDS)).isoformat()}}]},
                       {"$or": [{fanout.SEND_CLAIM: {"$exists": False}},
                                {f"{fanout.SEND_CLAIM}.at": {"$lt": (clock - envelopes.CLAIM_STALE_AFTER).isoformat()}}]}]},
-            {"$set": {fanout.SEND_CLAIM: {"id": claim_id, "at": clock.isoformat()}}})
+            # A void claim taken over here is stale (the filter above): it is cleared, so the void that left it, if it
+            # only stalled, can't end the draft once copies go (its writes need its claim; the lead on #2117, change 6).
+            {"$set": {fanout.SEND_CLAIM: {"id": claim_id, "at": clock.isoformat()}},
+             "$unset": {amendments.VOID_CLAIM: ""}})
         if took.matched_count != 1:
             current = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(scope, {"_id": 0, "local_status": 1}) or {}
             if current.get("local_status") == "voided":
@@ -376,63 +401,92 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {**scope, f"{fanout.SEND_CLAIM}.id": claim_id}
 
     async def _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode,
-                                 new_envelope_refused=None):
+                                 new_envelope_refused=None, horse_name=None):
         """Founder, 28 Oct: one envelope to every verified guardian; the first
         signature completes the request (core/guardian_envelopes.py). Each
         guardian named on the request is checked by the guardian guard on its
         own; only those it accepts are sent one. A minor never signs."""
         from core import guardian_envelopes as fanout
         from core.minor_safety import audit_safe_guardian_minor_metadata, guardian_minor_public_error_detail
-        if not student:
+        if not student and text_row is not None:
             raise HTTPException(status_code=422, detail={
                 "code": "student_profile_required",
                 "message": "An agreement about a minor names the student profile, so each guardian can be checked."})
+        # Every stored copy with an attempt that may have reached DocuSign and no envelope recorded is looked up on any
+        # send, whoever it went to and whatever their standing now (withheld, refused by the guard, an account that
+        # can't sign) or the profile's: found, it is recorded; none there, its attempt is settled, so it never holds
+        # the request (an amendment's draft can be voided). It is never sent anew, and its guardian is told it was sent
+        # only while verified now (CodeRabbit on #2095: 4971749794, 4971749796, 4971749807, and review 6403331752's
+        # finding on retry eligibility; settling a copy found ended tells its guardian as the webhook would:
+        # guardian_envelopes.fan_out).
+        unconfirmed = [str(c["guardian_user_id"]) for c in await db[DOCUMENT_REQUESTS_COLLECTION].find(
+            {fanout.PARENT_FIELD: doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None,
+             f"{envelopes.SEND_FIELD}.uncertain.0": {"$exists": True}}, {"_id": 0, "guardian_user_id": 1}).to_list(None)
+            if c.get("guardian_user_id")]
         # Every verified guardian (founder, 28 Oct): the student's current guardian links, and anyone the request
         # names; each is checked alone (guardian_envelopes.verified_guardians, which an amendment's deciders share).
-        if text_row is None:
-            # Refused before any copy goes, while a copy's earlier attempt may have reached DocuSign: only those copies
-            # are looked up, whoever they went to, and nothing new is sent (fan_out, with no text).
-            unconfirmed = await db[DOCUMENT_REQUESTS_COLLECTION].find(
-                {fanout.PARENT_FIELD: doc["id"], "barn_id": doc["barn_id"], "provider_envelope_id": None,
-                 f"{envelopes.SEND_FIELD}.uncertain.0": {"$exists": True}}, {"_id": 0, "guardian_user_id": 1}).to_list(None)
-            verified = candidates = [str(c["guardian_user_id"]) for c in unconfirmed if c.get("guardian_user_id")]
-            workflow, last_gate = doc.get("guardian_guard_workflow"), {}
-        else:
+        verified, candidates, workflow, last_gate = [], [], doc.get("guardian_guard_workflow"), {}
+        stopped = None   # why nothing new may go to anyone: answered once the copies above are looked up
+        if student:
             try:
                 found = await fanout.verified_guardians(db, doc=doc, student=student,
                                                         action="document_request.docusign_send",
                                                         expected_state_token=doc.get("guardian_guard_state_token"))
+                verified, candidates, workflow, last_gate = (found["verified"], found["candidates"], found["workflow"],
+                                                             found["last_gate"])
             except PyMongoError:
-                # Whom a copy may go to can't be read (the withheld guardians, HLF-115): nothing is sent, and nothing
-                # is claimed, before any copy (the lead's review of #2095, 7823962284).
-                raise HTTPException(status_code=503, detail=dict(GUARDIANS_UNCHECKED))
-            verified, candidates, workflow, last_gate = (found["verified"], found["candidates"], found["workflow"],
-                                                         found["last_gate"])
-        if not verified and text_row is None:
+                # Whom a copy may go to can't be read (the withheld guardians, HLF-115): nothing new is sent, and
+                # nothing is claimed unless a copy is to be looked up (the lead's review of #2095, 7823962284).
+                if text_row is not None:
+                    stopped = HTTPException(status_code=503, detail=dict(GUARDIANS_UNCHECKED))
+        blocked_gate = None   # the guard's refusal, audited when it is the answer
+        if text_row is None:
+            # Refused before any copy goes: only those copies are looked up, and nothing new is sent (fan_out, with no
+            # text). A guardian verified now hears of a copy found.
+            guardians = [g for g in unconfirmed if g in verified]
+        else:
+            guardians = verified
+            if not verified and stopped is None:
+                blocked_gate = last_gate or {"decision": "block"}
+                stopped = HTTPException(status_code=403, detail=guardian_minor_public_error_detail(blocked_gate))
+        lookup_only = [g for g in unconfirmed if g not in guardians]
+
+        async def refuse(held: HTTPException):
+            if blocked_gate is not None and held is stopped:
+                await audit.record(action="document_request.guardian_minor_blocked", user=user, request=request,
+                                   resource_type="document_request", resource_id=doc["id"], outcome="denied",
+                                   status_code=403, metadata=audit_safe_guardian_minor_metadata(blocked_gate), _db=db)
+            raise held
+        if stopped is not None:
+            if not lookup_only:
+                await refuse(stopped)
+            new_envelope_refused = _held(stopped)
+        if not guardians and not lookup_only:
             held = getattr(new_envelope_refused, "held", None)
             raise held if isinstance(held, HTTPException) else HTTPException(
                 status_code=new_envelope_refused.status, detail=_refusal(new_envelope_refused))
-        if not verified:
-            gate = last_gate or {"decision": "block"}
-            await audit.record(action="document_request.guardian_minor_blocked", user=user, request=request,
-                               resource_type="document_request", resource_id=doc["id"], outcome="denied",
-                               status_code=403, metadata=audit_safe_guardian_minor_metadata(gate), _db=db)
-            raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
         countersigner = envelopes.countersigner_plan(doc, user, body.facility_countersigner_user_id)
         claim = await _claim_for_copies(doc)
         try:
             outcome = await fanout.fan_out(
-                db, collection=DOCUMENT_REQUESTS_COLLECTION, parent=doc, guardians=verified, countersigner=countersigner,
+                db, collection=DOCUMENT_REQUESTS_COLLECTION, parent=doc, guardians=guardians, countersigner=countersigner,
                 title=title, text_row=text_row, send_mode=send_mode,
-                extra_update={} if text_row is None else {
+                extra_update={} if text_row is None or stopped is not None else {
                     "guardian_guard_state_token": last_gate.get("state_token") or doc.get("guardian_guard_state_token"),
                     # the completion check (guardian_envelopes._still_verified) uses this same workflow
                     "guardian_guard_workflow": workflow},
-                new_envelope_refused=new_envelope_refused)
+                new_envelope_refused=new_envelope_refused, lookup_only=lookup_only, horse_name=horse_name)
         except envelopes.SendRefused as refused:
             raise HTTPException(status_code=refused.status, detail=_refusal(refused))
         finally:
-            await db[DOCUMENT_REQUESTS_COLLECTION].update_one(claim, {"$unset": {fanout.SEND_CLAIM: ""}})
+            # A failure to let the claim go is logged, never the answer: the copies went (or didn't) either way, and
+            # the claim is taken over once stale (CodeRabbit 4971749821 on #2095: it replaced a send's answer, and the
+            # send's audit entry was never written).
+            try:
+                await db[DOCUMENT_REQUESTS_COLLECTION].update_one(claim, {"$unset": {fanout.SEND_CLAIM: ""}})
+            except PyMongoError as error:
+                logger.warning("guardian copies of request %s: the send's claim wasn't let go (%s); it is taken over "
+                               "once stale", doc["id"], type(error).__name__)
         # Sending the rest that reached none of the missing guardians sent nothing: it is not reported as a send
         # (and fan_out wrote nothing to the request for it).
         retry_sent_nothing = bool(outcome.get("sent_nothing_new"))
@@ -445,7 +499,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if not others:
                     held = getattr(new_envelope_refused, "held", None)   # a refusal before the send, as it was raised
                     if isinstance(held, HTTPException):
-                        raise held
+                        await refuse(held)
                     raise HTTPException(status_code=new_envelope_refused.status, detail=_refusal(new_envelope_refused))
                 errors = others
             first = next((e for e in errors if e.provider_error), errors[0] if errors else None)
@@ -464,7 +518,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "guardian_copies_not_sent": len(outcome["refused"]),
                                      "guardians_not_verified": len(set(candidates) - set(verified))},
                            _db=db)
-        projected = project_document_record(doc, include_provider_refs=False)
+        projected = fanout.without_staff_flags(project_document_record(doc, include_provider_refs=False), doc, user,
+                                               await fanout.students_guarded_by(db, user))
         projected["docusign_send"] = {"state": "sent_to_guardians", "mode": outcome.get("mode") or send_mode,
                                       "guardian_copies_sent": len(outcome["sent"]),
                                       "guardian_copies_not_sent": len(outcome["refused"])}

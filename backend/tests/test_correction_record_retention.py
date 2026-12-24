@@ -275,6 +275,7 @@ def test_an_archived_dose_record_on_its_clinical_schedule_takes_its_correction_r
         await db.medication_administration_logs.insert_many([
             {"id": "dose_old", "barn_id": "b1", "archived_at": LONG_AGO, "corrections": [{"at": LONG_AGO}]},
             {"id": "dose_live", "barn_id": "b1", "corrections": [{"at": RECENT}]}])
+        await db.medication_logs.insert_one({"id": "dose_old", "barn_id": "b1"})   # its row stays, so it does (PR 3g)
         await db[corrections.COLLECTION].insert_many([
             _record("cr_old", "dose", "medication_administration_log", "dose_old"),
             _record("cr_live", "dose", "medication_administration_log", "dose_live"),

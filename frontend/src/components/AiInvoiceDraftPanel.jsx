@@ -33,7 +33,7 @@ const readyLine = (line) => line && (line.disposition !== "reviewed" ||
     line.quantity?.trim() && line.unit_amount?.trim() && Number.isFinite(Number(line.quantity)) && Number(line.quantity) > 0 &&
     Number(line.quantity) <= 1000000 && Number.isFinite(Number(line.unit_amount)) && Number(line.unit_amount) >= 0 && Number(line.unit_amount) <= 1000000));
 
-function Evidence({ evidence, payerLabel, facilityLabel, title = "Service facts" }) {
+function Evidence({ evidence, payerLabel, facilityLabel, title = "Service Facts" }) {
   if (!evidence) return <p>Current service evidence is unavailable. This unit cannot be reviewed or saved.</p>;
   return <div className="text-sm space-y-1">
     <h4 className="font-semibold">{title}</h4>
@@ -76,8 +76,8 @@ function Availability({ onCreated, onOpenDraft, facilityLabel }) {
     }).catch(() => { if (current) setCapability({ available: false }); });
     return () => { current = false; };
   }, []);
-  return <section className="mb-6 rounded-xl border border-equine-hairline p-4" aria-label="AI invoice draft assistance">
-    <h2 className="font-display text-xl">{capability?.label || "AI invoice draft assistance"}</h2>
+  return <section className="mb-6 rounded-xl border border-equine-hairline p-4" aria-label="AI Invoice Drafts">
+    <h2 className="font-display text-xl">{capability?.label || "AI Invoice Drafts"}</h2>
     <p className="text-sm">Review recorded facility services and agreed rates before saving unsent drafts. This panel cannot send invoices or take payments.</p>
     {capability?.available ? (open ? <Workspace key={`${workspace.recordId}:${workspace.revision}`} recordId={workspace.recordId}
       onSwitch={(recordId) => setWorkspace((old) => ({ recordId, revision: old.revision + 1 }))}
@@ -127,7 +127,7 @@ function RecoveryView({ onOpenDraft }) {
   };
   if (rows === null) return <p className="text-sm mt-2">Checking existing preparations…</p>;
   return <div className="mt-3 text-sm" aria-label="Existing AI invoice preparations">
-    <h3 className="font-semibold">Existing preparations</h3>
+    <h3 className="font-semibold">Existing Preparations</h3>
     <p>New preparation is off. You can still check what earlier preparations saved. Nothing here creates, sends or changes an invoice.</p>
     {loadFailed ? <p role="status">{loadFailed}</p> : !rows.length ? <p>No existing preparations.</p> : <ul className="space-y-2 mt-2">{rows.map((row) => {
       const detail = details[row.id];
@@ -433,8 +433,8 @@ function Workspace({ onCreated, onOpenDraft, facilityLabel, recordId, onSwitch }
         const amountNeedsReview = money.cents === null || Number(line.quantity) > 1000000 || Number(line.unit_amount) > 1000000;
         return <section key={unit.id} aria-label={`Review ${unit.evidence.label}`} className="border rounded p-4 space-y-3">
           <h3 className="font-semibold">{unit.evidence.label} · {unit.state.replaceAll("_", " ")}</h3>
-          <Evidence evidence={unit.evidence} payerLabel={payerLabel} facilityLabel={facilityLabel} title="Prepared service facts" />
-          {unit.evidence_changed && <div role="alert"><p>Service evidence changed. Review the current facts before making a new decision.</p><Evidence evidence={evidence} payerLabel={payerLabel} facilityLabel={facilityLabel} title="Current service facts" /></div>}
+          <Evidence evidence={unit.evidence} payerLabel={payerLabel} facilityLabel={facilityLabel} title="Prepared Service Facts" />
+          {unit.evidence_changed && <div role="alert"><p>Service evidence changed. Review the current facts before making a new decision.</p><Evidence evidence={evidence} payerLabel={payerLabel} facilityLabel={facilityLabel} title="Current Service Facts" /></div>}
           <div className="text-sm"><strong>Private AI suggestion</strong><p>{unit.suggestion?.description}</p><ul>{unit.suggestion?.questions?.map((question, index) => <li key={index}>{question}</li>)}</ul></div>
           {unit.outcome && <p>Draft outcome: {unit.outcome.state.replaceAll("_", " ")}{unit.outcome.reason ? ` · ${unit.outcome.reason.replaceAll("_", " ")}` : ""}
             {unit.outcome.invoice_id && <> · {unit.outcome.invoice_number || "Saved invoice"} (created as an unsent draft)

@@ -5,7 +5,7 @@ import GroupLessonFields, { groupName, GroupTrainerField } from "./GroupLessonFi
 import GroupLessonRoster from "./GroupLessonRoster";
 
 // FF-15-R001 screens (b), part 2: a trainer publishes and keeps their weekly lesson openings. Families see them in Find a
-// lesson time and send a request, which the trainer answers under Lesson requests: nothing here books a lesson. The
+// lesson time and send a request, which the trainer answers under Lesson Requests: nothing here books a lesson. The
 // server keeps every rule (who keeps an opening, its dates, a rider's standing hold) and refuses in its own words. A
 // trainer keeps their own openings, barn management keeps all of them, and anyone else sees nothing here.
 export const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]; // the server's 0 is Monday
@@ -243,8 +243,8 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
   };
 
   if (locked || hidden) return null;
-  return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Lesson openings" data-testid="lesson-openings-editor">
-    <h2 className="font-display text-2xl mb-2">Lesson openings</h2>
+  return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Lesson Openings" data-testid="lesson-openings-editor">
+    <h2 className="font-display text-2xl mb-2">Lesson Openings</h2>
     <p className="text-sm text-equine-inkMuted mb-4">{groupsEnabled ? "Publish private lesson times and manage group lesson dates." : "Weekly times families can ask for in Find a lesson time. Nothing is booked until you approve a request."}</p>
     {notice && <p role={notice.ok ? "status" : "alert"} className={notice.ok ? "mb-3 text-equine-ink" : "mb-3 text-equine-clay font-medium"}>{notice.text}</p>}
     {failed ? <div role="alert">Lesson openings could not be loaded. <button className="underline" type="button" onClick={load}>Try again</button></div>
@@ -277,7 +277,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
               </div>)}
               {(row.commitments || []).length > 0 && <p className="text-sm text-equine-inkMuted">While a rider holds it, its day, time and length can't change and it can't be archived. Times after a hold's last day open up again.</p>}
               {(holdable(row).length > 0 || unsure[`hold:${row.id}`]) && <fieldset className="mt-3" disabled={Boolean(unsure[`hold:${row.id}`])}>
-                <legend className="text-sm text-equine-inkMuted">Hold a rider every week. Only one rider holds it at a time. Other families don't see a held time; the rider's own family sees it under Your standing times.</legend>
+                <legend className="text-sm text-equine-inkMuted">Hold a rider every week. Only one rider holds it at a time. Other families don't see a held time; the rider's own family sees it under Your Standing Times.</legend>
                 <label className="inline-block mt-1"><span className="text-sm text-equine-inkMuted">Rider to hold</span>
                   <select className="block mt-1" value={shownHold(row).rider_id}
                     onChange={(event) => { const value = event.target.value; setHolding((all) => ({ ...all, [row.id]: { ...holdDraft(row), rider_id: value } })); }}>
@@ -311,7 +311,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
                 <button className="btn-primary mt-3" type="submit"
                   disabled={busy || (!unsure[`change:${row.id}`] && (!ready(editing[row.id].form)
                     || Object.keys(changes(editing[row.id].base, editing[row.id].form)).length === 0))}>
-                  {unsure[`change:${row.id}`] ? "Send again" : "Save changes"}</button>
+                  {unsure[`change:${row.id}`] ? "Send again" : "Save Changes"}</button>
                 <button className="btn-secondary mt-3 ml-2" type="button" disabled={busy} onClick={() => stopEditing(row.id)}>Cancel</button>
               </form>
                 : <div className="mt-3">
@@ -323,8 +323,8 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
                 </div>}
             </li>)}
           </ul>}
-    {(!form.group || groupsEnabled) && <form className="mt-6" aria-label="Publish an opening" onSubmit={(event) => { event.preventDefault(); publish(); }}>
-      <h3 className="font-display text-xl mb-2">Publish an opening</h3>
+    {(!form.group || groupsEnabled) && <form className="mt-6" aria-label="Publish an Opening" onSubmit={(event) => { event.preventDefault(); publish(); }}>
+      <h3 className="font-display text-xl mb-2">Publish an Opening</h3>
       {trainers && trainers.length === 0 && <p className="text-sm text-equine-inkMuted mb-2">No trainers are listed for this barn yet.</p>}
       <OpeningFields form={form} riders={riders} trainers={trainers} chooseType={groupsEnabled} frozen={busy || Boolean(unsure[publishKey])}
         onChange={updatePublishForm} />

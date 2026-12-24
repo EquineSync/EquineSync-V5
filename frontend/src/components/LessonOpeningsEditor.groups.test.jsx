@@ -38,7 +38,7 @@ beforeEach(() => {
 async function editor(directory = riders) {
   render(<LessonOpeningsEditor user={trainer} riders={directory} staff={[]} />);
   if (groupEnabled) await screen.findByLabelText("Opening type");
-  return screen.findByRole("form", { name: "Publish an opening" });
+  return screen.findByRole("form", { name: "Publish an Opening" });
 }
 
 async function openDate() {
@@ -102,7 +102,7 @@ test("saving hidden names sends the versioned toggle and leaves only counts on t
   const change = within(card.getByRole("form", { name: "Change opening lop_group" }));
   await userEvent.click(change.getByLabelText("Show participant names"));
   api.patch.mockImplementation(() => { rows = [{ ...group, show_names: false, version: 4 }]; return reply(rows[0]); });
-  await userEvent.click(change.getByRole("button", { name: "Save changes" }));
+  await userEvent.click(change.getByRole("button", { name: "Save Changes" }));
   await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/lesson-openings/lop_group",
     expect.objectContaining({ request_id: expect.any(String), version: 3, show_names: false }), expect.anything()));
   readRoster = () => reply({ ...roster, show_names: false, booked: [], waitlist: [] });
@@ -188,7 +188,7 @@ test("management must distinguish trainers with the same shortened name before a
     { id: "coach-2", role: "trainer", full_name: "Jordan Stone" }];
   render(<LessonOpeningsEditor user={{ id: "manager", role: "barn_manager" }} staff={staff} riders={riders} />);
   await userEvent.selectOptions(await screen.findByLabelText("Opening type"), "group");
-  const form = within(screen.getByRole("form", { name: "Publish an opening" }));
+  const form = within(screen.getByRole("form", { name: "Publish an Opening" }));
   const select = form.getByRole("combobox", { name: "Trainer" });
   form.getAllByRole("option", { name: "Jordan S." }).forEach((option) => expect(option).toBeDisabled());
   const find = form.getByRole("searchbox", { name: "Find a trainer" });
@@ -224,7 +224,7 @@ test("an unconfirmed group publish keeps its request separate while the private 
   await userEvent.click(card.getByRole("button", { name: "Change" }));
   await userEvent.click(card.getByLabelText("Show participant names"));
   api.patch.mockImplementation(() => { groupEnabled = false; rows = []; return reply({}); });
-  await userEvent.click(card.getByRole("button", { name: "Save changes" }));
+  await userEvent.click(card.getByRole("button", { name: "Save Changes" }));
   await waitFor(() => expect(form.queryByLabelText("Opening type")).toBeNull());
   await fillTime(form);
   api.post.mockImplementation(() => { groupEnabled = true; return reply({}); });

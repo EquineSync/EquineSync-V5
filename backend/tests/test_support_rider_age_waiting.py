@@ -64,7 +64,7 @@ def test_the_mark_is_written_with_the_row_even_when_no_other_record_disagrees(mo
         assert again.status_code == 200 and again.json()["adulthood_step"] == "done", again.text
         prof = await _profile(db)
         assert (prof["birthdate"], prof["minor_status"]) == (_born(30), "adult") and MARK not in prof
-        assert await _link_status(db) != "active"
+        assert await _link_status(db) == "active"   # turning 18 ends no link (#1672)
     run_db(check)
 
 
@@ -119,7 +119,7 @@ def test_the_sweep_finds_the_waiting_profile_and_records_date_and_band(on, monke
         prof = await _profile(db)
         assert (prof["birthdate"], prof["minor_status"]) == (_born(30), "adult") and MARK not in prof
         assert (await adulthood.case_for(db, "stu-1"))["status"] == adulthood.COMPLETED
-        assert await _link_status(db) != "active"
+        assert await _link_status(db) == "active"   # turning 18 ends no link (#1672)
     run_db(check)
 
 
@@ -157,7 +157,7 @@ def test_a_step_that_stopped_after_writing_the_date_is_finished_not_left(on, mon
         old = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
         await db[adulthood.COLLECTION].update_one({"student_profile_id": "stu-1"}, {"$set": {"completing_at": old}})
         await adulthood.sweep(db)
-        assert MARK not in await _profile(db) and await _link_status(db) != "active"
+        assert MARK not in await _profile(db) and await _link_status(db) == "active"
         notes = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(10)
         assert len([n for n in notes if n["event_type"] == "adulthood_wait_ended"]) == 1, notes
     run_db(check)
@@ -236,7 +236,8 @@ def test_correcting_the_account_finishes_the_waiting_profile_on_the_marks_date(m
         assert resp.status_code == 200, resp.text
         prof = await _profile(db)
         assert (prof["birthdate"], prof["minor_status"]) == (_born(30), "adult") and MARK not in prof
-        assert await _link_status(db) != "active" and resp.json()["adulthood_step"] == "done"
+        assert await _link_status(db) == "active"   # turning 18 ends no link (#1672)
+        assert resp.json()["adulthood_step"] == "done"
     run_db(check)
 
 
@@ -292,7 +293,7 @@ def test_an_accounts_move_to_adult_ends_no_link_while_the_profile_says_minor(mon
         assert await _link_status(db) == "active" and (await _profile(db))["birthdate"] == _born(14)
         assert (await adulthood.case_for(db, "stu-1"))["adult_on"] == on_
         note = await db.notifications.find_one({"user_id": "par-1", "event_id": "birthdate_correction:kid-1"})
-        assert note and "Guardian access hasn't changed yet" in note["summary"]
+        assert note and "Messages to them still copy you for now." in note["summary"]
     run_db(check)
 
 
@@ -323,7 +324,7 @@ async def _came_of_age(db):
         {"id": "lim-1", "student_profile_id": "stu-1", "adult_user_id": "t-9", "status": "active"},
         {"id": "lim-2", "student_profile_id": "stu-1", "adult_user_id": "t-8", "status": "withdrawn"}])
     assert (await adulthood.sweep(db))["completed"] == 1
-    assert await _link_status(db) == "revoked"
+    assert await _link_status(db) == "active"   # turning 18 ends no link (#1672)
     assert (await db.minor_contact_restrictions.find_one({"id": "lim-1"}))["status"] == "ended_at_adulthood"
     case = await adulthood.case_for(db, "stu-1")
     assert case["status"] == adulthood.COMPLETED
@@ -346,16 +347,14 @@ def test_a_correction_to_a_minor_undoes_what_the_birthday_set(on, audit_rows):
         assert (row["minor_status"], row["age"]) == ("minor_13_to_17", None)
         limits = {r["id"]: r["status"] for r in await db.minor_contact_restrictions.find({}).to_list(5)}
         assert limits == {"lim-1": "active", "lim-2": "withdrawn"}
-        assert await _link_status(db) == "revoked"
+        assert await _link_status(db) == "active"
         want = {"accounts_put_back": ["kid-1"], "accounts_left_adult": ["kid-2"], "rider_ids_put_back": ["rider-2"],
                 "contact_limits_put_back": 1}
         assert resp.json()["adulthood_undone"] == want, resp.text
-        words = resp.json()["guardian_access"]
-        for part in ("must invite the guardian again", "link them", "consents", "horses"):
-            assert part in words, words
+        assert resp.json()["guardian_access"] is None   # turning 18 ended no link (#1672): nobody to invite again
         assert "Only a guardian linked to this rider can lift" in resp.json()["contact_limits"]
         [outcome] = _outcomes(audit_rows)
-        assert outcome["adulthood_undone"] == want and outcome["guardian_links_not_restored"] == 1
+        assert outcome["adulthood_undone"] == want and "guardian_links_not_restored" not in outcome
         case = await adulthood.case_for(db, "stu-1")
         assert case["status"] == adulthood.SCHEDULED and case["notices"] == {} and case["id"] != old["id"]
         assert case["adult_on"] == adulthood.adult_on(datetime.fromisoformat(_born(15)).date(), 18).isoformat()
@@ -433,18 +432,20 @@ def test_only_the_contact_limits_that_completion_ended_come_back(on, audit_rows)
     run_db(check)
 
 
-def test_nobody_but_a_linked_guardian_can_lift_a_limit_that_came_back(on, audit_rows):
-    """What the answer tells support: while no guardian is linked, nobody can."""
+def test_only_a_linked_guardian_can_lift_a_limit_that_came_back(on, audit_rows):
+    """Turning 18 ended no link (#1672), so the guardian is still linked and may lift it; staff, support and the rider
+    may not."""
     from fastapi import HTTPException
     from core import minor_contact_restrictions as limits
 
     async def check(db):
         await _came_of_age(db)
         assert (await _call(db, PA, "rider-1", {"birthdate": _born(15), "reason": REASON})).status_code == 200
-        for who in ({"id": "par-1"}, MANAGER, PA, {"id": "kid-1", "role": "rider"}):
+        for who in (MANAGER, PA, {"id": "kid-1", "role": "rider"}):
             with pytest.raises(HTTPException) as refused:
                 await limits.withdraw_restriction(db, guardian_user=who, restriction_id="lim-1")
             assert refused.value.status_code == 403
+        assert await limits.is_active_guardian_of(db, "par-1", "stu-1")   # the check withdraw_restriction makes
     run_db(check)
 
 
@@ -464,12 +465,23 @@ def _guardian_app(db):
     return app
 
 
-async def _link_again(db):
-    """The barn's two steps: an invitation (accepted here by the same person's account) and the link made from it."""
-    import httpx
+async def _ready_to_link(db):
+    """The barn and its manager, who sends the invitation. Written before any link request runs: two requests at once
+    must never write them together (G-054)."""
     if not await db.barns.find_one({"id": "barn-1"}):
         await db.barns.insert_one({"id": "barn-1", "status": "active"})
     await db.users.update_one({"id": "mgr-1"}, {"$set": {**MANAGER, "account_status": "active"}}, upsert=True)
+
+
+async def _link_again(db):
+    """The barn's two steps: an invitation (accepted here by the same person's account) and the link made from it."""
+    await _ready_to_link(db)
+    return await _link_request(db)
+
+
+async def _link_request(db):
+    """The invitation and the link, for a barn and manager already written (_ready_to_link)."""
+    import httpx
     parent = await db.users.find_one({"id": "par-1"})
     email = parent.get("email") or "par1@example.com"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=_guardian_app(db)), base_url="http://test") as client:
@@ -533,20 +545,61 @@ def test_replacing_a_continuing_link_keeps_the_horse_and_is_audited_once(on, aud
     run_db(check)
 
 
-def test_two_link_requests_at_once_leave_one_active_link(on, audit_rows):
+async def _two_link_requests_at_once(db):
     import asyncio
+    await _continuing(db)
+    assert (await _call(db, PA, "rider-1", {"birthdate": _born(15), "reason": REASON})).status_code == 200
+    await _ready_to_link(db)
+    first, second = await asyncio.gather(_link_request(db), _link_request(db))
+    assert 200 in (first.status_code, second.status_code), (first.text, second.text)
+    links = await db.guardian_links.find({"student_profile_id": "stu-1", "guardian_user_id": "par-1"}).to_list(5)
+    [active] = [r for r in links if r["status"] == "active"]
+    assert len(links) == 2 and {r["id"] for r in links} == {"gl-1", active["id"]}
+    for resp in (first, second):
+        assert resp.status_code != 200 or resp.json()["id"] == active["id"], resp.text
 
-    async def check(db):
-        await _continuing(db)
-        assert (await _call(db, PA, "rider-1", {"birthdate": _born(15), "reason": REASON})).status_code == 200
-        first, second = await asyncio.gather(_link_again(db), _link_again(db))
-        assert 200 in (first.status_code, second.status_code), (first.text, second.text)
-        links = await db.guardian_links.find({"student_profile_id": "stu-1", "guardian_user_id": "par-1"}).to_list(5)
-        [active] = [r for r in links if r["status"] == "active"]
-        assert len(links) == 2 and {r["id"] for r in links} == {"gl-1", active["id"]}
-        for resp in (first, second):
-            assert resp.status_code != 200 or resp.json()["id"] == active["id"], resp.text
-    run_db(check)
+
+def test_two_link_requests_at_once_leave_one_active_link(on, audit_rows):
+    run_db(_two_link_requests_at_once)
+
+
+def _upserts_that_can_insert_twice(monkeypatch):
+    """Two `users` upserts of one id at once both insert, as they can where no unique index on `id` stops them: each
+    looks, finds no row, and inserts. A test database has no such index, since run_db (test_care_editor_recovery.py)
+    makes a fresh database for each test. An upsert that finds no row waits up to half a second for a second upsert of
+    that id to have looked. If one did, each waits again after its insert, up to half a second, until the other has
+    inserted, so neither caller reads `users` before both rows are there. Only a `$set`-only
+    `update_one(..., upsert=True)` is diverted."""
+    import asyncio
+    from motor.motor_asyncio import AsyncIOMotorCollection
+    real, looked, inserted = AsyncIOMotorCollection.update_one, [], []
+
+    async def until_two(seen, key):
+        for _ in range(50):
+            if seen.count(key) > 1:
+                return
+            await asyncio.sleep(0.01)
+
+    async def update_one(self, query, update, *args, upsert=False, **kwargs):
+        if self.name != "users" or not upsert or set(update) != {"$set"} or await self.find_one(query):
+            return await real(self, query, update, *args, upsert=upsert, **kwargs)
+        looked.append(query["id"])
+        await until_two(looked, query["id"])
+        result = await self.insert_one({**query, **update["$set"]})
+        inserted.append(query["id"])
+        if looked.count(query["id"]) > 1:
+            await until_two(inserted, query["id"])
+        return result
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", update_one)
+
+
+def test_two_link_requests_at_once_leave_one_active_link_where_upserts_can_insert_twice(on, audit_rows, monkeypatch):
+    """G-054: when both requests also wrote the barn's manager, two upserts could both insert it, and the route reads
+    the acting manager only when exactly one row has that id (core/student_contact_authority.py unique), so both
+    answered 404. The manager is written once before the requests run, so even where upserts insert twice, the race
+    above can only be between the two link requests."""
+    _upserts_that_can_insert_twice(monkeypatch)
+    run_db(_two_link_requests_at_once)
 
 
 def test_a_link_in_any_other_state_still_stands(on, audit_rows):
@@ -612,12 +665,13 @@ def test_every_notice_goes_out_again_for_the_new_date(on, audit_rows):
         done = await db.notifications.find({"user_id": "kid-1", "event_type": "adulthood_completed"}).to_list(5)
         assert sorted(n["event_id"] for n in done) == sorted([old["id"], case["id"]])
         assert (await adulthood.case_for(db, "stu-1"))["status"] == adulthood.COMPLETED
-        assert await _link_status(db) == "revoked"
+        assert await _link_status(db) == "active"   # turning 18 ends no link (#1672)
     run_db(check)
 
 
 def test_a_moved_cases_old_id_can_not_be_completed_or_answered_on(on, audit_rows):
-    """Point 1. An answer given for the old date isn't one for the new: it is kept in the history only."""
+    """Point 1. An answer given for the old date isn't one for the new: it is kept in the history only. (Nothing can
+    be answered on any case now: no choice is needed at 18, #1672.)"""
     async def check(db):
         await _seed(db)
         soon = (_today() + timedelta(days=10)).isoformat()
@@ -626,9 +680,7 @@ def test_a_moved_cases_old_id_can_not_be_completed_or_answered_on(on, audit_rows
         stale = await adulthood.case_for(db, "stu-1")
         assert (await _call(db, PA, "rider-1", {"birthdate": _born(14), "reason": REASON})).status_code == 200
         assert await adulthood.complete(db, "adt_1", today=_today() + timedelta(days=4000)) is None
-        link = await db.guardian_links.find_one({"id": "gl-1"}, {"_id": 0})
-        with pytest.raises(adulthood.ContinuationRefused):
-            await adulthood.set_continuation(db, stale, link, billing=True, horse_care=True, actor_id="par-1")
+        assert stale["id"] == "adt_1"
         case = await adulthood.case_for(db, "stu-1")
         assert case["id"] != "adt_1" and case["status"] == adulthood.SCHEDULED and case["continuations"] == {}
         assert case["history"][-1]["earlier"]["continuations"] == choice
@@ -681,7 +733,7 @@ def test_a_due_case_still_completes_for_a_profile_with_no_date(on):
         await db.riders.update_one({"id": "rider-1"}, {"$unset": {"birthdate": "", "minor_status": ""}})
         await db[adulthood.COLLECTION].insert_one(_case(adulthood.SCHEDULED, _today().isoformat()))
         assert await adulthood.complete(db, "adt_1") is not None
-        assert (await _profile(db))["minor_status"] == "adult" and await _link_status(db) == "revoked"
+        assert (await _profile(db))["minor_status"] == "adult" and await _link_status(db) == "active"
     run_db(check)
 
 
@@ -700,7 +752,7 @@ def test_down_and_up_again_comes_of_age_a_second_time(on, audit_rows):
         await db.users.update_one({"id": "kid-1"}, {"$set": {"birthdate": _born(30), "minor_status": "adult"}})
         done = await _call(db, PA, "rider-1", {"birthdate": _born(30), **ADULT})
         assert done.json()["adulthood_step"] == "done", done.text
-        assert await _link_status(db) == "revoked" and (await _profile(db))["birthdate"] == _born(30)
+        assert await _link_status(db) == "active" and (await _profile(db))["birthdate"] == _born(30)
         assert (await adulthood.case_for(db, "stu-1"))["status"] == adulthood.COMPLETED
     run_db(check)
 

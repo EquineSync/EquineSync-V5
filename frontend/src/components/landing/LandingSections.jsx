@@ -2,9 +2,9 @@
 // product working, everything it covers, and how it differs.
 // Words come from lib/landingContent.js; this file is layout only.
 import React from "react";
-import { BookOpen, Check, Eye, HeartHandshake, WifiOff, X } from "lucide-react";
+import { BookOpen, Check, Eye, HeartHandshake, ListChecks, Sprout, WifiOff, X } from "lucide-react";
 import {
-  DIFFERENCES, FEATURE_GROUPS, PRINCIPLES, SHOWCASE_NOTE,
+  DIFFERENCES, FEATURE_GROUPS, PILLARS,
 } from "../../lib/landingContent";
 import { BrowserFrame, PhoneFrame } from "./DeviceFrame";
 import heroJpg from "../../assets/landing/hero.jpg";
@@ -21,7 +21,9 @@ import barnBroadcastStillWebp from "../../assets/landing/product/barn-broadcast-
 import ownerBroadcastStill from "../../assets/landing/product/owner-broadcast-still.jpg";
 import ownerBroadcastStillWebp from "../../assets/landing/product/owner-broadcast-still.webp";
 
-const PRINCIPLE_ICONS = { horse_first: HeartHandshake, same_record: Eye, story_intact: BookOpen, barn_life: WifiOff };
+const PILLAR_ICONS = {
+  continuity: BookOpen, clarity: ListChecks, trust: Eye, barn: WifiOff, respect: HeartHandshake, growth: Sprout,
+};
 
 // Lilac air (founder, 14 Dec 2026: the site should feel like relief, light
 // rather than heavy). Every section is a light ground. Section labels are Deep
@@ -30,9 +32,9 @@ const PRINCIPLE_ICONS = { horse_first: HeartHandshake, same_record: Eye, story_i
 // 4.5:1 there.
 export const EYEBROW = "text-sm tracking-[0.04em] text-equine-deepIce font-semibold mb-4";
 
-export function LandingPrinciples() {
+export function LandingPillars() {
   return (
-    <section className="bg-equine-frost text-equine-ink" data-testid="landing-principles">
+    <section className="bg-equine-frost text-equine-ink" data-testid="landing-pillars">
       <div className="max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-24">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-14 items-end mb-12">
           <div className="lg:col-span-7">
@@ -41,7 +43,7 @@ export function LandingPrinciples() {
               More openness between the people who own horses and the people who care for them.
             </h2>
             <p className="mt-5 text-base md:text-lg leading-relaxed text-equine-inkMuted max-w-2xl">
-              That is the goal of EquineSync. A horse's care passes through many hands: an owner, a barn, a trainer, a vet, a farrier. Four principles decide how the product treats all of them.
+              That is the goal of EquineSync, the operating system for the life of a horse. A horse's life passes through many hands: an owner, a barn, a trainer, a vet, a farrier. Six promises decide how the product treats all of them.
             </p>
           </div>
           {/* A photograph with no words on it, so it needs no scrim and no
@@ -53,21 +55,21 @@ export function LandingPrinciples() {
             </picture>
           </div>
         </div>
-        <ol className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {PRINCIPLES.map((principle, index) => {
-            const Icon = PRINCIPLE_ICONS[principle.id];
+        <ol className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+          {PILLARS.map((pillar, index) => {
+            const Icon = PILLAR_ICONS[pillar.id];
             return (
               <li
-                key={principle.id}
+                key={pillar.id}
                 className="rounded-2xl border border-equine-hairline bg-white p-7 md:p-8 shadow-[0_18px_50px_-40px_rgba(110,90,153,0.45)]"
-                data-testid={`landing-principle-${principle.id}`}
+                data-testid={`landing-pillar-${pillar.id}`}
               >
                 <div className="flex items-center gap-3 mb-4">
                   <Icon className="w-5 h-5 text-equine-deepIce" strokeWidth={1.6} aria-hidden="true" />
-                  <span className="text-sm text-equine-inkMuted font-semibold">0{index + 1}</span>
+                  <span className="text-sm text-equine-inkMuted font-semibold">0{index + 1} · {pillar.name}</span>
                 </div>
-                <h3 className="font-display text-2xl md:text-[1.7rem] leading-snug text-equine-ink">{principle.title}</h3>
-                <p className="mt-3 text-base leading-relaxed text-equine-inkMuted">{principle.body}</p>
+                <h3 className="font-display text-2xl md:text-[1.7rem] leading-snug text-equine-ink">{pillar.title}</h3>
+                <p className="mt-3 text-base leading-relaxed text-equine-inkMuted">{pillar.body}</p>
               </li>
             );
           })}
@@ -116,7 +118,6 @@ export function LandingShowcase() {
           <h2 className="es-hero text-4xl md:text-5xl text-equine-charcoal">
             Written once in the barn. <em className="es-hero-accent">Read by everyone</em> who should know.
           </h2>
-          <p className="mt-5 text-base leading-relaxed text-equine-charcoal max-w-2xl">{SHOWCASE_NOTE}</p>
         </div>
 
         <div className="space-y-20 md:space-y-24">
