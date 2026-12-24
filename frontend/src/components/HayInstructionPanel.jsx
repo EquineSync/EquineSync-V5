@@ -108,7 +108,7 @@ function HayInstructionForm({ horseId, mealId, zone, zoneChosen, onClose, onSave
       <div className="flex flex-wrap gap-2">
         {!review || review.problems.length ? <button type="button" className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40" disabled={locked} onClick={ask} data-testid="hay-review-button">Review Plan</button>
           : <button type="button" className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40" disabled={locked || editor.disabled || !review.can_start} onClick={save} data-testid="hay-save">Save Instruction</button>}
-        <button type="button" className="btn-secondary text-sm !py-2 !px-3" disabled={editor.busy} onClick={() => editor.guardLeave(onClose)}>Keep It As It Is</button>
+        <button type="button" className="btn-secondary text-sm !py-2 !px-3" disabled={editor.busy} onClick={() => editor.guardLeave(onClose)}>Keep as Is</button>
       </div>
     </div>
   );

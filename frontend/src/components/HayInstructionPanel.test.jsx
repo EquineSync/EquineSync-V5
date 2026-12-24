@@ -105,6 +105,17 @@ test("the review lists each feeding, then the save sends the command it re-check
   expect(editor.execute).toHaveBeenCalledTimes(1);
 });
 
+test("the form's buttons follow the capitals rule, and leaving goes through the draft's own check", () => {
+  const leave = jest.fn((go) => go()); editor.guardLeave = leave;
+  show(row({ can_start: true, reason: null }));
+  expect(screen.getByTestId("hay-start-meal-am")).toHaveTextContent(/^Set Hay Instruction$/);
+  fireEvent.click(screen.getByTestId("hay-start-meal-am"));
+  expect(screen.getByTestId("hay-review-button")).toHaveTextContent(/^Review Plan$/);
+  fireEvent.click(screen.getByRole("button", { name: "Keep as Is" }));
+  expect(leave).toHaveBeenCalledTimes(1);
+  expect(screen.queryByTestId("hay-form-meal-am")).not.toBeInTheDocument();
+});
+
 test("a plan that changed since it was read is shown again, not saved", async () => {
   api.get.mockResolvedValueOnce({ data: previewed() }).mockResolvedValueOnce({ data: previewed({ feedings: [feeding(23)] }) });
   show(row({ can_start: true, reason: null }), { openOnLoad: true });
