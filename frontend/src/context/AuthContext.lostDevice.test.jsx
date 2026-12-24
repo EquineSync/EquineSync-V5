@@ -70,4 +70,27 @@ test("a session confirmed while the question waits for its answer stops the slow
   expect((await result).message).toContain("session changed");
   expect(sent).not.toContain("/auth/login");
   expect(tokens.getRefresh()).toBe("refresh-c");
+  // That sign-in ended the question, and the answer that came back after it did not keep it again.
+  expect(localStorage.getItem(PROOF_KEY)).toBeNull();
+});
+
+test("a yes that comes back after another session was confirmed still stops the slower sign-in", async () => {
+  let release;
+  answers = [noAnswer()];
+  await started();
+  answers = [new Promise((resolve) => { release = resolve; }), { ok: true }];
+  let result;
+  act(() => { result = auth.login("casey@example.test", "pw").catch((error) => error); });
+  act(() => { tokens.set({ token: "access-c", refresh_token: "refresh-c" }); auth.setSession({ ...b, id: "c" }); });
+  await act(async () => { release({ clear: true }); });
+  expect((await result).message).toContain("session changed");
+  expect(sent).not.toContain("/auth/login");
+});
+
+test("signing up or accepting an invitation ends a kept question too", async () => {
+  answers = [noAnswer()];
+  await started();
+  expect(localStorage.getItem(PROOF_KEY)).toBe("refresh-of-the-lost-session");
+  act(() => { tokens.set({ token: "access-c", refresh_token: "refresh-c" }); auth.setSession({ ...b, id: "c" }); });
+  expect(localStorage.getItem(PROOF_KEY)).toBeNull();
 });

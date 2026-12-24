@@ -186,16 +186,15 @@ export const AuthProvider = ({ children }) => {
   const firstFactor = useCallback(async (path, credentials, signal) => {
     pendingMfa.current = null;
     // FF-39-R009: a lost-device question this device kept is answered before anyone signs in on it, so a yes clears
-    // what the earlier session left, never the next person's work. On the sign-in page a yes only clears; the
-    // sign-in then goes on (lib/deviceClear.js, lib/loginReturn.js). The attempt is taken before that wait, so a
-    // session confirmed during it still stops this one; a yes signs this device out itself, so after a yes the
-    // sign-in goes on only while no one has signed in since.
+    // what the earlier session left, never the next person's work. On a sign-in page a yes only clears; the sign-in
+    // then goes on (lib/deviceClear.js, lib/loginReturn.js). The attempt is taken before that wait, so a session
+    // confirmed during it (here or in another tab) stops this one, whatever the answer.
     const before = beginSignIn();
-    const answered = typeof resumeLostDeviceClear === "function" && await resumeLostDeviceClear().catch(() => false);
-    if (answered ? tokens.getAccess() || tokens.getRefresh() : !before()) {
+    if (typeof resumeLostDeviceClear === "function") await resumeLostDeviceClear().catch(() => false);
+    if (!before()) {
       throw new Error("The sign-in session changed. Continue with the current account.");
     }
-    const current = answered ? beginSignIn() : before;
+    const current = before;
     // A remembered device (see verifyMfa) skips the second factor for 30 days, unless "Sign In Again" asked for the
     // code (FF-39-R009: reporting a device lost needs a sign-in that used it).
     track(EVENTS.LOGIN_STARTED);
@@ -321,7 +320,10 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const setSession = useCallback((newUser) => {
-    generation.current += 1; sessionIdentity.set(newUser); setUser(newUser); setLoading(false); restoreVisibility();
+    generation.current += 1;
+    // FF-39-R009: sign-up and invite acceptance are sign-ins too: they end any lost-device question kept here.
+    if (typeof forgetLostDeviceQuestion === "function") forgetLostDeviceQuestion();
+    sessionIdentity.set(newUser); setUser(newUser); setLoading(false); restoreVisibility();
     // Signup and invite acceptance sign the person in here, as finishSession
     // does for sign-in: the user and the tokens come from one server response,
     // and the caller stores the tokens first. Register this device's push and

@@ -122,6 +122,45 @@ test("a yes clears the device even after a sign-in made while the question was o
   } finally { unregister(); }
 });
 
+test("told to ask again, a refused device keeps its question, and a later report clears it at its next start", async () => {
+  jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  jest.spyOn(axios, "post").mockImplementation(async (url) => {
+    if (url.endsWith("/auth/refresh")) throw refusedSession();
+    if (url.endsWith("/auth/device-clear")) return { data: { clear: false, ask_again: true } };
+    throw new Error(`unexpected ${url}`);
+  });
+  const unregister = registerRecoveryLifecycle({ seal: jest.fn(async () => true) });
+  try {
+    await api.get("/invoices", { adapter: refusedRequest }).catch((error) => error);
+  } finally { unregister(); }
+  expect(tokens.getRefresh()).toBeNull();
+  expect(localStorage.getItem(PROOF_KEY)).toBe("refresh-a");
+  expect(localStorage.getItem("equine_write_queue_v1")).not.toBeNull();
+
+  jest.restoreAllMocks();
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  serverSays(true);
+  expect(await resumeLostDeviceClear()).toBe("cleared");
+  expect(redirect).toHaveBeenCalledWith(undefined, { notice: LOST_DEVICE_NOTICE });
+  expect(localStorage.length).toBe(0);
+});
+
+test("the app's start and a sign-in waiting on it ask a kept question once", async () => {
+  jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  tokens.clear();
+  localStorage.setItem(PROOF_KEY, "refresh-a");
+  let answer;
+  const posts = jest.spyOn(axios, "post").mockImplementation((url) => {
+    if (url.endsWith("/auth/device-clear")) return new Promise((resolve) => { answer = resolve; });
+    throw new Error(`unexpected ${url}`);
+  });
+  const both = Promise.all([resumeLostDeviceClear(), resumeLostDeviceClear()]);
+  for (let i = 0; i < 40 && !answer; i += 1) await Promise.resolve();
+  answer({ data: { clear: false } });
+  expect(await both).toEqual([false, false]);
+  expect(posts.mock.calls.filter(([url]) => url.endsWith("/auth/device-clear"))).toHaveLength(1);
+});
+
 test("many requests waiting on one refused refresh ask the question once", async () => {
   jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
   const posts = serverSays(false);

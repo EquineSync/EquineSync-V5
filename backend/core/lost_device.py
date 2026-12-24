@@ -201,6 +201,23 @@ async def pending_for(db, raw: str) -> Optional[dict]:
     return await db[REQUESTS].find_one({"token_hash": {"$in": await _lineage(db, raw)}, "state": "pending"}, {"_id": 0})
 
 
+async def ask_again(db, raw: str) -> bool:
+    """Whether a device that was not asked should keep its question for the next start: its session ended with every
+    other one, and the row can still be reported (not renewed, not expired), and it has not cleared already. Such a
+    device is signed out and may connect again only before its owner reports it; it keeps the token so that a later
+    report still reaches it."""
+    if not raw:
+        return False
+    lineage = await _lineage(db, raw)
+    if await db[REQUESTS].find_one({"token_hash": {"$in": lineage}, "state": "cleared"}, {"_id": 1}):
+        return False
+    rows = await db.refresh_tokens.find(
+        {"token_hash": {"$in": lineage}, "rotated_to": None, "revoked_reason": ALL_SESSIONS_ENDED},
+        {"_id": 0, "expires_at": 1}).to_list(len(lineage))
+    now = datetime.now(timezone.utc)
+    return any(_live(row, now) for row in rows)
+
+
 async def confirm_cleared(db, raw: str) -> Optional[dict]:
     """The device says it cleared: mark its pending requests (one report, or the same device reported twice), once."""
     if not raw:

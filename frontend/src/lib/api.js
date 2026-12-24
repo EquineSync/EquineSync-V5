@@ -1,7 +1,7 @@
 import axios from "axios";
 import { sealRecovery } from "./recoveryLifecycle";
 import { redirectToLoginAfterExpiry } from "./loginReturn";
-import { answerLostDevice, LOST_DEVICE_NOTICE, resumeDeviceClear } from "./deviceClear";
+import { answerLostDevice, keptLostDeviceProof, LOST_DEVICE_NOTICE } from "./deviceClear";
 import { GUARDIAN_MANAGED_MESSAGE } from "./guardianManaged";
 import { allowedWhilePaymentRequired } from "./paymentGatePaths";
 import { TERMS_HOLD_EVENT, isTermsHoldRefusal } from "./termsHold";
@@ -169,16 +169,19 @@ let lostQuestion = null;
 const askIfLost = (refreshToken) => {
   if (lostQuestion?.token !== refreshToken) {
     const question = { token: refreshToken };
-    question.answer = answerLostDevice(refreshToken, { post: postWithoutSession })
+    question.answer = answerLostDevice(refreshToken, { post: postWithoutSession, held: tokens.getRefresh })
       .finally(() => { if (lostQuestion === question) lostQuestion = null; });
     lostQuestion = question;
   }
   return lostQuestion.answer;
 };
-// FF-39-R009: a lost-device question left without an answer is asked again when the app next starts. A yes clears
-// the device (a sign-in made on it since included) and opens the sign-in page with the reason.
+// FF-39-R009: a lost-device question this device kept is asked again when the app next starts, and before a sign-in.
+// It is the same question a refused request asks for that token (askIfLost), so the two are asked once. A yes clears
+// the device (a sign-in made on it while the question was out included) and opens the sign-in page with the reason.
 export const resumeLostDeviceClear = async () => {
-  const answer = await resumeDeviceClear({ post: postWithoutSession });
+  const proof = keptLostDeviceProof();
+  if (!proof) return false;
+  const answer = await askIfLost(proof);
   if (answer) {
     sessionIdentity.set(null); tokens.clear();
     redirectToLoginAfterExpiry(undefined, answer === "cleared" ? { notice: LOST_DEVICE_NOTICE } : undefined);

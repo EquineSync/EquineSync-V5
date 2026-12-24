@@ -122,6 +122,49 @@ test("a sign-in ends a kept question, so a later yes can't clear the next person
   expect(post).not.toHaveBeenCalled();
 });
 
+test("a device signed out with the others keeps its question when told to ask again, so a later report reaches it", async () => {
+  keep();
+  const notYet = jest.fn(async () => answered({ clear: false, ask_again: true }));
+  expect(await answerLostDevice("refresh-lost", { post: notYet, browser: fakeBrowser() })).toBe(false);
+  expect(window.localStorage.getItem(PROOF_KEY)).toBe("refresh-lost");
+  expect(window.localStorage.getItem("equine_write_queue_v1")).not.toBeNull();   // nothing cleared on a no
+
+  // Reported lost later: the next start asks again and clears.
+  const post = jest.fn(async (path) => answered(path === "/auth/device-clear" ? { clear: true } : { ok: true }));
+  expect(await resumeDeviceClear({ post, browser: fakeBrowser() })).toBe("cleared");
+  expect(window.localStorage.length).toBe(0);
+});
+
+test("an answer that comes back after a different sign-in never keeps the question for later", async () => {
+  const held = () => "refresh-of-the-next-person";
+  const outcomes = {
+    "told to ask again": async () => answered({ clear: false, ask_again: true }),
+    "no answer": async () => { throw noAnswer(); },
+    "a server fault": async () => { throw refused(503); },
+  };
+  for (const [name, post] of Object.entries(outcomes)) {
+    window.localStorage.clear();
+    window.localStorage.setItem(PROOF_KEY, "refresh-lost");
+    expect(await answerLostDevice("refresh-lost", { post, browser: fakeBrowser(), held })).toBe(false);
+    expect([name, window.localStorage.getItem(PROOF_KEY)]).toEqual([name, null]);
+  }
+  // A clearing left incomplete, or a confirmation that got no answer, is not kept either.
+  window.localStorage.clear();
+  const incomplete = async (path) => answered(path === "/auth/device-clear" ? { clear: true } : { ok: true });
+  expect(await answerLostDevice("refresh-lost", { post: incomplete, held,
+    browser: fakeBrowser({ failing: ["equinesync_protected_recovery_v1"] }) })).toBe("incomplete");
+  expect(window.localStorage.getItem(PROOF_KEY)).toBeNull();
+  const unconfirmed = async (path) => { if (path === "/auth/device-clear") return answered({ clear: true }); throw noAnswer(); };
+  expect(await answerLostDevice("refresh-lost", { post: unconfirmed, held, browser: fakeBrowser() })).toBe("cleared");
+  expect(window.localStorage.getItem(PROOF_KEY)).toBeNull();
+});
+
+test("while this device still holds the session it asks about, the question is kept as before", async () => {
+  const held = () => "refresh-lost";
+  expect(await answerLostDevice("refresh-lost", { post: async () => { throw noAnswer(); }, browser: fakeBrowser(), held })).toBe(false);
+  expect(window.localStorage.getItem(PROOF_KEY)).toBe("refresh-lost");
+});
+
 test("clearing a browser without IndexedDB or caches still clears its storage", async () => {
   keep();
   expect(await clearThisDevice({ localStorage: window.localStorage, sessionStorage: window.sessionStorage })).toBe(true);

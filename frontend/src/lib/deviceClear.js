@@ -8,7 +8,13 @@
 //
 // A device that is never refused, or never connects again, is never cleared: the owner's screen says a copy may
 // remain. With no answer from the server (or a store that could not be cleared) the token is kept under PROOF_KEY,
-// and the question is asked again at the next start (resumeDeviceClear).
+// and the question is asked again at the next start (resumeDeviceClear). So it is when the server answers "not yet,
+// ask again": the device was signed out with every other one and can still be reported, so a later report reaches it.
+//
+// A sign-in on this device ends a kept question (forgetLostDeviceQuestion), so a later yes can't clear the next
+// person's work. An answer that comes back after a different session was signed in here (`held`, the refresh token
+// stored now, is another one) therefore never keeps the question either. A yes that comes back while the question is
+// out still clears: the owner's report outweighs the seconds of a session begun meanwhile.
 export const PROOF_KEY = "equine_device_clear_proof";
 export const LOST_DEVICE_NOTICE = "This device was reported lost, so EquineSync cleared what it kept here. Sign in to continue.";
 // The app's own databases (lib/protectedDraftJournal.js, lib/privateAttachments.js). A browser that can list its
@@ -58,23 +64,28 @@ const dropProof = (browser) => { try { browser.localStorage?.removeItem(PROOF_KE
 // `post(path, body)` sends without this device's session (it has just been refused). Answers false when this device
 // was not reported lost (or the question is still open), "cleared" when every store is gone and the clearing was
 // sent to be confirmed, and "incomplete" when it was asked but something could not be cleared.
-export const answerLostDevice = async (refreshToken, { post, browser = host() }) => {
+export const answerLostDevice = async (refreshToken, { post, browser = host(), held = () => null }) => {
   if (!refreshToken || !post) return false;
+  const signedInSince = () => { const now = held(); return Boolean(now) && now !== refreshToken; };
+  const keepUnlessSignedIn = () => (signedInSince() ? dropProof(browser) : keepProof(browser, refreshToken));
   let asked;
   try {
     ({ data: asked } = await post("/auth/device-clear", { refresh_token: refreshToken }));
   } catch (error) {
-    if (askAgain(error)) keepProof(browser, refreshToken); else dropProof(browser);
+    if (askAgain(error)) keepUnlessSignedIn(); else dropProof(browser);
     return false;
   }
-  if (!asked?.clear) { dropProof(browser); return false; }
+  if (!asked?.clear) {
+    if (asked?.ask_again) keepUnlessSignedIn(); else dropProof(browser);
+    return false;
+  }
   const complete = await clearThisDevice(browser);
   // Clearing removed any kept proof with the rest; it is kept again until the confirmation is sent.
-  if (!complete) { keepProof(browser, refreshToken); return "incomplete"; }
+  if (!complete) { keepUnlessSignedIn(); return "incomplete"; }
   try {
     await post("/auth/device-clear/done", { refresh_token: refreshToken });
   } catch (error) {
-    if (askAgain(error)) keepProof(browser, refreshToken);
+    if (askAgain(error)) keepUnlessSignedIn();
   }
   return "cleared";
 };
@@ -83,10 +94,14 @@ export const answerLostDevice = async (refreshToken, { post, browser = host() })
 // clear their work. Its report then stays "not cleared yet" on the owner's screen, which is true.
 export const forgetLostDeviceQuestion = (browser = host()) => dropProof(browser);
 
-export const resumeDeviceClear = async ({ post, browser = host() }) => {
-  let proof = null;
-  try { proof = browser.localStorage?.getItem(PROOF_KEY) || null; } catch { /* storage unavailable */ }
-  return proof ? answerLostDevice(proof, { post, browser }) : false;
+// The token a kept question asks about, or null.
+export const keptLostDeviceProof = (browser = host()) => {
+  try { return browser.localStorage?.getItem(PROOF_KEY) || null; } catch { return null; }
+};
+
+export const resumeDeviceClear = async ({ post, browser = host(), held }) => {
+  const proof = keptLostDeviceProof(browser);
+  return proof ? answerLostDevice(proof, { post, browser, held }) : false;
 };
 
 // The start of the SHA-256 of this device's refresh token, as the server's device list gives it, so the list can

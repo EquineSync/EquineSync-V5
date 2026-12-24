@@ -1440,24 +1440,33 @@ def build_router(db) -> APIRouter:
         lost_device.require_recent_sign_in(user, getattr(request.state, "auth_claims", None))
         clearing = await lost_device.ask_to_clear(db, user["id"], session_id, body.refresh_token)
         await end_every_session(user, "device_lost")
+        # Filed under the person's own barn, not the one they are working in, so the device's confirmation (sent with
+        # no session, below) lands beside it.
+        own = ({**user, "barn_id": user["home_barn_id"], "role": user.get("home_role", user.get("role"))}
+               if "home_barn_id" in user else user)
         await audit.record(
-            action="auth.lost_device", user=user, request=request,
+            action="auth.lost_device", user=own, request=request,
             resource_type="session", resource_id=user["id"],
             metadata={"scope": "all_sessions", "clearing_id": clearing["id"]},
         )
         return {"ok": True, "clearing": clearing}
 
     # Asked by a device whose session was refused, with the refresh token it holds: no session is needed, and the
-    # answer is the same for a token that was not asked as for one that does not exist.
+    # answer is the same for a token that was not asked as for one that does not exist. A device signed out with
+    # every other one, that can still be reported, is told to ask again at its next start (lost_device.ask_again).
     @router.post("/auth/device-clear", dependencies=[Depends(auth_rate_limiter)])
     async def device_clear_asked(body: RefreshBody):
-        return {"clear": bool(await lost_device.pending_for(db, body.refresh_token))}
+        if await lost_device.pending_for(db, body.refresh_token):
+            return {"clear": True}
+        if await lost_device.ask_again(db, body.refresh_token):
+            return {"clear": False, "ask_again": True}
+        return {"clear": False}
 
     @router.post("/auth/device-clear/done", dependencies=[Depends(auth_rate_limiter)])
     async def device_clear_done(body: RefreshBody, request: Request):
         cleared = await lost_device.confirm_cleared(db, body.refresh_token)
         if cleared:
-            # Filed under the person's own barn, as their other session records are.
+            # Filed under the person's own barn, beside the report.
             owner = await db.users.find_one({"id": cleared["user_id"]}, {"_id": 0, "id": 1, "email": 1, "role": 1, "barn_id": 1})
             await audit.record(
                 action="auth.lost_device.cleared", user=owner or {"id": cleared["user_id"]}, request=request,

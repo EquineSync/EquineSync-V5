@@ -135,8 +135,9 @@ def test_a_lost_phone_is_signed_out_asked_to_clear_and_counted_cleared_only_once
         assert client.post("/api/auth/refresh", json={"refresh_token": session["refresh_token"]}).status_code in (401, 403)
     assert db.push_device_tokens.find_one({"user_id": phone["user"]["id"]})["enabled"] is False
 
-    # Only the phone is asked; an unknown token is answered as one that was not asked.
-    assert _check(client, laptop["refresh_token"]) == {"clear": False}
+    # Only the phone is asked. The laptop, signed out with it, is told to ask again (it can still be reported); an
+    # unknown token is answered as one that was not asked.
+    assert _check(client, laptop["refresh_token"]) == {"clear": False, "ask_again": True}
     assert _check(client, "unknown-" + "x" * 56) == {"clear": False}
     assert _check(client, phone["refresh_token"]) == {"clear": True}
 
@@ -235,6 +236,85 @@ def test_a_device_signed_out_with_the_others_can_still_be_reported_and_so_can_a_
     laptop = _login(client, email, LAPTOP_UA)
     states = {c["label"]: c["state"] for c in client.get("/api/auth/devices", headers=_bearer(laptop)).json()["clearing"]}
     assert states == {"Safari on iPhone": "cleared", "Safari on iPad": "pending"}
+
+
+def test_a_device_signed_out_with_the_others_is_told_to_ask_again_while_it_can_still_be_reported(
+        client, isolated_app_database):
+    db = isolated_app_database
+    email = _signup(client)
+    laptop = _login(client, email, LAPTOP_UA)
+    phone = _login(client, email, PHONE_UA)
+    tablet = _login(client, email, PHONE_UA)
+    assert _check(client, phone["refresh_token"]) == {"clear": False}   # still signed in: nothing to keep
+    assert client.post("/api/auth/logout-all", headers=_bearer(laptop)).status_code == 200
+
+    # The phone connects after sign out everywhere: it is refused, and told to keep asking.
+    assert _check(client, phone["refresh_token"]) == {"clear": False, "ask_again": True}
+    assert _check(client, "unknown-" + "x" * 56) == {"clear": False}
+    # A row past its expiry can no longer be reported, so it is not told to ask again.
+    db.refresh_tokens.update_one({"token_hash": _sha(tablet["refresh_token"])},
+                                 {"$set": {"expires_at": "2000-01-01T00:00:00+00:00"}})
+    assert _check(client, tablet["refresh_token"]) == {"clear": False}
+
+    # Reported lost after it connected: its next question is answered yes.
+    again = _login(client, email, LAPTOP_UA)
+    devices = client.get("/api/auth/devices", headers=_bearer(again)).json()["devices"]
+    r = client.post(f"/api/auth/devices/{_row(devices, phone['refresh_token'])['id']}/lost",
+                    json={"refresh_token": again["refresh_token"]}, headers=_bearer(again))
+    assert r.status_code == 200, r.text
+    assert _check(client, phone["refresh_token"]) == {"clear": True}
+
+
+def test_a_password_reset_leaves_every_device_on_the_list_so_a_lost_one_can_be_reported(client, isolated_app_database):
+    from datetime import datetime, timedelta, timezone
+    from core import auth_tokens
+    db = isolated_app_database
+    email = _signup(client)
+    phone = _login(client, email, PHONE_UA)
+    person = db.users.find_one({"email": email})
+    raw = "reset-" + uuid.uuid4().hex
+    now = datetime.now(timezone.utc)
+    db.auth_tokens.insert_one({
+        "id": uuid.uuid4().hex, "user_id": person["id"], "purpose": auth_tokens.PURPOSE_PASSWORD_RESET,
+        "token_hash": auth_tokens._hash(raw), "created_at": now.isoformat(),
+        "expires_at": (now + timedelta(hours=1)).isoformat(), "used": False,
+        "session_version": auth_tokens.epoch(person.get("session_version", 0))})
+    r = client.post("/api/auth/reset-password", json={"token": raw, "new_password": "securepass2"})
+    assert r.status_code == 200, r.text
+    assert client.post("/api/auth/refresh", json={"refresh_token": phone["refresh_token"]}).status_code in (401, 403)
+    assert _check(client, phone["refresh_token"]) == {"clear": False, "ask_again": True}
+
+    r = client.post("/api/auth/login", json={"email": email, "password": "securepass2"}, headers={"User-Agent": LAPTOP_UA})
+    assert r.status_code == 200, r.text
+    laptop = r.json()
+    row = _row(client.get("/api/auth/devices", headers=_bearer(laptop)).json()["devices"], phone["refresh_token"])
+    assert row["signed_in"] is False
+    r = client.post(f"/api/auth/devices/{row['id']}/lost", json={"refresh_token": laptop["refresh_token"]},
+                    headers=_bearer(laptop))
+    assert r.status_code == 200, r.text
+    assert _check(client, phone["refresh_token"]) == {"clear": True}
+
+
+def test_a_report_made_while_working_in_another_barn_is_filed_beside_its_confirmation(client, isolated_app_database):
+    db = isolated_app_database
+    email = _signup(client)
+    laptop = _login(client, email, LAPTOP_UA)
+    phone = _login(client, email, PHONE_UA)
+    user_id = laptop["user"]["id"]
+    other = "barn_lost_device_other"
+    db.account_memberships.insert_one({"id": uuid.uuid4().hex, "user_id": user_id, "barn_id": other, "role": "barn_staff",
+                                       "membership_status": "active", "account_type": "facility", "role_status": "active"})
+    there = {**_bearer(laptop), "X-Active-Barn": other}
+    devices = client.get("/api/auth/devices", headers=there).json()["devices"]
+    r = client.post(f"/api/auth/devices/{_row(devices, phone['refresh_token'])['id']}/lost",
+                    json={"refresh_token": laptop["refresh_token"]}, headers=there)
+    assert r.status_code == 200, r.text
+    assert client.post("/api/auth/device-clear/done", json={"refresh_token": phone["refresh_token"]}).json() == {"ok": True}
+
+    reported = db.audit_log.find_one({"action": "auth.lost_device", "resource_id": user_id})
+    confirmed = db.audit_log.find_one({"action": "auth.lost_device.cleared", "resource_id": user_id})
+    assert reported["barn_id"] != other   # the person's own barn, not the one they were working in
+    assert confirmed["barn_id"] == reported["barn_id"]
 
 
 def test_a_phone_that_renewed_as_it_was_reported_is_still_asked_to_clear(client, isolated_app_database):
