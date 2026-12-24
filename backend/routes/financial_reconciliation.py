@@ -1,6 +1,6 @@
 """Source-reviewed external allocations and explicit read-only disclosure."""
-import copy
 import logging
+from copy import deepcopy
 from datetime import date
 from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -325,7 +325,7 @@ def build_router(*, db, get_current_user, payment_guard):
                 # A copy: on an allowed answer the guard writes its scope reference and state token onto the
                 # document it is given, and a read neither returns nor saves them. record_denial=False: a read
                 # refuses nothing, so it audits no denial.
-                await payment_guard(user=user, request=None, invoice_doc=copy.deepcopy(row), action=action,
+                await payment_guard(user=user, request=None, invoice_doc=deepcopy(row), action=action,
                                     record_denial=False)
                 answers[field] = True
             except HTTPException as refused:
