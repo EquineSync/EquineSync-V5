@@ -259,6 +259,23 @@ test.each([[500],[503],[429],[408]])('FF-14-R002 status %s is an unconfirmed ret
  expect(screen.getByRole('button',{name:'Check Again'})).toBeEnabled();
 });
 
+test.each([[408],[429]])('FF-14-R002 a %s keeps the request, and the next press asks again with the same request id',async status=>{
+ rows=lateRows();mount();
+ await userEvent.click(await screen.findByRole('button',{name:returnName}));
+ await userEvent.type(screen.getByLabelText('Reason (optional)'),'Snow day');
+ api.post.mockRejectedValueOnce({response:{status,data:{detail:'Server words'}}});
+ await userEvent.click(screen.getByRole('button',{name:'Return Unit'}));
+ expect(await screen.findByRole('alert')).toHaveTextContent('We couldn’t confirm this return. Check again. It won’t be returned twice.');
+ expect(screen.queryByText('Server words')).toBeNull();
+ expect(screen.getByLabelText('Reason (optional)')).toBeDisabled();
+ api.post.mockImplementation(async()=>{rows=lateRows({state:'returned'});return{data:{id:base.id,allowance_state:'returned'}};});
+ await userEvent.click(screen.getByRole('button',{name:'Check Again'}));
+ await waitFor(()=>expect(toast.success).toHaveBeenCalledWith('Unit returned'));
+ expect(api.post).toHaveBeenCalledTimes(2);
+ expect(api.post.mock.calls[1]).toEqual(api.post.mock.calls[0]);
+ expect(api.post.mock.calls[0][1]).toEqual({request_id:expect.stringMatching(/^.{8,128}$/),reason:'Snow day'});
+});
+
 test('FF-14-R002 an answer that does not say returned is not reported as one',async()=>{
  rows=lateRows();mount();
  await userEvent.click(await screen.findByRole('button',{name:returnName}));

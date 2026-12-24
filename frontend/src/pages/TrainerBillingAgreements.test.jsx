@@ -298,6 +298,23 @@ test.each([
   expect(screen.getByText(`Each covered group lesson uses one ${fraction} of a lesson unit.`)).toBeInTheDocument();
 });
 
+test.each([
+  ['other terms', { accepted_source_hash: 'earlier-terms' }],
+  ['someone other than the payer', { accepted_by: 'trainer' }],
+])('FF-14-R002 an accepted version whose acceptance was of %s shows no group lesson rate', async (_who, changes) => {
+  mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
+  const version = { ...saved, version: 1, status: 'accepted', payer_user_id: 'payer',
+    beneficiary: { kind: 'rider', id: 'rider' }, allowance_period: 'monthly', allowance_count: 8,
+    allowance_unit: 'lesson units', group_lesson_quarters: 2, reviewed_terms: 'Eight lesson units per month.',
+    source_hash: 'accepted-terms', accepted_source_hash: 'accepted-terms', accepted_by: 'payer', ...changes };
+  api.get.mockResolvedValue({ data: { ...workspace, group_lesson_rates: true, can_review: false, agreements: [
+    { id: 'agreement', status: 'active', program_name: 'Trainer program', versions: [version] },
+  ] } });
+  render(page());
+  expect(await screen.findByText('8 lesson units (monthly)', { exact: false })).toBeInTheDocument();
+  expect(screen.queryByText(/group lesson/i)).toBeNull();
+});
+
 test('FF-14-R002 the payer sees a proposed group rate before accepting it, and no rate on a historical private-only version', async () => {
   mockUser = { id: 'payer', barn_id: 'barn', role: 'rider', minor_status: 'adult' };
   const historical = { ...saved, version: 1, status: 'accepted', payer_user_id: 'payer', beneficiary: { kind: 'rider', id: 'rider' },
