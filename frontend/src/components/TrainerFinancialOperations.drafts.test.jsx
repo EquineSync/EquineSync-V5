@@ -64,7 +64,7 @@ test('draft-only or stale source has no enabled issuance action',async()=>{
 });
 test('current read-only operator is not offered a save-draft action',async()=>{
  mockCanSave=false;mockUser={...mockUser,id:'staff',role:'groom'};render(<TrainerFinancialOperations workspace={workspace}/>);
- fireEvent.change(screen.getByLabelText('Program'),{target:{value:'program'}});await screen.findByText('Unsent program drafts and issuance history');
+ fireEvent.change(screen.getByLabelText('Program'),{target:{value:'program'}});await screen.findByText('Saved Drafts');
  expect(screen.queryByText('Save unsent program invoice draft')).not.toBeInTheDocument();expect(api.post).not.toHaveBeenCalled();
 });
 test('program context change fences a late save acknowledgment',async()=>{

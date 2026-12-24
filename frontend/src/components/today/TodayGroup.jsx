@@ -16,11 +16,14 @@ import ReassignTask from "./ReassignTask";
  * FF-21-R003: `reassign` (Today's useReassignForms, passed only to barn leads and only while the server says the move
  * is governed) puts a Reassign control under each task card, outside the card's swipe area. Not in bulk mode; the
  * forms themselves live in Today, so hiding a card here loses nothing.
+ *
+ * FF-01-R003: `timezone` and `localDate` come from Today's own read, so each card tells its time on the barn's clock,
+ * and a task from an earlier barn day names its date.
  */
 const TodayGroup = ({
   groupKey, items, horses, onComplete, onSkip,
   onSelectToggle, selectedSet, bulkMode, syncStateForTask,
-  onSelectGroup, onFeedReviewChange, instructionReviews, reassign = null,
+  onSelectGroup, onFeedReviewChange, instructionReviews, reassign = null, timezone, localDate,
 }) => {
   const meta = GROUP_META[groupKey];
   const [open, setOpen] = useState(!meta.collapsed);
@@ -97,6 +100,8 @@ const TodayGroup = ({
                   syncStateForTask={syncStateForTask}
                   onFeedReviewChange={onFeedReviewChange}
                   instructionReviews={instructionReviews}
+                  timezone={timezone}
+                  localDate={localDate}
                 />
                 {reassign && !bulkMode && <ReassignTask task={t} reassign={reassign} />}
               </React.Fragment>

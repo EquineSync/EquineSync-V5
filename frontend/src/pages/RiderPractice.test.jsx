@@ -39,7 +39,7 @@ test("a rider this person doesn't keep says so, and shows nothing", async () => 
   api.get.mockImplementation((url) => (url.endsWith("/practice") ? Promise.reject({ response: { status: 403 } }) : Promise.resolve({ data: url === "/riders" ? [{ id: "r1", full_name: "Ada" }] : { available: true } })));
   await open();
   expect(await screen.findByRole("alert")).toHaveTextContent("You do not keep this rider's practice list.");
-  expect(screen.queryByText("On the list")).toBeNull();
+  expect(screen.queryByText("On the List")).toBeNull();
 });
 
 test("shows items, the citations of a confirmed draft, earlier wording, reports and completed lessons", async () => {

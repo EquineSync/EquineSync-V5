@@ -81,6 +81,9 @@
  "components/EmergencyCareClausePrompt.jsx": {
   "name": 2
  },
+ "components/EmergencyProcedures.jsx": {
+  "name": 5
+ },
  "components/EmergencyVetAuthorizationCard.jsx": {
   "name": 6
  },
@@ -107,6 +110,9 @@
  },
  "components/GuardianTermsPrompt.jsx": {
   "name": 2
+ },
+ "components/HayInstructionPanel.jsx": {
+  "name": 6
  },
  "components/HealthReviewGrantToggle.jsx": {
   "name": 1
@@ -259,6 +265,9 @@
  },
  "components/OwnerHandoverPanel.jsx": {
   "name": 16
+ },
+ "components/OwnerIncidentsPanel.jsx": {
+  "name": 2
  },
  "components/OwnerProviderInvoicesCard.jsx": {
   "name": 1
@@ -449,11 +458,11 @@
  },
  "components/landing/LandingSections.jsx": {
   "white": 3,
-  "name": 12
+  "name": 11
  },
  "components/landing/RoleShowcase.jsx": {
   "white": 2,
-  "name": 15
+  "name": 18
  },
  "components/onboarding/BarnStep.jsx": {
   "name": 2
@@ -661,7 +670,7 @@
   "name": 7
  },
  "pages/Incidents.jsx": {
-  "name": 3
+  "name": 4
  },
  "pages/Integrations.jsx": {
   "white": 1,
@@ -676,7 +685,7 @@
  },
  "pages/Landing.jsx": {
   "white": 9,
-  "name": 37
+  "name": 38
  },
  "pages/Lessons.jsx": {
   "white": 4,
@@ -752,6 +761,10 @@
   "white": 2,
   "name": 1
  },
+ "pages/PressPage.jsx": {
+  "white": 3,
+  "name": 13
+ },
  "pages/ProviderInvoices.jsx": {
   "white": 1
  },
@@ -802,8 +815,8 @@
   "name": 49
  },
  "pages/RolePage.jsx": {
-  "white": 4,
-  "name": 9
+  "white": 2,
+  "name": 18
  },
  "pages/Settings.jsx": {
   "name": 7

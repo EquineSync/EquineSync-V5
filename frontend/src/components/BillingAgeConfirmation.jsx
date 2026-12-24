@@ -129,7 +129,7 @@ export default function BillingAgeConfirmation({ eligibility, onConfirmed }) {
   if (scope.locked) return <p>Billing confirmation is locked. Reopen after signing in.</p>;
   if (eligibility.eligible && !pendingConfirmation && !completedReceipt) return null;
   return <section className="rounded-xl border border-equine-hairline p-5 my-5" aria-labelledby="billing-age-title">
-    <h2 id="billing-age-title" className="font-display text-2xl">Confirm your billing eligibility</h2>
+    <h2 id="billing-age-title" className="font-display text-2xl">Confirm Your Age</h2>
     <p className="mt-2">Confirm your date of birth to set up your own billing. This is a self-declaration for billing only; it does not verify your identity or grant access to anyone else&apos;s records.</p>
     <p className="text-sm mt-2">Your date of birth is used for this age check. It is not added to your profile. Unfinished input is kept in your private draft.</p>
     <RecoveryStatus recovery={recovery} className="my-3" />

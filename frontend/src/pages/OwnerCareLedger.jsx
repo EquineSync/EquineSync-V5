@@ -50,6 +50,7 @@ import LifeEventsPanel from "../components/LifeEventsPanel";
 import HorseWeek from "../components/HorseWeek";
 import OwnerWellnessPulse from "../components/OwnerWellnessPulse";
 import OwnerCareRecords from "../components/OwnerCareRecords";
+import OwnerIncidentsPanel from "../components/OwnerIncidentsPanel";
 import HorsePassportView from "../components/HorsePassportView";
 import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 import { ownerRequestBody } from "../lib/ownerRequestBody";
@@ -299,7 +300,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const shareLanded = sharingNow && shareLandedFor === location.key;
   const shareOpened = sharingNow && shareOpenedFor === location.key;
   useHashLanding(Boolean(data) && (location.hash !== "#passport" || passportShown) && (!sharingNow || Boolean(shareTarget) || shareLanded),
-                 ["care-history", "passport", "relationships", "ledger-access", "share-passport"]);
+                 ["care-history", "passport", "relationships", "ledger-access", "share-passport", "incidents"]);
   // A link that asked for one of these panels hears when it is refused; a failure is said wherever it happens.
   const askedFor = (...ids) => ids.some((id) => location.hash === `#${id}`);
   // As BackLink does: through history when the origin is entries back, so no new entry offers a way "back" here.
@@ -401,6 +402,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <OwnerCareDetails sections={data.visible_sections} />
       <OwnerWellnessPulse horseId={horseId} />
       <OwnerCareRecords horseId={horseId} />
+      {/* FF-41-R003 PR 1: the horse's incidents as the owner side reads them; an incident notice lands here. */}
+      <OwnerIncidentsPanel horseId={horseId} />
       <section id="care-history" aria-labelledby="care-history-title" className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-3">
         <h2 id="care-history-title" className="font-display text-3xl">Recent Care Activity</h2>
         <p>{data.visible_sections?.identity?.name || "Selected horse"}</p>
@@ -566,6 +569,8 @@ function PassportTransferDrawer({ horseId, onClose }) {
   const editor = useCareEditor({ name: "transfer", subjectId: horseId,
     form: { newOwnerUserId, destinationBarnId, categories: Array.from(categories), createdId: created?.id || null },
     setForm: saved => { setNewOwnerUserId(saved.newOwnerUserId || ""); setDestinationBarnId(saved.destinationBarnId || ""); setCategories(new Set(saved.categories || [])); setCreated(saved.createdId ? { id: saved.createdId } : null); setPreview(null); },
+    // The created transfer's id lives only in this copy, and reopening the drawer to cancel it needs that id.
+    retainOnSuccess: (_result, action) => action === "create",
     label: "Horse passport transfer", onSuccess: async (result, action) => {
       if (action === "cancel") { onClose(); return; }
       setCreated(result);

@@ -27,8 +27,8 @@ export default function TrainingProgramRunnersCard({ className = "" }) {
   if (!people) return null;
   return (
     <Card className={className} data-testid="training-program-runners-card">
-      <div className="label-eyebrow mb-1">Messaging riders under 18</div>
-      <h3 className="font-display text-2xl text-equine-ivory">Runs a training program</h3>
+      <div className="label-eyebrow mb-1">Riders Under 18</div>
+      <h3 className="font-display text-2xl text-equine-ivory">Who Runs Programs</h3>
       <p className="text-sm text-equine-inkMuted mt-1 max-w-2xl">
         Only trainers, and barn owners or managers who run a training program here, can message a rider under 18.
         Everyone else messages the rider's guardian. Turn this on for each owner or manager who runs a program.

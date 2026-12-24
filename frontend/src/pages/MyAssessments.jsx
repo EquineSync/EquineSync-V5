@@ -45,8 +45,8 @@ export default function MyAssessments() {
 }
 
 function LevelsAchieved({ data }) {
-  return <section className="bg-white border border-equine-hairline rounded-2xl p-6" aria-label="Levels achieved">
-    <h2 className="font-display text-2xl text-equine-ink">Levels achieved</h2>
+  return <section className="bg-white border border-equine-hairline rounded-2xl p-6" aria-label="Levels Achieved">
+    <h2 className="font-display text-2xl text-equine-ink">Levels Achieved</h2>
     {data.levels_achieved.length === 0 ? <p className="mt-3">No levels achieved yet.</p>
       : <ul className="mt-3 space-y-2">{data.levels_achieved.map((row) =>
         <li key={`${row.discipline}-${row.level}`}>

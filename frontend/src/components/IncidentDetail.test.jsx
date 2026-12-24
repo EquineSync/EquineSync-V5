@@ -222,3 +222,13 @@ test.each([
   expect(screen.queryByTestId("incident-excluded-vets")).toBeNull();
   expect(screen.queryByText(/Seller vet|Dr Bo Kerr/)).toBeNull();
 });
+
+// Owner notices PR 1 (FF-41-R003, #1700 8019504214): the owner side reads the resolution, so its box says so.
+test.each([["h1", true], [null, false]])("the resolution box says the horse's owner can read it (horse %s)",
+  async (horseId, says) => {
+  useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+  api.get.mockResolvedValue({ data: detail({ horse_id: horseId }) });
+  render(<IncidentDetail incidentId="i1" />);
+  await screen.findByTestId("incident-resolve-text");
+  expect(screen.queryByText("This horse's owner can read this.") !== null).toBe(says);
+  });

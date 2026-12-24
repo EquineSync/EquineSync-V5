@@ -36,7 +36,7 @@ test("completed program work remains visible beside an empty ordinary training l
   });
   render(<MemoryRouter><Training /></MemoryRouter>);
   fireEvent.click(await screen.findByRole("button", { name: "Training work" }));
-  const settled = within(await screen.findByRole("region", { name: "Settled for this day" }));
+  const settled = within(await screen.findByRole("region", { name: "Settled This Day" }));
   expect(settled.getByText("Completed")).toBeVisible();
   expect(settled.getByRole("button", { name: "Review session for Aspen, 2026-11-23, slot 2" })).toBeVisible();
   expect(api.get).toHaveBeenCalledWith("/training", expect.anything());
@@ -45,7 +45,7 @@ test("completed program work remains visible beside an empty ordinary training l
   const addFirstEntry = screen.getByTestId("training-empty-add");
   fireEvent.click(addFirstEntry);
   const sheet = within(await screen.findByTestId("training-add-sheet"));
-  expect(sheet.getByRole("heading", { name: "Log training session" })).toBeVisible();
+  expect(sheet.getByRole("heading", { name: "Log Training Session" })).toBeVisible();
   expect(sheet.getByRole("button", { name: "Save session" })).toBeVisible();
   expect(api.post.mock.calls.some(([url]) => url === "/training")).toBe(false);
   expect(emptyLogMessage).toBeInTheDocument();

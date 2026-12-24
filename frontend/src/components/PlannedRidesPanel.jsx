@@ -139,7 +139,7 @@ export default function PlannedRidesPanel({ horseId, className = "" }) {
 
   return (
     <div className={className} data-testid="planned-rides-panel">
-      <div className="label-eyebrow mb-2">Planned rides</div>
+      <div className="label-eyebrow mb-2">Planned Rides</div>
       {exercise.map((ex, i) => {
         const done = ex.worked_last_7_days || {};
         const next = ex.upcoming_next_7_days || {};

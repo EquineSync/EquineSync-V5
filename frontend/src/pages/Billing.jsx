@@ -2,6 +2,7 @@ import { invoiceAgingState, invoiceAgingText, validAgingBasis } from "../lib/inv
 import { localInvoiceDate } from "../lib/invoiceLocalDate";
 import { invoiceServicePeriod, invoiceServicePeriodText } from "../lib/invoiceServicePeriods";
 import InvoiceFinancialReview from "../components/InvoiceFinancialReview";
+import InvoiceBarnCredit from "../components/InvoiceBarnCredit";
 import { FacilityTaxSettings, InvoiceTaxDetails } from "../components/FacilityInvoiceTax";
 import BarnZoneMissing from "../components/BarnZoneMissing";
 import { Link } from "react-router-dom";
@@ -247,6 +248,7 @@ function InvoiceRow({ inv, onSend, onRecover, pendingRequest, sending, onChanged
           <InvoiceAttachments invoiceId={inv.id} attachments={inv.attachments} />
           <InvoiceDocumentActions invoiceId={inv.id} invoiceNumber={inv.invoice_number} />
           {inv.status !== "draft" && <InvoiceFinancialReview invoice={inv} onChanged={onChanged} reviewRequest={reviewRequest} />}
+          {inv.status !== "draft" && <InvoiceBarnCredit invoice={inv} onChanged={onChanged} />}
         </div>
       )}
     </div>
@@ -793,7 +795,7 @@ export default function Billing() {
   const user = useAuth()?.user;
   if (isMinorAccount(user) || user?.billing_capabilities?.manage_invoices === false) {
     return <div role="status" className="p-6">
-      <h1 className="font-display text-2xl">Billing is unavailable for this account</h1>
+      <h1 className="font-display text-2xl">Billing Unavailable</h1>
       <p className="mt-2 text-sm">Contact a facility manager if you need help with billing access.</p>
     </div>;
   }

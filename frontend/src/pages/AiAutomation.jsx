@@ -480,12 +480,18 @@ const formatBytes = (value) => {
 
 const jsonPreview = (value) => JSON.stringify(value || {}, null, 2);
 
+// A kept review copy with no note, edit, decision or held save has nothing to bring back (FF-05-R006).
+const emptyReviewCopy = (saved) => !saved?.reviewNote && !saved?.pendingSave
+  && !Object.keys(saved?.candidateEdits || {}).length && !Object.keys(saved?.candidateDisposition || {}).length;
+
 function AiJobRecovery({ job, reviewNote, edits, dispositions, pendingSave, onRestore, onLock, controls }) {
   const value = useMemo(() => ({ reviewNote: reviewNote || "", candidateEdits: edits, candidateDisposition: dispositions, pendingSave: pendingSave || null }), [reviewNote, edits, dispositions, pendingSave]);
   const recovery = useProtectedDraft({
     adapter: "ai_review", recordId: job.id, sourceVersion: job.output_version,
     enabled: Boolean(job.output_version) && job.review_status === "pending_review" && !job.save_reconciliation,
-    value, label: "AI draft review", onRestore, onLock,
+    // FF-05-R006 (#1704): with this, a review taken back to how it opened (an undone split, a cleared decision) is
+    // written over the copy kept before, so a reload does not bring the undone parts back.
+    value, label: "AI draft review", onRestore, onLock, isEmptyCopy: emptyReviewCopy,
     onSubmit: () => { toast.error("Review this AI draft and use its explicit confirmation before saving official records."); return false; },
   });
   const reviewKey = reviewKeyFor(job);
@@ -1306,8 +1312,11 @@ function AiWorkspace({ recoveryUser }) {
                   setOfficialSaveChecked(false); setOfficialSaveConfirm(null);
                   setReviewNotes((old) => ({ ...old, [reviewKeyFor(job)]: saved.reviewNote || "" }));
                   const prefix = `${job.id}:${job.output_version}:`;
-                  setCandidateEdits((old) => ({ ...old, ...Object.fromEntries(Object.entries(saved.candidateEdits || {}).map(([index, value]) => [prefix + index, value])) }));
-                  setCandidateDisposition((old) => ({ ...old, ...Object.fromEntries(Object.entries(saved.candidateDisposition || {}).map(([index, value]) => [prefix + index, value])) }));
+                  // The kept copy replaces this draft's edits and decisions; it is not laid over them, so a part the
+                  // copy does not hold (a split undone since) does not stay on screen beside it (FF-05-R006).
+                  const others = (old) => Object.fromEntries(Object.entries(old).filter(([key]) => !key.startsWith(prefix)));
+                  setCandidateEdits((old) => ({ ...others(old), ...Object.fromEntries(Object.entries(saved.candidateEdits || {}).map(([index, value]) => [prefix + index, value])) }));
+                  setCandidateDisposition((old) => ({ ...others(old), ...Object.fromEntries(Object.entries(saved.candidateDisposition || {}).map(([index, value]) => [prefix + index, value])) }));
                   if (saved.pendingSave && saved.pendingSave.expected_output_version === job.output_version && !job.save_receipt) {
                     pendingSaves.current[job.id] = saved.pendingSave;
                     setSaveErrors((old) => ({ ...old, [job.id]: "An earlier save needs reconciliation. Open its confirmation to retry the exact request; confirmation must be checked again." }));

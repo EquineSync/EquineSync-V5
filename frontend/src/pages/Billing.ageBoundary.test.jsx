@@ -29,7 +29,7 @@ beforeEach(() => {
 
 const show = () => render(<MemoryRouter initialEntries={["/billing"]}><Billing /></MemoryRouter>);
 const assertUnavailable = () => {
-  expect(screen.getByRole("status")).toHaveTextContent("Billing is unavailable for this account");
+  expect(screen.getByRole("status")).toHaveTextContent("Billing Unavailable");
   expect(screen.queryByTestId("billing-page")).not.toBeInTheDocument();
   expect(screen.queryByTestId("new-invoice-toggle")).not.toBeInTheDocument();
   for (const name of ["connect", "catalogue", "recurring", "ai"]) {
