@@ -3,6 +3,13 @@
 Direct owners see owner-readable summaries. Currently assigned program trainers see
 their own and covered sessions in detail and other sessions only as present, within
 their assignment dates. A busy day is flagged for a person to review.
+
+FF-13-R002 C2: a ride its rider added from their own device (FF-48-R005's ride entries)
+shows on a day a program runs for the horse, to a week reader who may also read the
+horse's training log, and only when the app asks for rides (``rides=shown``). It shows
+as "a ride" with its length: never its rider, as on the training log. It is never a
+training session and never counted toward an allowance; it counts only toward a
+day's flag for a person to review.
 """
 from __future__ import annotations
 
@@ -19,6 +26,11 @@ LIMITS = [
     "Days off and turnout are not recorded here yet.",
     "A flagged day is for a person to review. EquineSync makes no workload or clearance judgement.",
 ]
+# FF-13-R002 C2: the second line, as true for each reader while rider-added rides are on (AI_FEATURES=rider_health).
+RIDES_SHOWN = "A ride shows here only if its rider added it from their own device, on a day the program runs."
+RIDES_NOT_FOR_THIS_READER = "Rides that riders add show only to the horse's people, its own trainer and barn managers."
+RIDES_NOT_IN_THIS_APP = "Rides that riders add are not shown in this version of the app."
+RIDE_FIELDS = {"_id": 0, "id": 1, "horse_id": 1, "ride_date": 1, "duration_seconds": 1}
 
 _LESSON_OWNER_VISIBILITY = ("owner_visible", "shared_with_owner")
 
@@ -65,7 +77,55 @@ def _session_fields(*fields):
     return dict.fromkeys(("id", "trainer_user_id", "substitute_trainer_id", "trainer_id", *fields), 1) | {"_id": 0}
 
 
-def _sources(db, horse, days, owner_only):
+async def _program_days(db, horse, days):
+    """The days of ``days`` inside an accepted program enrollment for this horse (any trainer), by the enrollment's own
+    dates, with the same states ``_assigned_days`` reads."""
+    from core import training_programs as tp
+
+    query = {
+        "barn_id": horse["barn_id"], "horse_id": horse["id"], "effective_from": {"$lte": days[-1]},
+        "$and": [
+            {"$or": [{"state": tp.ACCEPTED}, {"state": tp.ENDED, "ended_from_state": tp.ACCEPTED}]},
+            {"$or": [{"effective_to": None}, {"effective_to": {"$gte": days[0]}}]},
+        ],
+    }
+    running = set()
+    async for row in db[tp.ENROLLMENTS].find(query, {"_id": 0, "effective_from": 1, "effective_to": 1}).limit(200):
+        try:
+            start = date.fromisoformat(row["effective_from"]).isoformat()
+            end = date.fromisoformat(row["effective_to"]).isoformat() if row.get("effective_to") is not None else None
+        except (KeyError, TypeError, ValueError):
+            continue
+        running.update(day for day in days if start <= day and (end is None or day <= end))
+    return running
+
+
+async def _rides(db, horse, days):
+    """The rider-added rides on these days, or None, for a reader the training log admits. Which entries stand is the
+    training log's own rule (``on_log``: not removed by the rider, not a deleted account's)."""
+    from core import rider_ride_entries as entries
+
+    running = await _program_days(db, horse, days)
+    ride_days = [day for day in days if day in running]
+    if not ride_days:
+        return None
+    where = await entries.on_log(db, horse["barn_id"], horse["id"])
+    where["ride_date"] = {"$in": ride_days}
+    return db[entries.COLLECTION].find(where, RIDE_FIELDS).sort([("ride_date", 1), ("added_at", 1), ("id", 1)])
+
+
+def _ride(row, horse_id, visible_days):
+    """A ride as any reader sees it: its day and length. Never its rider, a reading or the ride it came from."""
+    day = row.get("ride_date")
+    if row.get("horse_id") != horse_id or not isinstance(day, str) or day not in visible_days:
+        return None
+    seconds = row.get("duration_seconds")
+    minutes = max(1, int((seconds + 30) // 60)) if isinstance(seconds, (int, float)) and not isinstance(seconds, bool) \
+        and seconds > 0 else None
+    return day, {"kind": "ride_entry", "id": row.get("id"), "duration_min": minutes, "counts_toward_review": True}
+
+
+def _sources(db, horse, days, owner_only, rides=None):
     """Sorted candidate cursors. Each cap applies to this source's visible sessions."""
     barn_id, horse_id = horse["barn_id"], horse["id"]
     work_query = {"barn_id": barn_id, "horse_id": horse_id, "date": {"$in": days}}
@@ -92,6 +152,8 @@ def _sources(db, horse, days, owner_only):
     yield "training_log", 200, db.training.find(
         log_query, _session_fields(*common, "date", "discipline")
     ).sort([("date", 1), ("id", 1)])
+    if rides is not None:
+        yield "ride_entry", 200, rides
 
 
 def _session(kind, row, horse_id, zone, visible_days, assigned_days, owner, detail_trainers):
@@ -141,8 +203,8 @@ def _session(kind, row, horse_id, zone, visible_days, assigned_days, owner, deta
     return day, entry
 
 
-async def week(db, user, horse_id: str, week_of: str | None = None) -> Dict[str, Any]:
-    from core import barn_clock, barn_grants, barn_members, horse_ledger_grants
+async def week(db, user, horse_id: str, week_of: str | None = None, *, rides_shown: bool = False) -> Dict[str, Any]:
+    from core import barn_clock, barn_grants, barn_members, horse_ledger_grants, rider_health, rider_ride_entries
     from core import training_programs as tp
     from core.tenancy import barn_filter, find_barn_doc
 
@@ -156,7 +218,8 @@ async def week(db, user, horse_id: str, week_of: str | None = None) -> Dict[str,
         raise HTTPException(422, "horse_id is required.")
 
     horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}),
-                                     {"_id": 0, "id": 1, "name": 1, "barn_id": 1, **horse_ledger_grants.FENCE_FIELDS})
+                                     {"_id": 0, "id": 1, "name": 1, "barn_id": 1, "trainer_id": 1, "trainer_user_id": 1,
+                                      **horse_ledger_grants.FENCE_FIELDS})
     if not horse or await horse_ledger_grants.removed_from_horse(db, user, horse):
         raise HTTPException(404, "Horse not found")
     uid = user["id"]
@@ -188,13 +251,25 @@ async def week(db, user, horse_id: str, week_of: str | None = None) -> Dict[str,
     detail_trainers = {uid}
     if assigned_days:
         detail_trainers.update(await barn_grants.cover_grantor_ids(db, {**user, "role": members[uid]}))
+    limits = list(LIMITS)
+    rides = None
+    if rider_health.enabled():
+        # Who reads a rider-added ride is the training log's rule, on top of the week's own.
+        if not rides_shown:
+            limits[1] = RIDES_NOT_IN_THIS_APP
+        elif await rider_ride_entries.may_read_horse_log(db, user, horse):
+            limits[1] = RIDES_SHOWN
+            rides = await _rides(db, horse, visible_days)
+        else:
+            limits[1] = RIDES_NOT_FOR_THIS_READER
     by_day = {day: [] for day in visible_days}
     truncated = False
-    for kind, limit, rows in _sources(db, horse, visible_days, owner_only=owner and not assigned_days):
+    for kind, limit, rows in _sources(db, horse, visible_days, owner_only=owner and not assigned_days, rides=rides):
         count = 0
         try:
             async for row in rows:
-                session = _session(kind, row, horse_id, zone, visible_days, assigned_days, owner, detail_trainers)
+                session = _ride(row, horse_id, visible_days) if kind == "ride_entry" else \
+                    _session(kind, row, horse_id, zone, visible_days, assigned_days, owner, detail_trainers)
                 if session is None:
                     continue
                 if count == limit:
@@ -211,4 +286,4 @@ async def week(db, user, horse_id: str, week_of: str | None = None) -> Dict[str,
                       "review": "More than one session is recorded for this day; a person should check it."
                       if sum(1 for entry in sessions if entry["counts_toward_review"]) > 1 else None}
                      for day, sessions in by_day.items()],
-            "truncated": truncated, "limits": LIMITS}
+            "truncated": truncated, "limits": limits}
