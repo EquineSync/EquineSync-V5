@@ -370,3 +370,74 @@ def test_a_merge_moves_a_day_off_still_ahead_and_leaves_the_rest(client, isolate
     kept = ok(client.get("/api/horses/h_main/training-week?week_of=2099-01-05&days_off=shown", headers=owner))
     assert [d["day_off"] and d["day_off"]["id"] for d in kept["days"][:3]] == [moves, kept_own, None]
     assert kept["days"][0]["day_off"]["recorded_by_name"] == "c81r_owner" and kept["days"][0]["day_off"]["recorded_as"] == "owner"
+
+
+# The merge's clock, pinned (as test_c81_merge_training_open_only pins it); the barn is America/Denver, UTC-6 in June.
+LAST_SECOND_OF_2_JUN = datetime(2030, 6, 3, 5, 59, 59, tzinfo=timezone.utc)   # 23:59:59 on 2 Jun in the barn
+MIDNIGHT_INTO_3_JUN = datetime(2030, 6, 3, 6, 0, 0, tzinfo=timezone.utc)      # 00:00:00 on 3 Jun in the barn
+EVENING_OF_3_JUN = datetime(2030, 6, 4, 3, 0, 0, tzinfo=timezone.utc)         # 21:00 on 3 Jun in the barn, 4 Jun in UTC
+
+
+def _merge_at(client, mdb, monkeypatch, instant, days):
+    """Plans a day off on h_dup for each of ``days`` (all ahead by the real clock), then merges h_dup into h_main with the
+    merge's clock pinned at ``instant``. Returns the day offs' ids, the preview's moves and the finished run."""
+    from core import hlc_features, horse_merge_preview, horse_merge_run
+
+    monkeypatch.setenv("TRAINING_FEATURES", "programs")
+    monkeypatch.setenv(hlc_features.ENV_VAR, "merge_moves_records")
+    owner = _headers("c81r_owner", "horse_owner")
+    ids = [ok(client.post("/api/horses/h_dup/training-week/days-off", json={"date": day}, headers=owner), 201)["day_off"]["id"]
+           for day in days]
+    monkeypatch.setattr(horse_merge_run, "_now", lambda: instant)
+    monkeypatch.setattr(horse_merge_preview, "_now", lambda: instant)
+    moves = client.get("/api/horses/h_main/merge-preview?source_horse_id=h_dup", headers=_headers()).json()["moves"]
+    return ids, moves, _finish(client, ok(_merge(client))["run"]["id"])
+
+
+def _horse_of(mdb, day_off_id):
+    return mdb[days_off.COLLECTION].find_one({"id": day_off_id})["horse_id"]
+
+
+def test_a_merge_moves_todays_day_off_until_the_barns_day_ends(client, isolated_app_database, monkeypatch):
+    """A day off is a plan in force for the whole of its day: at the last second of 2 Jun in the barn (already 3 Jun in
+    UTC) the day off for 2 Jun still moves, and the preview counts it (core/horse_merge_preview.ahead_until; lead, 24 Dec
+    2026). Left behind, the kept horse's week would show no day off for the rest of the day, and work planned on it then
+    would raise no clash."""
+    mdb = isolated_app_database
+    _seed(mdb)
+    (today,), moves, run = _merge_at(client, mdb, monkeypatch, LAST_SECOND_OF_2_JUN, ["2030-06-02"])
+    assert moves == {"work": 1}, moves
+    assert run["state"] == "completed" and run["left"] == 0, run
+    assert _horse_of(mdb, today) == "h_main"
+    kept = ok(client.get("/api/horses/h_main/training-week?week_of=2030-06-02&days_off=shown",
+                         headers=_headers("c81r_owner", "horse_owner")))
+    assert [d["day_off"]["id"] for d in kept["days"] if d["day_off"]] == [today]
+
+
+def test_a_merge_leaves_yesterdays_day_off_once_the_barns_day_has_ended(client, isolated_app_database, monkeypatch):
+    """At midnight into 3 Jun in the barn, 2 Jun's day off has passed: it is the record of what was planned, and stays.
+    3 Jun's, a moment old, moves."""
+    mdb = isolated_app_database
+    _seed(mdb)
+    (yesterday, today), moves, run = _merge_at(client, mdb, monkeypatch, MIDNIGHT_INTO_3_JUN, ["2030-06-02", "2030-06-03"])
+    assert moves == {"work": 1}, moves
+    assert run["state"] == "completed" and run["left"] == 0, run
+    assert (_horse_of(mdb, yesterday), _horse_of(mdb, today)) == ("h_dup", "h_main")
+
+
+def test_a_session_that_started_today_still_stays_beside_todays_day_off(client, isolated_app_database, monkeypatch):
+    """Only the day off counts to its day's end. A training session is evidence once it starts (C93, lead 11 Nov 2026),
+    so on the evening of 3 Jun in the barn one dated that day with no time, or this afternoon, stays; one later tonight
+    moves, as today's day off does."""
+    mdb = isolated_app_database
+    _seed(mdb)
+    mdb.training.insert_many([
+        {"id": f"trn_{name}", "barn_id": MERGE_BARN, "horse_id": "h_dup", "trainer_id": "c81r_admin", "date": when}
+        for name, when in (("dated_today", "2030-06-03"), ("this_afternoon", "2030-06-03T14:00:00"),
+                           ("late_tonight", "2030-06-03T22:00:00"))])
+    (today,), moves, run = _merge_at(client, mdb, monkeypatch, EVENING_OF_3_JUN, ["2030-06-03"])
+    assert moves == {"work": 2}, moves   # the day off and the session later tonight
+    assert run["state"] == "completed" and run["left"] == 0, run
+    sessions = {row["id"]: row["horse_id"] for row in mdb.training.find({}, {"_id": 0, "id": 1, "horse_id": 1})}
+    assert sessions == {"trn_dated_today": "h_dup", "trn_this_afternoon": "h_dup", "trn_late_tonight": "h_main"}
+    assert _horse_of(mdb, today) == "h_main"

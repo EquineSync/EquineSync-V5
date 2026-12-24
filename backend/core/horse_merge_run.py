@@ -255,10 +255,10 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
         if ahead:   # read again here: a session that has started since the pass chose it is evidence now (C93)
             if zone is None:
                 raise _Stays("the barn's time zone couldn't be read")
-            start = preview.starts_at(row.get(ahead), zone)
-            if start is None:
+            until = preview.ahead_until(collection, row.get(ahead), zone)   # a day off: until its day ends
+            if until is None:
                 raise _Stays("its date couldn't be read")
-            if start <= _now():
+            if until <= _now():
                 return
         # Before any pairing: a template left for a hay instruction is never ended as a double either.
         if collection == "task_templates" and await same_work.care_bound_meal(db, row_id, target, session):

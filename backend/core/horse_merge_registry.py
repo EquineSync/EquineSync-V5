@@ -70,9 +70,11 @@ MOVE_SCOPES: Dict[str, Dict] = {
     "lesson_booking_requests": {"only": {"status": "pending"}},
     "feed_tasks": {"only": {"completed": {"$ne": True}}},
     "training_enrollments": {"only": {"live_key": "live"}},
-    # A live day off still ahead follows the horse; a removed or passed one is the record of what was planned, and stays.
-    # Where the kept horse has a day off planned the same day, its unique key keeps the moved one where it is.
-    "training_days_off": {"only": {"live_key": "live"}, "ahead": "date"},
+    # A live day off follows the horse until its day ends in the barn's zone, today's included: it is a plan in force for
+    # the whole day, so the kept horse's week shows it and work planned on it then still raises the clash ("whole_day",
+    # horse_merge_preview.ahead_until; lead, 24 Dec 2026). A removed or passed one is the record of what was planned, and
+    # stays. Where the kept horse has a day off planned the same day, its unique key keeps the moved one where it is.
+    "training_days_off": {"only": {"live_key": "live"}, "ahead": "date", "whole_day": True},
     "recurring_orders": {"no_barn": True},
     "private_document_share_links": {"no_barn": True},
     "clinical_record_authors": {"no_barn": True},   # kept for the horse, not a barn: it follows the horse's identity
