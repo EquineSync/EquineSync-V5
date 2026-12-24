@@ -166,7 +166,7 @@ def test_with_clinical_corrections_off_no_screen_corrects_the_vet_record(honest,
     assert _line_and_refusal(_own(_seeded_db(), "task-vet"), "task-vet") == "A vet visit isn't corrected here."
 
 
-@pytest.mark.parametrize("outcome", ["not_done", "refused", "issue", "skipped"])
+@pytest.mark.parametrize("outcome", ["skipped", "refused", "issue"])   # Not Done is stored as "skipped"
 def test_a_vet_visit_that_made_no_vet_record_is_not_sent_to_the_health_tab(honest, monkeypatch, outcome):
     monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
     assert _line_and_refusal(_own(_seeded_db(), "task-vet", outcome), "task-vet") == "A vet visit isn't corrected here."
