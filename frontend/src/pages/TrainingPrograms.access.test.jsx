@@ -1,14 +1,14 @@
 // FF-13-R001: the program editor's way in. Its route admits exactly whoever the program routes let write
 // (training:write, by role or by delegation: lib/permissions.js can, kept equal to the server's table by
 // backend/tests/test_frontend_capability_mirror.py), and the Programs link on Training Sessions shows only to them,
-// and only once the program list answers.
+// and only once the work queue's own read of the program list answers.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import App from "../App";
-import TrainingProgramsLink from "../features/trainingPrograms/TrainingProgramsLink";
+import TrainingWorkQueue from "../components/TrainingWorkQueue";
 import routes from "./__fixtures__/training_program_routes.json";
 
 jest.mock("../context/AuthContext", () => ({ AuthProvider: ({ children }) => children, useAuth: jest.fn() }));
@@ -57,26 +57,28 @@ describe("the /training/programs route", () => {
 });
 
 describe("the Programs link", () => {
-  const link = (user) => render(<MemoryRouter><TrainingProgramsLink user={user} requestConfig={{}} /></MemoryRouter>);
+  // Training Sessions shows it from TrainingWorkQueue, from the queue's own read of the program list: no second read.
+  const queue = (user) => render(<MemoryRouter><TrainingWorkQueue user={user} requestConfig={{}} horses={[]} /></MemoryRouter>);
 
-  test("someone without training:write sees no link, and nothing is read for it", async () => {
-    link(person("barn_owner"));                       // opens Training Sessions, but may not write programs
-    await new Promise((done) => setTimeout(done, 0));
+  test("someone without training:write sees no link, though the program list answers", async () => {
+    queue(person("barn_owner"));
+    expect(await screen.findByRole("button", { name: "Training work" })).toBeInTheDocument();
     expect(screen.queryByTestId("training-programs-link")).not.toBeInTheDocument();
-    expect(programReads()).toBe(0);
   });
 
-  test.each([["a trainer", person("trainer")], ["a delegate", person("groom", { delegated_capabilities: ["training:write"] })]])(
-    "%s sees the link once the program list answers", async (_, user) => {
-      link(user);
+  test.each([["a trainer", person("trainer")], ["a barn manager", person("barn_manager")]])(
+    "%s sees the link beside Training work once the program list answers, read once", async (_, user) => {
+      queue(user);
       expect(await screen.findByTestId("training-programs-link")).toHaveAttribute("href", "/training/programs");
       expect(screen.getByRole("link", { name: "Programs" })).toBeInTheDocument();
+      expect(programReads()).toBe(1);
     });
 
-  test.each([["refuses (403)", 403], ["is off (404)", 404]])("no link when the program list %s", async (_, status) => {
+  test.each([["refuses (403)", 403], ["is off (404)", 404], ["fails (500)", 500]])("no link when the program list %s", async (_, status) => {
     api.get.mockImplementation(() => Promise.reject(refused(status)));
-    link(person("trainer"));
+    queue(person("trainer"));
     await waitFor(() => expect(programReads()).toBe(1));
+    await act(async () => {});
     expect(screen.queryByTestId("training-programs-link")).not.toBeInTheDocument();
   });
 });
