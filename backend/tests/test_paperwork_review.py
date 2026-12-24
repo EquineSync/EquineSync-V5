@@ -1061,7 +1061,9 @@ def test_manager_review_is_scoped_to_their_barn_private_and_404s_for_non_members
     monkeypatch.setattr(module, "review", fake)
     response = client.get("/api/paperwork-review/rider-1")
     assert response.status_code == 200 and response.headers["cache-control"] == "no-store, private"
-    assert calls == [{"barn_id": "barn", "subject_user_id": "rider-1"}]
+    # The reader goes too: a staff reader who is a guardian on a request never reads its guardian staff flags (#2117).
+    assert calls == [{"barn_id": "barn", "subject_user_id": "rider-1",
+                      "reader": {"id": "m", "role": "barn_manager", "barn_id": "barn"}}]
 
     async def none(db, **kwargs):
         return None

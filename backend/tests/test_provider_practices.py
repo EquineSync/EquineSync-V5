@@ -701,7 +701,8 @@ def test_a_practice_account_is_read_again_from_stripe(monkeypatch):
     fake = _RetrieveStripe(_practice_account(pid, id="acct_new"))
     monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda *a, **k: fake)
     admin = _client(build_admin_router, BILLING_ADMIN, db)
-    r = admin.post(f"/api/admin/billing/kyc/accounts/practice/{pid}/resync", json={"reason": "Webhook lost"})
+    r = admin.post(f"/api/admin/billing/kyc/accounts/practice/{pid}/resync", json={"reason": "Webhook lost"},
+                   headers={"Idempotency-Key": "practice-resync-1"})  # it runs under the action runner
     assert r.status_code == 200, r.text
     assert (r.json()["previous_status"], r.json()["status"]) == (kyc.PENDING_VERIFICATION, kyc.ELIGIBLE)
     assert fake.calls == ["acct_new"] and practices.practice_status(_practice_row(db)) == kyc.ELIGIBLE

@@ -3,6 +3,7 @@ import { useAuth } from "../context/AuthContext";
 import { activeBarn } from "../lib/api";
 import useCareRead from "../hooks/useCareRead";
 import { scheduledFeedLines, validCurrentFeed } from "../lib/feedTaskPresentation";
+import { heldMealStatus } from "../lib/hayInstruction";
 import { feedInstructionBinding } from "../hooks/useFeedInstructionReview";
 
 function CurrentHorseFeed({ horseId, horseName, templateId, onSourceState }) {
@@ -31,7 +32,7 @@ function CurrentHorseFeed({ horseId, horseName, templateId, onSourceState }) {
         : <>
           {data.feed_plan && <p className="whitespace-pre-wrap">{data.feed_plan}</p>}
           {data.meals.length === 0 ? <p>No current meals are recorded.</p> : <ul className="space-y-3">{data.meals.map(meal => <li key={meal.feed_template_id}>
-            <p>{[meal.meal || "Meal", meal.time, meal.on_schedule ? "On schedule" : "Not on schedule"].filter(Boolean).join(" · ")}</p>
+            <p>{[meal.meal || "Meal", meal.time, heldMealStatus(meal)?.text || (meal.on_schedule ? "On schedule" : "Not on schedule")].filter(Boolean).join(" · ")}</p>
             {templateId && meal.task_template_id === templateId && <p className="text-equine-inkMuted">Current meal linked to this task</p>}
             {meal.ration && <p className="whitespace-pre-wrap">{meal.ration}</p>}
             <p className="whitespace-pre-wrap">{meal.instructions || "No meal instructions recorded."}</p>
