@@ -69,17 +69,17 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
       {rule.amount && (
         <label className="block text-sm text-equine-ink">Amount actually given
           <input value={amount} maxLength={40} disabled={busy} onChange={(e) => setAmount(e.target.value)}
-            className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
+            className="mt-1 w-full bg-equine-surface border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
         </label>
       )}
       <label className="block text-sm text-equine-ink">Time given
         <input type="datetime-local" value={given} disabled={busy} onChange={(e) => setGiven(e.target.value)}
-          className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
+          className="mt-1 w-full bg-equine-surface border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
       </label>
       {rule.reason && (
         <label className="block text-sm text-equine-ink">Why
           <input value={reason} maxLength={500} disabled={busy} onChange={(e) => setReason(e.target.value)}
-            className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
+            className="mt-1 w-full bg-equine-surface border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
         </label>
       )}
       {outcome === "issue" && (

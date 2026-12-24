@@ -2,9 +2,6 @@
  "App.js": {
   "name": 1
  },
- "components/AccountCreditWallets.jsx": {
-  "name": 1
- },
  "components/AccountShell.jsx": {
   "white": 1,
   "name": 6
@@ -30,9 +27,6 @@
  "components/BarnWalkCarePanel.jsx": {
   "white": 1
  },
- "components/CareHandoffPanel.jsx": {
-  "white": 1
- },
  "components/CareObservationQueue.jsx": {
   "white": 1
  },
@@ -40,22 +34,16 @@
   "name": 1
  },
  "components/CarePlanChangesPanel.jsx": {
-  "name": 5
- },
- "components/CarePreparationsPanel.jsx": {
-  "name": 5
+  "name": 1
  },
  "components/CareWatch.jsx": {
-  "name": 4
+  "name": 1
  },
  "components/ClinicalCorrection.jsx": {
   "name": 1
  },
  "components/ClinicalCorrectionRequests.jsx": {
   "name": 5
- },
- "components/CompactBillingCard.jsx": {
-  "white": 1
  },
  "components/CuratedTimeline.jsx": {
   "name": 3
@@ -109,7 +97,7 @@
   "name": 2
  },
  "components/HayInstructionPanel.jsx": {
-  "name": 6
+  "name": 2
  },
  "components/HealthReviewGrantToggle.jsx": {
   "name": 1
@@ -121,7 +109,7 @@
   "name": 1
  },
  "components/HorseFeedPanel.jsx": {
-  "name": 13
+  "name": 2
  },
  "components/HorseHelp.jsx": {
   "name": 1
@@ -341,7 +329,7 @@
   "name": 2
  },
  "components/RehabReviewItems.jsx": {
-  "name": 3
+  "name": 1
  },
  "components/ReportFamilyDownloads.jsx": {
   "white": 1
@@ -387,7 +375,7 @@
   "name": 3
  },
  "components/StallRestPanel.jsx": {
-  "name": 4
+  "name": 1
  },
  "components/SyncConflictsCard.jsx": {
   "name": 3
@@ -405,7 +393,7 @@
   "name": 6
  },
  "components/TrainerRefundDue.jsx": {
-  "name": 6
+  "name": 2
  },
  "components/TrainingProgramRunnersCard.jsx": {
   "name": 1
@@ -579,14 +567,8 @@
  "pages/Care.jsx": {
   "name": 2
  },
- "pages/CareGroupVisits.jsx": {
-  "name": 16
- },
  "pages/CareInstructionReviews.jsx": {
   "name": 7
- },
- "pages/CareLedgerTab.jsx": {
-  "name": 98
  },
  "pages/CareNeedHelp.jsx": {
   "name": 12
@@ -621,7 +603,7 @@
   "name": 1
  },
  "pages/Expenses.jsx": {
-  "name": 4
+  "name": 3
  },
  "pages/FeatureWorkspace.jsx": {
   "name": 2
@@ -636,14 +618,11 @@
  "pages/Health.jsx": {
   "name": 6
  },
- "pages/HealthCareLogs.jsx": {
-  "white": 5
- },
  "pages/HealthDocuments.jsx": {
   "name": 2
  },
  "pages/HealthReminders.jsx": {
-  "name": 3
+  "name": 2
  },
  "pages/HorseMoves.jsx": {
   "name": 7
@@ -689,7 +668,6 @@
   "name": 5
  },
  "pages/Medications.jsx": {
-  "white": 3,
   "name": 1
  },
  "pages/Messaging.jsx": {
@@ -742,9 +720,6 @@
  "pages/PastureSchedule.jsx": {
   "name": 2
  },
- "pages/Payments.jsx": {
-  "name": 1
- },
  "pages/PerformanceAnalytics.jsx": {
   "white": 2,
   "name": 1
@@ -766,7 +741,7 @@
   "name": 2
  },
  "pages/RecurringBilling.jsx": {
-  "name": 2
+  "name": 1
  },
  "pages/Rehab.jsx": {
   "name": 1
@@ -869,7 +844,7 @@
  },
  "pages/WeightTrends.jsx": {
   "hex": 5,
-  "name": 2
+  "name": 1
  },
  "pages/YourData.jsx": {
   "name": 2
