@@ -19,6 +19,7 @@ from core import care_instruction_versions as w1
 from core import care_w1_activation as activation
 from core import editor_commands as commands
 from core import feed_schedule, turnout_approvals
+from core.care_task_outcomes import PROGRESS_FIELD
 from tests.test_care_w1_activation import (  # noqa: F401  (the fixture opens the writer and restores the registries)
     BARN, GROOM, HORSE, LEAD, MEAL, PRODUCER_INPUT, _activate, _restore_registries, _run, _sha, _shipped)
 
@@ -156,6 +157,23 @@ def test_a_new_time_and_back_again_keeps_one_task_in_each_slot(_require_mongo):
         assert len(tasks) == 9 and {t["_id"] for t in gone} == {
             t["_id"] for t in tasks if t["instruction_version_id"] == back.json()["result"]["version_id"]}
         assert [t["status"] for t in tasks].count("scheduled") == 5
+    _run(scenario)
+
+
+def test_a_replaced_feeding_recorded_as_given_is_that_days_hay_before_its_own_row_says_so(_require_mongo):
+    """The record of a feeding is stored before its status is. A change read between the two goes by the record."""
+    async def scenario(db, call):
+        await _started(db, call)
+        assert (await _send(call, LEAD, (await _shown(call, time="08:00"))["command"], "change-0001")).json()["state"] == "completed"
+        replaced = next(t for t in await _tasks(db) if t["status"] == "cancelled")
+        await db.task_completions.insert_one({"id": "done-1", "task_id": replaced["id"], "tenant_id": "default",
+                                              "barn_id": BARN, "outcome": "done"})
+        for outcome, planned in (("done", 3), ("partial", 3), ("refused", 4)):
+            await db.task_completions.update_one({"id": "done-1"}, {"$set": {"outcome": outcome}})
+            shown = await _shown(call, time="09:00")
+            assert [f["what"] for f in shown["feedings"]].count("new") == planned, outcome
+        await db.task_completions.update_one({"id": "done-1"}, {"$set": {"outcome": "partial", PROGRESS_FIELD: True}})
+        assert [f["what"] for f in (await _shown(call, time="09:00"))["feedings"]].count("new") == 4
     _run(scenario)
 
 

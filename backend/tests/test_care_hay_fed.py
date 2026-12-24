@@ -463,9 +463,12 @@ def test_a_change_counts_a_record_whose_feeding_does_not_say_so_yet(client, morn
 
 @pytest.mark.parametrize("which", ["seven", "eight"])
 def test_a_withdrawal_that_stopped_half_way_is_finished_by_the_next(client, morning, monkeypatch, which):
-    """The server stops after the record is withdrawn and before its feeding says so. Nobody had that hay."""
+    """The server stops after the record is withdrawn and before its feeding says so. Nobody had that hay. The next
+    one names the record that was withdrawn, and not the second person's, kept as a double."""
     task_id = getattr(morning, which)
-    morning.record(client, task_id)
+    recorded = morning.record(client, task_id)["completion"]["id"]
+    monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN + timedelta(minutes=1))
+    assert morning.record(client, task_id, key="someone-elses")["completion"]["id"] == recorded
 
     def stops(*args):
         raise RuntimeError("the server stopped here")
@@ -474,11 +477,21 @@ def test_a_withdrawal_that_stopped_half_way_is_finished_by_the_next(client, morn
         with pytest.raises(RuntimeError):
             morning.withdraw(client, task_id)
     assert morning.task(task_id)["status"] == "completed"
-    record = morning.db.task_completions.find_one({"task_id": task_id})
-    assert record["voided"] is True
-    assert morning.withdraw(client, task_id)["voided_completion_id"] == record["id"]
+    assert morning.db.task_completions.count_documents({"task_id": task_id, "voided": True}) == 2
+    assert morning.withdraw(client, task_id)["voided_completion_id"] == recorded
     assert morning.stands() == [REPLACED, TO_DO] and set(morning.today(client)) == {morning.eight}
     morning.withdraw(client, task_id, expect=404)
+
+
+@pytest.mark.parametrize("sent_again", ["from-the-stall", "someone-elses"])
+def test_the_next_record_finishes_one_begun_in_part(client, morning, monkeypatch, sent_again):
+    """A part of 8:00 is recorded, then the rest, and the server stops before the feeding says it is done."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.record(client, morning.eight, "partial", key="a-part-of-it")
+    _stored_and_no_more(client, morning, monkeypatch, morning.eight)
+    assert morning.stands()[1] == (outcomes.OPEN_STATUS, None)
+    morning.record(client, morning.eight, key=sent_again)
+    assert morning.stands()[1] == ("completed", None)
 
 
 def test_withdrawing_what_nobody_recorded_is_not_said_to_have_gone_through(client, morning, monkeypatch):
