@@ -22,9 +22,36 @@ permissions:
   contents: read
 
 jobs:
+  classify-deploy-request:
+    runs-on: ubuntu-latest
+    permissions: {}
+    outputs:
+      job: ${{ steps.route.outputs.job }}
+    steps:
+      - name: Match the exact deployment branch and target
+        id: route
+        shell: bash
+        env:
+          TARGET: ${{ inputs.target }}
+        run: |
+          # Actions expressions ignore case. Match the runner's ref before requesting an environment.
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF:$TARGET" in
+            push:refs/heads/main:*|workflow_dispatch:refs/heads/main:gate-d-app-development)
+              job=gate-d-app-development ;;
+            workflow_dispatch:refs/heads/release/production:production)
+              job=production ;;
+            *) job= ;;
+          esac
+          echo "job=$job" >> "$GITHUB_OUTPUT"
+
   gate-d-app-development:
     name: Deploy Gate D app-development
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.target == 'gate-d-app-development')
+    needs: [classify-deploy-request]
+    if: >-
+      needs.classify-deploy-request.outputs.job == 'gate-d-app-development' &&
+      github.ref_protected && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && inputs.target == 'gate-d-app-development'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -183,7 +210,11 @@ jobs:
 
   production:
     name: Deploy production
-    if: github.event_name == 'workflow_dispatch' && inputs.target == 'production'
+    needs: [classify-deploy-request]
+    if: >-
+      needs.classify-deploy-request.outputs.job == 'production' &&
+      github.ref_protected && github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/release/production' && inputs.target == 'production'
     runs-on: ubuntu-latest
     # Lookups (1 min) + backend wait (10 min) + health (3 min) + www (40 x (10 s + 15 s)
     # = 17 min), with room for the failure message.
