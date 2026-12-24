@@ -154,7 +154,11 @@ async def sources(db, reader, horse_id):
     # FF-06-R008-A condition 2: current values only, and no entry marked as entered in error, a duplicate or on the
     # wrong horse. A correction's history and reasons never reach the model (only the fields below are read).
     from core.clinical_corrections import NOT_MARKED
-    vets = await db.vet_records.find({**here, **NOT_MARKED, "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
+    # G-071 (core/shared_visit_records): a visit for several horses is listed for each of them, and its title is the
+    # whole visit's, so where another family's horse is on it the summary reads "Vet visit".
+    from core import shared_visit_records as svr
+    vets = await db.vet_records.find({**svr.listing_every_horse(here), **NOT_MARKED, "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
+    vets = svr.for_readers(vets, await svr.own_horses(db, reader, horse.get("barn_id")) | {horse["id"]}, svr.VET)
     for row in take(vets):
         rows.append({"id": "vet:" + row["id"], "kind": "vet_record", "label": clean(f"Vet record {day(row.get('date'))}", 120),
                      "values": {"title": clean(row.get("title"), 200), "date": row.get("date")}, "as_of": row.get("date")})

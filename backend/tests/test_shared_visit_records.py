@@ -1,0 +1,298 @@
+"""G-071 and G-082: a vet or farrier visit for several horses is one record, and each horse's side reads only its own.
+
+Completing a vet or farrier task on Willow and Bella writes one record: horse_id is the first horse, horse_ids both,
+and the title, note, cost and document are the whole visit's. Bella's owner (Olive) gets the date, type, vet or farrier
+and follow-up; the title "Vet visit" or "Farrier visit"; no cost or document; part D's sentence for the note; only
+Bella's id; and the record under Bella even when Willow is first. Barn staff read it as before. Each read is pinned.
+
+Fake DB, no network, no Mongo.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+from datetime import datetime, timezone
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from routes import care as care_routes
+from test_owner_sees_everything import MANAGER, OWNER, _client as ledger_client, _db as ledger_db
+
+SENTENCE = "The barn recorded a note on a task shared with other horses. Ask the barn about it."
+SHARED = "shared_task"
+WREN = {"id": "owner-2", "role": "horse_owner", "barn_id": "barn-1", "email": "wren@x.test"}
+VET = {"id": "prov-vet", "role": "veterinarian", "barn_id": "barn-1", "email": "vet@x.test", "full_name": "Dr Vale"}
+TODAY = datetime.now(timezone.utc).date().isoformat()
+
+# What was typed or paid once for the whole visit: none of it reaches Olive's side.
+PRIVATE = ("PRIVATE", "Willow", "willow.pdf", "450", "300")
+
+
+def _vet(first="h-willow", **extra):
+    horses = [first, "h-bella" if first == "h-willow" else "h-willow"]
+    return {"id": "vr-shared", "barn_id": "barn-1", "horse_id": horses[0], "horse_ids": horses, "type": "dental",
+            "title": "Floats for Willow and Bella, Willow's owner pays", "date": TODAY, "vet_name": "Dr Vale",
+            "notes": "PRIVATE Willow has a mouth ulcer", "document_url": "https://files.example.test/willow.pdf",
+            "cost": 450.0, "follow_up_due": "2026-12-30", "linked_task_id": "task-1", "linked_completion_id": "c-1",
+            "source": "task_engine", "created_at": "2026-12-20T09:00:00+00:00", **extra}
+
+
+def _farrier(first="h-willow"):
+    horses = [first, "h-bella" if first == "h-willow" else "h-willow"]
+    return {"id": "fh-shared", "barn_id": "barn-1", "horse_id": horses[0], "horse_ids": horses, "farrier_name": "Fay",
+            "shoes_on": ["front"], "trim_notes": "PRIVATE Willow's crack needs a bar shoe", "cost": 300.0,
+            "date": TODAY, "next_visit_due": "2027-01-31", "linked_task_id": "task-2", "linked_completion_id": "c-2",
+            "source": "task_engine", "created_at": "2026-12-20T10:00:00+00:00"}
+
+
+def _world(first="h-willow", *, owns_both=False, vet=None):
+    """Olive's Bella (h-bella, the shared test world's horse) and Willow, Wren's unless Olive owns both."""
+    db = ledger_db()
+    db.users.rows.append(dict(WREN))
+    db.horses.rows.append({"id": "h-willow", "barn_id": "barn-1", "name": "Willow",
+                           "primary_owner_id": "owner-1" if owns_both else "owner-2"})
+    db.vet_records.rows.append(vet or _vet(first))
+    db.farrier_history.rows.append(_farrier(first))
+    return db
+
+
+def _care(db, user) -> TestClient:
+    async def get_current_user():
+        return dict(user)
+
+    async def list_collection(coll, query=None, sort_field=None, limit=500):
+        cursor = db[coll].find(query or {}, {"_id": 0})
+        if sort_field:
+            cursor = cursor.sort(sort_field, -1)
+        return await cursor.to_list(limit)
+
+    app = FastAPI()
+    app.include_router(care_routes.build_router(db=db, get_current_user=get_current_user,
+                                                list_collection=list_collection, clean=lambda doc: doc,
+                                                new_id=lambda: "new-id"), prefix="/api")
+    return TestClient(app)
+
+
+def _get(client, path, **params):
+    r = client.get(path, params=params)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def _one(rows, record_id):
+    found = [r for r in rows if isinstance(r, dict) and r.get("id") == record_id]
+    assert len(found) == 1, rows
+    return found[0]
+
+
+def _held(row, *, note_field="notes", title="Vet visit"):
+    """What a reader who may not read every horse gets: the facts of the visit, and nothing typed for all of it."""
+    assert not any(word in str(row) for word in PRIVATE), row
+    assert row["horse_id"] == "h-bella"
+    if "horse_ids" in row:
+        assert row["horse_ids"] == ["h-bella"]
+    assert row.get("cost") is None
+    if title is not None:
+        assert row["title"] == title
+    if note_field is not None:
+        assert row[note_field] == SENTENCE
+        assert row["notes_state"] == SHARED
+
+
+@pytest.fixture(autouse=True)
+def _quiet_audit(monkeypatch):
+    async def record(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", record)
+
+
+# ---------------- /vet-records and /farrier-history ----------------
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_the_owner_of_either_horse_reads_the_shared_vet_visit_held(first):
+    """Willow first: on main Olive didn't get the visit at all. Bella first: she got the whole visit's note, cost and
+    document."""
+    row = _one(_get(_care(_world(first), OWNER), "/api/vet-records"), "vr-shared")
+    _held(row)
+    assert row["document_url"] is None
+    facts = (row["date"], row["type"], row["vet_name"], row["follow_up_due"])
+    assert facts == (TODAY, "dental", "Dr Vale", "2026-12-30")
+
+
+def test_the_shared_vet_visit_lists_under_the_second_horse_asked_for_by_id():
+    _held(_one(_get(_care(_world(), OWNER), "/api/vet-records", horse_id="h-bella"), "vr-shared"))
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_the_owner_of_either_horse_reads_the_shared_farrier_visit_held(first):
+    """shoes_on stays (the Care and Safety lead, Q2): it says what was done to this owner's horse."""
+    row = _one(_get(_care(_world(first), OWNER), "/api/farrier-history"), "fh-shared")
+    _held(row, note_field="trim_notes", title=None)
+    assert "title" not in row
+    assert (row["farrier_name"], row["shoes_on"], row["next_visit_due"]) == ("Fay", ["front"], "2027-01-31")
+
+
+def test_an_owner_of_every_horse_on_the_visit_reads_it_whole():
+    db = _world(owns_both=True)
+    assert _one(_get(_care(db, OWNER), "/api/vet-records"), "vr-shared") == _vet()
+    assert _one(_get(_care(db, OWNER), "/api/farrier-history"), "fh-shared") == _farrier()
+
+
+def test_barn_staff_read_the_shared_visit_as_before():
+    db = _world()
+    assert _one(_get(_care(db, MANAGER), "/api/vet-records"), "vr-shared")["notes"] == _vet()["notes"]
+    assert _one(_get(_care(db, MANAGER), "/api/vet-records"), "vr-shared")["cost"] == 450.0
+    assert _one(_get(_care(db, MANAGER), "/api/farrier-history"), "fh-shared")["trim_notes"] == _farrier()["trim_notes"]
+
+
+def test_a_correction_on_the_shared_visit_shows_no_earlier_held_value():
+    """A correction's history carries the fields it changed and the reason typed for the whole visit."""
+    corrected = _vet("h-bella", correction_state="corrected", correction_version=1, corrections=[
+        {"kind": "corrected", "corrected_at": "2026-12-21T09:00:00+00:00",
+         "reason": "PRIVATE Willow's owner disputed it",
+         "before": {"cost": 300.0, "notes": "PRIVATE first note", "vet_name": "Dr Vail"},
+         "after": {"cost": 450.0, "notes": "PRIVATE Willow has a mouth ulcer", "vet_name": "Dr Vale"}}])
+    row = _one(_get(_care(_world(vet=corrected), OWNER), "/api/vet-records"), "vr-shared")
+    _held(row)
+    assert row["corrections"][0]["before"] == {"vet_name": "Dr Vail"}
+    assert row["corrections"][0]["after"] == {"vet_name": "Dr Vale"}
+
+
+# ---------------- G-082: a provider granted one horse on the visit ----------------
+
+def _vet_granted_bella(db):
+    db.users.rows.append(dict(VET))
+    db.horse_provider_assignments.rows.append({"id": "hpa-vet", "horse_id": "h-bella", "barn_id": "barn-1",
+                                               "category": "vet", "provider_user_id": VET["id"], "status": "active"})
+    return db
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_a_provider_granted_one_horse_reads_the_shared_vet_visit_held(first):
+    """The provider's own vet list carried the whole visit's note and cost on the first horse's grant."""
+    row = _one(_get(_care(_vet_granted_bella(_world(first)), VET), "/api/vet-records"), "vr-shared")
+    _held(row)
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_the_operating_center_shows_a_provider_granted_one_horse_the_visit_untitled(first):
+    from routes import service_provider_center as center
+
+    db = _vet_granted_bella(_world(first))
+
+    async def get_current_user():
+        return dict(VET)
+
+    app = FastAPI()
+    app.include_router(center.build_router(db=db, get_current_user=get_current_user, new_id=lambda: "x"), prefix="/api")
+    got = _get(TestClient(app), "/api/service-provider/operating-center")
+    row = _one(got["recent_vet_records"], "vr-shared")
+    assert row["horse_id"] == "h-bella" and row["title"] == "Vet visit", row
+    assert not any(word in str(row) for word in PRIVATE), row
+    assert _one(got["recent_farrier_records"], "fh-shared")["horse_id"] == "h-bella"
+
+
+# ---------------- the horse ledger, its owner summary, the AI week and a share ----------------
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_the_owner_ledger_lists_the_shared_visit_held(first):
+    health = _get(ledger_client(_world(first), OWNER), "/api/horse-ledger/h-bella")["health"]
+    _held(_one(health["vet_records_recent"], "vr-shared"))
+
+
+@pytest.mark.parametrize("path", ["/api/horse-ledger/h-bella", "/api/horse-ledger/h-bella/owner-summary"])
+def test_a_visit_for_the_horse_alone_stays_whole_where_the_own_horse_list_leaves_it_out(monkeypatch, path):
+    """The ledger reads a horse at a barn it has left, where the reader's own-horse list (which is per barn) may not
+    name it. The horse read is the reader's to read there, so only the other horses on a visit are checked."""
+    from core import shared_visit_records as svr
+
+    async def none_of_them(*_a, **_k):
+        return set()
+
+    monkeypatch.setattr(svr, "own_horses", none_of_them)
+    answer = _get(ledger_client(_world(vet=_vet("h-bella", horse_ids=["h-bella"])), OWNER), path)
+    row = _one((answer.get("visible_sections") or answer)["health"]["vet_records_recent"], "vr-shared")
+    assert row["cost"] == 450.0 and row["title"].startswith("Floats")
+
+
+def test_the_staff_ledger_reads_the_shared_visit_as_before():
+    health = _get(ledger_client(_world("h-bella"), MANAGER), "/api/horse-ledger/h-bella")["health"]
+    assert _one(health["vet_records_recent"], "vr-shared")["cost"] == 450.0
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_the_owner_summary_lists_the_shared_visit_held(first):
+    summary = _get(ledger_client(_world(first), OWNER), "/api/horse-ledger/h-bella/owner-summary")
+    health = summary["visible_sections"]["health"]
+    row = _one(health["vet_records_recent"], "vr-shared")
+    _held(row)
+    assert row["document_url"] is None
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_the_ai_horse_week_reads_the_shared_visit_untitled(first):
+    from core import ai_horse_week
+
+    got = asyncio.run(ai_horse_week.sources(_world(first), dict(OWNER), "h-bella"))
+    rows = [r for r in got["sources"] if r.get("id") == "vet:vr-shared"]
+    assert len(rows) == 1, got
+    assert rows[0]["values"]["title"] == "Vet visit"
+    assert "PRIVATE" not in str(rows[0]) and "Willow" not in str(rows[0])
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_a_share_of_one_horse_carries_the_shared_visit_held(first):
+    from core import horse_ledger_grants as hlg
+
+    db = _world(first)
+    bella = copy.deepcopy(next(h for h in db.horses.rows if h["id"] == "h-bella"))
+    packet = asyncio.run(hlg.compose_granted_view(db, bella, {"id": "g1", "horse_id": "h-bella", "redactions": []}))
+    _held(_one(packet["health"]["vet_records"], "vr-shared"))
+    _held(_one(packet["farrier_history"], "fh-shared"), note_field="trim_notes", title=None)
+
+
+# ---------------- Q3: a correction request on the shared visit ----------------
+
+def _ask(monkeypatch, db, changes):
+    """The owner side asks for a correction (core/clinical_correction_requests.ask), stopped short of storing it."""
+    from core import clinical_correction_requests as ccr
+
+    async def nothing(*_a, **_k):
+        return None
+
+    async def saved(_db, row, *_a, **_k):   # _after_saving(db, row, horse, now=...)
+        return row
+
+    async def as_built(_db, _user, row, *_a, **_k):   # for_requester(db, user, row)
+        return row
+
+    async def deciders(*_a, **_k):
+        return [MANAGER["id"]]
+
+    monkeypatch.setattr(ccr, "enabled", lambda: True)
+    for name, stub in (("_ensure_indexes", nothing), ("_save", nothing), ("_after_saving", saved),
+                       ("for_requester", as_built), ("barn_deciders", deciders)):
+        monkeypatch.setattr(ccr, name, stub)
+    body = {"collection": "vet_records", "record_id": "vr-shared", "kind": "typed_wrong", "changes": changes,
+            "reason": "It reads wrong."}
+    return asyncio.run(ccr.ask(db, dict(OWNER), "h-bella", body, now="2026-12-24T09:00:00+00:00"))
+
+
+@pytest.mark.parametrize("field", ["cost", "notes", "document_url", "title"])
+def test_a_correction_request_never_confirms_what_a_held_field_holds(monkeypatch, field):
+    """A request equal to what is stored is refused as asking nothing. On the shared visit Olive was shown none of
+    these, so that refusal would confirm a value she guessed. Her request is read against what she was shown."""
+    stored = _vet("h-bella")[field]
+    receipt, created = _ask(monkeypatch, _world("h-bella"), {field: stored})
+    assert created and receipt["changes"] == {field: stored}
+
+
+def test_a_correction_request_on_a_visit_for_her_horse_alone_is_read_as_before(monkeypatch):
+    from fastapi import HTTPException
+
+    alone = _vet("h-bella", horse_ids=["h-bella"])
+    with pytest.raises(HTTPException) as refused:
+        _ask(monkeypatch, _world(vet=alone), {"cost": 450.0})
+    assert refused.value.status_code == 422

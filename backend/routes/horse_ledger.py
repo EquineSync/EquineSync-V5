@@ -663,11 +663,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             )
         ], keep_barn=horse.get("barn_id"))
         med_logs = await _medication_logs(user, horse)
+        # G-071 (core/shared_visit_records): the owner side reads a visit for several horses under this horse even when
+        # another horse is first on it, held where another family's horse is on it too. Staff read it as before.
+        from core import shared_visit_records
         vet_records = without_author([
             v async for v in db.vet_records.find(
-                here, {"_id": 0},
+                shared_visit_records.listing_every_horse(here) if owner_view else here, {"_id": 0},
             ).sort("date", -1).limit(20)
         ], keep_barn=horse.get("barn_id"))
+        if owner_view:   # this horse is the reader's to read here, wherever it is now; a visit's others are checked
+            mine = await shared_visit_records.own_horses(db, user, horse.get("barn_id")) | {horse["id"]}
+            vet_records = shared_visit_records.for_readers(vet_records, mine, shared_visit_records.VET)
         injuries = without_author([
             i async for i in db.injuries.find(
                 {**here, "status": {"$ne": "resolved"}},
@@ -3287,7 +3293,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         keep = horse.get("barn_id")
         meds = await db.medications.find(here, {"_id": 0}).to_list(200)
         med_logs = await _medication_logs(user, horse)
-        vet_records = await db.vet_records.find(here, {"_id": 0}).sort("date", -1).to_list(20)
+        # G-071 (core/shared_visit_records): as on the ledger, for anyone but the barn's staff (a manager's preview).
+        from core import shared_visit_records
+        staff = barn_scope.is_barn_staff(user)
+        vet_records = await db.vet_records.find(here if staff else shared_visit_records.listing_every_horse(here),
+                                                {"_id": 0}).sort("date", -1).to_list(20)
+        if not staff:
+            mine = await shared_visit_records.own_horses(db, user, horse.get("barn_id")) | {horse["id"]}
+            vet_records = shared_visit_records.for_readers(vet_records, mine, shared_visit_records.VET)
         injuries = await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50)
         # 14d: the owner reads who recorded each entry, including at a barn the horse has left. Only the owner side: a
         # manager's preview of this page is the current barn's staff, and a lessee isn't the owner.
