@@ -12,14 +12,16 @@ never from the client, while they are a current trainer of the barn with a curre
 - a verified guardian of a minor rider of known age (the same links My Lessons reads), whose link carries the
   communication authority the send's guardian gate needs. The question names the minor's student profile, so the
   minor rules in compose_message decide who else receives it.
-A minor, or anyone whose age is unknown, never asks: the control isn't offered and the send is refused. Nor does
-anyone else, a buyer or payer who is neither included: My Lessons doesn't show them an adult rider's single uses, and
-the send refuses them.
+A minor, or anyone whose age is unknown, never asks: the control isn't offered and the send is refused. Nobody
+else asks, a buyer or payer included: My Lessons doesn't show them an adult rider's single uses, and the send refuses
+them.
 
 Both the question and the answer are ordinary roots written by compose_message through send_message_once, so every
-minor, guardian, safeguarding, block and sender-policy gate runs unchanged and decides alone: nothing here reads
-a gate ahead of the send. A gate's refusal keeps what the gate wrote (a minor gate's notice to the sender), and the
-reader sees this page's one sentence in place of the gate's words. Two additive keys link them:
+minor, guardian, safeguarding, block and sender-policy gate runs unchanged. Ask Trainer adds no gate of its own:
+before the send it asks the shared contact check Messages uses (message_recipients.preview_contact, which reads the
+restriction, block and minor gates without writing), and the send repeats them. A refusal at either is this page's one
+sentence; one at the send keeps what its gate wrote. My Lessons offers the control by the asker rule and the lesson's
+trainer only, so it never shows whether a block stands. Two additive keys link them:
 ``lesson_question`` on the question and ``lesson_question_answer`` on the answer (an older app shows both as ordinary
 conversations). A trainer can't reply inside a family's conversation (participant_inbox allows participants only), so
 they answer from the question on their Lessons page. The first answer from the addressed trainer makes the question
@@ -172,11 +174,8 @@ async def _compose(db, user, doc, request, *, new_id, refusal):
     try:
         return await compose_message(db, user, doc, request, new_id=new_id)
     except HTTPException as error:
-        detail = error.detail if isinstance(error.detail, dict) else {}
-        if error.status_code in (403, 409) or (error.status_code == 422 and detail.get('code') == 'NO_ELIGIBLE_RECIPIENT'):
-            # A gate refused it (a block's or the recipient rules' 422 included): one sentence, no reason, and the
-            # gate kept its own record. Its words ("Choose another recipient") don't fit a send with no recipient choice.
-            _refuse(refusal)
+        if error.status_code in (403, 409):
+            _refuse(refusal)  # a gate refused it: one sentence, no reason (the gate kept its own record)
         raise
 
 

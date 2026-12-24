@@ -424,8 +424,9 @@ def test_a_guardian_asks_only_by_a_current_consented_link_for_lessons_and_only_f
 
 
 # ---------------- Safeguards: a blocked pair ----------------
-# Nothing in Ask Trainer reads a block ahead of the send: the send's own check decides, so the two can't drift, and a
-# control that vanished for a blocked pair would tell the blocked person so (a block never says why).
+# Ask Trainer adds no block check of its own: the shared contact check Messages uses (preview_contact) and the send
+# decide, so nothing can drift. The control stays as it was: one that vanished for a blocked pair would tell the
+# blocked person so (a block never says why).
 
 def on_motor(c, work):
     """``work(db)`` on the app's database through its own client, as the app's modules read it."""
@@ -460,8 +461,8 @@ def blocks(ctx, monkeypatch):
 
 
 def test_a_question_to_a_trainer_who_blocked_the_rider_is_refused_and_nothing_is_stored_or_noticed(blocks):
-    """The send's block check refuses it (it would reach the trainer, who blocked the rider). The rider sees the one
-    sentence in place of the block's words, and neither of them gets a notice."""
+    """The shared contact check refuses it (it would reach the trainer, who blocked the rider), as the send would. The
+    rider sees the one sentence, and neither of them gets a notice."""
     c = blocks
     purchase, lesson = used(c)
     block(c, c.trainer, c.payer)
@@ -474,7 +475,7 @@ def test_a_question_to_a_trainer_who_blocked_the_rider_is_refused_and_nothing_is
 
 def test_a_rider_who_blocked_the_trainer_may_ask_but_the_answer_is_refused_and_nothing_is_stored_or_noticed(blocks):
     """A block stops the blocked person's messages to the blocker, not the blocker's own: the rider's question goes, and
-    the send's block check refuses the trainer's answer with the one sentence, writing nothing."""
+    the shared contact check refuses the trainer's answer with the one sentence, writing nothing."""
     c = blocks
     purchase, lesson = used(c)
     block(c, c.payer, c.trainer)
