@@ -7,7 +7,10 @@ Covers:
   3. Unknown event keys are pulled (and logged as permanent_failure) so they
      never block the queue.
   4. No recipient (owner_user_id has no email) → failed, retried.
-  5. Dev-mode mailer (status="dev") counts as success.
+  5. A mailer answer that reached nobody (status="dev_logged": no key or a
+     reserved test address; status="sandbox": the provider's test mode
+     refused it) is final under its own status, never "sent" (FF-29-R007
+     PR 2; test_ff29_r007_subscription_reached_nobody.py has the rest).
   6. Subjects + brand copy use the approved "EquineSync" display name.
   7. Manual trigger endpoint:
      - returns 403 for a non-admin
@@ -255,7 +258,10 @@ def test_no_recipient_when_user_missing(db):
         _cleanup(db, sub_id)
 
 
-def test_dev_logged_status_counts_as_sent(db, seed_user):
+def test_dev_logged_status_is_final_as_dev_logged_not_sent(db, seed_user):
+    """FF-29-R007 PR 2: backend/mailer.py answers status="dev_logged" when
+    nothing was handed to the provider. That reached nobody, so the row is
+    final as `dev_logged`, never `sent`; the key is pulled as for a send."""
     from services.subscription_email_dispatcher import run_subscription_email_pass
 
     uid, _ = seed_user
@@ -263,22 +269,22 @@ def test_dev_logged_status_counts_as_sent(db, seed_user):
     try:
         m = _Mailer("dev_logged")
         stats = _run(lambda adb: run_subscription_email_pass(adb, _handle(m)))
-        assert stats["sent"] == 1
-        sub = db.subscriptions.find_one({"stripe_subscription_id": sub_id})
-        assert "payment_succeeded" not in (sub.get("pending_emails") or [])
         log = db.subscription_email_log.find_one(
             {"subscription_id": sub_id, "event_key": "payment_succeeded"})
-        assert log["status"] == "sent"
+        assert log["status"] == "dev_logged"
+        assert stats["sent"] == 0 and stats.get("dev_logged") == 1
+        sub = db.subscriptions.find_one({"stripe_subscription_id": sub_id})
+        assert "payment_succeeded" not in (sub.get("pending_emails") or [])
     finally:
         _cleanup(db, sub_id)
 
 
-def test_sandbox_status_counts_as_sent(db, seed_user):
-    """Round-2 blocker #1: backend/mailer.py returns status="sandbox" when
-    Resend rejects a recipient on the unverified-domain sandbox. The rest of
-    the codebase (invites.py, auth.py) treats that as delivered; the
-    dispatcher must too — otherwise live sandbox sends would loop into
-    permanent_failure on dev/staging environments."""
+def test_sandbox_status_is_final_as_sandbox_not_sent(db, seed_user):
+    """Round-2 blocker #1 kept the key from looping into permanent_failure
+    when Resend's unverified-domain sandbox refuses a recipient
+    (status="sandbox"). FF-29-R007 PR 2 (lead, Q4: A): that refusal reached
+    nobody, so the row is final as `sandbox`, not `sent`, and still leaves
+    the queue without retrying."""
     from services.subscription_email_dispatcher import run_subscription_email_pass
 
     uid, _ = seed_user
@@ -286,12 +292,12 @@ def test_sandbox_status_counts_as_sent(db, seed_user):
     try:
         m = _Mailer("sandbox")
         stats = _run(lambda adb: run_subscription_email_pass(adb, _handle(m)))
-        assert stats["sent"] == 1, "sandbox must count as delivered"
-        sub = db.subscriptions.find_one({"stripe_subscription_id": sub_id})
-        assert "trial_will_end" not in (sub.get("pending_emails") or [])
         log = db.subscription_email_log.find_one(
             {"subscription_id": sub_id, "event_key": "trial_will_end"})
-        assert log["status"] == "sent"
+        assert log["status"] == "sandbox"
+        assert stats["sent"] == 0 and stats.get("sandbox") == 1
+        sub = db.subscriptions.find_one({"stripe_subscription_id": sub_id})
+        assert "trial_will_end" not in (sub.get("pending_emails") or [])
     finally:
         _cleanup(db, sub_id)
 

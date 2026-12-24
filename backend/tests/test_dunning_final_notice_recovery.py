@@ -137,7 +137,8 @@ def _committed_notice_writes(db, monkeypatch):
 def _dispatch(db, sent):
     async def send(**kwargs):
         sent.append(kwargs)
-        return {"status": "dev_logged", "dev": True}
+        # A real send's answer: since FF-29-R007 PR 2, "dev_logged" reached nobody and is recorded as such.
+        return {"status": "sent", "id": f"msg-{len(sent)}", "dev": False}
     return asyncio.run(dispatcher.run_subscription_email_pass(db, {"send": send}, now=START + timedelta(days=32)))
 
 
