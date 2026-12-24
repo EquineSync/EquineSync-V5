@@ -157,6 +157,10 @@ async def create(db, user: Dict[str, Any], *, horse_id: str, document_ids: List[
         "history": [{"at": ts, "event": "handed_off", "actor_user_id": user.get("id")}],
     }
     await db[COLLECTION].insert_one(dict(doc))
+    # Each named recipient who can read it is told, in the app and by email (core/document_handoff_notices). That
+    # never raises, so the handoff stands whatever a notice or an email does.
+    from core import document_handoff_notices  # call time: it imports this module
+    await document_handoff_notices.tell(db, doc, user)
     return doc
 
 

@@ -316,6 +316,7 @@ KNOWN_DELIVERY_CALL_SITES = {
     "routes/provider_care_reminders.py": "chokepoint: care reminders to an owner resolve through resolve_delivery_recipients under the provider's name (FD-2026-09-28-38 item 4)",
     "routes/provider_client_requests.py": "chokepoint: the client-request email to a known owner resolves through resolve_delivery_recipients; the signup link to an address with no account is the allowlisted provider_client_request_signup notice (FD-2026-09-28-38 item 3)",
     "services/subscription_email_dispatcher.py": "notice: subscription_lifecycle to the account holder",
+    "core/document_handoff_notices.py": "chokepoint: a document handoff's email to each named recipient (FF-26-R006) resolves through resolve_delivery_recipients, with their email switch honoured",
     "core/tack_loans.py": "chokepoint: loan notices (FF-25-R008) email only people whose notification settings ask for tack_loan events, resolved through resolve_delivery_recipients",
 }
 
