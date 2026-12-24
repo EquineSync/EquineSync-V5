@@ -59,3 +59,13 @@ test("only an increase fails: a lower count, a kind that reached nothing and a d
   expect(increases({ "a.jsx": { white: 3, hex: 1 }, "new.jsx": { name: 1 } }, baseline))
     .toEqual(["a.jsx white: 3 (allowed 2)", "a.jsx hex: 1 (allowed 0)", "new.jsx name: 1 (allowed 0)"]);
 });
+
+// index.css gives a form field its 3:1 outline by matching the light border class it was given, by name. A border moved
+// from silver to inkMuted has the same colour but a new name, so without its own entry the field's outline goes faint.
+test("a form field keeps its outline when its border moves from silver to inkMuted", () => {
+  const css = fs.readFileSync(path.join(SRC, "index.css"), "utf8");
+  const rule = css.match(/:is\(input, select, textarea\):is\(([^)]*)\)\s*\{\s*border-color: var\(--field-border\)/)[1];
+  const steps = (name) => [...rule.matchAll(new RegExp(`\\.border-equine-${name}(?:\\\\/(\\d+))?(?![\\w\\\\])`, "g"))].map(([, step]) => step);
+  expect(steps("silver")).toEqual(["10", "15", "20"]);
+  expect(steps("inkMuted")).toEqual(steps("silver"));
+});

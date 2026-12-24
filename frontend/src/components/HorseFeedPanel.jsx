@@ -42,7 +42,7 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
     }
   };
 
-  if (failed) return <Card className={className}><p className="text-equine-silver/80">The feed schedule could not be loaded.</p></Card>;
+  if (failed) return <Card className={className}><p className="text-equine-inkMuted/80">The feed schedule could not be loaded.</p></Card>;
   if (!data) return null;
   const meals = data.meals || [];
   const onCount = meals.filter((m) => m.on_schedule).length;
@@ -53,7 +53,7 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
       <div className="flex items-start justify-between gap-3">
         <div>
           <div className="label-eyebrow mb-1">Feed Schedule</div>
-          <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2">
+          <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2">
             <UtensilsCrossed className="w-5 h-5 text-equine-lilac" /> Meals
           </h3>
         </div>
@@ -63,11 +63,11 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
       </div>
 
       {data.feed_plan && (
-        <p className="mt-3 text-[15px] text-equine-silver/80" data-testid="horse-feed-plan">{data.feed_plan}</p>
+        <p className="mt-3 text-[15px] text-equine-inkMuted/80" data-testid="horse-feed-plan">{data.feed_plan}</p>
       )}
 
       {meals.length === 0 ? (
-        <p className="mt-4 text-[15px] text-equine-silver/80" data-testid="horse-feed-empty">
+        <p className="mt-4 text-[15px] text-equine-inkMuted/80" data-testid="horse-feed-empty">
           The barn has no meals yet.{canManage && <> Describe them in <Link to="/setup/facility" className="text-equine-deepIce underline underline-offset-2">Setup → Feed</Link>, then switch them on here.</>}
         </p>
       ) : (
@@ -75,11 +75,11 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
           {meals.map((m) => (
             <li key={m.feed_template_id} className="py-3 flex flex-wrap items-center justify-between gap-3" data-testid={`horse-feed-meal-${m.feed_template_id}`}>
               <div className="min-w-0">
-                <div className="text-equine-ivory text-[15px]">{label(m.meal)}{m.time ? <span className="text-equine-silver/60"> · {m.time}</span> : null}</div>
-                {m.ration && <div className="text-sm text-equine-silver/80">{m.ration}</div>}
-                {m.instructions && <div className="text-sm text-equine-silver/60">{m.instructions}</div>}
+                <div className="text-equine-ink text-[15px]">{label(m.meal)}{m.time ? <span className="text-equine-inkMuted/60"> · {m.time}</span> : null}</div>
+                {m.ration && <div className="text-sm text-equine-inkMuted/80">{m.ration}</div>}
+                {m.instructions && <div className="text-sm text-equine-inkMuted/60">{m.instructions}</div>}
                 {m.care_assignment_held && (
-                  <div id={`horse-feed-held-${m.feed_template_id}`} className="text-sm text-equine-silver/80" data-testid={`horse-feed-held-${m.feed_template_id}`}>
+                  <div id={`horse-feed-held-${m.feed_template_id}`} className="text-sm text-equine-inkMuted/80" data-testid={`horse-feed-held-${m.feed_template_id}`}>
                     Held: a versioned care instruction manages this meal, so it cannot be switched here.
                   </div>
                 )}
@@ -94,7 +94,7 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
                   aria-pressed={m.on_schedule}
                   aria-describedby={m.care_assignment_held ? `horse-feed-held-${m.feed_template_id}` : undefined}
                   data-testid={`horse-feed-toggle-${m.feed_template_id}`}
-                  className={`shrink-0 rounded-full px-3 py-1 text-sm border ${m.on_schedule ? "bg-equine-lilac/20 border-equine-lilac text-equine-ivory" : "border-equine-graphite/60 text-equine-silver/80"}`}
+                  className={`shrink-0 rounded-full px-3 py-1 text-sm border ${m.on_schedule ? "bg-equine-lilac/20 border-equine-lilac text-equine-ink" : "border-equine-graphite/60 text-equine-inkMuted/80"}`}
                 >
                   {m.on_schedule ? "On" : "Off"}
                 </button>
