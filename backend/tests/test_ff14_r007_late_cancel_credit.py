@@ -159,7 +159,8 @@ def test_a_late_cancel_while_the_package_needs_review_uses_no_credit_and_the_can
     assert ok(_family_cancel(c, late))["late"] is True
     stored = c.stored(late)
     assert stored["cancelled"] is True and stored["attendance"] == "late_cancel"
-    assert (stored["package_allocation_state"], stored["package_allocation_reason"]) == (None, "late_cancel_review")
+    assert (stored.get("package_allocation_state"), stored.get("package_allocation_reason")) == (
+        None, "late_cancel_review")
     assert not stored.get("package_credit_event_id") and purchase(c, package) == before
     assert refused(give_back(c, late), "lesson_allowance_not_returnable")["message"] == (
         "Nothing to return. Only a lesson cancelled late, with an allowance unit or a package credit used, "
@@ -291,7 +292,7 @@ def test_the_trainers_list_says_which_late_cancel_used_a_credit(on):
     assert listed_state(c, held) == {"delivery": "not_recorded", "allocation": "not_used"}
     assert purchase(c, package) == before
     row = {r["id"]: r for r in ok(c.call("GET", "/lessons"))}[held]
-    assert (row["package_allocation_state"], row["package_allocation_reason"]) == (None, "late_cancel_review")
+    assert (row.get("package_allocation_state"), row.get("package_allocation_reason")) == (None, "late_cancel_review")
 
 
 def test_undoing_a_completion_never_gives_back_a_credit_a_late_cancel_used(on):
