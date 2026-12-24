@@ -95,7 +95,9 @@ def test_the_kept_horses_feed_reads_an_instruction_whose_records_stayed_behind(c
     db = isolated_app_database
     _seed(db)                      # no instruction history, so nothing that follows the head moves
     _saved_instruction(db)
-    run = _merge(client, _preview(client)["version"])
+    preview = _preview(client)
+    assert _hay_meals(preview) == []   # nothing on the kept horse for that meal, so nothing is left to check
+    run = _merge(client, preview["version"])
     assert run["state"] == "completed", run
     assert db.task_templates.find_one({"id": "ht_1"})["feed_horse_id"] == "h_main"   # the work moved
     for collection in ("care_instruction_bindings", "care_instruction_selections", "care_instruction_versions"):
@@ -103,6 +105,10 @@ def test_the_kept_horses_feed_reads_an_instruction_whose_records_stayed_behind(c
     [meal] = _meal_on(client, "h_main")
     assert (meal["care_assignment_held"], meal["care_instruction"]["state"], meal["ration"], meal["time"]) == (
         True, "current", "3.5 lb Orchard", "06:30")
+
+
+def _hay_meals(preview):
+    return [item for item in preview["same_work"]["check"] if item.get("why") == "hay_instruction_stays"]
 
 
 def _meal_on(client, horse):
@@ -116,7 +122,10 @@ def test_when_both_have_an_instruction_for_the_meal_the_kept_horses_own_stands(c
     _seed(db)
     _saved_instruction(db)                                          # the duplicate's: 3.5 lb Orchard
     _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))   # the kept horse's own
-    assert _merge(client, _preview(client)["version"])["state"] == "completed"
+    preview = _preview(client)
+    # Listed for a person before they confirm: the old profile keeps planned feedings for the same meal (no doubles).
+    assert _hay_meals(preview) == [{"kind": "recurring", "why": "hay_instruction_stays", "meal": "morning"}]
+    assert _merge(client, preview["version"])["state"] == "completed"
     # The duplicate's feed template stays on it, with its feeding, and the kept horse's own stands untouched.
     assert db.task_templates.find_one({"id": "ht_1"})["feed_horse_id"] == "h_dup"
     assert db.tasks.find_one({"id": "hk_1"})["linked_horse_ids"] == ["h_dup"]
@@ -136,7 +145,9 @@ def test_an_ordinary_meal_on_the_kept_horse_keeps_the_duplicates_instruction_whe
     db.task_templates.insert_one({"_id": "plain", "id": "plain", "tenant_id": "default", "barn_id": BARN,
                                   "category": "feed", "title": "Morning feed", "linked_horse_ids": ["h_main"],
                                   "feed_horse_id": "h_main", "feed_template_id": "meal-am", "active": True})
-    assert _merge(client, _preview(client)["version"])["state"] == "completed"
+    preview = _preview(client)
+    assert _hay_meals(preview) == [{"kind": "recurring", "why": "hay_instruction_stays", "meal": "morning"}]
+    assert _merge(client, preview["version"])["state"] == "completed"
     assert db.task_templates.find_one({"id": "ht_1"})["feed_horse_id"] == "h_dup"
     assert db.tasks.find_one({"id": "hk_1"})["linked_horse_ids"] == ["h_dup"]
     [meal] = _meal_on(client, "h_main")

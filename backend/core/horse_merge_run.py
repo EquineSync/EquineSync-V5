@@ -261,7 +261,7 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
         if matching and await _end_if_doubled(db, run, collection, row, zone, taken, entry, session, ended_templates):
             moved[0] = True   # progress for the pass; the journal counts it as ended, not moved
             return
-        if collection == "task_templates" and await _meets_a_care_bound_meal(db, row_id, target, session):
+        if collection == "task_templates" and await same_work.care_bound_meal(db, row_id, target, session):
             raise _Stays(same_work.CARE_BOUND_STAYS)
         changes = rewrite_row(row, fields, source, target)
         if not changes:
@@ -678,20 +678,6 @@ async def _record_care_plan_brought_across(db, run: Dict[str, Any]) -> None:
 async def _left_ids(db, run: Dict[str, Any], collection: str) -> List[Any]:
     rows = await db[ITEMS].find({"merge_id": run["merge_id"], "collection": collection, "state": "left"}, {"_id": 0, "row_id": 1}).to_list(None)
     return [row["row_id"] for row in rows]
-
-
-async def _meets_a_care_bound_meal(db, row_id: Any, target: str, session) -> bool:
-    """This feed template and the kept horse's own for the same meal, when either follows a hay instruction: moving it
-    would give the kept horse two feed tasks for one meal, one of them read as its own instruction."""
-    row = await db.task_templates.find_one({"_id": row_id}, {"_id": 0, "barn_id": 1, "feed_template_id": 1,
-                                                             same_work.CARE_MARKER: 1}, session=session)
-    meal = (row or {}).get("feed_template_id")
-    if not isinstance(meal, str):
-        return False
-    kept = await db.task_templates.find(
-        {"barn_id": row.get("barn_id"), "feed_horse_id": target, "feed_template_id": meal},
-        {"_id": 0, same_work.CARE_MARKER: 1}, session=session).to_list(5)
-    return bool(kept) and (same_work.CARE_MARKER in row or any(same_work.CARE_MARKER in k for k in kept))
 
 
 async def _left_whole_templates(db, run: Dict[str, Any]) -> List[str]:
