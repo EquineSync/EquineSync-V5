@@ -65,7 +65,8 @@ def _task_scope(actor, barn_id):
 # TaskEngine._derive_status reads a live task's state from its window: a set window_end before now is overdue; else a
 # set window_start at or before now is due. Every writer stores both as UTC ISO strings (task_engine.iso,
 # launch_migrations.iso, care_instruction_versions.stamp), which sort as the instants they name, so the queries below
-# compare the stored strings with now's.
+# compare the stored strings with now's. The one exception is a tie: "...Z" sorts after "...+00:00" for the same
+# microsecond, so a window_start stored as a stamp exactly at now counts as not yet started.
 def _not_closed(now: str):
     return {"$or": [{"window_end": None}, {"window_end": ""}, {"window_end": {"$gte": now}}]}
 
@@ -82,21 +83,24 @@ async def glance(db, user):
     now = datetime.now(timezone.utc)
     _start, end = local_day_bounds(now, await barn_zone(db, barn_id))
     from core.horse_scope import fence_clause   # FD-27: nothing for a horse whose owner removed the reader
-    fence = await fence_clause(db, actor, "linked_horse_ids", barn_id)   # one field's $nin
+    fence = await fence_clause(db, actor, "linked_horse_ids", barn_id)
     at, tonight = iso(now), iso(end)
     # Open work before the end of the barn's day. An informational task is its own group on the Today page: never
     # overdue, due or next. G-062: counted in the database, not from a capped list, so no number of open tasks drops
     # today's from the counts.
-    work = {**_task_scope(actor, barn_id), **fence, "scheduled_at": {"$lt": tonight},
-            "priority": {"$ne": "informational"}}
+    work = {**_task_scope(actor, barn_id), "scheduled_at": {"$lt": tonight}, "priority": {"$ne": "informational"}}
+
+    def fenced(query):   # beside each whole query, so no key a query sets ($or, $and) can replace the fence
+        return {"$and": [query, fence]} if fence else query
+
     live = {"$nin": [*TERMINAL, "in_progress"]}   # a status read from the task's window, not the stored one
     windowed = {**work, "status": live}
-    overdue = await db.tasks.count_documents({**windowed, "window_end": {"$gt": "", "$lt": at}})
-    due = await db.tasks.count_documents({**work, "$or": [
+    overdue = await db.tasks.count_documents(fenced({**windowed, "window_end": {"$gt": "", "$lt": at}}))
+    due = await db.tasks.count_documents(fenced({**work, "$or": [
         {"status": "in_progress"},
-        {"status": live, "window_start": {"$gt": "", "$lte": at}, **_not_closed(at)}]})
+        {"status": live, "window_start": {"$gt": "", "$lte": at}, **_not_closed(at)}]}))
     first = await db.tasks.find(
-        {**windowed, "scheduled_at": {"$gte": at, "$lt": tonight}, "$and": [_not_started(at), _not_closed(at)]},
+        fenced({**windowed, "scheduled_at": {"$gte": at, "$lt": tonight}, "$and": [_not_started(at), _not_closed(at)]}),
         {"_id": 0, "id": 1, "title": 1, "scheduled_at": 1}).sort([("scheduled_at", 1), ("id", 1)]).to_list(1)
     upcoming = first[0] if first else None
     result = {"overdue": overdue, "due_now": due, "as_of": iso(now),

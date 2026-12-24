@@ -209,6 +209,24 @@ def test_todays_due_and_next_tasks_count_past_a_thousand_open_tasks_from_earlier
     assert body["next"]["id"] == "soon"
 
 
+@pytest.mark.parametrize("shape", ["nin", "or", "and"])
+def test_a_task_on_a_horse_whose_owner_removed_the_reader_counts_nowhere(on, monkeypatch, shape):
+    """FD-27: the fence stands beside each whole query. Today it is one field's $nin; shaped as an $or or an $and it
+    still holds, so neither the due read's own $or nor the next read's own $and can replace it."""
+    db, client = setup()
+    for row in db.tasks.rows:
+        if row["id"] in ("late", "now", "soon"):
+            row["linked_horse_ids"] = ["h-removed"]
+    from core import horse_scope
+
+    async def fence(_db, _actor, field, _barn_id):
+        clause = {field: {"$nin": ["h-removed"]}}
+        return {"nin": clause, "or": {"$or": [clause]}, "and": {"$and": [clause]}}[shape]
+    monkeypatch.setattr(horse_scope, "fence_clause", fence)
+    body = client.get("/api/watch/glance").json()
+    assert (body["overdue"], body["due_now"], body["next"]) == (0, 0, None)
+
+
 def _reference(db, body, groom):
     """What TaskEngine._derive_status gives over every task the glance may count, with no cap."""
     from zoneinfo import ZoneInfo

@@ -101,7 +101,8 @@ def test_open_work_from_yesterday_still_carries_forward_as_todays(client, world)
 
 
 def test_an_informational_dose_from_yesterday_stays_on_today_until_it_is_recorded(client, world):
-    """Pins the exception to G-061's own rule: main carries every open task over, so this passes there too."""
+    """Pins the exception to G-061's own rule: the dose stays and the plain notice goes. Main carries both over, so
+    this fails there on the notice."""
     db, headers = world
     _task(db, "dose-notice-yesterday", YESTERDAY, 15, "informational", category="medication")
     _task(db, "notice-yesterday", YESTERDAY, 16, "informational")
