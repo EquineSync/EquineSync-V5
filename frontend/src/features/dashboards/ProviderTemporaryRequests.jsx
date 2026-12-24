@@ -48,7 +48,7 @@ export default function ProviderTemporaryRequests() {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="provider-temporary-requests-title" className="text-lg font-semibold">{heading}</h2>
           {result.state === "ready" && (
-            <button type="button" className="btn-secondary" onClick={refresh}>Refresh requests</button>
+            <button type="button" className="btn-secondary" onClick={refresh}>Refresh Requests</button>
           )}
         </div>
         {result.state === "loading" && <p role="status">Loading requests…</p>}

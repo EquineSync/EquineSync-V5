@@ -106,7 +106,7 @@ export default function ProviderPredecessorRecords({ horseId }) {
   if (failed && !data) {
     return (
       <div className="text-sm text-equine-clay" role="status" data-testid={`provider-predecessor-failed-${horseId}`}>
-        Earlier provider records could not be loaded. <button type="button" className="underline" onClick={() => load()}>Try again</button>
+        Earlier provider records could not be loaded. <button type="button" className="underline" onClick={() => load()}>Try Again</button>
       </div>
     );
   }
