@@ -160,7 +160,7 @@ export default function AcceptInvite() {
               <ShieldCheck className="mx-auto text-equine-ink mb-3" />
               <h2 className="font-display text-2xl text-equine-ink mb-2">Awaiting Guardian</h2>
               <p className="text-equine-inkMuted text-[15px]">{guardianWaitWords(invite.barn?.name)}</p>
-              <button onClick={() => navigate("/login")} className={`${BUTTON_OUTLINE} mt-5 min-h-[44px] px-5 text-[15px]`}>Go to Sign In</button>
+              <button onClick={() => navigate("/login")} className={`${BUTTON_OUTLINE} mt-5 min-h-[44px] px-5 text-[15px]`}>Sign In</button>
             </div>
           )}
 
