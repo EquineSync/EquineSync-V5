@@ -254,13 +254,17 @@ def test_a_trainer_whose_membership_ended_can_neither_answer_nor_be_asked(on):
     assert len(questions(c)) == 1
 
 
-def test_a_trainer_suspended_here_is_not_asked_though_their_membership_is_active(on):
+def test_a_substitute_suspended_here_is_not_asked_though_their_membership_is_active(on):
     """My Lessons reads a trainer at their own barn from their user record, so a suspended trainer is not current
-    there, whatever their membership row still says. They are neither offered nor asked."""
+    there, whatever their membership row still says. The package's own trainer stays current, so the use is still
+    listed; the substitute who teaches the lesson is neither offered nor asked."""
     c = on
     purchase, lesson = used(c)
+    second = login(c, "second", "trainer")
+    covered = c.call("POST", f"/lessons/{lesson}/substitute", {"substitute_trainer_id": second, "reason": "Synthetic cover"})
+    assert covered.status_code == 200, covered.text
     assert state(c, purchase) == [(None, True)]
-    c.db.users.update_one({"id": c.trainer}, {"$set": {"role_status": "suspended"}})
+    c.db.users.update_one({"id": second}, {"$set": {"role_status": "suspended"}})
     assert state(c, purchase) == [(None, None)]
     refused = ask(c, lesson, purchase)
     assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
