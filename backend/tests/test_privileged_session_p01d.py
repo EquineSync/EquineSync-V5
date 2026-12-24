@@ -240,7 +240,7 @@ def test_pd3_remembered_device_never_substitutes_for_a_platform_role(client, iso
 
 
 @pytest.mark.parametrize("account_role,platform_role", [
-    ("horse_owner", None), ("barn_manager", None),
+    ("horse_owner", None), ("barn_owner", None),
     ("horse_owner", "super_admin"), ("horse_owner", "platform_admin"), ("horse_owner", "support_admin"),
     ("horse_owner", "billing_admin"), ("horse_owner", "read_only_auditor"),
 ])
