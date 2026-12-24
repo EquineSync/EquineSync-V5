@@ -71,8 +71,9 @@ async def booked_floor(db, purchase: Dict[str, Any], *, now: Optional[datetime] 
     No lesson holds a credit before it is completed: completion chooses the purchase then (``purchase_for``). So the
     rider's lessons with this trainer that are not completed, cancelled or deleted are taken in start order, and each
     takes a credit the way completion would: the soonest-expiring usable purchase with credits left. The count is
-    the lessons that land on this purchase. Agreement units are not counted against it, which keeps more credits
-    for the buyer, not fewer. A group lesson is left out: completing one with a package is held for review."""
+    the lessons that land on this purchase. Any lesson may take one, a group lesson included (with allowance counting
+    off, completion takes a package credit for it too), and an agreement's units are not counted against it: the count
+    keeps more credits for the buyer, never fewer."""
     from core import package_terms
     trainer, rider, barn = purchase.get("trainer_user_id"), purchase.get("rider_id"), purchase.get("barn_id")
     if not (trainer and rider):
@@ -81,14 +82,13 @@ async def booked_floor(db, purchase: Dict[str, Any], *, now: Optional[datetime] 
         {"barn_id": barn, "rider_id": rider, "$or": [{"trainer_id": trainer}, {"trainer_user_id": trainer}],
          "completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$nin": ["completed", "cancelled"]},
          "deleted_at": {"$exists": False}},
-        {"_id": 0, "id": 1, "start_time": 1, "group_opening_id": 1}).to_list(length=None)
+        {"_id": 0, "id": 1, "start_time": 1}).to_list(length=None)
     purchases = await db.trainer_package_purchases.find(
         {"barn_id": barn, "rider_id": rider, "trainer_user_id": trainer, "status": "active",
          "lesson_credits_remaining": {"$gt": 0}}, {"_id": 0}).to_list(length=None)
     left = {p["id"]: int(p.get("lesson_credits_remaining") or 0) for p in purchases}
     count = 0
-    for lesson in sorted((row for row in lessons if not row.get("group_opening_id")),
-                         key=lambda row: str(row.get("start_time") or "")):
+    for lesson in sorted(lessons, key=lambda row: str(row.get("start_time") or "")):
         usable = [p for p in purchases if left[p["id"]] > 0 and package_terms.usable_for(p, lesson.get("start_time"), now)]
         if not usable:
             continue
@@ -135,7 +135,7 @@ async def remove(db, user: Dict[str, Any], purchase_id: str, *, request_id: str,
         most = max(0, remaining - floor)
         raise _refuse(409, "package_credits_booked",
                       f"Booked lessons will use {floor} credit{'' if floor == 1 else 's'} from this purchase. "
-                      f"You can remove up to {most}.")
+                      + (f"You can remove up to {most}." if most else "None can be removed now."))
     at = (now or datetime.now(timezone.utc)).isoformat()
     after = remaining - credits
     entry = {"id": str(uuid.uuid4()), "kind": KIND, "credits": credits, "reason": reason, "by_user_id": user["id"],

@@ -121,6 +121,15 @@ def test_booked_lessons_keep_the_credits_they_will_use(on):
     assert stored(on, purchase)["lesson_credits_remaining"] == 2
 
 
+def test_a_booked_group_lesson_keeps_its_credit_too(on):
+    # With allowance counting off, completing a group lesson takes a package credit like any other.
+    purchase = on.package(credits=1)
+    lesson = on.lesson("2027-03-01T10:00:00-06:00")
+    on.db.lessons.update_one({"id": lesson}, {"$set": {"group_opening_id": "grp-1", "group_date": "2027-03-01"}})
+    detail = refused(remove(on, purchase), "package_credits_booked")
+    assert detail["message"] == "Booked lessons will use 1 credit from this purchase. None can be removed now."
+
+
 def test_a_cancelled_lesson_keeps_no_credit(on):
     purchase = on.package(credits=1)
     lesson = on.lesson("2027-03-01T10:00:00-06:00")
