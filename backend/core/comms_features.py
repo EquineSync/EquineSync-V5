@@ -69,6 +69,9 @@ ACKNOWLEDGEMENT_RECEIPTS = "acknowledgement_receipts"
 # FF-30-R009 PR A (#1701 item 19): a signed agreement changes only through an amendment the signer approves, which makes
 # a new draft for signature. See core/agreement_amendments.py.
 AGREEMENT_AMENDMENTS = "agreement_amendments"
+# FF-14-R010 (b): a family asks the trainer about one lesson use on My Lessons, and the trainer answers from their Lessons
+# page. See core/lesson_questions.py.
+LESSON_QUESTIONS = "lesson_questions"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

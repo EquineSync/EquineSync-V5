@@ -127,6 +127,8 @@ def person_view(row):
 
 
 async def preview_contact(db, user, person, relation, horse, *, minors_allowed=True):
+    """``person`` as the sender may reach them now, or None. ``horse`` is None for a contact that is not about a horse
+    (FF-14-R010 b: a lesson question and its answer), and the contact then names none."""
     target_id = str(person["id"])
     resolved = await minors.resolve_minor_recipients(db, barn_id=resolve_barn_id(user), user_ids=ids([target_id, user["id"]]))
     if await restrictions.find_violations(db, actor_user=user, resolved=resolved):
@@ -167,7 +169,7 @@ async def preview_contact(db, user, person, relation, horse, *, minors_allowed=T
     if (await minors.message_guardian_minor_safeguarding_gate(db=db, actor_user=user, message=doc))["decision"] != "allow":
         return None
     contact = {**person_view(person), "relation": relation,
-               "horse": {"id": horse["id"], "name": horse.get("name") or "Horse"},
+               **({"horse": {"id": horse["id"], "name": horse.get("name") or "Horse"}} if horse is not None else {}),
                "routing_rule": target_rule,
                "required_guardians": [person_view(active_rows[uid]) for uid in guardian_ids],
                "recipient_ids": ids(recipients), "guardian_user_ids": guardian_ids,

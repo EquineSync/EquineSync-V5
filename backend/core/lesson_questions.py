@@ -1,0 +1,360 @@
+"""FF-14-R010 (b): Ask Trainer about one use of a lesson credit or allowance on My Lessons, and the trainer's answer.
+
+Behind ``COMMS_FEATURES=lesson_questions``: off, every route here answers 404 and My Lessons adds nothing.
+
+A question is about one use the reader sees on My Lessons now (core/own_lessons, FF-14-R010 a), read again at send time,
+and goes only to that lesson's trainer: the substitute when there is one, else its trainer, read from the lesson and
+never from the client, while they are a current trainer of the barn. Who may ask, read at send time:
+- the rider's own login (their student profile is theirs) or the rider's adult account link, the two ways My Lessons
+  shows a rider to themselves, when the login and every record of the rider are adult. They write directly and no
+  guardian is copied (21 Dec 2026: at 18 a guardian is no longer party to messages between the rider and the trainer).
+- a verified guardian of a minor rider (the same links My Lessons reads). The question names the minor's student
+  profile, so the minor rules in compose_message decide who else receives it.
+- the current payer of the use's source (the purchase's buyer or the agreement's payer), about an adult rider's lesson
+  on what they pay for. It is their bill, not the rider's conversation with the trainer, so the rider isn't copied.
+A minor, or anyone whose age is unknown, never asks: the control isn't offered and the send is refused.
+
+Both the question and the answer are ordinary roots written by compose_message through send_message_once, so every
+minor, guardian, safeguarding, block and sender-policy gate runs unchanged. Two additive keys link them:
+``lesson_question`` on the question and ``lesson_question_answer`` on the answer (an older app shows both as ordinary
+conversations). A trainer can't reply inside a family's conversation (participant_inbox allows participants only), so
+they answer from the question on their Lessons page. The first answer from the addressed trainer makes the question
+Answered; a later one is an ordinary message. Once the addressed trainer no longer teaches the lesson or is no longer a
+current trainer here, the question reads as not answered, and Ask Trainer reaches the lesson's current trainer.
+A refusal is one sentence that gives no reason.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, StrictStr
+
+from core import barn_clock, barn_scope, comms_features
+from core.tenancy import barn_filter, resolve_barn_id
+
+QUESTION, ANSWER = 'lesson_question', 'lesson_question_answer'
+# Stored so both sides read it, as an owner's conversation is (core/owner_conversations).
+VISIBILITY = 'owner_visible'
+REFUSED = "This question can't be sent here. Your draft is kept."
+ANSWER_REFUSED = "This answer can't be sent here. Your draft is kept."
+PRIVATE = {'Cache-Control': 'no-store, private'}
+OPEN, ANSWERED, NOT_ANSWERED = 'open', 'answered', 'not_answered'
+RELATIONS = frozenset({'rider', 'guardian', 'payer'})
+
+
+def enabled() -> bool:
+    return comms_features.enabled(comms_features.LESSON_QUESTIONS)
+
+
+def _off() -> None:
+    if not enabled():
+        raise HTTPException(404, 'Not found', headers=PRIVATE)
+
+
+def _refuse(text: str = REFUSED, status: int = 403):
+    raise HTTPException(status, text, headers=PRIVATE)
+
+
+def _ids(values) -> List[str]:
+    return sorted({str(value) for value in values if value})
+
+
+def teacher(lesson: Dict[str, Any]) -> Optional[str]:
+    """Who teaches the lesson now: the substitute when there is one, else its trainer."""
+    found = lesson.get('substitute_trainer_id') or lesson.get('trainer_id') or lesson.get('trainer_user_id')
+    return found if isinstance(found, str) and found else None
+
+
+def subject_for(lesson: Dict[str, Any], zone) -> str:
+    """The lesson's start on the barn's clock, as the lesson notices write it."""
+    try:
+        moment = datetime.fromisoformat(str(lesson.get('start_time')).replace('Z', '+00:00'))
+    except (TypeError, ValueError):
+        return 'Question about a lesson'
+    moment = moment.astimezone(zone) if moment.tzinfo and zone else moment
+    return 'Question about the lesson on ' + moment.strftime('%a %d %b, %H:%M')
+
+
+async def _current_teacher(db, user, lesson) -> Optional[Dict[str, Any]]:
+    """The lesson's trainer while they are a current trainer here (the check My Lessons makes), else None."""
+    from core import own_lessons
+    trainer_id = teacher(lesson)
+    if not trainer_id or not await own_lessons._trainer_current(db, user, trainer_id):
+        return None
+    return await db.users.find_one({'id': trainer_id}, {'_id': 0})
+
+
+async def _guardian_of(db, user, profile: Dict[str, Any]) -> bool:
+    """Whether ``user`` is a verified guardian of this minor by the links My Lessons reads for a guardian (the same link
+    restrictions, consent and lesson participation scope as core/own_lessons.visible_riders). A question also needs
+    the use on the reader's My Lessons, so this only ever narrows who may ask."""
+    from core import own_lessons
+    from core.minor_safety import (AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY, _link_failure_reason,
+                                   load_verified_guardian_linked_students, minor_status_for_student)
+    barn_id = resolve_barn_id(user)
+    for pair in await load_verified_guardian_linked_students(db, barn_id=barn_id, guardian_user_id=user['id']):
+        student, link = pair['student'], pair['guardian_link']
+        if (student.get('id') == profile.get('id') and own_lessons._available(student)
+                and minor_status_for_student(student) != 'adult' and link.get('consent_status') == 'granted'
+                and not _link_failure_reason(link, student=student, barn_id=barn_id, workflow=WORKFLOW_LESSON_READY,
+                                             required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION,
+                                             as_of=datetime.now(timezone.utc))):
+            return True
+    return False
+
+
+async def asker(db, user, rider: Dict[str, Any], source: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """How ``user`` may ask about a lesson of ``rider`` counted on ``source`` (My Lessons' source of that use), or None:
+    ``{'relation': 'rider' | 'guardian' | 'payer', 'student_profile_id': the profile the question names}``."""
+    from core import billing_responsibility as br, rider_access
+    from core.minor_safety import minor_status_for_student
+    uid = user.get('id')
+    fresh = await db.users.find_one({'id': uid}, {'_id': 0}) if uid else None
+    if not fresh:
+        return None
+    profile = None
+    if rider.get('student_profile_id'):
+        profile = await db.student_profiles.find_one(barn_filter(user, {'id': rider['student_profile_id']}), {'_id': 0})
+    adult_rider = await rider_access.adult_on_every_record(db, rider)
+    own = rider.get('account_user_id') == uid or (profile is not None and (
+        profile.get('linked_user_id') == uid or fresh.get('student_profile_id') == profile.get('id')))
+    if own:
+        # The rider's own login: never a minor's, and an unknown age isn't adult.
+        if (minor_status_for_student(fresh) == 'adult' and adult_rider
+                and (profile is None or minor_status_for_student(profile) == 'adult')):
+            return {'relation': 'rider', 'student_profile_id': profile.get('id') if profile else None}
+        return None
+    if profile is not None and minor_status_for_student(profile) != 'adult' and await _guardian_of(db, user, profile):
+        return {'relation': 'guardian', 'student_profile_id': profile['id']}
+    if (source or {}).get('can_open') is True and adult_rider:
+        try:
+            await br.require_adult(db, user, uid)
+        except HTTPException:
+            return None
+        return {'relation': 'payer', 'student_profile_id': None}
+    return None
+
+
+async def _shown_use(db, user, allowance_id: str, lesson_id: str):
+    """The use as My Lessons shows it to this reader now, with its row, lesson and rider; else refused."""
+    from core.own_lessons import workspace
+    try:
+        view = await workspace(db, user)
+    except HTTPException:
+        _refuse()
+    row = next((r for r in view['allowances'] if r.get('id') == allowance_id), None)
+    use = next((u for u in (row or {}).get('uses') or []
+                if isinstance(u.get('lesson'), dict) and u['lesson'].get('id') == lesson_id), None)
+    lesson = await db.lessons.find_one(barn_filter(user, {'id': lesson_id}), {'_id': 0}) if use else None
+    rider = await db.riders.find_one(barn_filter(user, {'id': lesson.get('rider_id')}), {'_id': 0}) if lesson else None
+    if not rider or lesson.get('deleted_at'):
+        _refuse()
+    return row, use, lesson, rider
+
+
+async def _compose(db, user, doc, request, *, new_id, refusal):
+    from core.provider_messaging import compose_message  # call time: harnesses stub core modules
+    try:
+        return await compose_message(db, user, doc, request, new_id=new_id)
+    except HTTPException as error:
+        if error.status_code in (403, 409):
+            _refuse(refusal)  # a gate refused it: one sentence, no reason (the gate kept its own record)
+        raise
+
+
+class QuestionIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    request_id: StrictStr = Field(min_length=6, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
+    allowance_id: StrictStr = Field(min_length=1, max_length=140)
+    lesson_id: StrictStr = Field(min_length=1, max_length=100)
+    body: StrictStr = Field(min_length=1, max_length=4000)
+
+
+class AnswerIn(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    request_id: StrictStr = Field(min_length=6, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
+    body: StrictStr = Field(min_length=1, max_length=4000)
+
+
+async def ask(db, user, payload: Dict[str, Any], request) -> Dict[str, Any]:
+    _off()
+    if not payload['body'].strip():
+        raise HTTPException(422, 'Add your question before sending.', headers=PRIVATE)
+    from core import message_recipients as contacts
+    from core.communication_commands import send_message_once
+    from core.helpers import new_id
+
+    async def compose(db_, user_, doc, request_, *, new_id):
+        row, use, lesson, rider = await _shown_use(db_, user_, doc['allowance_id'], doc['lesson_id'])
+        who = await asker(db_, user_, rider, row.get('source'))
+        trainer = await _current_teacher(db_, user_, lesson)
+        if who is None or trainer is None:
+            _refuse()
+        contact = await contacts.preview_contact(db_, user_, trainer, 'trainer', None)
+        if contact is None:
+            _refuse()
+        zone = await barn_clock.barn_zone(db_, resolve_barn_id(user_))
+        message = {'send_command_key': doc.get('send_command_key'), 'to_user_id': str(trainer['id']), 'to_role': None,
+                   'participant_user_ids': contact['recipient_ids'], 'guardian_user_ids': contact['guardian_user_ids'],
+                   'student_profile_id': who['student_profile_id'],
+                   'student_profile_ids': _ids([*contact['student_profile_ids'], who['student_profile_id']]),
+                   'subject': subject_for(lesson, zone), 'body': doc['body'], 'visibility': VISIBILITY,
+                   QUESTION: {'lesson_id': lesson['id'], 'allowance_id': row['id'], 'use_kind': use.get('kind'),
+                              'relation': who['relation']}}
+        return await _compose(db_, user_, message, request_, new_id=new_id, refusal=REFUSED)
+    return await send_message_once(db, user, dict(payload), request, new_id=new_id, compose=compose)
+
+
+async def _addressed(db, user, question_id: str) -> Dict[str, Any]:
+    """A question addressed to this trainer, in this barn, about a lesson they still teach; else refused."""
+    from core.message_recipients import require_actor
+    try:
+        await require_actor(db, user)
+    except HTTPException:
+        _refuse(ANSWER_REFUSED)
+    question = await db.messages.find_one({'id': question_id, 'barn_id': resolve_barn_id(user),
+                                           'to_user_id': user.get('id'), QUESTION + '.lesson_id': {'$type': 'string'}},
+                                          {'_id': 0})
+    if not question or barn_scope.role_of(user) != 'trainer':
+        _refuse(ANSWER_REFUSED, 404)
+    lesson = await db.lessons.find_one(barn_filter(user, {'id': question[QUESTION]['lesson_id']}), {'_id': 0})
+    if not lesson or lesson.get('deleted_at') or teacher(lesson) != user.get('id'):
+        _refuse(ANSWER_REFUSED)
+    return question
+
+
+async def answer(db, user, question_id: str, payload: Dict[str, Any], request) -> Dict[str, Any]:
+    _off()
+    if not payload['body'].strip():
+        raise HTTPException(422, 'Add your answer before sending.', headers=PRIVATE)
+    from core import message_recipients as contacts
+    from core.communication_commands import send_message_once
+    from core.helpers import new_id
+    from core.minor_sender_policy import may_message_minors
+
+    async def compose(db_, user_, doc, request_, *, new_id):
+        question = await _addressed(db_, user_, question_id)
+        person = await db_.users.find_one({'id': question.get('from_user_id')}, {'_id': 0})
+        relation = question[QUESTION].get('relation')
+        if not person or relation not in RELATIONS:
+            _refuse(ANSWER_REFUSED)
+        minors_allowed = await may_message_minors(db_, resolve_barn_id(user_), user_)
+        contact = await contacts.preview_contact(db_, user_, person, relation, None, minors_allowed=minors_allowed)
+        if contact is None:
+            _refuse(ANSWER_REFUSED)
+        named = question.get('student_profile_id')
+        message = {'send_command_key': doc.get('send_command_key'), 'to_user_id': str(person['id']), 'to_role': None,
+                   'participant_user_ids': contact['recipient_ids'], 'guardian_user_ids': contact['guardian_user_ids'],
+                   'student_profile_id': named, 'student_profile_ids': _ids([*contact['student_profile_ids'], named]),
+                   'subject': 'Answer: ' + str(question.get('subject') or 'Question about a lesson'),
+                   'body': doc['body'], 'visibility': VISIBILITY,
+                   ANSWER: {'question_id': question['id'], 'lesson_id': question[QUESTION]['lesson_id']}}
+        return await _compose(db_, user_, message, request_, new_id=new_id, refusal=ANSWER_REFUSED)
+    return await send_message_once(db, user, dict(payload), request, new_id=new_id, compose=compose)
+
+
+async def _answered(db, barn_id: str, questions: List[Dict[str, Any]]) -> set:
+    """The questions with an answer from the trainer each was addressed to."""
+    if not questions:
+        return set()
+    to = {q['id']: q.get('to_user_id') for q in questions}
+    found = await db.messages.find({'barn_id': barn_id, ANSWER + '.question_id': {'$in': sorted(to)}},
+                                   {'_id': 0, 'from_user_id': 1, ANSWER: 1}).to_list(None)
+    return {row[ANSWER]['question_id'] for row in found
+            if to.get(row[ANSWER].get('question_id')) == row.get('from_user_id')}
+
+
+async def _lessons(db, user, lesson_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    if not lesson_ids:
+        return {}
+    rows = await db.lessons.find(barn_filter(user, {'id': {'$in': lesson_ids}}), {'_id': 0}).to_list(None)
+    return {row['id']: row for row in rows}
+
+
+async def mark_uses(db, user, allowances: List[Dict[str, Any]]) -> None:
+    """My Lessons: each use this reader asked about says its latest question's state (``question``), and a use they may
+    ask about now says so (``can_ask``). Only the reader's own questions are read."""
+    if not enabled():
+        return
+    shown = [(row, use) for row in allowances for use in row.get('uses') or [] if isinstance(use.get('lesson'), dict)]
+    lesson_ids = _ids(use['lesson'].get('id') for _row, use in shown)
+    if not lesson_ids or not user.get('id'):
+        return
+    barn_id = resolve_barn_id(user)
+    lessons = await _lessons(db, user, lesson_ids)
+    mine = {'barn_id': barn_id, 'from_user_id': user['id'], QUESTION + '.lesson_id': {'$in': lesson_ids}}
+    asked = await db.messages.find(mine,
+                                   {'_id': 0, 'id': 1, 'to_user_id': 1, 'created_at': 1, QUESTION: 1}).to_list(None)
+    latest: Dict[Any, Dict[str, Any]] = {}
+    for q in sorted(asked, key=lambda q: str(q.get('created_at') or '')):
+        latest[(q[QUESTION].get('allowance_id'), q[QUESTION].get('lesson_id'))] = q
+    answered = await _answered(db, barn_id, list(latest.values()))
+    teachers: Dict[str, bool] = {}
+    riders: Dict[str, Any] = {}
+    for row, use in shown:
+        lesson = lessons.get(use['lesson'].get('id'))
+        if not lesson or lesson.get('deleted_at'):
+            continue
+        trainer_id = teacher(lesson)
+        if trainer_id not in teachers:
+            teachers[trainer_id] = await _current_teacher(db, user, lesson) is not None
+        here = teachers[trainer_id]
+        q = latest.get((row['id'], lesson['id']))
+        state = None
+        if q is not None:
+            if q['id'] in answered:
+                state = ANSWERED
+            else:
+                state = OPEN if here and q.get('to_user_id') == trainer_id else NOT_ANSWERED
+            use['question'] = state
+        key = (lesson.get('rider_id'), bool((row.get('source') or {}).get('can_open')))
+        if key not in riders:
+            rider = await db.riders.find_one(barn_filter(user, {'id': lesson.get('rider_id')}), {'_id': 0})
+            riders[key] = rider and await asker(db, user, rider, row.get('source'))
+        if here and riders[key] and state != OPEN:
+            use['can_ask'] = True
+
+
+async def open_for_trainer(db, user) -> List[Dict[str, Any]]:
+    """The trainer's Lessons page: questions addressed to them, not yet answered, about lessons they still teach."""
+    _off()
+    from core.message_recipients import require_actor
+    try:
+        await require_actor(db, user)
+    except HTTPException:
+        raise HTTPException(404, 'Not found', headers=PRIVATE)
+    if barn_scope.role_of(user) != 'trainer':
+        return []
+    barn_id = resolve_barn_id(user)
+    addressed = {'barn_id': barn_id, 'to_user_id': user['id'], QUESTION + '.lesson_id': {'$type': 'string'}}
+    rows = await db.messages.find(addressed,
+                                  {'_id': 0}).sort('created_at', -1).to_list(200)  # the newest 200
+    answered = await _answered(db, barn_id, rows)
+    lesson_ids = _ids(q[QUESTION]['lesson_id'] for q in rows)
+    lessons = await _lessons(db, user, lesson_ids)
+    out = []
+    for q in reversed(rows):
+        lesson = lessons.get(q[QUESTION]['lesson_id'])
+        if q['id'] in answered or not lesson or lesson.get('deleted_at') or teacher(lesson) != user['id']:
+            continue
+        out.append({'id': q['id'], 'lesson_id': lesson['id'], 'subject': q.get('subject'), 'body': q.get('body'),
+                    'asked_at': q.get('created_at'), 'asked_by': q.get('from_name') or 'Family member',
+                    'rider_name': lesson.get('rider_name'), 'relation': q[QUESTION].get('relation')})
+    return out
+
+
+def register_routes(router, db, get_current_user):
+    @router.post('/my-lessons/questions')
+    async def ask_trainer(body: QuestionIn, request: Request, user=Depends(get_current_user)):
+        return JSONResponse(await ask(db, user, body.model_dump(), request), headers=PRIVATE)
+
+    @router.get('/trainer/lesson-questions')
+    async def lesson_questions(user=Depends(get_current_user)):
+        return JSONResponse({'questions': await open_for_trainer(db, user)}, headers=PRIVATE)
+
+    @router.post('/trainer/lesson-questions/{question_id}/answer')
+    async def answer_question(question_id: str, body: AnswerIn, request: Request, user=Depends(get_current_user)):
+        return JSONResponse(await answer(db, user, question_id, body.model_dump(), request), headers=PRIVATE)
