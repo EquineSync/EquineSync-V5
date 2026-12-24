@@ -371,6 +371,8 @@ def test_a_provider_shares_with_a_request_id_and_one_id_twice_stores_once(on):
         assert again.status_code == 200 and again.json()["result"]["id"] == first.json()["result"]["id"], again.text
         [row] = await stored(db)
         assert row["provider_message"] is True and row["shared_listing_id"] == lid
+        # One notice for the one message: the retry adds none.
+        assert await db.task_events.count_documents({"payload_snapshot.message_id": row["id"]}) == 1
         assert (row["subject"], row["body"]) == (PROVIDER_WORDS["subject"], PROVIDER_WORDS["body"])
         # Each side reads the listing as the directory shows it now: the horse's trainer in Messages, the provider
         # in their own list.
