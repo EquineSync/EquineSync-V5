@@ -254,6 +254,19 @@ def test_a_trainer_whose_membership_ended_can_neither_answer_nor_be_asked(on):
     assert len(questions(c)) == 1
 
 
+def test_a_trainer_suspended_here_is_not_asked_though_their_membership_is_active(on):
+    """My Lessons reads a trainer at their own barn from their user record, so a suspended trainer is not current
+    there, whatever their membership row still says. They are neither offered nor asked."""
+    c = on
+    purchase, lesson = used(c)
+    assert state(c, purchase) == [(None, True)]
+    c.db.users.update_one({"id": c.trainer}, {"$set": {"role_status": "suspended"}})
+    assert state(c, purchase) == [(None, None)]
+    refused = ask(c, lesson, purchase)
+    assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
+    assert questions(c) == []
+
+
 def test_a_question_about_a_use_not_on_their_page_is_refused_and_stores_nothing(on):
     c = on
     purchase, lesson = used(c)
@@ -358,8 +371,9 @@ def test_a_payer_asks_only_while_they_pay(on):
 
 @pytest.mark.parametrize("where, change", [
     (None, {}), ("guardian_links", {"status": "revoked"}), ("guardian_links", {"suspended_at": "2026-03-01T00:00:00Z"}),
-    ("guardian_links", {"authority_scopes": ["MEDIA_RELEASE"]}), ("guardian_links", {"consent_status": "withdrawn"}),
-], ids=["verified", "link_revoked", "link_suspended", "other_scope", "consent_withdrawn"])
+    ("guardian_links", {"authority_scopes": ["MEDIA_RELEASE"]}), ("guardian_links", {"authority_scopes": ["COMMUNICATION"]}),
+    ("guardian_links", {"consent_status": "withdrawn"}),
+], ids=["verified", "link_revoked", "link_suspended", "other_scope", "messages_only", "consent_withdrawn"])
 def test_a_guardian_asks_only_by_a_current_consented_link_for_lessons_and_only_for_a_minor(on, where, change):
     """A question also needs the use on the asker's My Lessons, which reads the same link rules; the rule is read here
     directly so it holds on its own."""
