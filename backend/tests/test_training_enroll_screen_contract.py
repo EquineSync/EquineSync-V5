@@ -108,4 +108,12 @@ def test_the_enroll_fixture_is_what_the_route_returns(client, db, monkeypatch): 
             assert (kept["code"], kept["message"]) == (detail["code"], detail["message"]), name
         else:
             assert kept == detail, name
-    assert stored["sent"] == sent
+    # A sent body names its program by the id this run's server gave it, so two runs' bodies are compared with each
+    # program named instead; each recorded body's program is one the recorded list holds, as the screen reads it there.
+    assert _by_program_name(stored["sent"], stored["responses"]) == _by_program_name(sent, captured)
+
+
+def _by_program_name(sent, responses):
+    names = {p["id"]: p["terms"]["name"] for p in responses["manager_programs"]["items"]}
+    assert all(body["program_id"] in names for body in sent.values())
+    return {key: {**body, "program_id": names[body["program_id"]]} for key, body in sent.items()}

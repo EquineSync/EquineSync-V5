@@ -23,11 +23,11 @@
       "handover_from_enrollment_id": null,
       "handover_reason": null,
       "horse_id": "h1",
-      "id": "ten_1",
+      "id": "ten_d291d053d7584f9fa125474d",
       "owner_accepted_at": null,
       "owner_accepted_by_user_id": null,
-      "program_id": "tpr_flat",
-      "proposed_at": "2026-12-24T12:00:00+00:00",
+      "program_id": "tpg_ce3f58a2ab9c4d23b7b2d531",
+      "proposed_at": "2026-12-24T11:47:21.546205+00:00",
       "proposed_by_user_id": "trainer_tp",
       "state": "proposed",
       "terms": {
@@ -73,11 +73,11 @@
           "handover_from_enrollment_id": null,
           "handover_reason": null,
           "horse_id": "h1",
-          "id": "ten_1",
+          "id": "ten_d291d053d7584f9fa125474d",
           "owner_accepted_at": null,
           "owner_accepted_by_user_id": null,
-          "program_id": "tpr_flat",
-          "proposed_at": "2026-12-24T12:00:00+00:00",
+          "program_id": "tpg_ce3f58a2ab9c4d23b7b2d531",
+          "proposed_at": "2026-12-24T11:47:21.546205+00:00",
           "proposed_by_user_id": "trainer_tp",
           "state": "proposed",
           "terms": {
@@ -115,11 +115,11 @@
       "handover_from_enrollment_id": null,
       "handover_reason": null,
       "horse_id": "h1",
-      "id": "ten_2",
+      "id": "ten_6d4f19492e4d4ad89ec6c162",
       "owner_accepted_at": null,
       "owner_accepted_by_user_id": null,
-      "program_id": "tpr_hack",
-      "proposed_at": "2026-12-24T12:00:00+00:00",
+      "program_id": "tpg_f59f2e8eec07442c8666f9c1",
+      "proposed_at": "2026-12-24T11:47:21.690094+00:00",
       "proposed_by_user_id": "manager_tp",
       "state": "proposed",
       "terms": {
@@ -145,11 +145,11 @@
     "manager_programs": {
       "items": [
         {
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T11:47:21.279996+00:00",
           "draft_by_user_id": null,
           "draft_terms": null,
           "earlier_terms": [],
-          "id": "tpr_flat",
+          "id": "tpg_ce3f58a2ab9c4d23b7b2d531",
           "status": "active",
           "terms": {
             "commitment": {
@@ -166,15 +166,15 @@
           },
           "terms_version": 1,
           "trainer_user_id": "trainer_tp",
-          "updated_at": "2026-12-24T10:05:00+00:00",
+          "updated_at": "2026-12-24T11:47:21.279996+00:00",
           "version": 1
         },
         {
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T11:47:21.321095+00:00",
           "draft_by_user_id": null,
           "draft_terms": null,
           "earlier_terms": [],
-          "id": "tpr_spare",
+          "id": "tpg_625711e3caef4fe28e7d136c",
           "status": "archived",
           "terms": {
             "commitment": {
@@ -191,15 +191,15 @@
           },
           "terms_version": 1,
           "trainer_user_id": "trainer_tp",
-          "updated_at": "2026-12-24T10:05:00+00:00",
+          "updated_at": "2026-12-24T11:47:21.358395+00:00",
           "version": 2
         },
         {
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T11:47:21.415131+00:00",
           "draft_by_user_id": null,
           "draft_terms": null,
           "earlier_terms": [],
-          "id": "tpr_hack",
+          "id": "tpg_f59f2e8eec07442c8666f9c1",
           "status": "active",
           "terms": {
             "commitment": {
@@ -216,13 +216,13 @@
           },
           "terms_version": 1,
           "trainer_user_id": "trainer_2",
-          "updated_at": "2026-12-24T10:05:00+00:00",
+          "updated_at": "2026-12-24T11:47:21.415131+00:00",
           "version": 1
         }
       ]
     },
     "off": {
-      "detail": "HAND-MADE: the slot run records the server's words",
+      "detail": "Not found",
       "status": 404
     },
     "overlap": {
@@ -235,11 +235,11 @@
     "programs": {
       "items": [
         {
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T11:47:21.279996+00:00",
           "draft_by_user_id": null,
           "draft_terms": null,
           "earlier_terms": [],
-          "id": "tpr_flat",
+          "id": "tpg_ce3f58a2ab9c4d23b7b2d531",
           "status": "active",
           "terms": {
             "commitment": {
@@ -256,15 +256,15 @@
           },
           "terms_version": 1,
           "trainer_user_id": "trainer_tp",
-          "updated_at": "2026-12-24T10:05:00+00:00",
+          "updated_at": "2026-12-24T11:47:21.279996+00:00",
           "version": 1
         },
         {
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T11:47:21.321095+00:00",
           "draft_by_user_id": null,
           "draft_terms": null,
           "earlier_terms": [],
-          "id": "tpr_spare",
+          "id": "tpg_625711e3caef4fe28e7d136c",
           "status": "archived",
           "terms": {
             "commitment": {
@@ -281,7 +281,7 @@
           },
           "terms_version": 1,
           "trainer_user_id": "trainer_tp",
-          "updated_at": "2026-12-24T10:05:00+00:00",
+          "updated_at": "2026-12-24T11:47:21.358395+00:00",
           "version": 2
         }
       ]
@@ -289,12 +289,12 @@
     "programs_after": {
       "items": [
         {
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T11:47:21.279996+00:00",
           "draft_by_user_id": null,
           "draft_terms": null,
           "earlier_terms": [
             {
-              "replaced_at": "2026-12-24T12:00:00+00:00",
+              "replaced_at": "2026-12-24T11:47:21.778009+00:00",
               "terms": {
                 "commitment": {
                   "days": [
@@ -311,7 +311,7 @@
               "terms_version": 1
             }
           ],
-          "id": "tpr_flat",
+          "id": "tpg_ce3f58a2ab9c4d23b7b2d531",
           "status": "active",
           "terms": {
             "commitment": {
@@ -328,15 +328,15 @@
           },
           "terms_version": 2,
           "trainer_user_id": "trainer_tp",
-          "updated_at": "2026-12-24T10:05:00+00:00",
+          "updated_at": "2026-12-24T11:47:21.778075+00:00",
           "version": 2
         },
         {
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T11:47:21.321095+00:00",
           "draft_by_user_id": null,
           "draft_terms": null,
           "earlier_terms": [],
-          "id": "tpr_spare",
+          "id": "tpg_625711e3caef4fe28e7d136c",
           "status": "archived",
           "terms": {
             "commitment": {
@@ -353,25 +353,25 @@
           },
           "terms_version": 1,
           "trainer_user_id": "trainer_tp",
-          "updated_at": "2026-12-24T10:05:00+00:00",
+          "updated_at": "2026-12-24T11:47:21.358395+00:00",
           "version": 2
         }
       ]
     },
     "refused": {
-      "detail": "HAND-MADE: the slot run records the server's words",
+      "detail": "Insufficient permissions",
       "status": 403
     },
     "terms_changed": {
       "detail": {
         "code": "terms_changed",
         "current": {
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T11:47:21.279996+00:00",
           "draft_by_user_id": null,
           "draft_terms": null,
           "earlier_terms": [
             {
-              "replaced_at": "2026-12-24T12:00:00+00:00",
+              "replaced_at": "2026-12-24T11:47:21.778009+00:00",
               "terms": {
                 "commitment": {
                   "days": [
@@ -388,7 +388,7 @@
               "terms_version": 1
             }
           ],
-          "id": "tpr_flat",
+          "id": "tpg_ce3f58a2ab9c4d23b7b2d531",
           "status": "active",
           "terms": {
             "commitment": {
@@ -405,7 +405,7 @@
           },
           "terms_version": 2,
           "trainer_user_id": "trainer_tp",
-          "updated_at": "2026-12-24T10:05:00+00:00",
+          "updated_at": "2026-12-24T11:47:21.778075+00:00",
           "version": 2
         },
         "message": "The program's terms changed. Review them again."
@@ -417,14 +417,14 @@
     "enroll": {
       "effective_from": "2026-11-02",
       "horse_id": "h1",
-      "program_id": "tpr_flat",
+      "program_id": "tpg_ce3f58a2ab9c4d23b7b2d531",
       "terms_version": 1
     },
     "manager_enroll": {
       "effective_from": "2026-11-02",
       "effective_to": "2027-02-26",
       "horse_id": "h1",
-      "program_id": "tpr_hack",
+      "program_id": "tpg_f59f2e8eec07442c8666f9c1",
       "terms_version": 1
     }
   }
