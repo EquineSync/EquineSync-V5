@@ -583,6 +583,5 @@ the ink. Those are estimates; the gate is the SVG measurement.
 The light row fails, which is why the on-light files in the logo folder draw the circuit lines
 in `#6E5A99` (5.85:1 on white) instead. Since 24 Dec 2026 the logo on light grounds, including
 the website header and footer, does the same with `icon_horse_purple.svg` (3.97:1 on the
-header's lavender `#D8D2E3`; the old lines were 1.25:1 there). The icon-only loading
-mark uses the `_square` files the same way. Inside the app each look has its own colour of both. `icon_horse_dark.png` stays
+header's lavender `#D8D2E3`; the old lines were 1.25:1 there). `icon_horse_dark.png` stays
 as the trace's source and the faint picture behind the account pages.
