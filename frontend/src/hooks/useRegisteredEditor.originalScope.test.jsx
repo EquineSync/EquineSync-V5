@@ -35,11 +35,12 @@ const pending = (changes = {}) => ({ request_id: "original-operation", action: "
   original_scope: { actor_id: "actor-a", barn_id: "barn-a" }, ...changes });
 const restored = attempt => ({ form: { reason: "reviewed input" }, baseVersion: "review-a", pendingCreate: attempt });
 
-function Harness({ retain = true, validator, subject = "horse-a" }) {
+function Harness({ retain = true, validator, subject = "horse-a", settles = false, rejectedRead }) {
   const [form, setForm] = useState({ reason: "reviewed input" });
   const editor = useRegisteredEditor({ adapter: "synthetic_domain", subjectId: subject, recordId: "request-a",
     sourceVersion: "review:v1", baseVersion: "review-a", form, setForm, emptyForm: {},
-    retainOriginalScope: retain, validateDomainResult: validator, onSuccess: done });
+    retainOriginalScope: retain, validateDomainResult: validator, onSuccess: done,
+    ...(settles ? { settlesRejected: true, onRejected: rejectedRead } : {}) });
   return <><output data-testid="pending">{JSON.stringify(editor.pendingAttempt)}</output>
     <output data-testid="form">{JSON.stringify(form)}</output><p data-testid="error">{editor.error}</p>
     <p>{editor.locked ? "locked" : "open"}</p><p data-testid="held">{String(editor.pending && editor.disabled)}</p>
@@ -150,6 +151,28 @@ test.each(["pending", "unknown", "rejected", "conflict"])("%s keeps the attempt 
   expect(api.post).not.toHaveBeenCalled(); expect(recovery.complete).not.toHaveBeenCalled();
   expect(done).not.toHaveBeenCalled();
 });
+
+test("a command whose rejected receipt is certain releases the attempt and keeps the input", async () => {
+  const reread = jest.fn();
+  render(<Harness validator={validate} settles rejectedRead={reread} />);
+  api.post.mockResolvedValue({ data: { state: "rejected" } });
+  fireEvent.click(screen.getByText("Submit"));
+  expect(await screen.findByText("Nothing was saved. What you entered is still here.")).toBeInTheDocument();
+  expect(screen.getByTestId("pending").textContent).toBe("null");
+  expect(screen.getByTestId("form")).toHaveTextContent("reviewed input");
+  expect(recovery.preserve).toHaveBeenLastCalledWith(expect.objectContaining({ pendingCreate: null, form: { reason: "reviewed input" } }));
+  expect(reread).toHaveBeenCalledTimes(1);
+  expect(done).not.toHaveBeenCalled(); expect(recovery.complete).not.toHaveBeenCalled(); expect(validate).not.toHaveBeenCalled();
+});
+
+test.each([[{ state: "rejected", result: { id: "x" } }], [{ state: "rejected", reason: "x" }], [{ state: "unknown" }]])(
+  "with that option any other answer still keeps the attempt held: %j", async receipt => {
+    render(<Harness validator={validate} settles />); act(() => options.onRestore(restored(pending())));
+    api.get.mockResolvedValue({ data: receipt });
+    fireEvent.click(screen.getByText("Check")); await screen.findByText(/still awaiting a verified receipt/);
+    expect(screen.getByTestId("pending")).toHaveTextContent("original-operation");
+    expect(done).not.toHaveBeenCalled();
+  });
 
 test("a new restored attempt cannot consume an older in-flight POST result", async () => {
   let resolve; api.post.mockReturnValue(new Promise(r => { resolve = r; }));

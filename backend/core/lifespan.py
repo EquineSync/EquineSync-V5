@@ -226,6 +226,36 @@ async def ensure_comp_collections(db) -> None:
         logger.exception("comp transaction collections could not be ensured at startup; each transaction tries")
 
 
+async def _docusign_signed_copy_retry_pass(db) -> None:
+    """One hourly pass of the docusign_signed_copy_retry job: the signed-copy retry (FF-30-R006), then the guardian
+    copies' sweep, each in its own try, so a failure of either is logged and marks the job, never stopping the other or
+    the loop (FF-30-R009: the sweep also runs here, not only after a DocuSign webhook, so a void left unfinished, or a
+    signature or open copy checked while who is withheld couldn't be read, never waits on another envelope's event; the
+    independent reviews of #2117)."""
+    try:
+        from core import docusign_signed_copies
+        counts = await docusign_signed_copies.retry_due(db)
+        if counts.get("selected"):
+            logger.info("DocuSign signed copy retry: %s", counts)
+        if docusign_signed_copies.pass_failed(counts):  # a result or a follow-up that did not land
+            runtime_state.mark_job_failure("docusign_signed_copy_retry")
+    except Exception:
+        logger.exception("DocuSign signed copy retry failed")
+        runtime_state.mark_job_failure("docusign_signed_copy_retry")
+    try:
+        from core import guardian_envelopes
+        from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION
+        failed: list = []
+        swept = await guardian_envelopes.sweep_pending_voids(db, collection=DOCUMENT_REQUESTS_COLLECTION, failed=failed)
+        if swept:
+            logger.info("Guardian copy sweep: %s settled again", swept)
+        if failed:   # a copy whose settle failed is a failure of this run (the independent review of round 6, finding 8)
+            runtime_state.mark_job_failure("docusign_signed_copy_retry")
+    except Exception:
+        logger.exception("Guardian copy sweep failed")
+        runtime_state.mark_job_failure("docusign_signed_copy_retry")
+
+
 def register_lifecycle(app, *, send_nudges, operations_router=None):
     """Attach startup/shutdown handlers (with background loops) to ``app``.
 
@@ -1075,16 +1105,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         async def _docusign_signed_copy_retry_loop():
             await asyncio.sleep(13 * 60)
             while True:
-                try:
-                    from core import docusign_signed_copies
-                    counts = await docusign_signed_copies.retry_due(db)
-                    if counts.get("selected"):
-                        logger.info("DocuSign signed copy retry: %s", counts)
-                    if docusign_signed_copies.pass_failed(counts):  # a result or a follow-up that did not land
-                        runtime_state.mark_job_failure("docusign_signed_copy_retry")
-                except Exception:
-                    logger.exception("DocuSign signed copy retry failed")
-                    runtime_state.mark_job_failure("docusign_signed_copy_retry")
+                await _docusign_signed_copy_retry_pass(db)
                 await asyncio.sleep(60 * 60)
 
         if os.environ.get("DISABLE_DOCUSIGN_SIGNED_COPY_RETRY", "").lower() not in ("1", "true", "yes"):

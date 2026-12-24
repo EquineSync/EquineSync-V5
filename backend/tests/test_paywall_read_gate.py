@@ -68,6 +68,13 @@ BILL_PAYMENT = [
     ("get", "/api/billing/trainer-invoices", None, 409),
     ("get", "/api/billing/trainer-invoices/ti_probe/payment-preview", None, 404),
     ("post", "/api/billing/trainer-invoices/ti_probe/checkout", {}, 404),
+    # The payer's own barn credit, and their answer to a request to move it (FF-34-R004; decided 24 Dec 2026). Credit
+    # stays with the barn it was paid to, so an owner who hasn't paid EquineSync still sees it and answers for it. The
+    # switch is off here, so each answers 404 itself (test_an_unpaid_owner_reads_their_barn_credit_and_answers_a_transfer
+    # has it on).
+    ("get", "/api/billing/my-barn-credit", None, 404),
+    ("get", "/api/billing/barn-credit-transfers", None, 404),
+    ("post", "/api/billing/barn-credit-transfers/bct_probe/decline", {"confirmed": True}, 404),
 ]
 # Not bills already issued: buying something new, changing or disputing a bill, and the product reads.
 STILL_GATED = [
@@ -78,9 +85,8 @@ STILL_GATED = [
     ("get", "/api/billing/my-invoices/inv_probe/disputes", None),
     ("get", "/api/provider-invoices", None),
     ("get", "/api/horses", None),
-    # The payer's barn credit (FF-34-R004): not a bill already issued. My Bills' card shows nothing on this 402 (#2199).
-    ("get", "/api/billing/my-barn-credit", None),
-    ("get", "/api/billing/barn-credit-transfers", None),
+    # The billing person's view of an invoice's barn credit is the barn's, not the payer's (24 Dec 2026).
+    ("get", "/api/invoices/inv_probe/barn-credit", None),
 ]
 OWNER_ALL = {**OWNER, **WRITES}
 STAFF = {
@@ -438,11 +444,51 @@ def test_an_unpaid_owner_sees_only_the_provider_bills_they_pay(client, isolated_
                           headers=paid).status_code == 200, path
 
 
+BARN_CREDIT = [call for call in BILL_PAYMENT if "barn-credit" in call[1]]
+
+
+def test_an_unpaid_owner_reads_their_barn_credit_and_answers_a_transfer(client, isolated_app_database, gate_on,
+                                                                         monkeypatch):
+    """Decided 24 Dec 2026 (FF-34-R004): an owner who hasn't paid EquineSync still sees the credit a barn holds for
+    them, and may accept or decline a request to move it. With the switch on, each barn credit call answers them as it
+    answers a paying owner, and they read their balance and decline a transfer. Accepting is the same route with the
+    other word."""
+    from core import barn_credit_ledger as credit
+    db = isolated_app_database
+    monkeypatch.setenv("FINANCE_FEATURES", credit.FEATURE)
+    user, unpaid = _signup(client)
+    paying_user, paying = _signup(client)
+    _pay(db, paying_user, "active")
+    assert [c[2] for c in _bill_calls(client, unpaid, BARN_CREDIT)] == [c[2] for c in _bill_calls(client, paying, BARN_CREDIT)]
+
+    mine = client.get("/api/billing/my-barn-credit", headers=unpaid)
+    assert mine.status_code == 200, mine.text
+    barn = mine.json()["barn_id"]
+    db[credit.WALLETS].insert_one({"_id": credit.wallet_id(barn, user["id"]), "barn_id": barn, "payer_user_id": user["id"],
+                                   "balance_cents": 2500})
+    transfer = {"id": "bct_unpaid", "barn_id": barn, "payer_user_id": user["id"], "invoice_id": "inv_x",
+                "recipient_user_id": "someone_else", "amount_cents": 700, "reason": "Split the lesson credit",
+                "status": "proposed", "proposed_by": "manager_x", "proposed_at": "2026-12-24T00:00:00+00:00",
+                "expires_at": "2099-01-01T00:00:00+00:00"}
+    db[credit.TRANSFERS].insert_one({"_id": "transfer:probe", **transfer})
+    mine = client.get("/api/billing/my-barn-credit", headers=unpaid)
+    assert (mine.status_code, mine.json()["balance_cents"]) == (200, 2500), mine.text
+    waiting = client.get("/api/billing/barn-credit-transfers", headers=unpaid)
+    assert waiting.status_code == 200 and [t["id"] for t in waiting.json()["transfers"]] == ["bct_unpaid"], waiting.text
+    declined = client.post("/api/billing/barn-credit-transfers/bct_unpaid/decline", headers=unpaid, json={"confirmed": True})
+    assert (declined.status_code, declined.json()["status"]) == (200, "declined"), declined.text
+    assert db[credit.TRANSFERS].find_one({"id": "bct_unpaid"})["status"] == "declined"
+    # Still only the payer answers: another owner, paying or not, is not let in to answer it.
+    assert client.post("/api/billing/barn-credit-transfers/bct_unpaid/accept", headers=paying,
+                       json={"confirmed": True}).status_code == 404
+
+
 def test_the_exempt_list_is_exactly_the_bill_calls():
     """A route added to core.tenancy.BILL_PAYMENT_ROUTES without a test here (or the reverse) fails."""
     import re
     from core.tenancy import BILL_PAYMENT_ROUTES
     def template(path):
+        path = re.sub(r"/bct_probe/(accept|decline)$", "/{transfer_id}/{answer}", path)
         return re.sub(r"/(req|pa|inv|pi|ti|att)_probe", lambda m: {"req": "/{request_id}", "pa": "/{assignment_id}",
                                                                    "att": "/{attachment_id}"}.get(m.group(1), "/{invoice_id}"), path)
     assert {(m.upper(), template(p)) for m, p, *_ in BILL_PAYMENT} == set(BILL_PAYMENT_ROUTES)
