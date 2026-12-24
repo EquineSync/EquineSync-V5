@@ -106,3 +106,29 @@ test("without a barn time zone the viewer's clock is used, and still named", () 
   return userEvent.click(screen.getByRole("button", { name: "Credit History" })).then(() =>
     expect(screen.getByRole("listitem")).toHaveTextContent(`Lesson on ${barnTime(used.lesson_start, undefined)}: 1 credit used.`));
 });
+
+test("credits used before uses were listed are counted, first in the list, so the history adds up", async () => {
+  render(<PackageCreditHistory purchase={purchase([used, back, unknown], { unlisted_credits: 3 })} testId="history" />);
+  expect(screen.getByTestId("history")).toHaveTextContent("5 credits used, 1 returned");
+  await userEvent.click(screen.getByRole("button", { name: "Credit History" }));
+  expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual(
+    ["3 credits used before uses were listed.", ...[used, back, unknown].map((use) => creditLine(use, ZONE))]);
+});
+
+test("one credit used before uses were listed is counted in the singular", async () => {
+  render(<PackageCreditHistory purchase={purchase([back], { unlisted_credits: 1 })} testId="history" />);
+  expect(screen.getByTestId("history")).toHaveTextContent("1 credit used, 1 returned");
+  await userEvent.click(screen.getByRole("button", { name: "Credit History" }));
+  expect(screen.getAllByRole("listitem")[0]).toHaveTextContent(/^1 credit used before uses were listed\.$/);
+});
+
+test.each([
+  ["a history the server could not make add up", null, undefined],
+  ["a count of zero", [used], 0],
+  ["a negative count", [used], -1],
+  ["a count that is not a whole number", [used], 1.5],
+  ["a count sent as text", [used], "2"],
+])("an answer with %s shows nothing rather than a history that disagrees with the purchase", (_, uses, unlisted) => {
+  const { container } = render(<PackageCreditHistory purchase={purchase(uses, { unlisted_credits: unlisted })} testId="history" />);
+  expect(container).toBeEmptyDOMElement();
+});
