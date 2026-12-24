@@ -187,6 +187,17 @@ def test_the_bound_refuses_more_than_it_allows_before_anything_changes(world, mo
     assert _left(world) == (ROWS, sorted(RECORDS))                  # refused before any row is archived or deleted
 
 
+def test_a_deleted_step_past_the_bound_is_refused_before_anything_is_archived(world, monkeypatch):
+    from core import transition_editor_commands as te
+    monkeypatch.setattr(te, "REMOVAL_LIMIT", 3)                    # three logs fit; four daily checks don't
+    extra = [{"id": f"dc-x{i}", "barn_id": SOURCE, "horse_id": HORSE} for i in range(3)]
+    world.horse_daily_check_logs.insert_many(extra)
+    assert _as_editor(world, "req-hmh-3") == {"refused": 409}
+    assert _left(world)[0]["medication_logs"] == ROWS["medication_logs"]   # no log archived
+    world.horse_daily_check_logs.delete_many({"id": {"$in": [r["id"] for r in extra]}})
+    assert _left(world) == (ROWS, sorted(RECORDS))
+
+
 def _headers():
     return {"Authorization": f"Bearer {create_token('mgr_hmh', 'barn_manager', SOURCE)}",
             "Content-Type": "application/json"}
