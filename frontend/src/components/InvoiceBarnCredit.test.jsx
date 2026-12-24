@@ -638,7 +638,7 @@ test("a lot spent between the read and the send shows the route's own sentence",
 });
 
 test("a held lot says a return holds it, offers Release, and releases it once confirmed", async () => {
-  serve({ read: withLots(lot({ held: true, remaining_cents: 0 })) });
+  serve({ read: withLots(lot({ held: true, remaining_cents: 0, release_after: "2000-01-01T00:00:00Z" })) });
   render(<InvoiceBarnCredit invoice={invoice()} />);
   const row = await screen.findByTestId("invoice-barn-credit-lot-lot-1");
   expect(row).toHaveTextContent("A return of this payment holds this credit.");
@@ -679,8 +679,91 @@ test("where the guard refuses refunds, a lot offers nothing and the line says wh
   expect(screen.getByTestId("invoice-barn-credit-consent")).toHaveTextContent("a refund can be recorded or decided");
 });
 
-test("a lot whose figures aren't whole cents, or whose hold isn't true or false, makes the credit unavailable", async () => {
+test("a lot whose figures aren't whole cents makes the credit unavailable", async () => {
   serve({ read: withLots(lot({ remaining_cents: 12.5 })) });
   render(<InvoiceBarnCredit invoice={invoice()} />);
   expect(await screen.findByRole("alert")).toHaveTextContent("The payer's barn credit is unavailable right now.");
+});
+
+// The review of PR 3 (round 1).
+test("while a lot's form is open, no refund decision is offered, so the panel can't lose its buttons", async () => {
+  serve({ read: withLots(lot({ remaining_cents: 60000, amount_cents: 60000 })), approvals: [approval()] });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  await openLotForm("lot-1", "Refund", {});
+  const row = screen.getByTestId("invoice-barn-credit-approval-ap-1");
+  expect(within(row).queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "Decline" })).not.toBeInTheDocument();
+});
+
+test("Approve is held back when the lot no longer covers the refund, and says why; Decline stays", async () => {
+  serve({ read: withLots(lot({ id: "lot-1", remaining_cents: 2000 })), approvals: [approval({ surplus_entry_id: "lot-1", amount_cents: 60000 })] });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-approval-ap-1");
+  expect(within(row).queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  expect(within(row).getByRole("button", { name: "Decline" })).toBeInTheDocument();
+  expect(row).toHaveTextContent("What is left of this credit is $20.00, less than this refund, so it can't be approved now.");
+});
+
+test("a waiting request older than 30 days shows as expired, with no decision", async () => {
+  serve({ approvals: [approval({ created_at: "2020-01-01T00:00:00Z" })] });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-approval-ap-1");
+  expect(row).toHaveTextContent("A refund of $600.00: expired.");
+  expect(within(row).queryAllByRole("button")).toHaveLength(0);
+});
+
+test("Payment Came Back isn't offered once the return of that payment is recorded on the invoice", async () => {
+  serve({ read: withLots(lot()) });
+  render(<InvoiceBarnCredit invoice={invoice(0, { status: "paid", financial_ledger: { entries: [
+    { id: "ret-1", kind: "payment_returned", related_entry_id: "pay-1", amount_cents: 10000 }] } })} />);
+  const row = await screen.findByTestId("invoice-barn-credit-lot-lot-1");
+  expect(within(row).queryByRole("button", { name: "Payment Came Back" })).not.toBeInTheDocument();
+});
+
+test("a refused return reads the panel again and tells the page, since a return can change things before it is refused", async () => {
+  serve({ read: withLots(lot()) });
+  api.post.mockRejectedValueOnce(status(403, { code: "guardian_minor_workflow_blocked", message: "Guardian or consent setup is required before this action can be completed." }));
+  const onChanged = jest.fn();
+  render(<InvoiceBarnCredit invoice={invoice()} onChanged={onChanged} />);
+  const form = await openLotForm("lot-1", "Payment Came Back", { Reason: "The check bounced", "Supporting record": "Bank notice 3" });
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Return" }));
+  expect(await within(form).findByRole("alert")).toHaveTextContent("Guardian or consent setup is required before this action can be completed.");
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === READ)).toHaveLength(2));
+  expect(onChanged).toHaveBeenCalled();
+});
+
+test("a held lot says it is held, not that nothing is left, and waits out the release time", async () => {
+  serve({ read: withLots(lot({ held: true, remaining_cents: 0, release_after: "2999-01-01T12:00:00Z" })) });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-lot-lot-1");
+  expect(row).toHaveTextContent("Paid on this invoice by Check: $50.00, held.");
+  expect(row).not.toHaveTextContent("left");
+  expect(within(row).queryByRole("button", { name: "Release" })).not.toBeInTheDocument();
+  expect(row).toHaveTextContent("A return was tried recently; this hold can be released after");
+});
+
+test("a refund above $500 says it may wait for a second approval first", async () => {
+  serve({ read: withLots(lot({ remaining_cents: 70000, amount_cents: 70000 })) });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const form = await openLotForm("lot-1", "Refund", { ...REFUND_VALUES, "Amount ($)": "600" });
+  expect(form).toHaveTextContent("A refund above $500.00 may wait for a second billing person to approve it before the payer's credit goes down.");
+});
+
+test("a lot whose hold isn't true or false makes the credit unavailable", async () => {
+  serve({ read: withLots(lot({ held: "yes" })) });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("The payer's barn credit is unavailable right now.");
+});
+
+test("a confirm step whose request stopped waiting after a reload is gone", async () => {
+  serve({ approvals: [approval()] });
+  const first = render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-approval-ap-1");
+  await userEvent.click(within(row).getByRole("button", { name: "Approve" }));
+  serve({ approvals: [approval({ state: "approved" })] });
+  api.post.mockRejectedValueOnce(status(409, "This refund is no longer waiting for approval"));
+  await userEvent.click(within(row).getByRole("button", { name: "Confirm Approve" }));
+  await waitFor(() => expect(screen.getByTestId("invoice-barn-credit-approval-ap-1")).toHaveTextContent("approved and recorded"));
+  expect(within(screen.getByTestId("invoice-barn-credit-approval-ap-1")).queryByRole("button", { name: "Confirm Approve" })).not.toBeInTheDocument();
+  first.unmount();
 });

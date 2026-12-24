@@ -344,11 +344,21 @@ def refundable_cents(lot: Dict[str, Any]) -> int:
 
 
 def is_held(lot: Dict[str, Any]) -> bool:
-    """A stopped return holds this lot's credit: its clawback is set and has not taken it. These are the two things
-    release_hold requires: the hold set for the payment before it writes, and not taken in its write's own filter, so
-    a return that takes the credit while a release is between the two still wins."""
+    """A stopped return holds this lot's credit: its clawback is set and has not taken it. release_hold requires both:
+    the hold set for the payment before it writes, and not taken in its write's own filter, so a return that takes the
+    credit while a release is between the two still wins. It also waits until release_after."""
     hold = lot.get("claw_back") or {}
     return bool(hold) and not hold.get("taken_at")
+
+
+def release_after(hold: Optional[Dict[str, Any]]) -> Optional[str]:
+    """When a release of this hold stops waiting: CLAWBACK_LEASE_MINUTES after a return was last tried, so a clawback
+    still running is never undercut. release_hold waits for exactly this time."""
+    from datetime import timedelta
+    last = (hold or {}).get("attempt_at") or (hold or {}).get("at")
+    if not last:
+        return None
+    return (datetime.fromisoformat(last) + timedelta(minutes=CLAWBACK_LEASE_MINUTES)).isoformat()
 
 
 def issuer_view(entry: Dict[str, Any]) -> Dict[str, Any]:
@@ -357,7 +367,9 @@ def issuer_view(entry: Dict[str, Any]) -> Dict[str, Any]:
     payer's own view (view) carries neither."""
     out = view(entry)
     if entry.get("kind") in LOT_KINDS:
-        out.update(remaining_cents=refundable_cents(entry), held=is_held(entry))
+        held = is_held(entry)
+        out.update(remaining_cents=refundable_cents(entry), held=held,
+                   release_after=release_after(entry.get("claw_back")) if held else None)
     return out
 
 
@@ -803,7 +815,7 @@ async def release_hold(db, user: Dict[str, Any], invoice: Dict[str, Any], body: 
     if not hold or hold.get("payment_entry_id") != payment["id"]:
         raise HTTPException(409, NOT_HELD)
     last = hold.get("attempt_at") or hold.get("at")
-    free_at = datetime.fromisoformat(last) + timedelta(minutes=CLAWBACK_LEASE_MINUTES)
+    free_at = datetime.fromisoformat(release_after(hold))
     if datetime.now(timezone.utc) < free_at:
         raise HTTPException(409, "A return of this payment was last tried at "
                                  f"{datetime.fromisoformat(last):%H:%M} UTC and may still be running; "

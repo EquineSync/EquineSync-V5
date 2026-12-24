@@ -76,7 +76,8 @@ const LOT_KINDS = ["surplus", "transferred_in"];
 function validCredit(data) {
   return Boolean(data) && (data.payer_user_id === null || isId(data.payer_user_id)) && isCents(data.balance_cents)
     && Array.isArray(data.entries) && data.entries.every((entry) => entry && isId(entry.id) && isCents(entry.amount_cents)
-      && (entry.remaining_cents === undefined || isCents(entry.remaining_cents)) && isAnswer(entry.held))
+      && (entry.remaining_cents === undefined || isCents(entry.remaining_cents)) && isAnswer(entry.held)
+      && (entry.release_after === undefined || entry.release_after === null || typeof entry.release_after === "string"))
     && isAnswer(data.can_record_overpayment) && isAnswer(data.can_propose_transfer) && isAnswer(data.can_refund);
 }
 
@@ -117,10 +118,19 @@ function uncertain(err) {
 // A lot of credit from this invoice, in the barn's words: how it came, and what is left of it.
 function lotWords(entry) {
   const method = METHODS[entry.payment_method] || "a method not recorded";
-  const left = `${invoiceMoney(entry.remaining_cents ?? 0)} of ${invoiceMoney(entry.amount_cents)} left`;
+  // A held lot's refundable figure is nothing while it is held, not what is left of it: say it is held instead.
+  const left = entry.held === true ? `${invoiceMoney(entry.amount_cents)}, held`
+    : `${invoiceMoney(entry.remaining_cents ?? 0)} of ${invoiceMoney(entry.amount_cents)} left`;
   return entry.kind === "surplus" ? `Paid on this invoice by ${method}: ${left}.`
     : `Moved to the payer from this invoice's credit (${method}): ${left}.`;
 }
+
+// A refund above refund_approval's threshold waits for a second approval while that switch is on; the read can't say
+// whether it is, so the confirmation says it may (core/refund_approval.THRESHOLD_CENTS).
+const APPROVAL_THRESHOLD_CENTS = 50000;
+// A request that waited longer than this is expired; the server marks it so on the next decision (EXPIRY_DAYS).
+const APPROVAL_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
+const releasable = (entry) => !entry.release_after || Date.parse(entry.release_after) <= Date.now();
 
 const validDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && !Number.isNaN(Date.parse(value))
   && new Date(value).toISOString().slice(0, 10) === value;
@@ -152,7 +162,7 @@ function Field({ field, value, onChange, inputRef, disabled }) {
 
 // One write: its fields, a check before sending, a second click that says what it will do, then the request.
 function CreditForm({ testId, title, confirmLabel, fields, check, words, send, fallback, onDone, onClose, onUncertain,
-                      onPending, locked, capture }) {
+                      onPending, onRefused, locked, capture }) {
   const [values, setValues] = useState(() => Object.fromEntries(fields.map((field) => [field.name, ""])));
   const [step, setStep] = useState("edit");   // "edit" | "confirm"
   const [error, setError] = useState("");
@@ -196,6 +206,7 @@ function CreditForm({ testId, title, confirmLabel, fields, check, words, send, f
         requestId.current = newRequestId();   // that request was refused for good: the next send is a new one
         setHeld(false);
         onPending(false);
+        onRefused?.();
       }
     } finally {
       if (current()) setBusy(false);
@@ -256,25 +267,30 @@ const DECISIONS = {
 // person who asked may withdraw it, and nobody approves a refund of their own credit (the server refuses all three
 // otherwise). Each decision asks once more. A failed one says why and the list is read again, since the server's state
 // decides: a decision sent again after it was made is refused, never made twice.
-function ApprovalRow({ row, me, payer, canDecide, base, requestConfig, capture, locked, onDecided, onFailed }) {
+function ApprovalRow({ row, me, payer, canDecide, idle, lot, base, requestConfig, capture, locked, onDecided, onFailed }) {
   const [asking, setAsking] = useState(null);   // a key of DECISIONS while waiting for the second click
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const gate = useRef(false);
   const amount = invoiceMoney(row.amount_cents);
-  const waiting = row.state === "pending";
-  const choices = !waiting || !canDecide ? [] : row.requested_by === me ? ["withdraw"]
-    : [...(payer === me ? [] : ["approve"]), "decline"];
+  const expired = row.state === "pending" && Date.now() - Date.parse(row.created_at) > APPROVAL_EXPIRY_MS;
+  const waiting = row.state === "pending" && !expired;
+  // Approving takes the refund from its lot: where this panel shows that lot with less left, the route must refuse it.
+  const uncovered = waiting && lot && lot.remaining_cents < row.amount_cents;
+  // No decision while one of the panel's forms is open: a decision reads the panel again, which could hide that form.
+  const choices = !waiting || !canDecide || !idle ? [] : row.requested_by === me ? ["withdraw"]
+    : [...(payer === me || uncovered ? [] : ["approve"]), "decline"];
+  const confirming = asking && choices.includes(asking) ? asking : null;
   const words = {
     approve: `Approving records this refund of ${amount} by the original payment method. It can't be undone here.`,
     decline: "Declining closes this request. Nothing is refunded.",
     withdraw: "Withdrawing closes your request. Nothing is refunded.",
   };
   const decide = async () => {
-    if (gate.current || locked || !asking) return;
+    if (gate.current || locked || !confirming) return;
     gate.current = true;
     const current = capture();
-    const decision = DECISIONS[asking];
+    const decision = DECISIONS[confirming];
     setBusy(true); setError("");
     try {
       await api.post(`${base}/barn-credit-refund-approvals/${row.id}/${decision.route}`, {}, requestConfig);
@@ -296,12 +312,13 @@ function ApprovalRow({ row, me, payer, canDecide, base, requestConfig, capture, 
       {waiting ? (
         <p>A refund of {amount} is waiting for a second approval. It goes back by the original payment method
           ({METHODS[row.payment_method] || "not recorded"}).</p>
-      ) : <p>A refund of {amount}: {APPROVAL_STATES[row.state] || row.state}.</p>}
+      ) : <p>A refund of {amount}: {APPROVAL_STATES[expired ? "expired" : row.state] || row.state}.</p>}
       {row.reason && <p>Reason: {row.reason}</p>}
-      {asking ? (
+      {uncovered && <p>What is left of this credit is {invoiceMoney(lot.remaining_cents)}, less than this refund, so it can&apos;t be approved now.</p>}
+      {confirming ? (
         <div className="mt-1">
-          <p>{words[asking]}</p>
-          <button type="button" className="btn-primary mt-1 mr-2" disabled={busy || locked} onClick={decide}>Confirm {DECISIONS[asking].label}</button>
+          <p>{words[confirming]}</p>
+          <button type="button" className="btn-primary mt-1 mr-2" disabled={busy || locked} onClick={decide}>Confirm {DECISIONS[confirming].label}</button>
           <button type="button" className="btn-secondary mt-1" disabled={busy} onClick={() => setAsking(null)}>Cancel</button>
         </div>
       ) : choices.length > 0 && (
@@ -381,7 +398,9 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
   const canOverpay = overpaymentFits && credit.can_record_overpayment === true;
   const canTransfer = balance > 0 && people.length > 0 && credit.can_propose_transfer === true;
   const approvals = state.approvals || [];
-  // The lots of credit this invoice made, held by its payer; the refund and return routes act only on these.
+  // The lots of credit this invoice made that its payer holds. The routes also act on this invoice's credit now held by
+  // someone else (moved by transfer, or left with an earlier payer); this panel reads only the payer's wallet, so those
+  // aren't listed.
   const lots = credit.entries.filter((entry) => LOT_KINDS.includes(entry.kind) && entry.invoice_id === invoice.id);
   const refundsAllowed = credit.can_refund === true;
   const ownCredit = credit.payer_user_id === user?.id;   // nobody refunds or releases their own credit
@@ -418,6 +437,7 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
           <ul>
             {approvals.map((row) => (
               <ApprovalRow key={row.id} row={row} me={user?.id} payer={credit.payer_user_id} canDecide={credit.can_refund === true}
+                           idle={!open} lot={lots.find((entry) => entry.id === row.surplus_entry_id)}
                            base={base} requestConfig={requestConfig} capture={capture} locked={locked}
                            onDecided={(words) => { setMessage(words); reload(); onChanged?.(); }} onFailed={reload} />
             ))}
@@ -430,8 +450,12 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
           <ul>
             {lots.map((entry) => {
               const canRefund = refundsAllowed && !ownCredit && entry.remaining_cents > 0;
-              const canReturn = refundsAllowed && entry.kind === "surplus" && isId(entry.payment_entry_id);
-              const canRelease = refundsAllowed && !ownCredit && entry.held === true && isId(entry.payment_entry_id);
+              // Once the return of this payment is recorded on the invoice, there is nothing left to record.
+              const returned = (invoice.financial_ledger?.entries || []).some((row) => row?.kind === "payment_returned"
+                && row.related_entry_id === entry.payment_entry_id);
+              const canReturn = refundsAllowed && entry.kind === "surplus" && isId(entry.payment_entry_id) && !returned;
+              const waitsToRelease = entry.held === true && !releasable(entry);
+              const canRelease = refundsAllowed && !ownCredit && entry.held === true && isId(entry.payment_entry_id) && !waitsToRelease;
               const payment = { payment_entry_id: entry.payment_entry_id };
               const record = (route, { reason, evidence }, requestId) => api.post(route, { request_id: requestId, ...payment,
                 reason: reason.trim(), evidence_reference: evidence.trim(), confirmed: true }, requestConfig);
@@ -440,6 +464,7 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
                 <li key={entry.id} className="py-2 hairline text-sm" data-testid={`invoice-barn-credit-lot-${entry.id}`}>
                   <p>{lotWords(entry)}</p>
                   {entry.held === true && <p>A return of this payment holds this credit.</p>}
+                  {waitsToRelease && <p>A return was tried recently; this hold can be released after {new Date(entry.release_after).toLocaleString("en-US")}.</p>}
                   {!open && (canRefund || canReturn || canRelease) && (
                     <div className="mt-1">
                       {canRefund && <button type="button" className="btn-secondary mr-2" disabled={locked} onClick={start(`refund:${entry.id}`)}>Refund</button>}
@@ -459,7 +484,10 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
                       }}
                       words={({ amount }) => {
                         const money = invoiceMoney(amountOf(amount).cents);
-                        return `Recording a refund of ${money} paid back by the original payment method (${METHODS[entry.payment_method] || "not recorded"}). The payer's credit goes down by ${money}.`;
+                        const cents = amountOf(amount).cents;
+                        const second = cents > APPROVAL_THRESHOLD_CENTS
+                          ? ` A refund above ${invoiceMoney(APPROVAL_THRESHOLD_CENTS)} may wait for a second billing person to approve it before the payer's credit goes down.` : "";
+                        return `Recording a refund of ${money} paid back by the original payment method (${METHODS[entry.payment_method] || "not recorded"}). The payer's credit goes down by ${money}.${second}`;
                       }}
                       send={({ amount, date, reason, evidence }, requestId) => api.post(`${base}/barn-credit-refunds`,
                         { request_id: requestId, surplus_entry_id: entry.id, amount_cents: amountOf(amount).cents, refund_date: date,
@@ -473,7 +501,7 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
                   )}
                   {shows(`returned:${entry.id}`, canReturn) && (
                     <CreditForm {...shared} testId="invoice-barn-credit-returned" title="Payment Came Back" confirmLabel="Confirm Return"
-                      fields={[REASON, EVIDENCE]} check={checkRecord}
+                      fields={[REASON, EVIDENCE]} check={checkRecord} onRefused={recheck}
                       words={() => "Recording that this payment came back takes back the credit it made. Any of it applied to the payer's other invoices is undone, which opens them again, and the return is recorded on this invoice. If some of it was refunded or moved to another person, nothing changes, and the reason is shown."}
                       send={(values, requestId) => record(`${base}/barn-credit-surplus-returned`, values, requestId)}
                       fallback="The return could not be recorded. Try again; the same request is never recorded twice."
