@@ -31,7 +31,9 @@ def bells(db):
 
 
 def stored_notice(db, hid):
-    return db.provider_document_handoffs.find_one({"id": hid}, {"_id": 0, "notice": 1})["notice"]
+    row = db.provider_document_handoffs.find_one({"id": hid}, {"_id": 0, "notice": 1})
+    assert row and "notice" in row, row   # the outcome is kept on the handoff
+    return row["notice"]
 
 
 def bell_link(client, uid, role):
