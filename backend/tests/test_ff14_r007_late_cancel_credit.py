@@ -175,3 +175,46 @@ def test_a_staff_correction_of_the_late_mark_never_uses_a_second_credit(on):
     assert c.complete(late).status_code == 409
     assert len(purchase(c, package)["lesson_credit_events"]) == 1
     assert c.stored(late)["package_allocation_state"] == "late_cancel"  # the trainer returns it with the return action
+
+
+def listed_state(c, lesson):
+    return {row["id"]: row for row in ok(c.call("GET", "/lessons"))}[lesson]["completion_state"]
+
+
+def test_the_trainers_list_says_which_late_cancel_used_a_credit(on):
+    """A cancelled lesson is never completed, so the list reads the late cancel's credit: used, held for review, given
+    back, or none (an early cancel)."""
+    c = on
+    package = c.package(credits=2)
+    late, early = c.lesson(_soon(3)), c.lesson(_soon(72))
+    ok(_family_cancel(c, late))
+    ok(_family_cancel(c, early))
+    assert listed_state(c, late) == {"delivery": "not_recorded", "allocation": "used_by_late_cancel"}
+    assert listed_state(c, early) == {"delivery": "not_recorded", "allocation": "not_used"}
+    # The purchase's own record decides: an event this lesson doesn't match is a review, not a use.
+    events = purchase(c, package)["lesson_credit_events"]
+    c.db.trainer_package_purchases.update_one({"id": package}, {"$set": {"lesson_credit_events.0.kind": "lesson"}})
+    assert listed_state(c, late) == {"delivery": "not_recorded", "allocation": "review_required"}
+    c.db.trainer_package_purchases.update_one({"id": package}, {"$set": {"lesson_credit_events": events}})
+    ok(give_back(c, late))
+    assert listed_state(c, late) == {"delivery": "not_recorded", "allocation": "not_used"}
+    held = c.lesson(_soon(4))
+    c.db.trainer_package_purchases.update_one({"id": package}, {"$set": {"financial_effect": {"kind": "refund", "state": "claimed"}}})
+    ok(_family_cancel(c, held))
+    assert listed_state(c, held) == {"delivery": "not_recorded", "allocation": "review_required"}
+
+
+def test_undoing_a_completion_never_gives_back_a_credit_a_late_cancel_used(on):
+    """Only the trainer's return gives back a late cancel's credit. A completed lesson whose recorded credit is a late
+    cancel's (as a written record could read) is a review for the undo, and the purchase is unchanged."""
+    c = on
+    package = c.package(credits=2)
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    ok(c.complete(lesson))
+    event_id = c.stored(lesson)["package_credit_event_id"]
+    c.db.trainer_package_purchases.update_one({"id": package, "lesson_credit_events.id": event_id},
+                                              {"$set": {"lesson_credit_events.$.kind": "late_cancel"}})
+    before = purchase(c, package)
+    undo = c.call("POST", f"/lessons/{lesson}/reopen", {"reason": "Marked on the wrong lesson"})
+    assert undo.status_code == 409 and "lesson_restore_review_required" in undo.text, undo.text
+    assert purchase(c, package) == before and c.stored(lesson)["completed"] is True

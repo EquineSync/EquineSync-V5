@@ -2149,7 +2149,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Current package evidence needs review.")
                 event_id_to_restore=existing.get("package_credit_event_id")
                 events=list(purchase.get("lesson_credit_events") or [])
-                matching=[item for item in events if item.get("id")==event_id_to_restore and item.get("lesson_id")==lesson_id and not item.get("restored")]
+                # FF-14-R007-b: a credit a late cancel used is given back only by the trainer's return, never by an undo.
+                matching=[item for item in events if item.get("id")==event_id_to_restore and item.get("lesson_id")==lesson_id
+                          and not item.get("restored") and item.get("kind")!="late_cancel"]
                 if len(matching)!=1:
                     coverage.reject(user,lesson_id,"lesson_restore_review_required","Undo not recorded. Exact allocation evidence needs review.")
                 # FF-14-R006: after expiry was applied the returned credit is an
