@@ -2,28 +2,58 @@
 
 The owner side as turnout counts it, or the program trainer assigned on that day, plans a day off where the week shows
 that day; each shows who planned it; a day off with a session on it is flagged, never blocked; nobody is notified.
+Ruled 24 Dec 2026, for an app that shows days off: barn management of the horse's barn reads all seven days, every
+other trainer's session only as such, and plans there; a minor owner's verified guardian reads as the owner does and
+plans; the minor reads and plans nothing. A plan or removal sent again with its request id is made once.
 Uses test_training_program_week's barn: today is Wednesday 2026-11-04 in Chicago, and h1's two trainers are enrolled
 from Monday 2026-11-02 to Sunday 2026-11-08. Real app and MongoDB.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import json
+from datetime import datetime, timedelta, timezone
 
 from core import training_days_off as days_off
 from core import training_program_week as program_week
 from core import training_programs as tp
+from core.auth import create_token
 from test_c81_merge_run import BARN as MERGE_BARN, _finish, _headers, _merge, _seed
 from test_training_program_week import BARN, MON, db, h, ok  # noqa: F401
 
-THU, FRI, TUE = "2026-11-05", "2026-11-06", "2026-11-03"
+THU, FRI, TUE, SAT = "2026-11-05", "2026-11-06", "2026-11-03", "2026-11-07"
+KID, GUARD, KID_HORSE = "kid_wk", "guard_wk", "h_kid"
 
 
-def plan(client, day, user="owner_wk", horse="h1"):
-    return client.post(f"/api/horses/{horse}/training-week/days-off", json={"date": day}, headers=h(user))
+def plan(client, day, user="owner_wk", horse="h1", headers=None, **extra):
+    return client.post(f"/api/horses/{horse}/training-week/days-off", json={"date": day, **extra},
+                       headers=headers or h(user))
 
 
-def remove(client, day_off_id, user="owner_wk", horse="h1"):
-    return client.post(f"/api/horses/{horse}/training-week/days-off/{day_off_id}/remove", headers=h(user))
+def remove(client, day_off_id, user="owner_wk", horse="h1", headers=None, request_id=None):
+    return client.post(f"/api/horses/{horse}/training-week/days-off/{day_off_id}/remove", headers=headers or h(user),
+                       json={"request_id": request_id} if request_id else None)
+
+
+def as_user(uid, role):
+    return {"Authorization": f"Bearer {create_token(uid, role, BARN)}"}
+
+
+def seed_minor_owner(db, link_status="active"):
+    """A minor owns h_kid and their guardian's link stands (active, carrying authority, proven to the minor's barn):
+    the shape test_provider_visits_owner_side seeds for the same owner-side rule."""
+    for uid, role, extra in ((KID, "horse_owner", {"minor_status": "minor_13_to_17", "student_profile_id": "s_kid"}),
+                             (GUARD, "parent", {"minor_status": "adult"})):
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                             "email_verified": True, "account_status": "active", "role_status": "active", **extra})
+    db.student_profiles.insert_one({"id": "s_kid", "barn_id": BARN, "minor_status": "minor_13_to_17", "user_id": KID})
+    db.guardian_links.insert_one({"id": "gl_kid", "barn_id": BARN, "guardian_user_id": GUARD, "student_profile_id": "s_kid",
+                                  "status": link_status, "authority_scopes": ["COMMUNICATION"]})
+    db.horses.insert_one({"id": KID_HORSE, "barn_id": BARN, "name": "Clover", "owner_id": KID})
+
+
+def kid_week(client, uid, role, shown=True):
+    params = f"week_of={MON}" + ("&days_off=shown" if shown else "")
+    return client.get(f"/api/horses/{KID_HORSE}/training-week?{params}", headers=as_user(uid, role))
 
 
 def week(client, user="trainer_wk", horse="h1", shown=True):
@@ -92,14 +122,12 @@ def test_only_those_who_read_the_day_and_are_on_a_side_plan_one(client, db, monk
     assert plan(client, THU, user="groom_wk").status_code == 404
     assert plan(client, THU, user="other_bm").status_code == 404
     assert plan(client, THU, horse="h2").status_code == 404                     # not this owner's horse
-    # Barn management that isn't the horse's program trainer doesn't read the week, so it has no day to plan on.
-    assert plan(client, THU, user="manager_wk").status_code == 404
 
     async def resolve(db_, *, barn_id, user_ids):
         return [{"user_id": "owner_wk", "guardian_user_ids": ["parent_wk"]}] if "owner_wk" in list(user_ids) else []
     monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
     refused = plan(client, THU)                                                 # a minor's own account reads, never plans
-    assert refused.status_code == 403 and refused.json()["detail"] == days_off.NO_SIDE
+    assert refused.status_code == 403 and refused.json()["detail"] == days_off.MINOR
     assert not any(d["may_plan_day_off"] for d in week(client, user="owner_wk")["days"])
     assert db[days_off.COLLECTION].count_documents({}) == 0
 
@@ -120,15 +148,131 @@ def test_the_planner_removes_it_another_reader_cannot_and_the_removal_is_kept(cl
 
 
 def test_barn_management_removes_a_day_off_it_did_not_plan_on_a_day_it_reads(client, db):
-    # A barn manager enrolled as one of h1's program trainers reads those days (the week's own reader rule).
-    db.training_enrollments.insert_one({
-        "id": "enrollment-h1-manager_wk", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "manager_wk",
-        "program_id": "program-manager_wk", "create_request_id": "enrollment-h1-manager_wk", "live_key": "live",
-        "state": "accepted", "effective_from": MON, "effective_to": "2026-11-08"})
+    # Barn management of the horse's barn reads every day of an app that shows days off (ruled 24 Dec 2026).
     planned = ok(plan(client, THU), 201)["day_off"]["id"]
     assert day(week(client, user="manager_wk"), THU)["day_off"]["may_remove"] is True
     assert ok(remove(client, planned, user="manager_wk"))["day_off"] is None
     assert db[days_off.COLLECTION].find_one({"id": planned})["removed_by"] == "manager_wk"
+
+
+def test_barn_management_reads_every_day_with_other_trainers_sessions_masked_and_plans_there(client, db):
+    mine, staff = week(client, user="manager_wk"), week(client)   # staff: trainer_wk, h1's program trainer every day
+    assert len(mine["days"]) == 7 and [d["date"] for d in mine["days"]] == [d["date"] for d in staff["days"]]
+    # Every session is there, and flagged as for anyone, but only as another trainer's: no id, kind, time or name.
+    assert [len(d["sessions"]) for d in mine["days"]] == [len(d["sessions"]) for d in staff["days"]]
+    assert [d["review"] for d in mine["days"]] == [d["review"] for d in staff["days"]]
+    sessions = [s for d in mine["days"] for s in d["sessions"]]
+    assert sessions and all(s == {"kind": "other_trainer_session", "counts_toward_review": True} for s in sessions)
+    text = json.dumps(mine)
+    for secret in ("w_mon", "l_mon_evening", "t_wed", "trainer_wk", "Flatwork", "lunge", "start_time"):
+        assert secret not in text, secret
+    assert program_week.DAYS_OFF_SHOWN in mine["limits"]
+    out = ok(plan(client, THU, user="manager_wk"), 201)
+    assert out["day_off"]["recorded_as"] == "barn" and out["day_off"]["recorded_by_name"] == "manager_wk"
+    assert day(week(client, user="manager_wk"), THU)["day_off"]["may_remove"] is True
+    # An app that asks for no days off gets the week as before: no week for management.
+    assert client.get(f"/api/horses/h1/training-week?week_of={MON}", headers=h("manager_wk")).status_code == 404
+
+
+def test_barn_management_reads_its_own_session_as_its_own(client, db):
+    lesson = {"barn_id": BARN, "rider_id": "r1", "horse_id": "h1", "start_time": "2026-11-07T15:00:00Z", "duration_min": 30}
+    db.lessons.insert_many([{**lesson, "id": "l_mgr", "trainer_id": "manager_wk", "trainer_name": "M"},
+                            {**lesson, "id": "l_sat", "trainer_id": "trainer_wk", "trainer_name": "T"}])
+    saturday = day(week(client, user="manager_wk"), SAT)["sessions"]
+    assert sorted(s["kind"] for s in saturday) == ["lesson", "other_trainer_session"]
+    assert next(s for s in saturday if s["kind"] == "lesson")["id"] == "l_mgr"
+    assert "l_sat" not in json.dumps(saturday)
+
+
+def test_a_manager_who_is_the_program_trainer_plans_as_the_trainer_on_their_days(client, db):
+    db.training_enrollments.insert_one({
+        "id": "enrollment-h1-manager_wk", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "manager_wk",
+        "program_id": "program-manager_wk", "create_request_id": "enrollment-h1-manager_wk", "live_key": "live",
+        "state": "accepted", "effective_from": THU, "effective_to": FRI})
+    db.training_program_work.insert_one({"id": "w_mgr", "barn_id": BARN, "horse_id": "h1", "date": THU, "slot": 1,
+                                         "planned_category": "ride", "state": "open", "trainer_user_id": "manager_wk"})
+    thursday = day(week(client, user="manager_wk"), THU)["sessions"]
+    assert {"kind": "program_work", "id": "w_mgr", "slot": 1, "planned": "ride", "state": "open",
+            "counts_toward_review": True} in thursday
+    assert ok(plan(client, THU, user="manager_wk"), 201)["day_off"]["recorded_as"] == "trainer"
+    assert ok(plan(client, SAT, user="manager_wk"), 201)["day_off"]["recorded_as"] == "barn"
+
+
+def test_a_delegation_or_another_barn_makes_nobody_management(client, db):
+    now = datetime.now(timezone.utc)
+    db.delegations.insert_one({
+        "id": "dlg_manager_groom", "barn_id": BARN, "status": "active", "from_user_id": "manager_wk",
+        "from_role": "barn_manager", "to_user_id": "groom_wk", "to_role": "groom",
+        "capabilities": ["training:write", "staff:read"], "reason": "Away at a show",
+        "starts_at": (now - timedelta(hours=1)).isoformat(), "ends_at": (now + timedelta(hours=24)).isoformat(),
+        "created_at": now.isoformat()})
+    for user in ("groom_wk", "other_bm"):
+        assert client.get(f"/api/horses/h1/training-week?week_of={MON}&days_off=shown", headers=h(user)).status_code == 404
+        assert plan(client, THU, user=user).status_code == 404
+    assert db[days_off.COLLECTION].count_documents({}) == 0
+
+
+def test_a_minor_owners_guardian_reads_the_week_as_the_owner_does_and_plans_a_day_off(client, db):
+    seed_minor_owner(db)
+    db.training.insert_many([
+        {"id": "t_kid_shared", "barn_id": BARN, "horse_id": KID_HORSE, "date": THU, "discipline": "Flatwork",
+         "trainer_name": "T", "trainer_id": "trainer_wk", "owner_visible": True},
+        {"id": "t_kid_staff", "barn_id": BARN, "horse_id": KID_HORSE, "date": THU, "discipline": "Jumping",
+         "trainer_name": "T", "trainer_id": "trainer_wk"}])
+    guardian, minor = ok(kid_week(client, GUARD, "parent")), ok(kid_week(client, KID, "horse_owner"))
+    assert [d["sessions"] for d in guardian["days"]] == [d["sessions"] for d in minor["days"]]   # the owner's own view
+    assert [s["id"] for s in day(guardian, THU)["sessions"]] == ["t_kid_shared"]
+    assert day(guardian, THU)["may_plan_day_off"] is True
+    out = ok(plan(client, THU, horse=KID_HORSE, headers=as_user(GUARD, "parent")), 201)
+    assert out["day_off"]["recorded_as"] == "owner" and out["day_off"]["recorded_by_name"] == GUARD
+    assert day(ok(kid_week(client, KID, "horse_owner")), THU)["day_off"]["recorded_by_name"] == GUARD
+    assert ok(remove(client, out["day_off"]["id"], horse=KID_HORSE, headers=as_user(GUARD, "parent")))["day_off"] is None
+    # An app that asks for no days off gets the week as before: no week for the guardian.
+    assert kid_week(client, GUARD, "parent", shown=False).status_code == 404
+
+
+def test_the_minor_reads_their_horses_week_and_is_refused_a_change_with_its_own_sentence(client, db):
+    seed_minor_owner(db)
+    assert not any(d["may_plan_day_off"] for d in ok(kid_week(client, KID, "horse_owner"))["days"])
+    refused = plan(client, THU, horse=KID_HORSE, headers=as_user(KID, "horse_owner"))
+    assert refused.status_code == 403 and refused.json()["detail"] == days_off.MINOR
+    planned = ok(plan(client, THU, horse=KID_HORSE, headers=as_user(GUARD, "parent")), 201)["day_off"]["id"]
+    refused = remove(client, planned, horse=KID_HORSE, headers=as_user(KID, "horse_owner"))
+    assert refused.status_code == 403 and refused.json()["detail"] == days_off.MINOR
+    assert db[days_off.COLLECTION].count_documents({"live_key": "live"}) == 1
+
+
+def test_a_guardian_whose_link_has_lapsed_reads_and_plans_nothing(client, db):
+    seed_minor_owner(db, link_status="revoked")
+    assert kid_week(client, GUARD, "parent").status_code == 404
+    assert plan(client, THU, horse=KID_HORSE, headers=as_user(GUARD, "parent")).status_code == 404
+    assert db[days_off.COLLECTION].count_documents({}) == 0
+
+
+def test_a_plan_sent_again_with_its_request_id_is_made_once(client, db):
+    first = ok(plan(client, THU, request_id="req-plan-1"), 201)
+    assert ok(plan(client, THU, request_id="req-plan-1"), 201) == first
+    assert db[days_off.COLLECTION].count_documents({}) == 1
+    assert db.audit_log.count_documents({"action": "training_day_off.planned"}) == 1
+    other = plan(client, FRI, request_id="req-plan-1")
+    assert other.status_code == 409 and other.json()["detail"] == days_off.OTHER_REQUEST
+    # Another person's request with the same id is their own.
+    assert ok(plan(client, FRI, user="trainer_wk", request_id="req-plan-1"), 201)["day_off"]["recorded_as"] == "trainer"
+    ok(remove(client, first["day_off"]["id"]))
+    late = plan(client, THU, request_id="req-plan-1")               # its answer came after the day off was removed
+    assert late.status_code == 409 and late.json()["detail"] == days_off.GONE
+    assert plan(client, SAT, request_id="no").status_code == 422
+    assert db[days_off.COLLECTION].count_documents({"live_key": "live"}) == 1
+
+
+def test_a_removal_sent_again_with_its_request_id_answers_once(client, db):
+    planned = ok(plan(client, THU), 201)["day_off"]["id"]
+    assert ok(remove(client, planned, request_id="req-remove-1")) == {"date": THU, "day_off": None}
+    assert ok(remove(client, planned, request_id="req-remove-1")) == {"date": THU, "day_off": None}
+    assert db.audit_log.count_documents({"action": "training_day_off.removed"}) == 1
+    for refused in (remove(client, planned, request_id="req-remove-2"), remove(client, planned)):
+        assert refused.status_code == 409 and refused.json()["detail"] == days_off.GONE
+    assert db[days_off.COLLECTION].find_one({"id": planned})["removed_by"] == "owner_wk"
 
 
 def test_a_day_off_that_has_passed_stays_as_it_was_recorded(client, db, monkeypatch):

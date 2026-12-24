@@ -257,16 +257,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def plan_day_off(horse_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _on()
         out = await days_off.plan(db, user, horse_id, body)
-        await _audit("training_day_off.planned", user, request, "training_day_off", out["day_off"]["id"],
-                     {"horse_id": horse_id, "date": out["date"], "recorded_as": out["day_off"]["recorded_as"]})
+        if not out.pop("replayed"):   # a request sent again is answered as the first was, with no second audit row
+            await _audit("training_day_off.planned", user, request, "training_day_off", out["day_off"]["id"],
+                         {"horse_id": horse_id, "date": out["date"], "recorded_as": out["day_off"]["recorded_as"]})
         return out
 
     @router.post("/horses/{horse_id}/training-week/days-off/{day_off_id}/remove")
-    async def remove_day_off(horse_id: str, day_off_id: str, request: Request, user=Depends(get_current_user)):
+    async def remove_day_off(horse_id: str, day_off_id: str, request: Request, body: Optional[Dict[str, Any]] = Body(None),
+                             user=Depends(get_current_user)):
         _on()
-        out = await days_off.remove(db, user, horse_id, day_off_id)
-        await _audit("training_day_off.removed", user, request, "training_day_off", day_off_id,
-                     {"horse_id": horse_id, "date": out["date"]})
+        out = await days_off.remove(db, user, horse_id, day_off_id, body)
+        if not out.pop("replayed"):
+            await _audit("training_day_off.removed", user, request, "training_day_off", day_off_id,
+                         {"horse_id": horse_id, "date": out["date"]})
         return out
 
     # Training plan PR B: a temporary specialty or clinic trainer on a horse. 404 unless ``secondary_trainers`` is on too.

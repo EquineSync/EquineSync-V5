@@ -4,6 +4,7 @@ import { Card, StatusPill } from "./Primitives";
 import TrainingWorkRecord from "./TrainingWorkRecord";
 import { useWeekRead, WeekReadState } from "./TrainingWeekRead";
 import { readFailure } from "../lib/readFailure";
+import { newRequestId } from "../lib/recordWrites";
 
 function weekDate(monday, offset) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(monday)) throw new Error("Invalid week");
@@ -151,6 +152,9 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage, 
   // FF-13-R002 C3: one day-off change at a time. Either answer reads the week again, which shows how that read went.
   const dayOffBusy = useRef(false);
   const [dayOffWorking, setDayOffWorking] = useState(null);
+  // One request id per change: the same change sent again after its answer was lost carries the same id, so the
+  // server answers it as the first and makes it once. An answer, either way, settles it: the next change is new.
+  const dayOffAttempt = useRef(null);
   const changeDayOff = async (date, off) => {
     if (dayOffBusy.current || !displayedMonday) return;
     dayOffBusy.current = true;
@@ -158,11 +162,16 @@ function WeekPage({ horseId, user, scope, ownerView, weekOf, returnTo, setPage, 
     setNotice(null);
     const current = capture();
     const horse = encodeURIComponent(horseId);
+    const change = JSON.stringify(off ? ["remove", off.id] : ["plan", date]);
+    if (dayOffAttempt.current?.change !== change) dayOffAttempt.current = { change, id: newRequestId() };
+    const request_id = dayOffAttempt.current.id;
     try {
-      if (off) await api.post(`/horses/${horse}/training-week/days-off/${encodeURIComponent(off.id)}/remove`, {}, requestConfig);
-      else await api.post(`/horses/${horse}/training-week/days-off`, { date }, requestConfig);
+      if (off) await api.post(`/horses/${horse}/training-week/days-off/${encodeURIComponent(off.id)}/remove`, { request_id }, requestConfig);
+      else await api.post(`/horses/${horse}/training-week/days-off`, { date, request_id }, requestConfig);
+      dayOffAttempt.current = null;
       if (current()) setNotice({ line: off ? `Day off removed for ${date}.` : `Day off planned for ${date}.` });
     } catch (error) {
+      if (error?.response?.status && error.response.status < 500) dayOffAttempt.current = null;
       if (!current()) return;
       if (readFailure(error) === "signedOut") {
         signedOut();

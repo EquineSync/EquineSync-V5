@@ -22,6 +22,8 @@ const weekPath = "/horses/h1/training-week";
 const firstRead = [weekPath, { ...scope.requestConfig, params: { rides: "shown", days_off: "shown" } }];
 const reRead = [weekPath, { ...scope.requestConfig, params: { week_of: monday, rides: "shown", days_off: "shown" } }];
 const ok = data => Promise.resolve({ data });
+// Each change carries a request id, so the same change sent again after a lost answer is made once.
+const requestId = expect.stringMatching(/^[A-Za-z0-9_-]{6,128}$/);
 const weekWith = changes => ({ ...base, days: days.map(day => ({ ...day, ...(changes[day.date] || {}) })) });
 function serve(view) {
   api.get.mockImplementation(path => {
@@ -53,7 +55,8 @@ test("Plan Day Off sends that day, says so, and reads the week again", async () 
   mount();
   fireEvent.click(await screen.findByTestId("training-week-plan-day-off-2026-11-25"));
   expect(await screen.findByText("Day off planned for 2026-11-25.")).toBeVisible();
-  expect(api.post.mock.calls).toEqual([["/horses/h1/training-week/days-off", { date: "2026-11-25" }, scope.requestConfig]]);
+  expect(api.post.mock.calls).toEqual([["/horses/h1/training-week/days-off", { date: "2026-11-25", request_id: requestId },
+    scope.requestConfig]]);
   await waitFor(() => expect(api.get.mock.calls).toEqual([firstRead, reRead]));
 });
 
@@ -71,7 +74,8 @@ test("Remove Day Off sends the removal of that day off and reads the week again"
   mount();
   fireEvent.click(await screen.findByRole("button", { name: "Remove Day Off" }));
   expect(await screen.findByText("Day off removed for 2026-11-25.")).toBeVisible();
-  expect(api.post.mock.calls).toEqual([["/horses/h1/training-week/days-off/dof_2/remove", {}, scope.requestConfig]]);
+  expect(api.post.mock.calls).toEqual([["/horses/h1/training-week/days-off/dof_2/remove", { request_id: requestId },
+    scope.requestConfig]]);
   await waitFor(() => expect(api.get.mock.calls).toEqual([firstRead, reRead]));
 });
 
@@ -126,4 +130,33 @@ test("a day off or a plan in a shape the server never sends is not shown", async
   expect(await screen.findByText("Week of 2026-11-23 · America/Chicago")).toBeVisible();
   expect(screen.queryByText(/^Day off/)).toBeNull();
   expect(screen.queryByRole("button", { name: /Day Off/ })).toBeNull();
+});
+
+test("a change whose answer was lost goes again with the same request id; an answered one starts a new id", async () => {
+  serve(weekWith({ "2026-11-25": { may_plan_day_off: true } }));
+  api.post.mockRejectedValueOnce(new Error("Network Error"))
+    .mockRejectedValueOnce({ response: { status: 409, data: { detail: "A day off is already planned for this day." } } })
+    .mockResolvedValueOnce({ data: { date: "2026-11-25", day_off: byOwner } });
+  mount();
+  const plan = async () => fireEvent.click(await screen.findByRole("button", { name: "Plan Day Off" }));
+  await plan();
+  expect(await screen.findByText(/Could not confirm the day off for 2026-11-25/)).toBeVisible();
+  await plan();
+  expect(await screen.findByText(/already planned for this day/)).toBeVisible();
+  await plan();
+  expect(await screen.findByText("Day off planned for 2026-11-25.")).toBeVisible();
+  const [lost, again, fresh] = api.post.mock.calls.map(call => call[1].request_id);
+  expect(again).toBe(lost);           // no answer: the same change, the same id
+  expect(fresh).not.toBe(again);      // a refusal is an answer: the next change is a new request
+});
+
+test("barn management's week shows other trainers' sessions as such, with days off and no session actions", async () => {
+  const masked = { kind: "other_trainer_session", counts_toward_review: true };
+  serve(weekWith({ "2026-11-23": { sessions: [masked] }, "2026-11-26": { sessions: [masked], may_plan_day_off: true } }));
+  api.post.mockResolvedValue({ data: { date: "2026-11-26", day_off: { ...byOwner, recorded_as: "barn" } } });
+  mount({ role: "barn_manager", id: "manager1" }, false);
+  expect(await screen.findAllByText("Another trainer’s session")).toHaveLength(2);
+  expect(screen.queryByRole("button", { name: /work record/ })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Plan Day Off" }));
+  expect(await screen.findByText("Day off planned for 2026-11-26.")).toBeVisible();
 });
