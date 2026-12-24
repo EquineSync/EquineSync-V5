@@ -106,7 +106,7 @@ export default function ProviderServiceRequestsCard() {
                 <StatusPill tone={tone}>{label}</StatusPill>
               </div>
               <div className="text-sm text-equine-inkMuted mt-1 break-words">
-                {[row.horse_name, row.requester_name ? `from ${row.requester_name}` : null, row.created_at ? `sent ${fmtDate(row.created_at)}` : null].filter(Boolean).join(" · ")}
+                {[row.horse_name, `from ${row.requester_name || "a client"}`, row.created_at ? `sent ${fmtDate(row.created_at)}` : null].filter(Boolean).join(" · ")}
               </div>
               {offered && (
                 <div className="text-sm text-equine-inkMuted mt-1 break-words">

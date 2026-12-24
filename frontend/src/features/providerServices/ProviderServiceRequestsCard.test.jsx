@@ -160,3 +160,14 @@ test("a decision answered after the person changed is not applied", async () => 
   expect(toast.success).not.toHaveBeenCalled();
   expect(api.get).toHaveBeenCalledTimes(1);
 });
+
+// G-068: the provider is told who asked only while a grant they hold on the horse shows them who owns it
+// (provider_service_menu.for_provider); otherwise requester_name is null, whatever the reason, and one neutral phrase
+// stands in, so the card never hints that a guardian asked or why the name is held back.
+test("a request whose sender the provider isn't told reads from a client, and never names anyone", async () => {
+  serve([request({ requester_name: null })]);
+  render(<ProviderServiceRequestsCard />);
+  const row = await screen.findByTestId("provider-service-request-psr_1");
+  expect(row).toHaveTextContent("Bella · from a client · sent date:2026-12-05T09:00:00+00:00");
+  expect(row).not.toHaveTextContent(/guardian|Olive|null|undefined/);
+});
