@@ -95,7 +95,7 @@ export default function OwnerProviderInvoicesCard({ className = "", endpoint = "
   }, [endpoint]);
   useEffect(() => { load(); }, [load]);
 
-  if (loadError) return <div role="alert" className="my-4"><p>Provider bills are unavailable.</p><button className="btn-secondary" onClick={load}>Try again</button></div>;
+  if (loadError) return <div role="alert" className="my-4"><p>Provider bills are unavailable.</p><button className="btn-secondary" onClick={load}>Try Again</button></div>;
   if (invoices === null) return <p role="status">Loading provider bills…</p>;
   const hasCases = disputes.available && disputes.items.some((row) => row.respondent_user_id !== disputes.uid);
   if (invoices.length === 0 && !hasCases) return null;
