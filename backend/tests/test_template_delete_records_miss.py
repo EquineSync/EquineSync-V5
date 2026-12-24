@@ -10,7 +10,9 @@ Now the delete runs the same sweep over the plan's own instances first, with no 
 room the grace leaves), then cancels. Every instance whose window has closed is recorded as missed and announced to
 the same people, once, by the same missed_at claim, even with a sweep running at the same moment. An instance still
 in its window or still to come is cancelled with no record: the plan stopped before it was missed. A dose already
-recorded is not recorded again, and another plan's instances are left to the sweep.
+recorded is not recorded again, and another plan's instances are left to the sweep. The cancel never depends on
+the sweep: if the sweep fails, the delete still cancels every instance and answers success. A miss lost then is a
+smaller harm than a stopped dose offered as work.
 Real app, normal JWTs, real MongoDB; the clock is pinned as in test_pulse_today_barn_day_ff01_r003.py.
 """
 from __future__ import annotations
@@ -154,3 +156,19 @@ def test_another_plans_dose_is_left_to_the_sweep(client, evening_doses):
     _delete_the_plan(client, headers)
     assert _cancelled_with(db, "other_plan") == ("scheduled", None)
     assert (_misses(db, "other_plan"), _notices(db, "other_plan")) == ([], [])
+
+
+def test_a_sweep_that_fails_still_cancels_every_instance(client, evening_doses, monkeypatch):
+    """The cancel never depends on the miss check. The plan already reads as deleted, so nobody would retry, and its
+    doses would stay on offer."""
+    from core import care_lifecycle
+    db, headers, _ = evening_doses
+
+    async def fails(*args, **kwargs):
+        raise RuntimeError("synthetic sweep failure")
+    monkeypatch.setattr(care_lifecycle, "sweep_missed_care", fails)
+
+    _delete_the_plan(client, headers)
+    assert {t["id"]: t["status"] for t in db.tasks.find({"template_id": PLAN})} == {
+        "closed": "cancelled", "in_window": "cancelled", "recorded": "cancelled", "future": "cancelled"}
+    assert not {"closed", "in_window", "future"} & _listed_today(client, headers)
