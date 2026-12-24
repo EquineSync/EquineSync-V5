@@ -19,6 +19,8 @@ from core.document_signing import docusign_hmac_signature
 from core.document_workflows import DOCUMENT_REQUESTS_COLLECTION as REQUESTS
 from test_docusign_sending import BARN, MANAGER, ds, minor_setup, on_mongo, request_row, send  # noqa: F401
 
+STAFF_ONLY = "guardian_staff_attention"   # core/guardian_envelopes.STAFF_FLAG: for staff only
+
 WEBHOOK = {"DOCUSIGN_WEBHOOKS_ENABLED": "true", "DOCUSIGN_WEBHOOK_SECRET": "hook-secret",
            "DOCUSIGN_CONNECT_CONFIGURATION_ID": "cfg-1", "DOCUSIGN_ACCOUNT_ID": "acct"}
 
@@ -484,7 +486,8 @@ def test_failed_voids_back_off_and_are_handed_to_staff_after_the_cap(on_mongo, d
         assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 1   # attempt 2 reaches the cap
         assert (await children(db))[0][fanout.VOID_FIELD]["state"] == "abandoned"
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-        assert parent["provider_attention"] is True and parent["guardian_attention"] == "void_abandoned"
+        assert parent["guardian_attention"] == "void_abandoned" and parent.get(STAFF_ONLY) == ["void_abandoned"], parent
+        assert "provider_attention" not in parent, parent   # staff's, never the guardians' own page (round 6 review, 3)
         await db[REQUESTS].update_one({"id": dad["id"]}, {"$set": {f"{fanout.VOID_FIELD}.at": "2026-01-01T00:00:00+00:00"}})
         assert await fanout.sweep_pending_voids(db, collection=REQUESTS) == 0   # never again
     on_mongo(scenario)
@@ -553,7 +556,8 @@ def test_a_signature_from_someone_no_longer_a_verified_guardian_goes_to_staff(on
         await db[REQUESTS].update_one({"id": dad["id"]}, {"$set": {"local_status": "expired"}})
         assert await fanout.settle(db, collection=REQUESTS, child=await complete(db, mom, "2026-10-28T10:00:00Z")) is None
         parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
-        assert parent["local_status"] == "sent" and parent["provider_attention"] is True
+        assert parent["local_status"] == "sent" and parent.get(STAFF_ONLY) == ["signature_not_counted"], parent
+        assert "provider_attention" not in parent, parent   # staff's, never the guardians' own page (round 6 review, 3)
         assert parent["guardian_attention"] == "signed_without_current_guardian_link"
     on_mongo(scenario)
 
@@ -630,4 +634,73 @@ def test_the_guardian_who_counts_is_never_told_their_signature_did_not(on_mongo,
         await fanout.settle(db, collection=REQUESTS, child=signed)
         assert await db.notifications.count_documents({"event_type": "document_request.guardian_signature_not_counted"}) == 0
         assert (await db[REQUESTS].find_one({"id": "req-1"}))[fanout.CONSENT_FIELD]["guardian_user_id"] == "mom"
+    on_mongo(scenario)
+
+
+# ------------------------------------------------------------------ withheld guardians (C48)
+
+async def withhold(db, gid):
+    """A protected report about this guardian, naming the student, that withholds them from notices (HLF-115, C48)."""
+    await db.safeguarding_reports.insert_one({"id": f"sg-{gid}", "barn_id": BARN, "student_profile_id": "sp-teen",
+                                              "about_user_id": gid, "guardian_notice_exception": True, "status": "open"})
+
+
+def test_a_guardian_withheld_after_the_send_isnt_told_another_guardian_signed(on_mongo, ds, voids):
+    # CodeRabbit's review of b5f13014 on #2095: settlement told every other copy holder from the stored rows, so a
+    # guardian withheld since their copy went was still told that the agreement was signed.
+    async def scenario(db, api):
+        await minor_setup(db)
+        await send(api)
+        dad, mom = await children(db)
+        await withhold(db, "dad")
+        consent = await fanout.settle(db, collection=REQUESTS, child=await complete(db, mom, "2026-10-28T10:00:00Z"))
+        assert consent["guardian_user_id"] == "mom"
+        assert voids.calls == [dad["provider_envelope_id"]]   # their copy is still voided
+        assert await db.notifications.count_documents({"event_type": "document_request.guardian_signed"}) == 0
+    on_mongo(scenario)
+
+
+def test_when_only_the_notice_list_cant_be_read_no_guardian_is_told_and_the_signature_still_counts(on_mongo, ds, voids,
+                                                                                                   monkeypatch, caplog):
+    # The notices' own read of who is withheld fails, while settlement's read of the withholding works (nobody is
+    # withheld): the signature counts, and nobody is told, as _notify fails closed (CodeRabbit on #2095, its review of
+    # b5f13014). Restored beside the next test, whose reads both fail, so no notice is ever reached there.
+    async def scenario(db, api):
+        from pymongo.errors import PyMongoError
+        from core import safeguarding
+        await minor_setup(db)
+        await send(api)
+        dad, mom = await children(db)
+
+        async def unreadable(*args, **kwargs):
+            raise PyMongoError("the reports couldn't be read")
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable)
+        consent = await fanout.settle(db, collection=REQUESTS, child=await complete(db, mom, "2026-10-28T10:00:00Z"))
+        assert consent["guardian_user_id"] == "mom"
+        assert voids.calls == [dad["provider_envelope_id"]]   # dad's copy is still voided
+        assert await db.notifications.count_documents({"event_type": "document_request.guardian_signed"}) == 0
+        assert "nobody is told" in caplog.text
+    on_mongo(scenario)
+
+
+def test_when_withheld_guardians_cant_be_read_no_guardian_is_told_and_no_signature_counts_yet(on_mongo, ds, voids,
+                                                                                             monkeypatch, caplog):
+    # The lead's ruling on #2117 (7882430142): with the reports unreadable, a signature may be one made while its
+    # guardian is withheld, so it doesn't count until they can be read (it did, before).
+    async def scenario(db, api):
+        from pymongo.errors import PyMongoError
+        from core import safeguarding
+        await minor_setup(db)
+        await send(api)
+        dad, mom = await children(db)
+
+        async def unreadable(*args, **kwargs):
+            raise PyMongoError("the reports couldn't be read")
+        monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", unreadable)
+        monkeypatch.setattr(safeguarding, "guardian_notice_exception_periods", unreadable)
+        consent = await fanout.settle(db, collection=REQUESTS, child=await complete(db, mom, "2026-10-28T10:00:00Z"))
+        assert consent is None and fanout.CONSENT_FIELD not in await db[REQUESTS].find_one({"id": "req-1"})
+        assert voids.calls == []   # nothing counts, so no copy is voided
+        assert await db.notifications.count_documents({"event_type": "document_request.guardian_signed"}) == 0
+        assert "so no signature counts yet" in caplog.text
     on_mongo(scenario)

@@ -32,7 +32,12 @@ function GuardianAuthorityEditor({ className, studentId, onSelect }) {
   const [liftId, setLiftId] = useState(""); const [liftReason, setLiftReason] = useState("");
   const editor = useCareEditor({ name: "access_guardian", subjectId: studentId, enabled: Boolean(studentId),
     form: { editing, picked, disputed, reason, evidence, liftId, liftReason }, setForm: saved => { setEditing(saved.editing || null); setPicked(saved.picked || []); setDisputed(!!saved.disputed); setReason(saved.reason || ""); setEvidence(saved.evidence || ""); setLiftId(saved.liftId || ""); setLiftReason(saved.liftReason || ""); },
-    label: "Guardian authority", onSuccess: () => loadLinks(), onLock: () => { setStudents(null); setLinks([]); } });
+    label: "Guardian authority", holdsInput: saved => Boolean(saved.editing || saved.picked?.length || saved.disputed || saved.reason || saved.evidence || saved.liftId || saved.liftReason),
+    onSuccess: (_result, action) => {
+      if (action === "restrict") { setEditing(null); setPicked([]); setDisputed(false); setReason(""); setEvidence(""); }
+      if (action === "lift") { setLiftId(""); setLiftReason(""); }
+      return loadLinks();
+    }, onLock: () => { setStudents(null); setLinks([]); } });
   const read = editor.read;
 
   useEffect(() => { read("/student-profiles").then((r) => setStudents(Array.isArray(r.data) ? r.data : [])).catch(() => setStudents(null)); }, [read]);
@@ -44,13 +49,13 @@ function GuardianAuthorityEditor({ className, studentId, onSelect }) {
     if (editor.disabled) return; setBusy(true);
     try {
       if (!await editor.execute("restrict", { link_id: link.id, ... { restricted_scopes: picked, disputed, reason: reason.trim(), evidence_reference: evidence.trim() || undefined } })) return;
-      toast.success("Guardian authority restricted; the gate applies it now"); setEditing(null); setPicked([]); setDisputed(false); setReason(""); setEvidence(""); loadLinks();
+      toast.success("Guardian authority restricted; the gate applies it now");
     } catch (err) { toast.error(err?.response?.data?.detail || "Could not restrict"); }
     finally { setBusy(false); }
   };
   const lift = async (link) => {
     if (!liftReason.trim() || editor.disabled) return;
-    try { if (!await editor.execute("lift", { link_id: link.id, reason: liftReason.trim() })) return; toast.success("Restriction lifted"); setLiftId(""); setLiftReason(""); }
+    try { if (!await editor.execute("lift", { link_id: link.id, reason: liftReason.trim() })) return; toast.success("Restriction lifted"); }
     catch (err) { toast.error(err?.response?.data?.detail || "Could not lift"); }
   };
   const restricted = (l) => (l.restricted_scopes || []).length > 0 || (l.restricted_workflows || []).length > 0 || l.disputed;

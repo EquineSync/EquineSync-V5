@@ -24,7 +24,11 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
   const editor = useCareEditor({ name: "access_contact", subjectId: studentId, enabled: Boolean(studentId),
     form: { scope: form.scope, adult_user_id: form.adult_user_id, reason: form.reason },
     setForm: saved => setForm({ student_profile_id: studentId, scope: "adult", adult_user_id: "", reason: "", ...saved }),
-    label: "Guardian contact restriction", onSuccess: () => load(), onLock: () => { setData(null); setHidden(true); } });
+    label: "Guardian contact restriction", holdsInput: saved => saved.scope !== "adult" || Boolean(saved.adult_user_id || saved.reason),
+    onSuccess: (_result, action) => {
+      if (action === "create") setForm({ student_profile_id: studentId, scope: "adult", adult_user_id: "", reason: "" });
+      return load();
+    }, onLock: () => { setData(null); setHidden(true); } });
   const read = editor.read;
 
   const load = useCallback(() => read("/minor-contact-restrictions")
@@ -51,8 +55,6 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
         adult_user_id: form.scope === "adult" ? form.adult_user_id : null, reason: form.reason || null,
       })) return;
       toast.success("Recorded. The platform will refuse their electronic contact until you withdraw this.");
-      setForm({ student_profile_id: studentId, scope: "adult", adult_user_id: "", reason: "" });
-      load();
     } catch (err) {
       const d = err?.response?.data?.detail;
       toast.error(typeof d === "string" ? d : d?.message || "Could not record the request");
@@ -62,7 +64,7 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
   const withdraw = async (id) => {
     if (editor.disabled) return;
     if (!window.confirm("Withdraw this request? Electronic contact will be allowed again.")) return;
-    try { if (!await editor.execute("withdraw", { restriction_id: id })) return; toast.success("Withdrawn"); load(); }
+    try { if (!await editor.execute("withdraw", { restriction_id: id })) return; toast.success("Withdrawn"); }
     catch { toast.error("Could not withdraw"); }
   };
 

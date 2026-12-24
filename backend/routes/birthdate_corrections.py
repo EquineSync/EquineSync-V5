@@ -88,14 +88,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise HTTPException(409, "The date on this account changed meanwhile. Read it again and retry.")
             # The guardians who stand just after the write and before the coming-of-age step (the lead's review of
             # #1512): one whose link lapsed during the correction is not told; one this correction's own coming of
-            # age releases is (their access ends). A failed read tells none of them.
+            # age made the rider an adult for is (messages no longer copy them). A failed read tells none of them.
             try:
                 guardians_before = await corrections.guardians_who_may_be_told(db, target)
             except Exception:
                 guardians_before = []
                 act.note(guardians_unread=True)
-            # Lead, 9 Nov 2026: a correction to 18 or over does what an 18th birthday would (guardian access ends,
-            # or continues on its existing rule). A correction to a minor needs nothing more: minor routing (C47) and,
+            # Lead, 9 Nov 2026: a correction to 18 or over does what an 18th birthday would (since 21 Dec 2026, #1672,
+            # that ends no guardian link). A correction to a minor needs nothing more: minor routing (C47) and,
             # with its switch on, the under-13 lock read the new age on the next request.
             came_of_age = await corrections.come_of_age(db, target) if change["to_adult"] else []
             released = corrections.released_by(came_of_age)
