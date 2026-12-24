@@ -375,7 +375,7 @@ def test_the_eligibility_read_answers_exactly_as_a_request_would(client, isolate
     assert db.provider_service_requests.count_documents({}) == 0          # the read writes nothing
     sent = ask(client, uid=uid, horse_id=horse, custom_title="Teeth check")
     if status == 201:
-        assert read.status_code == 200 and read.json() == {"horse_id": horse, "may_request": True}
+        assert read.status_code == 200 and read.json() == {"horse_id": horse, "may_request": True, "providers": []}
         assert sent.status_code == 201
         return
     assert (read.status_code, read.json()["detail"]) == (sent.status_code, sent.json()["detail"])
@@ -419,7 +419,9 @@ def test_a_guardians_request_records_who_asked_apart_from_whose_horse_it_is(clie
     answered = decide(client, rid)
     assert answered.status_code == 200 and answered.json()["status"] == "accepted"
     for said in (sent, listed, seen, answered, client.get(MINE, headers=h(PARENT))):
-        assert PARENT in said.text and KID not in said.text and KID.title() not in said.text
+        # The provider holds no grant on the pony, so isn't told who asked either (requester_name, below).
+        assert (PARENT in said.text) is (said not in (seen, answered))
+        assert KID not in said.text and KID.title() not in said.text
         assert "on_behalf_of" not in said.text and "requested_through" not in said.text
     trail = list(db.audit_log.find({"action": {"$regex": "^provider_service_menu"}, "resource_id": rid}))
     assert len(trail) == 2 and KID not in str(trail)
@@ -712,3 +714,189 @@ def test_a_request_the_server_ended_reads_as_withdrawn_to_everyone_and_nothing_e
         == (409, "This request has already been decided or withdrawn.")
     answered = decide(client, waiting)
     assert answered.status_code == 200 and not {"requested_through", "on_behalf_of_user_ids"} & set(answered.json())
+
+
+# ---- the providers an owner may ask: everyone holding a current grant on the horse, with a visit or not --------------
+
+def grant(db, uid, horse="psm-h1", **over):
+    """An FD-27 provider grant, as horse_ledger_grants stores one; ``redactions`` is what its grantor hides."""
+    row = {"id": f"g-{uid}-{horse}", "horse_id": horse, "barn_id": BARN, "grant_type": "ledger_view",
+           "category": "provider", "grantee_user_id": uid, "status": "active", **over}
+    db.horse_access_grants.insert_one(dict(row))
+    return {"id": row["id"]}
+
+
+def providers_for(client, uid=OWNER, horse="psm-h1"):
+    got = client.get(ELIGIBILITY, headers=h(uid), params={"horse_id": horse})
+    assert got.status_code == 200, got.text
+    return got.json()["providers"]
+
+
+def test_the_owner_is_offered_a_provider_with_a_grant_and_no_visit(client, isolated_app_database, enabled):
+    """Provider visits are off here, and there is no visit: the grant alone lists the provider, whose menu then opens
+    and takes a request."""
+    db = seed(isolated_app_database)
+    grant(db, VET)
+    db.horse_provider_assignments.insert_one({"id": "a-2", "horse_id": "psm-h1", "barn_id": BARN, "category": "farrier",
+                                              "provider_user_id": VET2, "status": "active"})
+    assert providers_for(client) == [{"id": VET, "name": VET.title(), "shows_name": True},
+                                     {"id": VET2, "name": VET2.title(), "shows_name": True}]
+    sid = add(client).json()["id"]
+    assert [s["id"] for s in client.get(f"/api/provider-menus/{VET}", headers=h(OWNER)).json()["services"]] == [sid]
+    assert ask(client, service_id=sid).status_code == 201
+    assert db.provider_visits.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("why", ["ended", "another_horse", "owner_removed", "suspended", "old_barn", "not_a_provider"])
+def test_a_provider_with_no_current_grant_on_the_horse_is_not_offered(client, isolated_app_database, enabled, why):
+    db = seed(isolated_app_database)
+    grant(db, VET2)   # the control: this one is offered throughout
+    if why == "another_horse":
+        grant(db, VET, "psm-h-kid")
+    else:
+        grant(db, OUTSIDER if why == "not_a_provider" else VET,
+              **{"ended": {"status": "revoked"}, "old_barn": {"barn_id": "psm-elsewhere"}}.get(why, {}))
+    if why == "owner_removed":
+        db.horses.update_one({"id": "psm-h1"}, {"$set": {"removed_custodian_user_ids": [VET]}})
+    if why == "suspended":
+        db.users.update_one({"id": VET}, {"$set": {"account_status": "suspended"}})
+    assert [p["id"] for p in providers_for(client)] == [VET2]
+
+
+def test_a_minor_owners_guardian_is_offered_the_providers_and_the_minor_is_not(client, isolated_app_database, enabled):
+    db = seed_people(seed(isolated_app_database))
+    grant(db, VET, "psm-h-kid")
+    assert [p["id"] for p in providers_for(client, PARENT, "psm-h-kid")] == [VET]
+    for uid, horse in ((KID, "psm-h-kid"), (LESSEE, "psm-h1"), (MANAGER, "psm-h1"), (OUTSIDER, "psm-h1")):
+        refused = client.get(ELIGIBILITY, headers=h(uid), params={"horse_id": horse})
+        assert refused.status_code in (403, 404) and "providers" not in refused.json() and VET not in refused.text, uid
+
+
+# ---- who asked, as the provider reads it: named only by a current grant that shows the owner -------------------------
+
+def seen_by_provider(client, rid, uid=VET):
+    got = client.get(PROVIDER_LIST, headers=h(uid))
+    assert got.status_code == 200, got.text
+    return next(r for r in got.json()["items"] if r["id"] == rid), got.text
+
+
+HIDES_OWNER = {"redactions": ["owner_identity"]}
+
+
+def test_a_grant_that_shows_the_owner_shows_who_asked_but_never_their_account_id(client, isolated_app_database,
+                                                                                 enabled):
+    db = seed(isolated_app_database)
+    grant(db, VET)
+    rid = ask(client, custom_title="Teeth").json()["id"]
+    row, text = seen_by_provider(client, rid)
+    assert row["requester_name"] == OWNER.title()
+    answered = decide(client, rid)
+    assert answered.status_code == 200 and answered.json()["requester_name"] == OWNER.title()
+    for said in (text, answered.text):
+        assert "requester_user_id" not in said and OWNER not in said
+    # The person who asked still reads their own request whole, and the record keeps who it was.
+    mine = client.get(MINE, headers=h(OWNER)).json()["items"][0]
+    stored = db.provider_service_requests.find_one({"id": rid})
+    assert (mine["requester_user_id"], stored["requester_user_id"], stored["requester_name"]) \
+        == (OWNER, OWNER, OWNER.title())
+
+
+@pytest.mark.parametrize("case", ["hidden", "ended", "never", "owner_removed", "old_barn", "horse_gone"])
+def test_without_a_current_grant_that_shows_the_owner_the_provider_is_not_told_who_asked(
+        client, isolated_app_database, enabled, case):
+    """Hidden by the grant, or no grant that stands: one answer for each, for an owner and for a minor's guardian, so
+    it says nothing about which it is."""
+    db = seed_people(seed(isolated_app_database))
+    for horse in ("psm-h1", "psm-h-kid"):
+        if case != "never":
+            grant(db, VET, horse, **{"hidden": HIDES_OWNER, "ended": {"status": "revoked", **HIDES_OWNER},
+                                     "old_barn": {"barn_id": "psm-elsewhere"}}.get(case, {}))
+    sent = [ask(client, custom_title="Teeth").json(), ask_for_kid(client, custom_title="Teeth").json()]
+    if case == "owner_removed":
+        db.horses.update_many({}, {"$set": {"removed_custodian_user_ids": [VET]}})
+    if case == "horse_gone":
+        # The owner's own request only: a guardian's ends when the horse is gone (_still_theirs).
+        db.horses.delete_one({"id": "psm-h1"})
+        sent = sent[:1]
+    rows = []
+    for request in sent:
+        row, text = seen_by_provider(client, request["id"])
+        answered = decide(client, request["id"])
+        assert answered.status_code == 200, answered.text
+        assert row["requester_name"] is None and answered.json()["requester_name"] is None
+        for said in (text, answered.text):
+            for uid in (OWNER, PARENT, KID):
+                assert uid not in said and uid.title() not in said
+        rows.append(row)
+    if len(rows) == 2:
+        differs = {k for k in rows[0] if rows[0][k] != rows[1].get(k)}
+        assert set(rows[0]) == set(rows[1]) and differs == {"id", "horse_id", "horse_name", "created_at", "updated_at"}
+
+
+def test_what_the_provider_is_told_follows_the_grant_as_it_is_now(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    held = grant(db, VET, **HIDES_OWNER)
+    rid = ask(client, custom_title="Teeth").json()["id"]
+    assert seen_by_provider(client, rid)[0]["requester_name"] is None
+    db.horse_access_grants.update_one(held, {"$set": {"redactions": []}})
+    assert seen_by_provider(client, rid)[0]["requester_name"] == OWNER.title()
+    db.horse_access_grants.update_one(held, {"$set": {"status": "revoked"}})
+    assert seen_by_provider(client, rid)[0]["requester_name"] is None
+
+
+def test_a_grant_from_the_next_owner_does_not_name_the_last_one(client, isolated_app_database, enabled):
+    """A grant shows who owns the horse now. Someone who asked and then sold it is not who it shows."""
+    db = seed_people(seed(isolated_app_database))
+    rid, kids = ask(client, custom_title="Teeth").json()["id"], ask_for_kid(client).json()["id"]
+    assert decide(client, kids).status_code == 200   # answered, so it stays after the sale
+    db.horses.update_many({}, {"$set": {"owner_id": OUTSIDER}})
+    for horse in ("psm-h1", "psm-h-kid"):
+        grant(db, VET, horse)
+
+    def names():
+        return [seen_by_provider(client, one)[0]["requester_name"] for one in (rid, kids)]
+    assert names() == [None, None]
+    db.horses.update_many({}, {"$set": {"secondary_owner_ids": [OWNER, KID]}})   # a co-owner is an owner
+    assert names() == [OWNER.title(), PARENT.title()]
+
+
+def test_the_owner_is_told_which_providers_would_not_see_their_name(client, isolated_app_database, enabled):
+    """``shows_name`` is what the provider's own read then does."""
+    db = seed_people(seed(isolated_app_database))
+    for horse in ("psm-h1", "psm-h-kid"):
+        grant(db, VET, horse, **HIDES_OWNER)
+        grant(db, VET2, horse)
+    for uid, horse in ((OWNER, "psm-h1"), (PARENT, "psm-h-kid")):
+        told = {p["id"]: p["shows_name"] for p in providers_for(client, uid, horse)}
+        assert told == {VET: False, VET2: True}
+        for provider, shows in told.items():
+            rid = ask(client, uid=uid, provider=provider, horse_id=horse, custom_title="Teeth").json()["id"]
+            assert (seen_by_provider(client, rid, provider)[0]["requester_name"] is not None) is shows
+
+
+def test_an_open_grant_beside_a_hiding_one_shows_the_owner(client, isolated_app_database, enabled):
+    # As every other provider read (provider_access.grant_redactions): the barn's own assignment lifts it.
+    db = seed(isolated_app_database)
+    grant(db, VET, **HIDES_OWNER)
+    db.horse_provider_assignments.insert_one({"id": "a-1", "horse_id": "psm-h1", "barn_id": BARN, "category": "vet",
+                                              "provider_user_id": VET, "status": "active"})
+    assert providers_for(client) == [{"id": VET, "name": VET.title(), "shows_name": True}]
+    rid = ask(client, custom_title="Teeth").json()["id"]
+    assert seen_by_provider(client, rid)[0]["requester_name"] == OWNER.title()
+
+
+def test_requests_are_still_read_and_answered_when_the_grants_cannot_be(client, isolated_app_database, enabled,
+                                                                       monkeypatch):
+    """Then nobody is named, and an answer already saved isn't reported as failed."""
+    from core import horse_granted_providers as granted
+    db = seed(isolated_app_database)
+    grant(db, VET)
+    rid = ask(client, custom_title="Teeth").json()["id"]
+
+    async def unreadable(*_args, **_kwargs):
+        raise RuntimeError("the grants can't be read")
+    monkeypatch.setattr(granted, "provider_grants", unreadable)
+    assert seen_by_provider(client, rid)[0]["requester_name"] is None
+    answered = decide(client, rid)
+    assert answered.status_code == 200, answered.text
+    assert (answered.json()["status"], answered.json()["requester_name"]) == ("accepted", None)

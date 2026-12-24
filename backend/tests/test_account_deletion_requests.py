@@ -92,7 +92,8 @@ def test_a_waiting_service_request_is_withdrawn_with_no_name_or_words_and_the_pr
                      "updated_at": after["updated_at"]}
     assert after["updated_at"] > before["updated_at"]
     listed = client.get("/api/service-provider/service-requests", headers=sm.h(sm.VET)).json()["items"]
-    assert [(r["status"], r["requester_name"], r["details"]) for r in listed] == [("withdrawn", NAME, None)]
+    # The provider holds no grant on the horse, so no name is served at all (provider_service_menu.for_provider).
+    assert [(r["status"], r["requester_name"], r["details"]) for r in listed] == [("withdrawn", None, None)]
     refused = client.post(f"/api/service-provider/service-requests/{rid}/decision", headers=sm.h(sm.VET),
                           json={"decision": "accept"})
     assert (refused.status_code, refused.json()["detail"]) \

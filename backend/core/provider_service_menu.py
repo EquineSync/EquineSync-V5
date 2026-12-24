@@ -35,6 +35,11 @@ available, and a request never books or charges by itself."
   request lapses in a similar way, by its own rules
   (core/provider_visit_requests.py): it also closes when the horse changes
   barn, for one, and this doesn't.
+* **Who may be asked, and who the provider is told asked.** The owner side is
+  offered every provider holding a current grant on the horse, with a visit or
+  not (``request_eligibility``, core/horse_granted_providers.py). The provider
+  reads the name of whoever asked only while such a grant shows them who owns
+  the horse (``for_provider``), and never an account id.
 * **Never a booking or a charge.** Nothing here creates a visit, an invoice or
   a payment; an accepted request is the provider's agreement to arrange the
   work through its normal flows.
@@ -339,10 +344,16 @@ async def _close_if_lapsed(db, row: Dict[str, Any]) -> Dict[str, Any]:
 
 async def request_eligibility(db, user, horse_id: Any) -> Dict[str, Any]:
     """Whether this person may request a provider's service for this horse: the same checks, statuses and words
-    as request_service. Read-only; a refusal is raised exactly as a request would be refused."""
+    as request_service. Read-only; a refusal is raised exactly as a request would be refused, so nobody is listed for
+    someone who may not ask. ``providers``: everyone holding a current grant on the horse, with a visit or not, and
+    whether that grant would show them who asked (``shows_name``, as for_provider decides it)."""
+    from core import horse_granted_providers as granted   # at call time: test harnesses stub core modules
     await _requester_allowed(db, user)
     horse, _minors = await _requester_horse(db, user, horse_id)
-    return {"horse_id": horse["id"], "may_request": True}
+    offered = [{"id": account["id"], "name": granted.provider_name(account), "shows_name": granted.shows_owner(grants)}
+               for account, grants in await granted.granted_providers(db, horse)]
+    return {"horse_id": horse["id"], "may_request": True,
+            "providers": sorted(offered, key=lambda p: ((p["name"] or "").lower(), p["id"]))}
 
 
 async def request_service(db, user, provider_user_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -422,13 +433,34 @@ def _served_status(row: Dict[str, Any]) -> Any:
     return WITHDRAWN if row.get("status") == CLOSED else row.get("status")
 
 
-def provider_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    return _request_view(row, for_provider=True)
+def _request_view(row: Dict[str, Any], *, hidden: Tuple[str, ...] = ()) -> Dict[str, Any]:
+    return {**{k: v for k, v in row.items() if k not in _NEVER_SHOWN + hidden}, "status": _served_status(row)}
 
 
-def _request_view(row: Dict[str, Any], *, for_provider: bool = False) -> Dict[str, Any]:
-    hidden = _NEVER_SHOWN + (("barn_id",) if for_provider else ())
-    return {**{k: v for k, v in row.items() if k not in hidden}, "status": _served_status(row)}
+async def for_provider(db, provider: Dict[str, Any], rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The requests as the provider they were sent to reads them: never the barn, nor anyone's account id.
+    ``requester_name`` is served only while a grant they hold on the horse now shows them who owns it, and the person
+    who asked (or a minor they asked for) is an owner of it now. Otherwise it is None, whatever the reason, so the
+    answer never says which: the owner is hidden, the grant ended, a guardian asked, the horse was sold. When the
+    grants can't be read nobody is named, and the requests are still served."""
+    from core import horse_granted_providers as granted   # at call time: test harnesses stub core modules
+    from core import horse_ledger_grants as hlg
+    horses: Dict[Any, Dict[str, Any]] = {}
+    grants: Dict[str, Any] = {}
+    try:
+        ids = sorted({row["horse_id"] for row in rows if isinstance(row.get("horse_id"), str)})
+        horses = {horse["id"]: horse for horse in await db.horses.find(
+            {"id": {"$in": ids}}, {"_id": 0, "id": 1, "barn_id": 1, **hlg.FENCE_FIELDS}).to_list(len(ids) or 1)}
+        grants = await granted.grants_on(db, provider, horses.values())
+    except Exception:
+        logging.getLogger(__name__).exception("Could not read a provider's grants; their requests name nobody")
+
+    def named(row: Dict[str, Any]) -> bool:
+        asked_for = [row.get("requester_user_id"), *(row.get("on_behalf_of_user_ids") or [])]
+        return granted.shows_owner(grants.get(row.get("horse_id"))) \
+            and any(_owns({"id": uid}, horses[row["horse_id"]]) for uid in asked_for)
+    return [{**_request_view(row, hidden=("barn_id", "requester_user_id")),
+             "requester_name": row.get("requester_name") if named(row) else None} for row in rows]
 
 
 async def provider_requests(db, user, *, status: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -444,8 +476,8 @@ async def provider_requests(db, user, *, status: Optional[str] = None) -> List[D
         except Exception:   # shown as it is; answering it checks again and fails closed
             logging.getLogger(__name__).exception("Could not check a guardian's request %s", row.get("id"))
         if not status or _served_status(row) == status:
-            out.append(_request_view(row, for_provider=True))
-    return out
+            out.append(row)
+    return await for_provider(db, user, out)
 
 
 async def my_requests(db, user) -> List[Dict[str, Any]]:
@@ -465,7 +497,8 @@ async def my_requests(db, user) -> List[Dict[str, Any]]:
 
 
 async def decide(db, user, request_id: str, *, decision: str, note: Any) -> Dict[str, Any]:
-    """The provider reviews a request. Accepting books nothing and charges nothing."""
+    """The provider reviews a request. Accepting books nothing and charges nothing. Returns the stored row, which the
+    route serves through for_provider."""
     _require_provider(user)
     if decision not in ("accept", "decline"):
         raise HTTPException(422, "decision is accept or decline.")
@@ -483,7 +516,7 @@ async def decide(db, user, request_id: str, *, decision: str, note: Any) -> Dict
                   "updated_at": _now()}, "$inc": {"revision": 1}})
     if result.matched_count != 1:
         raise HTTPException(409, "This request has already been decided or withdrawn.")
-    return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}))   # the route trims it
+    return await db[REQUESTS].find_one({"id": request_id}, {"_id": 0})
 
 
 async def withdraw(db, user, request_id: str) -> Dict[str, Any]:
