@@ -230,6 +230,18 @@ def test_a_refused_shared_dose_waits_for_the_release_then_says_there_is_a_note(m
     assert row["notes_state"] == SHARED and "PRIVATE" not in str(row)
 
 
+@pytest.mark.parametrize("outcome, extra", [("refused", {}), ("skipped", {}),
+                                            ("partial", {"event_type": "task.partial_recorded"}),
+                                            ("done", {"corrected": True})])
+def test_a_shared_dose_shows_its_medicine_whatever_the_outcome(doses_on, outcome, extra):
+    """The medicine stands on every row of the given list, not only a given dose (M1); the note is still held."""
+    db = dose_world()
+    _shared_dose(db, "c1", outcome=outcome, notes=NOTE, **extra)
+    row = _items(db, OWNER)["c1"]
+    assert (row["medication"], row["dose"], row["unit"], row["route"]) == ("Bute", "2", "g", "oral")
+    assert "notes" not in row and "PRIVATE" not in str(row)
+
+
 # ---------------- controls: what must stay ----------------
 
 def test_a_task_on_her_horse_alone_still_shows_its_note(monkeypatch, released):
