@@ -96,12 +96,12 @@ export function FacilityTaxSettings({ barnId, newRequestId }) {
   if (current === undefined && !message && !published) return null;
   const reload = () => { setCurrent(undefined); setMessage(""); setRefresh(n => n + 1); };
   return <div className="my-4">
-    {current !== undefined && <button type="button" className="btn-secondary" aria-expanded={open} onClick={() => setOpen(!open)}>Facility tax settings</button>}
+    {current !== undefined && <button type="button" className="btn-secondary" aria-expanded={open} onClick={() => setOpen(!open)}>Facility Tax Settings</button>}
     {(open || current === undefined) && <section aria-label="Facility tax settings">
       {published && <p role="status">Published version {published}</p>}
       {current === undefined ? <>
         <p role="status">{message || "Checking current tax settings…"}</p>
-        {message && <button type="button" onClick={reload}>Retry current tax settings</button>}
+        {message && <button type="button" onClick={reload}>Retry Current Tax Settings</button>}
       </> : <>
         <p>{current ? `Current version ${current.version}` : "No current tax version"}</p>
         <form onSubmit={publish}>
@@ -121,8 +121,8 @@ export function FacilityTaxSettings({ barnId, newRequestId }) {
               <label>Invoice exemption label<input required value={form.exemption_label || ""} onChange={e => change("exemption_label", e.target.value)} /></label>
             </>}
           </fieldset>
-          {message && <p role="status">{message} {!attempt.current && <button type="button" onClick={reload}>Reload version</button>}</p>}
-          <button className="btn-primary" type="submit" disabled={busy}>Publish tax version</button>
+          {message && <p role="status">{message} {!attempt.current && <button type="button" onClick={reload}>Reload Version</button>}</p>}
+          <button className="btn-primary" type="submit" disabled={busy}>Publish Tax Version</button>
         </form>
       </>}
     </section>}

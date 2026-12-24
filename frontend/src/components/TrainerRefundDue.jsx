@@ -126,7 +126,7 @@ export function RefundDueSheet({ purchase, accountCredit, balanceCurrent = true,
               <div className="mt-1">{plan.disclosure}</div>
             </div>}
             {cashError && <div className="text-equine-clay" role="alert">{cashError}</div>}
-            <button type="button" disabled={busy || !plan || !balanceCurrent} onClick={confirmCash} className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40" data-testid={`trainer-package-due-cash-submit-${purchase.id}`}>{busy ? "Working…" : "Confirm cash refund"}</button>
+            <button type="button" disabled={busy || !plan || !balanceCurrent} onClick={confirmCash} className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40" data-testid={`trainer-package-due-cash-submit-${purchase.id}`}>{busy ? "Working…" : "Confirm Cash Refund"}</button>
           </div>
         )}
         {due.creditCredits > 0 && (
@@ -135,7 +135,7 @@ export function RefundDueSheet({ purchase, accountCredit, balanceCurrent = true,
             {accountCredit === "on" && <>
               <div>The buyer's account credit with you goes up. No money moves now, and no fee applies when they spend it.</div>
               {creditError && <div className="text-equine-clay" role="alert" data-testid={`trainer-package-due-credit-error-${purchase.id}`}>{creditError}</div>}
-              <button type="button" disabled={busy || !balanceCurrent} onClick={confirmCredit} className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40" data-testid={`trainer-package-due-credit-submit-${purchase.id}`}>{busy ? "Working…" : "Confirm as account credit"}</button>
+              <button type="button" disabled={busy || !balanceCurrent} onClick={confirmCredit} className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40" data-testid={`trainer-package-due-credit-submit-${purchase.id}`}>{busy ? "Working…" : "Confirm as Account Credit"}</button>
             </>}
             {accountCredit !== "on" && <div role="status" data-testid={`trainer-package-due-credit-unavailable-${purchase.id}`}>
               {accountCredit === "off" ? "Account credit is not available yet. These credits stay held until it is."

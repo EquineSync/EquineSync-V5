@@ -26,16 +26,16 @@ const fill = async () => {
   fireEvent.change(screen.getByLabelText("Date received"), { target: { value: "2026-10-12" } });
   await userEvent.type(screen.getByLabelText("Amount in cents"), "10000");
   await userEvent.type(screen.getByLabelText("Evidence reference"), "Synthetic receipt 100");
-  await userEvent.type(within(screen.getByRole("button", { name: "Record payment" }).closest("form")).getByLabelText("Reason"), "Reviewed synthetic check");
+  await userEvent.type(within(screen.getByRole("button", { name: "Record Payment" }).closest("form")).getByLabelText("Reason"), "Reviewed synthetic check");
   await screen.findByText(/Remaining service amount: 595.00 → 495.00 USD/);
 };
 
 test("payment requires explicit review and sends method and received date with one confirmed command", async () => {
   await show(); await fill();
   expect(mockExecute).not.toHaveBeenCalled();
-  expect(screen.getByRole("button", { name: "Record payment" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Record Payment" })).toBeDisabled();
   await userEvent.click(screen.getByLabelText("I reviewed this amount and its exact supporting record."));
-  await userEvent.click(screen.getByRole("button", { name: "Record payment" }));
+  await userEvent.click(screen.getByRole("button", { name: "Record Payment" }));
   expect(mockExecute).toHaveBeenCalledTimes(1);
   expect(mockExecute).toHaveBeenCalledWith("adjust", expect.objectContaining({ target_id: "invoice", payload: expect.objectContaining({ amount_cents: 10000, payment_method: "check", received_date: "2026-10-12", confirmed: true }) }));
 });
@@ -48,7 +48,7 @@ test("restored input retains evidence fields and clears confirmation; changed in
   expect(screen.getByLabelText("Payment method")).toHaveValue("check");
   expect(screen.getByLabelText("Date received")).toHaveValue("2026-10-12");
   expect(screen.getByLabelText("Amount in cents")).toHaveValue("10000");
-  expect(screen.getByRole("button", { name: "Record payment" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Record Payment" })).toBeDisabled();
   expect(mockExecute).not.toHaveBeenCalled();
 });
 
@@ -56,7 +56,7 @@ test("missing method or received date cannot become a payment even on direct for
   await show(); await fill();
   fireEvent.change(screen.getByLabelText("Date received"), { target: { value: "" } });
   await userEvent.click(screen.getByLabelText("I reviewed this amount and its exact supporting record."));
-  fireEvent.submit(screen.getByRole("button", { name: "Record payment" }).closest("form"));
+  fireEvent.submit(screen.getByRole("button", { name: "Record Payment" }).closest("form"));
   expect(mockExecute).not.toHaveBeenCalled();
   expect(mockSetError).toHaveBeenCalledWith(expect.stringContaining("actual received date"));
 });
