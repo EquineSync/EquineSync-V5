@@ -322,3 +322,11 @@ test("a platform user on an ok privileged session is still sent on to the portal
   expect(screen.queryByTestId("admin-login-reauth")).toBeNull();
   expect(auth.logout).not.toHaveBeenCalled();
 });
+
+// Sitting 15: a password manager fills the box marked "username", as on the main sign-in page. This box was
+// marked "email", and on /admin/portal/login both boxes stayed empty.
+test("the work email box is the username box a password manager fills, as on the main sign-in page", () => {
+  renderAt();
+  expect(screen.getByTestId("admin-login-email")).toHaveAttribute("autocomplete", "username");
+  expect(screen.getByTestId("admin-login-password")).toHaveAttribute("autocomplete", "current-password");
+});
