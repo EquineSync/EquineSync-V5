@@ -101,8 +101,8 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
   const decline = (row) => send(`decline:${row.id}`, { decision: "decline", reason: (draft(row.id).reason || "").trim() }, row, "Declined.");
 
   if (locked || hidden) return null;
-  return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Lesson requests" data-testid="lesson-request-queue">
-    <h2 className="font-display text-2xl mb-2">Lesson requests</h2>
+  return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Lesson Requests" data-testid="lesson-request-queue">
+    <h2 className="font-display text-2xl mb-2">Lesson Requests</h2>
     <p className="text-sm text-equine-inkMuted mb-4">A request isn't booked until you approve it here.</p>
     {notice && <p role={notice.ok ? "status" : "alert"} className={notice.ok ? "mb-3 text-equine-ink" : "mb-3 text-equine-clay font-medium"}>{notice.text}</p>}
     {failed ? <div role="alert">Lesson requests could not be loaded. <button className="underline" type="button" onClick={load}>Try again</button></div>

@@ -10,6 +10,7 @@ change a clinical record.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, Optional
 
@@ -17,6 +18,8 @@ from fastapi import HTTPException
 
 from core import barn_scope
 from core.helpers import new_id
+
+logger = logging.getLogger(__name__)
 
 CORRECTION_WINDOW = timedelta(hours=24)
 CLOCK_SKEW = timedelta(minutes=5)   # a recording time later than this ahead of now is not trusted
@@ -73,6 +76,53 @@ def require_reason(value: Any) -> str:
     if len(reason) > REASON_LIMIT:
         raise HTTPException(422, f"Keep the reason under {REASON_LIMIT} characters.")
     return reason
+
+
+# --- The correction record (FF-43-R004 PR 3f; core/corrections.py) ---------------------------------------------------
+RECORD_KIND = "dose"
+NOT_SAVED = {"code": "dose_correction_not_saved",
+             "message": "The medication record correction wasn't saved. Try again."}
+UNCONFIRMED = {"code": "dose_correction_unconfirmed",
+               "message": "The medication record correction may have been saved. Check the record before you save it "
+                          "again."}
+
+
+def records_on() -> bool:
+    """Whether a correction writes its record: the kind's switch and audit_context both on."""
+    from core import corrections as records
+    return records.kind_enabled(RECORD_KIND)
+
+
+def unsaved_answer(error: Exception):
+    """The answer to a store error from a dose correction's transaction (core.corrections.unsaved_answer)."""
+    from core import corrections as records
+    return records.unsaved_answer(error, not_saved=NOT_SAVED, unconfirmed=UNCONFIRMED, what="dose correction",
+                                  log=logger)
+
+
+def authority(user: Dict[str, Any], *, recorded_by: Any) -> Dict[str, str]:
+    """What allowed a dose correction, as require_corrector checks it, for its correction record (FF-43-R004 PR 3f):
+    barn management by its role, at any time; otherwise the person who recorded it, within the day. Management is
+    named first, as the check reads it."""
+    if barn_scope.is_barn_management(user):
+        return {"kind": "barn_role", "ref": barn_scope.role_of(user)}
+    uid = (user or {}).get("id")
+    if not uid or not isinstance(recorded_by, str) or recorded_by != uid:
+        raise HTTPException(403, NOT_YOURS)   # never names a self that didn't record it
+    return {"kind": "self", "ref": uid}
+
+
+def record_plan(user: Dict[str, Any], existing: Dict[str, Any], entry: Dict[str, Any], authority: Dict[str, str], *,
+                audit_row_id: str, resource_type: str = "medication_administration_log") -> Dict[str, Any]:
+    """The correction record of a dose correction (core/corrections.py, kind ``dose``), built and checked before
+    anything is written: the entry this record's own history keeps (``corrections``), with its fields, their values
+    before and after and its reason, and the backlog audit row that names it (``audit_row_id``). One that can't be
+    completed raises core.corrections.CorrectionRecordInvalid (503), with nothing written."""
+    from core import corrections as records
+    return records.build(kind="dose", target={"resource_type": resource_type, "id": existing["id"],
+                                              "barn_id": existing.get("barn_id")},
+                         fields=list(entry["before"]), before=dict(entry["before"]), after=dict(entry["after"]),
+                         reason={"text": entry["reason"]}, user=user, authority=authority, audit_action_id=audit_row_id)
 
 
 def entry(before: Dict[str, Any], after: Dict[str, Any], user: Dict[str, Any], *, action: str, reason: str,

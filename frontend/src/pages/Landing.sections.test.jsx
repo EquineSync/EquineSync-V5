@@ -48,9 +48,9 @@ test("all ten feature groups are listed with their points", () => {
   });
 });
 
-test("the showcase says its screens are a sample barn, and every capture is described", () => {
+test("the showcase carries no sample barn note, and every capture is described", () => {
   page(<LandingShowcase />);
-  expect(screen.getByTestId("landing-showcase")).toHaveTextContent("showing a sample barn. The people and horses are not real.");
+  expect(screen.getByTestId("landing-showcase")).not.toHaveTextContent(/sample barn|are not real/i);
   const captures = screen.getAllByRole("img");
   expect(captures).toHaveLength(4);
   captures.forEach((img) => expect(img.getAttribute("alt").length).toBeGreaterThan(40));
