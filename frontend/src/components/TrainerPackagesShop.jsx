@@ -14,6 +14,7 @@ import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { describeTerms, purchaseExpiry } from "../lib/packageExpiry";
 import { CreditWalletList, useCreditWallets } from "./AccountCreditWallets";
+import PackageCreditHistory from "./PackageCreditHistory";
 
 export const LESSON_PACKAGE_DESCRIPTION =
   "Buy a block of lesson credits from a trainer in your barn. " +
@@ -153,6 +154,7 @@ export default function TrainerPackagesShop({ className = "", showDescription = 
                   <span className="text-equine-inkMuted">{s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
                   <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>
                 </div>
+                <PackageCreditHistory purchase={s} className="basis-full" testId={`shop-purchase-history-${s.id}`} />
               </div>
             ))}
           </div>
