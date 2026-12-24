@@ -63,6 +63,13 @@ test("a meal held by a care instruction says so and its switch is disabled", asy
   expect(screen.getByTestId("horse-feed-toggle-m-pm")).toHaveAttribute("aria-describedby", "horse-feed-held-m-pm");
 });
 
+test("a held meal with no time to show leaves no gap where the time would be", async () => {
+  const held = { ...view().meals[1], time: null, ration: null, care_assignment_held: true };
+  api.get.mockResolvedValueOnce({ data: view({ meals: [held] }) });
+  render(<MemoryRouter><HorseFeedPanel horseId="h1" /></MemoryRouter>);
+  expect(await screen.findByTestId("horse-feed-meal-m-pm")).toHaveTextContent(/^Evening\s*Held/);
+});
+
 test("a reader also sees that a meal is held", async () => {
   api.get.mockResolvedValueOnce({ data: view({ meals: [{ ...view().meals[1], care_assignment_held: true }] }) });
   render(<MemoryRouter><HorseFeedPanel horseId="h1" /></MemoryRouter>);

@@ -65,7 +65,7 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
           {meals.map((m) => (
             <li key={m.feed_template_id} className="py-3 flex items-center justify-between gap-3" data-testid={`horse-feed-meal-${m.feed_template_id}`}>
               <div className="min-w-0">
-                <div className="text-equine-ivory text-[15px]">{label(m.meal)} <span className="text-equine-silver/60">· {m.time}</span></div>
+                <div className="text-equine-ivory text-[15px]">{label(m.meal)}{m.time ? <span className="text-equine-silver/60"> · {m.time}</span> : null}</div>
                 {m.ration && <div className="text-sm text-equine-silver/80">{m.ration}</div>}
                 {m.instructions && <div className="text-sm text-equine-silver/60">{m.instructions}</div>}
                 {m.care_assignment_held && (
