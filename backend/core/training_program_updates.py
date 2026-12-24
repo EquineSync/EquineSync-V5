@@ -207,9 +207,9 @@ async def update_options(db, user, horse_id: str, day: str | None, cursor: str |
     return page
 
 
-async def preview(db, user, work_id: str) -> Dict[str, Any]:
+async def preview(db, user, work_id: str, *, goals_shown: bool = False) -> Dict[str, Any]:
     row = await _completed(db, user, work_id)
-    shown, _, _ = await _prepare_preview(db, user, row)
+    shown, _, _ = await _prepare_preview(db, user, row, goals_shown)
     return shown
 
 
@@ -227,7 +227,9 @@ async def _current_publication(db, row):
         await cursor.close()
 
 
-async def _prepare_preview(db, user, row):
+async def _prepare_preview(db, user, row, goals_shown: bool = False):
+    """``goals_shown``: the app shows the goal line (R009). An older app never shows it, so what it previews and
+    publishes carries no goals, as before."""
     from core import minor_sender_policy
     te = _te()
     brief = (row.get("completion") or {}).get("brief_update") or {}
@@ -250,7 +252,7 @@ async def _prepare_preview(db, user, row):
         raise te._changed("no_audience", "This update has no eligible in-app readers.")
     enrollment = await _tp()._enrollment(db, user, row["enrollment_id"])
     notice = _notice_mode()
-    goals = await owner_goals(db, row)
+    goals = await owner_goals(db, row) if goals_shown else []
     content = {"work_id": row["id"], "barn_id": row["barn_id"], "text": brief["text"], "date": row["date"],
                "audience": [a["user_id"] for a in audience], "in_app_audience": family, "guardian_ids_by_ward": guardians,
                "decided_at": brief.get("decided_at"), "replaces": (current or {}).get("id")}
@@ -284,9 +286,10 @@ async def publish(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any
     await _completed(db, user, work_id)  # check authority before provisioning the collection
     update_id = _te()._new("tou")
     preview_version = body.get("preview_version")
+    goals_shown = body.get("goals_shown") is True  # R009: only an app that showed the goal line publishes it
 
     async def apply(session):
-        return await _publish_revision(Store(db, session), user, work_id, request_id, preview_version, update_id)
+        return await _publish_revision(Store(db, session), user, work_id, request_id, preview_version, update_id, goals_shown)
 
     try:
         await db[UPDATES].create_index([("barn_id", 1), ("request_id", 1)], unique=True, name="training_owner_updates_once")
@@ -305,7 +308,7 @@ async def publish(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any
             "The owner update publication could not be confirmed. Retry the same preview with the same request ID.")}) from None
 
 
-async def _publish_revision(db, user, work_id, request_id, preview_version, update_id):
+async def _publish_revision(db, user, work_id, request_id, preview_version, update_id, goals_shown=False):
     te = _te()
     row = await _completed(db, user, work_id)
     prior = await db[UPDATES].find_one({"barn_id": row["barn_id"], "request_id": request_id}, {"_id": 0})
@@ -316,7 +319,7 @@ async def _publish_revision(db, user, work_id, request_id, preview_version, upda
         if prior.get("superseded_by") is None and not await _replaced_ids(db, row["barn_id"], [prior]):
             await _mark_published(db, row["barn_id"], work_id, prior, version=row["version"], predecessor_id=predecessor_id)
         return update_view(prior, staff=True)  # an exact replay
-    shown, sender_ok, predecessor = await _prepare_preview(db, user, row)
+    shown, sender_ok, predecessor = await _prepare_preview(db, user, row, goals_shown)
     if preview_version != shown["preview_version"]:
         raise te._changed("preview_changed", "The update or its audience changed since the preview. Preview it again.", shown)
     replaced = shown.get("replaces_update_id")

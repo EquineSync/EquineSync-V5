@@ -203,9 +203,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await updates.update_options(db, user, horse_id, date, cursor)
 
     @router.get("/training-work/{work_id}/owner-update/preview")
-    async def update_preview(work_id: str, user=Depends(get_current_user)):
+    async def update_preview(work_id: str, user=Depends(get_current_user), goals: Optional[Literal["shown"]] = None):
         _on()
-        return await updates.preview(db, user, work_id)
+        # FF-13-R009: goals=shown is sent by an app that shows the goal line; an older app's preview has none
+        return await updates.preview(db, user, work_id, goals_shown=goals == "shown")
 
     @router.post("/training-work/{work_id}/owner-update")
     async def update_publish(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):

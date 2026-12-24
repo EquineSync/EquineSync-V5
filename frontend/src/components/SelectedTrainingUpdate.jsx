@@ -55,7 +55,8 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, openerRef, onS
   const load = useCallback(async config => {
     let data;
     try {
-      ({ data } = await api.get(`${path}/preview`, config));
+      // FF-13-R009: this screen shows the goal line, so the preview and the publication carry it.
+      ({ data } = await api.get(`${path}/preview`, { ...config, params: { ...config?.params, goals: "shown" } }));
     } catch (error) {
       const unavailable = unavailableReason(error);
       if (unavailable) return { unavailable };
@@ -110,7 +111,7 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, openerRef, onS
     onPublicationChange("pending");
     setResult({ kind: "posting", preview });
     try {
-      const { data } = await api.post(path, { request_id: requestId, preview_version: version }, read.requestConfig);
+      const { data } = await api.post(path, { request_id: requestId, preview_version: version, goals_shown: true }, read.requestConfig);
       if (!active()) return;
       if (!matchesPublication(data, work, preview)) throw new Error("Unconfirmed publication");
       setResult({ kind: "published", receipt: data });

@@ -50,6 +50,16 @@ def options(client, row, user="trainer_pu"):
     return client.get(f"/api/training-work/{row['id']}/practice-options", headers=h(user))
 
 
+def shown_preview(client, row):
+    """The preview as the current app asks for it: it shows the goal line."""
+    return client.get(f"/api/training-work/{row['id']}/owner-update/preview?goals=shown", headers=h())
+
+
+def shown_publish(client, row, version, rid="pg-pub"):
+    return client.post(f"/api/training-work/{row['id']}/owner-update", headers=h(),
+                       json={"request_id": rid, "preview_version": version, "goals_shown": True})
+
+
 def ids(links, key="item_id"):
     return sorted(link[key] for link in links)
 
@@ -124,9 +134,9 @@ def test_an_owner_update_shows_the_linked_goals_for_the_horse_as_published(clien
     d.training_plans.insert_one({"id": "plan_h1_b", "barn_id": BARN, "data": {
         "horse_id": "h1", "goal": "  Steady\n  contact ", "trainer_user_id": "trainer_pu"}})
     linked = ok(link(client, done, "pg-1", goals=["plan_h1", "plan_h1_b"]))
-    shown = ok(preview(client, linked))
+    shown = ok(shown_preview(client, linked))
     assert shown["goals"] == ["Lengthen stride", "Steady contact"]
-    published = ok(publish(client, linked, shown["preview_version"]))
+    published = ok(shown_publish(client, linked, shown["preview_version"]))
     assert published["goals"] == shown["goals"]
     [item] = ok(client.get("/api/horses/h1/training-updates", headers=h("owner_pu")))["items"]
     assert item["goals"] == shown["goals"]
@@ -138,26 +148,38 @@ def test_an_owner_update_shows_the_linked_goals_for_the_horse_as_published(clien
 def test_an_archived_plan_is_left_out_and_an_update_without_goals_shows_none(client, done, isolated_app_database):
     linked = ok(link(client, done, "pg-1", goals=["plan_h1"]))
     isolated_app_database.training_plans.update_one({"id": "plan_h1"}, {"$set": {"archived_at": "2026-12-01T00:00:00Z"}})
-    shown = ok(preview(client, linked))
+    shown = ok(shown_preview(client, linked))
     assert shown["goals"] == []
-    assert ok(publish(client, linked, shown["preview_version"]))["goals"] == []
+    assert ok(shown_publish(client, linked, shown["preview_version"]))["goals"] == []
     [item] = ok(client.get("/api/horses/h1/training-updates", headers=h("owner_pu")))["items"]
     assert item["goals"] == []
 
 
 def test_a_goal_change_between_preview_and_publish_asks_for_a_new_preview(client, done, isolated_app_database):
     linked = ok(link(client, done, "pg-1", goals=["plan_h1"]))
-    shown = ok(preview(client, linked))
+    shown = ok(shown_preview(client, linked))
     isolated_app_database.training_plans.update_one({"id": "plan_h1"}, {"$set": {"data.goal": "Lengthen and balance"}})
-    stale = publish(client, linked, shown["preview_version"])
+    stale = shown_publish(client, linked, shown["preview_version"])
     assert stale.status_code == 409 and code(stale) == "preview_changed"
     assert stale.json()["detail"]["current"]["goals"] == ["Lengthen and balance"]
 
 
 def test_practice_links_never_reach_the_owner(client, done, practice):
     linked = ok(link(client, done, "pg-1", goals=["plan_h1"], items=[practice["own"]]))
-    ok(publish(client, linked, ok(preview(client, linked))["preview_version"]))
+    ok(shown_publish(client, linked, ok(shown_preview(client, linked))["preview_version"]))
     for path in ("/api/horses/h1/training-updates", "/api/horses/h1/training-week"):
         answer = client.get(path, headers=h("owner_pu"))
         assert answer.status_code == 200, answer.text
         assert "Item own" not in answer.text and practice["own"]["id"] not in answer.text
+
+
+def test_an_older_app_previews_and_publishes_the_text_without_goals(client, done):
+    """An app that never shows the goal line never publishes one: its preview and publication carry no goals."""
+    linked = ok(link(client, done, "pg-1", goals=["plan_h1"]))
+    old = ok(preview(client, linked))
+    assert old["goals"] == []
+    mixed = shown_publish(client, linked, old["preview_version"])  # a goal line it was never shown is not published
+    assert mixed.status_code == 409 and code(mixed) == "preview_changed"
+    assert ok(publish(client, linked, old["preview_version"]))["goals"] == []
+    [item] = ok(client.get("/api/horses/h1/training-updates", headers=h("owner_pu")))["items"]
+    assert item["goals"] == []
