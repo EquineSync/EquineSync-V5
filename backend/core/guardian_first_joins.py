@@ -459,9 +459,7 @@ async def answer(db, guardian: Mapping[str, Any], wait_id: str, *, agree: bool, 
     live = await _live(db, row)
     if not live:
         raise Refused(410, LAPSED_WORDS)
-    if gid not in await guardians_who_count(db, live[1]):
-        raise Refused(404, NOT_LISTED)
-    lease = await _take_lease(db, row, gid)
+    lease = await _take_lease(db, row, gid)   # whether they still count is read under it (_still_theirs_to_answer)
     now = _now().isoformat()
     try:
         minor = await _still_theirs_to_answer(db, row, gid, agree=agree)
