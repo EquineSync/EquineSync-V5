@@ -12,7 +12,8 @@ const startOf = (lesson) => {
 };
 
 // The rule is shown before anyone confirms. A late cancel uses what the lesson would have used only where the server
-// says so for this lesson (late_cancel_counts, FF-14-R007): only then do the words say so.
+// says so for this lesson (late_cancel_counts, FF-14-R007): only then do the words say so. They name a package credit
+// only where one would be used too (late_cancel_credits).
 export default function LessonCancel({ lesson, requestConfig, onChanged }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -53,7 +54,7 @@ export default function LessonCancel({ lesson, requestConfig, onChanged }) {
     ) : groupPolicy === "direct" ? (
       <p>Within 24 hours of this group lesson, a cancellation is late only if your rider is the last one booked when you cancel.</p>
     ) : <p>Cancelling less than 24 hours before a lesson counts as a late cancel, and the trainer is told.</p>}
-    {!groupPolicy && lesson.late_cancel_counts === true && <p data-testid="lesson-cancel-uses">If this lesson would use a lesson from your agreement or a package credit, a late cancel uses it too. Your trainer can give it back.</p>}
+    {!groupPolicy && lesson.late_cancel_counts === true && <p data-testid="lesson-cancel-uses">If this lesson would use a lesson from your agreement{lesson.late_cancel_credits === true ? " or a package credit" : ""}, a late cancel uses it too. Your trainer can give it back.</p>}
     {!groupPolicy && late && <p className="font-medium" data-testid="lesson-cancel-late">This lesson starts in less than 24 hours, so cancelling it now is a late cancel.</p>}
     <p className="text-sm text-equine-inkMuted">This cancels this lesson only.</p>
     {problem && <p role="alert">{problem}</p>}

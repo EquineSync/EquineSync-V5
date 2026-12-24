@@ -36,12 +36,23 @@ test("a lesson whose late cancel uses nothing never mentions a credit, a charge 
 });
 
 test("FF-14-R007 where a late cancel uses what the lesson would have, the family is told before they confirm", async () => {
-  show(lesson(2, { late_cancel_counts: true }));
+  show(lesson(2, { late_cancel_counts: true, late_cancel_credits: true }));
   await open();
   expect(screen.getByTestId("lesson-cancel-uses")).toHaveTextContent(
     "If this lesson would use a lesson from your agreement or a package credit, a late cancel uses it too. Your trainer can give it back.");
   expect(document.body.textContent).not.toMatch(/charge|fee|refund/i);
   expect(api.post).not.toHaveBeenCalled();
+});
+
+test.each([
+  ["packages are off", {}],
+  ["the credits value isn't true", { late_cancel_credits: "true" }],
+])("FF-14-R007 where only an agreement's lesson is used (%s), a credit isn't mentioned", async (_name, extra) => {
+  show(lesson(2, { late_cancel_counts: true, ...extra }));
+  await open();
+  expect(screen.getByTestId("lesson-cancel-uses")).toHaveTextContent(
+    "If this lesson would use a lesson from your agreement, a late cancel uses it too. Your trainer can give it back.");
+  expect(document.body.textContent).not.toMatch(/credit/i);
 });
 
 test.each([

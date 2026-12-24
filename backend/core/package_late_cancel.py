@@ -113,7 +113,7 @@ async def return_credit(db, user, lesson: Dict[str, Any], *, trainer_id: str, re
                 and item.get("kind") == KIND and item.get("restored") is False]
     if len(matching) != 1:
         raise HTTPException(409, REVIEW)
-    returned = package_expiry.returned_credit(purchase, lesson_id=lesson["id"], at=at)
+    returned = package_expiry.returned_credit(purchase, lesson_id=lesson["id"], at=at, reason="late_cancel_returned")
     restored = int(purchase.get("lesson_credits_remaining") or 0) + (0 if returned else 1)
     expired_after = package_expiry.expired_out(purchase) + (1 if returned else 0)
     if restored + int(purchase.get("refunded_credits") or 0) + expired_after > int(purchase.get("lesson_credits_total") or 0):

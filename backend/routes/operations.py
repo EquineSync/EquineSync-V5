@@ -2231,7 +2231,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         now = _iso(_now_utc())
         note = (body.reason or "")[:500] or None
         not_returnable = {"code": "lesson_allowance_not_returnable", "effect": "not_recorded",
-                          "message": "Nothing to return. Only a lesson cancelled late, with an allowance unit used, can have its unit returned here."}
+                          "message": "Nothing to return. Only a lesson cancelled late, with an allowance unit or a package credit used, "
+                                     "can have it returned here."}
 
         async def recorded(existing, session=None) -> bool:
             """Whether this request is the return already recorded on the lesson (same id, actor and note)."""

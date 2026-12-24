@@ -95,14 +95,18 @@ def test_without_both_switches_a_late_cancel_uses_no_credit(ctx, monkeypatch, fe
     package = ctx.package(credits=2)
     before = purchase(ctx, package)
     late = ctx.lesson(_soon(3))
-    assert "late_cancel_counts" not in family_row(ctx, late)
+    row = family_row(ctx, late)
+    # With counting on and packages off a late cancel still uses an agreement's unit (FF-14-R002): the family is told
+    # that, and nothing about a credit.
+    assert row.get("late_cancel_counts") is (True if features == FAMILY_ON else None) and "late_cancel_credits" not in row
     assert ok(_family_cancel(ctx, late))["late"] is True
     assert purchase(ctx, package) == before and not set(PACKAGE_FIELDS) & set(ctx.stored(late))
 
 
 def test_the_family_is_told_before_a_cancel_that_counts(on):
     lesson = on.lesson(_soon(48))
-    assert family_row(on, lesson)["late_cancel_counts"] is True
+    row = family_row(on, lesson)
+    assert row["late_cancel_counts"] is True and row["late_cancel_credits"] is True
 
 
 def test_a_package_under_review_holds_the_credit_and_the_cancel_still_stands(on):
@@ -116,7 +120,41 @@ def test_a_package_under_review_holds_the_credit_and_the_cancel_still_stands(on)
     assert stored["cancelled"] is True and stored["attendance"] == "late_cancel"
     assert (stored["package_allocation_state"], stored["package_allocation_reason"]) == ("held", "late_cancel_review")
     assert not stored.get("package_credit_event_id") and purchase(c, package) == before
-    refused(give_back(c, late), "lesson_allowance_not_returnable")
+    assert refused(give_back(c, late), "lesson_allowance_not_returnable")["message"] == (
+        "Nothing to return. Only a lesson cancelled late, with an allowance unit or a package credit used, "
+        "can have it returned here.")
+
+
+def test_a_late_cancel_credit_returned_after_expiry_follows_the_terms_and_says_why(on, monkeypatch):
+    """After expiry was applied a returned credit is an expired one: it follows the purchase's terms. It is recorded
+    as a late cancel's return, never as a lesson reopened."""
+    import asyncio
+    import os
+    from datetime import datetime, timedelta, timezone
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import trainer_package_expiry as package_expiry
+    c = on
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",credit_expiry")
+    package = c.package(credits=2)
+    late = c.lesson(_soon(3))
+    ok(_family_cancel(c, late))
+    assert c.stored(late)["package_allocation_state"] == "used"
+    c.db.trainer_package_purchases.update_one({"id": package}, {"$set": {
+        "credit_expires_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+        "credit_expiry": {"expires": True, "expires_after_days": 30, "at_expiry": "forfeit", "refund_form": None,
+                          "terms_version": 1}}})
+
+    async def expire():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await package_expiry.apply_expiry(client[c.db.name], package)
+        finally:
+            client.close()
+    assert asyncio.run(expire())["outcome"] == "forfeited"
+    ok(give_back(c, late))
+    row = purchase(c, package)
+    assert (row["lesson_credits_remaining"], row["forfeited_credits"]) == (0, 2)
+    assert [(e.get("lesson_id"), e["actor"]) for e in row["credit_forfeits"]][1:] == [(late, "late_cancel_returned")]
 
 
 def test_the_trainer_returns_a_late_cancel_credit_once(on):
