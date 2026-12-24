@@ -483,6 +483,12 @@ test("an eligibility answer with no providers list, or a malformed one, offers t
     await screen.findByTestId("owner-provider-services-open-p1");
     expect(screen.getAllByTestId(/^owner-provider-services-open-/).map((b) => b.dataset.testid))
       .toEqual(["owner-provider-services-open-p1", "owner-provider-services-open-p2"]);
+    // Only a list says who would see the name: without one (an older server, which names everyone) nothing is promised.
+    fireEvent.click(screen.getByTestId("owner-provider-services-open-p1"));
+    fireEvent.click(await screen.findByTestId("owner-provider-service-ask-psv_1"));
+    const form = await screen.findByTestId("owner-provider-request-form");
+    if (Array.isArray(providers)) expect(within(form).getByTestId("owner-provider-request-name-hidden")).toBeInTheDocument();
+    else expect(within(form).queryByTestId("owner-provider-request-name-hidden")).toBeNull();
     unmount();
   }
 });

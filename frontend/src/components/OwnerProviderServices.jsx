@@ -30,6 +30,9 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
   const [requests, setRequests] = useState(null);   // null: not shown (off, refused, or not answered yet)
   const [eligible, setEligible] = useState(false);  // the request route's checks admit this person for this horse
   const [granted, setGranted] = useState([]);       // the providers with a current grant on it, from the same read
+  // Whether that read carried a providers list at all: an older server sends none, and names everyone who asks, so the
+  // form says nothing about names then.
+  const [told, setTold] = useState(false);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(null);           // the provider whose menu is open
   const [menu, setMenu] = useState(null);           // the open provider's menu: { data } or { error }
@@ -96,9 +99,14 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
     const current = capture();
     setEligible(false);
     setGranted([]);
+    setTold(false);
     try {
       const { data } = await api.get(ELIGIBILITY, { ...requestConfig, params: { horse_id: horseId } });
-      if (current()) { setEligible(data?.may_request === true); setGranted(grantedFrom(data)); }
+      if (current()) {
+        setEligible(data?.may_request === true);
+        setGranted(grantedFrom(data));
+        setTold(Array.isArray(data?.providers));
+      }
     } catch {
       // a refusal or no answer: the form stays hidden
     }
@@ -304,7 +312,7 @@ export default function OwnerProviderServices({ horseId, providers = [] }) {
                 <div className="text-sm text-equine-ivory break-words">
                   {choice === CUSTOM ? `A custom request to ${providerName}` : `Ask ${providerName} for ${chosen.name}`}
                 </div>
-                {!nameShown(open) && (
+                {told && !nameShown(open) && (
                   <p className="text-sm text-equine-inkMuted" data-testid="owner-provider-request-name-hidden">{NAME_HIDDEN}</p>
                 )}
                 <fieldset disabled={sending} className="space-y-2">

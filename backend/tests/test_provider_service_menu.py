@@ -834,24 +834,61 @@ def test_without_a_current_grant_that_shows_the_owner_the_provider_is_not_told_w
 
 
 def test_what_the_provider_is_told_follows_the_grant_as_it_is_now(client, isolated_app_database, enabled):
+    """Sent while a grant showed the owner: named only while one still does."""
     db = seed(isolated_app_database)
-    held = grant(db, VET, **HIDES_OWNER)
+    held = grant(db, VET)
     rid = ask(client, custom_title="Teeth").json()["id"]
-    assert seen_by_provider(client, rid)[0]["requester_name"] is None
-    db.horse_access_grants.update_one(held, {"$set": {"redactions": []}})
     assert seen_by_provider(client, rid)[0]["requester_name"] == OWNER.title()
-    db.horse_access_grants.update_one(held, {"$set": {"status": "revoked"}})
-    assert seen_by_provider(client, rid)[0]["requester_name"] is None
+    for change, named in (({"redactions": ["owner_identity"]}, False), ({"redactions": []}, True),
+                          ({"barn_id": "psm-elsewhere"}, False), ({"barn_id": BARN}, True),
+                          ({"status": "revoked"}, False)):
+        db.horse_access_grants.update_one(held, {"$set": change})
+        assert (seen_by_provider(client, rid)[0]["requester_name"] == OWNER.title()) is named, change
+
+
+def test_a_request_sent_while_the_owner_was_hidden_never_names_who_asked(client, isolated_app_database, enabled):
+    """The owner's form said the provider wouldn't see their name (request_eligibility's shows_name), so a grant that
+    later shows the owner doesn't name them on that request. One sent after it does. A provider with no grant on the
+    horse (a visit only) is told the same as a hidden one."""
+    db = seed_people(seed(isolated_app_database))
+    held = grant(db, VET, **HIDES_OWNER)
+    hidden = ask(client, custom_title="Teeth").json()["id"]
+    no_grant = ask(client, provider=VET2, custom_title="Teeth").json()["id"]
+    db.horse_access_grants.update_one(held, {"$set": {"redactions": []}})
+    grant(db, VET2)
+    after = ask(client, custom_title="Shoes").json()["id"]
+    assert seen_by_provider(client, hidden)[0]["requester_name"] is None
+    assert seen_by_provider(client, no_grant, VET2)[0]["requester_name"] is None
+    assert seen_by_provider(client, after)[0]["requester_name"] == OWNER.title()
+    # What was decided is kept with the request, and never served to anyone.
+    stored = {r["id"]: r["requester_named"] for r in db.provider_service_requests.find({}, {"_id": 0})}
+    assert stored == {hidden: False, no_grant: False, after: True}
+    for text in (client.get(PROVIDER_LIST, headers=h(VET)).text, client.get(MINE, headers=h(OWNER)).text,
+                 decide(client, after).text):
+        assert "requester_named" not in text
+
+
+def test_a_grant_on_another_horse_names_nobody(client, isolated_app_database, enabled):
+    """A grant counts only on the horse the request is about, when it is sent and when it is read."""
+    db = seed_people(seed(isolated_app_database))
+    grant(db, VET)                                  # Bella only
+    sent_without = ask_for_kid(client).json()["id"]  # about Pony
+    grant(db, VET, "psm-h-kid")
+    read_without = ask_for_kid(client, custom_title="Shoes").json()["id"]
+    assert seen_by_provider(client, sent_without)[0]["requester_name"] is None
+    assert seen_by_provider(client, read_without)[0]["requester_name"] == PARENT.title()
+    db.horse_access_grants.update_one({"id": f"g-{VET}-psm-h-kid"}, {"$set": {"status": "revoked"}})
+    assert seen_by_provider(client, read_without)[0]["requester_name"] is None
 
 
 def test_a_grant_from_the_next_owner_does_not_name_the_last_one(client, isolated_app_database, enabled):
     """A grant shows who owns the horse now. Someone who asked and then sold it is not who it shows."""
     db = seed_people(seed(isolated_app_database))
+    for horse in ("psm-h1", "psm-h-kid"):
+        grant(db, VET, horse)
     rid, kids = ask(client, custom_title="Teeth").json()["id"], ask_for_kid(client).json()["id"]
     assert decide(client, kids).status_code == 200   # answered, so it stays after the sale
     db.horses.update_many({}, {"$set": {"owner_id": OUTSIDER}})
-    for horse in ("psm-h1", "psm-h-kid"):
-        grant(db, VET, horse)
 
     def names():
         return [seen_by_provider(client, one)[0]["requester_name"] for one in (rid, kids)]

@@ -388,6 +388,15 @@ async def request_service(db, user, provider_user_id: str, body: Dict[str, Any])
     if await db[REQUESTS].count_documents(waiting) >= MAX_OPEN_REQUESTS:
         raise HTTPException(409, f"You have {MAX_OPEN_REQUESTS} requests waiting with this provider; "
                                  "withdraw one or wait for a decision.")
+    # G-068: whether the provider is told who asked is settled now, as the owner's form said it (request_eligibility's
+    # shows_name). A request sent while no grant showed them the owner never names who asked, whatever grant follows.
+    from core import horse_granted_providers as granted   # at call time: test harnesses stub core modules
+    try:
+        held = await granted.granted_provider(db, horse, provider["id"])
+        named = bool(held) and granted.shows_owner(held[1])
+    except Exception:
+        logging.getLogger(__name__).exception("Could not read a provider's grants; the request names nobody")
+        named = False
     ts = _now()
     row = {"id": f"psr_{uuid.uuid4().hex[:24]}", "provider_user_id": provider["id"],
            "provider_name": provider.get("full_name"), "service_id": service_id or None, "service": snapshot,
@@ -395,6 +404,7 @@ async def request_service(db, user, provider_user_id: str, body: Dict[str, Any])
            "barn_id": horse.get("barn_id"), "requester_user_id": uid, "requester_name": user.get("full_name"),
            # Who asked is above; whose horse it is, when that is a minor the requester is guardian of, is here.
            "requested_through": THROUGH_GUARDIAN if wards else None, "on_behalf_of_user_ids": wards or None,
+           "requester_named": named,
            "details": details, "status": OPEN, "decision": None, "operation_id": operation_id, "revision": 1,
            "created_at": ts, "updated_at": ts}
     await ensure_indexes(db)
@@ -439,10 +449,12 @@ def _request_view(row: Dict[str, Any], *, hidden: Tuple[str, ...] = ()) -> Dict[
 
 async def for_provider(db, provider: Dict[str, Any], rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The requests as the provider they were sent to reads them: never the barn, nor anyone's account id.
-    ``requester_name`` is served only while a grant they hold on the horse now shows them who owns it, and the person
-    who asked (or a minor they asked for) is an owner of it now. Otherwise it is None, whatever the reason, so the
-    answer never says which: the owner is hidden, the grant ended, a guardian asked, the horse was sold. When the
-    grants can't be read nobody is named, and the requests are still served."""
+    ``requester_name`` is served only for a request sent while a grant showed them the owner (``requester_named``; a
+    request stored before that field reads as sent so), while a grant they hold on the horse now shows them who owns
+    it, and while the person who asked, or the minor a guardian asked for, owns it. A guardian is named by their own
+    name. Otherwise it is None, whatever the reason, so the answer never says which: the owner was or is hidden, the
+    grant ended, the horse was sold. When the grants can't be read nobody is named, and the requests are still
+    served."""
     from core import horse_granted_providers as granted   # at call time: test harnesses stub core modules
     from core import horse_ledger_grants as hlg
     horses: Dict[Any, Dict[str, Any]] = {}
@@ -457,7 +469,7 @@ async def for_provider(db, provider: Dict[str, Any], rows: List[Dict[str, Any]])
 
     def named(row: Dict[str, Any]) -> bool:
         asked_for = [row.get("requester_user_id"), *(row.get("on_behalf_of_user_ids") or [])]
-        return granted.shows_owner(grants.get(row.get("horse_id"))) \
+        return row.get("requester_named") is not False and granted.shows_owner(grants.get(row.get("horse_id"))) \
             and any(_owns({"id": uid}, horses[row["horse_id"]]) for uid in asked_for)
     return [{**_request_view(row, hidden=("barn_id", "requester_user_id")),
              "requester_name": row.get("requester_name") if named(row) else None} for row in rows]
