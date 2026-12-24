@@ -44,7 +44,7 @@ function BarnAccessPage() {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [creationReceipts, setCreationReceipts] = useState([]);
-  const editor = useCareEditor({name:"barn_join",subjectId:user?.id,enabled:access?.can_request_to_join===true||(access?.requests||[]).some(r=>r.status==="pending"),form:{query,message},setForm:saved=>{setQuery(saved.query||"");setMessage(saved.message||"");},label:"Join a facility",onSuccess:()=>reread(),onLock:()=>{setAccess(null);setResults(null);setCreationReceipts([]);}});
+  const editor = useCareEditor({name:"barn_join",subjectId:user?.id,enabled:access?.can_request_to_join===true||(access?.requests||[]).some(r=>r.status==="pending"),form:{query,message},setForm:saved=>{setQuery(saved.query||"");setMessage(saved.message||"");},label:"Join a facility",holdsInput:saved=>Boolean(saved.query?.trim()||saved.message?.trim()),onSuccess:(_result,action)=>{if(action==="request"){setResults(null);setQuery("");setMessage("");}return reread();},onLock:()=>{setAccess(null);setResults(null);setCreationReceipts([]);}});
   const read=editor.read;
   const creation = useBarnCreation({form:{name,kind},setForm:saved=>{setName(saved.name||"");setKind(saved.kind||"boarding");},enabled:access?.can_create_barn===true,onRefused:()=>refused(),onAccepted:async()=>{toast.success("Barn creation confirmed; original private input retained");if(typeof refreshMe==="function")await refreshMe();navigate(SETUP_ROUTE);}});
 
@@ -79,11 +79,11 @@ function BarnAccessPage() {
     catch (err) { if (generation === searchGeneration.current) fail(err, "Could not search"); }
   };
   const ask = async (barn) => {
-    try { if (!await editor.execute("request", { barn_id: barn.id, message: message.trim() || null })) return; toast.success(`Request sent to ${barn.name}`); setResults(null); setQuery(""); setMessage(""); reread(); }
+    try { if (!await editor.execute("request", { barn_id: barn.id, message: message.trim() || null })) return; toast.success(`Request sent to ${barn.name}`); }
     catch (err) { fail(err, "Could not send the request"); }
   };
   const withdraw = async (req) => {
-    try { if (!await editor.execute("withdraw", { request_id: req.id })) return; reread(); }
+    try { await editor.execute("withdraw", { request_id: req.id }); }
     catch (err) { fail(err, "Could not withdraw"); }
   };
 

@@ -313,15 +313,16 @@ def test_the_step_up_comes_before_any_read_and_the_route_is_classified():
 
 # ------------------------------------------------------------------ moving someone to adult: their 18th birthday
 
-def test_switch_off_a_correction_to_adult_ends_guardian_access_as_turning_18_does(on):
+def test_switch_off_a_correction_to_adult_keeps_guardian_access_as_turning_18_does(on):
+    """21 December 2026 (#1672): turning 18 ends no guardian link, so neither does a correction to 18 or over."""
     async def check(db):
         await _seed(db)
         resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
         assert resp.status_code == 200, resp.text
         link = await db.guardian_links.find_one({"id": "gl-1"})
-        assert (link["status"], link["revoked_reason"]) == ("revoked", "minor_reached_18")
+        assert link["status"] == "active" and "revoked_reason" not in link
         assert (await db.student_profiles.find_one({"id": "stu-1"}))["minor_status"] == "adult"
-        assert resp.json()["adulthood"] == [{"student_profile_id": "stu-1", "guardian_links_ended": 1}]
+        assert resp.json()["adulthood"] == [{"student_profile_id": "stu-1", "guardian_links_ended": 0}]
     run_db(check)
 
 
@@ -334,12 +335,13 @@ def test_with_the_adulthood_transition_on_a_correction_completes_it_today(monkey
         assert resp.status_code == 200, resp.text
         case = await db.adulthood_transitions.find_one({"student_profile_id": "stu-1"}, {"_id": 0})
         assert (case["status"], case["adult_on"]) == ("completed", "2026-11-09")
-        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "revoked"
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
         assert (await db.users.find_one({"id": "kid-1"}))["minor_status"] == "adult"
     run_db(check)
 
 
-def test_with_the_adulthood_transition_on_a_guardians_choice_to_continue_is_honoured(monkeypatch):
+def test_with_the_adulthood_transition_on_a_guardians_stored_choice_changes_nothing(monkeypatch):
+    """A choice to continue stored before 21 December 2026 isn't needed: the link stays as it is (#1672)."""
     monkeypatch.setenv("IDENTITY_FEATURES", "birthdate_required, adulthood_transition")
 
     async def check(db):
@@ -352,7 +354,7 @@ def test_with_the_adulthood_transition_on_a_guardians_choice_to_continue_is_hono
         assert resp.status_code == 200, resp.text
         case = await db.adulthood_transitions.find_one({"id": "adt_1"}, {"_id": 0})
         assert case["status"] == "completed" and any(h.get("action") == "brought_forward" for h in case["history"])
-        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "continuing"
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
     run_db(check)
 
 
@@ -452,12 +454,12 @@ def test_support_may_correct_its_own_correction_again(monkeypatch, features):
     run_db(check)
 
 
-def test_a_guardian_is_told_their_access_ends_when_the_rider_is_moved_to_adult(on):
+def test_a_guardian_is_told_messages_no_longer_copy_them_when_the_rider_is_moved_to_adult(on):
     async def check(db):
         await _seed(db)
         await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
         notice = await db.notifications.find_one({"user_id": "par-1"}, {"_id": 0})
-        assert "guardian access ends as it does at 18" in notice["summary"]
+        assert "so messages to them no longer copy you. Your guardian access doesn't end at 18." in notice["summary"]
     run_db(check)
 
 
@@ -621,7 +623,7 @@ def test_a_step_that_did_not_end_a_link_never_says_access_ends(on, monkeypatch, 
         resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
         assert resp.status_code == 200, resp.text
         [n] = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(5)
-        assert "ends as it does at 18" not in n["summary"], n["summary"]
+        assert "no longer copy you" not in n["summary"], n["summary"]
     run_db(check)
 
 
