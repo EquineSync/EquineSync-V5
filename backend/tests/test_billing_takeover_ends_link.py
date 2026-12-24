@@ -183,6 +183,27 @@ def test_a_link_at_another_barn_is_asked_about_that_barns_billing(world):
     assert world.guardian_links.find_one({"id": "gl_bt_mum_south"})["status"] == "active"   # nothing taken over there
 
 
+def test_a_write_that_fails_before_the_link_ends_leaves_it_active_for_the_next_try(world, monkeypatch):
+    """The consents and the horse's fields change first, the link last: a failure part-way leaves the link active, so
+    the next settle (the hook's retry, or the sweep) finds it and finishes."""
+    responsibility(world)
+    collection = motor.motor_asyncio.AsyncIOMotorCollection
+    real = collection.update_many
+
+    async def failing(self, *args, **kwargs):
+        if self.name == "guardian_workflow_consents":
+            raise ConnectionError("consent write failed")
+        return await real(self, *args, **kwargs)
+
+    monkeypatch.setattr(collection, "update_many", failing)
+    with pytest.raises(ConnectionError):
+        _settle(world)
+    assert _link(world, MUM)["status"] == _link(world, DAD)["status"] == "active"
+    monkeypatch.setattr(collection, "update_many", real)
+    assert sorted(_settle(world)["ended"]) == sorted(LINKS.values())
+    assert _consent(world, MUM) == _consent(world, DAD) == "revoked"
+
+
 def test_settling_again_changes_nothing_and_tells_nobody_twice(world):
     responsibility(world)
     _settle(world)
