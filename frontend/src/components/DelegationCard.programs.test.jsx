@@ -40,7 +40,8 @@ test("the delegate's own live delegation naming training:write links to Training
 test.each([
   ["a lapsed delegation", row({ live: false, ends_at: "2026-12-02" }), delegate()],
   ["a revoked delegation", row({ live: false, status: "revoked", revoke_reason: "Back from the show" }), delegate()],
-  ["a delegation without training:write", row({ capabilities: ["incident:resolve"] }), delegate({ delegated_capabilities: ["incident:resolve"] })],
+  // The session holds training:write from another delegation: this row still isn't the way in.
+  ["a delegation without training:write", row({ capabilities: ["incident:resolve"] }), delegate()],
   ["someone else's delegation", row({ to_user_id: "groom-2", to_name: "Gia Groom" }), delegate()],
   ["a session that doesn't hold training:write yet", row(), delegate({ delegated_capabilities: [] })],
 ])("no Training Programs link on %s", async (_, delegation, user) => {
