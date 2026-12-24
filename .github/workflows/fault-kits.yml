@@ -12,12 +12,14 @@ name: Fault kits
 # ends after the first job.
 #
 # Jobs:
-#   plan     checks the kit against its head (the kit commit's only parent; every anchor there exactly once)
-#            and splits the faults into jobs, one runner (pytest or Jest) a job. It records the engine: the
-#            sha256 of this run's fault-kits.yml, fault_kits.py and fault_kit_probe.py, each "same as main" or
-#            "DIFFERENT" against main's copy, since a push runs the pusher's own copies.
-#   clean    the clean run of the named files, then the controls; it stops at the first wrong one, and then no
-#            fault runs.
+#   plan     checks the counting rules against recorded calls (count() self-check), checks the kit against its
+#            head (the kit commit's only parent; every anchor there exactly once) and splits the faults into
+#            jobs, one runner (pytest or Jest) a job. It records the engine: the sha256 of this run's
+#            fault-kits.yml, fault_kits.py and fault_kit_probe.py, each "same as main" or "DIFFERENT" against
+#            main's copy, since a push runs the pusher's own copies. Once the three are on main, an engine that
+#            differs makes the run INVALID; before that, the summary says "Engine: not on main yet".
+#   clean    the probe self-test (when the kit has server tests), the clean run of the named files, then the
+#            controls; it stops at the first wrong one, and then no fault runs.
 #   faults   a matrix: each job checks out the head clean, with its own MongoDB replica set when it runs server
 #            tests, runs each named test alone on the clean tree, then plants one fault at a time and runs the
 #            named test alone.

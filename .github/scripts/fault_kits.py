@@ -29,15 +29,22 @@ is run, alone; the original bytes are written back after each call.
   survived        the named test passed with the fault planted.
   invalid         no verdict: the named test did not pass alone on the clean tree, the call ran no test or several,
                   an error in collection, setup or teardown, a skip, an import, syntax or name error (never a
-                  catch, even when JUnit records it as a <failure>), a time limit. The clean job's probe self-test
-                  (SELFTEST) shows this on every run that has server tests.
+                  catch, even when JUnit records it as a <failure>), a time limit. Every name error (pytest's
+                  NameError, Jest's ReferenceError) is never a catch, wherever it is raised: the fault broke a
+                  name, not a behaviour, and the row says the fault needs rewriting as a change in behaviour. The
+                  clean job's probe self-test (SELFTEST) shows this on every run that has server tests.
 Each row also keeps the Mac 2 kit's own verdict (caught, passed, not run, never or other, and for a catch the
 first line's kind), read as kit.py reads it, so a run here compares with a run there row by row. A control is
 compared with that raw verdict, as the request-folder runner compares it.
 
+The plan checks the counting rules before it reads the kit: count_selfcheck() reads and counts every recorded call
+in COUNT_SELFCHECK, and a wrong verdict stops the kit.
+
 The plan records the engine that scores the kit: the sha256 of this run's copies of ENGINE, each marked "same as
 main" or "DIFFERENT" against main's copy (a file missing on main is DIFFERENT). A push runs the pusher's own
-copies, so the result says which ran.
+copies, so the result says which ran, and engine_gate() decides what that means: with all three files on main, a
+run whose engine differs is INVALID; with none on main, the headline says "Engine: not on main yet" and the result
+counts only by review against the request-folder runner; with only some on main, the run is INVALID.
 """
 from __future__ import annotations
 
@@ -72,7 +79,9 @@ SHA = re.compile(r"^[0-9a-f]{40}$")
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 PY_NEVER = re.compile(r"^(ImportError|ModuleNotFoundError|SyntaxError|IndentationError|TabError|NameError|UnboundLocalError)\b")
-JS_NEVER = re.compile(r"Cannot find module|SyntaxError|ReferenceError|is not defined")
+PY_NAME = ("NameError", "UnboundLocalError")
+JS_NEVER_IMPORT = re.compile(r"Cannot find module|SyntaxError")
+JS_NEVER_NAME = re.compile(r"ReferenceError|is not defined")
 JS_ASSERT = re.compile(r"^(Error: expect\(|TestingLibraryElementError|Error: Unable to find|Error: Found multiple)")
 JS_FRAME = re.compile(r"\bat (?:[^\n(]*\()?([^()\s]+):(\d+):\d+\)?")
 JS_HELPER = re.compile(r"(\.test\.|\.spec\.|__tests__/|test-?utils|testUtils|setupTests)")
@@ -231,7 +240,7 @@ def sha256(path):
 
 
 def engine(root, main):
-    """This run's copies of ENGINE (under root), each with its sha256 and "same as main" or "DIFFERENT"."""
+    """This run's copies of ENGINE (under root), each with its sha256 and "same as main" or "DIFFERENT", and the state."""
     files = []
     for path in ENGINE:
         mine = sha256(root / path)
@@ -239,20 +248,53 @@ def engine(root, main):
         files.append({"path": path, "sha256": mine, "main_sha256": theirs,
                       "against_main": "same as main" if mine and mine == theirs else "DIFFERENT"})
     main_commit = git(main, "rev-parse", "HEAD", check=False) if main and (main / ".git").exists() else ""
-    return {"same_as_main": all(f["against_main"] == "same as main" for f in files),
-            "main_commit": main_commit, "files": files}
+    info = {"same_as_main": all(f["against_main"] == "same as main" for f in files), "main_commit": main_commit, "files": files}
+    info["state"], info["problem"] = engine_gate(info)
+    return info
+
+
+def engine_gate(info):
+    """(state, problem) for the engine that scored a run. A problem makes the run INVALID and is its first problem.
+      same as main       all three files are on main, each the same: the result counts.
+      not on main yet    none of the three is on main (every run before the workflow lands): the result counts only
+                         by review against the request-folder runner.
+      DIFFERENT from main  all three are on main and one or more differs: INVALID.
+      partly on main     some are on main but not all: INVALID."""
+    files = (info or {}).get("files") or []
+    if len(files) != len(ENGINE):
+        return "not recorded", "engine: not recorded, so the run cannot say which engine scored it"
+    name = lambda f: f["path"].rsplit("/", 1)[-1]
+    absent = [name(f) for f in files if f["main_sha256"] is None]
+    if len(absent) == len(files):
+        return "not on main yet", ""
+    if absent:
+        return "partly on main", ("engine: only partly on main (not on main: %s), so this run was not scored by the "
+                                  "engine on main" % ", ".join(absent))
+    differ = [name(f) for f in files if f["against_main"] != "same as main"]
+    if differ:
+        return "DIFFERENT from main", ("engine: DIFFERENT from main (%s); a result counts only with an engine that is the "
+                                       "same as main's" % ", ".join(differ))
+    return "same as main", ""
 
 
 def engine_lines(info):
     """The engine line, then a table of the three files."""
-    if not info:
-        return ["Engine: not recorded."]
-    if info["same_as_main"]:
-        first = "Engine: same as main"
+    state, problem = engine_gate(info)
+    if state == "not recorded":
+        return ["Engine: not recorded; the run is INVALID."]
+    at = " (main at `%s`)" % info["main_commit"] if info.get("main_commit") else ""
+    name = lambda f: f["path"].rsplit("/", 1)[-1]
+    if state == "same as main":
+        first = "Engine: same as main%s." % at
+    elif state == "not on main yet":
+        first = ("Engine: not on main yet%s. None of the three files is on main, so this result counts only by review "
+                 "against the request-folder runner." % at)
+    elif state == "partly on main":
+        first = "Engine: only partly on main (not on main: %s)%s; the run is INVALID, as no engine on main scored it." % (
+            ", ".join(name(f) for f in info["files"] if f["main_sha256"] is None), at)
     else:
-        names = [f["path"].rsplit("/", 1)[-1] for f in info["files"] if f["against_main"] != "same as main"]
-        first = "Engine: DIFFERENT from main (%s); a result counts only with an engine that is the same as main's" % ", ".join(names)
-    first += " (main at `%s`)." % info["main_commit"] if info.get("main_commit") else "."
+        first = ("Engine: DIFFERENT from main (%s)%s; the run is INVALID, as a result counts only with an engine that is "
+                 "the same as main's." % (", ".join(name(f) for f in info["files"] if f["against_main"] != "same as main"), at))
     lines = [first, "", "| Engine file | sha256 in this run | Against main |", "|---|---|---|"]
     for f in info["files"]:
         against = f["against_main"]
@@ -319,6 +361,11 @@ def plan(args):
                 problems.append("the kit commit changes files a kit may not: %s" % ", ".join(other[:5]))
         if not problems:
             problems = check_kit(kit, lambda path: show(tree, head, path))
+        # The counting rules first: a kit is scored only by a count() that gives every recorded read its verdict.
+        checked, cases = count_selfcheck()
+        result["count_selfcheck"] = {"status": "passed" if checked else "failed", "cases": cases}
+        problems = ["count() self-check: %s gave %s, not %s: %s" % (c["case"], c["got"], c["want"], c["why"])
+                    for c in cases if not c["passed"]] + problems
         result["problems"] = problems
         if problems:
             lines.append("**The kit is not valid**; nothing was run:")
@@ -338,6 +385,7 @@ def plan(args):
             lines.append("Kit at head `%s`: %d controls and %d faults in %d jobs (%s)." % (
                 head, len(kit.get("controls", [])), len(kit["faults"]), len(chunks),
                 ", ".join("%d %s" % (len(ids), r) for r, ids in chunks)))
+            lines += ["", selfcheck_line(result["count_selfcheck"])]
             shutil.copy(kit_file, out / "faults.json")
         tools = Path(__file__).resolve().parent
         for name in TOOLS:
@@ -362,8 +410,10 @@ def plan(args):
 def js_kind(messages):
     text = ANSI.sub("", "\n".join(messages)).strip()
     lines = text.splitlines() or [""]
-    if JS_NEVER.search("\n".join(lines[:6])):
-        return "import/syntax/name", lines[0]
+    if JS_NEVER_IMPORT.search("\n".join(lines[:6])):
+        return "import or syntax", lines[0]
+    if JS_NEVER_NAME.search("\n".join(lines[:6])):
+        return "name", lines[0]
     if JS_ASSERT.search(lines[0]) or "expect(" in lines[0]:
         return "assertion", lines[0]
     if "Exceeded timeout" in lines[0] or "Timed out" in lines[0]:
@@ -406,8 +456,8 @@ def read_jest(code, data, test):
     if code == 1 and mine[0]["status"] == "failed":
         messages = mine[0].get("failureMessages") or []
         kind, first = js_kind(messages)
-        if kind == "import/syntax/name":
-            return {"raw": "never", "words": first}
+        if kind in ("import or syntax", "name"):
+            return {"raw": "never", "never": kind, "words": first}
         frames = js_frames(messages)
         return {"raw": "caught", "kind": kind, "words": first, "where": frames[0] if frames else "", "frames": frames}
     return {"raw": "other", "words": "exit %s with the named test %s" % (code, mine[0]["status"])}
@@ -434,8 +484,9 @@ def read_pytest(code, junit, test, probe):
         return {"raw": "passed", "words": ""}
     if code == 1 and failure is not None:
         first = ((failure.get("message") or "").strip().splitlines() or [""])[0]
-        if PY_NEVER.match(first):
-            return {"raw": "never", "words": first}
+        never = PY_NEVER.match(first)
+        if never:
+            return {"raw": "never", "never": "name" if never.group(1) in PY_NAME else "import or syntax", "words": first}
         kind = "assertion" if first.startswith(("assert", "AssertionError", "Failed:")) else "thrown " + re.split(r"[:(]", first)[0]
         try:
             records = json.loads(Path(probe).read_text(encoding="utf-8"))
@@ -446,14 +497,24 @@ def read_pytest(code, junit, test, probe):
     return {"raw": "other", "words": "exit %s, failure %s" % (code, failure is not None)}
 
 
+def never_why(kind, words):
+    """Why an import, syntax or name error is never a catch. A name error (pytest's NameError, Jest's ReferenceError),
+    wherever it is raised, means the fault broke a name, not a behaviour: the fault itself needs rewriting."""
+    if kind == "name":
+        return ("never a catch: the fault ends in a name error, so it broke a name, not a behaviour; the fault needs "
+                "rewriting as a change in behaviour: %s" % words)
+    return "never a catch: an import or syntax error: %s" % words
+
+
 def count(read, test):
     """(verdict, rule, why) by the rules, from one call's reading."""
     raw, words = read["raw"], one(read.get("words", ""))[:240]
     if raw == "passed":
         return "survived", "", "the named test passed with the fault planted"
+    if raw == "never":
+        return "invalid", "", never_why(read.get("never", ""), words)
     if raw != "caught":
-        return "invalid", "", {"not run": "not run: ", "never": "an import, syntax or name error: ",
-                               "other": "no verdict: "}[raw] + words
+        return "invalid", "", {"not run": "not run: ", "other": "no verdict: "}[raw] + words
     if test["runner"] == "jest":
         # where: the innermost frame under frontend/src, as src/...:line, or "" when the stack has none.
         where, frames = read.get("where", ""), read.get("frames") or []
@@ -477,7 +538,8 @@ def count(read, test):
     if not rec or rec.get("probe_error"):
         return "invalid", "", "no record of how the named test failed (%s)" % ((rec or {}).get("probe_error") or "probe wrote nothing")
     if rec["never"]:
-        return "invalid", "", "an import, syntax or name error: %s at %s" % (rec["type"], rec["raised_at"])
+        return "invalid", "", never_why("name" if rec.get("never_kind") == "NameError" else "", "%s at %s: %s" % (
+            rec["type"], rec["raised_at"], one(rec.get("message", ""))[:160]))
     if rec["own_assert"]:
         return "caught", "F13", "%s at %s: %s" % (rec["type"].rsplit(".", 1)[-1], rec["repo_frame"], one(rec["message"])[:200])
     if rec["assertion"] and rec["in_test_code"]:
@@ -492,6 +554,126 @@ def count(read, test):
     return "not counted", "FQ3", "%s escaped from %s, called at %s; no assert of the test's own failed: %s" % (
         what, rec["repo_frame"] or rec["raised_at"], rec.get("test_line") or "a line outside the test's file",
         one(rec["message"])[:160])
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The count() self-check: recorded reads, in the shapes a Jest call's JSON and a pytest call's JUnit file and probe
+# record take, each read by read_jest or read_pytest and counted. The plan stops the kit if one gets the wrong verdict,
+# so the rules hold when the code changes, including the paths no real kit has produced yet.
+
+_SRC = "/home/runner/work/repo/repo/frontend/"
+_JEST_TEST = {"runner": "jest", "file": "src/pages/Kit.test.jsx", "name": "a kit row"}
+_PY_TEST = {"runner": "pytest", "file": "backend/tests/test_kit.py", "name": "test_kit_row"}
+
+
+def _probe(**fields):
+    """A probe record as fault_kit_probe.py writes it for the call phase of _PY_TEST."""
+    record = {"nodeid": "backend/tests/test_kit.py::test_kit_row", "when": "call", "assertion": False, "never": False,
+              "never_kind": "", "refusal": False, "skip": False, "app_frame": "", "in_test_code": True,
+              "own_assert": False, "message": ""}
+    record.update(fields)
+    return record
+
+
+# (case, runner, recorded call, (verdict, rule), text the row must give). A Jest call is its failureMessages; a
+# pytest call is the JUnit failure message and the probe's record.
+COUNT_SELFCHECK = [
+    ("Jest: an assertion in the test's own file", "jest",
+     ["Error: expect(received).toBeNull()\n\nReceived: <button>Return Unit</button>\n    at " + _SRC +
+      "src/pages/Kit.test.jsx:213:60\n    at runNextTicks (node:internal/process/task_queues:65:5)"],
+     ("caught", "F13"), "src/pages/Kit.test.jsx:213"),
+    ("Jest: a helper's assertion", "jest",
+     ["Error: expect(element).toHaveTextContent()\n\nExpected element to have text content:\n  2\n    at expectRow (" + _SRC +
+      "src/test-utils/rows.js:12:3)\n    at Object.<anonymous> (" + _SRC + "src/pages/Kit.test.jsx:40:5)"],
+     (RULING, "helper"), "called at the test's line src/pages/Kit.test.jsx:40"),
+    ("Jest: a TypeError in the test's own file", "jest",
+     ["TypeError: Cannot read properties of undefined (reading 'rate')\n    at Object.<anonymous> (" + _SRC +
+      "src/pages/Kit.test.jsx:55:30)\n    at Promise.then.completed (" + _SRC + "node_modules/jest-circus/build/utils.js:298:28)"],
+     (RULING, "own-file error"), "TypeError raised in the named test's own file at src/pages/Kit.test.jsx:55"),
+    ("pytest: a TypeError in the test's own file", "pytest",
+     ("TypeError: 'NoneType' object is not subscriptable",
+      _probe(type="builtins.TypeError", raised_at="backend/tests/test_kit.py:10", repo_frame="backend/tests/test_kit.py:10",
+             in_own_file=True, test_line="backend/tests/test_kit.py:10", message="'NoneType' object is not subscriptable")),
+     (RULING, "own-file error"), "raised in the named test's own file at backend/tests/test_kit.py:10"),
+    ("pytest: a helper's assertion", "pytest",
+     ("AssertionError",
+      _probe(type="builtins.AssertionError", assertion=True, raised_at="backend/tests/kit_rows.py:2",
+             repo_frame="backend/tests/kit_rows.py:2", in_own_file=False, test_line="backend/tests/test_kit.py:14")),
+     (RULING, "helper"), "called at the test's line backend/tests/test_kit.py:14"),
+    ("Jest: an assertion outside a test file (a mock)", "jest",
+     ["Error: expect(received).toEqual(expected) // deep equality\n    at Object.post (" + _SRC +
+      "src/__mocks__/api.js:9:7)\n    at submit (" + _SRC + "src/components/Form.jsx:30:11)\n    at Object.<anonymous> (" +
+      _SRC + "src/pages/Kit.test.jsx:70:5)"],
+     ("not counted", "F13"), "src/__mocks__/api.js:9, not in the named test's file"),
+    ("Jest: an assertion outside a test file (an app component)", "jest",
+     ["Error: expect(received).toBe(expected) // Object.is equality\n    at check (" + _SRC +
+      "src/components/Form.jsx:31:9)\n    at Object.<anonymous> (" + _SRC + "src/pages/Kit.test.jsx:71:5)"],
+     ("not counted", "F13"), "src/components/Form.jsx:31, not in the named test's file"),
+    ("Jest: an assertion with no frame at all", "jest",
+     ["Error: expect(received).toBe(expected) // Object.is equality\n\nExpected: 1\nReceived: 2\n    at " + _SRC +
+      "node_modules/@testing-library/dom/dist/wait-for.js:166:27"],
+     ("not counted", "F13"), "a place the stack does not show"),
+    ("Jest: a timeout", "jest",
+     ["thrown: \"Exceeded timeout of 5000 ms for a test.\nAdd a timeout value to this test to increase the timeout, if this "
+      "is a long-running test.\"\n    at test (" + _SRC + "src/pages/Kit.test.jsx:80:3)"],
+     ("not counted", "FQ3"), "timeout"),
+    ("pytest: a NameError", "pytest",
+     ("NameError: name 'rate_missing' is not defined",
+      _probe(type="builtins.NameError", never=True, never_kind="NameError", raised_at="backend/tests/test_kit.py:18",
+             repo_frame="backend/tests/test_kit.py:18", in_own_file=True, test_line="backend/tests/test_kit.py:18",
+             message="name 'rate_missing' is not defined")),
+     ("invalid", ""), "the fault needs rewriting as a change in behaviour"),
+    ("Jest: a ReferenceError", "jest",
+     ["ReferenceError: rateMissing is not defined\n    at Object.<anonymous> (" + _SRC + "src/pages/Kit.test.jsx:90:5)"],
+     ("invalid", ""), "the fault needs rewriting as a change in behaviour"),
+    ("pytest: an assertion in the test's own file", "pytest",
+     ("assert True is False",
+      _probe(type="builtins.AssertionError", assertion=True, own_assert=True, raised_at="backend/tests/test_kit.py:261",
+             repo_frame="backend/tests/test_kit.py:261", in_own_file=True, test_line="backend/tests/test_kit.py:261",
+             message="assert True is False")),
+     ("caught", "F13"), "backend/tests/test_kit.py:261"),
+    ("pytest: a refusal escaped from the app", "pytest",
+     ("fastapi.exceptions.HTTPException: 422: invalid",
+      _probe(type="fastapi.exceptions.HTTPException", refusal=True, raised_at="backend/core/input_recovery.py:225",
+             repo_frame="backend/core/input_recovery.py:225", in_own_file=False, in_test_code=False,
+             test_line="backend/tests/test_kit.py:34", app_frame="backend/core/input_recovery.py:225", message="422: invalid")),
+     ("not counted", "FQ3"), "called at backend/tests/test_kit.py:34"),
+]
+
+
+def count_selfcheck():
+    """Each COUNT_SELFCHECK case read and counted: (passed, cases)."""
+    from xml.sax.saxutils import quoteattr
+    cases = []
+    with tempfile.TemporaryDirectory(prefix="fault-kit-count-") as work:
+        for n, (case, runner, call, want, text) in enumerate(COUNT_SELFCHECK):
+            if runner == "jest":
+                data = {"numRuntimeErrorTestSuites": 0, "testResults": [{"status": "failed", "assertionResults": [
+                    {"fullName": _JEST_TEST["name"], "status": "failed", "failureMessages": call}]}]}
+                test, read = _JEST_TEST, read_jest(1, data, _JEST_TEST)
+            else:
+                message, record = call
+                junit, probe = Path(work) / ("%d.xml" % n), Path(work) / ("%d.probe.json" % n)
+                junit.write_text('<testsuites><testsuite name="pytest" tests="1"><testcase classname="backend.tests.test_kit" '
+                                 'name="test_kit_row"><failure message=%s>trace</failure></testcase></testsuite></testsuites>'
+                                 % quoteattr(message), encoding="utf-8")
+                probe.write_text(json.dumps([record]), encoding="utf-8")
+                test, read = _PY_TEST, read_pytest(1, junit, _PY_TEST, probe)
+            verdict, rule, why = count(read, test)
+            ok = (verdict, rule) == want and text in why
+            cases.append({"case": case, "want": "%s%s" % (want[0], " (%s)" % want[1] if want[1] else ""),
+                          "got": "%s%s" % (verdict, " (%s)" % rule if rule else ""), "passed": ok, "why": one(why)[:240]})
+    return all(c["passed"] for c in cases), cases
+
+
+def selfcheck_line(record):
+    """One line on the count() self-check."""
+    if not record:
+        return "count() self-check: not recorded."
+    if record.get("status") == "passed":
+        return "count() self-check passed: %d recorded reads, Jest and pytest, each gave its expected verdict." % len(record["cases"])
+    return "count() self-check FAILED: %s." % "; ".join("%s gave %s, not %s" % (c["case"], c["got"], c["want"])
+                                                       for c in record["cases"] if not c["passed"])
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -833,13 +1015,17 @@ def summary(args):
     run = "%s/%s/actions/runs/%s" % (os.environ.get("GITHUB_SERVER_URL", ""), os.environ.get("GITHUB_REPOSITORY", ""),
                                      os.environ.get("GITHUB_RUN_ID", ""))
     out = {"ref": plan_.get("ref"), "kit_commit": plan_.get("kit_commit"), "head": plan_.get("head"), "run": run,
-           "planned": plan_.get("planned"), "summarised": now(), "valid": False, "problems": list(plan_.get("problems", [])),
-           "engine": plan_.get("engine")}
+           "planned": plan_.get("planned"), "summarised": now(), "valid": False, "engine": plan_.get("engine"),
+           "count_selfcheck": plan_.get("count_selfcheck")}
+    # The engine's problem, when it has one, is the run's first: its rows stay shown, but the run is INVALID.
+    state, engine_problem = engine_gate(plan_.get("engine"))
+    out["engine_state"] = state
+    out["problems"] = ([engine_problem] if engine_problem else []) + list(plan_.get("problems", []))
     lines, engine_table = [], engine_lines(plan_.get("engine"))
     clean = parts.get("result-clean")
     if not plan_.get("valid"):
-        lines.append("**INVALID: the kit did not pass its checks; nothing was run.**")
-        lines += ["- %s" % p for p in plan_.get("problems", [])]
+        lines.append("**INVALID: the kit did not pass its checks; nothing was run. Engine: %s.**" % state)
+        lines += ["- %s" % p for p in out["problems"]]
         lines += [""] + engine_table
     else:
         faults, by_id, jobs = plan_["faults"], {}, {}
@@ -863,7 +1049,7 @@ def summary(args):
             rows.append(row)
         counts = {k: sum(r["verdict"] == k for r in rows) for k in ORDER}
         clean_ok = bool(clean and clean.get("status") == "passed")
-        out.update(valid=clean_ok and counts["invalid"] == 0, counts=counts, total=len(rows),
+        out.update(valid=clean_ok and counts["invalid"] == 0 and not engine_problem, counts=counts, total=len(rows),
                    needs_ruling=[{"id": r["id"], "rule": r.get("rule"), "why": r.get("why")} for r in rows if r["verdict"] == RULING],
                    not_counted=[{"id": r["id"], "rule": r.get("rule"), "why": r.get("why")} for r in rows if r["verdict"] == "not counted"],
                    clean=(clean or {}).get("clean"), clean_status=(clean or {}).get("status", "no result"),
@@ -874,12 +1060,18 @@ def summary(args):
         head = plan_["head"]
         verdict = "VALID" if out["valid"] else "INVALID"
         ruling = counts[RULING]
-        lines.append("**%s run. Caught %d of %d faults; %d %s a ruling%s** (F13: the named test's own assert failed)." % (
+        lines.append("**%s run. Caught %d of %d faults; %d %s a ruling%s. Engine: %s.** (F13: the named test's own assert failed.)" % (
             verdict, counts["caught"], len(rows), ruling, "needs" if ruling == 1 else "need",
-            ", so this count is not final" if ruling else ""))
+            ", so this count is not final" if ruling else "", state))
         lines.append("Not counted %d, survived %d, invalid %d. Head `%s`, kit commit `%s`." % (
             counts["not counted"], counts["survived"], counts["invalid"], head, plan_.get("kit_commit", "")))
         lines.append(engine_table[0])
+        if not out["valid"]:
+            lines += ["", "**Why it is INVALID:**"] + ["- %s" % p for p in out["problems"]]
+            if counts["invalid"]:
+                lines.append("- %d %s no verdict (invalid); the table says why." % (
+                    counts["invalid"], "fault has" if counts["invalid"] == 1 else "faults have"))
+        lines += ["", selfcheck_line(plan_.get("count_selfcheck"))]
         if not clean_ok:
             lines.append("")
             lines.append("**The clean run or a control stopped the kit:** %s" % ((clean or {}).get("stop") or "no result from the clean job"))
@@ -920,7 +1112,7 @@ def summary(args):
         c = out["counts"]
         print("::notice title=Fault kit::%s: caught %d of %d; needs a ruling %d; not counted %d; survived %d; invalid %d; engine %s" % (
             "valid" if out["valid"] else "INVALID", c["caught"], out["total"], c[RULING], c["not counted"], c["survived"],
-            c["invalid"], "same as main" if (out.get("engine") or {}).get("same_as_main") else "DIFFERENT from main"))
+            c["invalid"], state))
     return 0 if out["valid"] else 1
 
 

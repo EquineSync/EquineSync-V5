@@ -16,7 +16,9 @@ import pytest
 _OUT = os.environ.get("FAULT_KIT_PROBE_OUT")
 _RECORDS = []
 # An import, syntax or name error is never a catch (ModuleNotFoundError, IndentationError, TabError and
-# UnboundLocalError are subclasses of these).
+# UnboundLocalError are subclasses of these). Every NameError is never a catch, wherever it is raised, not only at
+# import: a fault that ends in one broke a name, not a behaviour, so a test tripping on it shows only that the line
+# runs. Such a fault needs rewriting as a change in behaviour. fault_kits.py reads Jest's ReferenceError the same way.
 _NEVER = {"ImportError", "SyntaxError", "NameError"}
 
 
@@ -66,6 +68,7 @@ def pytest_runtest_makereport(item, call):
             "type": "%s.%s" % (type(value).__module__, type(value).__qualname__),
             "assertion": assertion,
             "never": bool(_NEVER & set(names)),
+            "never_kind": next((k for k in ("NameError", "ImportError", "SyntaxError") if k in names), ""),
             "refusal": "HTTPException" in names,
             "skip": isinstance(value, pytest.skip.Exception),
             "raised_at": raised_at,
