@@ -636,7 +636,9 @@ _REPO = Path(__file__).resolve().parents[2]
 # Where the scan looks: the app, its scripts, and the repository's own scripts.
 _SCANNED = ("backend/core", "backend/routes", "backend/scripts", "scripts")
 # The passes that remove such rows by name. Each must call corrections.forget.
-_KNOWN_REMOVERS = {("backend/core/horse_moves.py", "delete_retained")}
+# Since the clinical archive (#2298) the old barn's removal archives its medication logs and deletes none, so no pass
+# by name removes a FOLLOWS collection: their records go with them through the retention job's clinical pass.
+_KNOWN_REMOVERS: set = set()
 # The one remover that takes rows of any collection without naming it, so the scan can't see it: the sample-barn
 # teardown, which removes a whole sample barn. Since PR 3b it takes the records of the types it sweeps
 # (teardown.CORRECTED_TYPES), and since PR 3e those of the tagged riders and accounts it removes
@@ -678,7 +680,9 @@ def test_every_pass_that_removes_a_corrected_record_takes_its_correction_records
     # The retention job removes such rows only through _purge_collection, which takes each one's records first.
     purged = (set(retention.SOFT_DELETE_COLLECTIONS) | set(retention.LEGAL_RECORD_COLLECTIONS)
               | set(retention.CLINICAL_RECORD_COLLECTIONS))
-    assert purged & set(corrections.FOLLOWS) == {"expenses", "medication_administration_logs"}
+    # medication_logs since the clinical archive (#2298): the old barn's removal archives them, and the clinical pass
+    # purges them, with their records, seven years on.
+    assert purged & set(corrections.FOLLOWS) == {"expenses", "medication_administration_logs", "medication_logs"}
     assert "corrections.forget(" in inspect.getsource(retention._purge_collection)
     other = (set(retention.DELETED_ACCOUNT_COLLECTIONS) | set(retention.RIDER_HEALTH_PERSON_COLLECTIONS)
              | set(retention.ABANDONED_UPLOAD_COLLECTIONS))

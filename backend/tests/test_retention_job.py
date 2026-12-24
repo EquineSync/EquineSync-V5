@@ -550,7 +550,11 @@ def test_a_legal_hold_keeps_an_expired_dose_record(monkeypatch, storage):
 def test_the_policy_names_the_clinical_class_and_its_period():
     policy = retention.policy()
     assert policy["clinical_record_retention_days"] == 7 * 365 + 2
-    assert policy["clinical_record_collections"] == {"medication_administration_logs": "archived_at"}
+    from core import retained_archive
+    # The clinical archive (#2298): what the old barn removed is kept seven years from the removal.
+    assert policy["clinical_record_collections"] == {"medication_administration_logs": "archived_at",
+                                                     **{name: retained_archive.ARCHIVED_AT
+                                                        for name in retained_archive.COLLECTIONS}}
     assert "medication_administration_logs" in retention.SOFT_DELETE_COLLECTIONS  # plans still go after 30 days
 
 

@@ -16,6 +16,7 @@ from fastapi import HTTPException
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from core import input_recovery as recovery
+from core.retained_archive import NOT_ARCHIVED   # the old barn's removal archives its orders (#2298)
 from core import medication_orders as orders
 from test_c103_minor_owner_writes import BARN, _headers
 from test_input_recovery import encrypted
@@ -495,11 +496,11 @@ def test_a_retry_after_the_old_barn_deleted_what_it_kept_is_never_saved_twice(cl
     assert _post(client, "adult", "horse_owner").status_code == 200
     _move(ops, carry=carry)
     _delete_retained(ops)
-    assert ops.medications.count_documents({"barn_id": BARN}) == 0
+    assert ops.medications.count_documents({"barn_id": BARN, **NOT_ARCHIVED}) == 0
     again = _post(client, "adult", "horse_owner")
     assert (again.status_code, again.json()["detail"]) == (
         409, {"code": "medication_request_other_barn", "message": orders.REQUEST_OTHER_BARN, "moved_copy": carry}), again.text
-    assert ops.medications.count_documents({}) == (1 if carry else 0) and _audits(ops) == 1
+    assert ops.medications.count_documents(NOT_ARCHIVED) == (1 if carry else 0) and _audits(ops) == 1
 
 
 def test_another_order_under_a_request_id_whose_order_was_deleted_is_refused(client, ops):
@@ -509,7 +510,7 @@ def test_another_order_under_a_request_id_whose_order_was_deleted_is_refused(cli
     refused = _post(client, "adult", "horse_owner", dosage="2 g")
     assert (refused.status_code, refused.json()["detail"]) == (
         409, {"code": "medication_request_reused", "message": orders.REQUEST_REUSED}), refused.text
-    assert ops.medications.count_documents({}) == 1 and _audits(ops) == 1
+    assert ops.medications.count_documents(NOT_ARCHIVED) == 1 and _audits(ops) == 1
 
 
 def test_a_retry_after_the_horse_came_back_is_answered_by_the_copy_it_brought(client, ops):
@@ -520,7 +521,7 @@ def test_a_retry_after_the_horse_came_back_is_answered_by_the_copy_it_brought(cl
     again = _post(client, "adult", "horse_owner")
     assert (again.status_code, again.json()["detail"]) == (
         409, {"code": "medication_request_other_barn", "message": orders.REQUEST_OTHER_BARN, "moved_copy": True}), again.text
-    assert ops.medications.count_documents({"barn_id": BARN}) == 1 and _audits(ops) == 1
+    assert ops.medications.count_documents({"barn_id": BARN, **NOT_ARCHIVED}) == 1 and _audits(ops) == 1
 
 
 def test_a_requests_record_names_its_order_and_keeps_none_of_what_the_order_says(client, ops):
@@ -683,11 +684,11 @@ def test_every_order_the_old_barn_deletes_keeps_its_record_past_five_thousand(cl
     _request_made_orders(ops, 5001)
     _move(ops, carry=False)
     _delete_retained(ops)
-    assert ops.medications.count_documents({"barn_id": BARN}) == 0
+    assert ops.medications.count_documents({"barn_id": BARN, **NOT_ARCHIVED}) == 0
     assert ops[orders.REQUEST_RECORDS].count_documents({}) == 5002
     again = _post(client, "adult", "horse_owner", request_id="order-bulk-005000")   # the last of them, sent again
     assert again.status_code == 409 and again.json()["detail"]["code"] == "medication_request_other_barn", again.text
-    assert ops.medications.count_documents({}) == 0
+    assert ops.medications.count_documents(NOT_ARCHIVED) == 0
 
 
 def test_an_order_saved_while_the_old_barn_deletes_is_never_deleted_without_its_record(client, ops, monkeypatch):
