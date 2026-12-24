@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+from datetime import datetime, timezone
 from fastapi import HTTPException
 from pymongo.errors import DuplicateKeyError
 from core.tenancy import resolve_barn_id
@@ -65,14 +66,19 @@ async def send_message_once(db, user, body, request, *, new_id, compose):
     if not request_id:
         return await compose(db, user, body, request, new_id=new_id)
     key = request_key(user, request_id, 'message')
-    claim = {'_id': key, 'barn_id': resolve_barn_id(user), 'actor_id': user['id'], 'fingerprint': fingerprint(body), 'state': 'pending'}
+    # FF-31-R012 PR 2: the claim also records when it was made and which files the body asks for, so a send left
+    # pending can be settled from what is stored once no try of it can still finish (``settle_from_store``).
+    claim = {'_id': key, 'barn_id': resolve_barn_id(user), 'actor_id': user['id'], 'fingerprint': fingerprint(body),
+             'state': 'pending', 'claimed_at': _utc_now().isoformat(), 'attachment_ids': _asked_files(body)}
     try:
         await db.message_send_commands.insert_one(dict(claim))
     except DuplicateKeyError:
         existing = await db.message_send_commands.find_one({'_id': key})
         if not existing or existing.get('fingerprint') != claim['fingerprint']:
             raise HTTPException(409, 'This request identifier belongs to different input')
-        sent = await db.messages.find_one({'send_command_key': key, 'from_user_id': user['id'], 'barn_id': resolve_barn_id(user)}, {'_id': 0})
+        sent = await _stored_message(db, user, key, {'_id': 0})
+        # The same send, retried: a pending command old enough is settled from what is stored. It never sends again.
+        await settle_from_store(db, user, existing, sent)
         if sent:
             from core.minor_communication import message_response_projection
             from core import attachment_scan
@@ -82,7 +88,9 @@ async def send_message_once(db, user, body, request, *, new_id, compose):
         # Internal command identity is stamped only after the current guardian
         # and recipient gates, before insertion. No guardian consent is cached.
         result = await compose(db, user, {**body, 'send_command_key': key}, request, new_id=new_id)
-        await db.message_send_commands.update_one({'_id': key}, {'$set': {'state': 'completed', 'resource_id': result['id']}})
+        # FF-31-R012 PR 2: only a command still pending (compose_message has already completed it with its message,
+        # in the same transaction); one settled meanwhile is never moved.
+        await db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': {'state': 'completed', 'resource_id': result['id']}})
         return result
     except HTTPException as error:
         code = error.detail.get('code') if isinstance(error.detail, dict) else None
@@ -93,8 +101,71 @@ async def send_message_once(db, user, body, request, *, new_id, compose):
             rejected['reason'] = 'not_stored'
             await _decline_not_stored(db, key, rejected)
             raise
-        await db.message_send_commands.update_one({'_id': key}, {'$set': rejected})
+        # FF-31-R012 PR 2 (Q6): pending-only, as the completion is: a command already settled keeps its ending.
+        await db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': rejected})
         raise
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _asked_files(body):
+    """The files a send's body asks for, as compose_message reads them: sorted, each once."""
+    return sorted({str(a) for a in (body.get('attachment_ids') or []) if a})
+
+
+async def _stored_message(db, user, key, projection):
+    """The message stored with this command's key, by this sender, in this barn."""
+    return await db.messages.find_one({'send_command_key': key, 'from_user_id': user['id'], 'barn_id': resolve_barn_id(user)}, projection)
+
+
+def _past_the_window(claimed_at) -> bool:
+    """Whether a claim was made more than DECLINE_LATER_SECONDS ago. A claim with no readable time (one made before
+    FF-31-R012 PR 2 recorded it) is never guessed at."""
+    if not isinstance(claimed_at, str):
+        return False
+    try:
+        at = datetime.fromisoformat(claimed_at)
+    except ValueError:
+        return False
+    return at.tzinfo is not None and (_utc_now() - at).total_seconds() > DECLINE_LATER_SECONDS
+
+
+async def settle_from_store(db, user, claim, sent=None) -> bool:
+    """FF-31-R012 PR 2 (``send_receipt_reconcile``): settle a send left pending from what is stored, once it was claimed
+    more than DECLINE_LATER_SECONDS ago. Called only when its receipt is read or the same send is retried, never at
+    startup or as a sweep; it never sends, resends, notifies or audits.
+
+    * Its message is stored (this sender, this barn): the command is completed with it.
+    * No message, and every file the claim asked for is free and this sender's own: the command is declined as not
+      stored, so its receipt says nothing was stored and the draft (and its files) can be sent again.
+    * Anything else stays pending ("The send outcome is not yet confirmed."): a file bound elsewhere, gone or another
+      uploader's, or a claim with no recorded time or files.
+
+    Both writes match only a command still pending. Every send with a command stores its message and completes its
+    command in one transaction whose completion is pending-only too (core.provider_messaging), so a late try and this
+    settle can't both win. ``sent`` is the stored message if the caller has read it. Returns whether it wrote."""
+    if claim.get('state') != 'pending' or not _past_the_window(claim.get('claimed_at')):
+        return False
+    key = claim['_id']
+    if sent is None:
+        sent = await _stored_message(db, user, key, {'id': 1})
+    if sent:
+        await db.message_send_commands.update_one({'_id': key, 'state': 'pending'},
+                                                  {'$set': {'state': 'completed', 'resource_id': sent['id']}})
+        return True
+    files = claim.get('attachment_ids')
+    if not isinstance(files, list):
+        return False
+    if files:
+        free = await db.message_attachments.count_documents(
+            {'id': {'$in': files}, 'uploader_user_id': user['id'], 'message_id': None})
+        if free != len(set(files)):
+            return False
+    await db.message_send_commands.update_one({'_id': key, 'state': 'pending'},
+                                              {'$set': {'state': 'rejected', 'reason': 'not_stored'}})
+    return True
 
 
 async def _decline_not_stored(db, key, rejected):
@@ -200,10 +271,14 @@ async def _decline_later(db, key, rejected):
 
 async def message_receipt(db, user, request_id):
     key = request_key(user, request_id, 'message')
-    sent = await db.messages.find_one({'send_command_key': key, 'from_user_id': user['id'], 'barn_id': resolve_barn_id(user)}, {'id': 1})
+    sent = await _stored_message(db, user, key, {'id': 1})
+    claim = await db.message_send_commands.find_one({'_id': key, 'actor_id': user['id'], 'barn_id': resolve_barn_id(user)})
+    if claim and await settle_from_store(db, user, claim, sent):
+        # As the settle left it, or as a try that finished first did.
+        claim = await db.message_send_commands.find_one({'_id': key, 'actor_id': user['id'], 'barn_id': resolve_barn_id(user)})
+        sent = sent or await _stored_message(db, user, key, {'id': 1})
     if sent:
         return {'state': 'completed', 'result': {'id': sent['id']}}
-    claim = await db.message_send_commands.find_one({'_id': key, 'actor_id': user['id'], 'barn_id': resolve_barn_id(user)})
     if not claim:
         raise HTTPException(404, 'Receipt not found')
     if claim['state'] == 'rejected' and claim.get('reason') == 'not_stored':

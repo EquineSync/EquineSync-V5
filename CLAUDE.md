@@ -47,7 +47,7 @@ Run the API with `cd backend && uvicorn server:app` (the same start command
 
 Most backend tests need a real, reachable MongoDB, and it must be a replica
 set: many writes run in a transaction (dozens of backend modules use one),
-and a standalone server refuses one. Two examples:
+and a standalone server refuses one. Three examples:
 
 - A send with files stores its files' claim and the message in one
   transaction (FF-31-R002, `_store_with_attachments` in
@@ -55,6 +55,12 @@ and a standalone server refuses one. Two examples:
   and stores nothing. Its transaction tests are skipped locally, but other
   tests that send a file fail outright (for example
   `backend/tests/test_tasks_comms_e4.py:129-130` expects 200).
+- Every send with a command key (a `request_id`), with files or without,
+  stores its message and completes its send command in that same transaction
+  (FF-31-R012 PR 2, `compose_message` in
+  `backend/core/provider_messaging.py`). On a standalone such a send answers
+  503 (`message_not_sent`), stores nothing and is declined. A send without a
+  request id still stores with a plain insert.
 - A session refresh spends the old refresh token and stores its successor in
   one transaction (`rotate_refresh_token` in `backend/auth_security.py`). On a
   standalone `POST /api/auth/refresh` answers 503 ("Could not confirm the
