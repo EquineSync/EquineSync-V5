@@ -82,7 +82,7 @@ test("a returned transfer keeps its own words and fee, whatever else the row say
 
 // FF-14-R007 (a): the purchase page also lists the lesson each credit was used on.
 test("a purchase with credits used opens its credit history", async () => {
-  const use = { lesson_id: "l1", lesson_start: "2026-12-02T16:00:00+00:00", used_at: "2026-12-02T17:30:00+00:00", returned: false, returned_at: null };
+  const use = { lesson_id: "l1", lesson_start: "2026-12-02T16:00:00+00:00", used_at: "2026-12-02T17:30:00+00:00", returned: false, returned_at: null, returned_to: null };
   show({ ...base, status: "active", lesson_credits_remaining: 9, barn_timezone: "America/Denver", credit_uses: [use] }, "");
   const history = await screen.findByTestId("trainer-package-purchase-history");
   await userEvent.click(screen.getByRole("button", { name: "Credit History" }));

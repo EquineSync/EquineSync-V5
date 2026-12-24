@@ -6,9 +6,9 @@ import PackageCreditHistory, { creditLine, validCreditUses } from "./PackageCred
 import { barnTime } from "../lib/barnTime";
 
 const ZONE = "America/Denver";
-const used = { lesson_id: "l-1", lesson_start: "2026-12-02T16:00:00+00:00", used_at: "2026-12-02T17:30:00+00:00", returned: false, returned_at: null };
-const back = { lesson_id: "l-2", lesson_start: "2026-12-09T16:00:00+00:00", used_at: "2026-12-09T17:30:00+00:00", returned: true, returned_at: "2026-12-10T09:00:00+00:00" };
-const unknown = { lesson_id: "l-3", lesson_start: null, used_at: "2026-12-16T17:30:00+00:00", returned: false, returned_at: null };
+const used = { lesson_id: "l-1", lesson_start: "2026-12-02T16:00:00+00:00", used_at: "2026-12-02T17:30:00+00:00", returned: false, returned_at: null, returned_to: null };
+const back = { lesson_id: "l-2", lesson_start: "2026-12-09T16:00:00+00:00", used_at: "2026-12-09T17:30:00+00:00", returned: true, returned_at: "2026-12-10T09:00:00+00:00", returned_to: "balance" };
+const unknown = { lesson_id: "l-3", lesson_start: null, used_at: "2026-12-16T17:30:00+00:00", returned: false, returned_at: null, returned_to: null };
 const purchase = (credit_uses, extra = {}) => ({ id: "p1", barn_timezone: ZONE, credit_uses, ...extra });
 
 test("each use names its lesson on the barn's clock, and a returned credit says when and why", () => {
@@ -34,6 +34,20 @@ test("the history opens from its button and lists every use in the order the ser
   expect(screen.queryByRole("list")).toBeNull();
 });
 
+test.each([
+  ["forfeited", "forfeited", "1 forfeited"],
+  ["refund_due", "set aside for a refund", "1 set aside for a refund"],
+])("a lesson reopened after the credits expired says the credit was %s, never returned", async (where, words, count) => {
+  const expired = { ...back, returned_to: where };
+  expect(creditLine(expired, ZONE)).toBe(`Lesson on ${barnTime(back.lesson_start, ZONE)}: reopened ${barnTime(back.returned_at, ZONE)} after the credits expired, so the credit was ${words}, not returned.`);
+  expect(creditLine({ ...expired, returned_at: null }, ZONE)).toBe(`Lesson on ${barnTime(back.lesson_start, ZONE)}: reopened after the credits expired, so the credit was ${words}, not returned.`);
+  render(<PackageCreditHistory purchase={purchase([used, expired])} testId="history" />);
+  expect(screen.getByTestId("history")).toHaveTextContent(`1 credit used, ${count}`);
+  expect(screen.getByTestId("history")).not.toHaveTextContent("returned");
+  await userEvent.click(screen.getByRole("button", { name: "Credit History" }));
+  expect(screen.getAllByRole("listitem")[1]).toHaveTextContent(`so the credit was ${words}, not returned.`);
+});
+
 test("one credit used, none returned, is counted in the singular", () => {
   render(<PackageCreditHistory purchase={purchase([used])} testId="history" />);
   expect(screen.getByTestId("history")).toHaveTextContent("1 credit used");
@@ -41,7 +55,7 @@ test("one credit used, none returned, is counted in the singular", () => {
 });
 
 test("a lesson reopened and delivered again shows both entries", async () => {
-  render(<PackageCreditHistory purchase={purchase([back, { ...back, used_at: "2026-12-11T17:30:00+00:00", returned: false, returned_at: null }])} testId="history" />);
+  render(<PackageCreditHistory purchase={purchase([back, { ...back, used_at: "2026-12-11T17:30:00+00:00", returned: false, returned_at: null, returned_to: null }])} testId="history" />);
   await userEvent.click(screen.getByRole("button", { name: "Credit History" }));
   expect(screen.getAllByRole("listitem")).toHaveLength(2);
 });
@@ -61,6 +75,9 @@ test.each([
   ["a returned flag that is not true or false", [{ ...used, returned: "no" }]],
   ["a return time on a credit not returned", [{ ...used, returned_at: "2026-12-10T09:00:00+00:00" }]],
   ["a use that is not a record", [null]],
+  ["a returned credit that doesn't say where it went", [{ ...back, returned_to: undefined }]],
+  ["a returned credit sent somewhere this screen doesn't know", [{ ...back, returned_to: "elsewhere" }]],
+  ["a credit not returned that says where it went", [{ ...used, returned_to: "balance" }]],
 ])("an answer with %s shows nothing rather than a partial history", (_, uses) => {
   expect(validCreditUses(uses)).toBe(false);
   const { container } = render(<PackageCreditHistory purchase={purchase(uses)} testId="history" />);
@@ -70,4 +87,6 @@ test.each([
 test("without a barn time zone the viewer's clock is used, and still named", () => {
   render(<PackageCreditHistory purchase={purchase([used], { barn_timezone: undefined })} testId="history" />);
   expect(creditLine(used, undefined)).toBe(`Lesson on ${barnTime(used.lesson_start, undefined)}: 1 credit used.`);
+  return userEvent.click(screen.getByRole("button", { name: "Credit History" })).then(() =>
+    expect(screen.getByRole("listitem")).toHaveTextContent(`Lesson on ${barnTime(used.lesson_start, undefined)}: 1 credit used.`));
 });
