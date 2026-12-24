@@ -118,6 +118,8 @@ describe("scroll anchoring while it holds the section", () => {
   test("each element's earlier value is back once the hold ends by itself", () => {
     document.body.style.overflowAnchor = "auto";
     inMain("auto");
+    expect(screen.getByTestId("main").style.overflowAnchor).toBe("none");
+    expect(document.body.style.overflowAnchor).toBe("none");
     act(() => { jest.advanceTimersByTime(5000); });
     expect(screen.getByTestId("main").style.overflowAnchor).toBe("auto");
     expect(document.body.style.overflowAnchor).toBe("auto");
@@ -143,6 +145,7 @@ describe("scroll anchoring while it holds the section", () => {
 
   test("the earlier value is back once a scroll it didn't make ends the hold", () => {
     inMain();
+    expect(screen.getByTestId("main").style.overflowAnchor).toBe("none");
     Object.defineProperty(window, "scrollY", { value: 800, configurable: true });
     top = -800;
     act(() => { jest.advanceTimersByTime(600); });
@@ -153,8 +156,58 @@ describe("scroll anchoring while it holds the section", () => {
 
   test("the earlier value is back when the page closes during the hold", () => {
     const { unmount } = mount("/owner/horses/h1#care-history");
+    page().forEach((node) => expect(node.style.overflowAnchor).toBe("none"));
     unmount();
     page().forEach((node) => expect(node.style.overflowAnchor || "").toBe(""));
+  });
+
+  describe("in a container that scrolls", () => {
+    // jsdom lays nothing out, so nothing scrolls: here the app's <main> holds more than it shows.
+    const sizes = ["scrollHeight", "clientHeight"];
+    const kept = sizes.map((name) => Object.getOwnPropertyDescriptor(HTMLElement.prototype, name));
+    beforeEach(() => {
+      Object.defineProperty(HTMLElement.prototype, "scrollHeight", { configurable: true, get() { return this.dataset?.testid === "main" ? 2000 : 0; } });
+      Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get() { return this.dataset?.testid === "main" ? 500 : 0; } });
+    });
+    afterEach(() => {
+      sizes.forEach((name, i) => (kept[i] ? Object.defineProperty(HTMLElement.prototype, name, kept[i]) : delete HTMLElement.prototype[name]));
+    });
+
+    test("anchoring stays off while the container isn't scrolled by anyone else", () => {
+      inMain("auto");
+      act(() => { jest.advanceTimersByTime(600); });
+      expect(screen.getByTestId("main").style.overflowAnchor).toBe("none");
+    });
+
+    test("a scroll of the container it didn't make ends the hold, and the earlier value is back", () => {
+      inMain("auto");
+      const main = screen.getByTestId("main");
+      expect(main.style.overflowAnchor).toBe("none");
+      Object.defineProperty(main, "scrollTop", { value: 800, configurable: true });   // the container moved, not the window
+      act(() => { jest.advanceTimersByTime(200); });
+      expect(main.style.overflowAnchor).toBe("auto");
+      top = 1110;   // a panel above grows after: the person scrolled away, so it isn't pulled back
+      act(() => { jest.advanceTimersByTime(600); });
+      expect(scrolls).toBe(1);
+    });
+  });
+
+  test("following the link again while it holds lands again, and the earlier value is still the one restored", () => {
+    function Linked() {
+      useHashLanding(true, ["care-history"]);
+      return <main data-testid="main" style={{ overflowY: "auto", overflowAnchor: "auto" }}>
+        <Link to="/owner/horses/h1#care-history">View recent care activity</Link>
+        <section id="care-history">History</section>
+      </main>;
+    }
+    render(<MemoryRouter initialEntries={["/owner/horses/h1#care-history"]}><Linked /></MemoryRouter>);
+    expect(screen.getByTestId("main").style.overflowAnchor).toBe("none");
+    top = 2400;
+    fireEvent.click(screen.getByText("View recent care activity"));   // a new landing: the old hold ends, a new one starts
+    expect(scrolls).toBe(2);
+    expect(screen.getByTestId("main").style.overflowAnchor).toBe("none");
+    act(() => { jest.advanceTimersByTime(5000); });
+    expect(screen.getByTestId("main").style.overflowAnchor).toBe("auto");
   });
 
   test("an address naming no section of the page leaves anchoring alone", () => {
