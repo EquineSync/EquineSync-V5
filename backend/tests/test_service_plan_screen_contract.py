@@ -113,7 +113,9 @@ def test_the_pages_fixture_is_what_the_routes_return(client, isolated_app_databa
     captured["provider_list"] = _ok(client.get(PROVIDER_LIST, headers=h(FARRIER)))
     captured["owner_list"] = _ok(client.get("/api/me/service-plans", headers=h(OWNER)))
     captured["settings"] = _ok(client.get(f"{PROVIDER_LIST}/settings", headers=h(FARRIER)))
-    sent["settings"] = {"offer_to_new_owners": False, "new_owner_range_miles": captured["settings"]["new_owner_range_miles"]}
+    # The page's checkbox sends the opposite of what it read, with the stored range unchanged.
+    sent["settings"] = {"offer_to_new_owners": not captured["settings"]["offer_to_new_owners"],
+                        "new_owner_range_miles": captured["settings"]["new_owner_range_miles"]}
     captured["settings_saved"] = _ok(client.put(f"{PROVIDER_LIST}/settings", headers=h(FARRIER), json=sent["settings"]))
     assert OWNER not in json.dumps(captured["provider_list"]) and CO_OWNER not in json.dumps(captured["provider_list"])
 

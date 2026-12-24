@@ -22,7 +22,7 @@ import {
 // adult owners the deciding side, but after the offer either side may propose a change, a renewal or a pause, and the
 // other side decides it against the exact terms it was shown (terms_hash from the comparison, effects_hash from the
 // pause). A pending or declined proposal never changes the agreed terms, which stay on screen as they are. "Ending soon"
-// shows inside the last 30 days of a fixed term with Renew Unchanged, Renew With Changes and End on Agreed Date; an
+// shows inside the last 30 days of a fixed term with Renew Unchanged, Renew With Changes and End as Agreed (on the agreed end date); an
 // agreed month-to-month continuation shows as scheduled and then runs without a new signature. A pause has no effect
 // of its own, and nothing resumes until a return is recorded. The server decides who may act, checked live on every
 // read and write; this page offers only what the plan's state allows and shows the server's own words for a refusal.
@@ -440,7 +440,7 @@ function PlanWorkspace({ side, planId }) {
                   <button type="button" className="btn-secondary min-h-[44px]" disabled={busyAny} onClick={() => startChange("renew")} data-testid="service-plan-renew">Renew With Changes</button>
                 </>
               )}
-              {canEnd && <button type="button" className="btn-secondary min-h-[44px]" disabled={busyAny} onClick={() => { setError(null); setNotice(null); setOpen("end"); }} data-testid="service-plan-end">End on Agreed Date</button>}
+              {canEnd && <button type="button" className="btn-secondary min-h-[44px]" disabled={busyAny} onClick={() => { setError(null); setNotice(null); setOpen("end"); }} data-testid="service-plan-end">End as Agreed</button>}
             </div>
           )}
         </Card>
@@ -448,7 +448,7 @@ function PlanWorkspace({ side, planId }) {
 
       {open === "end" && (
         <Card hover={false} data-testid="service-plan-end-confirm">
-          <h2 className="font-display text-xl text-equine-ink">End on Agreed Date</h2>
+          <h2 className="font-display text-xl text-equine-ink">End as Agreed</h2>
           <p className="text-sm text-equine-ink mt-2">
             {continuing
               ? `It ends at the end of a monthly period, after the ${ruling?.continuation_terms?.notice_days ?? 0} days' notice the month-to-month terms give. The date is set when you confirm.`
@@ -461,7 +461,7 @@ function PlanWorkspace({ side, planId }) {
                 const decision = (data.end_decisions || []).filter((d) => d.status !== "withdrawn").slice(-1)[0];
                 return `This plan now ends on ${day(decision?.ends_on || data.status?.ends_on)}.`;
               })}>
-              {busy === "end" ? "Ending…" : "End on Agreed Date"}
+              {busy === "end" ? "Ending…" : "End as Agreed"}
             </button>
             <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setOpen(null)} data-testid="service-plan-end-keep">Keep Plan</button>
           </div>
@@ -511,7 +511,7 @@ function PlanWorkspace({ side, planId }) {
         <div className="flex gap-3 flex-wrap" data-testid="service-plan-actions">
           {canPropose && <button type="button" className="btn-secondary min-h-[44px]" disabled={busyAny} onClick={() => startChange("change")} data-testid="service-plan-propose">Propose Change</button>}
           {canPause && <button type="button" className="btn-secondary min-h-[44px]" disabled={busyAny} onClick={startPause} data-testid="service-plan-propose-pause">Propose Pause</button>}
-          {canEnd && !endingSoon && <button type="button" className="btn-secondary min-h-[44px]" disabled={busyAny} onClick={() => { setError(null); setNotice(null); setOpen("end"); }} data-testid="service-plan-end">End on Agreed Date</button>}
+          {canEnd && !endingSoon && <button type="button" className="btn-secondary min-h-[44px]" disabled={busyAny} onClick={() => { setError(null); setNotice(null); setOpen("end"); }} data-testid="service-plan-end">End as Agreed</button>}
         </div>
       )}
 
