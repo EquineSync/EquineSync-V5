@@ -216,6 +216,17 @@ async def duties_view(db, user, event_id: str) -> Dict[str, Any]:
             if assignee.get("rider_id") in own:
                 mine.append({"section": section["title"], "id": item["id"], "label": item["label"], "status": item["status"],
                              "rider_id": assignee["rider_id"]})
+    # The attendance write refuses a withdrawal while the rider holds a duty in any section, switched off or not. An
+    # outcome is never undone and a duty that has one can't be unassigned, so a recorded duty keeps the agreement.
+    blocked: Dict[str, str] = {}
+    for section in record["sections"]:
+        for item in section["items"]:
+            rid = (item.get("assignee") or {}).get("rider_id")
+            if rid in own:
+                if item["status"] != OPEN:
+                    blocked[rid] = "recorded_duty"
+                else:
+                    blocked.setdefault(rid, "assigned_duty")
     from core.training_event_costs import NEEDS_OWN_BILLING, PAYS
     standing = await _standing(db, user, event["id"])
     signs_for = {rid for rid, how in standing.items() if how == PAYS}
@@ -228,8 +239,10 @@ async def duties_view(db, user, event_id: str) -> Dict[str, Any]:
                                 "needs_own_billing": standing.get(rid) == NEEDS_OWN_BILLING}
                           for rid in sorted(own)},
             "sections": [{"key": s["key"], "title": s["title"]} for s in record["sections"] if s["enabled"]],
-            "my_agreements": {rid: a for rid, a in (record.get("agreements") or {}).items() if rid in own},
-            "my_duties": mine}
+            # Which terms version an agreement was for is the terms' business: only their readers get it.
+            "my_agreements": {rid: a if rid in signs_for else {k: v for k, v in a.items() if k != "fee_terms_version"}
+                              for rid, a in (record.get("agreements") or {}).items() if rid in own},
+            "withdrawal_blocked": blocked, "my_duties": mine}
 
 
 async def _duty_step(db, user, event_id: str, body: Dict[str, Any], op: str, decide, *, staff_only: bool = True) -> Dict[str, Any]:

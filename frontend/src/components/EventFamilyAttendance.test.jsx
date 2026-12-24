@@ -31,7 +31,7 @@ test("FF-17-R009 a guardian reads the terms, confirms them, and agrees to that v
 
 test("FF-17-R009 a minor is told the terms exist, sees no text and gets no way to accept them", () => {
   open({ fee_terms: null, fee_terms_withheld: true, my_riders: { r1: NOBODY } });
-  expect(screen.getByText("This event has work-fee terms. The rider’s guardian reads and accepts them, or an adult rider who has taken over their own billing.")).toBeInTheDocument();
+  expect(screen.getByText("This event has work-fee terms. Only the person who agrees to them for the rider can read them.")).toBeInTheDocument();
   expect(screen.getByText("A guardian agrees for a rider until the rider is an adult and has taken over their own billing.")).toBeInTheDocument();
   expect(screen.queryByRole("button")).toBeNull();
   expect(screen.queryByRole("checkbox")).toBeNull();
@@ -137,4 +137,45 @@ test.each([
   ["a withheld mark that isn't true or false", { fee_terms_withheld: "no" }],
 ])("FF-17-R009 an answer with %s is refused", (_, change) => {
   expect(validFamilyTerms({ ...received, ...change })).toBe(false);
+});
+
+const CURRENT = { scope: "whole_event", sections: [], fee_terms_version: 2 };
+
+test("FF-17-R009 a family that reads the terms for one rider doesn't judge another rider's agreement it may not read", () => {
+  const answer = { ...received, my_riders: { r1: BOTH, r2: NOBODY },
+    my_agreements: { r1: CURRENT, r2: { scope: "whole_event", sections: [] } } };
+  expect(validFamilyTerms(answer)).toBe(true);
+  const roster = eventRiders([{ rider_id: "r1", rider_name: "Casey", state: "entered" }, { rider_id: "r2", rider_name: "Taylor", state: "entered" }]);
+  render(<EventFamilyAttendance data={{ ...answer, ...familyTermsFields(answer) }} event={{ status: "open" }} roster={roster} write={write} />);
+  expect(screen.getByText(/Taylor · whole event/).textContent).toBe("Taylor · whole event");
+  expect(screen.queryByText(/A guardian agrees for a rider/)).toBeNull();
+  expect(screen.queryByText(/agree again for Taylor/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /Taylor/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Withdraw agreement for Casey" })).toBeInTheDocument();
+});
+
+test("FF-17-R009 an adult rider who hasn't taken over sees their guardian's agreement and is told how to take it over", () => {
+  open({ fee_terms: null, fee_terms_withheld: true, my_riders: { r1: { ...NOBODY, needs_own_billing: true } },
+    my_agreements: { r1: { scope: "whole_event", sections: [] } } });
+  expect(screen.getByText(/Casey · whole event/).textContent).toBe("Casey · whole event");
+  expect(screen.getByText("A guardian agrees for a rider until the rider is an adult and has taken over their own billing. Ask your barn to send you a billing responsibility. You accept it on My Bills.")).toBeInTheDocument();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+test.each([
+  ["recorded_duty", "Casey has a recorded duty at this event, so this agreement can’t be withdrawn."],
+  ["assigned_duty", "Casey has assigned duties. Ask the trainer to unassign them before you withdraw this agreement."],
+])("FF-17-R009 a duty the server says keeps the agreement (%s) gives no withdrawal, even one the family can't see", (why, words) => {
+  open({ my_agreements: { r1: CURRENT }, my_duties: [], withdrawal_blocked: { r1: why } });
+  expect(screen.getByText(words)).toBeInTheDocument();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+test("FF-17-R009 with nothing keeping it, the agreement can be withdrawn", () => {
+  open({ my_agreements: { r1: CURRENT }, withdrawal_blocked: {} });
+  expect(screen.getByRole("button", { name: "Withdraw agreement for Casey" })).toBeInTheDocument();
+});
+
+test.each([["a list", ["r1"]], ["a reason that isn't words", { r1: true }]])("FF-17-R009 an answer whose withdrawal reasons are %s is refused", (_, blocked) => {
+  expect(validFamilyTerms({ ...received, withdrawal_blocked: blocked })).toBe(false);
 });

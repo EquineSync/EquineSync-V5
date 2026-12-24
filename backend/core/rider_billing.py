@@ -4,7 +4,8 @@ Turning 18 changes one thing by itself: messages between a rider and their train
 a guardian decides goes on until the rider has taken over the billing, and that is something the rider does: they accept
 a billing responsibility or a trainer agreement for themselves, and it is current today. An account staff set for them
 (``riders.account_user_id``) is not an acceptance. A guardian who still pays goes on beside them: one with their own
-accepted, current record for the rider, until it ends, or the one whose account the barn bills for the rider.
+accepted, current record for the rider, until it ends, or the one whose account the barn bills for the rider. Only the
+rider's current rows count: an archived or deleted one bills no one and names no one (``rider_access.is_live_record``).
 
 Asked with the barn and the student profile, not a signed-in user, so a background job can ask too. Nothing is written.
 A read that fails raises; it is never an answer.
@@ -15,12 +16,18 @@ from datetime import date
 from typing import Any, Dict, Set
 
 
+async def _live_rows(db, barn_id: str, student: Dict[str, Any], **match) -> list:
+    from core.rider_access import is_live_record
+    rows = await db.riders.find({"barn_id": barn_id, "student_profile_id": student["id"], **match},
+                                {"_id": 0, "id": 1, "deleted_at": 1, "archived_at": 1, "status": 1}).to_list(length=None)
+    return [row for row in rows if is_live_record(row)]
+
+
 async def accepted_payers(db, barn_id: str, student: Dict[str, Any]) -> Set[str]:
     """Everyone who has accepted paying for this rider in this barn, by a record that is current today."""
     from core import adulthood, billing_responsibility as br, trainer_billing_authority as tba
     logins = set(await adulthood.rider_user_ids(db, student))
-    riders = {row["id"] for row in await db.riders.find(
-        {"barn_id": barn_id, "student_profile_id": student["id"]}, {"_id": 0, "id": 1}).to_list(length=None)}
+    riders = {row["id"] for row in await _live_rows(db, barn_id, student)}
     payers: Set[str] = set()
     for row in await db[br.COLLECTION].find({"barn_id": barn_id, "status": "active", "$or": [
             {"rider_id": {"$in": sorted(riders)}}, {"student_profile_id": student["id"]},
@@ -56,5 +63,4 @@ async def guardian_stops(db, barn_id: str, student: Dict[str, Any], guardian_use
     payers = await accepted_payers(db, barn_id, student)
     if guardian_user_id in payers or payers.isdisjoint(await adulthood.rider_user_ids(db, student)):
         return False
-    return not await db.riders.find_one(
-        {"barn_id": barn_id, "student_profile_id": student["id"], "account_user_id": guardian_user_id}, {"_id": 1})
+    return not await _live_rows(db, barn_id, student, account_user_id=guardian_user_id)

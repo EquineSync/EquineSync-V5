@@ -138,8 +138,8 @@ test("FF-17-R009 staff record fee-free whole-event attendance, and cannot accept
   await waitFor(() => expect(screen.queryByText("Attendance recorded.")).toHaveFocus());
   expect(screen.queryByRole("button", { name: "Record attendance" })).toBeNull();
   expect(screen.queryByLabelText("Rider attending")).toBeNull();
-  expect(screen.queryByText("The rider or their family accepts the work-fee terms.", { exact: false })).not.toBeNull();
-  expect(screen.queryByText("The rider’s guardian does it on this page, or an adult rider who has taken over their own billing.", { exact: false })).not.toBeNull();
+  expect(screen.queryByText("The rider or their family accepts the work-fee terms on this page.", { exact: false })).not.toBeNull();
+  expect(screen.queryByText("For a child, that is their guardian. For an adult rider, it is the rider or the account the barn bills for them. A rider whose guardian still agrees for them waits until they have taken over their own billing.", { exact: false })).not.toBeNull();
   expect(api.post.mock.calls[0][1]).not.toHaveProperty("fee_terms_version");
 });
 

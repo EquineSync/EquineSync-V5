@@ -297,6 +297,25 @@ def test_an_agreement_with_assigned_duties_cannot_be_withdrawn(client, event):
     assert refused.status_code == 409 and code(refused) == "agreement_in_use"
 
 
+def test_the_family_read_says_when_a_duty_keeps_the_agreement(client, event):
+    """What the withdrawal refuses: an open duty is unassigned first; a recorded one never can be, even in a section
+    switched off afterwards, which the family's duty list no longer shows."""
+    ok(plan(client, event, "dy-kb-1", attendance_rule="whole_event"))
+    ok(agree(client, event, "dy-kb-2", rider_id="r1", scope="whole_event"))
+    assert duties(client, event, "owner_dy")["withdrawal_blocked"] == {}
+    ok(assign(client, event, item(duties(client, event), "departure")["id"], {"rider_id": "r1"}, "dy-kb-3"))
+    assert duties(client, event, "owner_dy")["withdrawal_blocked"] == {"r1": "assigned_duty"}
+    ok(outcome(client, event, item(duties(client, event), "departure")["id"], "dy-kb-4", status="done"))
+    view = duties(client, event)
+    sections = [{"key": s["key"], "title": s["title"], "enabled": s["key"] != "departure",
+                 "items": [{"id": i["id"], "label": i["label"]} for i in s["items"]]} for s in view["sections"]]
+    ok(plan(client, event, "dy-kb-5", sections=sections))
+    family = duties(client, event, "owner_dy")
+    assert family["my_duties"] == [] and family["withdrawal_blocked"] == {"r1": "recorded_duty"}
+    refused = agree(client, event, "dy-kb-6", rider_id="r1", scope="withdrawn")
+    assert refused.status_code == 409 and code(refused) == "agreement_in_use"
+
+
 def test_a_section_with_open_assigned_duties_cannot_be_switched_off(client, event):
     view = duties(client, event)
     ok(assign(client, event, item(view, "arrival")["id"], {"user_id": "groom_dy"}, "dy-off-1"))
@@ -497,6 +516,23 @@ def mum_holds_the_account(db):
     db.riders.update_one({"id": "r_teen"}, {"$set": {"account_user_id": "mum"}})
 
 
+def an_archived_row(db, **fields):
+    db.riders.insert_one({"id": "r_old", "barn_id": BARN, "full_name": "Teen", "student_profile_id": "sp_teen",
+                          "archived_at": "2026-06-01T00:00:00+00:00", **fields})
+
+
+def dads_account_is_on_an_archived_row(db):
+    """An ended row bills no one, so it keeps no guardian in."""
+    responsibility(db)
+    an_archived_row(db, account_user_id="dad")
+
+
+def responsibility_names_an_archived_row(db):
+    """Nor does a responsibility for an ended row hand anything over."""
+    an_archived_row(db)
+    responsibility(db, rider_id="r_old")
+
+
 def aged_out_scope_missing(db):
     aged_out(db)
     scope_missing(db)
@@ -546,6 +582,9 @@ WAITS = {**NOBODY, "needs_own_billing": True}  # an adult rider, before they tak
     ("mum", "r_teen", mum_pays_her_own_services, NOBODY, 403),
     ("mum", "r_teen", mum_holds_the_account, BOTH, 200),      # the account keeps a guardian in, never puts one out
     ("dad", "r_teen", mum_holds_the_account, NOBODY, 403),
+    ("dad", "r_teen", dads_account_is_on_an_archived_row, NOBODY, 403),
+    ("teen", "r_teen", responsibility_names_an_archived_row, WAITS, 403),
+    ("mum", "r_teen", responsibility_names_an_archived_row, BOTH, 200),
     *[(who, "r_teen", nothing_accepted, access, status)
       for nothing_accepted in (responsibility_is_only_offered, responsibility_has_ended, responsibility_is_for_another_rider,
                                responsibility_is_for_a_horse, agreement_is_only_offered, agreement_was_accepted_for_other_terms,
@@ -613,6 +652,14 @@ def test_the_answer_after_signing_carries_the_same_access(client, event, teen):
     assert signed["my_agreements"]["r_teen"]["fee_terms_version"] == 1
 
 
+def test_only_a_reader_of_the_terms_learns_which_version_an_agreement_was_for(client, event, teen):
+    with_terms(client, event)
+    ok(sign(client, event, "mum", "r_teen"))
+    assert duties(client, event, "mum")["my_agreements"]["r_teen"]["fee_terms_version"] == 1
+    seen = duties(client, event, "teen")["my_agreements"]["r_teen"]
+    assert seen["scope"] == "whole_event" and "fee_terms_version" not in seen
+
+
 def test_staff_read_the_terms_and_still_cannot_sign_them(client, event, teen):
     with_terms(client, event)
     view = duties(client, event)
@@ -661,6 +708,8 @@ def mum_holds_the_account_in_another_barn(db):
     (mum_holds_the_account, {"mum": False, "dad": True}),   # the barn bills her: a job that asks only this keeps her too
     (mum_holds_another_riders_account, {"mum": True, "dad": True}),
     (mum_holds_the_account_in_another_barn, {"mum": True, "dad": True}),
+    (dads_account_is_on_an_archived_row, {"mum": True, "dad": True}),
+    (responsibility_names_an_archived_row, {"mum": False, "dad": False}),
 ])
 def test_the_shared_rule_says_which_guardians_stop(client, db, event, teen, change, stops):
     from core import db as database, rider_billing
@@ -692,3 +741,34 @@ def test_a_failed_read_of_who_pays_raises_and_never_answers(broken):
     for asked in (rider_billing.taken_over(Store(), BARN, student), rider_billing.guardian_stops(Store(), BARN, student, "mum")):
         with pytest.raises(ConnectionError):
             asyncio.run(asked)
+
+
+def test_a_failed_read_of_the_billed_account_raises(monkeypatch):
+    """Past the payers (the rider has taken over, and this guardian pays nothing), only the rider rows decide."""
+    from core import rider_billing
+
+    async def payers(db, barn_id, student):
+        return {"teen"}
+
+    monkeypatch.setattr(rider_billing, "accepted_payers", payers)
+    asked = []
+
+    class Rows:
+        def __init__(self, name):
+            self.name = name
+
+        def find(self, query, *args, **kwargs):
+            asked.append((self.name, query.get("account_user_id")))
+            return self
+
+        async def to_list(self, length=None):
+            if self.name == "riders":
+                raise ConnectionError(self.name)
+            return []
+
+    class Store(dict):
+        __getattr__ = __missing__ = lambda self, name: Rows(name)
+
+    with pytest.raises(ConnectionError):
+        asyncio.run(rider_billing.guardian_stops(Store(), BARN, {"id": "sp_teen", "linked_user_id": "teen"}, "mum"))
+    assert ("riders", "mum") in asked
