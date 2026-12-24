@@ -43,6 +43,18 @@ const EMPTY_REMOVAL = EMPTY_EDITOR_FORM.removal;
 const grantTyped = (grant) => JSON.stringify({ ...EMPTY_GRANT, ...grant }) !== JSON.stringify(EMPTY_GRANT);
 const othersTyped = (saved) => Boolean(saved.revokeFor || saved.revokeReason || saved.extendFor || saved.extendTo
   || Object.values(saved.removal || {}).some(Boolean) || saved.approveFor || saved.successor || saved.listing);
+// FF-07-R009: the fields of the panel's one copy that each recorded action sent, and clears once it is recorded. An
+// action keeps the copy only while something else in it is still typed; otherwise the copy is completed, so nothing it
+// sent (an ended share's reason, say) comes back after a reload. "Finish transfer of care" may be for another row than
+// the approval form that is open, and then sent nothing of the form.
+const SENT_FIELDS = { create: ["grant"], revoke: ["revokeFor", "revokeReason"], extend: ["extendFor", "extendTo"],
+  listing: ["listing"], request_removal: ["removal"], approve_removal: ["approveFor", "successor"] };
+const typedBesides = (form, action, result) => {
+  const sentForm = action !== "approve_removal" || (result?.removal?.id || form.approveFor) === form.approveFor;
+  const rest = { ...EMPTY_EDITOR_FORM, ...form };
+  for (const field of sentForm ? SENT_FIELDS[action] || [] : []) rest[field] = EMPTY_EDITOR_FORM[field];
+  return grantTyped(rest.grant) || othersTyped(rest);
+};
 const detailText = (detail, fallback) => (typeof detail === "string" ? detail : detail?.message || fallback);
 const SECTION_LABEL = {
   medications: "Medications", vet_records: "Vet records", injuries: "Injuries", wellness: "Wellness",
@@ -151,17 +163,18 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   // The other forms as the panel has them now: a share settles renders after it was pressed, and a row opened meanwhile
   // must not be closed by the form the share was pressed in.
   const others = useRef({});
-  others.current = { revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing };
+  others.current = { grant: form, revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing };
   // Someone who only reads this list has no draft to keep, so the recovery check never runs for them and can't show as a fault.
   const editor = useCareEditor({ name: "access_ledger", subjectId: horseId, enabled: data?.people_shown === true,
     form: { grant: form, revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing },
     setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setExtendFor(saved.extendFor || null); setExtendTo(saved.extendTo || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
     emptyForm: EMPTY_EDITOR_FORM,
     // The panel keeps one copy for its share, end, extend and removal forms, so a recorded action clears only the form
-    // it sent and the copy still holds what is typed in the others (FF-39-R001). FF-07-R009 (h): a recorded share leaves
-    // no copy at all when nothing else is typed, so nothing refills the form and no kept copy can send it again.
+    // it sent and the copy still holds what is typed in the others (FF-39-R001). FF-07-R009: any recorded action (a
+    // share, End access, an extension, the listing, a removal step) leaves no copy at all when nothing else is typed, so
+    // nothing refills a form and no kept copy can send it again (typedBesides).
     holdsInput: saved => grantTyped(saved.grant) || othersTyped(saved),
-    retainOnSuccess: (result, action) => action !== "create" || othersTyped(others.current),
+    retainOnSuccess: (result, action) => typedBesides(others.current, action, result),
     label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: (result, action) => {
       if (action === "create") { setForm(EMPTY_GRANT); setShowForm(false); }
       if (action === "revoke") { setRevokeFor(null); setRevokeReason(""); }
