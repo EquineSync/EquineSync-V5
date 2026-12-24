@@ -2,9 +2,6 @@
  "App.js": {
   "name": 1
  },
- "components/AccountCreditWallets.jsx": {
-  "name": 1
- },
  "components/AccountShell.jsx": {
   "white": 1,
   "name": 6
@@ -47,9 +44,6 @@
  },
  "components/ClinicalCorrectionRequests.jsx": {
   "name": 5
- },
- "components/CompactBillingCard.jsx": {
-  "white": 1
  },
  "components/CuratedTimeline.jsx": {
   "name": 3
@@ -399,7 +393,7 @@
   "name": 6
  },
  "components/TrainerRefundDue.jsx": {
-  "name": 6
+  "name": 2
  },
  "components/TrainingProgramRunnersCard.jsx": {
   "name": 1
@@ -609,7 +603,7 @@
   "name": 1
  },
  "pages/Expenses.jsx": {
-  "name": 4
+  "name": 3
  },
  "pages/FeatureWorkspace.jsx": {
   "name": 2
@@ -726,9 +720,6 @@
  "pages/PastureSchedule.jsx": {
   "name": 2
  },
- "pages/Payments.jsx": {
-  "name": 1
- },
  "pages/PerformanceAnalytics.jsx": {
   "white": 2,
   "name": 1
@@ -750,7 +741,7 @@
   "name": 2
  },
  "pages/RecurringBilling.jsx": {
-  "name": 2
+  "name": 1
  },
  "pages/Rehab.jsx": {
   "name": 1
