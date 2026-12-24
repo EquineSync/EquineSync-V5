@@ -4,12 +4,14 @@ Behind ``COMMS_FEATURES=lesson_questions``: off, every route here answers 404 an
 
 A question is about one use the reader sees on My Lessons now (core/own_lessons, FF-14-R010 a), read again at send time,
 and goes only to that lesson's trainer: the substitute when there is one, else its trainer, read from the lesson and
-never from the client, while they are a current trainer of the barn. Who may ask, read at send time:
+never from the client, while they are a current trainer of the barn with a current facility membership as a trainer
+(the answer's sender check needs it). Who may ask, read at send time:
 - the rider's own login (their student profile is theirs) or the rider's adult account link, the two ways My Lessons
   shows a rider to themselves, when the login and every record of the rider are adult. They write directly and no
   guardian is copied (21 Dec 2026: at 18 a guardian is no longer party to messages between the rider and the trainer).
-- a verified guardian of a minor rider (the same links My Lessons reads). The question names the minor's student
-  profile, so the minor rules in compose_message decide who else receives it.
+- a verified guardian of a minor rider of known age (the same links My Lessons reads), whose link carries the
+  communication authority the send's guardian gate needs. The question names the minor's student profile, so the
+  minor rules in compose_message decide who else receives it.
 - the current payer of the use's source (the purchase's buyer or the agreement's payer), about an adult rider's lesson
   on what they pay for. It is their bill, not the rider's conversation with the trainer, so the rider isn't copied.
 A minor, or anyone whose age is unknown, never asks: the control isn't offered and the send is refused.
@@ -79,29 +81,42 @@ def subject_for(lesson: Dict[str, Any], zone) -> str:
 
 
 async def _current_teacher(db, user, lesson) -> Optional[Dict[str, Any]]:
-    """The lesson's trainer while they are a current trainer here (the check My Lessons makes), else None."""
+    """The lesson's trainer while they are a current trainer here and could answer, else None. My Lessons' check
+    (own_lessons._trainer_current) reads a trainer at their own barn from their user record; the answer's sender check
+    (message_recipients.require_actor) also needs a current facility membership as a trainer. Both are asked, so a
+    question never goes to a trainer who can't answer it."""
     from core import own_lessons
+    from core.message_recipients import current_facility_memberships
     trainer_id = teacher(lesson)
     if not trainer_id or not await own_lessons._trainer_current(db, user, trainer_id):
         return None
-    return await db.users.find_one({'id': trainer_id}, {'_id': 0})
+    person = await db.users.find_one({'id': trainer_id}, {'_id': 0})
+    if not person:
+        return None
+    current = await current_facility_memberships(db, person, resolve_barn_id(user))
+    return person if any(membership.get('role') == 'trainer' for membership in current) else None
 
 
 async def _guardian_of(db, user, profile: Dict[str, Any]) -> bool:
     """Whether ``user`` is a verified guardian of this minor by the links My Lessons reads for a guardian (the same link
-    restrictions, consent and lesson participation scope as core/own_lessons.visible_riders). A question also needs
-    the use on the reader's My Lessons, so this only ever narrows who may ask."""
+    restrictions, consent and lesson participation scope as core/own_lessons.visible_riders), whose link also carries
+    the communication authority the send's guardian gate needs (minor_communication's messaging workflow), for a minor
+    of known age (that gate refuses an unknown one). A question also needs the use on the reader's My Lessons, so this
+    only ever narrows who may ask."""
     from core import own_lessons
-    from core.minor_safety import (AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY, _link_failure_reason,
-                                   load_verified_guardian_linked_students, minor_status_for_student)
+    from core.minor_safety import (AUTHORITY_SCOPE_COMMUNICATION, AUTHORITY_SCOPE_LESSON_PARTICIPATION,
+                                   MINOR_STATUS_ADULT, MINOR_STATUS_UNKNOWN, WORKFLOW_LESSON_READY, WORKFLOW_MESSAGING,
+                                   _link_failure_reason, load_verified_guardian_linked_students, minor_status_for_student)
     barn_id = resolve_barn_id(user)
+    now = datetime.now(timezone.utc)
+    needs = ((WORKFLOW_LESSON_READY, AUTHORITY_SCOPE_LESSON_PARTICIPATION), (WORKFLOW_MESSAGING, AUTHORITY_SCOPE_COMMUNICATION))
     for pair in await load_verified_guardian_linked_students(db, barn_id=barn_id, guardian_user_id=user['id']):
         student, link = pair['student'], pair['guardian_link']
         if (student.get('id') == profile.get('id') and own_lessons._available(student)
-                and minor_status_for_student(student) != 'adult' and link.get('consent_status') == 'granted'
-                and not _link_failure_reason(link, student=student, barn_id=barn_id, workflow=WORKFLOW_LESSON_READY,
-                                             required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION,
-                                             as_of=datetime.now(timezone.utc))):
+                and minor_status_for_student(student) not in (MINOR_STATUS_ADULT, MINOR_STATUS_UNKNOWN)
+                and link.get('consent_status') == 'granted'
+                and not any(_link_failure_reason(link, student=student, barn_id=barn_id, workflow=workflow,
+                                                 required_scope=scope, as_of=now) for workflow, scope in needs)):
             return True
     return False
 
