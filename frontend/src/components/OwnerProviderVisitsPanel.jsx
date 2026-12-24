@@ -9,6 +9,8 @@ import { visitBy } from "../lib/visitAttribution";
 import { AskForCorrection } from "./ClinicalCorrectionRequests";
 import useDisputes from "../features/disputes/useDisputes";
 import VisitComplaints from "../features/disputes/VisitComplaints";
+import VisitClosure from "../features/serviceClosure/VisitClosure";
+import { closurePath } from "../lib/serviceClosure";
 
 // FF-46-R008-F1: a horse's provider visits, and the owner side's choice to share what a provider wrote with the barn.
 // The server decides who may do what (word_share on each visit) and what each reader sees; this panel only shows it.
@@ -16,14 +18,19 @@ import VisitComplaints from "../features/disputes/VisitComplaints";
 // `provider_visits`, so the panel shows only after a good answer.
 // FF-46-R010: the server marks each visit this reader can complain about (`can_complain`, only while PROVIDER_FEATURES
 // names `disputes`). Until one is marked, nothing about complaints is read or shown.
+// FF-46-R008: each row opens its Service & Payment view (features/serviceClosure), which only the horse's deciders can
+// read and only while PROVIDER_FEATURES names `service_closure`. One read, of the first visit's view, says whether this
+// reader has it for this horse; until it answers, nothing about it is shown.
 const STATE = {
   planned: ["info", "Planned"], missed: ["warning", "Missed"], completed: ["success", "Completed"],
   unresolved: ["warning", "Work remaining"], cancelled: ["neutral", "Cancelled"],
 };
 
 
-function VisitRow({ horseId, visit, busy, saving, notice, disputes, onShare, onStop, onClear }) {
+function VisitRow({ horseId, visit, busy, saving, notice, disputes, closure, onShare, onStop, onClear }) {
   const [asking, setAsking] = useState(false);
+  const [closureShown, setClosureShown] = useState(false);
+  const showClosure = closure && closureShown;
   const result = visit.result;
   const choice = visit.word_share;
   useEffect(() => { if (!choice?.can_share) setAsking(false); }, [choice?.can_share]);   // no longer on offer
@@ -71,7 +78,13 @@ function VisitRow({ horseId, visit, busy, saving, notice, disputes, onShare, onS
       {choice?.can_withdraw && (
         <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => onStop(horseId, visit)} data-testid={`owner-visit-stop-${visit.id}`}>{saving && !asking ? "Saving..." : "Stop sharing"}</button>
       )}
-      <VisitComplaints visit={visit} disputes={disputes} />
+      {closure && (
+        <button type="button" className="btn-secondary mt-2" aria-expanded={closureShown} onClick={() => setClosureShown((was) => !was)}
+          data-testid={`owner-visit-closure-toggle-${visit.id}`}>Service & Payment</button>
+      )}
+      {showClosure && <VisitClosure horseId={horseId} visit={visit} />}
+      {/* Kept in this one place, open or closed, so a complaint being written is not lost when the view opens. */}
+      <VisitComplaints visit={visit} disputes={disputes} wording={showClosure ? "concern" : "complaint"} />
     </li>
   );
 }
@@ -115,6 +128,21 @@ export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
   const landing = hash === "#provider-visits" ? key : null;   // each arrival, even from this same page, as the bell's is
   const { capture, requestConfig } = useOperationalContext(() => { setItems(null); setNotice(null); });
   const disputes = useDisputes(Boolean(items?.some((visit) => visit.can_complain)));
+  const [closure, setClosure] = useState(false);
+  const firstVisit = items?.[0]?.id || null;
+  useEffect(() => {
+    setClosure(false);
+    if (!firstVisit) return;
+    const current = capture();
+    (async () => {
+      try {
+        const answer = await api.get(closurePath(horseId, firstVisit), requestConfig);
+        if (current()) setClosure(Boolean(answer?.data));   // an answer with a body: the view is there for this reader
+      } catch {
+        if (current()) setClosure(false);   // off, not a decider for this horse, or not known: nothing is offered
+      }
+    })();
+  }, [horseId, firstVisit, capture, requestConfig]);
 
   const load = useCallback(async () => {
     const current = capture();
@@ -205,7 +233,7 @@ export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
       <ul className="space-y-3">
         {items.map((visit) => (
           <VisitRow key={visit.id} horseId={horseId} visit={visit} busy={acting !== null} saving={acting === visit.id}
-            notice={notice?.id === visit.id ? notice.text : null} disputes={disputes} onShare={share} onStop={stop} onClear={() => setNotice(null)} />
+            notice={notice?.id === visit.id ? notice.text : null} disputes={disputes} closure={closure} onShare={share} onStop={stop} onClear={() => setNotice(null)} />
         ))}
       </ul>
     </section>
