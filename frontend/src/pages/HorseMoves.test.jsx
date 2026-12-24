@@ -66,6 +66,18 @@ test("a move waiting on me is shown first; a completed one says what happened to
   await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("delete-retained", {confirmed:true}));
 });
 
+test("a removal a hold kept part of says so in one neutral sentence and stays open", async () => {
+  // core/horse_moves.delete_retained: the barn sees one total kept back, never a hold (the lead on #1672, 8023155691).
+  wire([
+    { id: "m5", kind: "facility", status: "completed", horse_name: "Duke", destination_barn_name: "Birch Stables", initiated_by_name: "Olive", created_at: "2026-10-04T10:00:00Z", retained_kept_back: 2, can_delete_retained: true },
+    { id: "m6", kind: "facility", status: "completed", horse_name: "Comet", destination_barn_name: "Birch Stables", initiated_by_name: "Olive", created_at: "2026-10-03T10:00:00Z", retained_kept_back: 0, retained_deleted_at: "2026-10-06T10:00:00Z" },
+  ]);
+  render(<MemoryRouter><HorseMoves /></MemoryRouter>);
+  expect(await screen.findByTestId("horse-move-kept-back-m5")).toHaveTextContent("Some records must be kept for now and were not deleted.");
+  expect(screen.getByTestId("horse-move-delete-m5")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-move-kept-back-m6")).toBeNull();
+});
+
 test("every owner outcome the server sends has words, including an owner who works at the old barn", async () => {
   // core/horse_moves.py _settle_owner and the no-account case
   for (const key of ["moved_with_horse", "stays_other_horses", "stays_staff", "stays_other_role", "already_at_destination", "account_elsewhere", "no_account"]) {
