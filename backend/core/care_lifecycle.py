@@ -63,17 +63,22 @@ def _assigned_trainer(horse: Dict[str, Any]) -> Optional[str]:
 
 
 async def sweep_missed_care(db, *, tenant_id: str, now: Optional[datetime] = None,
-                            grace_minutes: int = MISS_GRACE_MINUTES, barn_id: Optional[str] = None) -> int:
+                            grace_minutes: int = MISS_GRACE_MINUTES, barn_id: Optional[str] = None,
+                            template_id: Optional[str] = None) -> int:
     """Stamp every live task whose window closed more than `grace_minutes`
     ago, write its miss row, and tell barn management and each horse's
     trainer once (C79). Idempotent: a task is stamped once, even by two sweeps
     at the same time. The loop sweeps the tenant; a person running it now
-    sweeps only their own barn (barn_id)."""
+    sweeps only their own barn (barn_id); deleting a plan sweeps only that
+    plan's tasks (barn_id and template_id) with no grace, before it cancels
+    them (G-092)."""
     now = now or _now()
     cutoff = _iso(now - timedelta(minutes=grace_minutes))
     query = {"tenant_id": tenant_id, "status": {"$in": LIVE_TASK_STATUSES}, "missed_at": None, "window_end": {"$lt": cutoff}}
     if barn_id is not None:
         query["barn_id"] = barn_id
+    if template_id is not None:   # G-092: one plan's own tasks, checked as its plan is deleted
+        query["template_id"] = template_id
     rows = await db.tasks.find(query, {"_id": 0}).sort("scheduled_at", 1).to_list(2000)
     by_barn: Dict[str, List[Dict[str, Any]]] = {}
     stamped = 0

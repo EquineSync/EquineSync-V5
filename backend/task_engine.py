@@ -1277,7 +1277,14 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         )
         if r.matched_count == 0:
             raise HTTPException(404, "Template not found")
-        # cancel future scheduled instances
+        # G-092: deleting a plan stops it. Every instance still stored as scheduled is cancelled, an overdue one too, so
+        # none is offered as work. First, the sweep records each one whose window has closed as missed and tells the
+        # same people, with no grace: the grace leaves room for a late record, and the cancel takes that room away. One
+        # still in its window was not missed. The missed_at claim records a dose once, with a sweep running alongside;
+        # a retry finishes both steps.
+        from core.care_lifecycle import sweep_missed_care
+        await sweep_missed_care(db, tenant_id=DEFAULT_TENANT_ID, now=now_utc(), grace_minutes=0, barn_id=barn_id,
+                                template_id=tpl_id)
         await db.tasks.update_many(
             {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "template_id": tpl_id,
              "status": "scheduled"},
