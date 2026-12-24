@@ -211,3 +211,50 @@ def test_operator_run_requires_platform_authority():
 def _p01e_audit_store(monkeypatch):
     from audit_test_support import fake_audit_store
     fake_audit_store(monkeypatch)
+
+
+@pytest.mark.parametrize("cause", ["render_failed", "provider_refused"])
+def test_a_reminder_mail_not_sent_is_logged_per_recipient_by_id_never_by_address_or_name(monkeypatch, caplog, cause):
+    """FF-29-R007 PR 1 (lead, Q7): the mailer answers a template that fails to render as "error" instead of raising,
+    so this caller logs each mail the mailer answered "error" itself, an ordinary provider refusal included, which it
+    used to pass over silently. Ids only (lead's condition): no address and no name. On main a render failure raised
+    one line for the whole pass and mailed nobody after it; a refusal logged nothing here."""
+    import logging
+    import mailer
+    import resend
+    from resend.exceptions import ResendError
+    import routes.provider_care_reminders as reminder_routes
+    db = _db()
+    db.users.rows.append({"id": "owner-3", "email": "sam.second@example.com", "role": "horse_owner",
+                          "full_name": "Sam Second", "barn_id": "barn-1"})
+    made = _client(db, PROVIDER).post("/api/service-provider/care-schedules", json={
+        "horse_id": "h1", "kind": "farrier", "interval_days": 42, "last_service_date": "2026-09-01"})
+    assert made.status_code == 200, made.text
+
+    async def resolve(*_a, **_k):
+        return {"deliveries": [{"user_id": "owner-1", "address": OWNER["email"]},
+                               {"user_id": "owner-3", "address": "sam.second@example.com"}], "held": []}
+    monkeypatch.setattr(reminder_routes, "resolve_delivery_recipients", resolve)
+    monkeypatch.setenv("RESEND_API_KEY", "re_test_placeholder")
+    handed = []
+
+    def provider(params):
+        handed.append(params["to"])
+        raise ResendError(422, "validation_error", "refused", "")
+    monkeypatch.setattr(resend.Emails, "send", provider)
+    if cause == "render_failed":
+        real = mailer._load_template
+        monkeypatch.setattr(mailer, "_load_template", lambda name: "<style>p { color: red }</style>"
+                            if name == "provider_care_reminder" else real(name))
+
+    async def gcu(): return None
+    deliver = reminder_routes.build_router(db=db, get_current_user=gcu).deliver
+    with caplog.at_level(logging.INFO, logger="equinesync.provider_care_reminders"):
+        asyncio.run(pcr.run_reminder_pass(db, today=date(2026, 10, 6), deliver=deliver))
+    lines = [r.getMessage() for r in caplog.records
+             if r.name == "equinesync.provider_care_reminders" and "mail" in r.getMessage()]
+    reason = "render_failed" if cause == "render_failed" else "send_failed"
+    assert lines == [f"care reminder mail failed schedule={made.json()['id']} recipient={uid} reason={reason}"
+                     for uid in ("owner-1", "owner-3")]
+    assert not any(word in line for line in lines for word in ("@", "owner@", "sam.second", "Olive", "Sam", "Fay", "Bella"))
+    assert handed == ([] if cause == "render_failed" else [[OWNER["email"]], ["sam.second@example.com"]])

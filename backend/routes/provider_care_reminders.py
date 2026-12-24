@@ -105,12 +105,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
             base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
             for d in resolved.get("deliveries") or []:
                 owner = await db.users.find_one({"id": d.get("user_id")}, {"_id": 0, "full_name": 1}) or {}
-                await mailer_send(
+                sent = await mailer_send(
                     d["address"], text["title"], template="provider_care_reminder",
                     variables={"provider_name": schedule.get("provider_name") or "Your provider", "title": text["title"],
                                "summary": text["summary"], "owner_name": owner.get("full_name") or "there",
                                "portal_url": f"{base_url}/owner-portal"},
                 )
+                if isinstance(sent, dict) and sent.get("status") == "error":
+                    # FF-29-R007 (lead, Q7): a template that fails to render is answered, no longer raised, so each
+                    # mail that did not go is logged here, a provider refusal included. Ids only: no address, no name.
+                    logger.warning("care reminder mail failed schedule=%s recipient=%s reason=%s",
+                                   schedule.get("id"), d.get("user_id"), sent.get("reason") or "send_failed")
         except Exception:  # the inbox row is the record; mail never blocks the pass
             logger.exception("care reminder mail failed schedule=%s", schedule.get("id"))
 
