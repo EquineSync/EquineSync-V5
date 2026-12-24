@@ -671,13 +671,14 @@ async def resolve_adult_wards(db: Any, *, barn_id: str, user_ids: Iterable[Any])
     acts or reads for a ward read this list beside the minors'. Never message routing: an adult's messages go to them
     alone. Minors, unknown ages and anyone with no link at all are not listed: an unknown age stays on the minors' list.
     A link that has ended still lists the adult, with no guardian for it, as resolve_minor_recipients lists a minor;
-    each caller then checks a guardian's own link."""
+    each caller then checks a guardian's own link. For people resolve_minor_recipients doesn't list: the profile's own
+    age decides here, and the stricter reading of a person's other records is that function's."""
     ids = _clean_ids(user_ids)
     if not ids or not await _linked_to_a_guardian(db, ids):
         return []
     out: List[Dict[str, Any]] = []
     for uid in ids:
-        student = await _student_for_user(db, barn_id=barn_id, user_id=uid)
+        student = await _profile_of(db, barn_id=barn_id, user_id=uid)
         if not student or not str(student.get("id") or "").strip():
             continue
         status = minor_status_for_student(student)
@@ -687,6 +688,18 @@ async def resolve_adult_wards(db: Any, *, barn_id: str, user_ids: Iterable[Any])
                                      rule=RULE_DIRECT)
         out.append({**item, "adult_ward": True})
     return out
+
+
+async def _profile_of(db: Any, *, barn_id: str, user_id: str) -> Optional[Dict[str, Any]]:
+    """The student profile behind a person, in the order _student_for_user reads one (the profile their account names,
+    then one that names them, then a rider row's), whatever age the account records for itself: an adult's account
+    often holds its own age and names no profile."""
+    user_row = await _age_source(db, "users", {"id": user_id})
+    if user_row and user_row.get("student_profile_id"):
+        linked = await _age_source(db, STUDENT_PROFILE_COLLECTION, {"id": str(user_row["student_profile_id"])})
+        if linked:
+            return linked
+    return await _recorded_student_for_user(db, barn_id=barn_id, user_id=user_id)
 
 
 async def _linked_to_a_guardian(db: Any, user_ids: List[str]) -> bool:
