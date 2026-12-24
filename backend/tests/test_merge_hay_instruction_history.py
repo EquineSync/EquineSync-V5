@@ -125,7 +125,7 @@ def test_when_both_have_an_instruction_for_the_meal_the_kept_horses_own_stands(c
     preview = _preview(client)
     # Listed for a person before they confirm: the old profile keeps planned feedings for the same meal (no doubles).
     assert _hay_meals(preview) == [{"kind": "recurring", "why": "hay_instruction_stays", "meal": "morning"}]
-    assert _merge(client, preview["version"])["state"] == "completed"
+    assert _merge(client, preview["version"])["state"] == "completed_with_items_left"   # left for a person to check
     # The duplicate's feed template stays on it, with its feeding, and the kept horse's own stands untouched.
     assert db.task_templates.find_one({"id": "ht_1"})["feed_horse_id"] == "h_dup"
     assert db.tasks.find_one({"id": "hk_1"})["linked_horse_ids"] == ["h_dup"]
@@ -147,7 +147,7 @@ def test_an_ordinary_meal_on_the_kept_horse_keeps_the_duplicates_instruction_whe
                                   "feed_horse_id": "h_main", "feed_template_id": "meal-am", "active": True})
     preview = _preview(client)
     assert _hay_meals(preview) == [{"kind": "recurring", "why": "hay_instruction_stays", "meal": "morning"}]
-    assert _merge(client, preview["version"])["state"] == "completed"
+    assert _merge(client, preview["version"])["state"] == "completed_with_items_left"
     assert db.task_templates.find_one({"id": "ht_1"})["feed_horse_id"] == "h_dup"
     assert db.tasks.find_one({"id": "hk_1"})["linked_horse_ids"] == ["h_dup"]
     [meal] = _meal_on(client, "h_main")
