@@ -99,8 +99,11 @@ def test_each_type_of_record_is_looked_for_in_its_own_collection(monkeypatch):
             _record("cr_dose_here", "dose", "medication_administration_log", "shared_1"),
             _record("cr_log_elsewhere", "dose", "medication_log", "shared_1"),
             _record("cr_exp_elsewhere", "expense", "expense", "shared_2")])
-        await retention.run_retention_job(db, apply=True, trigger="admin", actor=SUPPORT)
+        run = await retention.run_retention_job(db, apply=True, trigger="admin", actor=SUPPORT)
         assert await _ids(db) == ["cr_dose_here"]
+        # Each type's search finds its own records only: one expense, no Health Care Logs record, one medication log.
+        assert {name: stats["candidates"] for name, stats in run["phases"][PHASE]["collections"].items()} == {
+            "expenses": 1, "medication_administration_logs": 0, "medication_logs": 1}
     run_db(check)
 
 
