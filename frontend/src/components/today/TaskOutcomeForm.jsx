@@ -6,7 +6,7 @@ import React from "react";
 import { minutesProblem } from "../../lib/rehabLimits";
 import { REASON_LIMIT, choiceReady, needsReason } from "../../lib/taskOutcomes";
 
-const field = "min-h-[44px] bg-equine-soft border border-equine-hairline rounded-lg px-2.5 text-sm text-equine-ink outline-none focus:border-equine-navy focus:ring-2 focus:ring-equine-navy/30";
+const field = "min-h-[44px] bg-equine-soft border border-equine-hairline rounded-lg px-2.5 text-sm text-equine-ink outline-none focus:border-equine-lilac";
 
 export const emptyChoice = (outcome = "") => ({ outcome, reason: "", minutes: "", surface: "" });
 
@@ -38,7 +38,7 @@ export default function TaskOutcomeForm({ task, choices, value, onChange, onReco
             return (
               <label key={c.outcome}
                 className={`min-h-[44px] inline-flex items-center gap-2 px-3 rounded-full border text-sm cursor-pointer ${
-                  chosen ? "bg-equine-chosen text-white border-equine-chosen" : "bg-equine-card text-equine-ink border-equine-hairline"}`}>
+                  chosen ? "bg-equine-chosen text-white border-equine-chosen" : "bg-equine-surface text-equine-ink border-equine-hairline"}`}>
                 <input type="radio" name={`${testPrefix}-outcome-${id}`} value={c.outcome} checked={chosen}
                   onChange={() => set({ outcome: c.outcome })} className="sr-only"
                   data-testid={`${testPrefix}-choice-${c.outcome}-${id}`} />

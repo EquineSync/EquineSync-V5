@@ -108,7 +108,7 @@ export default function ReferralCard({ className = "mt-6" }) {
             </div>
           ) : (
             <button type="button" className="btn-secondary inline-flex mt-4" onClick={showCode} disabled={asking} data-testid="referral-show-code">
-              {asking ? "Getting your code..." : "Show my referral code"}
+              {asking ? "Getting Your Code..." : "Show My Referral Code"}
             </button>
           )}
         </>

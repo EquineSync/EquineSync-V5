@@ -1,5 +1,6 @@
 import React from "react";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render as rtlRender, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import LookCard from "./LookCard";
 import { api } from "../lib/api";
 
@@ -7,6 +8,9 @@ let mockUser;
 const mockRefreshMe = jest.fn();
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser, refreshMe: mockRefreshMe }) }));
 jest.mock("../lib/api", () => ({ api: { put: jest.fn() } }));
+
+// The card links to Screens at Night, so it renders inside a router.
+const render = (ui) => rtlRender(<MemoryRouter>{ui}</MemoryRouter>);
 
 beforeEach(() => { mockUser = { id: "u1" }; api.put.mockReset(); mockRefreshMe.mockReset(); });
 const pick = (name) => screen.getByRole("radio", { name: new RegExp(`^${name}`) });
@@ -54,4 +58,9 @@ test("saved, but the account could not be read again: it says when the colors wi
   render(<LookCard />);
   fireEvent.click(pick("Blue-gray"));
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Saved. Your new colors show the next time you open EquineSync."));
+});
+
+test("it links to the page on dimming the screen at night", () => {
+  render(<LookCard />);
+  expect(screen.getByRole("link", { name: "Dim your screen" })).toHaveAttribute("href", "/settings/screens-at-night");
 });

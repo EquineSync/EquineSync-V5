@@ -11,7 +11,10 @@ const blocks = Object.fromEntries([...css.matchAll(/html\[data-look="([a-z-]+)"\
   .map(([, id, body]) => [id, Object.fromEntries([...body.matchAll(/--look-([A-Za-z]+): (\d+) (\d+) (\d+);/g)]
     .map(([, name, ...channels]) => [name, channels.map(Number)]))]));
 const themed = Object.entries(colors.equine).filter(([, value]) => value.startsWith("rgb(var(--look-")).map(([name]) => name);
-const hex = (value) => [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16));
+// A colour as its three channels: from "#RRGGBB", or from a look setting's fallback ("rgb(var(--look-ink, 42 42 50) / ...").
+const hex = (value) => (value.startsWith("#")
+  ? [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16))
+  : value.match(/, (\d+) (\d+) (\d+)\)/).slice(1).map(Number));
 
 const luminance = (c) => c.map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
   .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
@@ -79,6 +82,17 @@ test("without a look the colours are the ones the public site has always had", (
   expect(colors.equine.black).toBe("rgb(var(--look-black, 247 245 250) / <alpha-value>)");
   expect(colors.equine.lilac).toBe("rgb(var(--look-lilac, 184 174 207) / <alpha-value>)");
   expect(colors.equine.action).toBe("rgb(var(--look-action, 46 52 72) / <alpha-value>)");
+  // Night look step 1: cards, inks and status colours are look settings, at today's colours.
+  expect(colors.equine.surface).toBe("rgb(var(--look-surface, 255 255 255) / <alpha-value>)");
+  expect(hex(colors.equine.ink)).toEqual([42, 42, 50]);
+  expect(hex(colors.equine.inkMuted)).toEqual([102, 102, 116]);
+});
+
+test("every day look sets cards, inks and status colours to the same day colours (Night look, step 1)", () => {
+  const day = { surface: [255, 255, 255], ink: [42, 42, 50], inkMuted: [102, 102, 116], sage: [122, 160, 138], amber: [181, 137, 74], clay: [139, 94, 107] };
+  for (const id of LOOKS.map((look) => look.id)) {
+    for (const [name, channels] of Object.entries(day)) expect([id, name, blocks[id][name]]).toEqual([id, name, channels]);
+  }
 });
 
 test("an account with no choice, or one this version does not know, gets the starting look", () => {

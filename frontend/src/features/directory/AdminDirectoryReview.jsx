@@ -257,7 +257,7 @@ function DirectoryReview() {
     <section className="mt-10" data-testid="admin-directory">
       <div className="mb-4">
         <h2 className="font-display text-xl text-equinesync-graphite">Provider directory listings</h2>
-        <p className="text-sm text-equinesync-graphite/65 mt-1 max-w-2xl">
+        <p className="text-sm text-equinesync-graphite/70 mt-1 max-w-2xl">
           Versions providers sent for review, oldest first. Publishing puts the version's public fields in search; rejecting
           changes nothing in search. Either way the provider sees the decision and your reason on their listing card.
           Nobody is notified.

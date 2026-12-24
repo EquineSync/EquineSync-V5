@@ -25,8 +25,8 @@ function CurrentHorseFeed({ horseId, horseName, templateId, onSourceState }) {
     } finally { if (attempt === epoch.current) setBusy(false); }
   }, [horseId, read, onSourceState]);
   useEffect(() => { refresh(); return () => { epoch.current += 1; }; }, [refresh]);
-  return <section aria-label={`Current feed plan for ${horseName || "this horse"}`} className="space-y-2">
-    <h4 className="font-medium">Current feed plan{horseName ? ` · ${horseName}` : ""}</h4>
+  return <section aria-label={`Current Feed Plan for ${horseName || "this horse"}`} className="space-y-2">
+    <h4 className="font-medium">Current Feed Plan{horseName ? ` · ${horseName}` : ""}</h4>
     {error ? <div><p role="alert">Current feed instructions are unavailable. Refresh before recording care.</p><button type="button" className="underline min-h-[44px]" onClick={refresh} disabled={busy}>Refresh feed instructions</button></div>
       : !data ? <p role="status">Loading current feed instructions…</p>
         : <>
