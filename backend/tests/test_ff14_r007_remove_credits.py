@@ -257,7 +257,7 @@ def test_a_notice_that_could_not_be_written_is_owed_and_written_once_later(on, m
         return await real(db, notice)
     monkeypatch.setattr(ledger, "_write_notice", lost_once)
     purchase = on.package(credits=3)
-    answer = ok(remove(on, purchase, credits=1, request_id="rm-owed"))
+    answer = ok(remove(on, purchase, credits=1, request_id="rm-owed-once"))
     assert answer["notice"] == "owed" and notices(on) == []
     [owed] = stored(on, purchase)["account_credit_notices_owed"]
     assert owed == {"kind": "credits_removed", "correction_id": answer["correction_id"], "purchase_id": purchase,
@@ -266,7 +266,7 @@ def test_a_notice_that_could_not_be_written_is_owed_and_written_once_later(on, m
     assert sum(counts.values()) == 1 and not package_expiry_sweep.failed(counts)
     assert len(notices(on)) == 1 and not stored(on, purchase).get("account_credit_notices_owed")
     assert sweep(on) == {}  # nothing left to select
-    assert ok(remove(on, purchase, credits=1, seen=3, request_id="rm-owed"))["notice"] == "written"
+    assert ok(remove(on, purchase, credits=1, seen=3, request_id="rm-owed-once"))["notice"] == "written"
     assert len(notices(on)) == 1
 
 
