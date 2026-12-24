@@ -163,7 +163,7 @@ function CorrectionsCard({ horseId, horse, fields, corrections, onSaved, disable
   return (
     <Card data-testid="horse-corrections-card">
       <div className="label-eyebrow mb-1">Corrections</div>
-      <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><History className="w-5 h-5 text-equine-lilac" /> Reasoned corrections</h3>
+      <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><History className="w-5 h-5 text-equine-lilac" /> Reasoned Corrections</h3>
       <p className="text-sm text-equine-inkMuted mt-1 mb-4">A correction changes the record and keeps what it replaced, with the reason and who made it.</p>
       <CareEditorStatus editor={editor} />
       {!disabled && (
@@ -254,7 +254,7 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
           <label className="flex items-start gap-2"><input type="checkbox" checked={urgentRead === true} onChange={(e) => onUrgentRead(e.target.checked)} data-testid="merge-urgent-change-read" className="mt-0.5" /><span>{preview.other_urgent_change.urgent === false ? "I've read the other profile's care plan, and this horse's plan covers it." : "I've read the urgent change, and this horse's plan covers it."}</span></label>
         </div>
       )}
-      {preview.own_care_plan_stays === true && <p data-testid="merge-care-plan-stays">The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from "Reconciled into this profile" on this page.</p>}
+      {preview.own_care_plan_stays === true && <p data-testid="merge-care-plan-stays">The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from "Merged Profiles" on this page.</p>}
       {Object.keys(preview.stays || {}).length > 0 && <p data-testid="merge-stays">Signed, financial and finished records, and records of work done, stay on the old profile, linked from this horse.</p>}
       {Object.keys(preview.running_money || {}).length > 0 && <p data-testid="merge-running-money">Recurring charges stay as they are. End them and set them up again here.</p>}
       {(preview.same_work?.check || []).filter((item) => item.why === "hay_instruction_stays").map((item, index) => (
@@ -329,7 +329,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
   return (
     <Card data-testid="horse-reconcile-card">
       <div className="label-eyebrow mb-1">Duplicates</div>
-      <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><GitMerge className="w-5 h-5 text-equine-lilac" /> Reconcile a duplicate profile</h3>
+      <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><GitMerge className="w-5 h-5 text-equine-lilac" /> Merge Duplicate Profile</h3>
       <p className="text-sm text-equine-inkMuted mt-1 mb-4">The other profile is marked merged into this one and kept, so nothing recorded under it is lost. A reason is required.</p>
       <CareEditorStatus editor={editor} />
       {candidates.length > 0 && (

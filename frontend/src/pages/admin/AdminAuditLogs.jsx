@@ -74,11 +74,11 @@ export default function AdminAuditLogs() {
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-audit-logs-page">
       <div className="mb-6">
-        <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           Admin Portal · Audit Logs
         </div>
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Audit log</h1>
-        <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
+        <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
           Read-only operator audit trail. Metadata is scrubbed before serialization.
           Stripe-shaped IDs are redacted; only opaque refs are surfaced.
         </p>
@@ -87,43 +87,43 @@ export default function AdminAuditLogs() {
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3"
            data-testid="admin-audit-logs-filters">
         <div className="flex-1 min-w-[220px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Search</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Search</label>
           <input
             type="text"
             value={q}
             onChange={(e) => { setCursor(0); setQ(e.target.value); }}
             placeholder="Action or actor email"
             data-testid="admin-audit-logs-search"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost text-[13px] focus:outline-none focus:border-equinesync-slate"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost text-[14px] focus:outline-none focus:border-equinesync-slate"
           />
         </div>
         <div className="min-w-[180px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Action prefix</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Action prefix</label>
           <input
             type="text"
             value={actionPrefix}
             onChange={(e) => { setCursor(0); setActionPrefix(e.target.value); }}
             placeholder="admin.portal."
             data-testid="admin-audit-logs-action-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
           />
         </div>
         <div className="min-w-[160px]">
-          <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">Outcome</label>
+          <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Outcome</label>
           <select
             value={outcome}
             onChange={(e) => { setCursor(0); setOutcome(e.target.value); }}
             data-testid="admin-audit-logs-outcome-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[13px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
           >
             {OUTCOMES.map((o) => (<option key={o} value={o}>{o.replace(/_/g, " ") || "Any outcome"}</option>))}
           </select>
         </div>
-        <div className="text-[11.5px] text-equinesync-graphite/55 ml-auto">{total.toLocaleString()} total</div>
+        <div className="text-[14px] text-equinesync-graphite/70 ml-auto">{total.toLocaleString()} total</div>
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-audit-logs-error">{err}</div>
       )}
 
@@ -134,15 +134,15 @@ export default function AdminAuditLogs() {
           </div>
         )}
         {!loading && items && items.length === 0 && (
-          <div className="p-10 text-center text-[13px] text-equinesync-graphite/50" data-testid="admin-audit-logs-empty">
+          <div className="p-10 text-center text-[14px] text-equinesync-graphite/70" data-testid="admin-audit-logs-empty">
             No audit rows match the current filters.
           </div>
         )}
         {items && items.length > 0 && (
           <AdminTableScroll label="Audit log table">
-          <table className="w-full text-[13px]" data-testid="admin-audit-logs-table">
+          <table className="w-full text-[14px]" data-testid="admin-audit-logs-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
-              <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
+              <tr className="text-left text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">
                 <th className="px-4 py-3 font-medium">When</th>
                 <th className="px-4 py-3 font-medium">Action</th>
                 <th className="px-4 py-3 font-medium">Actor</th>
@@ -158,7 +158,7 @@ export default function AdminAuditLogs() {
                   onClick={() => setOpenRef(row.admin_ref)}
                   className="border-b border-equinesync-graphite/5 last:border-b-0 hover:bg-equinesync-frost cursor-pointer"
                 >
-                  <td className="px-4 py-3 text-equinesync-graphite/65 whitespace-nowrap">{formatTs(row.ts)}</td>
+                  <td className="px-4 py-3 text-equinesync-graphite/70 whitespace-nowrap">{formatTs(row.ts)}</td>
                   <td className="px-4 py-3 text-equinesync-graphite font-medium">
                     <AdminRowOpen record={row.admin_ref} onOpen={() => setOpenRef(row.admin_ref)}
                                   label={rowName(row)}>
@@ -173,9 +173,9 @@ export default function AdminAuditLogs() {
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{row.actor_email || "—"}</td>
                   <td className="px-4 py-3 whitespace-nowrap hidden xl:table-cell">
-                    {row.outcome ? <UserStatusBadge value={row.outcome} /> : <span className="text-equinesync-graphite/35">—</span>}
+                    {row.outcome ? <UserStatusBadge value={row.outcome} /> : <span className="text-equinesync-graphite/70">—</span>}
                   </td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden lg:table-cell">
+                  <td className="px-4 py-3 text-equinesync-graphite/70 hidden lg:table-cell">
                     {row.resource?.kind || "—"}
                   </td>
                 </tr>
@@ -185,7 +185,7 @@ export default function AdminAuditLogs() {
           </AdminTableScroll>
         )}
         {items && items.length > 0 && (
-          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[11.5px] text-equinesync-graphite/55"
+          <div className="px-4 py-3 border-t border-equinesync-graphite/10 flex justify-between items-center text-[14px] text-equinesync-graphite/70"
                data-testid="admin-audit-logs-pagination">
             <div>Showing {cursor + 1}–{cursor + items.length} of {total.toLocaleString()}</div>
             <div className="flex gap-2">
