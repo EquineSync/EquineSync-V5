@@ -334,9 +334,36 @@ async def wallets_for_payer(db, payer_user_id: str) -> List[Dict[str, Any]]:
     return [{k: r.get(k) for k in ("barn_id", "balance_cents", "updated_at")} for r in rows]
 
 
-async def entries(db, *, barn_id: str, payer_user_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+def refundable_cents(lot: Dict[str, Any]) -> int:
+    """What a refund of this lot by its payment's own method can still take: what is left of it (net of refunds,
+    transfers and applications), and nothing while a return of its payment holds it, since _consume spends a held
+    lot only for that clawback. The refund routes check the same (_keep_refund here, _consume when it is taken)."""
+    if lot.get("kind") not in LOT_KINDS or lot.get("claw_back"):
+        return 0
+    return max(int(lot.get("remaining_cents") or 0), 0)
+
+
+def is_held(lot: Dict[str, Any]) -> bool:
+    """A stopped return holds this lot's credit: its clawback is set and has not taken it. These are the two things
+    release_hold requires: the hold set for the payment before it writes, and not taken in its write's own filter, so
+    a return that takes the credit while a release is between the two still wins."""
+    hold = lot.get("claw_back") or {}
+    return bool(hold) and not hold.get("taken_at")
+
+
+def issuer_view(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """The barn's view of an entry (FF-34-R004 PR 3; the lead on #1670, 8026924272): a lot of credit also says what a
+    refund of it can still take and whether a return holds it, so the panel offers only what the route can do. The
+    payer's own view (view) carries neither."""
+    out = view(entry)
+    if entry.get("kind") in LOT_KINDS:
+        out.update(remaining_cents=refundable_cents(entry), held=is_held(entry))
+    return out
+
+
+async def entries(db, *, barn_id: str, payer_user_id: str, limit: int = 100, issuer: bool = False) -> List[Dict[str, Any]]:
     rows = await db[ENTRIES].find({"wallet_id": wallet_id(barn_id, payer_user_id)}, {"_id": 0}).sort("at", -1).to_list(limit)
-    return [view(r) for r in rows]
+    return [issuer_view(r) if issuer else view(r) for r in rows]
 
 
 # ---------------- transfer to another person, with the payer's consent (slice B) ----------------
@@ -560,8 +587,8 @@ async def _keep_refund(db, user, invoice, surplus, amount, source_ref, body, det
     created = False
     if existing is None:
         # Checked now as well as on approval, so a request nobody could approve is not kept waiting.
-        lot = await db[ENTRIES].find_one({"id": surplus["id"]}, {"remaining_cents": 1, "claw_back": 1})
-        if (lot or {}).get("claw_back") or amount > int((lot or {}).get("remaining_cents") or 0):
+        lot = await db[ENTRIES].find_one({"id": surplus["id"]}, {"kind": 1, "remaining_cents": 1, "claw_back": 1})
+        if amount > refundable_cents(lot or {}):
             raise HTTPException(409, NOT_REFUNDABLE)
         if amount > await _balance(db, surplus["barn_id"], surplus["payer_user_id"]):
             raise HTTPException(409, "The payer's credit with this barn is less than that amount")

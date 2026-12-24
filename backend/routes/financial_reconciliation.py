@@ -306,7 +306,7 @@ def build_router(*, db, get_current_user, payment_guard):
         payer = row.get('owner_id')
         wallet = (await credit.wallets(db, barn_id=row['barn_id'], payer_user_id=payer)) if payer else []
         body = {'payer_user_id': payer, 'balance_cents': (wallet[0]['balance_cents'] if wallet else 0),
-                'entries': await credit.entries(db, barn_id=row['barn_id'], payer_user_id=payer) if payer else []}
+                'entries': await credit.entries(db, barn_id=row['barn_id'], payer_user_id=payer, issuer=True) if payer else []}
         if payer:
             body.update(await _guard_answers(user, row))
         return body
