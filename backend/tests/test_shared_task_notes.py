@@ -191,16 +191,22 @@ def doses_on(monkeypatch):
     monkeypatch.delenv("CARE_NOTES_RELEASE_FROM", raising=False)
 
 
-def test_the_given_list_says_there_is_a_note_and_shows_the_medicine_the_readers_horse_got(doses_on):
-    """Each owner side sees what their own horse was given (the shared-horses rule, part B; the lead's M1 ruling, 24 Dec):
-    the medicine, dose, unit and route stand, with the other horse's id cut, and the note is only said to be there."""
+PER_HORSE_MEDICINE = "Bute for Bella, PRIVATE Banamine for Willow"
+PER_HORSE_SUPPLEMENTS = "MSM for Bella; PRIVATE Equioxx for Willow"
+SHARED_DOSE = {"med_name": PER_HORSE_MEDICINE, "dose": 2, "unit": "g", "route": "oral"}
+
+
+def test_the_given_list_holds_a_shared_doses_medicine_name_and_shows_its_dose(doses_on):
+    """A shared task has one medicine line for every horse on it, which can name each horse's own treatment, so an
+    owner side that may not read every horse reads "Medication" (the lead's hold of 24 Dec). The dose, unit and route
+    stand, and the note is only said to be there."""
     db = dose_world()
-    _shared_dose(db, "c1", notes=NOTE, payload={"med_name": "Bute", "dose": 2, "unit": "g", "route": "oral"})
+    _shared_dose(db, "c1", notes=NOTE, payload=dict(SHARED_DOSE))
     row = _items(db, OWNER)["c1"]
-    assert (row["medication"], row["dose"], row["unit"], row["route"]) == ("Bute", "2", "g", "oral")
+    assert (row["medication"], row["dose"], row["unit"], row["route"]) == ("Medication", "2", "g", "oral")
     assert "notes" not in row and row["notes_state"] == SHARED and "PRIVATE" not in str(row)   # nor the title
     staff = _items(db, MANAGER)["c1"]
-    assert staff["notes"] == NOTE and staff["medication"] == "Bute"   # staff read it as before
+    assert staff["notes"] == NOTE and staff["medication"] == PER_HORSE_MEDICINE   # staff read it as before
 
 
 def test_the_given_list_never_falls_back_to_a_shared_tasks_title(doses_on):
@@ -213,15 +219,16 @@ def test_the_given_list_never_falls_back_to_a_shared_tasks_title(doses_on):
     assert _items(db, MANAGER)["c1"]["medication"].startswith("PRIVATE")
 
 
-def test_a_shared_feed_shows_the_supplements_the_readers_horse_got(doses_on):
-    """A given feed's supplements stand on a shared task, as the medicine does (the lead's Q1 ruling, 24 Dec: the
-    supplements line follows M1). The note is only said to be there, and the task's title is held."""
+def test_a_shared_feed_holds_its_supplements_line_even_when_given(doses_on):
+    """A shared feed has one line of supplements for every horse on it, which can name each horse's own, so an owner
+    side that may not read every horse reads "Supplements" on a given feed too (the lead's hold of 24 Dec). The meal
+    stands, the note is only said to be there, and staff read the line as typed."""
     db = dose_world()
-    _shared_dose(db, "c1", category="feed", notes=NOTE, payload={"supplements": "MSM", "meal": "AM"})
+    _shared_dose(db, "c1", category="feed", notes=NOTE, payload={"supplements": PER_HORSE_SUPPLEMENTS, "meal": "AM"})
     row = _items(db, OWNER)["c1"]
-    assert (row["medication"], row["with_feed"]) == ("MSM", "am")
+    assert (row["medication"], row["with_feed"]) == ("Supplements", "am")
     assert "notes" not in row and row["notes_state"] == SHARED and "PRIVATE" not in str(row)
-    assert _items(db, MANAGER)["c1"]["medication"] == "MSM"
+    assert _items(db, MANAGER)["c1"]["medication"] == PER_HORSE_SUPPLEMENTS
 
 
 def test_a_shared_feed_not_given_reads_supplements_as_for_one_horse(doses_on):
@@ -243,14 +250,15 @@ def test_a_refused_shared_dose_waits_for_the_release_then_says_there_is_a_note(m
 @pytest.mark.parametrize("outcome, extra", [("refused", {}), ("skipped", {}),
                                             ("partial", {"event_type": "task.partial_recorded"}),
                                             ("done", {"corrected": True})])
-def test_a_shared_dose_shows_its_medicine_whatever_the_outcome(monkeypatch, doses_on, outcome, extra):
-    """The medicine stands on every row of the given list, not only a given dose (M1). The note is still held, with
-    the notes release on, so it is the shared task that holds it."""
+def test_a_shared_dose_holds_its_medicine_name_and_shows_its_dose_whatever_the_outcome(
+        monkeypatch, doses_on, outcome, extra):
+    """On every row of the given list, not only a given dose: the medicine line reads "Medication" and the dose, unit
+    and route stand. The note is still held, with the notes release on, so it is the shared task that holds it."""
     monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", "2026-11-01T00:00:00+00:00")
     db = dose_world()
-    _shared_dose(db, "c1", outcome=outcome, notes=NOTE, **extra)
+    _shared_dose(db, "c1", outcome=outcome, notes=NOTE, payload=dict(SHARED_DOSE), **extra)
     row = _items(db, OWNER)["c1"]
-    assert (row["medication"], row["dose"], row["unit"], row["route"]) == ("Bute", "2", "g", "oral")
+    assert (row["medication"], row["dose"], row["unit"], row["route"]) == ("Medication", "2", "g", "oral")
     assert "notes" not in row and "PRIVATE" not in str(row)
 
 
@@ -270,6 +278,24 @@ def test_an_owner_of_every_horse_on_the_task_still_reads_its_note(monkeypatch, r
     seen = _read(monkeypatch, done, owns_both=True, notes=1)["done"]
     assert seen["payload_snapshot"]["notes"] == "Both ate up" and seen["payload_snapshot"]["title"] == "AM feed"
     assert "notes_state" not in seen
+
+
+def test_one_horse_an_owner_of_every_horse_and_staff_read_the_medicine_and_supplements_as_typed(doses_on):
+    """The hold is only for a reader who may not read every horse on the task: on one horse, for an owner of every
+    horse on it, and for staff, the medicine and a given feed's supplements read as typed."""
+    db = dose_world()
+    _dose(db, "one-dose", payload={"med_name": "Bute", "dose": 2, "unit": "g", "route": "oral"})
+    _dose(db, "one-feed", category="feed", payload={"supplements": "MSM", "meal": "AM"})
+    _shared_dose(db, "shared-dose", payload=dict(SHARED_DOSE))
+    _shared_dose(db, "shared-feed", category="feed", payload={"supplements": PER_HORSE_SUPPLEMENTS, "meal": "AM"})
+    mine = _items(db, OWNER)
+    assert (mine["one-dose"]["medication"], mine["one-feed"]["medication"]) == ("Bute", "MSM")
+    staff = _items(db, MANAGER)
+    typed = (PER_HORSE_MEDICINE, PER_HORSE_SUPPLEMENTS)
+    assert (staff["shared-dose"]["medication"], staff["shared-feed"]["medication"]) == typed
+    next(h for h in db.horses.rows if h["id"] == "h-willow")["primary_owner_id"] = OWNER["id"]   # both horses hers
+    both = _items(db, OWNER)
+    assert (both["shared-dose"]["medication"], both["shared-feed"]["medication"]) == typed
 
 
 def test_a_dose_on_her_horse_alone_still_shows_its_note_and_title(doses_on):
