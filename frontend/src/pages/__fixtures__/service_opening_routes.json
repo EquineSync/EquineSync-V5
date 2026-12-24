@@ -7,9 +7,9 @@
     "detail": {
       "barn_id": "so-barn",
       "capacity": 1,
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T10:48:34.500341+00:00",
       "created_by": "so-manager",
-      "id": "sopen_contract",
+      "id": "sopen_7473997b9d6349cca9265d14",
       "label": "Stall row B",
       "others": [],
       "places_free": 1,
@@ -19,22 +19,22 @@
           "acceptance": null,
           "contact_email": "inquiry@example.invalid",
           "contact_name": "Synthetic Full Inquiry",
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T10:48:34.626629+00:00",
           "desired_end": "2030-08-01",
           "desired_start": "2030-05-01",
           "history": [
             {
-              "at": "2026-12-24T10:00:00+00:00",
+              "at": "2026-12-24T10:48:34.626629+00:00",
               "by": "so-manager",
               "event": "recorded"
             }
           ],
           "horse_id": "so-h1",
-          "id": "sint_full",
+          "id": "sint_48417d65a70f4db0b93f9502",
           "needs": "A quiet stall near the arena",
           "offer": null,
           "offer_seconds_left": null,
-          "opening_id": "sopen_contract",
+          "opening_id": "sopen_7473997b9d6349cca9265d14",
           "priority": "high",
           "rider_id": "so-r-adult",
           "state": "waiting",
@@ -44,22 +44,22 @@
           "acceptance": null,
           "contact_email": null,
           "contact_name": "Synthetic Name Only",
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T10:48:34.695421+00:00",
           "desired_end": null,
           "desired_start": null,
           "history": [
             {
-              "at": "2026-12-24T10:00:00+00:00",
+              "at": "2026-12-24T10:48:34.695421+00:00",
               "by": "so-manager",
               "event": "recorded"
             }
           ],
           "horse_id": null,
-          "id": "sint_name",
+          "id": "sint_a6839b7762684730b14b2a78",
           "needs": null,
           "offer": null,
           "offer_seconds_left": null,
-          "opening_id": "sopen_contract",
+          "opening_id": "sopen_7473997b9d6349cca9265d14",
           "priority": "normal",
           "rider_id": null,
           "state": "waiting",
@@ -73,9 +73,9 @@
     "detail_empty": {
       "barn_id": "so-barn",
       "capacity": 1,
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T10:48:34.500341+00:00",
       "created_by": "so-manager",
-      "id": "sopen_contract",
+      "id": "sopen_7473997b9d6349cca9265d14",
       "label": "Stall row B",
       "others": [],
       "places_free": 1,
@@ -96,22 +96,22 @@
       "acceptance": null,
       "contact_email": "inquiry@example.invalid",
       "contact_name": "Synthetic Full Inquiry",
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T10:48:34.626629+00:00",
       "desired_end": "2030-08-01",
       "desired_start": "2030-05-01",
       "history": [
         {
-          "at": "2026-12-24T10:00:00+00:00",
+          "at": "2026-12-24T10:48:34.626629+00:00",
           "by": "so-manager",
           "event": "recorded"
         }
       ],
       "horse_id": "so-h1",
-      "id": "sint_full",
+      "id": "sint_48417d65a70f4db0b93f9502",
       "needs": "A quiet stall near the arena",
       "offer": null,
       "offer_seconds_left": null,
-      "opening_id": "sopen_contract",
+      "opening_id": "sopen_7473997b9d6349cca9265d14",
       "priority": "high",
       "rider_id": "so-r-adult",
       "state": "waiting",
@@ -121,22 +121,22 @@
       "acceptance": null,
       "contact_email": null,
       "contact_name": "Synthetic Name Only",
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T10:48:34.695421+00:00",
       "desired_end": null,
       "desired_start": null,
       "history": [
         {
-          "at": "2026-12-24T10:00:00+00:00",
+          "at": "2026-12-24T10:48:34.695421+00:00",
           "by": "so-manager",
           "event": "recorded"
         }
       ],
       "horse_id": null,
-      "id": "sint_name",
+      "id": "sint_a6839b7762684730b14b2a78",
       "needs": null,
       "offer": null,
       "offer_seconds_left": null,
-      "opening_id": "sopen_contract",
+      "opening_id": "sopen_7473997b9d6349cca9265d14",
       "priority": "normal",
       "rider_id": null,
       "state": "waiting",
@@ -147,9 +147,9 @@
         {
           "barn_id": "so-barn",
           "capacity": 1,
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T10:48:34.500341+00:00",
           "created_by": "so-manager",
-          "id": "sopen_contract",
+          "id": "sopen_7473997b9d6349cca9265d14",
           "label": "Stall row B",
           "others": [],
           "places_free": 1,
@@ -174,6 +174,17 @@
         "barn_id": "so-barn",
         "id": "so-r-age15",
         "needs_age": false
+      },
+      {
+        "barn_id": "so-barn",
+        "id": "so-r-minor",
+        "minor_status": "minor_13_to_17",
+        "needs_age": false
+      },
+      {
+        "barn_id": "so-barn",
+        "id": "so-r-unknown",
+        "needs_age": true
       }
     ]
   },
