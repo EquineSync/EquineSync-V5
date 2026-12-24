@@ -78,9 +78,10 @@ WITHDRAWN = row("seven", "cancelled", change.CANCEL_REASON)
 
 @pytest.mark.parametrize("rows,planned", [
     ([STOOD_DOWN], None), ([STOOD_DOWN, row("nine", hour=15)], "nine"),
-    ([STOOD_DOWN, row("nine", "completed", hour=15)], "nine"), ([{**STOOD_DOWN, "cancel_reason": None}], "eight"),
+    ([STOOD_DOWN, row("nine", "completed", hour=15)], "eight"), ([{**STOOD_DOWN, "cancel_reason": None}], "eight"),
     ([{**STOOD_DOWN, "cancel_reason": "merged_duplicate"}], "eight")],
-    ids=["the_instruction_ended", "a_later_change_planned_another", "and_it_was_given", "the_barn_cancelled_it", "a_merge_did"])
+    ids=["the_instruction_ended", "a_later_change_planned_another", "another_of_its_own_was_given", "the_barn_cancelled_it",
+         "a_merge_did"])
 def test_it_stays_off_when_the_day_no_longer_needs_it(rows, planned):
     assert _picked([WITHDRAWN, *rows], planned) == {}
 
@@ -203,8 +204,9 @@ class Morning:
         self.seven, self.eight = (self.at(when)["id"] for when in (seven(DAY), eight(DAY)))
 
     def at(self, when):
-        [found] = self.db.tasks.find({"scheduled_at": when})
-        return found
+        found = list(self.db.tasks.find({"scheduled_at": when}))
+        assert len(found) == 1, f"{len(found)} feedings at {when}"
+        return found[0]
 
     def task(self, task_id):
         return self.db.tasks.find_one({"id": task_id})

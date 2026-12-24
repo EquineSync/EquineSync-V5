@@ -107,26 +107,15 @@ def decide(rows: List[Dict[str, Any]], own: set, planned: Optional[str], row: Op
     return None, steps
 
 
-def _near(row: Mapping[str, Any]) -> Dict[str, str]:
-    """Every feeding that could be on the same day, however its time is written."""
-    at = w1.utc(row["scheduled_at"])
-    return {"$gte": w1.stamp(at - timedelta(days=2)), "$lt": w1.stamp(at + timedelta(days=2))}
-
-
 async def settle(db, task: Mapping[str, Any], *, actor_id: Optional[str]) -> bool:
     """Put that feeding's day right, and say whether anything had to change. Nothing for any task but a feeding of a hay
-    instruction that a change took off the plan, that is work again, or that is near one given off the plan."""
+    instruction that a change took off the plan, or whose own record is gone so that it is work again."""
     if not isinstance(task.get(w1.MARKER), str):
         return False
     scope = {"tenant_id": w1.TENANT, "barn_id": task["barn_id"], w1.MARKER: task[w1.MARKER]}
     # Read again: a change may have taken it off the plan while it was being recorded.
-    row = await db.tasks.find_one({**scope, "id": task["id"]}, {"_id": 0, "status": 1, "cancel_reason": 1,
-                                                                "template_id": 1, "scheduled_at": 1})
-    if not row or not row.get("template_id"):
-        return False
-    if row.get("status") not in WAITING and row.get("cancel_reason") not in change.OURS and not await db.tasks.find_one(
-            {**scope, "template_id": row["template_id"], "scheduled_at": _near(row), "status": "completed",
-             "cancel_reason": {"$in": sorted(change.OURS)}}, {"_id": 1}):
+    row = await db.tasks.find_one({**scope, "id": task["id"]}, {"_id": 0, "status": 1, "cancel_reason": 1}) or {}
+    if row.get("status") not in WAITING and row.get("cancel_reason") not in change.OURS:
         return False
 
     async def apply(session):
@@ -155,13 +144,14 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
     mine = versions.get(row.get("instruction_version_id"))
     if not template or not mine:
         return False
-    clock = ZoneInfo(mine["zone"])
-    day = w1.utc(row["scheduled_at"]).astimezone(clock).date()
+    clock, at = ZoneInfo(mine["zone"]), w1.utc(row["scheduled_at"])
+    day = at.astimezone(clock).date()
     times = {name: _planned_at(v, day) for name, v in versions.items()}
-    ids = {name: w1._id("occurrence", [w1.TENANT, scope["barn_id"], template["id"], at])
-           for name, at in times.items() if at}
+    ids = {name: w1._id("occurrence", [w1.TENANT, scope["barn_id"], template["id"], due])
+           for name, due in times.items() if due}
+    near = {"$gte": w1.stamp(at - timedelta(days=2)), "$lt": w1.stamp(at + timedelta(days=2))}   # however it is written
     read = await db.tasks.find({**scope, "template_id": template["id"], "$or": [
-        {"scheduled_at": _near(row)}, {"_id": {"$in": sorted(set(ids.values()))}}]}, session=session).to_list(None)
+        {"scheduled_at": near}, {"_id": {"$in": sorted(set(ids.values()))}}]}, session=session).to_list(None)
     records = await db.task_completions.find(
         {"barn_id": scope["barn_id"], "task_id": {"$in": [r["id"] for r in read]}, "voided": {"$ne": True},
          **outcomes.canonical_filter()}, {"_id": 0, "task_id": 1, "outcome": 1}, session=session).to_list(None)
@@ -174,10 +164,10 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
     name = planned_now(intervals, times)
     version, planned = versions.get(name), ids.get(name)
     old = next((r for r in rows if outlived(r, intervals, times)), None)
+    ended = bool(old) and not any(w1.utc(i["from"]) <= w1.utc(old["scheduled_at"]) < w1.utc(i["until"])
+                                  for i in intervals)
     given, steps = decide(
-        rows, set(ids.values()), planned, next((r for r in read if r["_id"] == planned), None), old=old,
-        ended=bool(old) and not any(w1.utc(i["from"]) <= w1.utc(old["scheduled_at"]) < w1.utc(i["until"])
-                                    for i in intervals),
+        rows, set(ids.values()), planned, next((r for r in read if r["_id"] == planned), None), old=old, ended=ended,
         taken=bool(name) and any(w1.utc(r["scheduled_at"]) == w1.utc(times[name]) for r in rows))
     horse_id = template["feed_horse_id"]
     for how, moved in steps:
@@ -194,7 +184,8 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
         if how == "down":
             fields.update(status="cancelled", cancel_reason=change.FED_REASON)
         elif how == "replace":
-            fields.update(status="cancelled", cancel_reason=change.CANCEL_REASON if name else change.END_REASON,
+            fields.update(status="cancelled",
+                          cancel_reason=change.END_REASON if ended and not name else change.CANCEL_REASON,
                           **({"superseded_by_version_id": name} if name else {}))
         else:
             fields.update(change.terms(version, name, version["plan_digest"], moved["scheduled_at"]),
