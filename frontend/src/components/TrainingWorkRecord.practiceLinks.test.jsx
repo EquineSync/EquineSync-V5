@@ -83,7 +83,7 @@ test("R009 an empty answer with practice lists on says none were returned, and m
 });
 
 test("R009 an answer of the wrong shape links nothing", async () => {
-  serve({ ...done, practice_links: [] }, () => ok({ items: "p1" }));
+  serve({ ...done, practice_links: [] }, () => ok({ available: "yes", items: [] }));
   await openRecord();
   click("Link Practice Items");
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not load practice items.");
