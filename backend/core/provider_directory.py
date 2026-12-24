@@ -37,12 +37,22 @@ placement needs separate founder authorization (none exists, so none here).
   One ordering, the case-folded display name in character-code order, then
   listing id, stated in every response with ``paid_placement: false``. Category comes from the provider's role
   (vet, farrier, other: the mapping FD-27 provider grants already use).
-* **Reviews are held**, behind their own switch (``directory_reviews``) so
-  turning listings on does not start collecting reviews. A signed-in user may
-  leave a rating and text; each is stored as ``held`` and never shown in
-  search or to the provider (a reviewer never reads reviews of their own
-  listing). Review eligibility, moderation and publication are the founder's
-  rules.
+* **Reviews** (FF-27-R005; the founder, 24 Dec 2026: "only a person with a
+  completed visit or a paid invoice with that provider may review", and "every
+  review is held until a platform admin publishes it"), behind their own switch
+  (``directory_reviews``) so turning listings on does not start collecting
+  reviews. Checked when the review is sent, against the records themselves
+  (``review_basis``): the payer of one of the provider's paid invoices (paid or
+  partly refunded, never void or fully refunded), as the invoice's own access
+  rule reads its payer; or, for anyone but barn staff, the owner side of a horse
+  (``barn_scope.own_horse_ids``) whose latest result on one of the provider's
+  visits reads completed. Staff count only as a payer. Only an adult account
+  reviews (``billing_age.eligible``: an unknown age is refused), and each person
+  leaves one review of a listing. A review is held until a platform admin
+  publishes or rejects it with a reason (both kept), never on their own listing
+  and never their own review. A published review shows its rating, its words
+  and the month it was written: no name, no horse. Only the admins who moderate
+  see who wrote one; the writer sees the decision and its reason, not who made it.
 * **Restrictions are records.** A platform reviewer may restrict a listing
   with a reason and a notice the provider sees; it is hidden while
   restricted, and lifting it is recorded too. No reviewer decides, restricts,
@@ -63,6 +73,7 @@ from pymongo.errors import DuplicateKeyError
 
 from core import provider_features
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current, without_terminated_principals
+from core.barn_scope import is_barn_staff, own_horse_ids
 from core.provider_access import is_provider_user
 
 FEATURE = "directory"
@@ -93,6 +104,16 @@ _PLAN_FIELDS = {"subscription_plan_code": 1, "membership_tier": 1, "subscription
 # FF-27-R001 (the founder, 24 Dec 2026): a listing is for Provider plan holders, the trial included.
 NOT_ON_PLAN = ("A directory listing is for providers on the Provider plan, the trial included. You can save a draft now "
                "and send it for review once you're on the plan.")
+REVIEW_HELD, REVIEW_PUBLISHED, REVIEW_REJECTED = "held", "published", "rejected"
+# FF-27-R005: an invoice counts once paid, while it is neither void nor fully refunded (a full refund reads "refunded",
+# core/legacy_processor_refunds.py; a part refund "partially_refunded").
+PAID_INVOICE_STATUSES = ("paid", "partially_refunded")
+REVIEW_NOT_ADULT = "Only an adult account can leave a review."
+REVIEW_NOT_ELIGIBLE = ("You can review a provider once they've completed a visit with one of your horses, or once you've "
+                       "paid one of their invoices.")
+REVIEW_ALREADY = "You've already reviewed this provider. Each person leaves one review of a listing."
+REVIEW_UNCHECKED = ("This review was left before a review needed a completed visit or a paid invoice, so it can't be "
+                    "published.")
 HIDDEN_OFF_PLAN = ("Hidden from search while you're not on the Provider plan. It shows again as published once you're "
                    "back on the plan.")
 PUBLISH_OFF_PLAN = "The provider is not on the Provider plan, so this version can't be published. It stays waiting."
@@ -129,6 +150,7 @@ async def ensure_indexes(db) -> None:
                                         name=f"provider_listing_versions_one_{status}")
     await db[REVIEWS].create_index("id", unique=True, name="provider_listing_reviews_id")
     await db[REVIEWS].create_index([("listing_id", 1), ("created_at", -1)], name="provider_listing_reviews_by_listing")
+    await db[REVIEWS].create_index([("status", 1), ("created_at", 1)], name="provider_listing_reviews_queue")
 
 
 def _fields(raw: Any) -> Dict[str, Dict[str, Any]]:
@@ -495,6 +517,35 @@ async def search(db, *, category: Optional[str] = None, state: Optional[str] = N
             "filters": {"category": category, "state": state}, "next": nxt}
 
 
+async def review_basis(db, user, provider_user_id: Any) -> Optional[str]:
+    """Why this person may review this provider now, or None (FF-27-R005). The caller has checked they are an adult.
+
+    ``paid_invoice``: they are the payer of one of the provider's paid invoices, as the invoice's own access rule reads
+    its payer (core/provider_payer_designation.provider_invoice_access: the designated payer while that holds, else the
+    horse owner). ``completed_visit``: anyone but barn staff, on the owner side of a horse (``own_horse_ids``) whose
+    latest result on one of the provider's visits, not cancelled, reads completed. A correction that undoes the result
+    undoes the basis. Staff count only as a payer."""
+    from core import provider_payer_designation as ppd   # read when used: it imports the billing modules
+    paid = await ppd.visible_provider_invoices(
+        db, user, {"provider_user_id": provider_user_id, "status": {"$in": list(PAID_INVOICE_STATUSES)}})
+    if any((row.get("payer_access") or {}).get("access") == "payer" for row in paid):
+        return "paid_invoice"
+    if is_barn_staff(user):
+        return None
+    horses = await own_horse_ids(db, user)
+    if not horses:
+        return None
+    from core.provider_visits import latest_results
+    visits = await db.provider_visits.find(
+        {"provider_user_id": provider_user_id, "horse_ids": {"$in": horses}, "status": {"$ne": "cancelled"},
+         "results": {"$elemMatch": {"horse_id": {"$in": horses}, "outcome": "completed"}}},
+        {"_id": 0, "results": 1}).to_list(200)
+    if any((latest_results(visit).get(horse) or {}).get("outcome") == "completed"
+           for visit in visits for horse in horses):
+        return "completed_visit"
+    return None
+
+
 async def leave_review(db, user, listing_id: str, *, rating: Any, text: Any) -> Dict[str, Any]:
     if isinstance(rating, bool) or not isinstance(rating, int) or not 1 <= rating <= 5:
         raise HTTPException(422, "rating is a whole number from 1 to 5.")
@@ -502,23 +553,103 @@ async def leave_review(db, user, listing_id: str, *, rating: Any, text: Any) -> 
     listing = await shown_listing(db, listing_id)   # FF-27-R001: a listing hidden from search takes no review
     if not listing:
         raise HTTPException(404, "Listing not found")
-    if listing.get("provider_user_id") == user.get("id"):
+    provider_id = listing.get("provider_user_id")
+    if provider_id == user.get("id"):
         raise HTTPException(403, "A provider does not review their own listing.")
-    earlier = await db[REVIEWS].find_one({"listing_id": listing_id, "author_user_id": user.get("id"),
-                                         "superseded_by": None}, {"_id": 0, "id": 1})
-    row = {"id": f"plr_{uuid.uuid4().hex[:24]}", "listing_id": listing_id, "author_user_id": user.get("id"),
-           "rating": rating, "text": body, "status": "held", "superseded_by": None,
-           "supersedes": earlier["id"] if earlier else None, "created_at": _now(),
-           "note": "Held: review eligibility, moderation and publication rules are the founder's to set."}
+    if await db[REVIEWS].find_one({"listing_id": listing_id, "author_user_id": user.get("id")}, {"_id": 1}):
+        raise HTTPException(409, REVIEW_ALREADY)   # one review per person per listing, a review from before included
+    from core import billing_access, billing_age   # read when used, as the payer rule does
+    if billing_access.is_minor_account(user) or not await billing_age.eligible(db, user):
+        raise HTTPException(403, REVIEW_NOT_ADULT)
+    basis = await review_basis(db, user, provider_id)
+    if not basis:
+        raise HTTPException(403, REVIEW_NOT_ELIGIBLE)
+    row = {"id": f"plr_{uuid.uuid4().hex[:24]}", "listing_id": listing_id, "provider_user_id": provider_id,
+           "author_user_id": user.get("id"), "rating": rating, "text": body, "status": REVIEW_HELD, "basis": basis,
+           "created_at": _now(), "decisions": []}
     await ensure_indexes(db)
-    await db[REVIEWS].insert_one(dict(row))
-    if earlier:
-        await db[REVIEWS].update_one({"id": earlier["id"]}, {"$set": {"superseded_by": row["id"]}})
+    try:   # the key is the rule: two sends at once store one review
+        await db[REVIEWS].insert_one({"_id": f"one:{listing_id}:{user.get('id')}", **row})
+    except DuplicateKeyError:
+        raise HTTPException(409, REVIEW_ALREADY) from None
+    return row
+
+
+def _writer_view(row: Dict[str, Any]) -> Dict[str, Any]:
+    """The writer's own review: the decision and its reason, never which admin made it (as for listing versions)."""
+    decisions = [d for d in row.pop("decisions", None) or [] if isinstance(d, dict)]
+    last = decisions[-1] if decisions else None
+    row.pop("basis", None)
+    row["decision"] = {"decision": last.get("decision"), "reason": last.get("reason"), "at": last.get("at")} if last else None
     return row
 
 
 async def my_reviews(db, user) -> List[Dict[str, Any]]:
-    return await db[REVIEWS].find({"author_user_id": user.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    rows = await db[REVIEWS].find({"author_user_id": user.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(200)
+    return [_writer_view(row) for row in rows]
+
+
+async def published_reviews(db, listing_id: Any) -> List[Dict[str, Any]]:
+    """A listing's published reviews while search shows it, newest first: the rating, the words and the month written.
+    No name, no horse and no id: nothing that says who wrote it."""
+    if not await shown_listing(db, listing_id):
+        raise HTTPException(404, "Listing not found")
+    rows = await db[REVIEWS].find({"listing_id": listing_id, "status": REVIEW_PUBLISHED},
+                                  {"_id": 0, "rating": 1, "text": 1, "created_at": 1}).sort("created_at", -1).to_list(200)
+    return [{"rating": r.get("rating"), "text": r.get("text"), "month": str(r.get("created_at") or "")[:7] or None}
+            for r in rows]
+
+
+async def held_reviews(db, reviewer) -> List[Dict[str, Any]]:
+    """Held reviews, oldest first, for the admins who moderate them: each with its author's name (only they see who
+    wrote a review) and its listing's display name. Never a review of the reader's own listing."""
+    rows = await db[REVIEWS].find({"status": REVIEW_HELD}, {"_id": 0}).sort("created_at", 1).to_list(200)
+    ids = sorted({r.get("listing_id") for r in rows if r.get("listing_id")})
+    listings = {row["id"]: row for row in await db[LISTINGS].find(
+        {"id": {"$in": ids}}, {"_id": 0, "id": 1, "provider_user_id": 1, "public_fields": 1}).to_list(len(ids) or 1)}
+    people = sorted({r.get("author_user_id") for r in rows if r.get("author_user_id")})
+    names = {row["id"]: row.get("full_name") for row in await db.users.find(
+        {"id": {"$in": people}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(len(people) or 1)}
+    out = []
+    for row in rows:
+        listing = listings.get(row.get("listing_id"))
+        if not listing or listing.get("provider_user_id") == reviewer.get("id"):
+            continue
+        out.append({**row, "listing_name": (listing.get("public_fields") or {}).get("display_name"),
+                    "author_name": names.get(row.get("author_user_id")), "checked": bool(row.get("basis"))})
+    return out
+
+
+async def decide_review(db, reviewer, review_id: str, *, decision: str, reason: Any) -> Dict[str, Any]:
+    """Publish or reject a held review, with a reason (FF-27-R005). Each decision is kept, and who made it: an appeal
+    is decided by another admin."""
+    if decision not in ("publish", "reject"):
+        raise HTTPException(422, "decision is publish or reject.")
+    why = _text(reason, 1000)
+    if not why:
+        raise HTTPException(422, "Record the reason for the decision.")
+    row = await db[REVIEWS].find_one({"id": review_id}, {"_id": 0})
+    if not row:
+        raise HTTPException(404, "Review not found.")
+    listing = await db[LISTINGS].find_one({"id": row.get("listing_id")}, {"_id": 0, "provider_user_id": 1})
+    if not listing:
+        raise HTTPException(404, "Listing not found.")
+    if listing.get("provider_user_id") == reviewer.get("id"):
+        raise HTTPException(403, "A reviewer does not decide reviews of their own listing.")
+    if row.get("author_user_id") == reviewer.get("id"):
+        raise HTTPException(403, "A reviewer does not decide their own review.")
+    if row.get("status") != REVIEW_HELD:
+        raise HTTPException(409, "Only a held review is decided.")
+    if decision == "publish" and not row.get("basis"):
+        raise HTTPException(409, REVIEW_UNCHECKED)
+    at = _now()
+    record = {"by": reviewer.get("id"), "at": at, "decision": decision, "reason": why}
+    status = REVIEW_PUBLISHED if decision == "publish" else REVIEW_REJECTED
+    result = await db[REVIEWS].update_one({"id": review_id, "status": REVIEW_HELD},
+                                          {"$set": {"status": status, "decided_at": at}, "$push": {"decisions": record}})
+    if result.matched_count != 1:
+        raise HTTPException(409, "Only a held review is decided.")
+    return await db[REVIEWS].find_one({"id": review_id}, {"_id": 0})
 
 
 async def reviews_for(db, reviewer, listing_id: str) -> List[Dict[str, Any]]:
