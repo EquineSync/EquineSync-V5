@@ -49,7 +49,7 @@ export function AskRow({ item, onAnswered, onRefused }) {
     }
   };
   return (
-    <div className="rounded-xl border border-equine-graphite/50 p-3" data-testid={`guardian-ask-${item.id}`}>
+    <div className="rounded-xl border border-equine-inkMuted/30 p-3" data-testid={`guardian-ask-${item.id}`}>
       <div className="font-medium text-equine-ink" data-testid={`guardian-ask-what-${item.id}`}>
         {item.child_name} wants to join {item.barn_name}{role ? ` as ${role}` : ""}.
       </div>
