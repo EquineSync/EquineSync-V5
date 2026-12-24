@@ -139,6 +139,12 @@ def build_router(
             after = await outbound_invites.available_at(db, actor=user, barn_id=resolve_barn_id(user), addresses=pending)
             for row in rows:
                 row["mail_available_at"] = after.get(row.get("email")) if row.get("status") == "pending" else None
+            # Founder, 24 Dec 2026 (IDENTITY_FEATURES=guardian_first_joins): an accept waiting for a parent or guardian.
+            from core import guardian_first_joins
+            if guardian_first_joins.enabled():
+                waiting = await guardian_first_joins.awaiting_ids(db, guardian_first_joins.BARN_INVITE, rows)
+                for row in rows:
+                    row["awaiting_guardian"] = row.get("id") in waiting
             return rows
 
         @router.post("")
@@ -430,6 +436,12 @@ def build_router(
             # #1587 PR 3 (IDENTITY_FEATURES=account_terms): the form asks for the agreement, new account or existing.
             from core import signup_requirements as signup_rules
             inv["terms_required"] = signup_rules.account_terms_enabled()
+            # Founder, 24 Dec 2026 (IDENTITY_FEATURES=guardian_first_joins): this link's accept waits for a parent or
+            # guardian, so the page says so instead of asking again. Only while the switch is on.
+            from core import guardian_first_joins
+            if guardian_first_joins.enabled():
+                inv["awaiting_guardian"] = bool(await guardian_first_joins.awaiting_ids(
+                    db, guardian_first_joins.BARN_INVITE, [row]))
             return inv
 
         @router.post("/accept")
@@ -469,7 +481,6 @@ def build_router(
                     raise HTTPException(409, "This invitation's barn no longer exists. Ask the barn to send a new invitation.")
 
             existing_user = await db.users.find_one({"email": inv["email"]}, {"_id": 0})
-            attached_from_private = False
             # FF-04-R008: the same age gate as rider sign-up, for an account
             # that would become a rider with no age recorded. An account
             # already in another barn keeps its role (below), so only a new
@@ -603,6 +614,20 @@ def build_router(
                         raise HTTPException(409, "Your age was recorded meanwhile. Accept the invitation again.")
                     accepted_user = {**accepted_user, **rider_age}
 
+            # Founder, 24 Dec 2026 (IDENTITY_FEATURES=guardian_first_joins): a minor's existing login joins another barn
+            # only once a parent or guardian agrees. Before anything is granted; only the wait is written.
+            if accepted_existing_user:
+                from core import guardian_first_joins
+                try:
+                    await guardian_first_joins.hold(db, kind=guardian_first_joins.BARN_INVITE, invitation=inv,
+                                                    barn_id=invite_barn, user=accepted_user, role=inv.get("role"))
+                except guardian_first_joins.Held as held:
+                    await audit.record(
+                        action="invite.accept_held", user=accepted_user, request=request,
+                        barn_id=audit.PLATFORM_AUDIT_BARN_ID, resource_type="invite", resource_id=inv["id"],
+                        outcome="denied", status_code=held.status, metadata={"reason_code": held.code},
+                    )
+                    raise HTTPException(held.status, held.message)
             await acceptance.granting(accepted_user["id"])   # FF-04-R001: from here a failure is settled on what it wrote
             # #1587 PR 3: an existing account that agreed on this form, to the current pair, keeps it as the agreement at
             # sign-in keeps one, whatever the switch. A pair that isn't current isn't recorded: that record names the
@@ -623,65 +648,8 @@ def build_router(
                     metadata={"terms_version": record["terms_version"], "privacy_version": record["privacy_version"],
                               "prior_state": prior_state, "source": "invitation"},
                 )
-            # FD-2026-10-05-47: an account added by a barn belongs to that barn.
-            # An existing account already in a barn is never overwritten (the
-            # BN4 rule above stands). One that signed up on its own and is
-            # still in its private workspace has no barn to protect: it is
-            # attached to the inviting barn with the invited role, so it is
-            # never offered "create a barn or join one".
-            if accepted_existing_user and barn_joining.in_private_workspace(accepted_user):
-                attach = barn_joining.attach_fields_for_invite(accepted_user, inv, invite_barn, _iso(_now_utc()))
-                await db.users.update_one({"id": accepted_user["id"]}, {"$set": attach})
-                accepted_user = {**accepted_user, **attach}
-                attached_from_private = True
-
-            membership = await upsert_invite_membership(
-                db,
-                accepted_user,
-                invite=inv,
-                barn_id=invite_barn,
-                is_primary=(not accepted_existing_user) or attached_from_private,
-            )
-            # 21n (lead, 15 Nov 2026): the barn's invitation answers the person's own request to join that barn, so the
-            # request does not linger (as core.barn_joining.decide withdraws the others when one is approved).
-            await db.barn_join_requests.update_many(
-                {"user_id": accepted_user["id"], "barn_id": invite_barn, "status": "pending"},
-                {"$set": {"status": "withdrawn", "decided_at": _iso(_now_utc())}},
-            )
-            # FD-08: leasee grants issued to this email on horses in the
-            # invite's barn become active once the account is in that barn.
-            # The invite reached this email, so accepting it proves the inbox, verified flag or not.
-            await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
-            await horse_ledger_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
-            await provider_client_requests.attach_pending_requests(db, accepted_user, via_invite=True)  # FD-2026-09-28-38 item 3, Phase B
-            acceptance.finish(await db.invites.update_one(
-                acceptance.held(),   # FF-04-R001: marked accepted only under this request's own claim
-                {"$set": {"status": "accepted",
-                          "accepted_at": _iso(_now_utc()),
-                          "accepted_user_id": accepted_user["id"],
-                          "accepted_existing_user": accepted_existing_user,
-                          "accepted_membership_id": membership["id"]},
-                 "$unset": {invite_acceptance.CLAIM_FIELD: ""}},
-            ))
-
-            has_setup_role = inv["role"] in ("admin", "barn_manager")
-            # FF-05-R001: progress is per person and barn; joining this barn starts this barn's.
-            # Made only when missing, in one step, so a second accept or a setup read alongside never collides.
-            try:
-                await db.onboarding_progress.update_one(
-                    {"user_id": accepted_user["id"], "barn_id": invite_barn},
-                    {"$setOnInsert": {
-                        "steps": {s["id"]: "pending" for s in onboarding_steps},
-                        "current_step": onboarding_steps[0]["id"],
-                        "data": {},
-                        "completed": not has_setup_role,
-                        "auto_launch": has_setup_role,
-                        "created_at": _iso(_now_utc()),
-                        "updated_at": _iso(_now_utc()),
-                    }},
-                    upsert=True)
-            except DuplicateKeyError:
-                pass
+            accepted_user, membership, has_setup_role = await _grant(
+                inv, accepted_user, invite_barn, acceptance, accepted_existing_user=accepted_existing_user)
 
             from core.session_epochs import user_epoch
             source_epoch = user_epoch(accepted_user)
@@ -714,6 +682,148 @@ def build_router(
                 )},
                 "auto_launch_onboarding": has_setup_role,
             }
+
+        async def _grant(inv, accepted_user, invite_barn, acceptance, *, accepted_existing_user, accepted_fields=None):
+            """What accepting grants, once every check has passed and ``acceptance.granting`` was called for the account.
+            The invitee's own accept and a guardian's agreement to a minor's waiting accept (guardian_first_joins) both
+            grant here, so the two can't drift apart. Returns the account as it now stands, the membership, and whether
+            the role opens the barn's setup."""
+            # FD-2026-10-05-47: an account added by a barn belongs to that barn.
+            # An existing account already in a barn is never overwritten (the
+            # BN4 rule in the accept route stands). One that signed up on its own and is
+            # still in its private workspace has no barn to protect: it is
+            # attached to the inviting barn with the invited role, so it is
+            # never offered "create a barn or join one".
+            attached_from_private = False
+            if accepted_existing_user and barn_joining.in_private_workspace(accepted_user):
+                attach = barn_joining.attach_fields_for_invite(accepted_user, inv, invite_barn, _iso(_now_utc()))
+                await db.users.update_one({"id": accepted_user["id"]}, {"$set": attach})
+                accepted_user = {**accepted_user, **attach}
+                attached_from_private = True
+
+            membership = await upsert_invite_membership(
+                db,
+                accepted_user,
+                invite=inv,
+                barn_id=invite_barn,
+                is_primary=(not accepted_existing_user) or attached_from_private,
+            )
+            # 21n (lead, 15 Nov 2026): the barn's invitation answers the person's own request to join that barn, so the
+            # request does not linger (as core.barn_joining.decide withdraws the others when one is approved).
+            await db.barn_join_requests.update_many(
+                {"user_id": accepted_user["id"], "barn_id": invite_barn, "status": "pending"},
+                {"$set": {"status": "withdrawn", "decided_at": _iso(_now_utc())}},
+            )
+            # FD-08: leasee grants issued to this email on horses in the
+            # invite's barn become active once the account is in that barn.
+            # The invite reached this email, so accepting it proves the inbox, verified flag or not.
+            await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
+            await horse_ledger_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
+            await provider_client_requests.attach_pending_requests(db, accepted_user, via_invite=True)  # FD-2026-09-28-38 item 3, Phase B
+            acceptance.finish(await db.invites.update_one(
+                acceptance.held(),   # FF-04-R001: marked accepted only under this request's own claim
+                {"$set": {"status": "accepted",
+                          "accepted_at": _iso(_now_utc()),
+                          "accepted_user_id": accepted_user["id"],
+                          "accepted_existing_user": accepted_existing_user,
+                          "accepted_membership_id": membership["id"],
+                      **(accepted_fields or {})},
+                 "$unset": {invite_acceptance.CLAIM_FIELD: ""}},
+            ))
+
+            has_setup_role = inv["role"] in ("admin", "barn_manager")
+            # FF-05-R001: progress is per person and barn; joining this barn starts this barn's.
+            # Made only when missing, in one step, so a second accept or a setup read alongside never collides.
+            try:
+                await db.onboarding_progress.update_one(
+                    {"user_id": accepted_user["id"], "barn_id": invite_barn},
+                    {"$setOnInsert": {
+                        "steps": {s["id"]: "pending" for s in onboarding_steps},
+                        "current_step": onboarding_steps[0]["id"],
+                        "data": {},
+                        "completed": not has_setup_role,
+                        "auto_launch": has_setup_role,
+                        "created_at": _iso(_now_utc()),
+                        "updated_at": _iso(_now_utc()),
+                    }},
+                    upsert=True)
+            except DuplicateKeyError:
+                pass
+
+            return accepted_user, membership, has_setup_role
+
+        async def _complete_for_guardian(db_, wait, minor, guardian):
+            """A guardian agreed (core.guardian_first_joins.answer): the minor joins as their own accept would have made
+            them, under a new claim on the invitation and on the link they used. Raises guardian_first_joins.Refused
+            when it can't be accepted now, with nothing granted."""
+            from core import guardian_first_joins as joins
+            closed = joins.Refused(410, joins.LAPSED_WORDS)
+            async with invite_acceptance.Acceptance(db) as acceptance:
+                with anyio.fail_after(invite_acceptance.REQUEST_SECONDS):   # never outlives its claim
+                    inv = await db.invites.find_one({"id": wait.get("invitation_id")}, {"_id": 0})
+                    inv = await invite_acceptance.settle_lapsed(db, inv) if inv else None
+                    if not inv or inv.get("status") != "pending" or not joins._same_link(wait, inv):
+                        raise closed
+                    try:
+                        inv = await acceptance.claim(inv)
+                    except HTTPException:
+                        raise closed
+                    exp = joins._when(inv.get("expires_at"))
+                    if exp is None or exp < _now_utc():   # under this claim: nothing is granted
+                        await invite_acceptance.expire(db, inv["id"], inv["expires_at"], acceptance.claim_id)
+                        raise closed
+                    invite_barn = inv.get("barn_id") or PRIMARY_BARN_ID
+                    if invite_barn != PRIMARY_BARN_ID and not await find_barn_doc(db, invite_barn, {"_id": 0, "id": 1}):
+                        raise joins.Refused(409, "This invitation's barn no longer exists. The barn can send a new invitation.")
+                    try:
+                        await acceptance.granting(minor["id"])
+                    except HTTPException:
+                        raise closed
+                    joined, membership, _ = await _grant(inv, minor, invite_barn, acceptance, accepted_existing_user=True,
+                                                         accepted_fields={"accepted_after_guardian": True})
+            await track("invite.accepted", {"invite_id": inv["id"], "role": inv["role"], "existing_user": True}, joined["id"])
+            # Filed as the invitee's own accept is (above): under the inviting barn, the actor the account that joined, in
+            # the role it now holds there. Which guardian agreed is filed with the platform (guardian.join_answered).
+            await audit.record(
+                action="invite.accepted", user=joined, barn_id=invite_barn,
+                actor_role=membership.get("role") or inv["role"], resource_type="invite", resource_id=inv["id"],
+                metadata={"role": inv["role"], "existing_user": True, "after_guardian": True},
+            )
+            return {"barn_id": invite_barn, "membership_id": membership.get("id")}
+
+        # Founder, 24 Dec 2026 (IDENTITY_FEATURES=guardian_first_joins): a parent or guardian answers a minor's waiting
+        # acceptance, of a barn's invitation or an owner record's. Mounted with the public routes, so without the barn's
+        # facility dependencies: the guardian decides about their child, whichever barn they are signed in to.
+        def _require_guardian_first() -> None:
+            from core import guardian_first_joins
+            if not guardian_first_joins.enabled():
+                raise HTTPException(404, "Not Found")
+
+        @router.get("/guardian-asks")
+        async def guardian_asks(user=Depends(get_current_user)):
+            _require_guardian_first()
+            from core import guardian_first_joins
+            return {"items": await guardian_first_joins.asks_for(db, user)}
+
+        @router.post("/guardian-asks/{wait_id}/{answer}")
+        async def answer_guardian_ask(wait_id: str, answer: str, user=Depends(get_current_user)):
+            _require_guardian_first()
+            if answer not in ("agree", "decline"):
+                raise HTTPException(404, "Not Found")
+            from core import guardian_first_joins as joins
+            from core import owner_record_links
+
+            async def complete(db_, wait, minor, guardian):
+                if wait.get("kind") == joins.OWNER_RECORD:
+                    return await owner_record_links.complete_for_guardian(db, wait, minor)
+                return await _complete_for_guardian(db, wait, minor, guardian)
+
+            try:
+                done = await joins.answer(db, user, wait_id, agree=answer == "agree", complete=complete)
+            except joins.Refused as refused:
+                raise HTTPException(refused.status, refused.message)
+            return {**{k: done[k] for k in ("id", "answer", "barn_name", "child_name")},
+                    "items": await joins.asks_for(db, user)}
 
     if include_protected:
         from core import onboarding_commands as commands
