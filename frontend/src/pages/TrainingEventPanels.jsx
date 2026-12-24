@@ -55,7 +55,7 @@ export function CancelPanel({ event, onChanged, allocationScope }) {
   const receiptLabels = allocationReceiptLabels(preview.shared_allocations || []);
   return (
     <section aria-label="Cancel event" className="border rounded p-3 space-y-2">
-      <h3 className="font-semibold">Before you cancel</h3>
+      <h3 className="font-semibold">Before You Cancel</h3>
       <p>{preview.affected.length} entr{preview.affected.length === 1 ? "y" : "ies"} will be withdrawn ({preview.families} famil{preview.families === 1 ? "y" : "ies"}).
         {preview.show_office_to_contact > 0 && ` Tell the show office about ${preview.show_office_to_contact} confirmed entr${preview.show_office_to_contact === 1 ? "y" : "ies"}.`}</p>
       <ul>{preview.affected.map((row) => (
@@ -180,7 +180,7 @@ export function RideTimesPanel({ event, onApplied }) {
   const restart = () => { setView(null); setSelected([]); setText(""); setError(""); };
   return (
     <section aria-label="Ride times" className="border rounded p-3 space-y-2">
-      <h3 className="font-semibold">Ride times from the show</h3>
+      <h3 className="font-semibold">Import Ride Times</h3>
       {!view ? (
         <>
           <label className="block">Source<input value={source.source_name} onChange={(e) => setSource((s) => ({ ...s, source_name: e.target.value }))} maxLength={200} /></label>

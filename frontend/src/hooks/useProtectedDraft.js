@@ -194,9 +194,8 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     return true;
   }, [adapter]);
   const preserve = useCallback(async (next, { holdsAction = false, ...options } = {}) => {
-    // With isEmptyCopy only: the action the last copy held and this one no longer does. If this copy is not saved, the
-    // action is still held.
-    settled.current = callbacks.current.isEmptyCopy && !next.pendingCreate && lastWritten.current !== null
+    // The action the last copy held and this one no longer does. If this copy is not saved, the action is still held.
+    settled.current = !next.pendingCreate && lastWritten.current !== null
       ? JSON.parse(lastWritten.current).pendingCreate?.request_id || null : null;
     // holdsAction: this copy says an action is being sent, and the page takes the action up once it is saved.
     holding.current = holdsAction ? next.pendingCreate?.request_id || null : null;

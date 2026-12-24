@@ -162,7 +162,7 @@ function DailyCheck({ caps, conn, busy, onSave }) {
   const active = conn.status === "active";
   return (
     <Card className="mt-4" hover={false}>
-      <h2 className="font-display text-xl">Daily check (optional)</h2>
+      <h2 className="font-display text-xl">Daily Check (Optional)</h2>
       <p className="text-sm mt-1">Once a day, EquineSync looks for new messages with attachments from these senders and lists them below. It never imports on its own.</p>
       {!caps.recurrence_job_enabled && <p className="text-sm mt-1">The daily check is not running in this environment yet; your choice is saved.</p>}
       <p className="mt-2">Status: {rec.state === "on" ? "On" : rec.state === "paused" ? `Paused because ${PAUSE_REASONS[rec.paused_reason] || "it could not run"}` : "Off"}
@@ -253,7 +253,7 @@ export default function InboxGmail() {
     catch (e) { setError(errorText(e, "That message could not be dismissed.")); }
   };
 
-  const header = <PageHeader eyebrow="Imports" title="Import from Gmail" subtitle="Read-only. EquineSync never sends, changes or deletes your mail, and nothing you import becomes an official record until you review it." />;
+  const header = <PageHeader eyebrow="Imports" title="Import From Gmail" subtitle="Read-only. EquineSync never sends, changes or deletes your mail, and nothing you import becomes an official record until you review it." />;
   if (caps === undefined) return <div>{header}<p role="status">Loading…</p></div>;
   const conn = caps?.connection;
   const messages = <>{notice && <p role="status" className="mt-3">{notice}</p>}{error && <p role="alert" className="mt-3">{error}</p>}</>;
@@ -288,7 +288,7 @@ export default function InboxGmail() {
       </Card>
       {conn?.status === "active" && (
         <Card className="mt-4" hover={false}>
-          <h2 className="font-display text-xl">Search your inbox</h2>
+          <h2 className="font-display text-xl">Search Your Inbox</h2>
           <form className="grid gap-2 mt-2" onSubmit={search}>
             <label>Senders (addresses or @domain, comma separated)<input className="block w-full" value={filters.senders} onChange={(e) => setFilters({ ...filters, senders: e.target.value })} /></label>
             <label>From date<input type="date" className="block" value={filters.after} onChange={(e) => setFilters({ ...filters, after: e.target.value })} /></label>
@@ -307,7 +307,7 @@ export default function InboxGmail() {
       )}
       {conn?.status === "active" && (
         <Card className="mt-4" hover={false}>
-          <h2 className="font-display text-xl">Found by the daily check</h2>
+          <h2 className="font-display text-xl">Daily Check Results</h2>
           {/* An imported message stays until the next load, so its "Create AI draft" step stays reachable. */}
           <MessageList messages={candidates} emptyText="Nothing waiting." onDismiss={dismiss} />
         </Card>
@@ -351,7 +351,7 @@ export function InboxGmailCallback() {
   }, [location.pathname, location.search, navigate]);
   return (
     <div>
-      <PageHeader eyebrow="Imports" title="Import from Gmail" />
+      <PageHeader eyebrow="Imports" title="Import From Gmail" />
       <p role="status" className="mt-4">{message}</p>
       {back && <p className="mt-2"><Link className="underline" to={back}>Back to setup</Link></p>}
       <p className="mt-2"><Link className="underline" to={INBOX_HOME}>Back to Gmail import</Link></p>

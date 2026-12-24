@@ -14,13 +14,14 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), put: jest.fn() }, fmtDate: (s) => s }));
 jest.mock("../lib/vetDisclaimer", () => ({ readDisclaimer: () => Promise.resolve({ due: null, version: "v", paragraphs: [], text_sha256: null }), agreeToDisclaimer: jest.fn(), textChanged: () => false }));   // #1588: agreed (VetDisclaimerGate.test.jsx covers the gate)
 import { api } from "../lib/api";
+import { toast } from "sonner";
 import EmergencyVetAuthorizationCard, { VET_CAP, authorizationSummary, effectiveAuthorization, vetLine, withVetLists } from "./EmergencyVetAuthorizationCard";
 
 test("the owner sets an amount and conditions", async () => {
   api.get.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: false } });
   api.put.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: true, authorized: true, max_amount: 2500, currency: "USD", call_owner_first: true, conditions: "Colic", updated_at: "2026-09-23", updated_by_name: "Olive" } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No emergency authorization on file");
+  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No Authorization Record on file");
   fireEvent.click(screen.getByTestId("emergency-authorization-edit"));
   fireEvent.change(screen.getByTestId("emergency-authorization-amount"), { target: { value: "2500" } });
   fireEvent.change(screen.getByTestId("emergency-authorization-conditions"), { target: { value: "Colic" } });
@@ -30,6 +31,9 @@ test("the owner sets an amount and conditions", async () => {
   fireEvent.click(screen.getByTestId("emergency-authorization-save"));
   await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", expect.objectContaining({ authorized: true, max_amount: "2500", conditions: "Colic", call_owner_first: true })));
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 2,500, try the owner first · Colic");
+  // #1588: the record's name is "Authorization Record", in the toast and in the editor's own label.
+  expect(toast.success).toHaveBeenCalledWith("Authorization Record saved");
+  expect(mockOptions.current.label).toBe("Authorization Record");
 });
 
 test("staff see the summary and no edit control; the summary reads the three states", async () => {
@@ -51,8 +55,8 @@ const saveOnce = async () => {
   await waitFor(() => expect(screen.queryByTestId("emergency-authorization-save")).toBeNull());
 };
 
-test("straight after a save the card doesn't say a draft is waiting", async () => {
-  mockRecovery.current = { status: "account" };
+test.each(["completed", "preparing"])("straight after a save the card says nothing while its copy is %s", async (status) => {
+  mockRecovery.current = { status };
   await saveOnce();
   expect(screen.queryByTestId("care-editor-recovery")).toBeNull();
 });
@@ -154,7 +158,7 @@ test("with the switch on, a setter no longer named reads as such, and nothing se
   unmount();
   api.get.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: false, state: "not_set", set_as: null } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No emergency authorization on file");
+  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No Authorization Record on file");
   expect(screen.queryByTestId("emergency-authorization-set-by")).toBeNull();
   expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
   expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Set authorization");
@@ -165,7 +169,7 @@ test("with the switch on, a setter no longer named reads as such, and nothing se
 test("a read that failed says so and offers to try again", async () => {
   api.get.mockRejectedValueOnce({ response: { status: 503 } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  expect(await screen.findByTestId("emergency-authorization-unloaded")).toHaveTextContent("could not be loaded, so it may still be on file");
+  expect(await screen.findByTestId("emergency-authorization-unloaded")).toHaveTextContent("Your Authorization Record could not be loaded, so it may still be on file");
   api.get.mockResolvedValueOnce({ data: { ...set } });
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 300");

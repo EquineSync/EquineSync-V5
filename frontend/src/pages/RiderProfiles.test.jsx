@@ -306,7 +306,7 @@ test.each([["guardian", "parent"], ["self", "rider"], ["account_holder", "horse_
       guardians: [{ name: "Sam Guardian", consent: "granted", scopes: ["LESSON_PARTICIPATION"] }] };
     show(role);
     await screen.findByRole("heading", { name: "Casey Rider" });
-    expect(screen.queryByRole("link", { name: "My lessons" })).toHaveAttribute("href", "/my-lessons");
+    expect(screen.queryByRole("link", { name: "My Lessons" })).toHaveAttribute("href", "/my-lessons");
     expect(api.get.mock.calls.map(([url]) => url)).not.toContain("/riders");
     expect(screen.queryByText(/2010-02-03/)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Guardians" })).not.toBeInTheDocument();

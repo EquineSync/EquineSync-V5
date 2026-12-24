@@ -39,6 +39,14 @@ test("card-only: the breakdown shows and checkout is called with card", async ()
   await waitFor(() => expect(window.location.assign).toHaveBeenCalledWith("https://checkout.stripe.test/s/pinv"));
 });
 
+// G-044: the row prints the bill's total as its payment breakdown does, cents included.
+test("G-044: an invoice's row prints its total with cents, as its breakdown does", async () => {
+  render(<OwnerProviderInvoicesCard />);
+  expect(await screen.findByTestId("owner-provider-invoice-pinv-1")).toHaveTextContent("Dr. Vet · Bella$300.00 · Due");
+  await userEvent.click(screen.getByTestId("owner-provider-invoice-pay-pinv-1"));
+  expect(await screen.findByTestId("rail-chooser-breakdown-pinv-1")).toHaveTextContent("Dr. Vet invoice$300.00");
+});
+
 test("a returned bank transfer is explained and the invoice stays payable", async () => {
   render(<OwnerProviderInvoicesCard />);
   expect(await screen.findByTestId("owner-provider-invoice-returned-pinv-ret")).toHaveTextContent("$25.00 returned-payment fee");

@@ -25,7 +25,7 @@ async function openPanel() {
   render(<LessonRequestsPanel riders={riders} />);
   expect(api.get).not.toHaveBeenCalled();                         // nothing loads until the panel opens
   await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
-  await screen.findByText("Your requests");
+  await screen.findByText("Your Requests");
   return user;
 }
 
@@ -33,7 +33,7 @@ async function openPanelAgain() {
   const user = userEvent.setup();
   const { container } = render(<LessonRequestsPanel riders={riders} />);
   await user.click(within(container).getByRole("button", { name: "Find a lesson time" }));
-  await screen.findByText("Your requests");
+  await screen.findByText("Your Requests");
 }
 
 beforeEach(() => {
@@ -78,7 +78,7 @@ test("with two riders the family chooses which one", async () => {
 test("a standing time is shown as theirs, with nothing to ask", async () => {
   times = [standing];
   await openPanel();
-  expect(screen.getByText("Your standing times")).toBeInTheDocument();
+  expect(screen.getByText("Your Standing Times")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Ask for this time/ })).not.toBeInTheDocument();
   expect(screen.getByText(/No open lesson times/)).toBeInTheDocument();
 });
@@ -242,5 +242,5 @@ test("times that cannot be loaded say so and can be retried", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("could not be loaded");
   serve();
   await user.click(screen.getByRole("button", { name: "Try again" }));
-  expect(await screen.findByText("Your requests")).toBeInTheDocument();
+  expect(await screen.findByText("Your Requests")).toBeInTheDocument();
 });

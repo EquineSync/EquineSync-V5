@@ -145,13 +145,17 @@ async def ended(db, *, collection: str, parent: Dict[str, Any]) -> Optional[enve
 async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: List[str], countersigner: Optional[Dict[str, str]],
                   title: str, text_row: Dict[str, Any], send_mode: str, extra_update: Dict[str, Any],
                   env: Optional[Mapping[str, str]] = None,
-                  new_envelope_refused: Optional[envelopes.SendRefused] = None) -> Dict[str, Any]:
+                  new_envelope_refused: Optional[envelopes.SendRefused] = None,
+                  horse_name: Optional[str] = None) -> Dict[str, Any]:
     """Send one envelope per guardian (each idempotent through
     docusign_envelopes.send). Returns {"sent": [...], "refused": {gid: code}}.
 
     With ``new_envelope_refused`` (FF-30-R001 PR A) no new copy is made: only a guardian whose copy an earlier attempt
     may already have sent is looked for (docusign_envelopes.send), and nobody else is given a copy row. A copy that
-    went and has since ended is then neither sent again nor counted as sent: nothing is caught up from it."""
+    went and has since ended is then neither sent again nor counted as sent: nothing is caught up from it.
+
+    ``horse_name``: the horse the request's emergency veterinary care authorization is for, read from the request (a copy
+    names no horse: child_row), so every copy prints it (core/emergency_vet_form.send_binding)."""
     refusal = await ended(db, collection=collection, parent=parent)
     if refusal:
         raise refusal
@@ -224,7 +228,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             # and the refusal stands (docusign_envelopes.send, ``refused``; CodeRabbit on #2095).
             await envelopes.send(db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
                                  send_mode=send_mode, extra_update={}, env=env, new_envelope_refused=new_envelope_refused,
-                                 refused=new_envelope_refused if text_row is None else None)
+                                 refused=new_envelope_refused if text_row is None else None, horse_name=horse_name)
             sent.append(gid)
             new.append(gid)
         except envelopes.SendRefused as refusal:

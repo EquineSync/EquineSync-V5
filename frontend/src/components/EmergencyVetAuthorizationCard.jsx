@@ -82,7 +82,7 @@ export const authorizationSummary = (a) => {
       ? "The new owner must set their own authorization. Reach the current owner before treatment."
       : "The owner needs to set a fresh authorization. Reach the current owner before treatment.";
   }
-  if (!a || !a.set) return "No emergency authorization on file: reach the owner before the vet treats.";
+  if (!a || !a.set) return "No Authorization Record on file: reach the owner before the vet treats.";
   if (!a.authorized) return "The owner has not authorized treatment without being reached first.";
   return `Authorized up to ${a.currency || "USD"} ${Number(a.max_amount || 0).toLocaleString()}${a.call_owner_first ? ", try the owner first" : ", no need to reach the owner first"}${a.conditions ? ` · ${a.conditions}` : ""}`;
 };
@@ -106,7 +106,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   const [reviewed, setReviewed] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const editor = useCareEditor({ name: "emergency", subjectId: horseId, form, setForm,
-    enabled: Boolean(data?.can_edit), label: "Emergency veterinary authorization",
+    enabled: Boolean(data?.can_edit), label: "Authorization Record",
     onSuccess: async () => { await load(); setEditing(false); setReviewed(false); setJustSaved(true); }, onRestore: () => { setEditing(true); setReviewed(false); setJustSaved(false); }, onLock: () => { setData(null); setUnloaded(false); setEditing(false); } });
   const read = editor.read;
   const load = useCallback(() => read(`/horses/${horseId}/emergency-authorization`)
@@ -117,22 +117,22 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
     <Card className={className} data-testid="emergency-authorization-unloaded">
       <div className="label-eyebrow mb-1">Emergency Vet</div>
       <p role="alert" className="text-[15px] text-equine-clay">
-        Your emergency authorization could not be loaded, so it may still be on file. Check your connection and try again.
+        Your Authorization Record could not be loaded, so it may still be on file. Check your connection and try again.
       </p>
       <button type="button" disabled={retrying} onClick={async () => { setRetrying(true); try { await load(); } finally { setRetrying(false); } }}
         className="btn-secondary text-sm !py-2 !px-3 mt-3 min-h-[44px] disabled:opacity-50">{retrying ? "Trying again…" : "Try again"}</button>
     </Card>
   );
   if (!data) return null;
-  // "ready" means nothing is held. A saved authorization keeps its private copy, and saying so straight after the save would
-  // read as if it hadn't happened; any other time a closed card can hold a draft someone kept on purpose, which is theirs to see.
+  // "ready" means nothing is held. Straight after a save the copy is completed and opened again, which is nothing to say;
+  // any other time a closed card can hold a draft someone kept on purpose, which is theirs to see.
   const status = editor.recovery?.status;
-  const settled = !editing && (status === "ready" || (justSaved && ["account", "device"].includes(status))) && !editor.recovery?.error
+  const settled = !editing && (status === "ready" || (justSaved && ["completed", "preparing"].includes(status))) && !editor.recovery?.error
     && !editor.recovery?.retainedCopies && !editor.pending && !editor.error && !editor.sourceError && !editor.noticeRepair && !editor.sourceReview;
   const begin = () => { setJustSaved(false); setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "", ...(data.clause_choice_offered ? { clause_applies: data.clause_applies ?? null } : {}), ...(data.vet_lists_offered ? Object.fromEntries(VET_LISTS.map((l) => [l.key, (data[l.key] || []).map(vetRow)])) : {}) }); setEditing(true); };
   const save = async (e) => {
     e.preventDefault(); if (editor.disabled || !reviewed) return; setBusy(true);
-    try { const r = await editor.execute("save", withVetLists(form, data.vet_lists_offered === true)); if (!r) return; await load(); setEditing(false); toast.success("Emergency authorization saved"); }
+    try { const r = await editor.execute("save", withVetLists(form, data.vet_lists_offered === true)); if (!r) return; await load(); setEditing(false); toast.success("Authorization Record saved"); }
     catch (err) { toast.error(err?.response?.data?.detail || "Could not save"); }
     finally { setBusy(false); }
   };

@@ -200,11 +200,12 @@ test("an action that is held again after its outcome was saved is saved as held"
   expect(write.mock.calls.map(([value]) => value.pendingCreate)).toEqual([null, HELD, HELD]);
 });
 
-test("an editor that does not say what an empty copy is saves every render, as before", async () => {
+// FF-39-R001: the same for every editor, or a finished action comes back on the next visit as one still to check.
+test("an editor that does not say what an empty copy is keeps a settled action settled too", async () => {
   const write = await held({ optIn: false });
   await act(async () => { await controls.preserve(settled); });
   await again();
-  expect(write.mock.calls.map(([value]) => value.pendingCreate)).toEqual([null, HELD]);
+  expect(write.mock.calls).toEqual([[settled]]);
 });
 
 test("input typed before key loading is not overwritten by a restored draft", async () => {

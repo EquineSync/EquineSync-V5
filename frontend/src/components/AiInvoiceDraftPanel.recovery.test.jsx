@@ -33,6 +33,7 @@ test("generation off with recovery on lists existing preparations and checks the
   const onOpenDraft = jest.fn().mockResolvedValue(true);
   render(<AiInvoiceDraftPanel onOpenDraft={onOpenDraft} />);
   expect(await screen.findByText(/New preparation is off/)).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Existing Preparations" })).toBeInTheDocument();
   expect(screen.getByText(/1 of 2 saved as drafts/)).toBeInTheDocument();
   expect(screen.queryByText("Open AI draft preparation")).not.toBeInTheDocument();
   expect(screen.getByText("Use manual Billing")).toHaveAttribute("href", "/billing");
@@ -51,6 +52,7 @@ test("recovery off shows only the manual path and makes no lane reads", async ()
   await waitFor(() => expect(api.get).toHaveBeenCalledWith(`${ROOT}/capabilities`));
   expect(api.get).not.toHaveBeenCalledWith(ROOT);
   expect(screen.queryByText(/Existing preparations/)).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Existing Preparations" })).not.toBeInTheDocument();
 });
 
 test("a failed check keeps held outcomes and says so", async () => {

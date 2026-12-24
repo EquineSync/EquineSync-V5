@@ -96,6 +96,9 @@ test("the payer can review the issued amount and unconfirmed attempt from their 
     // The payer's own dispute list (FF-27-R008, useDisputes), read by the provider-bills card. None here.
     ["/disputes", { items: [] }],
     ["/billing/my-package-purchases", []],
+    // The payer's barn credit (FF-34-R004 PR 1, BarnCreditCard): nothing held and nothing waiting, so the card is empty.
+    ["/billing/my-barn-credit", { barn_id: payer.barn_id, balance_cents: 0, entries: [], other_barns: [] }],
+    ["/billing/barn-credit-transfers", { transfers: [] }],
   ]);
   api.get.mockImplementation(async (path) => {
     if (!responses.has(path)) throw new Error("Unexpected payer read: " + path);

@@ -793,7 +793,7 @@ export default function Billing() {
   const user = useAuth()?.user;
   if (isMinorAccount(user) || user?.billing_capabilities?.manage_invoices === false) {
     return <div role="status" className="p-6">
-      <h1 className="font-display text-2xl">Billing is unavailable for this account</h1>
+      <h1 className="font-display text-2xl">Billing Unavailable</h1>
       <p className="mt-2 text-sm">Contact a facility manager if you need help with billing access.</p>
     </div>;
   }
