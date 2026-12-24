@@ -211,7 +211,7 @@ export default function AdminLogin() {
                   type="email"
                   required
                   autoFocus
-                  autoComplete="email"
+                  autoComplete="username"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   data-testid="admin-login-email"
