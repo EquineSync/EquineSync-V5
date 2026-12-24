@@ -23,6 +23,7 @@ import HorseEquipmentLinks from "../components/HorseEquipmentLinks";
  * the read view is unchanged from 1-A.
  */
 import useCareEditor from "../hooks/useCareEditor";
+import useHashLanding from "../hooks/useHashLanding";
 import CareEditorStatus from "../components/CareEditorStatus";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
@@ -57,6 +58,8 @@ const SECTION_LABELS = {
   riding_training:   "Riding & Training",
 };
 
+// FF-09-R009: the sections a link to this tab can name (#care-plan, #care-history).
+const LEDGER_SECTIONS = ["care-plan", "care-history"];
 const MUTATOR_ROLES = new Set(["admin", "barn_manager"]);
 // Barn management (barn_scope.is_barn_management): amends another person's check, reopens an alert and bypasses the
 // experience gate. Care-profile edits stay with MUTATOR_ROLES.
@@ -518,19 +521,14 @@ export default function CareLedgerTab({ horseId }) {
     return () => { cancelled = true; };
   }, [horseId,read]);
 
-  // FF-09-R009 / FF-08-R009: a link to this horse's care plan or care history lands on it the first time the ledger is
-  // shown. The sections are hidden until `loading` ends, and React may draw between the data arriving and that. A later
-  // reload shows "Loading" again and must not move the reader.
+  // FF-09-R009 / FF-08-R009: a link to this horse's care plan or care history lands on it once the ledger is first
+  // shown, and stays on it while the sections above finish loading (hooks/useHashLanding.js). The sections are hidden
+  // until `loading` ends, and React may draw between the data arriving and that. `shownOnce` stays true after that
+  // first time: a later reload shows "Loading" again, and must not land again and move the reader.
   const ledgerShown = !!data && !loading;
-  const landed = useRef(false);
-  useEffect(() => {
-    if (!ledgerShown || landed.current) return;
-    landed.current = true;
-    const hash = window.location.hash;
-    if (hash === "#care-plan" || hash === "#care-history") {
-      document.getElementById(hash.slice(1))?.scrollIntoView?.({ block: "start" });
-    }
-  }, [ledgerShown]);
+  const [shownOnce, setShownOnce] = useState(false);
+  useEffect(() => { if (ledgerShown) setShownOnce(true); }, [ledgerShown]);
+  useHashLanding(shownOnce, LEDGER_SECTIONS);
 
   if (loading) return <div className="text-equine-inkMuted" data-testid="horse-ledger-loading">Loading Care Ledger…</div>;
   if (err) return <div className="text-equine-inkMuted" data-testid="horse-ledger-error">{err}</div>;
@@ -1121,7 +1119,7 @@ function EquipmentDrawer({ horseId, mode, equipment, onClose, onSaved }) {
 
   return (
     <Drawer open={true}
-            title={mode === "edit" ? "Edit equipment" : "Add equipment"}
+            title={mode === "edit" ? "Edit Equipment" : "Add Equipment"}
             eyebrow="Equipment · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
@@ -1249,7 +1247,7 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
 
   return (
     <Drawer open={true}
-            title={mode === "edit" ? "Edit provider assignment" : "Assign provider"}
+            title={mode === "edit" ? "Edit Provider Assignment" : "Assign Provider"}
             eyebrow="Providers · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
@@ -1357,7 +1355,9 @@ export function VisibilityTemplateDrawer({ onClose }) {
   const [saving, setSaving] = useState(false);
   const [templateReady, setTemplateReady] = useState(false);
   const editor = useCareEditor({ name: "visibility_template", subjectId: null, enabled: templateReady,
-    form: { allow }, setForm: saved => setAllow(saved.allow || {}), onSuccess: (result, action) => setMessage(action === "apply" ? `Applied to ${result.applied_count ?? 0} horses.` : "Barn template saved."), label: "Care Ledger visibility template" });
+    form: { allow }, setForm: saved => setAllow(saved.allow || {}),
+    // Apply sends the saved template, not the choices on screen, so choices not yet saved are still kept after it.
+    retainOnSuccess: (_result, action) => action === "apply", onSuccess: (result, action) => setMessage(action === "apply" ? `Applied to ${result.applied_count ?? 0} horses.` : "Barn template saved."), label: "Care Ledger visibility template" });
 
   const read=editor.read;
   const [applying, setApplying] = useState(false);
@@ -1583,7 +1583,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
 
       {/* WS-D4: unsent, sending, not-saved and held items for this horse, then the held-for-review list */}
       <PendingWrites kinds={["daily_check", "daily_check_amend"]} horseId={horseId} testid="daily-check-pending" />
-      <SyncConflictsCard horseId={horseId} title="Daily checks held for review" />
+      <SyncConflictsCard horseId={horseId} title="Held for Review" />
 
       {/* Recent list */}
       {checks.length === 0 ? (
@@ -1877,8 +1877,8 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
   return (
     <Drawer
       open={true}
-      eyebrow={isAmend ? "Amend · Daily check" : "New · Daily check"}
-      title={CHECK_TYPE_LABELS[checkType] || "Daily check"}
+      eyebrow={isAmend ? "Amend · Daily Check" : "New · Daily Check"}
+      title={CHECK_TYPE_LABELS[checkType] || "Daily Check"}
       onClose={() => recovery.guardLeave(onClose)} onSave={save} saving={saving} error={error}
       saveLabel={isAmend ? "Save amendment" : "Record check"}
     >
