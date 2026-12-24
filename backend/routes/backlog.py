@@ -116,13 +116,18 @@ def _payment_attempt_pending(raw, row):
 
 def _confirmed_remaining(raw, row):
     """What remains after confirmed payments only: the allocation ledger's position, which the projection computed
-    before it held the bill. A bill with no ledger has no recorded payment, so its issued amount remains."""
+    before it held the bill. A bill with no ledger has no recorded payment, so its issued amount remains, unless it
+    records a refund. None when it isn't known."""
     if raw.get("financial_ledger"):
         from core.financial_journal import position
         try:
             remaining = position(raw)["remaining_service_cents"]
         except (ArithmeticError, ValueError, TypeError, KeyError, AttributeError):
             return None
+    elif raw.get("refunded_amount") or raw.get("refunds"):
+        # The projection stops at a pending hold before it reads refunds, so a refund recorded here was never checked:
+        # money came in, and what remains isn't known (review of 6c131570).
+        return None
     else:
         remaining = row.get("issued_service_amount_cents")
     return remaining if type(remaining) is int and 0 <= remaining <= _REPORT_MAX_CENTS else None
@@ -190,7 +195,10 @@ def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False
     withheld = {}  # currency -> [held invoices, of which payment attempts pending]
     loaded = {}
     for raw in raw_invoices:
-        loaded.setdefault(raw.get("id"), []).append(raw)
+        # Every loaded bill, the program-bound ones the rows leave out included: an id that isn't text can't be a
+        # row's, and keying by it would stop the whole report (review of 6c131570).
+        if isinstance(raw.get("id"), str):
+            loaded.setdefault(raw["id"], []).append(raw)
     def group(currency):
         return groups.setdefault(currency, {"currency": currency, **{k: 0 for k in keys},
             "overdue_service_amount_cents": 0, "expense_amount_cents": 0, "invoice_count": 0,
@@ -199,7 +207,8 @@ def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False
         if row.get("status") in {"draft", "void", "credit"}: continue
         if row.get("collection_hold") or any(type(row.get(k)) is not int or row[k] < 0 or row[k] > _REPORT_MAX_CENTS for k in keys):
             held += 1
-            currency, reason = _dashboard_hold_row(row, loaded.get(row.get("id"), []))
+            ident = row.get("id")
+            currency, reason = _dashboard_hold_row(row, loaded.get(ident, []) if isinstance(ident, str) else [])
             if currency is None:
                 everywhere.add(reason)
             else:

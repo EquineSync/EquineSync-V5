@@ -450,3 +450,25 @@ def test_a_held_row_whose_bill_was_not_loaded_withholds_every_group():
  assert data['groups']==[] and data.get('withheld_groups')==[]
  assert 'another currency' in (data.get('all_withheld_reason') or '')
  assert 'payment_attempt_summary' not in data['invoice_rows'][0]
+
+# Review of 6c131570 (L1): on a bill with no ledger the shared projection stops at its pending checks before it reads
+# any refund, so a refund recorded there was never checked. Money came in, so what remains isn't known: no figure.
+REFUND_EVIDENCE={
+ 'refunded_amount':{'refunded_amount':10},
+ 'a_succeeded_refund':{'refunded_amount':10,'refunds':[{'id':'re-1','currency':'USD','status':'succeeded','amount':10}]},
+ 'a_pending_refund':{'refunds':[{'id':'re-1','currency':'USD','status':'pending','amount':10}]},
+}
+
+@pytest.mark.parametrize('evidence',REFUND_EVIDENCE.values(),ids=REFUND_EVIDENCE.keys())
+def test_a_bill_with_no_ledger_and_a_recorded_refund_gets_no_remaining_figure(evidence):
+ data=dashboard(no_ledger_bill(**evidence))
+ assert 'payment_attempt_summary' not in row(data) and 'confirmed_remaining_service_amount_cents' not in row(data)
+ assert set(shown(data))=={'EUR'} and set(withheld(data))=={'USD'}
+ assert withheld(data)['USD']['pending_attempt_count']==0
+
+# Review of 6c131570 (L2): the summary keyed every loaded bill by its id, the program-bound bills the report rows leave
+# out included, so one whose id is a list stopped the whole dashboard. (An in-scope bill whose id is a list already
+# stops it on main, in the shared projection's credit read, core/billing_projection.py:219; that file isn't changed here.)
+def test_a_program_bound_bill_whose_id_is_a_list_does_not_stop_the_dashboard():
+ data=dashboard(invoice(['inv','list'],issuer_kind='trainer_program'),ac009(**with_stripe()))
+ assert set(shown(data))=={'EUR'} and set(withheld(data))=={'USD'}
