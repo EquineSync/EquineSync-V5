@@ -30,6 +30,10 @@ ITEMS = {
     "alternate_contact": {"name": "Sam Rivers", "phone": "555-0177", "relationship": "Sister"},
     "euthanasia_if_unreachable": "permitted",
     "drug_reactions": "Penicillin: hives.",
+    # The lead's 8022975030 on #1588: the owner's own instructions.
+    "euthanasia_wait_minutes": 120,
+    "aftercare_plan": "Call Hill Equine Hospital for collection; cremation, ashes to the owner.",
+    "other_instructions": "Keep her companion pony with her.",
 }
 STORED = {**ITEMS, "referral_hospital": {"name": "Valley Equine Hospital", "phone": "555-0199"},
           "insurance": {"insurer": "Mane Mutual", "policy_number": "MM-4411", "emergency_phone": "555-0123"}}
@@ -137,6 +141,13 @@ def test_a_record_saved_before_the_roles_reads_without_them(client, world, monke
     ({"transport": "x" * 301}, "300"),
     ({"drug_reactions": "x" * 1001}, "1000"),
     ({"referral_hospital": {"name": "x" * 121}}, "120"),
+    ({"euthanasia_wait_minutes": 241}, "The wait before euthanasia is at most 240 minutes (4 hours)."),
+    ({"euthanasia_wait_minutes": -1}, "whole number of minutes"),
+    ({"euthanasia_wait_minutes": 1.5}, "whole number of minutes"),
+    ({"euthanasia_wait_minutes": "an hour"}, "whole number of minutes"),
+    ({"euthanasia_wait_minutes": True}, "whole number of minutes"),
+    ({"aftercare_plan": "x" * 1001}, "1000"),
+    ({"other_instructions": "x" * 1001}, "1000"),
 ])
 def test_an_item_outside_its_limits_is_refused_and_nothing_is_stored(client, world, on, body, words):
     refused = _put(client, world, {**BODY, "approvers": ["owner"], **body})
@@ -281,3 +292,36 @@ def test_the_nested_redactions_name_the_new_items_under_their_own_redactions():
                       ("owner_identity", {"alternate_contact"})):
         redacted = hlg.redact_horse({"emergency_vet_authorization": row}, [key])["emergency_vet_authorization"]
         assert set(row) - set(redacted) == gone, key
+
+
+
+# --- the owner's own instructions (the lead's 8022975030 on #1588) ----------------------------------------------
+
+@pytest.mark.parametrize("sent,stored", [(90, 90), ("90", 90), (" 45 ", 45), (240, 240), (0, None), ("0", None), ("", None)])
+def test_the_wait_is_whole_minutes_and_zero_or_empty_means_no_extra_wait(client, world, on, sent, stored):
+    assert _put(client, world, {**BODY, **ITEMS}).status_code == 200
+    put = _put(client, world, {**BODY, "euthanasia_wait_minutes": sent})
+    assert put.status_code == 200, put.text
+    assert _stored(world).get("euthanasia_wait_minutes") == stored
+    assert _read(client, world).get("euthanasia_wait_minutes") == stored
+
+
+def test_a_save_that_leaves_the_instructions_out_keeps_them_and_empty_clears_them(client, world, on):
+    assert _put(client, world, {**BODY, **ITEMS}).status_code == 200
+    kept = _put(client, world, {**BODY, "euthanasia_wait_minutes": None, "max_amount": 900})
+    assert kept.status_code == 200, kept.text
+    assert {k: _stored(world)[k] for k in ("euthanasia_wait_minutes", "aftercare_plan", "other_instructions")} == \
+        {k: ITEMS[k] for k in ("euthanasia_wait_minutes", "aftercare_plan", "other_instructions")}
+    cleared = _put(client, world, {**BODY, "aftercare_plan": "", "other_instructions": "  "})
+    assert cleared.status_code == 200, cleared.text
+    assert "aftercare_plan" not in _stored(world) and "other_instructions" not in _stored(world)
+    assert _stored(world)["euthanasia_wait_minutes"] == 120
+
+
+def test_the_instructions_need_no_new_redaction():
+    from core import horse_ledger_grants as hlg
+    row = {**BODY, **STORED}
+    for key in hlg.REDACTIONS:
+        redacted = hlg.redact_horse({"emergency_vet_authorization": row}, [key])["emergency_vet_authorization"]
+        assert {k: redacted[k] for k in ("euthanasia_wait_minutes", "aftercare_plan", "other_instructions")} == \
+            {k: row[k] for k in ("euthanasia_wait_minutes", "aftercare_plan", "other_instructions")}, key

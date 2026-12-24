@@ -16,7 +16,7 @@ import SignInAgain from "./SignInAgain";
 import WidgetReadNote from "./WidgetReadNote";
 import { Card } from "./Primitives";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-sm";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink focus:border-equine-lilac outline-none text-sm";
 // Its rows, each a record with its own id, or a failed read (never a row the card cannot show).
 const pick = listWhere((item) => isText(item.task_title) && isTextList(item.reasons) && isText(item.recorded_by_name)
   && isText(item.created_at) && (item.check == null || (isRecord(item.check)
@@ -67,7 +67,7 @@ export default function RehabReviewItems({ horseId = null, className = "", onAva
       {read.status === "signedOut" && <SignInAgain testid="rehab-review-items" />}
       {items.map((item) => (
         <div key={item.id} className="py-2 hairline" data-testid={`rehab-review-item-${item.id}`}>
-          <div className="text-equine-ivory text-[15px]">{item.task_title || "Rehab session"}</div>
+          <div className="text-equine-ink text-[15px]">{item.task_title || "Rehab session"}</div>
           <div className="text-sm text-equine-inkMuted">{(item.reasons || []).map(reasonText).join(" · ")}</div>
           <div className="text-sm text-equine-inkMuted">
             {item.check?.total_minutes != null ? `${item.check.total_minutes} min recorded · ` : ""}

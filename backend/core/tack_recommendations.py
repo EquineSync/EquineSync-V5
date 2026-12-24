@@ -25,7 +25,11 @@ validated as https and never fetched by the server.
   path chose, never the child when the rule is guardian-only). A notice the
   path refused or that was not sent shows the record to nobody but the sender.
   An unexpected failure during the send is settled at once: the message either
-  was stored (sent) or not (not_sent); nothing is left open.
+  was stored (sent) or not (not_sent); nothing is left open. A send answered
+  "not sent" (503 ``message_not_sent``) reads not_sent. A send whose answer was
+  lost (503 ``message_send_unknown``: the message may have been stored) reads
+  unknown, never a final refused, so a replay of the same create settles it
+  from the message path's receipt (FF-31-R012 PR 2).
 * Someone in the audience marks it bought (the item joins the owner's tack
   list, once) or not needed. Nothing is ordered, charged or reserved.
 """
@@ -44,6 +48,7 @@ from fastapi import HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
+from core.communication_commands import OUTCOME_NOT_SENT, OUTCOME_UNKNOWN
 from core.tenancy import resolve_barn_id
 
 logger = logging.getLogger(__name__)
@@ -166,7 +171,10 @@ _OUTCOMES = {(404, None): "sender_not_authorized", (409, "command_pending"): "al
              (403, "COMMUNICATION_BLOCKED"): "blocked_guardian_required",
              (403, "STUDENT_WORKFLOW_BLOCKED"): "blocked_guardian_setup",
              (403, "AUTHORIZATION_CHANGED_RETRY"): "authorization_changed_retry",
-             (403, "guardian_contact_restriction"): "blocked_contact_restriction"}
+             (403, "guardian_contact_restriction"): "blocked_contact_restriction",
+             # FF-31-R012 PR 2: every send with a request id stores in one transaction, which answers these. Nothing was
+             # stored (Q8: as the notice read before); or the answer was lost, so a replay settles it (resolve_notice).
+             (503, OUTCOME_NOT_SENT): "not_sent", (503, OUTCOME_UNKNOWN): "unknown"}
 
 
 async def _audience(db, message_id: Optional[str], rec: Dict[str, Any]) -> List[str]:
