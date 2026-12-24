@@ -2825,6 +2825,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         payload = body.model_dump()
         message_ack_required.take(payload, user)   # FF-28-R009 PR 2 (switched): an unticked box adds nothing
         directory_shares.take(payload)   # FF-27 D5 (switched): no listing shared adds nothing
+        if payload.get(directory_shares.FIELD) and not payload.get("request_id"):
+            # FF-27 D5: a share is sent under a request id, so a retried send stores it once.
+            raise HTTPException(422, directory_shares.NEEDS_REQUEST_ID)
         if not payload.get("horse_id"):
             if payload.get("selected_recipient_ids") or payload.get("recipient_context_version"):
                 raise HTTPException(422, "Choose the current horse-care context before sending to selected contacts.")

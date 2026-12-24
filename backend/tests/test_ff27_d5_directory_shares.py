@@ -130,7 +130,7 @@ def test_a_provider_reads_a_listing_shared_with_them_as_shown_now(on):
     async def scenario(db, as_, seed, audits):
         await adults(db)
         lid = await published(db)
-        sent = await send(as_("mgr"), to_user_id="vet-1", shared_listing_id=lid)
+        sent = await send(as_("mgr"), request_id="share-pread1", to_user_id="vet-1", shared_listing_id=lid)
         assert sent.status_code == 200, sent.text
         from core.provider_messaging import list_provider_messages
         vet = await db.users.find_one({"id": "vet-1"}, {"_id": 0})
@@ -184,7 +184,7 @@ def test_with_the_switch_off_a_share_is_refused_and_a_stored_one_reads_the_sente
         await adults(db)
         lid = await published(db)
         api = as_("trainer-1")
-        sent = await send(api, to_user_id="owner-1", shared_listing_id=lid)
+        sent = await send(api, request_id="share-on-001", to_user_id="owner-1", shared_listing_id=lid)
         assert sent.status_code == 200, sent.text
         mid = sent.json()["id"]
         from core import directory_shares
@@ -221,6 +221,25 @@ def test_an_empty_field_changes_nothing_an_older_app_sends(on):
             assert r.status_code == 200, (rid, r.text)
         commands = await db.message_send_commands.find({"actor_id": "owner-1"}, {"_id": 0}).to_list(10)
         assert len({c["fingerprint"] for c in commands}) == 1 and len(commands) == 2
+    on(scenario)
+
+
+def test_a_staff_share_without_a_request_id_is_refused_and_a_plain_send_still_goes(on):
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        lid = await published(db)
+        api = as_("trainer-1")
+        from core import directory_shares
+        for rid in ({}, {"request_id": None}, {"request_id": ""}):
+            r = await send(api, to_user_id="owner-1", shared_listing_id=lid, **rid)
+            assert (r.status_code, r.json()) == (422, {"detail": directory_shares.NEEDS_REQUEST_ID}), (rid, r.text)
+        assert await stored(db) == [] and await db.message_send_commands.count_documents({}) == 0
+        # A plain send without a request id still goes, as does one whose field is empty.
+        for extra in ({}, {"shared_listing_id": None}, {"shared_listing_id": " "}):
+            r = await send(api, to_user_id="owner-1", **extra)
+            assert r.status_code == 200, (extra, r.text)
+        rows = await stored(db)
+        assert len(rows) == 3 and all("shared_listing_id" not in row for row in rows)
     on(scenario)
 
 
@@ -294,13 +313,13 @@ def test_a_share_to_a_minor_goes_through_the_guardian_gates(on):
         await adults(db)
         lid = await published(db)
         api = as_("trainer-1")
-        sent = await send(api, shared_listing_id=lid, **ABOUT_TEEN)
+        sent = await send(api, request_id="share-teen-1", shared_listing_id=lid, **ABOUT_TEEN)
         assert sent.status_code == 200, sent.text
         row = (await stored(db))[-1]
         assert row["shared_listing_id"] == lid and "aunt-1" in row["guardian_user_ids"]
         # With the teen's only guardian link revoked, the same share is blocked as any message would be.
         await db.guardian_links.update_one({"id": "gl-1"}, {"$set": {"status": "revoked"}})
-        blocked = await send(api, shared_listing_id=lid, **ABOUT_TEEN)
+        blocked = await send(api, request_id="share-teen-2", shared_listing_id=lid, **ABOUT_TEEN)
         assert blocked.status_code == 403 and blocked.json()["detail"]["code"] == "COMMUNICATION_BLOCKED", blocked.text
         assert len(await stored(db)) == 1
         assert any(a["action"] == "minor_communication.blocked" for a in audits)

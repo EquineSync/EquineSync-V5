@@ -11,8 +11,12 @@ sender's own words. So:
   stands later. Every gate a message passes (the guardian and minor rules, contact blocks) runs as for any message.
 * **When read** the listing is looked up again: a reader sees the card the directory shows now, or one sentence once it
   has left the directory. The stored id is never in a response (``minor_communication``'s private fields).
+* **Sent once.** A share needs a request id, so a retry can't send it twice. The staff send (``POST /messages``) and a
+  provider's plain send (``POST /service-provider/messages``) refuse a share without one; the owner's box always
+  carries one, and the provider's screen sends through its keyed editor command.
 * **Nothing is copied.** The message stores the id only. Its notice keeps its title and subject, messages are never
-  emailed, and a send writes no audit row, so the listing's words go nowhere but the card.
+  emailed, and no audit row holds the listing (a provider's send keeps its existing ``provider.message.sent`` row,
+  which names the horse, the recipient and the capability only), so the listing's words go nowhere but the card.
 * **Old app copies** never send the field, and an empty one is dropped before the request-id fingerprint, so their sends
   and retries are unchanged. A copy that doesn't know the card shows the message alone.
 
@@ -35,8 +39,7 @@ CARD = "shared_listing"
 UNAVAILABLE = "Sharing a directory listing isn't available."
 NOT_SHOWN = "That listing isn't in the directory now, so it can't be shared."
 HIDDEN = "This listing is no longer in the directory."
-# A provider's plain send (POST /service-provider/messages) carries no request id; a share needs one, so a retry
-# can't send it twice. The provider's screen sends through its keyed editor command.
+# A share without a request id: refused by the staff send and by a provider's plain send, which carries none.
 NEEDS_REQUEST_ID = "A shared listing needs a request id so it is sent only once. Nothing was sent."
 _LISTING_ID = re.compile(r"^pls_[a-f0-9]{24}$")   # provider_directory: f"pls_{uuid4().hex[:24]}"
 
