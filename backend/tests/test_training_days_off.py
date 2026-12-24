@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from core import training_days_off as days_off
 from core import training_program_week as program_week
 from core import training_programs as tp
+from test_c81_merge_run import BARN as MERGE_BARN, _finish, _headers, _merge, _seed
 from test_training_program_week import BARN, MON, db, h, ok  # noqa: F401
 
 THU, FRI, TUE = "2026-11-05", "2026-11-06", "2026-11-03"
@@ -159,3 +160,35 @@ def test_the_programs_switch_hides_both_routes(client, db, monkeypatch):
     assert plan(client, FRI).status_code == 404 and plan(client, FRI).json()["detail"] == "Not found"
     assert remove(client, planned).status_code == 404
     assert db[days_off.COLLECTION].find_one({"id": planned})["live_key"] == "live"
+
+
+def test_a_merge_moves_a_day_off_still_ahead_and_leaves_the_rest(client, isolated_app_database, monkeypatch):
+    """A live day off still ahead moves to the kept horse, with who planned it. One on a day the kept horse already has
+    one stays behind (the unique key refuses a second), as do a removed one and one that has passed
+    (core/horse_merge_registry MOVE_SCOPES). Uses test_c81_merge_run's barn and merge, at the real clock."""
+    from core import hlc_features
+
+    monkeypatch.setenv("TRAINING_FEATURES", "programs")
+    monkeypatch.setenv(hlc_features.ENV_VAR, "merge_moves_records")
+    mdb = isolated_app_database
+    _seed(mdb)
+    owner = _headers("c81r_owner", "horse_owner")
+
+    def planned(horse, day):
+        out = client.post(f"/api/horses/{horse}/training-week/days-off", json={"date": day}, headers=owner)
+        return ok(out, 201)["day_off"]["id"]
+    moves, kept_own, clash, gone = (planned("h_dup", "2099-01-05"), planned("h_main", "2099-01-06"),
+                                    planned("h_dup", "2099-01-06"), planned("h_dup", "2099-01-07"))
+    ok(client.post(f"/api/horses/h_dup/training-week/days-off/{gone}/remove", headers=owner))
+    mdb[days_off.COLLECTION].insert_one({   # planned while it was ahead; that day has passed since
+        "id": "dof_passed", "barn_id": MERGE_BARN, "horse_id": "h_dup", "date": "2020-01-06", "live_key": "live",
+        "recorded_by": "c81r_owner", "recorded_as": "owner", "recorded_at": "2020-01-01T00:00:00+00:00",
+        "removed_at": None, "removed_by": None})
+
+    run = _finish(client, ok(_merge(client))["run"]["id"])
+    assert run["state"] == "completed_with_items_left" and run["left"] == 1
+    where = {row["id"]: row["horse_id"] for row in mdb[days_off.COLLECTION].find({}, {"_id": 0, "id": 1, "horse_id": 1})}
+    assert where == {moves: "h_main", kept_own: "h_main", clash: "h_dup", gone: "h_dup", "dof_passed": "h_dup"}
+    kept = ok(client.get("/api/horses/h_main/training-week?week_of=2099-01-05&days_off=shown", headers=owner))
+    assert [d["day_off"] and d["day_off"]["id"] for d in kept["days"][:3]] == [moves, kept_own, None]
+    assert kept["days"][0]["day_off"]["recorded_by_name"] == "c81r_owner" and kept["days"][0]["day_off"]["recorded_as"] == "owner"
