@@ -243,7 +243,18 @@ def test_an_adult_owner_shares_from_their_new_conversation_box(on):
         assert (await staff_row(as_("trainer-1"), row["id"]))["shared_listing"] == shown(lid)
         mine = await read_as(owner, "/api/messages/conversation", conversation_id=row["id"])
         assert mine["messages"][0]["shared_listing"] == shown(lid)
-        # Who is offered Share: barn staff and an adult owner; a rider, a guardian, a provider and a minor owner are not.
+        # Sharing off: the owner's share is refused before a send command is made.
+        commands = await db.message_send_commands.count_documents({})
+        with pytest.MonkeyPatch.context() as off:
+            off.setenv("PROVIDER_FEATURES", "directory")
+            version = (await read_as(owner, "/api/messages/owner-conversations/recipients", horse_id="h-1"))["context_version"]
+            r = await owner.post("/api/messages/owner-conversations", json={
+                "request_id": "own-share-0002", "horse_id": "h-1", "selected_recipient_ids": ["trainer-1"],
+                "recipient_context_version": version, "subject": "Saturday", "body": "Or this one?", "shared_listing_id": lid})
+        assert (r.status_code, r.json()) == (422, {"detail": "Sharing a directory listing isn't available."}), r.text
+        assert await db.message_send_commands.count_documents({}) == commands and len(await stored(db)) == 1
+        # Who is offered Share: barn staff and an adult owner; a rider, a guardian, a minor owner and a provider without
+        # the Provider plan are not.
         from core import directory_shares
         everyone = ("mgr", "groom-1", "owner-1", "teen-1", "aunt-1", "vet-1", "owner-2")
         people = {uid: await db.users.find_one({"id": uid}, {"_id": 0}) for uid in everyone}
@@ -251,6 +262,28 @@ def test_an_adult_owner_shares_from_their_new_conversation_box(on):
         people["owner-2"] = await db.users.find_one({"id": "owner-2"}, {"_id": 0})
         offered = {uid for uid, person in people.items() if await directory_shares.may_share(db, person)}
         assert offered == {"mgr", "groom-1", "owner-1"}
+    on(scenario)
+
+
+def test_directory_search_says_can_share_only_to_someone_who_may_share(on, monkeypatch):
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        await published(db)
+        reader = {"user": None}
+        api = as_("mgr")
+        from routes import provider_directory
+        api._transport.app.include_router(provider_directory.build_router(
+            db=db, get_current_user=lambda: dict(reader["user"])), prefix="/api")
+
+        async def search_as(uid):
+            reader["user"] = await db.users.find_one({"id": uid}, {"_id": 0})
+            return await read_as(api, "/api/directory/providers")
+        assert (await search_as("mgr")).get("can_share") is True
+        assert (await search_as("owner-1")).get("can_share") is True
+        for uid in ("teen-1", "aunt-1"):
+            assert "can_share" not in await search_as(uid), uid
+        monkeypatch.setenv("PROVIDER_FEATURES", "directory")
+        assert "can_share" not in await search_as("mgr")
     on(scenario)
 
 

@@ -49,7 +49,7 @@ test.each(["veterinarian", "farrier", "service_provider"])("for a provider (%s),
   expect(await screen.findByTestId(`directory-share-${LID}`)).toHaveAttribute("href", `/dashboard/service-provider?share=${LID}`);
 });
 
-test.each([[{}], [{ can_share: false }], [{ can_share: "yes" }]])("not told it can share (%j), no result offers Share", async (over) => {
+test.each([["absent", {}], ["false", { can_share: false }], ["a string", { can_share: "yes" }]])("not told it can share (%s), no result offers Share", async (label, over) => {
   api.get.mockImplementation((url) => url === "/directory/providers" ? Promise.resolve(search(over))
     : Promise.reject({ response: { status: 404, data: { detail: "Not found" } } }));
   showDirectory();
@@ -87,8 +87,9 @@ test("a shown listing shows its name, category and the public fields it has; a h
   expect(screen.getByTestId("card")).toHaveTextContent(HIDDEN_WORDS);
 });
 
-test.each([[undefined], [null], [{}], [{ state: "shown" }], [{ state: "shown", display_name: " " }], [{ state: "other", display_name: "X" }]])(
-  "anything else (%j) shows nothing, as from a server that never shares", async (value) => {
+test.each([["undefined", undefined], ["null", null], ["empty", {}], ["shown, unnamed", { state: "shown" }],
+  ["shown, a blank name", { state: "shown", display_name: " " }], ["another state", { state: "other", display_name: "X" }]])(
+  "anything else (%s) shows nothing, as from a server that never shares", async (label, value) => {
     const { container } = render(<SharedListingCard testid="card" value={value} />);
     await waitFor(() => expect(container).toBeEmptyDOMElement());
   });
