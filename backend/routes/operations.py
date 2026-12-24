@@ -3289,9 +3289,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     async def read_incident(incident_id: str, user=Depends(get_current_user)):
         row = await _incident_or_404(incident_id, user)
         if not barn_scope.is_barn_staff(user):  # FF-41-R003 PR 1: the allowed fields, and the care it stopped
-            own = await barn_scope.own_horse_ids(db, user, resolve_barn_id(user))
-            return {**incident_reading.view_for(row, own),
-                    "care_exceptions": await _care_exceptions_for_reader(row, user)}
+            return await _read_for_non_staff(row, user)
         # Evidence statements and the barn's emergency contacts (other
         # families' names and phones) are the staff's working file.
         evidence = await db.incident_evidence.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0}).sort(
@@ -3304,6 +3302,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "escalation_levels": list(INCIDENT_ESCALATION_LEVELS),
             "safety_stops": await _lesson_stops(user, row),
         }
+
+    async def _read_for_non_staff(row: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+        """What someone who isn't barn staff reads of an incident: GET /incidents/{id}, and every write's answer to
+        them, which never shows more than that read (#2229, lead 8023802158)."""
+        own = await barn_scope.own_horse_ids(db, user, resolve_barn_id(user))
+        return {**incident_reading.view_for(row, own), "care_exceptions": await _care_exceptions_for_reader(row, user)}
+
+    async def _written(incident_id: str, user: Dict[str, Any], **staff_extra: Any) -> Dict[str, Any]:
+        """A write's answer: staff read the whole row (and anything the route adds); anyone else, their own read."""
+        row = await _incident_or_404(incident_id, user)
+        if not barn_scope.is_barn_staff(user):  # a delegate who isn't staff
+            return await _read_for_non_staff(row, user)
+        return {**clean(row), **staff_extra}
 
     async def _care_exceptions(incident_id: str, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         """What the incident stopped. They live in their own collection, not on the incident row, because everyone who
@@ -3433,7 +3444,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         )
         await audit.record(action="incident.escalated", user=user, request=request, resource_type="incident", resource_id=incident_id,
                            outcome="success", status_code=200, metadata={"level": body.level, "managers_notified": told}, _db=db)
-        return {**clean(await _incident_or_404(incident_id, user)), "managers_notified": told}
+        return await _written(incident_id, user, managers_notified=told)
 
     @router.post(
         "/incidents/{incident_id}/resolve",
@@ -3451,7 +3462,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "resolved_by_user_id": user["id"], "resolved_by_name": user.get("full_name"), "updated_at": now}})
         await audit.record(action="incident.resolved", user=user, request=request, resource_type="incident", resource_id=incident_id,
                            outcome="success", status_code=200, metadata={"had_escalations": bool(row.get("escalations"))}, _db=db)
-        return clean(await _incident_or_404(incident_id, user))
+        return await _written(incident_id, user)
 
     @router.post(
         "/incidents/{incident_id}/evidence",
@@ -3480,6 +3491,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await care_editor_commands.update_one(db, "incidents", barn_filter(user, {"id": incident_id}), {"$inc": {"evidence_count": 1}, "$set": {"updated_at": now}})
         await audit.record(action="incident.evidence_added", user=user, request=request, resource_type="incident", resource_id=incident_id,
                            outcome="success", status_code=200, metadata={"kind": body.kind, "sha256": entry["sha256"]}, _db=db)
+        if not barn_scope.is_barn_staff(user):  # their read shows no evidence, so the answer names only the entry
+            return {**await _written(incident_id, user), "evidence_id": entry["id"]}
         return clean(entry)
 
     @router.post(
@@ -3502,7 +3515,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         await care_editor_commands.update_one(db, "incidents", barn_filter(user, {"id": incident_id}), {"$set": {**seal, "updated_at": now}})
         await audit.record(action="incident.evidence_preserved", user=user, request=request, resource_type="incident", resource_id=incident_id,
                            outcome="success", status_code=200, metadata={"count": len(entries), "chain_sha256": chain}, _db=db)
-        return clean(await _incident_or_404(incident_id, user))
+        return await _written(incident_id, user)
 
     @router.post("/incidents")
     async def create_incident(body: IncidentIn, user=Depends(get_current_user)):
