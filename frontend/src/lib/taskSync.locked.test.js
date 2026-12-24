@@ -709,3 +709,41 @@ test.each([
   expect(sent).toEqual([]);
   expect(Object.keys(localStorage)).toEqual([]);
 });
+
+// FF-09-R004: a horse held inside, with its reason, and the manager contacted directly are kept whole.
+const HELD_ACTUAL = {
+  horse_results: [{horse_id: "fixture-horse", moved: false, held: true, held_reason: "missing_required_gear"},
+    {horse_id: "fixture-other", moved: true, gear_outcome: "as_instructed"}],
+  determination: "fictional-determination", action_taken: "fictional-action", reason: "fictional-reason",
+  manager_contact: {method: "phone", contacted_name: "Fictional Manager", contacted_at: "2026-10-19T17:58:00.000Z",
+    outcome: "fictional-answer"},
+};
+
+test("a horse held inside and the manager contact are stored and sent whole", async () => {
+  offline = false;
+  let refused = null;
+  try {
+    await enqueueComplete(task, {client_completion_id: id, outcome: "partial", payload_actual: HELD_ACTUAL});
+  } catch (error) { refused = error; }
+  expect(refused).toBeNull();
+  await tick();
+  const delivered = sent.filter(item => item.path === ROUTE);
+  expect(delivered).toHaveLength(1);
+  expect(delivered[0].body.payload_actual).toEqual(HELD_ACTUAL);
+  expect(delivered[0].body.outcome).toBe("partial");
+});
+
+test.each([
+  ["a detail of the contact this build does not know", {phone_number: "555"}],
+  ["a contact detail that is not text", {outcome: {said: "fictional"}}],
+  ["a contact named by account rather than by name", {contacted_user_id: "fictional-account"}],
+])("%s is refused, and nothing is stored or sent", async (_what, change) => {
+  offline = false;
+  const actual = {...HELD_ACTUAL, manager_contact: {...HELD_ACTUAL.manager_contact, ...change}};
+  await expect(enqueueComplete(task, {client_completion_id: id, outcome: "partial", payload_actual: actual}))
+    .rejects.toThrow(UNSAVED_TASK);
+  await tick();
+  expect(queue.load()).toEqual([]);
+  expect(sent).toEqual([]);
+  expect(Object.keys(localStorage)).toEqual([]);
+});
