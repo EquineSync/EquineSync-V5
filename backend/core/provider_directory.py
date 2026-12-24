@@ -42,6 +42,14 @@ placement needs separate founder authorization (none exists, so none here).
   restricted, and lifting it is recorded too. No reviewer decides, restricts,
   lifts or reads reviews of their own listing. Appeal rules are the founder's,
   so there is no appeal route.
+* **The credential badge shows only reviewed credentials** (FF-27-R002; the
+  founder, 24 Dec 2026: "The badge shows only reviewed credentials"). Each
+  search result carries ``reviewed_credentials``: the provider's credentials
+  whose effective status (``core/provider_credentials.py``, computed at read
+  time) is verified, or verified with restrictions, marked as such. A claim
+  still pending review, and an expired, suspended or revoked credential, never
+  shows as a badge. None shows while ``PROVIDER_FEATURES`` omits
+  ``credentials``. No number, evidence or reviewer.
 * Booking (FF-27-R009) needs Scheduling's appointment model and is not here.
 """
 from __future__ import annotations
@@ -159,6 +167,28 @@ def _fields(raw: Any) -> Dict[str, Dict[str, Any]]:
         out[name] = {"value": value, "public": entry["public"]}
     if not out.get("display_name", {}).get("public"):
         raise HTTPException(422, "A listing shows its display name: set display_name public.")
+    return out
+
+
+async def reviewed_credentials(db, provider_ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+    """FF-27-R002: per provider, the credentials a platform reviewer checked against the licensing authority and that
+    are current now. Built from ``provider_credentials.summary``, so the effective status is the one every other reader
+    sees; only verified and verified-with-restrictions pass."""
+    from core import provider_credentials as pc
+    if not provider_ids or not pc.enabled():
+        return {}
+    rows = await db[pc.COLLECTION].find(
+        {"provider_user_id": {"$in": list(provider_ids)}, "status": {"$nin": list(pc.HIDDEN_FROM_SUMMARY)},
+         pc.DELETED_AT: None}, {"_id": 0}).sort("created_at", 1).to_list(None)
+    now = pc.now_utc()
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for pid in provider_ids:
+        items = pc.summary([r for r in rows if r.get("provider_user_id") == pid], now)["credentials"]
+        out[pid] = [{"kind": item.get("kind"), "label": item.get("credential_label"),
+                     "jurisdiction": item.get("jurisdiction"),
+                     "restricted": item["status"] == pc.EFFECTIVE_RESTRICTED or bool(item.get("restricted")),
+                     "expires_at": item.get("expires_at")}
+                    for item in items if item.get("status") in (pc.EFFECTIVE_VERIFIED, pc.EFFECTIVE_RESTRICTED)]
     return out
 
 
@@ -449,7 +479,10 @@ async def search(db, *, category: Optional[str] = None, state: Optional[str] = N
         {"id": {"$in": sorted(current)}}, {"_id": 0, "id": 1, "role": 1}).to_list(len(current) or 1)
         if is_provider_user(u)}
     rows = [r for r in rows if r.get("provider_user_id") in providers]
-    return {"items": [public_view(r) for r in rows], "ordering": ORDERING,
+    # FF-27-R002: an added field on each item, so an older app's page reads the results as before.
+    badges = await reviewed_credentials(db, sorted({r.get("provider_user_id") for r in rows}))
+    items = [{**public_view(r), "reviewed_credentials": badges.get(r.get("provider_user_id"), [])} for r in rows]
+    return {"items": items, "ordering": ORDERING,
             "filters": {"category": category, "state": state}, "next": nxt}
 
 

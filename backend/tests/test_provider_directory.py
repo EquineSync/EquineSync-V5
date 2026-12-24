@@ -97,7 +97,9 @@ def test_only_public_fields_of_the_published_version_are_ever_shown(client, isol
     shown = items[0]
     assert shown["display_name"] == "Bluegrass Equine Vet" and shown["category"] == "vet"
     assert "phone" not in shown and shown["service_area_states"] == ["KY", "TN"]
-    assert set(shown) == {"listing_id", "category", "display_name", "bio", "service_area_states"}
+    # FF-27-R002 adds the reviewed-credential badges, none while PROVIDER_FEATURES omits credentials.
+    assert set(shown) == {"listing_id", "category", "display_name", "bio", "service_area_states", "reviewed_credentials"}
+    assert shown["reviewed_credentials"] == []
     assert step_ups == [ADMIN]
     versions = client.get("/api/service-provider/directory/listing", headers=h(VET)).json()["versions"]
     assert "by" not in versions[0]["decision"] and versions[0]["decision"]["reason"]   # which reviewer stays internal
