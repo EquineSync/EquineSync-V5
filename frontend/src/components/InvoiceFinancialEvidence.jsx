@@ -65,9 +65,9 @@ export default function InvoiceFinancialEvidence({ invoiceId, contextKey, captur
   return <section className="border rounded p-3 my-3 break-words" aria-label="Invoice Audit Evidence">
     <h4>Invoice Audit Evidence</h4>
     <p>Review recorded actions and their source references. Historical gaps remain visible; processor confirmation and externally recorded payments retain their separate evidence.</p>
-    <button type="button" disabled={pending.current || currentView?.denied} onClick={() => read(false)}>Load invoice evidence</button>{" "}
-    <button type="button" disabled={pending.current || currentView?.denied} onClick={() => read(true)}>Download audit evidence</button>
-    {currentView && <button type="button" onClick={close}>Close evidence</button>}
+    <button type="button" disabled={pending.current || currentView?.denied} onClick={() => read(false)}>Load Invoice Evidence</button>{" "}
+    <button type="button" disabled={pending.current || currentView?.denied} onClick={() => read(true)}>Download Audit Evidence</button>
+    {currentView && <button type="button" onClick={close}>Close Evidence</button>}
     {currentView?.busy && <p role="status">Loading evidence…</p>}
     {currentView?.message && <p role="status">{currentView.message}</p>}
     {data && <>
