@@ -639,7 +639,8 @@ _SCANNED = ("backend/core", "backend/routes", "backend/scripts", "scripts")
 _KNOWN_REMOVERS = {("backend/core/horse_moves.py", "delete_retained")}
 # The one remover that takes rows of any collection without naming it, so the scan can't see it: the sample-barn
 # teardown, which removes a whole sample barn. Since PR 3b it takes the records of the types it sweeps
-# (teardown.CORRECTED_TYPES, test_sample_barn_teardown.py), none of them in FOLLOWS.
+# (teardown.CORRECTED_TYPES), and since PR 3e those of the tagged riders and accounts it removes
+# (teardown.TAGGED_TARGETS, test_sample_barn_teardown.py), none of them in FOLLOWS.
 _GENERIC_REMOVERS = {"backend/scripts/sample_barn/teardown.py"}
 
 

@@ -78,6 +78,9 @@ STILL_GATED = [
     ("get", "/api/billing/my-invoices/inv_probe/disputes", None),
     ("get", "/api/provider-invoices", None),
     ("get", "/api/horses", None),
+    # The payer's barn credit (FF-34-R004): not a bill already issued. My Bills' card shows nothing on this 402 (#2199).
+    ("get", "/api/billing/my-barn-credit", None),
+    ("get", "/api/billing/barn-credit-transfers", None),
 ]
 OWNER_ALL = {**OWNER, **WRITES}
 STAFF = {

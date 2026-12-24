@@ -198,9 +198,8 @@ export const FEATURE_GROUPS = [
   },
 ];
 
-// "See it work". Each item is a real screen of a sample barn, never a mock-up
-// (FF-45-R004: a demonstration says plainly that its data is synthetic).
-export const SHOWCASE_NOTE = "Every screen here is EquineSync itself, showing a sample barn. The people and horses are not real.";
+// "See it work". Each item is a real screen of a sample barn, never a mock-up.
+// Since 18 Dec 2026 (founder) the screens carry no note or caption saying so.
 
 // The founder's story, as the founder approved it on 14 Dec 2026 ("Yes,
 // approve it"). Change no word of it without the founder's approval. Zoe and

@@ -99,7 +99,7 @@ export default function SubscriptionSuccess() {
     <div data-testid="subscription-success-page" className="pb-20 lg:pb-8 max-w-3xl">
       <PageHeader
         eyebrow="All Set"
-        title="Welcome to your subscription"
+        title="Payment Accepted"
         subtitle="Stripe accepted your payment. Your EquineSync membership is unlocking right now."
       />
 

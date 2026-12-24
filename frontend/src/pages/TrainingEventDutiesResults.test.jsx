@@ -68,7 +68,7 @@ test("FF-17-R011 a human-sourced actual result shows its review and requires del
   expect(preview.queryByText("Steady round")).not.toBeNull();
   expect(preview.queryByText("Practice corners")).not.toBeNull();
   expect(preview.queryByText("Published information cannot be unpublished.")).not.toBeNull();
-  expect(preview.queryByRole("heading", { name: "Review what the rider and authorized family can see" })).not.toBeNull();
+  expect(preview.queryByRole("heading", { name: "Preview Before Publishing" })).not.toBeNull();
   const button = preview.getByRole("button", { name: "Confirm publishing result, feedback and next steps to rider and authorized family" });
   fireEvent.click(button); fireEvent.click(button);
   expect(button).toBeDisabled();
@@ -689,7 +689,7 @@ test.each([false, true])("FF-17-R011 a result-only frozen copy with both review 
   fireEvent.click(await screen.findByRole("button", { name: "Publish result to rider and authorized family…" }));
   const preview = within(screen.getByRole("region", { name: "Publication preview" }));
   expect(preview.queryByText("Signed sheet")).not.toBeNull();
-  expect(preview.queryAllByRole("heading", { name: /Feedback|Next steps/ })).toHaveLength(0);
+  expect(preview.queryAllByRole("heading", { name: /Feedback|Next Steps/ })).toHaveLength(0);
   fireEvent.click(preview.getByRole("button", { name: "Confirm publishing result to rider and authorized family" }));
   await act(async () => {});
   expect(document.activeElement?.textContent).toBe("Published. The rider and authorized family can see the result.");

@@ -1794,6 +1794,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         reading = FILTERED_READ_LIMIT if span else cap
         items = await db.task_events.find(q, {"_id": 0}).sort([("occurred_at", -1), ("id", -1)]).to_list(reading)
         unread = bool(span) and len(items) == reading
+        from core.turnout_exceptions import for_horse  # FF-09-R004: a turnout read for this horse, held or moved
+        items = [for_horse(e, horse_id) for e in items]
         from core import care_dose_outcomes  # C58: a dose's event says its word (switch on only)
         care_dose_outcomes.decorate_events(items)
         # Founder C82: identity, passport and lifecycle events join the history, for staff and the owner side. Staff

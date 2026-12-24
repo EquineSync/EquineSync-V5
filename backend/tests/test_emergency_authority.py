@@ -135,7 +135,7 @@ def test_existing_sold_horse_is_sanitized_for_generic_reads_and_editor_reviews()
              "emergency_vet_authorization": {**BODY, "updated_at": "2001-01-01T00:00:00Z", "notes": "Seller only"}}
     assert for_horse_response(horse)["emergency_vet_authorization"] is None
     review = care_editor_review.project({"horse": horse}, {"adapter": "care_editor_emergency"})
-    assert all(item["label"] != "Emergency veterinary authorization" for item in review)
+    assert all(item["label"] != "Authorization Record" for item in review)
 
 
 @pytest.mark.parametrize("change", ["sale", "barn-move"])
@@ -571,3 +571,25 @@ def test_a_sale_ends_the_choice_with_the_rest_of_the_instruction(client, world, 
     _sold(world, "2099-01-01T00:00:00+00:00")
     read = _read(client, world)
     assert read["state"] == "lapsed" and read["clause_choice_offered"] is True and "clause_applies" not in read
+
+
+# #1588: the record's name is "Authorization Record" wherever the app names it.
+
+def test_the_owner_only_refusal_names_the_authorization_record(client, world):
+    put = client.put(_url(world), json=BODY, headers=world["mgr"])
+    assert put.status_code == 403, put.text
+    assert put.json()["detail"] == "Only the horse's owner sets the Authorization Record"
+
+
+def test_the_care_editor_review_lists_a_current_record_as_the_authorization_record():
+    from core import care_editor_review
+    horse = {"id": "h", "owner_id": "owner",
+             "emergency_vet_authorization": {**BODY, "updated_at": "2026-12-01T00:00:00Z"}}
+    labels = [item["label"] for item in care_editor_review.project({"horse": horse}, {"adapter": "care_editor_emergency"})]
+    assert "Authorization Record" in labels
+    assert "Emergency veterinary authorization" not in labels
+
+
+def test_the_capability_matrix_names_the_authorization_record():
+    from core import care_capability_matrix as matrix
+    assert matrix.action("emergency_authorization").label == "Save the owner's Authorization Record"

@@ -344,7 +344,7 @@ test("on an incident nothing opens by itself: who to call and escalating stay us
 });
 
 test.each([
-  ["none on file", { horse_id: "h1", can_edit: false, set: false }, "No emergency authorization on file: reach the owner before the vet treats."],
+  ["none on file", { horse_id: "h1", can_edit: false, set: false }, "No Authorization Record on file: reach the owner before the vet treats."],
   ["a lapsed one", { horse_id: "h1", can_edit: false, state: "lapsed", owner_change_confirmed: true, owner_changed_at: "2026-12-01" },
     "The new owner must set their own authorization. Reach the current owner before treatment."],
 ])("on an incident with no instructions in force (%s) the line is a safety direction and shows without asking", async (_name, record, line) => {

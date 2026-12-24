@@ -275,7 +275,8 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                   title: str, text_row: Dict[str, Any], send_mode: str, extra_update: Dict[str, Any],
                   env: Optional[Mapping[str, str]] = None,
                   new_envelope_refused: Optional[envelopes.SendRefused] = None,
-                  lookup_only: Sequence[str] = ()) -> Dict[str, Any]:
+                  lookup_only: Sequence[str] = (),
+                  horse_name: Optional[str] = None) -> Dict[str, Any]:
     """Send one envelope per guardian (each idempotent through
     docusign_envelopes.send). Returns {"sent": [...], "refused": {gid: code}}.
 
@@ -291,7 +292,11 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     copy is, so a guardian who lost standing since and whose copy is found signed is told it can't count, as the
     webhook would tell them (CodeRabbit 4986753198 on #2117; never a guardian withheld, whom _notify leaves out). A
     withheld guardian's copy found still open is voided at DocuSign: a signature they make now isn't consent (the
-    lead's ruling on #2117, settle)."""
+    lead's ruling on #2117, settle).
+
+
+    ``horse_name``: the horse the request's emergency veterinary care authorization is for, read from the request (a copy
+    names no horse: child_row), so every copy prints it (core/emergency_vet_form.send_binding)."""
     refusal = await ended(db, collection=collection, parent=parent)
     if refusal:
         raise refusal
@@ -497,7 +502,8 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             await envelopes.send(
                 db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
                 send_mode=send_mode, extra_update={}, env=env, new_envelope_refused=new_envelope_refused,
-                refused=conflict or (new_envelope_refused if text_row is None else None), fence=still_open)
+                refused=conflict or (new_envelope_refused if text_row is None else None), fence=still_open,
+                horse_name=horse_name)
             sent.append(gid)
             new.append(gid)
         except Stopped as stop:

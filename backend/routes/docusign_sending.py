@@ -226,6 +226,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 if body.boarding_recovery_only or not await _earlier_attempts(db, doc):
                     raise HTTPException(status_code=409, detail=_refusal(off))
                 new_envelope_refused = new_envelope_refused or off
+        # #1588: an emergency veterinary care authorization prints the horse it names, and a new one is issued only
+        # while that binding is current (core/emergency_vet_form.send_binding). One that names no horse, whose horse
+        # left the barn, or whose horse changed owners since it was requested would count for nobody, so staff make a
+        # new request. An attempt that may already have reached DocuSign is still looked up, as with a template that
+        # isn't approved: found, it is recorded; none there, the refusal stands. Read from the request, never a
+        # guardian's copy (which names no horse), and printed on every copy.
+        from core import emergency_vet_form
+        horse_name, unbound = await emergency_vet_form.send_binding(db, doc)
+        if unbound:
+            stale = envelopes.SendRefused(409, unbound["code"], unbound["message"])
+            if body.boarding_recovery_only or not await _earlier_attempts(db, doc):
+                raise HTTPException(status_code=409, detail=_refusal(stale))
+            new_envelope_refused = new_envelope_refused or stale
         barn_id = resolve_barn_id(user)
 
         async def agreement_text():
@@ -324,11 +337,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             student = None
                 if guardians:
                     return await _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode,
-                                                    refused if refused is not None else new_envelope_refused)
+                                                    refused if refused is not None else new_envelope_refused,
+                                                    horse_name=horse_name)
                 written = await envelopes.send(
                     db, collection=DOCUMENT_REQUESTS_COLLECTION, doc=doc, title=title,
                     text_row=text_row, signers=signers, send_mode=send_mode, extra_update={},
-                    new_envelope_refused=new_envelope_refused, refused=refused)
+                    new_envelope_refused=new_envelope_refused, refused=refused, horse_name=horse_name)
         except envelopes.SendRefused as refused:
             if isinstance(getattr(refused, "held", None), HTTPException):
                 raise refused.held   # a refusal before the send, answered as it was
@@ -387,7 +401,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {**scope, f"{fanout.SEND_CLAIM}.id": claim_id}
 
     async def _send_to_guardians(doc, student, body, request, user, barn_id, title, text_row, send_mode,
-                                 new_envelope_refused=None):
+                                 new_envelope_refused=None, horse_name=None):
         """Founder, 28 Oct: one envelope to every verified guardian; the first
         signature completes the request (core/guardian_envelopes.py). Each
         guardian named on the request is checked by the guardian guard on its
@@ -461,7 +475,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     "guardian_guard_state_token": last_gate.get("state_token") or doc.get("guardian_guard_state_token"),
                     # the completion check (guardian_envelopes._still_verified) uses this same workflow
                     "guardian_guard_workflow": workflow},
-                new_envelope_refused=new_envelope_refused, lookup_only=lookup_only)
+                new_envelope_refused=new_envelope_refused, lookup_only=lookup_only, horse_name=horse_name)
         except envelopes.SendRefused as refused:
             raise HTTPException(status_code=refused.status, detail=_refusal(refused))
         finally:

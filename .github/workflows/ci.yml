@@ -421,16 +421,17 @@ jobs:
 
       # The logo contrast tool's tests need Pillow (pinned as in backend/requirements.txt)
       # and resvg-py (pinned as in docs/brand/README.md); without them most of them skip.
+      # The print builders draw the QR code with qrcode (pinned as in backend/requirements.txt).
       - name: Install the logo contrast tool's dependencies
         working-directory: .
-        run: python -m pip install pillow==13.0.0 resvg-py==0.5.0
+        run: python -m pip install pillow==13.0.0 resvg-py==0.5.0 qrcode==8.2
 
       - name: Verify the brand guard rejects regressions
         working-directory: .
         run: python -m unittest discover -s scripts/tests -p 'test_brand_*.py' -v
 
       # Every committed logo SVG on every background it is meant for must reach 3:1, and so
-      # must every brand kit and marketing file with a logo on it (docs/brand/kit/, docs/brand/marketing/ and its tier2/, tier3/ and animation/).
+      # must every brand kit and marketing file with a logo on it (docs/brand/kit/, docs/brand/marketing/ and its tier2/, press/, tier3/ and animation/).
       - name: Measure the logo files' contrast
         working-directory: .
         run: |
@@ -438,6 +439,7 @@ jobs:
           python scripts/brand_logo_contrast.py file --manifest docs/brand/kit/contrast.json
           python scripts/brand_logo_contrast.py file --manifest docs/brand/marketing/contrast.json
           python scripts/brand_logo_contrast.py file --manifest docs/brand/marketing/tier2/contrast.json
+          python scripts/brand_logo_contrast.py file --manifest docs/brand/marketing/press/contrast.json
           python scripts/brand_logo_contrast.py file --manifest docs/brand/marketing/tier3/contrast.json
           python scripts/brand_logo_contrast.py file --manifest docs/brand/marketing/animation/contrast.json
 
