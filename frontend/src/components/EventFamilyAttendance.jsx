@@ -5,12 +5,14 @@ import { sectionName } from "./EventDutyPlan";
 
 // FF-17-R009 (#1733): the server says, for each of the reader's riders, whether they may read the work-fee terms,
 // whether they may agree to attendance now, and whether they are an adult rider who hasn't taken over their own billing.
-// An answer without that offers nothing.
+// An answer without that offers nothing. The server lets only a reader of the terms agree to them, so an answer that lets
+// someone agree to terms they may not read is refused too.
 export const validFamilyTerms = data =>
   (data.fee_terms == null || (isRecord(data.fee_terms) && typeof data.fee_terms.reference === "string" && Number.isInteger(data.fee_terms.version))) &&
   (data.fee_terms_withheld === undefined || typeof data.fee_terms_withheld === "boolean") &&
   (data.my_riders === undefined || (isRecord(data.my_riders) && Object.values(data.my_riders).every(access =>
     isRecord(access) && typeof access.may_read_fee_terms === "boolean" && typeof access.may_sign === "boolean" &&
+    (access.may_read_fee_terms || !access.may_sign) &&
     (access.needs_own_billing === undefined || typeof access.needs_own_billing === "boolean")))) &&
   (data.withdrawal_blocked === undefined || (isRecord(data.withdrawal_blocked) &&
     Object.values(data.withdrawal_blocked).every(why => typeof why === "string")));
@@ -61,9 +63,10 @@ function RiderAttendance({ id, person, data, cancelled, write }) {
   const access = data.my_riders?.[id];
   const agreement = data.my_agreements[id];
   const reads = access?.may_read_fee_terms === true;
-  // Only a reader of the terms can tell whether an agreement is for the current ones. For anyone else it stands: the
-  // person who agrees for the rider is the one asked to agree again.
-  const current = reads ? counts(agreement, data) : Boolean(agreement);
+  // Whether the agreement is for the current terms and rule. Only a reader of the terms is asked about it, and only a
+  // reader may sign (an answer otherwise is refused above), so a reader who may not read the terms is never judged by it:
+  // for them the agreement stands, and the person who agrees for the rider is the one asked to agree again.
+  const current = counts(agreement, data);
   // The server names the duties that stop a withdrawal, including ones in sections switched off since. An older answer
   // without that leaves the duties this reader can see.
   const blocked = data.withdrawal_blocked ? data.withdrawal_blocked[id]

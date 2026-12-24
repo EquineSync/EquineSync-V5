@@ -135,6 +135,8 @@ test.each([
   ["a missing sign answer", { my_riders: { r1: { may_read_fee_terms: true } } }],
   ["a billing mark as text", { my_riders: { r1: { ...BOTH, needs_own_billing: "no" } } }],
   ["a withheld mark that isn't true or false", { fee_terms_withheld: "no" }],
+  // The server lets only a reader of the terms agree to them, so the screen never decides for one who can't read them.
+  ["a rider who may sign terms they may not read", { my_riders: { r1: { may_read_fee_terms: false, may_sign: true } } }],
 ])("FF-17-R009 an answer with %s is refused", (_, change) => {
   expect(validFamilyTerms({ ...received, ...change })).toBe(false);
 });

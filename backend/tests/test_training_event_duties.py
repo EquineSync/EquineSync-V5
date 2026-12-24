@@ -601,6 +601,8 @@ def test_the_read_says_who_may_read_and_sign_and_the_write_agrees(client, db, ev
         change(db)
     view = duties(client, event, reader)
     assert view["my_riders"].get(rider_id) == access
+    # The family's screen relies on this: only a reader of the terms may agree to them, for every rider in the answer.
+    assert all(a["may_read_fee_terms"] for a in view["my_riders"].values() if a["may_sign"]), view["my_riders"]
     assert sign(client, event, reader, rider_id).status_code == status
     signed = db.training_event_duties.find_one({"event_id": event["id"]})["agreements"]
     assert (rider_id in signed) is bool(access and access["may_sign"]) is (status == 200)
