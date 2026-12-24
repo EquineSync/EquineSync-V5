@@ -44,7 +44,7 @@ def test_the_views_fixture_is_what_the_routes_return(client, isolated_app_databa
     owner_row = next(v for v in captured["owner_visits"]["items"] if v["id"] == VISIT)
     guardian_row = next(v for v in captured["guardian_visits"]["items"] if v["id"] == VISIT)
     assert owner_row["can_complain"] is True and not guardian_row.get("can_complain")
-    captured["owner_disputes"] = _ok(client.get("/api/disputes", headers=h(OWNER), params={"limit": 100}))
+    captured["owner_disputes"] = _ok(client.get("/api/disputes", headers=h(OWNER), params={"limit": 200}))   # LIST_LIMIT, as the screen reads
 
     # Service and money side by side, through each money state; the service stays closed throughout.
     captured["closure_open"] = _closure(client, OWNER)
