@@ -4,7 +4,9 @@ rulings 3 Nov 2026). Behind ``COMMS_FEATURES=minor_sender_policy``: with it off,
 - **Guardians read.** A guardian whose own link to a minor owner (or lessee) stands, with the COMMUNICATION
   scope, reads that horse's published owner-facing care updates and the training updates published to the minor.
   These are the rows messaging uses: core.minor_communication.resolve_minor_recipients, then
-  care_item_instructions.guardian_stands_for_minor. Their view names the child, first name only ("For Tia: ...").
+  care_item_instructions.guardian_stands_for_minor. A guardian of an adult owner whose link was kept past 18 reads
+  as before (guardian access doesn't end at 18: the owner, 21 Dec 2026; the lead on #1672, 7907057020), found by
+  core.minor_communication.resolve_adult_wards. Their view names the child, first name only ("For Tia: ...").
   A guardian never reads more than the child could: care updates only for a minor whose own role is horse_owner
   (the care owner view's rule), training updates only for a minor who owns the horse.
 - **A minor does not read an ineligible author.** A minor reader (13 to 17, under 13 or unknown age, as the
@@ -142,12 +144,13 @@ def _recorded_adult(account: Dict[str, Any]) -> bool:
         account["birthdate"]) == minor_safety.MINOR_STATUS_ADULT
 
 async def guardian_minors(db, reader: Dict[str, Any]) -> Dict[str, str]:
-    """The minors this reader stands for with the COMMUNICATION scope: minor user id -> first name. A minor is found
-    through the linked profile, an account naming it, or a rider row carrying it (the places the recipient rules read
-    a minor from); the rules then decide."""
+    """The minors this reader stands for with the COMMUNICATION scope, and the adults whose link was kept past 18: user
+    id -> first name. A ward is found through the linked profile, an account naming it, or a rider row carrying it (the
+    places the recipient rules read a minor from); the rules then decide."""
     from core import minor_safety
     from core.care_item_instructions import guardian_stands_for_minor
-    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS, resolve_minor_recipients
+    from core.minor_communication import (_RIDER_USER_FIELDS, _STUDENT_USER_FIELDS, resolve_adult_wards,
+                                          resolve_minor_recipients)
     rid = str(reader.get("id") or "")
     if not rid:
         return {}
@@ -184,7 +187,10 @@ async def guardian_minors(db, reader: Dict[str, Any]) -> Dict[str, str]:
         candidates = {uid for uid, account in accounts.items()
                       if uid not in rider_only or not (account.get("student_profile_id") or uid in own or _recorded_adult(account))}
     out: Dict[str, str] = {}
-    for item in await resolve_minor_recipients(db, barn_id=str(reader.get("barn_id") or "primary"), user_ids=sorted(candidates)):
+    barn = str(reader.get("barn_id") or "primary")
+    wards = await resolve_minor_recipients(db, barn_id=barn, user_ids=sorted(candidates))
+    wards += await resolve_adult_wards(db, barn_id=barn, user_ids=sorted(candidates - {w.get("user_id") for w in wards}))
+    for item in wards:
         if rid in (item.get("guardian_user_ids") or []) and await guardian_stands_for_minor(
                 db, rid, item, scope=minor_safety.AUTHORITY_SCOPE_COMMUNICATION):
             out[item["user_id"]] = await _first_name(db, item["user_id"])

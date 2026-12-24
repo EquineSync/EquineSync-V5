@@ -20,6 +20,7 @@ from core.minor_safety import (
     DECISION_BLOCK,
     DECISION_REQUIRE_GUARDIAN,
     GUARDIAN_LINK_ACTIVE,
+    GUARDIAN_LINK_COLLECTION,
     MINOR_STATUS_ADULT,
     MINOR_STATUS_MINOR_13_TO_17,
     MINOR_STATUS_UNDER_13,
@@ -627,32 +628,86 @@ async def resolve_minor_recipients(db: Any, *, barn_id: str, user_ids: Iterable[
         rule = recipient_rule_for(status)
         if rule == RULE_DIRECT:
             continue
-        links, _consents = await load_guardian_minor_authority_rows(
-            db, barn_id=student.get("barn_id") or barn_id, student_profile_ids=[student.get("id")],
-            workflow=WORKFLOW_MESSAGING,
-        )
-        # FF-04-R009: an active link is not enough; a guardian whose own
-        # account is ended, suspended or otherwise not current does not stand
-        # in or get copied. With none left, the recipient rule holds the
-        # delivery rather than reaching the minor.
-        guardians = await without_terminated_principals(db, _active_guardian_ids(links))
-        # G1 WS-E (HLF-115): a guardian who is the subject of an open protected
-        # report naming this student is not copied on messages to the student.
-        from core.safeguarding import guardian_notice_exceptions
-        excluded = await guardian_notice_exceptions(db, str(student.get("id") or ""))
-        withheld = [g for g in guardians if g in excluded]
-        item = {
-            "user_id": uid,
-            "student_profile_id": str(student.get("id") or ""),
-            "minor_status": status,
-            "rule": rule,
-            "guardian_user_ids": [g for g in guardians if g not in excluded],
-        }
-        if withheld:
-            item["guardian_notice_exception_applied"] = True
-            item["withheld_guardian_user_ids"] = withheld
-        out.append(item)
+        out.append(await _guardians_item(db, barn_id=barn_id, user_id=uid, student=student, status=status, rule=rule))
     return out
+
+
+async def _guardians_item(db: Any, *, barn_id: str, user_id: str, student: Dict[str, Any], status: str,
+                          rule: str) -> Dict[str, Any]:
+    """One person's item: their student profile and the guardians who stand in for them."""
+    links, _consents = await load_guardian_minor_authority_rows(
+        db, barn_id=student.get("barn_id") or barn_id, student_profile_ids=[student.get("id")],
+        workflow=WORKFLOW_MESSAGING,
+    )
+    # FF-04-R009: an active link is not enough; a guardian whose own
+    # account is ended, suspended or otherwise not current does not stand
+    # in or get copied. With none left, the recipient rule holds the
+    # delivery rather than reaching the minor.
+    guardians = await without_terminated_principals(db, _active_guardian_ids(links))
+    # G1 WS-E (HLF-115): a guardian who is the subject of an open protected
+    # report naming this student is not copied on messages to the student.
+    from core.safeguarding import guardian_notice_exceptions
+    excluded = await guardian_notice_exceptions(db, str(student.get("id") or ""))
+    withheld = [g for g in guardians if g in excluded]
+    item = {
+        "user_id": user_id,
+        "student_profile_id": str(student.get("id") or ""),
+        "minor_status": status,
+        "rule": rule,
+        "guardian_user_ids": [g for g in guardians if g not in excluded],
+    }
+    if withheld:
+        item["guardian_notice_exception_applied"] = True
+        item["withheld_guardian_user_ids"] = withheld
+    return item
+
+
+async def resolve_adult_wards(db: Any, *, barn_id: str, user_ids: Iterable[Any]) -> List[Dict[str, Any]]:
+    """For every user id that belongs to an adult with a guardian link to their student profile: an item shaped as
+    resolve_minor_recipients' (``rule`` direct), marked ``adult_ward``, with the guardians who stand in for them by the
+    same rules (an active link, a current account, not withheld by a protected report).
+
+    Guardian access doesn't end at 18 (the owner, 21 Dec 2026; the lead on #1672, 7907057020), so the places a guardian
+    acts or reads for a ward read this list beside the minors'. Never message routing: an adult's messages go to them
+    alone. Minors, unknown ages and anyone with no link at all are not listed: an unknown age stays on the minors' list.
+    A link that has ended still lists the adult, with no guardian for it, as resolve_minor_recipients lists a minor;
+    each caller then checks a guardian's own link."""
+    ids = _clean_ids(user_ids)
+    if not ids or not await _linked_to_a_guardian(db, ids):
+        return []
+    out: List[Dict[str, Any]] = []
+    for uid in ids:
+        student = await _student_for_user(db, barn_id=barn_id, user_id=uid)
+        if not student or not str(student.get("id") or "").strip():
+            continue
+        status = minor_status_for_student(student)
+        if recipient_rule_for(status) != RULE_DIRECT:
+            continue
+        item = await _guardians_item(db, barn_id=barn_id, user_id=uid, student=student, status=status,
+                                     rule=RULE_DIRECT)
+        out.append({**item, "adult_ward": True})
+    return out
+
+
+async def _linked_to_a_guardian(db: Any, user_ids: List[str]) -> bool:
+    """Whether any guardian link, in any status, names a student profile one of these people could be: the one their
+    account names, one that names them, or a rider row's. A quick test before each person's profile is resolved, so
+    the many people with no link at all cost four reads in all."""
+    profile_ids = {str(row["student_profile_id"]) for row in await db.users.find(
+        {"id": {"$in": user_ids}}, {"_id": 0, "student_profile_id": 1}).to_list(len(user_ids))
+        if row.get("student_profile_id")}
+    profile_ids |= {str(row["id"]) for row in await db[STUDENT_PROFILE_COLLECTION].find(
+        {"$or": [{f: {"$in": user_ids}} for f in _STUDENT_USER_FIELDS]}, {"_id": 0, "id": 1}).to_list(None)
+        if row.get("id")}
+    riders = getattr(db, "riders", None)
+    if riders is not None:
+        profile_ids |= {str(row["student_profile_id"]) for row in await riders.find(
+            {"$or": [{f: {"$in": user_ids}} for f in _RIDER_USER_FIELDS]}, {"_id": 0, "student_profile_id": 1}
+        ).to_list(None) if row.get("student_profile_id")}
+    if not profile_ids:
+        return False
+    return await db[GUARDIAN_LINK_COLLECTION].find_one(
+        {"student_profile_id": {"$in": sorted(profile_ids)}}, {"_id": 1}) is not None
 
 
 def apply_minor_recipient_rules(message: Dict[str, Any], resolved: Iterable[Dict[str, Any]], *,
