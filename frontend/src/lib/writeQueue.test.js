@@ -365,7 +365,10 @@ test('a bulk row with no outcome, an unknown one, or no reason for a non-done ou
   const tasks = require('./taskSync'); api.post.mockRejectedValue(new Error('offline'));
   for (const rows of [['feed', 'water'], [{ task_id: 'feed', outcome: 'done' }, { task_id: 'water' }],
     [{ task_id: 'feed', outcome: 'completed' }], [{ task_id: 'feed', outcome: 'done' }, { task_id: 'water', outcome: 'skipped', reason: '  ' }],
-    [{ task_id: 'feed', outcome: 'issue' }], [{ task_id: '', outcome: 'done' }]]) {
+    [{ task_id: 'feed', outcome: 'issue' }], [{ task_id: '', outcome: 'done' }],
+    // A reason never stands in for the outcome itself.
+    [{ task_id: 'feed', outcome: 'completed', reason: 'Fed' }], [{ task_id: 'water', reason: 'Trough frozen' }],
+    [{ task_id: 'feed', outcome: '__proto__', reason: 'Fed' }]]) {
     await expect(tasks.enqueueBulkComplete(rows, { shared_note: 'Recorded in bulk on Today' })).rejects.toThrow(tasks.BULK_UNCHOSEN);
   }
   await flush(); expect(wq.load()).toEqual([]); expect(api.post).not.toHaveBeenCalled();
