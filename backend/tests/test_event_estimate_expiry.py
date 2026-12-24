@@ -216,20 +216,44 @@ def test_a_guardian_who_did_not_send_it_is_neither_told_nor_able_to_send_it_agai
 
 def test_an_estimate_superseded_before_it_expired_is_never_expired_or_announced(
         client, show, db, accepted_personal_review):
-    _, path, version = accepted_personal_review
+    _, path, _ = accepted_personal_review
     first = review(client, path)["current"]
+    # A cost edit shares the changed estimate at once: the first one is superseded, still unanswered.
     raised = [{**ITEMS[0], "amount_cents": ITEMS[0]["amount_cents"] + 5000}, *ITEMS[1:]]
     ok(set_items(client, show, rid="raise-before-expiry", items=raised))
-    assert review(client, path)["can_recover_current"] is True
-    ok(client.post(path + "/recover-current", headers=h("sam_tc"), json={
-        "request_id": "recover-before-expiry", "designation_version": version,
-        "previous_estimate_version": first["estimate_version"]}))
+    second = review(client, path)["current"]
+    assert second["estimate_version"] != first["estimate_version"]
     age(db, timedelta(days=31), share_id=first["estimate_version"])
+    earlier, = [s for s in review(client, path)["history"] if s["estimate_version"] == first["estimate_version"]]
+    assert set(earlier) == KEYS and (earlier["state"], earlier["responded_at"]) == ("shared", None), "superseded, never expired"
     assert sweep(db) == {}
-    earlier, = review(client, path)["history"]
-    assert set(earlier) == KEYS and earlier["state"] == "shared", "superseded, never expired"
-    assert "expired_at" not in db.event_estimate_shares.find_one({"_id": first["estimate_version"]})
-    assert notices(db) == [] and "estimate_expired_at" not in choices(client, show)
+    stored = db.event_estimate_shares.find_one({"_id": first["estimate_version"]})
+    assert "expired_at" not in stored and "expiry_notices_owed" not in stored
+    assert "expiry_not_current_at" in stored, "passed over once, never read again"
+    assert sweep(db) == {} and notices(db) == [] and "estimate_expired_at" not in choices(client, show)
+    assert review(client, path)["current"] == second
+
+
+def test_an_adult_who_named_themselves_payer_sees_it_expired_and_is_not_told(client, show, db):
+    row = nominate(client, db, show, "r_adult", "ada_tc", "Ada")
+    path, version = accept(client, db, row, "ada_tc", "Ada")
+    sid, due = age(db, timedelta(days=31))
+    assert sweep(db) == {"expired": 1}
+    assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == [] and notices(db) == []
+    assert ok(client.get(path, headers=h("ada_tc")))["history"][-1]["expired_at"] == due
+    assert choices(client, show)["estimate_expired_at"] == due, "and may send it again"
+
+
+def test_an_assignment_ended_before_the_expiry_is_written_is_not_expired(client, show, db, accepted_personal_review):
+    row, path, version = accepted_personal_review
+    sid, _ = age(db, timedelta(days=31))
+    ended = post_with_retry(client, db, path.removesuffix("/review") + "/end", "sam_tc",
+                            {"version": version, "request_id": "end-before-expiry"})
+    assert ended["status"] == "ended"
+    # The sweep read the assignment as active; by its write it had ended.
+    assert run(db, lambda d: reviews._expire(d, row["id"], sid, datetime.now(timezone.utc))) == "conflict"
+    assert sweep(db) == {}
+    assert "expired_at" not in db.event_estimate_shares.find_one({"_id": sid}) and notices(db) == []
 
 
 def test_with_estimate_review_off_nothing_expires_and_the_first_pass_after_records_the_wait(
@@ -247,6 +271,11 @@ def test_with_estimate_review_off_nothing_expires_and_the_first_pass_after_recor
     assert [n["user_id"] for n in notices(db)] == ["ada_tc"]
 
 
-def test_startup_builds_the_index_the_sweep_reads(client, show, db, accepted_personal_review):
-    keys = [tuple(spec["key"].items()) for spec in db.event_estimate_designations.list_indexes()]
-    assert (("status", 1), ("current", 1)) in keys
+def test_the_sweep_builds_the_indexes_it_reads(client, show, db, accepted_personal_review):
+    for collection, name in (("event_estimate_designations", "current_1"), ("event_estimate_shares", "state_1_responded_at_1_shared_at_1"),
+                             ("event_estimate_shares", "expiry_notices_owed.user_id_1")):
+        db[collection].drop_index(name)
+    sweep(db)
+    assert ("current", 1) in [tuple(i["key"].items())[0] for i in db.event_estimate_designations.list_indexes()]
+    shares = {i["name"]: i for i in db.event_estimate_shares.list_indexes()}
+    assert "state_1_responded_at_1_shared_at_1" in shares and shares["expiry_notices_owed.user_id_1"].get("sparse") is True
