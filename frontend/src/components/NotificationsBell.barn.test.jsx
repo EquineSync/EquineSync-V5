@@ -129,7 +129,7 @@ test("an active barn with no name is never given the home barn's name", async ()
   const dialog = await screen.findByRole("alertdialog", { name: "Switch to Second Barn?" });
   expect(dialog).toHaveTextContent("You're working in your current barn.");
   expect(dialog).not.toHaveTextContent("Home Barn");
-  expect(screen.getByRole("button", { name: "Stay here" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Stay Here" })).toBeInTheDocument();
 });
 
 test("in the home barn with no name on the list, the account's barn name is used", async () => {

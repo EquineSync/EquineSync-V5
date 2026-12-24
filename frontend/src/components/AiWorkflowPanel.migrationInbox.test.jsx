@@ -482,7 +482,9 @@ test("an email's own text can be chosen, and a message with nothing to use says 
   expect(await picker.findByText("No attachment or plain text to use.")).toBeInTheDocument();
   expect(posts("/inbox/gmail/search")[0][1]).toEqual({ senders: ["vet@clinic.example"], after: null, before: null, has_attachment: false, subject_contains: null });
   expect(picker.getByRole("status")).toHaveTextContent("2 messages found; at most 25 are shown. Nothing is imported until you choose.");
-  fireEvent.click(picker.getByRole("button", { name: "Use email text (Feeding notes) for Feed board" }));
+  const useText = picker.getByRole("button", { name: "Use email text (Feeding notes) for Feed board" });
+  expect(useText).toHaveTextContent(/^Use Email Text$/);
+  fireEvent.click(useText);
   expect(await screen.findByText(/Email text: confirmed\./)).toHaveTextContent("Chosen from your Gmail");
   expect(posts("/inbox/gmail/import")).toEqual([["/inbox/gmail/import", { request_id: "imp-m2-body", message_id: "m2", part_id: "", source_type: "care_evidence" }]]);
 });

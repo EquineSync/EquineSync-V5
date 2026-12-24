@@ -307,7 +307,7 @@ function NotificationsWorkspace() {
                 <div className="px-4 pt-3 pb-2 flex items-center gap-2">
                   <MessageSquare className="w-3.5 h-3.5 text-equine-lavender" />
                   <span className="text-sm uppercase tracking-[0.06em] text-equine-ink font-semibold">
-                    Pending requests
+                    Pending Requests
                   </span>
                   <span className="text-sm text-equine-inkMuted">{pending.length}</span>
                 </div>
@@ -490,7 +490,7 @@ function NotificationsWorkspace() {
 
 function SwitchBarnAsk({ ask, targetName, currentName, onStay, onSwitch, returnFocusTo }) {
   const current = currentName || "your current barn";
-  const stayLabel = currentName ? `Stay in ${currentName}` : "Stay here";
+  const stayLabel = currentName ? `Stay in ${currentName}` : "Stay Here";
   return (
     <AlertDialog.Root open={Boolean(ask)} onOpenChange={(next) => { if (!next) onStay(); }}>
       <AlertDialog.Portal>

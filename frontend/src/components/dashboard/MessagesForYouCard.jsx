@@ -39,7 +39,7 @@ export default function MessagesForYouCard({ timezone }) {
       .catch((error) => {
         if (!current()) return;
         // FF-01-R006 (R006-1c-2), the lead (24 Nov 2026): a 401 means the sign-in has ended. What the card showed is
-        // cleared (no count line, no "Checked" time, no Try again) and it says to sign in again.
+        // cleared (no count line, no "Checked" time, no Try Again) and it says to sign in again.
         const kind = readFailure(error);
         if (kind === "signedOut") { setRead({ status: "signedOut" }); return; }
         setRead(kind === "refused" ? { status: "refused" } : { status: "failed", at: new Date().toISOString() });

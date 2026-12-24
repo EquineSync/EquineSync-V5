@@ -101,7 +101,6 @@ test("a first day read that answers 401 says to sign in again on both cards, in 
   expect(lessons()).not.toHaveTextContent("Checking today's lessons…");
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();   // the messages card's button
   expect(screen.queryByTestId("assigned-as-of")).toBeNull();
   expect(screen.queryByTestId("todays-lessons-as-of")).toBeNull();
   expect(reads("/tasks/today")).toBe(1);

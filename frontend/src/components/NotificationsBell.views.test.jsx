@@ -1,5 +1,5 @@
 // FF-29-R001: All / Unread / Action Needed. Unread is the read marker; Action
-// needed is each record's state in its own domain, read or not.
+// Needed is each record's state in its own domain, read or not.
 import React from "react";
 import { act, screen, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";

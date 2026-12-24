@@ -136,6 +136,7 @@ export function MigrationInboxNote({ caps, onConnection }) {
 }
 
 const partName = (part) => (part.kind === "body" ? "email text" : part.filename || "attachment");
+const partLabel = (part) => (part.kind === "body" ? "Email Text" : part.filename || "Attachment");   // on its button
 
 // One source's own inbox search. Found is not imported: a part is imported only when the person chooses it, and
 // `onUse` (the workflow editor) decides whether it may become the source's file. `onUse` resolves null, or says
@@ -215,7 +216,7 @@ export function MigrationInboxPicker({ label, limit = 25, onUse, onConnection })
               const name = partName(part);
               return <li key={part.part_id || part.kind} className="text-sm [overflow-wrap:anywhere]">
                 {part.importable
-                  ? <><button type="button" className={button} disabled={busy} onClick={() => use(mail, part)} aria-label={`Use ${name} (${mail.subject || "no subject"}) for ${label}`}>Use {name}</button>{" "}{formatSize(part.size)}{part.imported_source_id ? " · imported before" : ""}</>
+                  ? <><button type="button" className={button} disabled={busy} onClick={() => use(mail, part)} aria-label={`Use ${name} (${mail.subject || "no subject"}) for ${label}`}>Use {partLabel(part)}</button>{" "}{formatSize(part.size)}{part.imported_source_id ? " · imported before" : ""}</>
                   : <>{name} · {formatSize(part.size)} — {part.reason || "This part can't be imported."}</>}
               </li>;
             })}
