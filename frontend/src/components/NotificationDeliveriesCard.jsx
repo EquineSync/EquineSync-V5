@@ -106,7 +106,7 @@ function PushOutcomes({ event }) {
   const other = Object.entries(states).filter(([state, count]) => !known.has(state) && count > 0);
   return (
     <>
-      <div className="mt-2 text-sm text-equine-ivory">Phone:</div>
+      <div className="mt-2 text-sm text-equine-ink">Phone:</div>
       <ul className="mt-1 space-y-1.5" data-testid={`delivery-phone-${event.id}`}>
         {PUSH_STATES.filter(([state]) => states[state] > 0).map(([state, tone, label, step]) => (
           <Outcome key={state} testid={`delivery-${event.id}-push-${state}`} tone={tone} label={label} count={states[state]} step={step} />

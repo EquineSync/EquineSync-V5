@@ -48,7 +48,7 @@ export default function PhoneNotificationsCard({ className = "" }) {
   }, []);
 
   if (loadError) {
-    return <Card className={`mt-6 ${className}`} data-testid="phone-notifications-card"><p role="alert" className="text-equine-ivory">{loadError}</p></Card>;
+    return <Card className={`mt-6 ${className}`} data-testid="phone-notifications-card"><p role="alert" className="text-equine-ink">{loadError}</p></Card>;
   }
   if (!view) return null;
 
@@ -71,35 +71,35 @@ export default function PhoneNotificationsCard({ className = "" }) {
   return (
     <Card className={`mt-6 ${className}`} data-testid="phone-notifications-card">
       <div className="label-eyebrow">Your notifications</div>
-      <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2">
+      <h3 className="font-display text-2xl text-equine-ink mt-1 flex items-center gap-2">
         <Smartphone className="w-5 h-5 text-equine-lilac" aria-hidden="true" /> Phone notifications
       </h3>
       <p className="text-equine-inkMuted text-[15px] mt-2 max-w-xl">
         Your phone shows only a short message, never what happened or who it is about. Open EquineSync to see the details.
       </p>
       <section className="mt-5" aria-labelledby="phone-safety-heading">
-        <h4 id="phone-safety-heading" className="text-equine-ivory text-[15px] font-semibold">Safety, welfare and emergency</h4>
+        <h4 id="phone-safety-heading" className="text-equine-ink text-[15px] font-semibold">Safety, welfare and emergency</h4>
         <p className="text-sm text-equine-inkMuted mt-1">These reach your phone at any hour, even during quiet hours. They can&apos;t be turned off.</p>
         <ul className="mt-2 space-y-2" data-testid="phone-safety-list">
           {safety.map((event) => (
             <li key={event} className="flex flex-wrap items-center justify-between gap-2" data-testid={`phone-safety-${event}`}>
-              <span className="text-[15px] text-equine-ivory">{SAFETY_LABELS[event]}</span>
+              <span className="text-[15px] text-equine-ink">{SAFETY_LABELS[event]}</span>
               <StatusPill tone="info">Always on</StatusPill>
             </li>
           ))}
         </ul>
       </section>
       <section className="mt-5" aria-labelledby="phone-same-day-heading">
-        <h4 id="phone-same-day-heading" className="text-equine-ivory text-[15px] font-semibold">Same-day changes</h4>
+        <h4 id="phone-same-day-heading" className="text-equine-ink text-[15px] font-semibold">Same-day changes</h4>
         <p className="text-sm text-equine-inkMuted mt-1">These wait until your quiet hours end. Turn off any you don&apos;t want on your phone.</p>
         <ul className="mt-2 space-y-2">
           {sameDay.map((event) => {
             const on = view.same_day[event] !== false;
             return (
               <li key={event} className="flex flex-wrap items-center justify-between gap-2" data-testid={`phone-same-day-${event}`}>
-                <span className="text-[15px] text-equine-ivory">{SAME_DAY_LABELS[event]}</span>
+                <span className="text-[15px] text-equine-ink">{SAME_DAY_LABELS[event]}</span>
                 <span className="flex items-center gap-2">
-                  <span className="text-sm text-equine-ivory" aria-hidden="true">{on ? "On" : "Off"}</span>
+                  <span className="text-sm text-equine-ink" aria-hidden="true">{on ? "On" : "Off"}</span>
                   <Switch checked={on} disabled={Boolean(busy)} aria-label={SAME_DAY_LABELS[event]}
                     onCheckedChange={(next) => save(event, next)} data-testid={`phone-switch-${event}`} />
                 </span>
@@ -108,7 +108,7 @@ export default function PhoneNotificationsCard({ className = "" }) {
           })}
         </ul>
       </section>
-      {error && <p role="alert" className="text-sm text-equine-ivory mt-3">{error}</p>}
+      {error && <p role="alert" className="text-sm text-equine-ink mt-3">{error}</p>}
     </Card>
   );
 }
