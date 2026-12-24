@@ -48,3 +48,14 @@ test("every equine, equinesync and brand class names a colour the theme has", ()
     .map(([family, colour]) => `${name}: ${family}-${colour}`));
   expect(missing).toEqual([]);
 });
+
+// The Admin Portal writes its words in Midnight Graphite on white cards and Frost White pages, faded for second
+// lines. At 70% graphite reads at 5.4:1 on Frost White; at 60% it is 4.0:1, under the 4.5:1 that text needs.
+const FADED_GRAPHITE = /(?<![\w-])(?:[a-z-]+:)*!?text-equinesync-graphite\/(\d+)(?![\w])/g;
+
+test("Admin Portal words in a faded graphite are at least 70%", () => {
+  const faint = FILES.flatMap(({ name, text }) => [...text.matchAll(FADED_GRAPHITE)]
+    .filter(([, step]) => Number(step) < 70).map(([found]) => `${name}: ${found}`));
+  expect(faint).toEqual([]);
+  expect("text-equinesync-graphite/55 hover:text-equinesync-graphite/40".match(FADED_GRAPHITE)).toHaveLength(2);
+});

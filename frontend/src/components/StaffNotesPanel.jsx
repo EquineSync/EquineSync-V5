@@ -121,7 +121,7 @@ export default function StaffNotesPanel({ horseId, userId, role, className = "" 
               <label className="block"><span className="sr-only">Edit staff note</span>
                 <textarea className={input} rows={2} maxLength={2000} value={editing.text} disabled={busy} onChange={(e) => setEditing({ ...editing, text: e.target.value })} data-testid="staff-note-edit-text" /></label>
               <div className="flex gap-3 text-sm">
-                <button type="button" className="text-equine-ink underline disabled:opacity-40" disabled={busy || !editing.text.trim()} onClick={() => saveEdit(note)}>Save changes</button>
+                <button type="button" className="text-equine-ink underline disabled:opacity-40" disabled={busy || !editing.text.trim()} onClick={() => saveEdit(note)}>Save Changes</button>
                 <button type="button" className="text-equine-inkMuted underline" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
               </div>
             </div>
