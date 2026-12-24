@@ -62,8 +62,9 @@ and its word (status labels always carry words), only its shade changes.
 
 ## Steps
 
-The work waits for the new menu: the menu work changes the same screen files, and doing both at once means
-constant clashes. Each step is its own pull request, or a few.
+Step 1 goes one feature area at a time (founder, 20 Dec 2026): only in an area where the headings sweep is
+finished and no sweep pull request is open, since both change the same screen lines. One area is open at a time.
+It does not wait for the new menu. Each step is its own pull request, or a few.
 
 1. **Make every fixed color a look setting. Nothing changes on screen.**
    Add surface, ink and status names to `LOOK_COLOURS` (for example `surface`, `ink`, `inkMuted`, `sage`), with

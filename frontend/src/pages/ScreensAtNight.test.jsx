@@ -20,6 +20,9 @@ test("it names the phone settings for Apple and Android, with where to find each
   const apple = within(screen.getByTestId("night-apple"));
   for (const name of ["Night Shift", "Reduce White Point", "A quick switch", "Brightness"]) expect(apple.getByText(name)).toBeInTheDocument();
   expect(apple.getByText("Settings, then Accessibility, then Display & Text Size, then Reduce White Point.")).toBeInTheDocument();
+  // iPhones and iPads differ: the button to press three times, and where Control Center opens.
+  expect(apple.getByText(/the side button on an iPhone, the top button on an iPad, or the Home button if yours has one/)).toBeInTheDocument();
+  expect(apple.getByText(/With a Home button, swipe up from the bottom instead\./)).toBeInTheDocument();
   const android = within(screen.getByTestId("night-android"));
   for (const name of ["Night Light or Eye comfort shield", "Extra dim", "A quick switch"]) expect(android.getByText(name)).toBeInTheDocument();
   expect(screen.getByTestId("night-search")).toHaveTextContent("type the setting's name");
