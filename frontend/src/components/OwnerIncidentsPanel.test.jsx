@@ -51,7 +51,8 @@ test("each incident says what kind, how serious, when, where, what happened, wha
 test("only what the server sends is shown", async () => {
   api.get.mockResolvedValue({ data: [{ id: "inc_x", type: "kick", severity: "mild", title: "Kicked",
     description: "In the field", occurred_at: "not a time", status: "open", reported_by: "PRIVATE name",
-    escalations: [{ note: "PRIVATE note" }] }] });
+    escalations: [{ note: "PRIVATE note" }] }, { id: "inc_y", type: "fall", severity: "mild", title: "Slipped",
+    description: "In the aisle", occurred_at: "colic 12", status: "open" }] });
   const { container } = render(<OwnerIncidentsPanel horseId="h1" />);
   await waitFor(() => expect(screen.queryByTestId("owner-incident-inc_x")).toBeInTheDocument());
   const row = screen.getByTestId("owner-incident-inc_x");
@@ -59,7 +60,9 @@ test("only what the server sends is shown", async () => {
   expect(row).toHaveTextContent("Mild");
   expect(row).toHaveTextContent("Status: Open");
   expect(row).toHaveTextContent("Time not recorded");
-  expect(container.innerHTML).not.toMatch(/PRIVATE|Follow-up|Medication:|Last seen/);
+  // Date.parse alone reads "colic 12" as a date in 2001, so only an ISO time is shown as a time.
+  expect(screen.getByTestId("owner-incident-inc_y")).toHaveTextContent("Time not recorded");
+  expect(container.innerHTML).not.toMatch(/PRIVATE|Follow-up|Medication:|Last seen|2001/);
 });
 
 test("none recorded says so", async () => {
