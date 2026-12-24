@@ -34,8 +34,8 @@ test("a failed read is said in place with Try again, never a toast, and Try agai
   expect(screen.getByTestId("provider-connect-status")).toHaveTextContent("Payouts");
   expect(toast.error).not.toHaveBeenCalled();
   expect(shown()).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
-  expect(screen.getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+  expect(screen.getByRole("button", { name: "Trying Again…" })).toBeDisabled();
   await act(async () => { answer({ data: STATUS }); });
   await waitFor(() => expect(shown()).toBe("onboarding"));
   expect(screen.queryByTestId("provider-connect-status-read-failed")).toBeNull();
@@ -47,7 +47,7 @@ test("once Try again has answered, the onboarding link's 403 shows nothing while
   api.get.mockRejectedValueOnce(fail(503)).mockResolvedValueOnce({ data: STATUS }).mockImplementation(() => new Promise(() => {}));
   api.post.mockRejectedValue(fail(403));
   const { container } = render(<ConnectStatusPanel surface="provider" testid="provider-connect-status" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Try Again" }));
   fireEvent.click(await screen.findByTestId("provider-connect-status-onboard"));
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(3));
   expect(container).toBeEmptyDOMElement();
@@ -78,7 +78,7 @@ test("a 401 says to sign in again, with no Try again and no toast", async () => 
   api.get.mockRejectedValue(fail(401));
   render(<ConnectStatusPanel surface="trainer" testid="trainer-connect-status" />);
   expect(await screen.findByTestId("trainer-connect-status-read-signed-out")).toHaveTextContent("Sign in again to see this.");
-  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try Again" })).toBeNull();
   expect(shown()).toBeNull();
   expect(toast.error).not.toHaveBeenCalled();
 });

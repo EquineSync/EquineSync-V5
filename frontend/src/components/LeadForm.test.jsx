@@ -7,10 +7,12 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
 import { api } from "../lib/api";
-import LeadForm, { leadFormTiming } from "./LeadForm";
+import LeadForm, { CONSENT_VERSION, CONSENT_WORDS, leadFormTiming } from "./LeadForm";
 
 const ON = { data: { enabled: true, form_token: "123.abc", roles: ["barn_owner_or_manager", "trainer"] } };
-const mount = () => render(<MemoryRouter><LeadForm /></MemoryRouter>);
+const mount = (path = "/") => render(<MemoryRouter initialEntries={[path]}><LeadForm /></MemoryRouter>);
+// A server that records the consent wording and the page lists the wordings it knows.
+const RECORDS = { data: { ...ON.data, consent_versions: ["1"] } };
 
 // The form waits until its token is old enough before posting; most tests skip the wait.
 beforeEach(() => { jest.clearAllMocks(); leadFormTiming.minTokenAgeMs = 0; });
@@ -108,4 +110,52 @@ test("if the fresh token cannot be fetched the visitor is asked to reload", asyn
   await userEvent.click(screen.getByTestId("lead-form-consent"));
   await userEvent.click(screen.getByTestId("lead-form-submit"));
   expect(await screen.findByTestId("lead-form-error")).toHaveTextContent("reload the page");
+});
+
+test("the consent words on screen are the words CONSENT_VERSION names", async () => {
+  api.get.mockResolvedValue(RECORDS);
+  mount();
+  expect((await screen.findByTestId("lead-form-consent-words")).textContent).toBe(CONSENT_WORDS);
+});
+
+test("a server that lists the wordings is sent the wording's version and the page the form is on", async () => {
+  api.get.mockResolvedValue(RECORDS);
+  api.post.mockResolvedValue({ data: { received: true } });
+  mount("/pricing");
+  await fill();
+  await userEvent.click(screen.getByTestId("lead-form-consent"));
+  await userEvent.click(screen.getByTestId("lead-form-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][1]).toMatchObject({ consent: true, consent_version: CONSENT_VERSION, source_page: "/pricing" });
+});
+
+test("an older server, which lists no wordings, is sent neither field, so it does not refuse the lead", async () => {
+  api.get.mockResolvedValue(ON);
+  api.post.mockResolvedValue({ data: { received: true } });
+  mount("/pricing");
+  await fill();
+  await userEvent.click(screen.getByTestId("lead-form-consent"));
+  await userEvent.click(screen.getByTestId("lead-form-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  const body = api.post.mock.calls[0][1];
+  expect(body).not.toHaveProperty("consent_version");
+  expect(body).not.toHaveProperty("source_page");
+});
+
+test("a wording the server does not know keeps every typed field and asks for a reload", async () => {
+  api.get.mockResolvedValue(RECORDS);
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { code: "consent_wording_changed" } } } });
+  mount();
+  await fill();
+  await userEvent.type(screen.getByLabelText("Anything we should know (optional)"), "Twenty stalls");
+  await userEvent.click(screen.getByTestId("lead-form-consent"));
+  await userEvent.click(screen.getByTestId("lead-form-submit"));
+  expect(await screen.findByTestId("lead-form-error")).toHaveTextContent(
+    "This form has changed since the page opened. Please reload the page and send it again.");
+  expect(screen.queryByTestId("lead-form-sent")).toBeNull();
+  expect(screen.getByLabelText("Your name")).toHaveValue("Dana Rivers");
+  expect(screen.getByLabelText("Email")).toHaveValue("dana@example.com");
+  expect(screen.getByLabelText("I am a")).toHaveValue("trainer");
+  expect(screen.getByLabelText("Anything we should know (optional)")).toHaveValue("Twenty stalls");
+  expect(screen.getByTestId("lead-form-consent")).toBeChecked();
 });
