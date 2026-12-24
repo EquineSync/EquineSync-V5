@@ -41,6 +41,8 @@ CATEGORIES = (
 )
 
 PRIORITIES = ("critical", "standard", "informational")
+# GET /tasks/today lists at most this many open tasks from earlier barn days, the newest (G-062).
+EARLIER_DAYS_CAP = 500
 
 TASK_STATUSES = (
     "scheduled", "due", "overdue", "in_progress",
@@ -1454,18 +1456,23 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         ).sort("scheduled_at", 1).to_list(1000)
         now = now_utc()
         # also pull any overdue from prior days that aren't terminal. An informational task is never overdue (the
-        # watch's rule, core/watch_glance.py), so it stays on its own day's read (G-061).
-        overdue_prior = await db.tasks.find(
-            {
-                "tenant_id": DEFAULT_TENANT_ID,
-                "barn_id": barn_id,
-                "scheduled_at": {"$lt": iso(start)},
-                "status": {"$nin": ["completed", "skipped", "cancelled"]},
-                "priority": {"$ne": "informational"},
-                **fence,
-            },
-            {"_id": 0},
-        ).sort("scheduled_at", 1).to_list(500)
+        # watch's rule, core/watch_glance.py), so it stays on its own day's read (G-061), unless it is a dose: a missed
+        # dose stays on Today until it is recorded.
+        earlier = {
+            "tenant_id": DEFAULT_TENANT_ID,
+            "barn_id": barn_id,
+            "scheduled_at": {"$lt": iso(start)},
+            "status": {"$nin": ["completed", "skipped", "cancelled"]},
+            "$or": [{"priority": {"$ne": "informational"}}, {"category": "medication"}],
+            **fence,   # core/horse_scope.fence_clause: one field's $nin, never an $or of its own
+        }
+        # G-062: past the cap the newest are kept, listed oldest first as before, and the answer says how many older
+        # ones are left out. The count runs only when the list comes back full.
+        overdue_prior = await db.tasks.find(earlier, {"_id": 0}).sort("scheduled_at", -1).to_list(EARLIER_DAYS_CAP)
+        overdue_prior.reverse()
+        earlier_not_shown = 0
+        if len(overdue_prior) >= EARLIER_DAYS_CAP:
+            earlier_not_shown = max(0, await db.tasks.count_documents(earlier) - len(overdue_prior))
         for t in items + overdue_prior:
             t["status"] = engine._derive_status(t, now)
         from core import care_rehab_limits  # FF-10-R007: the limits in force, read now
@@ -1505,6 +1512,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         from core import care_task_reassignment, manager_pulse
         return {"anchor_date": iso(start), "timezone": str(tz.key), "local_date": start.astimezone(tz).date().isoformat(),
                 "groups": groups, "counts": {k: len(v) for k, v in groups.items()},
+                # G-062: open tasks from earlier barn days left out past EARLIER_DAYS_CAP (0 when none are).
+                "earlier_days_not_shown": earlier_not_shown,
                 # FF-21-R003: the board offers Reassign only while the move is governed (a reason, a staff check, a
                 # compare-and-set and a reassignment record); off, POST /tasks/{id}/reassign moves a task with none of
                 # them (only the task's event log notes the move).

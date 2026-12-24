@@ -422,8 +422,8 @@ async def board_tasks(db, barn_id: str, scope: Dict[str, Any], now: Optional[dat
     carry-over: everything scheduled before the end of the barn's own day
     (core.barn_clock: the barn's zone, or the default zone for a barn with
     none), the day GET /tasks/today serves, not the UTC day. That read
-    leaves an earlier day's informational tasks out of its carry-over
-    (G-061); this one carries them. Filtered down to routine husbandry the
+    leaves an earlier day's informational tasks out of its carry-over,
+    all but a dose (G-061); this one carries them. Filtered down to routine husbandry the
     member may report on."""
     if not scope_is_active(scope):
         return []

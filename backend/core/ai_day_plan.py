@@ -4,8 +4,8 @@ Behind ``AI_FEATURES=assistant_day_plan``. Founder answer B23 (27 Oct 2026):
 barn owners and managers see the whole barn; grooms see only the tasks assigned
 to them. Each further source is included only for readers its own route admits:
 
-- open tasks for the barn's day (``/tasks/today``), plus earlier ones still open (informational ones too, which that
-  read leaves out since G-061), less those of a horse whose
+- open tasks for the barn's day (``/tasks/today``), plus earlier ones still open (informational ones too: since G-061
+  that read carries over only an informational dose), less those of a horse whose
   owner removed the reader (FD-27, as ``/tasks/today`` also leaves out with core/horse_scope's ``fence_clause``);
 - unacknowledged missed care and active stall rest (``/care/missed``,
   ``/care/stall-rest``: care_lifecycle.STAFF);

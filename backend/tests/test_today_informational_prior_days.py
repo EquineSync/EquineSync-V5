@@ -1,9 +1,10 @@
-"""G-061: GET /tasks/today carries open work over from earlier barn days, never an informational task.
+"""G-061: GET /tasks/today carries open work over from earlier barn days, never an informational task but a dose.
 
 The read pulls "any overdue from prior days that aren't terminal" (task_engine.today_view). The watch's rule
 (core/watch_glance.py, FF-48-R004, #682) is that an informational task is never overdue, due or next, and nothing
 closes one on its own: it stays open until someone completes or skips it. Carried over, yesterday's notice sat on
-every later Today, and on "Assigned to you", which reads the same day. It is listed on its own day's read.
+every later Today, and on "Assigned to you", which reads the same day. It is listed on its own day's read. A dose is
+the exception (the lead, 21 Dec 2026): a missed dose stays on Today until it is recorded, whatever its priority.
 
 The clock the read uses (task_engine.now_utc) is pinned to one instant, and every time in the data is built from it on
 the barn's clock. Real app, normal JWTs, real MongoDB.
@@ -41,13 +42,13 @@ def world(isolated_app_database, monkeypatch):
     return db, {"Authorization": f"Bearer {create_token(uid, 'barn_manager', BARN)}"}
 
 
-def _task(db, task_id: str, day: date, hour: int, priority: str, status: str = "scheduled"):
+def _task(db, task_id: str, day: date, hour: int, priority: str, status: str = "scheduled", category: str = "custom"):
     """A task as the engine stores it, at `hour` on `day` on the barn's clock (stored as a UTC instant), with the
     engine's default window: 30 minutes before to 120 after. Lateness is read from that window alone."""
     due = datetime.combine(day, time(hour), ZoneInfo(ZONE))
     stamp = task_engine.iso(due)
     db.tasks.insert_one({"id": task_id, "tenant_id": "default", "barn_id": BARN, "title": f"Synthetic {task_id}",
-                         "category": "custom", "status": status, "scheduled_at": stamp, "linked_horse_ids": [HORSE],
+                         "category": category, "status": status, "scheduled_at": stamp, "linked_horse_ids": [HORSE],
                          "window_start": task_engine.iso(due - timedelta(minutes=30)),
                          "window_end": task_engine.iso(due + timedelta(minutes=120)),
                          "priority": priority, "created_at": stamp, "updated_at": stamp})
@@ -97,3 +98,13 @@ def test_open_work_from_yesterday_still_carries_forward_as_todays(client, world)
     assert listed == {"feed-yesterday": "due_now", "dose-yesterday": "overdue_critical"}
     statuses = {t["id"]: t["status"] for tasks in body["groups"].values() for t in tasks}
     assert statuses == {"feed-yesterday": "overdue", "dose-yesterday": "overdue"}
+
+
+def test_an_informational_dose_from_yesterday_stays_on_today_until_it_is_recorded(client, world):
+    """Pins the exception to G-061's own rule: main carries every open task over, so this passes there too."""
+    db, headers = world
+    _task(db, "dose-notice-yesterday", YESTERDAY, 15, "informational", category="medication")
+    _task(db, "notice-yesterday", YESTERDAY, 16, "informational")
+    body, listed = _today(client, headers)
+    assert listed == {"dose-notice-yesterday": "informational"}
+    assert body["counts"]["informational"] == 1
