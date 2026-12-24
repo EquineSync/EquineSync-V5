@@ -539,6 +539,55 @@ test("FF-17-R006 guardians who can sign Casey up for events read and edit the sa
     ["guardian-b", base + "/budget", "r1", 4, 32529, false]]);
 });
 
+async function saveLimit(amount) {
+  fireEvent.click(await screen.findByRole("button", { name: "Edit limit for Casey" }));
+  fireEvent.change(screen.getByLabelText("Spending limit in dollars"), { target: { value: amount } });
+  fireEvent.click(screen.getByRole("button", { name: "Save limit" }));
+}
+
+test("FF-17-R006 a family's limit is saved against the limit's own version, beside the estimate's", async () => {
+  const read = { ...estimates, items: undefined, version: 9, limit_versions: { r1: 2 }, adult_riders: [] };
+  answers[base + "/estimate"] = read;
+  api.put.mockResolvedValue({ data: { ...read, limit_versions: { r1: 3 }, my_budgets: { r1: { max_cents: 30000, share_with_trainer: false } } } });
+  open("costs", false);
+  await saveLimit("300");
+  await waitFor(() => expect(screen.queryByText("Spending limit saved.")).not.toBeNull());
+  expect(api.put.mock.calls.map(([path, body]) => [path, body.rider_id, body.version, body.limit_version, body.max_cents]))
+    .toEqual([[base + "/budget", "r1", 9, 2, 30000]]);
+});
+
+test("FF-17-R006 a limit that changed elsewhere is read again, and the form is cleared", async () => {
+  answers[base + "/estimate"] = { ...estimates, items: undefined, limit_versions: { r1: 0 } };
+  api.put.mockImplementationOnce(async () => {
+    answers[base + "/estimate"] = { ...estimates, items: undefined, limit_versions: { r1: 1 }, my_budgets: { r1: { max_cents: 41200, share_with_trainer: false } } };
+    throw { response: { status: 409, data: { detail: { code: "limit_changed" } } } };
+  });
+  open("costs", false);
+  await saveLimit("300");
+  await waitFor(() => expect(screen.queryByText("Spending limit · $412.00")).not.toBeNull());
+  expect(screen.queryByText(/This event changed\. Review the latest details before trying again\. Any unsaved form entries were cleared\./)).not.toBeNull();
+  expect(screen.queryByLabelText("Spending limit in dollars")).toBeNull();
+});
+
+test.each([
+  [["r1"], "Everyone who can agree to Casey’s event costs at this barn shares this one limit and can see and change it."],
+  [[], "Every guardian who can sign Casey up for events shares this one limit and can see and change it. Casey does not see it."],
+])("FF-17-R006 the family read says whether the rider is an adult, so the limit says who shares it without \"if\" (%j)", async (adults, words) => {
+  answers[base + "/estimate"] = { ...estimates, items: undefined, adult_riders: adults };
+  open("costs", false);
+  await screen.findByRole("heading", { name: "Casey" });
+  expect(screen.queryByText(words)).not.toBeNull();
+  expect(screen.queryByText(/If Casey is a child/)).toBeNull();
+});
+
+test.each([["a negative limit version", { limit_versions: { r1: -1 } }], ["limit versions that are not whole numbers", { limit_versions: { r1: "2" } }],
+  ["adult riders that are not a list of ids", { adult_riders: { r1: true } }]])("FF-17-R006 an answer with %s shows no limit", async (_, change) => {
+  answers[base + "/estimate"] = { ...estimates, items: undefined, ...change };
+  open("costs", false);
+  await act(async () => {});
+  expect(screen.queryByRole("button", { name: "Edit limit for Casey" })).toBeNull();
+});
+
 test.each([false, true])("FF-36-R006 a currently shared family limit stays shared unless the adult unticks it, even with no trainer now (%s)", async stop => {
   const saved = { ...estimates, items: undefined, my_budgets: { r1: { max_cents: 100, share_with_trainer: true } } };
   answers[base + "/estimate"] = saved;
