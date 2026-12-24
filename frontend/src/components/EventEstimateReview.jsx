@@ -19,7 +19,8 @@ const assignmentsList = rowsWith(row => names(row) && isText(row.id) && Number.i
   ["pending", "active"].includes(row.status));
 const subjectsList = rowsWith(row => names(row) && isText(row.event_id) && isText(row.rider_id));
 const selections = rowsWith(row => isText(row.display_name) && isText(row.choice_id));
-const choices = data => selections(data) && Number.isInteger(data.version) ? data : null;
+const choices = data => selections(data) && Number.isInteger(data.version) &&
+  (data.estimate_expired_at === undefined || dated(data.estimate_expired_at)) ? data : null;
 const labelKey = value => value.normalize("NFKC").replace(/\p{Cf}/gu, "").trim().replace(/\s+/g, " ").toUpperCase().toLowerCase();
 const partyLabel = row => [row.barn_name, row.event_title, row.rider_name, row.start_date].filter(Boolean).join(" · ");
 function repeatedLabels(rows, label) {
@@ -35,6 +36,7 @@ function repeatedLabels(rows, label) {
 const dated = value => isText(value) && Number.isFinite(Date.parse(value));
 const snapshot = row => row && isText(row.estimate_version) && Object.hasOwn(decisions, row.state) &&
   dated(row.shared_at) && (row.state === "shared" ? row.responded_at === null : dated(row.responded_at)) &&
+  (row.expired_at === undefined || (row.state === "shared" && dated(row.expired_at))) &&
   Number.isSafeInteger(row.total_cents) && Array.isArray(row.lines) && row.lines.every(line =>
     line && typeof line.label === "string" && typeof line.method === "string" && Number.isSafeInteger(line.cents) &&
     Number.isSafeInteger(line.inputs?.amount_cents));
@@ -122,6 +124,12 @@ export function Nomination({ eventId, riderId, scope, onChange }) {
   return <fieldset disabled={command.busy} className="space-y-2 mt-3"><legend>Planning reviewer</legend>
     <p>{statuses[data.status]}</p>
     {data.own_nominee_name && <p>Your nomination · {data.own_nominee_name}</p>}
+    {data.estimate_expired_at && <>
+      <p>The estimate expired <time dateTime={data.estimate_expired_at}>{new Date(data.estimate_expired_at).toLocaleString()}</time> with
+        no answer. You can send it again.</p>
+      <button className="btn-secondary" onClick={() => command.send(path + "/send-again", { version: data.version },
+        "Estimate sent again.")}>Send Again</button>
+    </>}
     {data.can_address && <form onSubmit={lookup}>
       <label>Adult’s email<input type="email" maxLength={320} required value={email} autoComplete="off"
         onChange={e => { generation.current++; setEmail(e.target.value); setLooking(false); setFound(null); setLookupMessage(""); }} /></label>
@@ -143,11 +151,12 @@ export function Nomination({ eventId, riderId, scope, onChange }) {
 
 function Snapshot({ value, previous }) {
   return <section className="space-y-1">
-    <h4>{previous ? "Superseded Estimate" : "Current Estimate"} · {eventMoney(value.total_cents)}</h4>
+    <h4>{value.expired_at ? "Expired Estimate" : previous ? "Superseded Estimate" : "Current Estimate"} · {eventMoney(value.total_cents)}</h4>
     <p>Shared <time dateTime={value.shared_at}>{new Date(value.shared_at).toLocaleString()}</time></p>
     <ul>{value.lines.map((line, i) => <li key={i}>{line.label} · {eventMoney(line.cents)}<br />
       {line.method} · Base amount {eventMoney(line.inputs.amount_cents)}</li>)}</ul>
-    <p>{previous && value.state === "shared" ? "Superseded before response" : decisions[value.state]}{value.responded_at &&
+    <p>{value.expired_at ? <>Expired with no response · <time dateTime={value.expired_at}>{new Date(value.expired_at).toLocaleString()}</time></>
+      : previous && value.state === "shared" ? "Superseded before response" : decisions[value.state]}{value.responded_at &&
       <> · <time dateTime={value.responded_at}>{new Date(value.responded_at).toLocaleString()}</time></>}</p>
   </section>;
 }
@@ -177,7 +186,8 @@ function Review({ path, assignment, scope, refreshList }) {
       <button className="btn-secondary" onClick={() => command.send(path + "/recover-current", {
         designation_version: assignment.version, previous_estimate_version: prior?.estimate_version ?? null,
       }, "Current estimate shared.")}>Share current estimate</button>
-    </> : <p>There are no current shared estimate lines.</p>}
+    </> : history[history.length - 1]?.expired_at ? <p>This estimate expired after 30 days with no answer. The family can send
+      it again.</p> : <p>There are no current shared estimate lines.</p>}
     {current && prior && <p>Previous estimate {eventMoney(prior.total_cents)} · {difference === 0 ? "Same total, revised lines"
       : (difference > 0 ? "Increase " : "Decrease ") + eventMoney(Math.abs(difference))}</p>}
     {current?.state === "shared" && ["reviewed_for_planning", "declined"].map(decision =>

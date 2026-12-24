@@ -1,4 +1,14 @@
-"""FF-36-R001. An accepted event-party designation covers planning only."""
+"""FF-36-R001. An accepted event-party designation covers planning only.
+
+An estimate shared with the payer and left unanswered expires 30 days after it was shared. Expiry is worked out at
+each read from ``shared_at``, so it holds on time whether or not the sweep has recorded it. A share keeps the state
+"shared" with no response, and an expired one carries ``expired_at``: older screens accept those three states only.
+It can no longer be answered. The sweep (``expire_unanswered``) records ``expired_at`` once, with a compare-and-set
+on an unanswered share, and owes an in-app notice to each family member whose nomination named the payer; it is
+written with a fixed id, pulled once written, and resent by the next pass if lost. A nominator may send the estimate
+again: a new share with its own 30 days. Nothing else changes: no money moves and no invoice is touched.
+"""
+import logging
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 
@@ -16,11 +26,15 @@ from core.event_estimate_authority import (
 from core.student_contact_authority import Store
 from core.tenancy import resolve_barn_id
 
+logger = logging.getLogger("equinesync.event_estimate_reviews")
 PARTIES = "event_estimate_designations"
 SHARES = "event_estimate_shares"
 COMMANDS = "event_estimate_commands"
 PUBLIC = ("estimate_version", "state", "lines", "total_cents", "shared_at", "responded_at")
 RETRY_GUIDANCE = "Check the current assignment before retrying the same action."
+EXPIRES_AFTER = timedelta(days=30)
+EXPIRED = "This estimate expired. The family can send it again."
+NOTICES_OWED = "expiry_notices_owed"
 
 
 def enabled():
@@ -46,6 +60,7 @@ async def indexes(db):
     await db[PARTIES].create_index([("barn_id", 1), ("payer", 1)])
     await db[SHARES].create_index([("designation", 1), ("version", 1), ("payer", 1), ("sequence", 1)], unique=True)
     await db[COMMANDS].create_index([("barn_id", 1), ("actor", 1), ("request", 1)], unique=True)
+    await db[PARTIES].create_index([("status", 1), ("current", 1)])
 
 
 def summary(row):
@@ -134,9 +149,15 @@ async def choices(db, user, event, rider, query="", email=None):
         if own and await valid_vote(auth, own):
             person, _ = await auth.adult(own["to"])
             own_name = display_name(person)
-        return {"items": items, "ambiguous_choices": ambiguous, "can_address": auth.adult_party, "version": row["version"],
-                "status": await visible_status(auth, row),
-                "own_nomination": bool(own), "own_nominee_name": own_name}
+        answer = {"items": items, "ambiguous_choices": ambiguous, "can_address": auth.adult_party, "version": row["version"],
+                  "status": await visible_status(auth, row),
+                  "own_nomination": bool(own), "own_nominee_name": own_name}
+        # Only a nominator who may send it again is told the estimate expired.
+        if row.get("current") and await may_send_again(auth, row, uid):
+            when = expired_at(await store[SHARES].find_one({**share_scope(row), "_id": row["current"]}))
+            if when:
+                answer["estimate_expired_at"] = when
+        return answer
     return await transaction(db, read)
 
 
@@ -218,8 +239,40 @@ async def source(store, event):
     return basis, parties, entry_ids
 
 
-def public_snapshot(doc):
-    return {k: doc[k] for k in PUBLIC}
+def _instant(value):
+    try:
+        stamp = datetime.fromisoformat(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+    return stamp if stamp is not None and stamp.utcoffset() is not None else None
+
+
+def expired_at(share, now=None, *, live=True):
+    """When an unanswered share expired, or None: the recorded instant, else, for the assignment's current share
+    (``live``), 30 days after it was shared once that has passed. An earlier share was superseded while it could
+    still be answered, so only an expiry already recorded on it counts."""
+    if not share or share.get("state") != "shared" or share.get("responded_at") is not None:
+        return None
+    if isinstance(share.get("expired_at"), str):
+        return share["expired_at"]
+    shared = _instant(share.get("shared_at")) if live else None
+    if shared is None:
+        return None
+    due = (shared + EXPIRES_AFTER).astimezone(timezone.utc)
+    return due.isoformat() if due <= (now or datetime.now(timezone.utc)) else None
+
+
+def unanswered(share_id):
+    # The one compare-and-set every writer of an unanswered share uses: an answer and an expiry can't both land.
+    return {"_id": share_id, "state": "shared", "responded_at": None, "expired_at": {"$exists": False}}
+
+
+def public_snapshot(doc, now=None, *, live=True):
+    view = {k: doc[k] for k in PUBLIC}
+    when = expired_at(doc, now, live=live)
+    if when:
+        view["expired_at"] = when
+    return view
 
 
 def material_fingerprint(party):
@@ -328,8 +381,12 @@ async def assigned(store, user, identity):
 
 
 async def review_view(store, row, current, recoverable=False):
+    now = datetime.now(timezone.utc)
+    if current and expired_at(current, now):
+        current = None  # an expired estimate is history only: it can't be answered
     cursor = store[SHARES].find(share_scope(row)).sort("sequence", 1)
-    history = [public_snapshot(s) async for s in cursor if not current or s["_id"] != current["_id"] or s["responded_at"]]
+    history = [public_snapshot(s, now, live=s["_id"] == row.get("current"))
+               async for s in cursor if not current or s["_id"] != current["_id"] or s["responded_at"]]
     result = {"current": public_snapshot(current) if current else None, "history": history}
     if recoverable:
         result["can_recover_current"] = True
@@ -395,6 +452,8 @@ async def command(db, user, op, body, *, identity=None, event=None, rider=None):
         await store[te.EVENTS].update_one({"_id": auth.event["_id"]}, {"$inc": {"estimate_review_revision": 1}})
         if op in {"nominate", "withdraw", "end"}:
             result = await designate(store, auth, row, uid, op, body)
+        elif op == "send_again":
+            result = await send_again(store, auth, row, uid, body)
         elif op == "accept":
             if te._version(body) != row["version"] or row["status"] != "pending":
                 changed()
@@ -423,11 +482,14 @@ async def command(db, user, op, body, *, identity=None, event=None, rider=None):
                 snap = await current_snapshot(store, row, party)
                 if not snap or snap["estimate_version"] != body.get("estimate_version") or snap["responded_at"]:
                     changed()
+                if expired_at(snap):
+                    raise HTTPException(409, EXPIRED)
                 decision = body.get("decision")
                 if decision not in ("reviewed_for_planning", "declined"):
                     raise HTTPException(422, "Choose a planning response.")
                 response = {"state": decision, "responded_at": te._now()}
-                await store[SHARES].update_one({"_id": snap["_id"]}, {"$set": response})
+                if (await store[SHARES].update_one(unanswered(snap["_id"]), {"$set": response})).matched_count != 1:
+                    changed()
                 result = public_snapshot({**snap, **response})
         await auth.lock()
         receipt_data = {"estimate_version": snap["estimate_version"]} if op in {"respond", "recover"} else {"result": result}
@@ -441,6 +503,32 @@ async def command(db, user, op, body, *, identity=None, event=None, rider=None):
             resource_id=row["_id"], metadata={"version": row["version"]}))
         return result
     return await transaction(db, apply)
+
+
+async def may_send_again(auth, row, uid):
+    """A nominator whose own nomination names the accepted payer."""
+    return (row["status"] == "active" and any(v["by"] == uid and v["to"] == row["payer"] for v in row["votes"])
+            and await visible_status(auth, row) == "active")
+
+
+async def send_again(store, auth, row, uid, body):
+    """A fresh share of the current estimate, for the same payer, only while the last one expired unanswered."""
+    if te._version(body) != row["version"] or row["status"] != "active" or not row.get("current"):
+        changed()
+    if not await may_send_again(auth, row, uid):
+        unavailable()
+    previous = await one(store, SHARES, {**share_scope(row), "_id": row["current"]})
+    when = expired_at(previous)
+    if not when:
+        changed()
+    if "expired_at" not in previous:
+        if (await store[SHARES].update_one(unanswered(previous["_id"]), {"$set": {"expired_at": when}})).matched_count != 1:
+            changed()
+    basis, party = await live_party(store, auth, row)
+    if not party["lines"]:
+        changed()
+    await share(store, row, auth.event, basis, party)
+    return summary(row)
 
 
 async def designate(store, auth, row, uid, op, body):
@@ -540,3 +628,122 @@ async def nomination_parties(db, user, event_id, rider_ids):
             raise
         # An unavailable optional capability must preserve the ordinary Training read.
         return []
+
+
+async def _owed_notices(store, row):
+    """Who sent this estimate, while they still could send it again: each current nominator whose nomination
+    names the payer. Nobody, when the party or the assignment is no longer available."""
+    auth = Authority(store, row["barn_id"])
+    try:
+        await auth.party(row["event_id"], row["rider_id"])
+        if await visible_status(auth, row) != "active":
+            return []
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        return []
+    label = party_label(auth)
+    senders = []
+    for vote in row["votes"]:
+        if vote["to"] == row["payer"] and vote["by"] not in senders and await valid_vote(auth, vote):
+            senders.append(vote["by"])
+    return [{"user_id": uid, "barn_id": row["barn_id"], "event_title": label["event_title"],
+             "rider_name": label["rider_name"]} for uid in senders]
+
+
+async def _expire(db, designation, share_id, now):
+    async def write(store):
+        row = await store[PARTIES].find_one({"_id": designation, "status": "active", "current": share_id})
+        snap = await store[SHARES].find_one({**share_scope(row), "_id": share_id}) if row else None
+        when = expired_at(snap, now)
+        if not when or "expired_at" in snap:
+            return "conflict"  # answered, sent again or ended since the page was read
+        owed = await _owed_notices(store, row)
+        if (await store[SHARES].update_one(unanswered(share_id), {"$set": {"expired_at": when, NOTICES_OWED: owed}})
+                ).matched_count != 1:
+            return "conflict"
+        return "expired"
+    return await transaction(db, write)
+
+
+def _notice(share, owed, at):
+    return {
+        "id": f"event-estimate-expired-{share['_id']}-{owed['user_id']}",
+        "user_id": owed["user_id"],
+        "barn_id": owed["barn_id"],
+        "event_id": share["_id"],
+        "event_type": "event_estimate.expired",
+        "category": "training",
+        "title": "Estimate Expired",
+        "summary": f"The estimate for {owed['rider_name']} at {owed['event_title']} expired after 30 days with no "
+                   "answer. You can send it again.",
+        "link": "/estimate-reviews",
+        "link_label": "Open Estimate Reviews",
+        "task_id": None,
+        "subject_horse_ids": [],
+        "occurred_at": share.get("expired_at") or at,
+        "read_at": None,
+        "created_at": at,
+    }
+
+
+async def send_owed(db, share_id, *, at):
+    """Write each notice still owed on one share, once (keyed on the share and the reader), then pull it. False when
+    one is left owed."""
+    from core import in_app_notices  # C47: the one in-app notice writer
+    snap = await db[SHARES].find_one({"_id": share_id}, {"_id": 1, "expired_at": 1, NOTICES_OWED: 1})
+    sent = True
+    for owed in list((snap or {}).get(NOTICES_OWED) or []):
+        try:
+            notice = _notice(snap, owed, at)
+            await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+            await db[SHARES].update_one({"_id": share_id}, {"$pull": {NOTICES_OWED: {"user_id": owed["user_id"]}}})
+        except Exception:
+            logger.exception("estimate %s: an expiry notice was not written; it is retried", share_id)
+            sent = False
+    return sent
+
+
+async def expire_unanswered(db, *, now=None, page=200, limit=5000):
+    """One pass: each assignment's current estimate that expired unanswered is recorded expired, and its senders are
+    told. Notices still owed from an earlier pass are resent first. Outcome -> count; a no-op unless both switches
+    are on."""
+    if not enabled():
+        return {}
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    at = now.isoformat()
+    counts = Counter()
+
+    async def settle(share_id):
+        if not await send_owed(db, share_id, at=at):
+            counts["notice_pending"] += 1
+
+    async for snap in db[SHARES].find({NOTICES_OWED + ".0": {"$exists": True}}, {"_id": 1}).limit(limit):
+        await settle(snap["_id"])
+
+    async def expire_page(rows):
+        currents = {row["current"]: row["_id"] for row in rows}
+        due = db[SHARES].find({"_id": {"$in": sorted(currents)}, "state": "shared", "responded_at": None,
+                               "expired_at": {"$exists": False}}, {"_id": 1, "state": 1, "responded_at": 1, "shared_at": 1})
+        async for snap in due:
+            if not expired_at(snap, now):
+                continue
+            try:
+                outcome = await _expire(db, currents[snap["_id"]], snap["_id"], now)
+            except Exception:
+                logger.exception("estimate %s: expiry not recorded; it is retried", snap["_id"])
+                outcome = "error"
+            counts[outcome] += 1
+            if outcome == "expired":
+                await settle(snap["_id"])
+
+    rows = []
+    async for row in db[PARTIES].find({"status": "active", "current": {"$type": "string"}}, {"_id": 1, "current": 1}
+                                      ).sort("_id", 1).batch_size(page).limit(limit):
+        rows.append(row)
+        if len(rows) == page:
+            await expire_page(rows)
+            rows = []
+    if rows:
+        await expire_page(rows)
+    return dict(counts)

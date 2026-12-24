@@ -1,0 +1,252 @@
+"""FF-36-R001: an estimate shared for planning and left unanswered expires 30 days after it was shared. The family
+member who sent it is told once in the app and may send it again; no money moves and no invoice changes. The
+fixtures are test_event_estimate_review's: the real app on a real database."""
+import asyncio
+import os
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import event_estimate_reviews as reviews, in_app_notices
+from test_event_estimate_review import (  # noqa: F401
+    accept, accepted_personal_review, nominate, nomination_path, planning_records, post_with_retry,
+    response_body, show, two_guardians,
+)
+from test_training_event_costs import ITEMS, db, event, h, ok, on, set_items  # noqa: F401
+
+KEYS = {"estimate_version", "state", "lines", "total_cents", "shared_at", "responded_at"}
+NOTICE = "event_estimate.expired"
+
+
+def run(db, call):
+    async def go():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await call(client[db.name])
+        finally:
+            client.close()
+    return asyncio.run(go())
+
+
+def sweep(db):
+    return run(db, reviews.expire_unanswered)
+
+
+def current_id(db):
+    row, = db.event_estimate_designations.find({})
+    return row["current"]
+
+
+def age(db, by, share_id=None):
+    """The share was made ``by`` ago: time passing, nothing else."""
+    sid = share_id or current_id(db)
+    shared = datetime.now(timezone.utc) - by
+    db.event_estimate_shares.update_one({"_id": sid}, {"$set": {"shared_at": shared.isoformat()}})
+    return sid, (shared + timedelta(days=30)).isoformat()
+
+
+def review(client, path):
+    return ok(client.get(path, headers=h("sam_tc")))
+
+
+def choices(client, show):
+    return ok(client.get(nomination_path(show, "r_adult") + "/choices", headers=h("ada_tc")))
+
+
+def notices(db):
+    return list(db.notifications.find({"event_type": NOTICE}))
+
+
+def test_an_estimate_left_unanswered_expires_30_days_after_it_was_shared(client, show, db, accepted_personal_review):
+    row, path, version = accepted_personal_review
+    shared = review(client, path)["current"]
+    age(db, timedelta(days=30) - timedelta(minutes=1))
+    view = review(client, path)
+    assert view["current"]["estimate_version"] == shared["estimate_version"] and set(view["current"]) == KEYS
+    assert "estimate_expired_at" not in choices(client, show)
+
+    sid, due = age(db, timedelta(days=30, minutes=1))
+    view = review(client, path)
+    expired, = view["history"]
+    assert view["current"] is None and set(view) == {"current", "history"}
+    assert set(expired) == KEYS | {"expired_at"}, "older screens read the same keys and the same three states"
+    assert (expired["estimate_version"], expired["state"], expired["responded_at"], expired["expired_at"]) == (
+        sid, "shared", None, due)
+    assert choices(client, show)["estimate_expired_at"] == due
+    assert db.event_estimate_shares.find_one({"_id": sid}).get("expired_at") is None, "worked out at the read"
+
+    stored = planning_records(db)
+    late = client.post(path, headers=h("sam_tc"), json=response_body(version, shared, "reviewed_for_planning", "late"))
+    assert (late.status_code, late.json()["detail"]) == (409, "This estimate expired. The family can send it again.")
+    assert planning_records(db) == stored
+    assert notices(db) == []
+
+
+def test_the_sweep_records_it_once_and_tells_the_family_member_who_sent_it_once(
+        client, show, db, accepted_personal_review):
+    _, path, _ = accepted_personal_review
+    sid, due = age(db, timedelta(days=31))
+    assert sweep(db) == {"expired": 1}
+    share = db.event_estimate_shares.find_one({"_id": sid})
+    assert (share["expired_at"], share["expiry_notices_owed"], share["state"], share["responded_at"]) == (
+        due, [], "shared", None)
+    notice, = notices(db)
+    assert (notice["_id"], notice["user_id"], notice["barn_id"]) == (f"event-estimate-expired-{sid}-ada_tc", "ada_tc", "barn_tc")
+    assert (notice["title"], notice["summary"], notice["link"]) == (
+        "Estimate Expired", "The estimate for Ada at Show expired after 30 days with no answer. You can send it again.",
+        "/estimate-reviews")
+    assert notice["occurred_at"] == due
+    assert sweep(db) == {} and len(notices(db)) == 1
+    assert review(client, path)["history"][-1]["expired_at"] == due
+    # The payer sees it expired but is not told.
+    assert db.notifications.count_documents({"user_id": "sam_tc", "event_type": NOTICE}) == 0
+
+
+def test_a_notice_that_was_not_written_is_written_by_the_next_pass(client, show, db, monkeypatch, accepted_personal_review):
+    sid, _ = age(db, timedelta(days=31))
+    written = in_app_notices.update_one
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("notice store unavailable")
+    monkeypatch.setattr(in_app_notices, "update_one", down)
+    assert sweep(db) == {"expired": 1, "notice_pending": 1}
+    owed, = db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"]
+    assert owed["user_id"] == "ada_tc" and notices(db) == []
+    monkeypatch.setattr(in_app_notices, "update_one", written)
+    assert sweep(db) == {}
+    assert db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"] == []
+    assert [n["user_id"] for n in notices(db)] == ["ada_tc"]
+
+
+def test_an_answer_that_lands_before_the_sweep_writes_is_kept(client, show, db, monkeypatch, accepted_personal_review):
+    row, path, version = accepted_personal_review
+    shared = review(client, path)["current"]
+    ok(client.post(path, headers=h("sam_tc"), json=response_body(version, shared, "declined", "answer-first")))
+    sid = current_id(db)
+    # The sweep read the estimate as due before the answer landed: only its compare-and-set stands in the way.
+    monkeypatch.setattr(reviews, "expired_at", lambda share, now=None, **_: "2026-01-01T00:00:00+00:00")
+    outcome = run(db, lambda d: reviews._expire(d, row["id"], sid, datetime.now(timezone.utc)))
+    assert outcome == "conflict"
+    share = db.event_estimate_shares.find_one({"_id": sid})
+    assert (share["state"], "expired_at" in share, "expiry_notices_owed" in share) == ("declined", False, False)
+    assert notices(db) == []
+
+
+def test_an_expiry_that_lands_before_the_answer_writes_keeps_the_answer_out(
+        client, show, db, monkeypatch, accepted_personal_review):
+    _, path, version = accepted_personal_review
+    shared = review(client, path)["current"]
+    sid, due = age(db, timedelta(days=31))
+    assert sweep(db) == {"expired": 1}
+    stored = planning_records(db)
+    # The answer read the estimate before the expiry landed: only its compare-and-set stands in the way.
+    worked_out = reviews.expired_at
+    monkeypatch.setattr(reviews, "expired_at", lambda share, now=None, **_: None)
+    late = client.post(path, headers=h("sam_tc"), json=response_body(version, shared, "declined", "late-answer"))
+    assert late.status_code == 409
+    assert planning_records(db) == stored
+    monkeypatch.setattr(reviews, "expired_at", worked_out)
+    late = client.post(path, headers=h("sam_tc"), json=response_body(version, shared, "declined", "late-answer"))
+    assert (late.status_code, late.json()["detail"]) == (409, "This estimate expired. The family can send it again.")
+    share = db.event_estimate_shares.find_one({"_id": sid})
+    assert (share["state"], share["responded_at"], share["expired_at"]) == ("shared", None, due)
+
+
+def test_the_family_member_who_sent_it_sends_it_again_as_a_new_estimate_with_its_own_30_days(
+        client, show, db, accepted_personal_review):
+    row, path, version = accepted_personal_review
+    first = review(client, path)["current"]
+    sid, due = age(db, timedelta(days=31))
+    nominated = choices(client, show)
+    assert nominated["estimate_expired_at"] == due
+    again = nomination_path(show, "r_adult") + "/send-again"
+    sent = post_with_retry(client, db, again, "ada_tc", {"request_id": "send-again-1", "version": nominated["version"]})
+    assert sent == {"id": row["id"], "version": version, "status": "active"}
+
+    view = review(client, path)
+    fresh = view["current"]
+    assert fresh["estimate_version"] != sid and set(fresh) == KEYS
+    assert (fresh["state"], fresh["responded_at"], fresh["lines"], fresh["total_cents"]) == (
+        "shared", None, first["lines"], first["total_cents"])
+    assert datetime.fromisoformat(fresh["shared_at"]) > datetime.now(timezone.utc) - timedelta(minutes=5)
+    assert [(s["estimate_version"], s.get("expired_at")) for s in view["history"]] == [(sid, due)]
+    old = db.event_estimate_shares.find_one({"_id": sid})
+    assert (old["expired_at"], "expiry_notices_owed" in old) == (due, False), "sending it again tells nobody"
+    assert "estimate_expired_at" not in choices(client, show)
+
+    stored = planning_records(db)
+    twice = client.post(again, headers=h("ada_tc"), json={"request_id": "send-again-2", "version": nominated["version"]})
+    assert twice.status_code == 409 and planning_records(db) == stored
+    answered = ok(client.post(path, headers=h("sam_tc"), json=response_body(version, fresh, "reviewed_for_planning", "fresh")))
+    assert answered["state"] == "reviewed_for_planning"
+    assert sweep(db) == {} and notices(db) == []
+
+
+@pytest.mark.parametrize("actor", ["sam_tc", "other_tc", "trainer_tc"])
+def test_only_a_family_member_whose_nomination_named_the_payer_may_send_it_again(
+        client, show, db, actor, accepted_personal_review):
+    _, _, version = accepted_personal_review
+    age(db, timedelta(days=31))
+    stored = planning_records(db)
+    refused = client.post(nomination_path(show, "r_adult") + "/send-again", headers=h(actor),
+                          json={"request_id": "not-mine", "version": version})
+    assert refused.status_code in {403, 404, 409}
+    assert planning_records(db) == stored
+
+
+def test_a_guardian_who_did_not_send_it_is_neither_told_nor_able_to_send_it_again(client, show, db, monkeypatch):
+    # Robin named Lee; Lee, a guardian too, is the payer and never nominated anyone.
+    two_guardians(client, show, db, monkeypatch)
+    row = nominate(client, db, show, "r_teen", "robin_tc", "Lee")
+    _, version = accept(client, db, row, "guardian_tc", "Tia")
+    sid, due = age(db, timedelta(days=31))
+    party = nomination_path(show, "r_teen")
+    lee = ok(client.get(party + "/choices", headers=h("guardian_tc")))
+    assert lee["status"] == "active" and "estimate_expired_at" not in lee
+    stored = planning_records(db)
+    refused = client.post(party + "/send-again", headers=h("guardian_tc"), json={"request_id": "lee", "version": version})
+    assert refused.status_code == 404 and planning_records(db) == stored
+    assert ok(client.get(party + "/choices", headers=h("robin_tc")))["estimate_expired_at"] == due
+    assert sweep(db) == {"expired": 1}
+    assert [n["user_id"] for n in notices(db)] == ["robin_tc"]
+    sent = ok(client.post(party + "/send-again", headers=h("robin_tc"), json={"request_id": "robin", "version": version}))
+    assert sent["status"] == "active" and current_id(db) != sid
+
+
+def test_an_estimate_superseded_before_it_expired_is_never_expired_or_announced(
+        client, show, db, accepted_personal_review):
+    _, path, version = accepted_personal_review
+    first = review(client, path)["current"]
+    raised = [{**ITEMS[0], "amount_cents": ITEMS[0]["amount_cents"] + 5000}, *ITEMS[1:]]
+    ok(set_items(client, show, rid="raise-before-expiry", items=raised))
+    assert review(client, path)["can_recover_current"] is True
+    ok(client.post(path + "/recover-current", headers=h("sam_tc"), json={
+        "request_id": "recover-before-expiry", "designation_version": version,
+        "previous_estimate_version": first["estimate_version"]}))
+    age(db, timedelta(days=31), share_id=first["estimate_version"])
+    assert sweep(db) == {}
+    earlier, = review(client, path)["history"]
+    assert set(earlier) == KEYS and earlier["state"] == "shared", "superseded, never expired"
+    assert "expired_at" not in db.event_estimate_shares.find_one({"_id": first["estimate_version"]})
+    assert notices(db) == [] and "estimate_expired_at" not in choices(client, show)
+
+
+def test_with_estimate_review_off_nothing_expires_and_the_first_pass_after_records_the_wait(
+        client, show, db, monkeypatch, accepted_personal_review):
+    _, _, version = accepted_personal_review
+    sid, due = age(db, timedelta(days=45))
+    monkeypatch.delenv("FINANCE_FEATURES")
+    assert sweep(db) == {}
+    assert client.post(nomination_path(show, "r_adult") + "/send-again", headers=h("ada_tc"),
+                       json={"request_id": "while-off", "version": version}).status_code == 404
+    assert "expired_at" not in db.event_estimate_shares.find_one({"_id": sid}) and notices(db) == []
+    monkeypatch.setenv("FINANCE_FEATURES", "estimate_review")
+    assert sweep(db) == {"expired": 1}
+    assert db.event_estimate_shares.find_one({"_id": sid})["expired_at"] == due
+    assert [n["user_id"] for n in notices(db)] == ["ada_tc"]
+
+
+def test_startup_builds_the_index_the_sweep_reads(client, show, db, accepted_personal_review):
+    keys = [tuple(spec["key"].items()) for spec in db.event_estimate_designations.list_indexes()]
+    assert (("status", 1), ("current", 1)) in keys
