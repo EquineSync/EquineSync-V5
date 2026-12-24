@@ -29,6 +29,7 @@ import HorseDocumentsSection from "../../components/HorseDocumentsSection";
 import DocumentRemovalConfirm from "../../components/DocumentRemovalConfirm";
 import { removedToast } from "../../lib/documentRemoval";
 import { readFailure } from "../../lib/readFailure";
+import { readRefusal } from "../../lib/refusalDetail";
 import { useTemporaryRequestsAvailable } from "../../lib/serviceRequestCapabilities";
 import ReadProblem, { ReadRows } from "../../components/ReadProblem";
 import SignInAgain from "../../components/SignInAgain";
@@ -294,6 +295,17 @@ const filenameFromDisposition = (headers, fallback) => {
   return match ? match[1] : fallback;
 };
 
+// FF-26-R006: what a refused card action says. A page opened while the plan was on is refused premium_required once it
+// lapses, and the server's sentence for that names "Service Provider Premium", so the card says its own locked sentence
+// instead. A premium_required refusal that names no plan (the capability is not yet available to any plan) keeps its own
+// words. Anything else: the route's sentence, then the refusal's message, then the action's own fallback. readRefusal
+// reads a file response's body too (the report export asks for a Blob).
+async function refusalWords(err, copy, fallback) {
+  const { sentence, code, message } = await readRefusal(err);
+  if (code === "premium_required") return message && !/premium/i.test(message) ? message : copy.locked;
+  return sentence || message || fallback;
+}
+
 const REPORTING_COPY = {
   granted: null,
   locked: "Provider reports are part of the Provider plan.",
@@ -336,11 +348,8 @@ export const ProviderReportsCard = ({ state }) => {
       downloadBlob(r.data, filename, r.headers?.["content-type"] || "application/octet-stream");
       toast.success(`${family.label} ${format.toUpperCase()} downloaded.${r.headers?.["x-equinesync-coverage"] === "partial_due_to_source_cap" ? " Partial report: up to 2,000 matching records per source. Narrow the date range for a more specific selection." : " Review file context for selection and coverage."}`);
     } catch (err) {
-      let detail = err?.response?.data?.detail;
-      if (err?.response?.data instanceof Blob) {
-        try { detail = JSON.parse(await err.response.data.text())?.detail; } catch (_) { detail = null; }
-      }
-      if(current())toast.error((detail && (detail.message || detail)) || `Could not export the ${family.label} report`);
+      const words = await refusalWords(err, REPORTING_COPY, `Could not export the ${family.label} report`);
+      if(current())toast.error(words);
     } finally {
       if(current())setBusy(null);
     }
@@ -466,7 +475,8 @@ const ProviderClientsCard = ({ state }) => {
       await api.post(`/service-provider/client-requests/${id}/cancel`,{},scope.requestConfig);
       if(current())load();
     } catch (err) {
-      if(current())toast.error(err?.response?.data?.detail || "Could not cancel the request.");
+      const words = await refusalWords(err, CLIENTS_COPY, "Could not cancel the request.");
+      if(current())toast.error(words);
     }
   };
 
@@ -550,12 +560,12 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
   const serviced = async (id) => {
     const current=scope.capture();
     try { await api.post(`/service-provider/care-schedules/${id}/serviced`, {},scope.requestConfig); if(!current())return; toast.success("Marked serviced today; the next due date has moved on."); load(); }
-    catch (err) { if(current())toast.error(err?.response?.data?.detail || "Could not update the schedule."); }
+    catch (err) { const words = await refusalWords(err, REMINDER_COPY, "Could not update the schedule."); if(current())toast.error(words); }
   };
   const remove = async (id) => {
     const current=scope.capture();
     try { await api.delete(`/service-provider/care-schedules/${id}`,scope.requestConfig); if(current())load(); }
-    catch (err) { if(current())toast.error(err?.response?.data?.detail || "Could not remove the schedule."); }
+    catch (err) { const words = await refusalWords(err, REMINDER_COPY, "Could not remove the schedule."); if(current())toast.error(words); }
   };
 
   const active = items.filter((s) => s.active !== false);
@@ -757,7 +767,8 @@ const ProviderDocumentsCard = ({ state, horses }) => {
       toast.success(removedToast("Archive"));
       load();
     } catch (err) {
-      if(current())toast.error(err?.response?.data?.detail || "Could not archive the document.");
+      const words = await refusalWords(err, DOCUMENTS_COPY, "Could not archive the document.");
+      if(current())toast.error(words);
     } finally {
       setArchivingBusy(false);
     }
