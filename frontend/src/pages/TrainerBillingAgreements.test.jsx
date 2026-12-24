@@ -131,6 +131,14 @@ test('FF-14-R002 choosing another agreement drops a rate picked for the last one
   expect(screen.getByLabelText(/I reviewed the source/)).not.toBeChecked();
 });
 
+test('FF-14-R002 choosing another program drops a rate picked for the last agreement', async () => {
+  await openForm(agreed(accepted()), amending);
+  fireEvent.change(screen.getByLabelText('Group lessons'), { target: { value: '1' } });
+  fireEvent.change(screen.getByLabelText('Program'), { target: { value: '' } });
+  expect(screen.getByLabelText('Group lessons')).toHaveValue('');
+  expect(await propose()).not.toHaveProperty('group_lesson_quarters');
+});
+
 test('FF-14-R002 with the switch off an amendment leaves the accepted group rate for the server to keep', async () => {
   await openForm({ ...agreed(accepted()), group_lesson_rates: false }, amending);
   expect(await propose()).not.toHaveProperty('group_lesson_quarters');

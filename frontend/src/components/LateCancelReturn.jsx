@@ -6,8 +6,11 @@ import { newRequestId, refusalText } from "../lib/recordWrites";
 // FF-14-R002, EX5 and AQ2: a family's late cancel used an allowance unit, and the trainer may give it back
 // (POST /lessons/{id}/allowance-return). An answer that is lost is asked again with the same request id and note, so
 // the server answers it as the first and the unit is never returned twice. 408 and 429 say nothing about the write.
+// A refusal of that second ask doesn't prove the first did nothing (the trainer's access may have changed since), so
+// it never says the unit wasn't returned: the lesson is read again, and it shows what the server holds.
 const UNSURE = [408, 429];
 const UNCONFIRMED = "We couldn’t confirm this return. Check again. It won’t be returned twice.";
+const UNKNOWN = "We couldn’t confirm whether this was returned. Check the lesson before you try again.";
 
 export default function LateCancelReturn({ lesson, use, scope, refresh }) {
   const [open, setOpen] = useState(false);
@@ -22,6 +25,7 @@ export default function LateCancelReturn({ lesson, use, scope, refresh }) {
 
   const send = async () => {
     if (busy) return;
+    const retry = Boolean(sent);
     const body = sent || { request_id: newRequestId(), reason: note.trim() || null };
     const current = scope.capture();
     setBusy(true); setError(""); setSent(body);
@@ -37,7 +41,7 @@ export default function LateCancelReturn({ lesson, use, scope, refresh }) {
       const status = err?.response?.status;
       if (status >= 400 && status < 500 && !UNSURE.includes(status)) {
         setSent(null);
-        setError(refusalText(err, "The unit wasn’t returned."));
+        setError(retry ? UNKNOWN : refusalText(err, "The unit wasn’t returned."));
         refresh();
       } else {
         setError(UNCONFIRMED);
@@ -52,12 +56,12 @@ export default function LateCancelReturn({ lesson, use, scope, refresh }) {
     <button ref={opener} type="button" className="btn-secondary text-sm !py-2 !px-3" aria-expanded={open}
       aria-label={`Return Unit for ${who}`} onClick={() => setOpen(true)}>Return Unit</button>
     {open && <div className="border border-equine-hairline rounded-xl p-3 space-y-2 max-w-lg">
-      <p className="text-sm">This late cancel used {units} of {who}’s allowance. Returning it puts the unit back in the
+      <p className="text-sm">This late cancel used {units} of {who}’s allowance. Returning it puts it back in the
         allowance period the lesson was in. It can’t be undone here.</p>
       <label htmlFor={noteId} className="block text-sm">Reason (optional)</label>
       <textarea id={noteId} rows={2} maxLength={500} value={note} disabled={busy || Boolean(sent)}
         onChange={(e) => setNote(e.target.value)}
-        className="w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-sm" />
+        className="w-full bg-equine-soft border border-equine-field rounded-lg px-3 py-2 text-sm" />
       {error && <p role="alert" className="text-sm">{error}</p>}
       <div className="flex gap-2">
         <button type="button" className="btn-primary text-sm !py-2 !px-3" disabled={busy} onClick={send}>

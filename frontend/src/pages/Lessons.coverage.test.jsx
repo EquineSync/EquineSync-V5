@@ -229,6 +229,27 @@ test('FF-14-R002 a lost answer is checked with the same request, never sent as a
  expect(api.post.mock.calls[1]).toEqual(api.post.mock.calls[0]);
 });
 
+test('FF-14-R002 a refusal of the second ask never says the first did nothing, and the lesson is read again',async()=>{
+ rows=lateRows();mount();
+ await userEvent.click(await screen.findByRole('button',{name:returnName}));
+ api.post.mockRejectedValueOnce(new Error('Network Error'));
+ await userEvent.click(screen.getByRole('button',{name:'Return Unit'}));
+ await screen.findByRole('button',{name:'Check Again'});
+ const reads=()=>api.get.mock.calls.filter(([url])=>url==='/lessons').length;const before=reads();
+ api.post.mockRejectedValueOnce({response:{status:403,data:{detail:'You no longer reach this lesson.'}}});
+ await userEvent.click(screen.getByRole('button',{name:'Check Again'}));
+ expect(await screen.findByRole('alert')).toHaveTextContent('We couldn’t confirm whether this was returned. Check the lesson before you try again.');
+ expect(screen.queryByText(/wasn’t returned|no longer reach/)).toBeNull();
+ await waitFor(()=>expect(reads()).toBe(before+1));
+});
+
+test('FF-14-R002 a fraction of a unit is described as given back, not as a whole unit',async()=>{
+ rows=lateRows({unit_quarters:1});mount();
+ await userEvent.click(await screen.findByRole('button',{name:returnName}));
+ expect(screen.getByText(/used 0.25 units of Riley’s allowance\. Returning it puts it back/)).toBeVisible();
+ expect(screen.queryByText(/puts the unit back/)).toBeNull();
+});
+
 test.each([[500],[503],[429],[408]])('FF-14-R002 status %s is an unconfirmed return, not a refusal',async status=>{
  rows=lateRows();mount();
  await userEvent.click(await screen.findByRole('button',{name:returnName}));
