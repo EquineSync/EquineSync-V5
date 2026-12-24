@@ -412,3 +412,86 @@ def test_the_given_list_reads_every_note_for_an_owner_of_every_horse(doses_on):
     _shared_dose(db, "c1", notes="Both took it", title="Bute for both")
     row = _items(db, OWNER)["c1"]
     assert row["notes"] == "Both took it" and row["medication"] == "Bute" and "notes_state" not in row
+
+
+# ---------------- the dose-error notice (G-067, S1) ----------------
+
+def _dose_error_titles(monkeypatch, linked, *, owners, vets=None):
+    """The title of the dose-error notice each person is sent, with who is told about which horse given directly."""
+    import asyncio
+    from types import SimpleNamespace
+    from core import account_memberships, barn_members, care_dose_outcomes, turnout_approvals
+    horses = [{"id": "h-bella", "barn_id": "barn-1", "name": "Bella"},
+              {"id": "h-willow", "barn_id": "barn-1", "name": "Willow"}]
+
+    class _Found:
+        def __init__(self, rows):
+            self.rows = rows
+
+        async def to_list(self, n):
+            return self.rows[:n]
+
+    class _Horses:
+        def find(self, query, projection=None):
+            return _Found([dict(h) for h in horses if h["id"] in query["id"]["$in"] and h["barn_id"] == query["barn_id"]])
+
+    titles = {}
+
+    async def _members(db, barn_id, roles):
+        return ["mgr-1"]
+
+    async def _owner_side(db, barn_id, horse):
+        return list(owners.get(horse["id"], ()))
+
+    async def _vets(db, horse):
+        return list((vets or {}).get(horse["id"], ()))
+
+    async def _current(db, ids):
+        return list(ids)
+
+    async def _removed(db, found):
+        return set()
+
+    async def _notify(db, uid, **kw):
+        titles[uid] = kw["title"]
+
+    monkeypatch.setattr(barn_members, "member_ids", _members)
+    monkeypatch.setattr(turnout_approvals, "owner_side_recipients", _owner_side)
+    monkeypatch.setattr(account_memberships, "without_terminated_principals", _current)
+    monkeypatch.setattr(care_dose_outcomes, "_vets_with_a_grant", _vets)
+    monkeypatch.setattr(care_dose_outcomes, "_removed", _removed)
+    monkeypatch.setattr(care_dose_outcomes, "_notify", _notify)
+    task = {"id": "t-1", "barn_id": "barn-1", "linked_horse_ids": list(linked), "category": "medication",
+            "payload": {"med_name": PER_HORSE_MEDICINE, "dose": 2, "unit": "g"}}
+    completion = {"id": "c-1", "barn_id": "barn-1", "outcome": "issue", "server_received_at": "2026-12-24T10:00:00Z"}
+    asyncio.run(care_dose_outcomes._tell(SimpleNamespace(horses=_Horses()), task, completion,
+                                         {"id": "groom-1", "full_name": "Gus"}))
+    return titles
+
+
+def test_the_dose_error_notice_holds_a_shared_doses_medicine_from_anyone_not_told_about_every_horse(monkeypatch):
+    """The notice names the task's one typed medicine only to barn management and to anyone told about every horse
+    on it. Each family's owner side, and a vet whose grant covers some of the horses, reads "a medication"."""
+    titles = _dose_error_titles(monkeypatch, ["h-bella", "h-willow"],
+                                owners={"h-bella": ["owner-1", "both-1"], "h-willow": ["wren-1", "both-1"]},
+                                vets={"h-bella": ["vet-1"]})
+    assert titles == {
+        "mgr-1": f"Medication error recorded: {PER_HORSE_MEDICINE} for Bella, Willow",
+        "both-1": f"Medication error recorded: {PER_HORSE_MEDICINE} for Bella, Willow",
+        "owner-1": "Medication error recorded: a medication for Bella",
+        "wren-1": "Medication error recorded: a medication for Willow",
+        "vet-1": "Medication error recorded: a medication for Bella",
+    }
+
+
+def test_the_dose_error_notice_holds_the_medicine_when_a_linked_horse_is_not_at_the_barn(monkeypatch):
+    """A horse on the task that is not at this barn is still on it: its owner side is not told here, so the medicine
+    may be its treatment. Barn management keeps the name."""
+    titles = _dose_error_titles(monkeypatch, ["h-bella", "h-gone"], owners={"h-bella": ["owner-1"]})
+    assert titles["owner-1"] == "Medication error recorded: a medication for Bella"
+    assert titles["mgr-1"] == f"Medication error recorded: {PER_HORSE_MEDICINE} for Bella"
+
+
+def test_the_dose_error_notice_for_one_horse_names_its_medicine_as_before(monkeypatch):
+    titles = _dose_error_titles(monkeypatch, ["h-bella"], owners={"h-bella": ["owner-1"]}, vets={"h-bella": ["vet-1"]})
+    assert set(titles.values()) == {f"Medication error recorded: {PER_HORSE_MEDICINE} for Bella"}

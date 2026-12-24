@@ -162,7 +162,7 @@ def without_title(event: Dict[str, Any]) -> Dict[str, Any]:
     screen or digest line reads that nested payload through this view. Two owner-side readers read the task's payload
     themselves: the medication-given list (core.care_dose_list), which for a reader who may not read every horse on
     the task passes on only the dose, unit, route and meal, and the dose-error notice (core.care_dose_outcomes), which
-    names the typed medicine to each horse's owner side."""
+    names the typed medicine only to barn management and to anyone told about every horse on the task."""
     snap = dict(event.get("payload_snapshot") or {})
     snap.pop("title", None)
     snap.pop("payload", None)
