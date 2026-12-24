@@ -864,7 +864,12 @@ def test_a_settle_write_that_cannot_land_in_time_leaves_the_send_pending(client,
         return original(self, filter, update, *args, **kwargs)
 
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_one", update_one)
-    assert _receipt(client, "r12-slow") == PENDING_RECEIPT
+    # An error that escapes the route is answered as the 500 a person would get, so it fails the status check below
+    # instead of being raised through the test client.
+    monkeypatch.setattr(client._transport, "raise_server_exceptions", False)
+    answer = client.get("/api/messages/send-receipts/r12-slow", headers=_admin())
+    assert answer.status_code == 200, answer.text
+    assert answer.json() == PENDING_RECEIPT
     assert len(bounds) == 1 and bounds[0] is not None
     assert 0 < bounds[0] <= communication_commands.NOT_STORED_WRITE_SECONDS
     assert _command(db, "r12-slow")["state"] == "pending"
