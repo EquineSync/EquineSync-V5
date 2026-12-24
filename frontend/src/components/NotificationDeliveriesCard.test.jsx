@@ -233,3 +233,33 @@ test("a late answer for the barn read before a barn change is never shown", asyn
   expect(screen.queryByTestId("notification-deliveries-card")).toBeNull();
   expect(api.get).toHaveBeenCalledTimes(2);
 });
+
+// Phone notifications PR 1: a task notice's phone pushes are counted on their own (channel push), each state in words.
+// "Accepted" is the phone notification service taking it; nothing records that it reached a phone or was read.
+test("phone pushes are counted on their own, each state in words, and none reads as delivered", async () => {
+  api.get.mockResolvedValue(answer([mixed, event("ev-phone", {
+    in_app: { created: 9, read: 0, guardian_copies: 0, held: 0 },
+    push: { states: { accepted: 2, failed: 1, not_configured: 1, no_device: 1, deferred: 1, turned_off: 1,
+      outcome_unknown: 1, sending: 1, not_sent: 2 }, not_sent: { account_not_active: 1, notice_gone: 1 } },
+  })]));
+  await show();
+  const row = screen.getByTestId("delivery-event-ev-phone");
+  const pushes = within(row).getByTestId("delivery-phone-ev-phone");
+  const words = (state) => within(pushes).getByTestId(`delivery-ev-phone-push-${state}`).textContent;
+  expect(words("accepted")).toBe("Accepted by the phone notification service2 people");
+  expect(words("failed")).toBe(`Not sent: the phone notification service refused it or an error stopped it1 person${NOT_AGAIN}`);
+  expect(words("not_configured")).toBe("Not sent: phone notifications weren't set up when this was handled1 person");
+  expect(words("no_device")).toBe("Not sent: no phone is signed in to get notifications1 person");
+  expect(words("deferred")).toBe("Waiting for their quiet hours to end1 person");
+  expect(words("turned_off")).toBe("Not sent: they turned this off for their phone1 person");
+  expect(words("outcome_unknown")).toBe("Outcome not known1 personNot sent again automatically. Check with the person if it matters.");
+  expect(words("sending")).toBe("Being sent1 person");
+  expect(words("not-sent-account_not_active")).toBe("Not sent: the account isn't active1 person");
+  expect(words("not-sent-notice_gone")).toBe("Not sent: the notice was removed before it went1 person");
+  expect(within(pushes).queryByTestId("delivery-ev-phone-push-not_sent")).toBeNull();   // listed by why, not as a bare count
+  expect(row.textContent).not.toMatch(/deliver/i);
+  expect(row).toHaveTextContent("Phone:");
+  // An event with no push adds no phone line.
+  expect(screen.queryByTestId("delivery-phone-ev-mixed")).toBeNull();
+  expect(screen.getByTestId("delivery-event-ev-mixed")).not.toHaveTextContent("Phone:");
+});
