@@ -35,7 +35,8 @@ export default function ProtectedReportCard({ className = "" }) {
   const [busy, setBusy] = useState(false);
   const editor = useCareEditor({ name: "access_report", subjectId: null, form: { details, about, studentId, guardianId, anonymous },
     setForm: saved => { setDetails(saved.details || ""); setAbout(saved.about || ""); setStudentId(saved.studentId || ""); setGuardianId(saved.guardianId || ""); setAnonymous(!!saved.anonymous); },
-    label: "Private safeguarding concern", onRestore: () => setOpen(true), onSuccess: () => load(), onLock: () => { setReports(null); setStudents([]); setGuardians([]); } });
+    label: "Private safeguarding concern", onRestore: () => setOpen(true),
+    onSuccess: () => { setDetails(""); setAbout(""); setStudentId(""); setGuardianId(""); setAnonymous(false); setOpen(false); return load(); }, onLock: () => { setReports(null); setStudents([]); setGuardians([]); } });
   const read = editor.read;
 
   const load = useCallback(() => read("/safeguarding/reports").then((r) => setReports(r.data)).catch(() => setReports(null)), [read]);
@@ -47,7 +48,6 @@ export default function ProtectedReportCard({ className = "" }) {
     try {
       if (!await editor.execute("create", { details: details.trim(), about_user_id: guardianId || undefined, about_description: about.trim() || undefined, student_profile_id: studentId || undefined, anonymous })) return;
       toast.success("Report opened. Only the barn's safeguarding leads can read it.");
-      setDetails(""); setAbout(""); setStudentId(""); setGuardianId(""); setAnonymous(false); setOpen(false); load();
     } catch (err) { toast.error(err?.response?.data?.detail || "Could not open the report."); }
     finally { setBusy(false); }
   };

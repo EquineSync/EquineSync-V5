@@ -9,9 +9,9 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser })
 jest.mock("../lib/api", () => ({ activeBarn: { get: () => null }, api: { get: jest.fn(), post: jest.fn() } }));
 jest.mock("./useProtectedDraft", () => ({ __esModule: true, default: jest.fn() }));
 let options, preserved, mountedEditor;
-function Harness({ subject = "horse", name = "profile", record = "feeding" }) {
+function Harness({ subject = "horse", name = "profile", record = "feeding", retainOnSuccess }) {
   const [form, setForm] = useState({ amount_value: "" });
-  const editor = useCareEditor({ name, subjectId: subject, recordId: record, form, setForm, label: "Care" });
+  const editor = useCareEditor({ name, subjectId: subject, recordId: record, form, setForm, label: "Care", ...(retainOnSuccess ? { retainOnSuccess } : {}) });
   mountedEditor = editor;
   return <><input aria-label="raw amount" value={form.amount_value || ""} onChange={e => setForm({ amount_value: e.target.value })} />
     <p>{editor.error || editor.sourceError}</p><p>{editor.pending ? "pending" : "clear"}</p><p>{editor.locked ? "locked" : "open"}</p>
@@ -109,22 +109,22 @@ test("reviewing changed source values keeps the restored baseline until explicit
   expect(options.value.baseVersion).toBe("new-source"); expect(api.post).not.toHaveBeenCalled();
 });
 
-test("a retained acknowledged action remains protected after reload while changed input is allowed",async()=>{
- const view=render(<Harness />);await waitFor(()=>expect(screen.getByText("Save")).not.toBeDisabled());
+test("a kept copy's recorded action remains protected after reload while changed input is allowed",async()=>{
+ const view=render(<Harness retainOnSuccess={()=>true} />);await waitFor(()=>expect(screen.getByText("Save")).not.toBeDisabled());
  fireEvent.change(screen.getByLabelText("raw amount"),{target:{value:"4."}});fireEvent.click(screen.getByText("Save"));
  await waitFor(()=>expect(options.value.acknowledged?.input_hash).toMatch(/^[a-f0-9]{64}$/));
- const saved=JSON.parse(JSON.stringify(options.value));view.unmount();render(<Harness />);act(()=>options.onRestore(saved));
+ const saved=JSON.parse(JSON.stringify(options.value));view.unmount();render(<Harness retainOnSuccess={()=>true} />);act(()=>options.onRestore(saved));
  await waitFor(()=>expect(screen.getByText("Save")).not.toBeDisabled());fireEvent.click(screen.getByText("Save"));await screen.findByText(/already been recorded/);expect(api.post).toHaveBeenCalledTimes(1);
  fireEvent.change(screen.getByLabelText("raw amount"),{target:{value:"5."}});fireEvent.click(screen.getByText("Save"));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
 });
 
-test("checking a restored pending action persists its exact fingerprint without repeating its write",async()=>{
+test("checking a restored pending action settles it, and the same press again is refused without repeating its write",async()=>{
  api.post.mockRejectedValue(new Error("lost acknowledgement"));const view=render(<Harness />);await waitFor(()=>expect(screen.getByText("Save")).not.toBeDisabled());
  fireEvent.change(screen.getByLabelText("raw amount"),{target:{value:"6."}});fireEvent.click(screen.getByText("Save"));await screen.findByText("pending");
  const saved=JSON.parse(JSON.stringify(preserved.mock.calls[0][0]));expect(saved.submittedAction.data_hash).toMatch(/^[a-f0-9]{64}$/);view.unmount();
  api.get.mockImplementation(path=>Promise.resolve({data:path.includes("editor-commands")?{adapter:"care_editor_profile",action:"save",request_id:saved.pendingCreate.request_id,state:"completed",result:{ok:true}}:{source_version:"source-2"}}));
  render(<Harness />);act(()=>options.onRestore(saved));fireEvent.click(screen.getByText("Check"));await screen.findByText("clear");
- expect(options.value.acknowledged).toEqual(saved.submittedAction);fireEvent.click(screen.getByText("Save"));await screen.findByText(/already been recorded/);expect(api.post).toHaveBeenCalledTimes(1);
+ expect(options.value).toEqual(expect.objectContaining({pendingCreate:null,acknowledged:null,submittedAction:null}));fireEvent.click(screen.getByText("Save"));await screen.findByText(/already been recorded/);expect(api.post).toHaveBeenCalledTimes(1);
 });
 
 function AccessNoticeHarness({name="access_report"}) {
