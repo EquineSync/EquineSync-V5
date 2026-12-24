@@ -68,8 +68,8 @@ def test_an_estimate_left_unanswered_expires_30_days_after_it_was_shared(client,
 
     sid, due = age(db, timedelta(days=30, minutes=1))
     view = review(client, path)
-    expired, = view["history"]
-    assert view["current"] is None and set(view) == {"current", "history"}
+    assert (view["current"], len(view["history"]), set(view)) == (None, 1, {"current", "history"})
+    expired = view["history"][0]
     assert set(expired) == KEYS | {"expired_at"}, "older screens read the same keys and the same three states"
     assert (expired["estimate_version"], expired["state"], expired["responded_at"], expired["expired_at"]) == (
         sid, "shared", None, due)
@@ -78,7 +78,7 @@ def test_an_estimate_left_unanswered_expires_30_days_after_it_was_shared(client,
 
     stored = planning_records(db)
     late = client.post(path, headers=h("sam_tc"), json=response_body(version, shared, "reviewed_for_planning", "late-after-expiry"))
-    assert (late.status_code, late.json()["detail"]) == (409, "This estimate expired. The family can send it again.")
+    assert (late.status_code, late.json().get("detail")) == (409, "This estimate expired. The family can send it again.")
     assert planning_records(db) == stored
     assert notices(db) == []
 
@@ -91,7 +91,9 @@ def test_the_sweep_records_it_once_and_tells_the_family_member_who_sent_it_once(
     share = db.event_estimate_shares.find_one({"_id": sid})
     assert (share["expired_at"], share["expiry_notices_owed"], share["state"], share["responded_at"]) == (
         due, [], "shared", None)
-    notice, = notices(db)
+    found = list(notices(db))
+    assert len(found) == 1, found
+    notice = found[0]
     assert (notice["_id"], notice["user_id"], notice["barn_id"]) == (f"event-estimate-expired-{sid}-ada_tc", "ada_tc", "barn_tc")
     assert (notice["title"], notice["summary"], notice["link"]) == (
         "Estimate Expired", "The estimate for Ada at Show expired after 30 days with no answer. You can send it again.",
@@ -111,7 +113,9 @@ def test_a_notice_that_was_not_written_is_written_by_the_next_pass(client, show,
         raise RuntimeError("notice store unavailable")
     monkeypatch.setattr(in_app_notices, "update_one", down)
     assert sweep(db) == {"expired": 1, "notice_pending": 1}
-    owed, = db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"]
+    found = list(db.event_estimate_shares.find_one({"_id": sid})["expiry_notices_owed"])
+    assert len(found) == 1, found
+    owed = found[0]
     assert owed["user_id"] == "ada_tc" and notices(db) == []
     monkeypatch.setattr(in_app_notices, "update_one", written)
     assert sweep(db) == {}
@@ -148,7 +152,7 @@ def test_an_expiry_that_lands_before_the_answer_writes_keeps_the_answer_out(
     assert planning_records(db) == stored
     monkeypatch.setattr(reviews, "expired_at", worked_out)
     late = client.post(path, headers=h("sam_tc"), json=response_body(version, shared, "declined", "late-answer"))
-    assert (late.status_code, late.json()["detail"]) == (409, "This estimate expired. The family can send it again.")
+    assert (late.status_code, late.json().get("detail")) == (409, "This estimate expired. The family can send it again.")
     share = db.event_estimate_shares.find_one({"_id": sid})
     assert (share["state"], share["responded_at"], share["expired_at"]) == ("shared", None, due)
 
@@ -224,7 +228,9 @@ def test_an_estimate_superseded_before_it_expired_is_never_expired_or_announced(
     second = review(client, path)["current"]
     assert second["estimate_version"] != first["estimate_version"]
     age(db, timedelta(days=31), share_id=first["estimate_version"])
-    earlier, = [s for s in review(client, path)["history"] if s["estimate_version"] == first["estimate_version"]]
+    found = [s for s in review(client, path)["history"] if s["estimate_version"] == first["estimate_version"]]
+    assert len(found) == 1, found
+    earlier = found[0]
     assert set(earlier) == KEYS and (earlier["state"], earlier["responded_at"]) == ("shared", None), "superseded, never expired"
     assert sweep(db) == {}
     stored = db.event_estimate_shares.find_one({"_id": first["estimate_version"]})
