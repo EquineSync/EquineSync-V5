@@ -105,6 +105,16 @@ def test_a_voided_record_is_not_shown(honest):
     assert outcomes.RECORDED_FIELD not in task
 
 
+def test_a_voided_record_never_speaks_for_the_one_recorded_after_it(honest):
+    """The voided issue was received first; only the live record made after it may speak for the task."""
+    db = _seeded_db()
+    _record(db, "task-feed", "groom-issue-1", "issue", reason="Wrong horse")
+    asyncio.run(TaskEngine(db).void_completion("task-feed", "Recorded on the wrong task", MANAGER))
+    _record(db, "task-feed", "groom-done-2", "done")
+    task = _board(db)["task-feed"]
+    assert (task["status"], task[outcomes.RECORDED_FIELD]) == ("completed", "done")
+
+
 def test_a_task_with_no_live_record_gets_no_field(honest):
     db = _seeded_db()   # task-done is stored completed, with no completion row
     task = _board(db, "task-done")["task-done"]
@@ -120,8 +130,19 @@ def test_an_unknown_stored_outcome_is_never_passed_on(honest):
     assert outcomes.RECORDED_FIELD not in _board(db)["task-feed"]
 
 
+def test_two_live_closing_records_read_as_the_first_received():
+    """Records made before the closing-claim index may hold two live closing rows: the first one received closed it."""
+    db = _seeded_db()
+    next(t for t in db.tasks.rows if t["id"] == "task-feed")["status"] = "completed"
+    common = {"task_id": "task-feed", "barn_id": "barn-1", "tenant_id": "default", "voided": False}
+    db.task_completions.rows.append({**common, "id": "later", "outcome": "issue", "server_received_at": "2026-12-02T08:00:00Z"})
+    db.task_completions.rows.append({**common, "id": "first", "outcome": "done", "server_received_at": "2026-12-01T08:00:00Z"})
+    assert _board(db)["task-feed"][outcomes.RECORDED_FIELD] == "done"
+
+
 def test_another_barns_record_is_never_read():
     tasks = [{"id": "t1", "status": "completed"}]
+    stored = [{"task_id": "t1", "outcome": "issue", "barn_id": "barn-1"}]
 
     class _Rows:
         def __init__(self, query):
@@ -131,7 +152,8 @@ def test_another_barns_record_is_never_read():
             return self
 
         async def to_list(self, _length):
-            return [{"task_id": "t1", "outcome": "issue"}] if self.query["barn_id"] == "barn-1" else []
+            # A stand-in that answers the query as asked: a read with no barn in it gets every barn's rows.
+            return [r for r in stored if r["barn_id"] == self.query.get("barn_id", r["barn_id"])]
 
     class _DB:
         class task_completions:   # noqa: N801  (a stand-in collection)
