@@ -200,7 +200,10 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
         ("frontend/src", "frontend/ios", "frontend/android"),
         ("BGTaskScheduler", "BackgroundFetch", "serviceWorker.register", "indexedDB", "createObjectStore"),
         "RF16 does not add native background sync, service-worker offline shell, or universal IndexedDB storage. The bounded authorized encrypted private-draft journal does not establish native offline readiness.",
-        bounded_paths=("frontend/src/lib/protectedDraftJournal.js", "frontend/src/lib/privateAttachments.js"),
+        # deviceClear.js (FF-39-R009, the lost-device clear) only deletes the app's databases and opens none;
+        # test_rf15_offline_lock_screen_field_reliability pins that it never opens or creates a store.
+        bounded_paths=("frontend/src/lib/protectedDraftJournal.js", "frontend/src/lib/privateAttachments.js",
+                       "frontend/src/lib/deviceClear.js"),
         bounded_terms=("indexedDB", "createObjectStore"),
     ),
 )

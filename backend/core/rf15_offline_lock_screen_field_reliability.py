@@ -408,7 +408,10 @@ ABSENCE_CHECKS: tuple[AbsenceCheck, ...] = (
         ("frontend/src",),
         ("indexedDB", "openDB", "createObjectStore"),
         "Private encrypted draft recovery is bounded to its approved journal; no IndexedDB-backed universal domain outbox is claimed.",
-        bounded_paths=("frontend/src/lib/protectedDraftJournal.js", "frontend/src/lib/privateAttachments.js"),
+        # deviceClear.js (FF-39-R009, the lost-device clear) only deletes the app's databases and opens none;
+        # test_rf15_offline_lock_screen_field_reliability pins that it never opens or creates a store.
+        bounded_paths=("frontend/src/lib/protectedDraftJournal.js", "frontend/src/lib/privateAttachments.js",
+                       "frontend/src/lib/deviceClear.js"),
     ),
     AbsenceCheck(
         "broad_conflict_review_ui",
