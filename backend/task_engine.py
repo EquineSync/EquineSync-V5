@@ -896,7 +896,7 @@ class TaskEngine:
                 require_replay_author(existing, "completed_by_user_id", user)
             from core import care_dose_outcomes  # C58: a replay tells whoever its first attempt missed
             await care_dose_outcomes.after_record(self.db, task, existing, user)
-            await care_hay_fed.settle(self.db, task, actor_id=user["id"])
+            await care_hay_fed.settle(self.db, task, actor_id=user["id"], again=True)
             return {"task": task, "completion": existing, "deduped": True}
 
         self._require_finite_cost(task, body)
@@ -949,7 +949,7 @@ class TaskEngine:
             completion.pop("_id", None)
             await self._append_duplicate_note(canonical_row, body, user)
             await care_dose_outcomes.after_record(self.db, task, completion, user)   # a second dose is still an error
-            await care_hay_fed.settle(self.db, task, actor_id=user["id"])
+            await care_hay_fed.settle(self.db, task, actor_id=user["id"], again=True)
             return {"task": task, "completion": canonical_row, "deduped": False,
                     "duplicate_note_appended": True}
 
@@ -1053,7 +1053,7 @@ class TaskEngine:
         if (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import void
             return await void(self, task_id, reason or "voided", user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
-        from core import care_task_outcomes  # a partial progress record is not what closed the task
+        from core import care_dose_outcomes, care_task_outcomes  # a partial progress record is not what closed the task
         dose = (category_row or {}).get("category") == care_task_outcomes.MEDICATION_CATEGORY
         if not dose:
             reason = reason or "voided"   # other care keeps its rule: a void needs no reason
@@ -1068,11 +1068,12 @@ class TaskEngine:
             )
         from core import care_hay_fed   # FF-08-R003: what a record off the plan stood down is work again without it
         if not canonical:
-            if await care_hay_fed.settle(self.db, category_row or {}, actor_id=user["id"]):
-                # A first try withdrew the record and stopped there: this one put the day right, so it went through.
+            if await care_hay_fed.settle(self.db, category_row or {}, actor_id=user["id"], again=True):
                 gone = await self.db.task_completions.find_one(
-                    {**live, "voided": True}, {"_id": 0, "id": 1}, sort=[("server_received_at", -1)])
-                return {"ok": True, "voided_completion_id": (gone or {}).get("id")}
+                    {**live, "voided": True, "voided_reason": {"$ne": care_dose_outcomes.DUPLICATE_REASON}},
+                    {"_id": 0, "id": 1}, sort=[("server_received_at", -1)])
+                if gone:   # a first try withdrew it and stopped there: this one put the day right, so it went through
+                    return {"ok": True, "voided_completion_id": gone["id"]}
             raise HTTPException(404, "No active completion to void")
         if dose and expected_completion_id and expected_completion_id != canonical["id"]:
             # The record this void was written about is no longer the live one: never void another dose instead.

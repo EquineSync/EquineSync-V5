@@ -97,12 +97,12 @@ def planned(state, data, *, base=None, request_id="r-1"):
                                     state=state), operation
 
 
-def made(state, data, **more):
+def made(state, data, staged_at="2026-12-24T15:00:05.000000Z", **more):
     """(plan, operation, the records it writes)."""
     plan, operation = planned(state, data, **more)
     frozen = commands._plan_snapshot(plan, operation["receipt_key"])   # the size and shape a claim can freeze
     records = change.change_records(plan, frozen["digest"], operation, state, actor_name="Lee Lead",
-                                    staged_at="2026-12-24T15:00:05.000000Z")
+                                    staged_at=staged_at)
     return plan, operation, records
 
 

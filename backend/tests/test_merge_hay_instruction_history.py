@@ -311,8 +311,8 @@ def test_a_feeding_already_open_does_not_hold_the_merge(client, isolated_app_dat
     assert _preview(client)["refused"] == []
 
 
-def test_that_open_feeding_is_on_the_kept_horses_day_and_can_still_be_recorded(client, isolated_app_database):
-    """Its instruction stays with the duplicate, and the feeding itself is the kept horse's to be given."""
+def test_that_open_feeding_stays_with_its_feed_task_is_still_listed_and_can_be_recorded(client, isolated_app_database):
+    """The kept horse has its own for that meal, so this one is left on the duplicate, where someone may be giving it."""
     db = isolated_app_database
     _seed(db)
     _saved_instruction(db)
@@ -323,7 +323,7 @@ def test_that_open_feeding_is_on_the_kept_horses_day_and_can_still_be_recorded(c
     today = client.get("/api/tasks/today", headers=_headers())
     assert today.status_code == 200, today.text
     [listed] = [t for group in today.json()["groups"].values() for t in group if t["id"] == "hk_1"]
-    assert listed["linked_horse_ids"] == ["h_main"] and listed["status"] in {"due", "scheduled"}
+    assert listed["linked_horse_ids"] == ["h_dup"] and listed["status"] in {"due", "scheduled"}
     made = client.post("/api/tasks/hk_1/complete", headers=_headers(),
                        json={"client_completion_id": "after-the-merge", "outcome": "done"})
     assert made.status_code == 200, made.text
@@ -429,4 +429,4 @@ def _versioned_notice_only(db, horse="h_dup"):
     db.care_hay_owner_notices.insert_one({"_id": "rcpt_1", "id": "rcpt_1", "version_id": "hv_1",
                                           "before_version_id": None, "effective_from": "2026-12-26T13:00:00.000000Z",
                                           "barn_id": BARN, "horse_id": horse, "actor_id": "cpu_mgr", "state": "owed",
-                                          "tries": 1, "told": []})
+                                          "created_at": "2026-12-24T12:00:00.000000Z", "tries": 1, "told": []})

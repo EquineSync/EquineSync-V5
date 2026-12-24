@@ -270,7 +270,8 @@ def proof_projection(plan, digest):
               "template_id": plan["template_id"], "created": len(plan["occurrences"])}
     if plan.get("action") == CHANGE:
         how = [u["how"] for u in plan["updates"]]
-        result.update(before_version_id=plan["before_version_id"], ended=plan["ends"], updated=how.count("update"),
+        result.update(before_version_id=plan["before_version_id"], ended=plan["ends"],
+                      effective_from=plan["effective_from"], updated=how.count("update"),
                       cancelled=how.count("cancel"), reopened=how.count("reopen"))
     return result
 

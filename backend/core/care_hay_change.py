@@ -145,7 +145,7 @@ def fed_nobody(row: Mapping[str, Any]) -> bool:
 
 
 def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effective_from: str, now: str,
-           versions: Set[str], live: Set[str], recorded: Set[str], zone: str,
+           versions: Set[str], live: Set[str], recorded: Set[str], zone: str, given: Set[str] = frozenset(),
            until: Optional[str] = None, passed: Optional[Mapping[str, str]] = None) -> Dict[str, List[Any]]:
     """{"keep", "update", "cancel", "reopen"}: the existing feedings, each in one; {"create", "hold", "skip"}: the new
     version's times that need a new feeding, whose own feeding can be neither updated nor reopened, or whose day
@@ -154,8 +154,9 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
 
     ``wanted``: each of the new version's times, with the id a feeding planned there gets; ``passed``: the same for the
     first day's time when it has gone by, whose feeding a person may have moved to later that day. ``versions``: every
-    one this instruction ever had. ``live``: feedings with an outcome that stands; ``recorded``: with any outcome at
-    all, one withdrawn since included. ``until``: the end of the new version's days, None for an end."""
+    one this instruction ever had. ``live``: feedings with an outcome that stands; ``given``: with one that says the
+    horse had it, whatever their status says yet; ``recorded``: with any outcome at all, one withdrawn since included.
+    ``until``: the end of the new version's days, None for an end."""
     start, moment, clock = w1.utc(effective_from), w1.utc(now), ZoneInfo(zone)
     end = w1.utc(until) if until else None
     slots = {w1.utc(instant): instant for instant in wanted}
@@ -167,6 +168,9 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
     def within(when):
         return when >= start and (end is None or when < end)
 
+    def unfed(row):
+        return fed_nobody(row) and row["_id"] not in given
+
     rows = sorted(((w1.utc(row["scheduled_at"]), row) for row in tasks), key=lambda pair: pair[0])
     at_their_time = {when for when, _ in rows}
     out: Dict[str, List[Any]] = {k: [] for k in ("keep", "update", "cancel", "reopen", "create", "hold", "skip", "bare")}
@@ -176,7 +180,7 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
         # it, whose id it still has, unless another feeding is at that time.
         moved_from = own.get(row["_id"])
         slot = when if when in slots else moved_from if moved_from not in at_their_time else None
-        if fed_nobody(row):
+        if unfed(row):
             cancelled.append((when, slot, row))
             continue
         opened = w1.utc(row["window_start"]) <= moment if row.get("window_start") else True
@@ -213,7 +217,7 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
             out["skip" if day(when) in fed else "hold" if used else "create"].append(instant)
     if end is not None:
         left = {day(w1.utc(row["scheduled_at"])) for how in ("keep", "update", "reopen") for row in out[how]
-                if how == "reopen" or not fed_nobody(row)} | {day(w1.utc(i)) for i in out["create"]}
+                if how == "reopen" or not unfed(row)} | {day(w1.utc(i)) for i in out["create"]}
         times = {day(when): instant for when, instant in slots.items()}
         for row in out["cancel"]:
             when = w1.utc(row["scheduled_at"])
@@ -251,6 +255,9 @@ async def read_state(db, *, barn_id: str, horse_id: str, meal_id: str, since: st
                      session=None) -> Dict[str, Any]:
     """Every row a change reads, by the binding on this horse's own template and not by horse: a merge moves the
     template to the kept horse, and the instruction's records keep the horse they were set for."""
+    from core.care_task_outcomes import PROGRESS_FIELD
+    from task_engine import TaskEngine
+
     async def rows(collection, query, limit=None):
         return await db[collection].find(query, session=session).to_list(limit)
 
@@ -272,9 +279,12 @@ async def read_state(db, *, barn_id: str, horse_id: str, meal_id: str, since: st
                                                "task_id": {"$in": [t["id"] for t in tasks]}})
     meals = await rows("feed_templates", {"id": meal_id, "barn_id": barn_id}, 2)
     horses = await rows("horses", {"id": horse_id, "barn_id": barn_id}, 2)
+    standing = [o for o in outcomes if o.get("voided") is not True]
     return {"template": template, "selection": selections[0] if len(selections) == 1 else None,
             "versions": {v["id"]: v for v in versions}, "tasks": tasks,
-            "live": {o["task_id"] for o in outcomes if o.get("voided") is not True},
+            "live": {o["task_id"] for o in standing},
+            "given": {o["task_id"] for o in standing if not o.get(PROGRESS_FIELD)
+                      and TaskEngine._outcome_to_status(o.get("outcome")) == "completed"},
             "recorded": {o["task_id"] for o in outcomes},
             "can_act": await can_act(db, barn_id, horses[0] if len(horses) == 1 else None,
                                      [t for t in tasks if off_the_plan(t)], session),
@@ -413,7 +423,8 @@ def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Ma
     before = taken_over(intervals, start)["version_id"]
     wanted = wanted_ids(data, barn_id=barn_id, template_id=template["id"])
     out = replan(state["tasks"], wanted, effective_from=data.effective_from, now=data.as_of,
-                 versions=set(state["versions"]), live=state["live"], recorded=state["recorded"], zone=data.zone,
+                 versions=set(state["versions"]), live=state["live"], given=state.get("given") or frozenset(),
+                 recorded=state["recorded"], zone=data.zone,
                  until=data.effective_until, passed=passed_ids(data, barn_id=barn_id, template_id=template["id"]))
     if out["hold"]:
         raise HayChangeRefused(_hold_problems(out["hold"], data))

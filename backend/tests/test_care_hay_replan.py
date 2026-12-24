@@ -36,9 +36,10 @@ def own_id(instant):
     return f"t-{int(instant[8:10])}-{int(instant[11:13])}"
 
 
-def plan(tasks, new, *, live=(), recorded=(), versions=(OLD,), start=FROM, now=NOW, until=None):
+def plan(tasks, new, *, live=(), given=(), recorded=(), versions=(OLD,), start=FROM, now=NOW, until=None):
     return change.replan(tasks, {i: own_id(i) for i in new}, effective_from=start, now=now, versions=set(versions),
-                         live=set(live), recorded=set(recorded) | set(live), zone="America/Chicago", until=until)
+                         live=set(live) | set(given), given=set(given), recorded=set(recorded) | set(live) | set(given),
+                         zone="America/Chicago", until=until)
 
 
 def ids(rows):
@@ -75,6 +76,14 @@ def test_a_feeding_before_the_change_or_already_open_stays_as_it_is():
 def test_a_feeding_that_was_worked_on_or_changed_meanwhile_is_never_rewritten(extra, live):
     out = plan([task(25, 13, **extra)], [at(25, 13)], live=live)
     assert ids(out["keep"]) == ["t-25-13"] and out["update"] == [] and out["cancel"] == [] and out["create"] == []
+
+
+def test_a_replaced_feeding_whose_record_says_it_was_given_is_that_days_feeding_whatever_its_status_says():
+    """The record is stored before the feeding's status is: a change between the two plans nothing more that day."""
+    off = task(25, 13, status="cancelled", cancel_reason=change.CANCEL_REASON)
+    out = plan([off], [at(25, 14)], given=("t-25-13",))
+    assert ids(out["keep"]) == ["t-25-13"] and out["create"] == [] and out["hold"] == [] and out["bare"] == []
+    assert plan([off], [at(25, 14)], live=("t-25-13",))["create"] == [at(25, 14)]   # refused, or only in part
 
 
 def test_a_completion_the_barn_withdrew_does_not_stop_an_update():

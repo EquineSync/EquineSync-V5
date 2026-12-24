@@ -41,6 +41,20 @@ def _listed(client, headers, **params):
     return sorted(t["id"] for t in response.json()["items"])
 
 
+def corrected(client, db, task_id, completion_id, outcome, n=0):
+    """One correction, on the app's own connection. Its route is mounted only by a server started with the switch on."""
+    from core.db import db as app_db
+    from task_engine import TaskEngine
+    user = db.users.find_one({"role": "barn_manager"}, {"_id": 0})
+    body = outcomes.CorrectionIn(client_correction_id=f"fix-number-{n}", completion_id=completion_id, outcome=outcome,
+                                 reason="Asked the groom")
+
+    async def run():
+        return await outcomes.correct(app_db, TaskEngine(app_db), user=user, barn_id=user["barn_id"], task_id=task_id,
+                                      body=body, is_lead=True)
+    return client.portal.call(run)
+
+
 def test_no_list_of_the_day_offers_it(client, evening):
     _, headers = evening
     assert sorted(t["id"] for t in _today(client, headers)[1]) == ["double", "dropped", "fed", "move", "tonight"]
@@ -116,9 +130,6 @@ def test_a_partial_record_or_a_correction_to_one_never_puts_it_back_as_work(clie
     recorded("replaced", "partial")
     assert status("replaced") == "cancelled" and db.task_completions.count_documents({"task_id": "replaced"}) == 1
     for task_id, now in (("ended", "cancelled"), ("tonight", outcomes.OPEN_STATUS)):
-        fixed = client.post(f"/api/tasks/{task_id}/outcome-corrections", headers=headers, json={
-            "client_correction_id": f"fix-{task_id}", "completion_id": recorded(task_id, "done"), "outcome": "partial",
-            "reason": "Only half was eaten"})
-        assert fixed.status_code == 200, fixed.text[:300]
+        corrected(client, db, task_id, recorded(task_id, "done"), "partial")
         assert status(task_id) == now, task_id
     assert _listed(client, headers, category="feed") == ["double", "dropped", "fed", "tonight"]

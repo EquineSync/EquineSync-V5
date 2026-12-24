@@ -18,7 +18,8 @@ from core import care_hay_fed as fed
 from core import care_instruction_versions as w1
 from core import care_task_outcomes as outcomes
 from core.auth import create_token
-from tests.test_care_hay_change import BARN, HORSE, HORSE_ROW, MEAL_ROW, ZONE, applied, asked, eight, made, saved, seven
+from tests.test_care_hay_change import BARN, HORSE, HORSE_ROW, MEAL_ROW, ZONE, applied, asked, eight, made, rows_of, saved, seven
+from tests.test_care_hay_off_the_plan import corrected
 
 BEFORE_SEVEN = datetime(2026, 12, 26, 12, 50, tzinfo=timezone.utc)   # 6:50 AM in Chicago
 DAY = 26
@@ -77,13 +78,31 @@ WITHDRAWN = row("seven", "cancelled", change.CANCEL_REASON)
 
 
 @pytest.mark.parametrize("rows,planned", [
-    ([STOOD_DOWN], None), ([STOOD_DOWN, row("nine", hour=15)], "nine"),
+    ([STOOD_DOWN, row("nine", hour=15)], "nine"),
     ([STOOD_DOWN, row("nine", "completed", hour=15)], "eight"), ([{**STOOD_DOWN, "cancel_reason": None}], "eight"),
     ([{**STOOD_DOWN, "cancel_reason": "merged_duplicate"}], "eight")],
-    ids=["the_instruction_ended", "a_later_change_planned_another", "another_of_its_own_was_given", "the_barn_cancelled_it",
+    ids=["a_later_change_planned_another", "another_of_its_own_was_given", "the_barn_cancelled_it",
          "a_merge_did"])
 def test_it_stays_off_when_the_day_no_longer_needs_it(rows, planned):
     assert _picked([WITHDRAWN, *rows], planned) == {}
+
+
+def test_it_comes_back_when_nothing_can_be_planned_unless_the_instruction_ended():
+    """A later change's own time had gone by that day: the horse still needs its hay."""
+    assert _picked([WITHDRAWN, STOOD_DOWN], None) == {"back": "eight"}
+    assert _picked([WITHDRAWN, STOOD_DOWN], None, over=frozenset({"eight"})) == {}
+    assert _picked([WITHDRAWN, STOOD_DOWN], "nine", taken=True) == {"back": "eight"}
+    assert _picked([WITHDRAWN, STOOD_DOWN, row("the-27ths", hour=20)], None) == {}
+    assert _picked([WITHDRAWN, STOOD_DOWN, row("nine", "skipped", hour=15)], None) == {}
+    assert _picked([WITHDRAWN, STOOD_DOWN], "nine", elsewhere=row("nine", hour=20)) == {}   # a person moved it away
+    assert _picked([WITHDRAWN, {**STOOD_DOWN, "_id": "the-27ths"}], None) == {}
+
+
+def test_one_moved_past_the_end_of_its_instruction_does_not_come_back():
+    """Its planned time was before the end and the time a person moved it to was after, so the end took it off."""
+    ended = row("eight", "cancelled", change.END_REASON, hour=16)
+    assert _picked([ended], "eight", over=frozenset({"eight"})) == {}
+    assert _picked([ended], "eight") == {"back": "eight"}
 
 
 def test_after_another_change_the_day_has_the_feeding_planned_now_and_not_the_one_stood_down():
@@ -116,16 +135,16 @@ def test_one_that_outlived_its_version_is_what_the_change_would_have_made_of_it(
     assert _picked([OLD], "seven", old="seven") == {"renew": "seven"}
     assert _picked([OLD], "eight", old="seven") == {"replace": "seven", "create": None}
     assert _picked([OLD, STOOD_DOWN], "eight", old="seven") == {"replace": "seven", "back": "eight"}
-    assert _picked([OLD], None, old="seven", ended=True) == {"replace": "seven"}
+    assert _picked([OLD], None, old="seven", over=frozenset({"seven"})) == {"replace": "seven"}
     assert _picked([OLD, row("the-27ths", hour=20)], "eight", old="seven") == {"replace": "seven"}
     assert _picked([OLD, row("eight", "completed", hour=14)], "eight", old="seven") == {"replace": "seven"}
 
 
-def test_it_stays_while_nothing_can_take_its_place():
+def test_it_stays_with_the_new_hay_while_nothing_can_take_its_place():
     """The new version has no time left that day, or its feeding can't be made: a day is not left with none."""
-    assert _picked([OLD], None, old="seven") == {}
-    assert _picked([OLD], "nine", old="seven", taken=True) == {}
-    assert _picked([OLD], "eight", old="seven", elsewhere=row("eight", hour=20)) == {}
+    assert _picked([OLD], None, old="seven") == {"renew": "seven"}
+    assert _picked([OLD], "nine", old="seven", taken=True) == {"renew": "seven"}
+    assert _picked([OLD], "eight", old="seven", elsewhere=row("eight", hour=20)) == {"renew": "seven"}
 
 
 def test_one_given_off_the_plan_stands_it_down_like_any_other():
@@ -133,24 +152,47 @@ def test_one_given_off_the_plan_stands_it_down_like_any_other():
     assert _picked([OLD, given], "nine", old="seven") == {"given": "eight", "down": "seven"}
 
 
-def _outlived(until="2026-12-26T12:00:00.000000Z", **more):
-    """7:00 AM's feeding, its window open from 6:30, of a version replaced at 6:00."""
-    feeding = {**row("seven"), "instruction_version_id": "v1", "window_start": "2026-12-26T12:30:00.000000Z", **more}
-    intervals = [{"from": "2026-12-25T06:00:00.000000Z", "until": until, "version_id": "v1"}] if until else []
-    return fed.outlived(feeding, intervals + [{"from": until or seven(25), "until": seven(30), "version_id": "v2"}],
-                        {"v1": seven(DAY), "v2": eight(DAY)})
+def _outlived(due=seven(DAY), saves=(("2026-12-26T12:00:00.000000Z", "2026-12-26T06:00:00.000000Z"),), **more):
+    """7:00 AM's feeding, its window open from 6:30, of a version saved on the 25th. The change that took its time was
+    saved at 6:00, from that day on."""
+    feeding = {**row("seven"), "window_start": "2026-12-26T12:30:00.000000Z", **more}
+    return fed.outlived(feeding, due, "2026-12-25T06:00:00.000000Z", list(saves))
 
 
 def test_which_feedings_outlived_their_version():
-    assert _outlived() and _outlived(until=None)   # None: the change began before that version did
     assert all(_outlived(status=status) for status in fed.WAITING)
-    assert not _outlived(until="2026-12-26T12:30:00.000000Z")   # its window was open by then, so the change left it
-    assert not _outlived(until=seven(30))   # still its version's
-    assert not _outlived(instruction_version_id="v2") and not _outlived(instruction_version_id="unknown")
-    assert not _outlived(scheduled_at=eight(DAY))   # a person moved it
+    assert not _outlived(saves=()) and not _outlived(due=None)
+    assert not _outlived(saves=[("2026-12-25T06:00:00.000000Z", "2026-12-25T06:00:00.000000Z")])   # its own save
+    assert not _outlived(saves=[("2026-12-26T12:00:00.000000Z", "2026-12-26T13:30:00.000000Z")])   # from 7:30 on
+    assert _outlived(saves=[("2026-12-26T12:00:00.000000Z", seven(DAY))])   # from its very time on
+    assert not _outlived(scheduled_at=eight(DAY)) and not _outlived(due=seven(25))   # a person moved it
     assert not _outlived(status="in_progress") and not _outlived(status="completed")
     assert not _outlived(status="cancelled", cancel_reason=change.CANCEL_REASON)
     assert not _outlived(window_start=None)
+
+
+def test_one_already_open_when_the_first_such_change_was_saved_stays_whenever_that_change_starts():
+    opened, later = "2026-12-26T12:30:00.000000Z", ("2026-12-26T12:45:00.000000Z", "2026-12-26T06:00:00.000000Z")
+    assert not _outlived(saves=[(opened, "2026-12-26T06:00:00.000000Z")]) and not _outlived(saves=[later])
+    assert _outlived(saves=[("2026-12-25T18:00:00.000000Z", "2026-12-26T12:45:00.000000Z")])   # open before its first
+    assert _outlived(saves=[("2026-12-25T18:00:00.000000Z", "2026-12-26T06:00:00.000000Z"), later])   # moment, or since
+
+
+@pytest.mark.parametrize("stored,outcomes_standing,says", [
+    (("cancelled", change.CANCEL_REASON), ["done"], "completed"), (("scheduled", None), ["done"], "completed"),
+    (("scheduled", None), ["refused"], "skipped"), (("scheduled", None), ["skipped", "done"], "completed"),
+    (("completed", None), ["refused"], "skipped"), (("completed", None), [], "due"), (("skipped", None), [], "due"),
+    (("completed", change.CANCEL_REASON), [], "cancelled"), (("skipped", change.FED_REASON), [], "cancelled"),
+    (("in_progress", None), [], "in_progress"), (("overdue", None), [], "overdue"),
+    (("cancelled", None), ["done"], "cancelled"), (("cancelled", "merged_duplicate"), ["done"], "cancelled")])
+def test_a_feedings_status_is_what_its_records_say(monkeypatch, stored, outcomes_standing, says):
+    monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN)
+    feeding = {**row("seven", *stored), "window_start": "2026-12-26T12:30:00.000000Z"}
+    assert fed.recorded_status(feeding, [{"outcome": o} for o in outcomes_standing]) == says
+    part = {"outcome": "partial", outcomes.PROGRESS_FIELD: True}
+    assert fed.recorded_status(row("seven"), [part]) == outcomes.OPEN_STATUS
+    assert fed.recorded_status(row("seven", "completed", change.CANCEL_REASON), [part]) == "cancelled"
+    assert fed.recorded_status(row("seven"), [part, {"outcome": "done"}]) == "completed"
 
 
 def test_the_newest_version_with_a_time_that_day_is_the_one_planned():
@@ -182,8 +224,10 @@ def morning(isolated_app_database, monkeypatch):
     db = isolated_app_database
     monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN)
     before = saved(window_minutes_before=0)
-    _, _, records = made(before, asked(before, now=BEFORE_SEVEN, effective_from=w1.stamp(BEFORE_SEVEN), local_time="08:00"))
+    _, _, records = made(before, asked(before, now=BEFORE_SEVEN, effective_from=w1.stamp(BEFORE_SEVEN), local_time="08:00"),
+                         staged_at=w1.stamp(BEFORE_SEVEN))
     state = applied(before, records)
+    db.care_assignment_proofs.insert_many(rows_of(records, "care_assignment_proofs"))
     db.barns.insert_one({"id": BARN, "name": "Synthetic barn", "status": "active", "timezone": ZONE})
     db.horses.insert_one(copy.deepcopy(HORSE_ROW))
     db.feed_templates.insert_one(copy.deepcopy(MEAL_ROW))
@@ -215,17 +259,20 @@ class Morning:
         """(status, reason) of the 7:00 and the 8:00 feeding."""
         return [(t["status"], t.get("cancel_reason")) for t in (self.task(self.seven), self.task(self.eight))]
 
-    def change_again(self, **asks):
+    def change_again(self, minutes=5, **asks):
         """Five minutes on, another change is saved, by the same writer and from what is stored now."""
-        now, done = BEFORE_SEVEN + timedelta(minutes=5), list(self.db.task_completions.find({}))
+        now, done = BEFORE_SEVEN + timedelta(minutes=minutes), list(self.db.task_completions.find({}))
         state = {"template": self.db.task_templates.find_one({}), "selection": self.db.care_instruction_selections.find_one({}),
                  "versions": {v["id"]: v for v in self.db.care_instruction_versions.find({})},
                  "tasks": list(self.db.tasks.find({})), "live": {c["task_id"] for c in done if not c.get("voided")},
+                 "given": {c["task_id"] for c in done if not c.get("voided") and c["outcome"] == "done"},
                  "recorded": {c["task_id"] for c in done}, "can_act": set(), "meal": copy.deepcopy(MEAL_ROW),
                  "horse": copy.deepcopy(HORSE_ROW)}
-        _, _, records = made(state, asked(state, now=now, **{"effective_from": w1.stamp(now), **asks}), request_id="r-2")
+        _, _, records = made(state, asked(state, now=now, **{"effective_from": w1.stamp(now), **asks}), staged_at=w1.stamp(now),
+                             request_id="r-2")
         for _, collection, *rows in records:
-            if collection in {"tasks", "task_templates", "care_instruction_selections", "care_instruction_versions"}:
+            if collection in {"tasks", "task_templates", "care_instruction_selections", "care_instruction_versions",
+                              "care_assignment_proofs"}:
                 self.db[collection].replace_one({"_id": rows[-1]["_id"]}, rows[-1], upsert=True)
 
     def record(self, client, task_id, outcome="done", key="from-the-stall", expect=200):
@@ -310,9 +357,7 @@ def test_a_correction_decides_it_again_both_ways(client, morning, monkeypatch):
     recorded = morning.record(client, morning.seven)["completion"]["id"]
     assert morning.stands() == [GIVEN, FED]
     for n, (outcome, now) in enumerate((("refused", [("skipped", change.CANCEL_REASON), TO_DO]), ("done", [GIVEN, FED]))):
-        fixed = client.post(f"/api/tasks/{morning.seven}/outcome-corrections", headers=morning.headers, json={
-            "client_correction_id": f"fix-number-{n}", "completion_id": recorded, "outcome": outcome, "reason": "Asked the groom"})
-        assert fixed.status_code == 200, fixed.text[:300]
+        corrected(client, morning.db, morning.seven, recorded, outcome, n)
         assert morning.stands() == now, outcome
 
 
@@ -401,9 +446,120 @@ def test_a_record_that_stands_counts_before_its_feeding_says_so(client, morning,
     _stored_and_no_more(client, morning, monkeypatch, morning.seven)
     assert morning.stands() == [REPLACED, TO_DO]
     assert morning.record(client, morning.seven)["deduped"] is True
-    assert morning.stands()[1] == FED and morning.today(client) == {}
+    assert morning.stands() == [GIVEN, FED] and morning.today(client) == {morning.seven: "completed"}
+    morning.change_again(local_time="09:00")
+    assert morning.today(client) == {morning.seven: "completed"}   # that day was fed, so the change plans nothing on it
     morning.withdraw(client, morning.seven)
-    assert morning.stands() == [REPLACED, TO_DO]
+    assert set(morning.today(client)) == {morning.at("2026-12-26T15:00:00.000000Z")["id"]}
+
+
+def test_a_change_counts_a_record_whose_feeding_does_not_say_so_yet(client, morning, monkeypatch):
+    _stored_and_no_more(client, morning, monkeypatch, morning.seven)
+    morning.change_again(local_time="09:00")
+    assert morning.db.tasks.count_documents({"scheduled_at": "2026-12-26T15:00:00.000000Z"}) == 0
+    assert morning.record(client, morning.seven)["deduped"] is True
+    assert morning.stands()[0] == GIVEN and morning.today(client) == {morning.seven: "completed"}
+
+
+@pytest.mark.parametrize("which", ["seven", "eight"])
+def test_a_withdrawal_that_stopped_half_way_is_finished_by_the_next(client, morning, monkeypatch, which):
+    """The server stops after the record is withdrawn and before its feeding says so. Nobody had that hay."""
+    task_id = getattr(morning, which)
+    morning.record(client, task_id)
+
+    def stops(*args):
+        raise RuntimeError("the server stopped here")
+    with monkeypatch.context() as patched:
+        patched.setattr(change, "settled", stops)
+        with pytest.raises(RuntimeError):
+            morning.withdraw(client, task_id)
+    assert morning.task(task_id)["status"] == "completed"
+    record = morning.db.task_completions.find_one({"task_id": task_id})
+    assert record["voided"] is True
+    assert morning.withdraw(client, task_id)["voided_completion_id"] == record["id"]
+    assert morning.stands() == [REPLACED, TO_DO] and set(morning.today(client)) == {morning.eight}
+    morning.withdraw(client, task_id, expect=404)
+
+
+def test_withdrawing_what_nobody_recorded_is_not_said_to_have_gone_through(client, morning, monkeypatch):
+    async def stops(*args):
+        raise RuntimeError("the server stopped here")
+    with monkeypatch.context() as patched:
+        patched.setattr(fed, "_settle_once", stops)
+        with pytest.raises(RuntimeError):
+            morning.record(client, morning.seven)
+    assert morning.stands() == [GIVEN, TO_DO]
+    morning.withdraw(client, morning.eight, expect=404)
+    assert morning.stands() == [GIVEN, FED]   # the day is put right all the same
+
+
+def test_one_moved_past_the_end_of_its_instruction_stays_off_once_its_record_is_withdrawn(client, morning):
+    """A person moves 8:00 to 10:00 and the instruction ends at 8:10. Recorded by mistake and withdrawn, it is off."""
+    morning.db.tasks.update_one({"id": morning.eight}, {"$set": {
+        "scheduled_at": "2026-12-26T16:00:00+00:00", "window_start": "2026-12-26T15:30:00+00:00"}})
+    morning.change_again(minutes=80, ends=True)
+    assert morning.stands()[1] == ("cancelled", change.END_REASON)
+    morning.record(client, morning.eight)
+    morning.withdraw(client, morning.eight)
+    assert morning.stands()[1] == ("cancelled", change.END_REASON) and morning.today(client) == {}
+
+
+def test_a_day_whose_new_time_had_gone_by_still_has_its_hay(client, morning):
+    """7:00 is recorded, then at 7:20 the hay is changed from now on, to 7:00: today is fed, so nothing is planned on
+    it. With that record gone the 8:00 feeding is work again, with the hay the instruction has at 8:00."""
+    morning.record(client, morning.seven)
+    morning.change_again(minutes=30, local_time="07:00", hay_type="Orchard", hay_lbs=1.5)
+    assert morning.stands() == [GIVEN, FED]
+    morning.withdraw(client, morning.seven)
+    assert morning.stands() == [REPLACED, TO_DO] and set(morning.today(client)) == {morning.eight}
+    assert morning.task(morning.eight)["payload"] == morning.at(seven(27))["payload"]
+    assert morning.task(morning.eight)["window_start"] == "2026-12-26T13:30:00.000000Z"
+
+
+def test_one_recorded_ahead_has_the_new_hay_when_the_new_time_had_gone_by(client, morning):
+    """The 27th's 8:00 is recorded today, then the hay changes from 7:30 on the 27th to 7:00."""
+    early = morning.at(eight(27))["id"]
+    morning.record(client, early)
+    morning.change_again(local_time="07:00", hay_type="Orchard", hay_lbs=1.5, effective_from="2026-12-27T13:30:00.000000Z")
+    morning.withdraw(client, early)
+    assert morning.task(early)["status"] == "scheduled"
+    assert morning.task(early)["payload"] == morning.at(seven(28))["payload"]
+
+
+def test_another_days_feeding_moved_to_the_same_clock_time_is_left_where_it_was_put(client, morning):
+    """From the 27th the hay is at 9:00, and a person moves the 26th's 8:00 to 8:00 on the 27th. Recording that day's
+    own replaced 8:00 as skipped, or the moved one by mistake, takes nothing off."""
+    replaced = morning.at(eight(27))["id"]
+    morning.change_again(local_time="09:00", effective_from="2026-12-27T06:00:00.000000Z")
+    assert morning.task(replaced)["status"] == "cancelled"
+    morning.db.tasks.update_one({"id": morning.eight}, {"$set": {
+        "scheduled_at": "2026-12-27T14:00:00+00:00", "window_start": "2026-12-27T13:30:00+00:00"}})
+    before = morning.task(morning.eight)
+    morning.record(client, replaced, "skipped")
+    assert morning.task(morning.eight) == before
+    morning.record(client, morning.eight, key="the-moved-one")
+    morning.withdraw(client, morning.eight)
+    assert (morning.stands()[1], morning.task(morning.eight)["payload"]) == (TO_DO, before["payload"])
+
+
+def test_one_already_open_when_the_change_was_saved_stays_as_it_was(client, morning):
+    """Its window opened at 7:30, the hay changes at 7:35 and its record is withdrawn after that."""
+    morning.record(client, morning.eight)
+    morning.change_again(minutes=45, local_time="09:00", hay_type="Orchard", hay_lbs=1.5)
+    before = morning.task(morning.eight)
+    morning.withdraw(client, morning.eight)
+    after = morning.task(morning.eight)
+    assert after["status"] in fed.WAITING and after["payload"] == before["payload"]
+    assert set(morning.today(client)) == {morning.eight}
+
+
+def test_what_staff_wrote_on_it_is_there_when_it_comes_back(client, morning):
+    """Its version is still the one in force, so nothing of it is written again."""
+    payload = {**morning.task(morning.eight)["payload"], "instructions": "Soak for ten minutes"}
+    morning.db.tasks.update_one({"id": morning.eight}, {"$set": {"payload": payload}})
+    morning.record(client, morning.seven)
+    morning.withdraw(client, morning.seven)
+    assert morning.stands()[1] == TO_DO and morning.task(morning.eight)["payload"] == payload
 
 
 def test_one_whose_record_stands_is_never_replaced(client, morning, monkeypatch):
@@ -411,9 +567,10 @@ def test_one_whose_record_stands_is_never_replaced(client, morning, monkeypatch)
     early = morning.at(eight(27))["id"]
     _stored_and_no_more(client, morning, monkeypatch, early)
     morning.change_again(local_time="09:00", hay_type="Orchard", hay_lbs=1.5, effective_from="2026-12-27T06:00:00.000000Z")
-    before = list(morning.db.tasks.find({}))
+    before = {t["id"]: t for t in morning.db.tasks.find({})}
     assert morning.record(client, early)["deduped"] is True
-    assert list(morning.db.tasks.find({})) == before
+    after = {t["id"]: t for t in morning.db.tasks.find({})}
+    assert after.pop(early)["status"] == "completed" and before.pop(early)["status"] == "scheduled" and after == before
 
 
 def test_one_recorded_after_it_was_stood_down_keeps_its_record(client, morning):
@@ -450,10 +607,7 @@ def test_it_comes_back_to_the_horse_its_template_is_on(client, morning):
 
 def test_it_stays_off_when_the_instruction_was_ended_meanwhile(client, morning):
     morning.record(client, morning.seven)
-    selection = morning.db.care_instruction_selections.find_one({})
-    until = w1.stamp(BEFORE_SEVEN + timedelta(minutes=30))   # ended at 7:20
-    morning.db.care_instruction_selections.update_one(
-        {}, {"$set": {"intervals": [{**i, "until": min(i["until"], until)} for i in selection["intervals"]]}})
+    morning.change_again(minutes=30, ends=True)   # at 7:20
     morning.withdraw(client, morning.seven)
     assert morning.stands() == [REPLACED, FED]
 
