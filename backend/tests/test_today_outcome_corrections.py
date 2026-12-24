@@ -4,7 +4,9 @@ The ``recorded`` block is set only with CARE_TASK_OUTCOMES_ENABLED on, when the 
 ``can_correct`` is the route's own rule (care_task_outcomes.correction_refusal). For each role one test reads Today
 and another sends the correction, each against the same expected answer, so a fault in the shared rule is caught on
 both sides (Care and Safety review, 24 Dec 2026). ``corrected_by`` names how the record is put right: "correction",
-"record_again" (turnout, vet, farrier) or "medications" (a dose). Fake DB, no Mongo.
+"own_record" (turnout, vet, farrier) or "medications" (a dose). For the last two, ``corrected_where`` is the line that
+says where the record is corrected, or that it isn't corrected here, and the route refuses with the same line (review
+8029153504 and 8029664425). Fake DB, no Mongo.
 """
 from __future__ import annotations
 
@@ -14,7 +16,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from core import care_task_outcomes as outcomes
+from core import care_task_outcomes as outcomes, hlc_features
 from routes.care_task_corrections import build_router as build_corrections_router
 from task_engine import CompleteBody, TaskEngine, build_router as build_task_router
 
@@ -77,7 +79,7 @@ def test_the_block_names_the_record_how_it_is_put_right_and_whether_this_reader_
     db = _db()
     cid = _record(db, "task-feed", "groom-issue-1", "issue", reason="Bucket split")
     assert _board(db, GROOM)[outcomes.RECORDED_BLOCK] == {"completion_id": cid, "outcome": "issue", "can_correct": True,
-                                                          "corrected_by": "correction"}
+                                                          "corrected_by": "correction", "corrected_where": None}
 
 
 @pytest.mark.parametrize("who,user,may", ROLES, ids=[r[0] for r in ROLES])
@@ -118,20 +120,67 @@ def test_an_open_partial_names_its_progress_record_and_that_record_can_be_correc
     assert _correct(db, GROOM, "task-feed", later, "skipped").status_code == 200
 
 
-@pytest.mark.parametrize("task_id", ["task-turnout", "task-vet"])
-def test_a_task_that_keeps_its_own_record_is_never_offered_a_correction(honest, task_id):
-    db = _seeded_db()
-    next(t for t in db.tasks.rows if t["id"] == task_id)["status"] = "completed"
+def _own(db, task_id, outcome="done", category=None):
+    task = next(t for t in db.tasks.rows if t["id"] == task_id)
+    task["status"] = "completed"
+    if category:
+        task["category"] = category
     db.seed("task_completions", [{"id": "c-own", "task_id": task_id, "barn_id": "barn-1", "tenant_id": "default",
-                                  "outcome": "done", "completed_by_user_id": "groom-1", "voided": False,
+                                  "outcome": outcome, "completed_by_user_id": "groom-1", "voided": False,
                                   "server_received_at": "2026-12-01T08:00:00Z"}])
+    return db
+
+
+def _line_and_refusal(db, task_id):
+    """The block's line and the route's refusal for the same record, each read as barn management."""
     block = _board(db, MANAGER, task_id)[outcomes.RECORDED_BLOCK]
-    assert (block["can_correct"], block["corrected_by"]) == (False, "record_again")
+    assert (block["can_correct"], block["corrected_by"]) == (False, "own_record")
     r = _correct(db, MANAGER, task_id, "c-own", "skipped")
     assert r.status_code == 409 and r.json()["detail"]["code"] == "care_correction_not_supported"
+    assert r.json()["detail"]["message"] == block["corrected_where"]   # the card and the route say the same
+    return block["corrected_where"]
 
 
-def test_a_dose_is_corrected_on_medications_not_from_today(honest):
+# Where each kind is put right on main (checked 24 Dec 2026): no screen corrects or voids a turnout or farrier record;
+# a vet record this outcome made is corrected on the horse's Health tab while clinical corrections are on.
+@pytest.mark.parametrize("task_id,category,line", [
+    ("task-turnout", None, "A turnout record isn't corrected here."),
+    ("task-turnout", "turnout_in", "A turnout record isn't corrected here."),
+    ("task-vet", "farrier", "A farrier record isn't corrected here."),
+], ids=["turnout-out", "turnout-in", "farrier"])
+def test_a_task_that_keeps_its_own_record_says_where_and_is_never_offered_a_correction(honest, monkeypatch, task_id,
+                                                                                         category, line):
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)   # never moves these lines
+    assert _line_and_refusal(_own(_seeded_db(), task_id, category=category), task_id) == line
+
+
+@pytest.mark.parametrize("outcome", ["done", "partial"])
+def test_a_vet_visit_that_made_a_vet_record_names_the_horses_health_tab(honest, monkeypatch, outcome):
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    line = _line_and_refusal(_own(_seeded_db(), "task-vet", outcome), "task-vet")
+    assert line == "Correct the vet record on the horse's Health tab."
+
+
+def test_with_clinical_corrections_off_no_screen_corrects_the_vet_record(honest, monkeypatch):
+    monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)
+    assert _line_and_refusal(_own(_seeded_db(), "task-vet"), "task-vet") == "A vet visit isn't corrected here."
+
+
+@pytest.mark.parametrize("outcome", ["not_done", "refused", "issue", "skipped"])
+def test_a_vet_visit_that_made_no_vet_record_is_not_sent_to_the_health_tab(honest, monkeypatch, outcome):
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    assert _line_and_refusal(_own(_seeded_db(), "task-vet", outcome), "task-vet") == "A vet visit isn't corrected here."
+
+
+def test_a_vet_visit_with_no_horse_is_not_sent_to_the_health_tab(honest, monkeypatch):
+    # The vet record then names no horse, and clinical corrections let nobody correct it (core/clinical_corrections).
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    db = _own(_seeded_db(), "task-vet")
+    next(t for t in db.tasks.rows if t["id"] == "task-vet")["linked_horse_ids"] = []
+    assert _line_and_refusal(db, "task-vet") == "A vet visit isn't corrected here."
+
+
+def test_a_dose_is_not_corrected_from_today_and_says_so(honest):
     db = _seeded_db()
     next(t for t in db.tasks.rows if t["id"] == "task-med")["status"] = "completed"
     db.seed("task_completions", [{"id": "c-med", "task_id": "task-med", "barn_id": "barn-1", "tenant_id": "default",
@@ -140,6 +189,7 @@ def test_a_dose_is_corrected_on_medications_not_from_today(honest):
     # Read by barn management, whom C59 lets correct a dose at any time: still corrected on Medications, not here.
     block = _board(db, MANAGER, "task-med")[outcomes.RECORDED_BLOCK]
     assert (block["can_correct"], block["corrected_by"]) == (False, "medications")
+    assert block["corrected_where"] == "A dose isn't corrected here."   # gap #2268: no screen corrects a task's dose
 
 
 def test_a_voided_record_gets_no_block(honest):

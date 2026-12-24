@@ -1,15 +1,14 @@
 // FF-21-R005 PR 2 / FF-09-R007: correct a recorded outcome from Today. Whether this person may is the server's answer
 // (task.recorded.can_correct, from the rule its correction route applies); the screen never works it out from roles.
-// recorded.corrected_by names how the record is put right: "correction" here; "record_again" for a turnout, vet or
-// farrier task, which keeps its own record; "medications" for a dose (C58/C59). Any other kind shows only what
-// can_correct allows. With the switch off Today's read carries no block, so nothing here shows.
+// recorded.corrected_by names how the record is put right: "correction" here; "own_record" for a turnout, vet or
+// farrier task, which keeps its own record; "medications" for a dose (C58/C59). For those two the server's
+// recorded.corrected_where says where it is corrected, or that it isn't corrected here, and the card shows that line.
+// With the switch off Today's read carries no block, so nothing here shows.
 import React, { useRef, useState } from "react";
 import { toast } from "sonner";
 import TaskOutcomeForm, { emptyChoice } from "./TaskOutcomeForm";
 import { labelOf, outcomesFor } from "../../lib/taskOutcomes";
 import { newCorrectionId, readCorrections, refusalWords, sendCorrection } from "../../lib/outcomeCorrections";
-
-export const OWN_RECORD = "This kind of task keeps its own record. Void the outcome and record it again instead.";
 
 export default function OutcomeCorrection({ task, onCorrected }) {
   const recorded = task.recorded;
@@ -20,8 +19,9 @@ export default function OutcomeCorrection({ task, onCorrected }) {
   const attempt = useRef(null);
 
   if (!recorded) return null;
-  if (recorded.corrected_by === "record_again") {
-    return <div className="mt-1 ml-[54px] text-sm text-equine-inkMuted" data-testid={`task-own-record-${task.id}`}>{OWN_RECORD}</div>;
+  const where = typeof recorded.corrected_where === "string" ? recorded.corrected_where.trim() : "";
+  if (recorded.corrected_by !== "correction" && where) {
+    return <div className="mt-1 ml-[54px] text-sm text-equine-inkMuted" data-testid={`task-corrected-where-${task.id}`}>{where}</div>;
   }
   if (recorded.can_correct !== true) return null;
 

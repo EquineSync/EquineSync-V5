@@ -1,6 +1,7 @@
 // FF-21-R005 PR 2 / FF-09-R007: a recorded outcome is corrected from Today where the server says this person may
-// (task.recorded.can_correct). The screen never works the rule out itself; a turnout, vet or farrier task says to void
-// and record again; a dose is left to Medications; with the switch off there is no block and nothing shows.
+// (task.recorded.can_correct). The screen never works the rule out itself. A turnout, vet or farrier task and a dose
+// show the server's line for where the record is corrected, or that it isn't corrected here (recorded.corrected_where,
+// Care and Safety review 8029153504 and 8029664425); with the switch off there is no block and nothing shows.
 import React from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "worker", role: "groom", barn_id: "barn" } }) }));
@@ -38,26 +39,42 @@ test("Correct shows only where the server says this person may correct the recor
 test("with the switch off Today carries no block, and no correction is offered", () => {
   card(gate(null, { recorded_outcome: "issue" }));
   expect(screen.queryByTestId("correct-btn-gate")).toBeNull();
-  expect(screen.queryByTestId("task-own-record-gate")).toBeNull();
+  expect(screen.queryByTestId("task-corrected-where-gate")).toBeNull();
 });
 
-test("a turnout, vet or farrier task says to void and record again, and offers no correction", () => {
-  card(gate(recorded({ can_correct: false, corrected_by: "record_again" }), { category: "turnout_out" }));
-  expect(screen.getByTestId("task-own-record-gate")).toHaveTextContent(
-    "This kind of task keeps its own record. Void the outcome and record it again instead.");
+test("a turnout, vet or farrier task shows where its record is corrected, in the server's words, and offers no correction", () => {
+  const { unmount } = card(gate(recorded({ can_correct: false, corrected_by: "own_record",
+    corrected_where: "A turnout record isn't corrected here." }), { category: "turnout_out" }));
+  expect(screen.getByTestId("task-corrected-where-gate")).toHaveTextContent(/^A turnout record isn't corrected here\.$/);
+  expect(screen.queryByTestId("correct-btn-gate")).toBeNull();
+  unmount();
+  card(gate(recorded({ can_correct: false, corrected_by: "own_record",
+    corrected_where: "Correct the vet record on the horse's Health tab." }), { category: "vet" }));
+  expect(screen.getByTestId("task-corrected-where-gate")).toHaveTextContent(/^Correct the vet record on the horse's Health tab\.$/);
   expect(screen.queryByTestId("correct-btn-gate")).toBeNull();
 });
 
-test("a dose is left to Medications: no correction and no line on Today", () => {
-  card(gate(recorded({ can_correct: false, corrected_by: "medications" }), { category: "medication" }));
+test("a dose says it isn't corrected here, and offers no correction", () => {
+  card(gate(recorded({ can_correct: false, corrected_by: "medications", corrected_where: "A dose isn't corrected here." }),
+    { category: "medication" }));
+  expect(screen.getByTestId("task-corrected-where-gate")).toHaveTextContent(/^A dose isn't corrected here\.$/);
   expect(screen.queryByTestId("correct-btn-gate")).toBeNull();
-  expect(screen.queryByTestId("task-own-record-gate")).toBeNull();
+});
+
+test("a record that keeps its own record, with no line from the server, shows nothing and offers no correction", () => {
+  const { unmount } = card(gate(recorded({ can_correct: false, corrected_by: "own_record", corrected_where: null }),
+    { category: "farrier" }));
+  expect(screen.queryByTestId("task-corrected-where-gate")).toBeNull();
+  expect(screen.queryByTestId("correct-btn-gate")).toBeNull();
+  unmount();
+  card(gate(recorded({ can_correct: false, corrected_by: "medications", corrected_where: "   " }), { category: "medication" }));
+  expect(screen.queryByTestId("task-corrected-where-gate")).toBeNull();
 });
 
 test("a kind of record the screen does not know shows only what can_correct says", () => {
   const { unmount } = card(gate(recorded({ can_correct: false, corrected_by: "a_later_kind" })));
   expect(screen.queryByTestId("correct-btn-gate")).toBeNull();
-  expect(screen.queryByTestId("task-own-record-gate")).toBeNull();
+  expect(screen.queryByTestId("task-corrected-where-gate")).toBeNull();
   unmount();
   card(gate(recorded({ can_correct: "yes" })));   // only a true answer offers a correction
   expect(screen.queryByTestId("correct-btn-gate")).toBeNull();
