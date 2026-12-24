@@ -203,7 +203,29 @@ def test_each_failed_payout_tells_once_and_nothing_else_does(client, isolated_ap
     deliver(client, failed("evt_2", payout_id="po_2"))
     # A later event of a payout that already failed (Stripe's own updates of the row) tells nobody again.
     deliver(client, payout_event("evt_late", "payout.updated", payout_id="po_1", status="failed"))
+    # Only payout.failed tells: an update that already carries the failed status waits for it.
+    deliver(client, payout_event("evt_early", "payout.updated", payout_id="po_3", status="failed"))
     assert sorted(row["event_id"] for row in told(db)) == ["po_1", "po_2"]
+    deliver(client, failed("evt_3", payout_id="po_3"))
+    assert sorted(row["event_id"] for row in told(db)) == ["po_1", "po_2", "po_3"]
+
+
+def test_a_delivery_stopped_before_the_notice_is_finished_by_stripes_retry(client, isolated_app_database, on,
+                                                                            monkeypatch):
+    from core import payout_failure_notice as notice
+    db = isolated_app_database
+    _vet(db)
+    real = notice.tell
+
+    async def stops(*args, **kwargs):
+        raise RuntimeError("the process stopped here")
+    monkeypatch.setattr(notice, "tell", stops)
+    assert client.post(PROVIDER_WEBHOOK, json=failed("evt_failed")).status_code != 200   # Stripe will send it again
+    assert db.provider_payouts.find_one({"id": "po_1"})["status"] == "failed" and told(db) == []
+
+    monkeypatch.setattr(notice, "tell", real)
+    deliver(client, failed("evt_failed"))
+    assert len(told(db)) == 1
 
 
 def test_a_failed_payout_on_an_account_nobody_owns_tells_nobody(client, isolated_app_database, on):
