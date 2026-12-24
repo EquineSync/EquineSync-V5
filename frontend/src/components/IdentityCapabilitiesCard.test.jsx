@@ -32,7 +32,7 @@ test("each action says in words who holds it, whether this person may do it, and
   const correction = screen.getByTestId("identity-capability-identity_correction");
   expect(correction).toHaveTextContent("Correct identity details");
   expect(correction).toHaveTextContent("Who: barn management, while no owner is on file");
-  expect(standing("identity_correction")).toHaveTextContent("Not yours to do.");
+  expect(standing("identity_correction")).toHaveTextContent("Someone else does this.");
   expect(standing("passport")).toHaveTextContent("You can do this.");
   expect(standing("ownership_recorded_by_management")).toHaveTextContent(
     "Not available: Ownership changes only when the new owner accepts a transfer started by the current owner.");
@@ -47,7 +47,7 @@ test("an available action this person does not hold never reads as theirs, whate
   api.get.mockReturnValue(answer([row("duplicate_merge", { available_to_you: false })]));
   render(<IdentityCapabilitiesCard horseId="h-1" />);
   await screen.findByTestId("identity-capabilities-list");
-  expect(standing("duplicate_merge")).toHaveTextContent("Not yours to do.");
+  expect(standing("duplicate_merge")).toHaveTextContent("Someone else does this.");
   expect(standing("duplicate_merge")).not.toHaveTextContent("You can");
 });
 
@@ -114,5 +114,5 @@ test("an answer for a horse the page has left is dropped", async () => {
   release({ data: { horse_id: "h-1", actions: [row("passport")] } });
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(api.get).toHaveBeenLastCalledWith("/horses/h-2/identity-capabilities");
-  expect(standing("passport")).toHaveTextContent("Not yours to do.");
+  expect(standing("passport")).toHaveTextContent("Someone else does this.");
 });
