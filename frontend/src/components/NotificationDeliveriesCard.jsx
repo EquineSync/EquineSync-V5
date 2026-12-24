@@ -80,6 +80,49 @@ const NOT_SENT = {
 };
 const OTHER_NOT_SENT = ["neutral", "Not sent"];
 
+// Phone notifications PR 1 (core/phone_notifications): a task notice's phone pushes, one per notice and person, each
+// state in words. "Accepted" is the phone notification service taking it; nothing records that it reached a phone or
+// was read. A push is tried once, so a refused one is not tried again. Only shown when the event has pushes.
+const PUSH_STATES = [
+  ["accepted", "success", "Accepted by the phone notification service"],
+  ["outcome_unknown", "warning", "Outcome not known", "Not sent again automatically. Check with the person if it matters."],
+  ["failed", "critical", "Not sent: the phone notification service refused it or an error stopped it", NOT_AGAIN],
+  ["not_configured", "neutral", "Not sent: phone notifications weren't set up when this was handled"],
+  ["no_device", "neutral", "Not sent: no phone is signed in to get notifications"],
+  ["turned_off", "neutral", "Not sent: they turned this off for their phone"],
+  ["sending", "info", "Being sent"],
+  ["deferred", "info", "Waiting for their quiet hours to end"],
+];
+// core/phone_notifications: a not-sent push's reason.
+const PUSH_NOT_SENT = {
+  account_not_active: ["neutral", "Not sent: the account isn't active"],
+  notice_gone: ["neutral", "Not sent: the notice was removed before it went"],
+};
+
+function PushOutcomes({ event }) {
+  const states = event.push?.states || {};
+  const notSent = event.push?.not_sent || {};
+  const known = new Set([...PUSH_STATES.map(([state]) => state), "not_sent"]);
+  const other = Object.entries(states).filter(([state, count]) => !known.has(state) && count > 0);
+  return (
+    <>
+      <div className="mt-2 text-sm text-equine-ivory">Phone:</div>
+      <ul className="mt-1 space-y-1.5" data-testid={`delivery-phone-${event.id}`}>
+        {PUSH_STATES.filter(([state]) => states[state] > 0).map(([state, tone, label, step]) => (
+          <Outcome key={state} testid={`delivery-${event.id}-push-${state}`} tone={tone} label={label} count={states[state]} step={step} />
+        ))}
+        {Object.entries(notSent).filter(([, count]) => count > 0).map(([reason, count]) => {
+          const [tone, label] = PUSH_NOT_SENT[reason] || OTHER_NOT_SENT;
+          return <Outcome key={reason} testid={`delivery-${event.id}-push-not-sent-${reason}`} tone={tone} label={label} count={count} />;
+        })}
+        {other.map(([state, count]) => (
+          <Outcome key={state} testid={`delivery-${event.id}-push-other-${state}`} tone="neutral" label="Another outcome" count={count} />
+        ))}
+      </ul>
+    </>
+  );
+}
+
 function Outcome({ testid, tone, label, count, step }) {
   return (
     <li className="flex flex-wrap items-center gap-2" data-testid={testid}>
@@ -144,6 +187,7 @@ function EventRow({ event, guardianManager }) {
           ))}
         </ul>
       )}
+      {event.push && <PushOutcomes event={event} />}
     </li>
   );
 }

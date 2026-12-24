@@ -18,6 +18,9 @@ management those outcomes for its own barn's recent task events (lead, 9 Dec 202
   ones (``task_event_scope.generic_title``: its category and its horses), never the task's own title or payload.
 - "accepted" is the email service taking the email (notifications._email_outcome reads the mailer's answer). Nothing
   records that an email reached an inbox, so nothing here says delivered.
+- Phone notifications PR 1 (core/phone_notifications): an event whose notices were pushed also has ``push``, its push
+  states counted the same way (and a not-sent push's reason). An event with none has no ``push`` field. "accepted" is
+  the phone notification service taking it, never delivered or read.
 
 Read-only: it writes nothing. Its indexes are made with the dispatcher's (notifications.ensure_indexes): task events by
 barn, newest first, and the rows by event id.
@@ -33,6 +36,7 @@ TASK_EVENTS = r"^task\."
 NO_BARN = "default"   # task_event_scope.event_barn: the engine's "default" tenant is no barn
 EMAIL = "email"
 INBOX = "inbox"
+PUSH = "push"
 HELD = "held"
 NOT_SENT = "not_sent"
 SENDING = "sending"
@@ -125,6 +129,8 @@ async def barn_ledger(db, user: Dict[str, Any], *, limit: Any, max_attempts: int
     # (notifications: "dispatch_failed" when the tries stopped while it waited, "no_longer_a_recipient").
     email: Dict[str, Dict[str, Dict[str, int]]] = {event_id: {"states": {}, "held": {}, "not_sent": {}}
                                                    for event_id in ids}
+    # Per push state, and a not-sent push's reason; only for the events that have one.
+    push: Dict[str, Dict[str, Dict[str, int]]] = {}
     if ids:
         # Every row these events made: bounded by the page's events and the people each was for.
         for row in await db.notifications.find({"event_id": {"$in": ids}},
@@ -137,8 +143,18 @@ async def barn_ledger(db, user: Dict[str, Any], *, limit: Any, max_attempts: int
                 counts["read"] += 1
             if row.get("guardian_copy_for"):
                 counts["guardian_copies"] += 1
-        for row in await db[delivery_collection].find({"event_id": {"$in": ids}, "channel": {"$in": [EMAIL, INBOX]}},
+        for row in await db[delivery_collection].find({"event_id": {"$in": ids},
+                                                       "channel": {"$in": [EMAIL, INBOX, PUSH]}},
                                                       DELIVERY_FIELDS).to_list(None):
+            if row.get("channel") == PUSH:
+                if row.get("event_id") in email:
+                    counts = push.setdefault(row["event_id"], {"states": {}, "not_sent": {}})
+                    state = row.get("state") or "unrecorded"
+                    counts["states"][state] = counts["states"].get(state, 0) + 1
+                    if state == NOT_SENT:
+                        reason = row.get("reason") or "unrecorded"
+                        counts["not_sent"][reason] = counts["not_sent"].get(reason, 0) + 1
+                continue
             if row.get("channel") == INBOX:
                 if row.get("state") == HELD and row.get("event_id") in in_app:
                     in_app[row["event_id"]]["held"] += 1
@@ -175,5 +191,6 @@ async def barn_ledger(db, user: Dict[str, Any], *, limit: Any, max_attempts: int
             "dispatch": dispatch[row["id"]],
             "in_app": in_app[row["id"]],
             "email": email[row["id"]],
+            **({"push": push[row["id"]]} if row["id"] in push else {}),
         })
     return {"events": items, "more": more, "limit": size, "guardian_manager": bool(guardian_manager)}
