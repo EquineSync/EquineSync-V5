@@ -14,7 +14,8 @@ Provider:
 
 Signed-in users:
   GET  /directory/providers                           search: category, state; one explained ordering
-  POST /directory/providers/{listing_id}/reviews      leave a review (held, never shown)
+  POST /directory/providers/{listing_id}/reviews      leave a review (held until an admin publishes it)
+  GET  /directory/providers/{listing_id}/reviews      a shown listing's published reviews (no name, no horse)
   GET  /directory/reviews/mine
 
 Platform reviewers (super_admin, platform_admin, support_admin; privileged session):
@@ -120,6 +121,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("review_held", user, request, "provider_listing_review", row["id"], listing_id=listing_id)
         return row
 
+    @router.get("/directory/providers/{listing_id}/reviews", dependencies=reviews_gated)
+    async def published(listing_id: str, user=Depends(get_current_user)):
+        return {"items": await pd.published_reviews(db, listing_id)}
+
     @router.get("/directory/reviews/mine", dependencies=reviews_gated)
     async def mine(user=Depends(get_current_user)):
         return {"items": await pd.my_reviews(db, user)}
@@ -127,7 +132,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/admin/provider-directory/queue", dependencies=gated)
     async def review_queue(user=Depends(get_current_user)):
         _reviewer(user, step_up=False)
-        return {"items": await pd.queue(db)}
+        out = {"items": await pd.queue(db)}
+        if pd.reviews_enabled():   # FF-27-R005: held reviews come with the queue while reviews are switched on
+            out["held_reviews"] = await pd.held_reviews(db, user)
+        return out
 
     @router.post("/admin/provider-directory/versions/{version_id}/decision", dependencies=gated)
     async def decision(version_id: str, body: DecisionIn, request: Request, user=Depends(get_current_user)):
@@ -155,5 +163,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def held_reviews(listing_id: str, user=Depends(get_current_user)):
         _reviewer(user, step_up=False)
         return {"items": await pd.reviews_for(db, user, listing_id)}
+
+    @router.post("/admin/provider-directory/reviews/{review_id}/decision", dependencies=reviews_gated)
+    async def review_decision(review_id: str, body: DecisionIn, request: Request, user=Depends(get_current_user)):
+        _reviewer(user, step_up=True)
+        row = await pd.decide_review(db, user, review_id, decision=body.decision, reason=body.reason)
+        await _audit(f"review_{row['status']}", user, request, "provider_listing_review", review_id,
+                     listing_id=row.get("listing_id"))
+        return row
 
     return router

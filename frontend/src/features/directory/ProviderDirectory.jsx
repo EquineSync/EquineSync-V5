@@ -4,12 +4,13 @@ import { activeBarn, api, fmtDate } from "../../lib/api";
 import { Card, PageHeader, StatusPill } from "../../components/Primitives";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
-import { CATEGORIES, CATEGORY_LABEL, FIELDS, MY_REVIEWS, REVIEW_STATUS, SEARCH, identityKey, labelOf, refusal, sharedWords, switchedOff, valueWords } from "./directoryShared";
+import { CATEGORIES, CATEGORY_LABEL, FIELDS, MY_REVIEWS, REVIEW_STATUS, SEARCH, identityKey, labelOf, monthWords, refusal, sharedWords, switchedOff, valueWords } from "./directoryShared";
 
-// FF-27-R004, R005: search the provider directory and leave a held review. GET /directory/providers answers 404
-// while PROVIDER_FEATURES omits `directory`, so the page shows nothing until it answers; the review parts show only
-// where GET /directory/reviews/mine answers (it also needs `directory_reviews`). The server's one ordering is the
-// display name; nothing here ranks, rates, boosts or places anyone, and reviews are never published.
+// FF-27-R004, R005: search the provider directory, read a listing's published reviews and leave one. GET
+// /directory/providers answers 404 while PROVIDER_FEATURES omits `directory`, so the page shows nothing until it
+// answers; the review parts show only where GET /directory/reviews/mine answers (it also needs `directory_reviews`).
+// The server's one ordering is the display name; nothing here ranks, rates, boosts or places anyone. Who may review is
+// the server's to decide when a review is sent (core/provider_directory.py review_basis), so its words show here.
 const PAGE_SIZE = 50;
 const FIELD = "w-full rounded-lg border border-equine-graphite/40 bg-transparent px-3 py-2 text-sm text-equine-ink";
 const SMALL = "text-sm text-equine-inkMuted";
@@ -18,6 +19,11 @@ const ORDERING_WORDS = "Every listing that matches the filters is shown in the s
 const NO_FILTERS = { category: "", state: "" };
 const EMPTY_REVIEW = { rating: "", text: "" };
 const SHOWN = FIELDS.filter((field) => field.name !== "display_name");
+const REVIEW_RULES = "You can review a provider once they've completed a visit with one of your horses, or once you've paid one of their invoices. Your review is held until a platform admin publishes it. Once published it shows your rating, your words and the month you wrote it, never your name or your horse. You leave one review of each provider.";
+// A published review as core published_reviews() returns it: a whole rating, words or none, and a month. Anything else
+// is left out rather than shown half.
+const publishedShape = (row) => row && typeof row === "object" && Number.isInteger(row.rating) && row.rating >= 1 && row.rating <= 5
+  && (row.text == null || typeof row.text === "string") && (row.month == null || typeof row.month === "string");
 
 // A person, barn or role change remounts the page, so it reads afresh (useOperationalContext seals it otherwise).
 export default function ProviderDirectory() {
@@ -28,6 +34,39 @@ export default function ProviderDirectory() {
 function Website({ value }) {
   if (typeof value !== "string" || !/^https?:\/\//i.test(value)) return sharedWords(value);
   return <a href={value} target="_blank" rel="noopener noreferrer" className="underline break-all">{value}</a>;
+}
+
+// A listing's published reviews, read only when asked: a page holds up to 50 listings.
+function PublishedReviews({ state, onRead, id }) {
+  if (!state || state.state === "failed") {
+    return (
+      <div className="mt-3" data-testid={`directory-published-${id}`}>
+        {state?.state === "failed" && <p className="text-sm text-equine-clay" role="status">The reviews could not be loaded.</p>}
+        <button type="button" className="text-sm underline text-equine-inkMuted" onClick={onRead} data-testid={`directory-published-read-${id}`}>
+          {state?.state === "failed" ? "Try Again" : "Read Reviews"}
+        </button>
+      </div>
+    );
+  }
+  if (state.state === "loading") return <p className={`${SMALL} mt-3`} data-testid={`directory-published-${id}`}>Loading reviews...</p>;
+  if (state.state === "gone") {
+    return <p className={`${SMALL} mt-3`} data-testid={`directory-published-${id}`}>This listing isn't shown in search now, so its reviews aren't either.</p>;
+  }
+  return (
+    <div className="mt-3" data-testid={`directory-published-${id}`}>
+      <h3 className="text-sm text-equine-ink font-medium">Published Reviews</h3>
+      {state.items.length === 0 && <p className={SMALL}>No published reviews yet.</p>}
+      <ul className="space-y-2 mt-1">
+        {state.items.map((row, index) => (
+          // A published review carries no id: nothing on it says who wrote it.
+          <li key={index} className="text-sm" data-testid={`directory-published-${id}-${index}`}>
+            <span className="text-equine-inkMuted">Rated {row.rating} out of 5{monthWords(row.month) ? ` · ${monthWords(row.month)}` : ""}</span>
+            <p className="text-equine-ink break-words whitespace-pre-wrap">{typeof row.text === "string" && row.text.trim() ? row.text : "No written comment."}</p>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
 }
 
 function DirectorySearch() {
@@ -46,6 +85,7 @@ function DirectorySearch() {
   const [review, setReview] = useState(EMPTY_REVIEW);
   const [reviewWorking, setReviewWorking] = useState(false);
   const [reviewNotice, setReviewNotice] = useState(null);
+  const [shown, setShown] = useState({});   // each listing's published reviews, read when asked: loading | ok | failed | gone
   const loaded = useRef(false);          // the page shows only after the search has answered once
   const reviewsLoaded = useRef(false);   // the review parts show only after the author's list has answered once
   const latest = useRef(0);              // only the newest search may fill the list
@@ -53,7 +93,7 @@ function DirectorySearch() {
   const reviewBusy = useRef(false);
   const { capture, requestConfig } = useOperationalContext(() => {
     setAnswer(null); setAvailable(false); loaded.current = false; reviewsLoaded.current = false; setReviewsOn(false);
-    setMine(null); reviewBusy.current = false; setReviewWorking(false);
+    setMine(null); reviewBusy.current = false; setReviewWorking(false); setShown({});
   });
 
   const search = useCallback(async (wanted, after = null) => {
@@ -114,6 +154,24 @@ function DirectorySearch() {
     search(filters);
   };
 
+  const readShown = async (id) => {
+    if (shown[id]?.state === "loading") return;
+    const current = capture();
+    setShown((before) => ({ ...before, [id]: { state: "loading" } }));
+    try {
+      const { data } = await api.get(`${SEARCH}/${encodeURIComponent(id)}/reviews`, requestConfig);
+      if (!current()) return;
+      const next = Array.isArray(data?.items) ? { state: "ok", items: data.items.filter(publishedShape) } : { state: "failed" };
+      setShown((before) => ({ ...before, [id]: next }));
+    } catch (error) {
+      if (!current()) return;
+      if (switchedOff(error)) { reviewsLoaded.current = false; setReviewsOn(false); setReviewing(null); return; }
+      // "Listing not found": search no longer shows it (withdrawn, restricted or off the plan since this page read).
+      const gone = error?.response?.status === 404;
+      setShown((before) => ({ ...before, [id]: { state: gone ? "gone" : "failed" } }));
+    }
+  };
+
   const openReview = (id) => { if (reviewBusy.current) return; setReviewing(id); setReview(EMPTY_REVIEW); setReviewNotice(null); };
   const sendReview = async (event, id) => {
     event.preventDefault();
@@ -124,7 +182,7 @@ function DirectorySearch() {
       await api.post(`${SEARCH}/${encodeURIComponent(id)}/reviews`, { rating: Number(review.rating), text: review.text.trim() || null }, requestConfig);
       if (!current()) return;
       setReviewing(null); setReview(EMPTY_REVIEW);
-      toast.success("Review saved and held. Reviews are not published.");
+      toast.success("Review sent. It shows on the listing once a platform admin publishes it.");
       await loadMine();
     } catch (error) {
       if (!current()) return;
@@ -137,6 +195,7 @@ function DirectorySearch() {
 
   if (!available || !answer) return null;
   const items = answer.items || [];
+  const reviewed = new Set((mine || []).map((row) => row?.listing_id).filter(Boolean));
   const ordering = typeof answer.ordering?.explanation === "string" && answer.ordering.explanation.trim() ? answer.ordering.explanation : ORDERING_WORDS;
   const filtered = Boolean(applied.category || applied.state.trim());
 
@@ -213,18 +272,21 @@ function DirectorySearch() {
                     </dd>
                   </div>
                 </dl>
-                {reviewsOn && reviewing !== item.listing_id && (
+                {reviewsOn && (
+                  <PublishedReviews state={shown[item.listing_id]} onRead={() => readShown(item.listing_id)} id={item.listing_id} />
+                )}
+                {reviewsOn && reviewed.has(item.listing_id) && (
+                  <p className={`${SMALL} mt-3`} data-testid={`directory-reviewed-${item.listing_id}`}>You've reviewed this provider.</p>
+                )}
+                {reviewsOn && !reviewed.has(item.listing_id) && reviewing !== item.listing_id && (
                   <button type="button" className="text-sm underline text-equine-inkMuted mt-3" disabled={reviewWorking}
                     onClick={() => openReview(item.listing_id)} data-testid={`directory-review-open-${item.listing_id}`}>
-                    Leave a review
+                    Leave a Review
                   </button>
                 )}
                 {reviewsOn && reviewing === item.listing_id && (
                   <form onSubmit={(event) => sendReview(event, item.listing_id)} className="grid gap-2 mt-3" data-testid={`directory-review-form-${item.listing_id}`}>
-                    <p className={SMALL}>
-                      Reviews are not published. Yours is held: it is not shown in search or to the provider, and EquineSync's
-                      platform reviewers can read it. A later review of the same listing supersedes your earlier one; both are kept.
-                    </p>
+                    <p className={SMALL}>{REVIEW_RULES}</p>
                     <label className={SMALL}>Rating, 1 to 5
                       <select className={FIELD} value={review.rating} disabled={reviewWorking}
                         onChange={(event) => setReview((before) => ({ ...before, rating: event.target.value }))}>
@@ -239,7 +301,7 @@ function DirectorySearch() {
                     {reviewNotice && <p className="text-sm text-equine-clay" role="status" data-testid="directory-review-notice">{reviewNotice}</p>}
                     <div className="flex gap-3 items-center">
                       <button type="submit" className="btn-primary" disabled={!review.rating || reviewWorking} data-testid={`directory-review-send-${item.listing_id}`}>
-                        {reviewWorking ? "Saving..." : "Save review"}
+                        {reviewWorking ? "Sending..." : "Send Review"}
                       </button>
                       <button type="button" className="text-sm underline text-equine-inkMuted" disabled={reviewWorking} onClick={() => setReviewing(null)}>Cancel</button>
                     </div>
@@ -259,9 +321,10 @@ function DirectorySearch() {
 
       {reviewsOn && (
         <Card hover={false} className="mb-10" data-testid="directory-my-reviews">
-          <h2 className="font-display text-2xl text-equine-ink">Your reviews</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Your Reviews</h2>
           <p className={`${SMALL} mt-1 mb-4`}>
-            Reviews are not published, and no ratings or averages are shown in search. Each review you leave is held.
+            No ratings or averages are shown in search. Each review is held until a platform admin publishes it. If one
+            isn't published, the reason shows here.
           </p>
           {mineFailed && (
             <p className="text-sm text-equine-clay mb-3" data-testid="directory-my-reviews-failed">
@@ -280,6 +343,9 @@ function DirectorySearch() {
                   </div>
                   <p className={`${SMALL} mt-1`}>Your rating: {row.rating} out of 5{row.created_at ? ` · ${fmtDate(row.created_at)}` : ""}</p>
                   <p className="text-sm text-equine-ink mt-1 break-words whitespace-pre-wrap">{row.text || "No written comment."}</p>
+                  {row.status === "rejected" && typeof row.decision?.reason === "string" && row.decision.reason.trim() && (
+                    <p className={`${SMALL} mt-1 break-words`} data-testid={`directory-my-review-reason-${row.id}`}>Why it wasn't published: {row.decision.reason}</p>
+                  )}
                   {row.superseded_by && <p className={`${SMALL} mt-1`}>Superseded by your later review of this listing.</p>}
                 </li>
               );

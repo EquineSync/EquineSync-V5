@@ -124,6 +124,7 @@ def test_a_support_admin_reads_the_directory_queue_and_reviews_but_makes_no_list
     _as(db, tpd.ADMIN, "platform_admin")
     assert tpd.decide(client, vid).status_code == 200
     lid = tpd.search(client).json()["items"][0]["listing_id"]
+    tpd.may_review(db)   # FF-27-R005: a review needs a completed visit or a paid invoice
     assert client.post(f"/api/directory/providers/{lid}/reviews", headers=tpd.h(tpd.OWNER),
                        json={"rating": 4, "text": "On time"}).status_code == 201
 

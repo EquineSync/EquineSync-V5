@@ -1,5 +1,6 @@
 // FF-27-R003, R005, R011: the platform review section, against the shapes /admin/provider-directory/* return
-// (routes/provider_directory.py; core/provider_directory.py queue(), decide(), restrict(), lift(), reviews_for()).
+// (routes/provider_directory.py; core/provider_directory.py queue(), decide(), restrict(), lift(), reviews_for(),
+// held_reviews(), decide_review()).
 // Refusal texts are the server's own (core/provider_directory.py, core/permissions.py, core/privileged_session.py).
 import React from "react";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
@@ -40,6 +41,14 @@ const listingDoc = (over = {}) => ({
 const held = (over = {}) => ({ id: "plr_1", listing_id: "pls_1", author_user_id: "u9", rating: 4, text: "Careful with a nervous mare.", status: "held",
   superseded_by: null, supersedes: null, created_at: "2026-12-06T10:00:00+00:00",
   note: "Held: review eligibility, moderation and publication rules are the founder's to set.", ...over });
+// A held review as the queue carries it while reviews are on (core held_reviews): its listing's name, its author, and
+// whether it was checked against a completed visit or a paid invoice when it was sent.
+const waiting = (over = {}) => ({ id: "plr_7", listing_id: "pls_1", provider_user_id: "p1", author_user_id: "u9", rating: 5,
+  text: "Came out at 2am", status: "held", basis: "completed_visit", created_at: "2026-12-07T10:00:00+00:00", decisions: [],
+  listing_name: "Avery Equine Vet", author_name: "Robin Owner", checked: true, ...over });
+const HELD_DECISION = "/admin/provider-directory/reviews/plr_7/decision";
+const withHeld = (rows = [waiting()]) => { answers[QUEUE] = { data: { items: [version()], held_reviews: rows } }; };
+const openHeld = async (id = "plr_7") => { fireEvent.click(await screen.findByTestId(`admin-directory-held-row-${id}`)); return screen.getByTestId(`admin-directory-held-detail-${id}`); };
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const fill = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 let answers;
@@ -239,13 +248,13 @@ test("a reviewer's own listing offers no decision", async () => {
   expect(screen.queryByTestId("admin-directory-decision")).toBeNull();
 });
 
-test("a support admin reads the queue and held reviews but is offered no decision, restriction or lift (Q24-1)", async () => {
+test("a support admin reads the queue and reviews but is offered no decision, restriction or lift (Q24-1)", async () => {
   mockUser = { id: "support-1", platform_role: "support_admin" };
   answers["/admin/provider-directory/listings/pls_1/reviews"] = { data: { items: [held()] } };
   show();
   const note = await screen.findByTestId("admin-directory-read-only");
   await waitFor(() => expect(note).toHaveTextContent(
-    "You can read the queue and held reviews. Only a platform admin or a super admin publishes, rejects, restricts or lifts, and never on their own listing."));
+    "You can read the queue and reviews. Only a platform admin or a super admin publishes, rejects, restricts or lifts, and never on their own listing or their own review."));
   await openRow();
   expect(screen.queryByTestId("admin-directory-decision")).toBeNull();
   fireEvent.click(screen.getByTestId("admin-directory-use-listing-plv_3"));
@@ -255,7 +264,7 @@ test("a support admin reads the queue and held reviews but is offered no decisio
   expect(await screen.findByTestId("admin-directory-review-plr_1")).toBeInTheDocument();
 });
 
-test("held reviews are offered only after a reviews route has answered: with reviews off, no button and no mention", async () => {
+test("reviews are offered only after a reviews route has answered: with reviews off, no button and no mention", async () => {
   answers[MINE] = off;
   mockUser = { id: "support-1", platform_role: "support_admin" };
   show();
@@ -263,7 +272,8 @@ test("held reviews are offered only after a reviews route has answered: with rev
   await waitFor(() => expect(api.get).toHaveBeenCalledWith(MINE, mockConfig));
   await settle();
   expect(note).toHaveTextContent("You can read the queue. Only a platform admin or a super admin publishes");
-  expect(note).not.toHaveTextContent(/held reviews/i);
+  expect(note).not.toHaveTextContent(/review/i);
+  expect(screen.queryByTestId("admin-directory-held")).toBeNull();
   fireEvent.change(screen.getByLabelText("Listing id"), { target: { value: "pls_1" } });
   expect(screen.queryByTestId("admin-directory-tool-reviews")).toBeNull();
 });
@@ -271,7 +281,7 @@ test("held reviews are offered only after a reviews route has answered: with rev
 test.each([
   ["a blip", { response: { status: 500, data: {} } }],
   ["a foreign answer", { data: "<!doctype html>" }],
-])("held reviews stay away after %s on the reviews route", async (_name, answer) => {
+])("reviews stay away after %s on the reviews route", async (_name, answer) => {
   answers[MINE] = answer;
   show();
   fireEvent.change(await screen.findByLabelText("Listing id"), { target: { value: "pls_1" } });
@@ -459,8 +469,8 @@ test("a double tap restricts once", async () => {
   expect(await screen.findByTestId("admin-directory-listing-result")).toBeInTheDocument();
 });
 
-// --- R005: held reviews for a listing; never published, no score.
-test("reads a listing's held reviews with each status in words and no score", async () => {
+// --- R005: every review of one listing, with where each stands; no score.
+test("reads a listing's reviews with each status in words and no score", async () => {
   answers["/admin/provider-directory/listings/pls_1/reviews"] = { data: { items: [
     held({ id: "plr_2", supersedes: "plr_1", text: null, rating: 2 }),
     held({ id: "plr_1", superseded_by: "plr_2" }),
@@ -470,20 +480,20 @@ test("reads a listing's held reviews with each status in words and no score", as
   fireEvent.click(await screen.findByTestId("admin-directory-tool-reviews"));
   const newer = await screen.findByTestId("admin-directory-review-plr_2");
   expect(api.get).toHaveBeenCalledWith("/admin/provider-directory/listings/pls_1/reviews", mockConfig);
-  expect(newer).toHaveTextContent("Held: not published · rating 2 of 5 · author account u9 · date:2026-12-06T10:00:00+00:00");
+  expect(newer).toHaveTextContent("Waiting to be published · rating 2 of 5 · author account u9 · date:2026-12-06T10:00:00+00:00");
   expect(newer).toHaveTextContent("No written comment.");
   expect(screen.getByTestId("admin-directory-review-plr_1")).toHaveTextContent("Superseded by a later review from the same author.");
-  expect(screen.getByTestId("admin-directory-reviews")).toHaveTextContent("They are not published: not shown in search or to the provider.");
+  expect(screen.getByTestId("admin-directory-reviews")).toHaveTextContent("Every review of listing pls_1, newest first, with where each stands. Only a published one shows on the listing.");
   expect(screen.getByTestId("admin-directory-reviews")).not.toHaveTextContent(/average|★|score|founder/i);
 });
 
 test.each([
   [{ data: { items: [] } }, "admin-directory-reviews-empty", "No reviews of this listing."],
-  [off, "admin-directory-tool-notice", "Held reviews aren't switched on in this environment."],
+  [off, "admin-directory-tool-notice", "Reviews aren't switched on in this environment."],
   [{ response: { status: 403, data: { detail: "A reviewer does not read reviews of their own listing." } } }, "admin-directory-tool-notice", "A reviewer does not read reviews of their own listing."],
   [{ response: { status: 404, data: { detail: "Listing not found" } } }, "admin-directory-tool-notice", "Listing not found"],
-  [{ data: "<!doctype html>" }, "admin-directory-tool-notice", "The held reviews could not be read."],
-])("held reviews: each answer reads in words (%#)", async (answer, testid, words) => {
+  [{ data: "<!doctype html>" }, "admin-directory-tool-notice", "The reviews could not be read."],
+])("a listing's reviews: each answer reads in words (%#)", async (answer, testid, words) => {
   answers["/admin/provider-directory/listings/pls_1/reviews"] = answer;
   show();
   fireEvent.change(await screen.findByLabelText("Listing id"), { target: { value: "pls_1" } });
@@ -492,17 +502,17 @@ test.each([
   expect(screen.getByTestId("admin-directory")).toBeInTheDocument();   // a reviews answer never hides the section
 });
 
-test("held reviews meeting 404 while the queue still answers: only held reviews are off, and the button goes", async () => {
+test("a listing's reviews meeting 404 while the queue still answers: only reviews are off, and the button goes", async () => {
   answers["/admin/provider-directory/listings/pls_1/reviews"] = off;
   show();
   fireEvent.change(await screen.findByLabelText("Listing id"), { target: { value: "pls_1" } });
   fireEvent.click(await screen.findByTestId("admin-directory-tool-reviews"));
-  expect(await screen.findByTestId("admin-directory-tool-notice")).toHaveTextContent("Held reviews aren't switched on in this environment.");
+  expect(await screen.findByTestId("admin-directory-tool-notice")).toHaveTextContent("Reviews aren't switched on in this environment.");
   expect(queueReads()).toBe(2);
   expect(screen.queryByTestId("admin-directory-tool-reviews")).toBeNull();
 });
 
-test("held reviews meeting 404 because the directory itself went off say the directory is off", async () => {
+test("a listing's reviews meeting 404 because the directory itself went off say the directory is off", async () => {
   answers["/admin/provider-directory/listings/pls_1/reviews"] = off;
   show();
   fireEvent.change(await screen.findByLabelText("Listing id"), { target: { value: "pls_1" } });
@@ -510,7 +520,167 @@ test("held reviews meeting 404 because the directory itself went off say the dir
   answers[QUEUE] = off;
   fireEvent.click(button);
   expect(await screen.findByTestId("admin-directory-off")).toHaveTextContent("The provider directory is switched off in this environment.");
-  expect(screen.queryByText(/Held reviews aren't switched on/)).toBeNull();
+  expect(screen.queryByText(/Reviews aren't switched on/)).toBeNull();
+});
+
+// --- R005: held reviews from the queue, published or rejected with a reason.
+test("held reviews show oldest first with their listing, rating, author and why they could be sent", async () => {
+  withHeld([waiting(), waiting({ id: "plr_8", basis: "paid_invoice", text: null, rating: 2, author_name: null }), "junk", { rating: 3 }]);
+  show();
+  const block = await screen.findByTestId("admin-directory-held");
+  expect(block).toHaveTextContent("Held Reviews");
+  expect(block).toHaveTextContent("Only moderators see who wrote a review. Nobody is notified.");
+  expect(screen.getByTestId("admin-directory-held-row-plr_7")).toHaveTextContent(
+    "Avery Equine Vet · rating 5 of 5 · date:2026-12-07T10:00:00+00:00Written by Robin Owner (account u9), after a completed visit");
+  expect(screen.getByTestId("admin-directory-held-row-plr_8")).toHaveTextContent("Written by Unknown (account u9), after a paid invoice");
+  expect(block.querySelectorAll("[data-testid^='admin-directory-held-row-']")).toHaveLength(2);   // shapes it can't read are left out
+  const detail = await openHeld("plr_8");
+  expect(detail).toHaveTextContent("No written comment.");
+});
+
+test("no held review, or reviews switched off, read as such", async () => {
+  withHeld([]);
+  const { unmount } = show();
+  expect(await screen.findByTestId("admin-directory-held-empty")).toHaveTextContent("No review is waiting for a decision.");
+  unmount();
+  answers[QUEUE] = { data: { items: [version()] } };   // reviews off: the queue carries no held reviews
+  show();
+  await screen.findByTestId("admin-directory-row-plv_3");
+  expect(screen.queryByTestId("admin-directory-held")).toBeNull();
+});
+
+test.each([
+  ["publish", "Published: the listing shows this review's rating, words and month. Nobody is notified."],
+  ["reject", "Rejected: the review isn't shown. Nobody is notified; the writer sees your reason with their review."],
+])("a decider %ss a held review with a reason, and the queue is read again", async (decision, words) => {
+  withHeld();
+  api.post.mockResolvedValue({ data: { ...waiting(), status: decision === "publish" ? "published" : "rejected" } });
+  show();
+  const detail = await openHeld();
+  expect(detail).toHaveTextContent("Came out at 2am");
+  const save = screen.getByTestId("admin-directory-held-save");
+  expect(save).toBeDisabled();
+  fireEvent.click(screen.getByTestId(`admin-directory-held-${decision}`));
+  expect(save).toBeDisabled();                                   // a reason is required for either
+  fill("Reason (kept with the decision; the writer sees it)", "   ");
+  expect(save).toBeDisabled();
+  fill("Reason (kept with the decision; the writer sees it)", "  Meets the review rules  ");
+  answers[QUEUE] = { data: { items: [version()], held_reviews: [] } };
+  fireEvent.click(save);
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(HELD_DECISION, { decision, reason: "Meets the review rules" }, mockConfig));
+  expect(await screen.findByTestId("admin-directory-held-empty")).toBeInTheDocument();
+  expect(toast.success).toHaveBeenCalledWith(words);
+  expect(queueReads()).toBe(2);
+});
+
+test("a review left before the rule offers only Reject, and says why", async () => {
+  withHeld([waiting({ checked: false, basis: undefined })]);
+  show();
+  await openHeld();
+  expect(screen.getByTestId("admin-directory-held-unchecked-plr_7")).toHaveTextContent(
+    "Left before a review needed a completed visit or a paid invoice, so it can't be published. You can reject it.");
+  expect(screen.queryByTestId("admin-directory-held-publish")).toBeNull();
+  expect(screen.getByTestId("admin-directory-held-reject")).toBeInTheDocument();
+  expect(screen.getByTestId("admin-directory-held-row-plr_7")).not.toHaveTextContent(/after a/);
+});
+
+test("a support admin reads held reviews and their authors, and is offered no decision", async () => {
+  mockUser = { id: "support-1", platform_role: "support_admin" };
+  withHeld();
+  show();
+  await openHeld();
+  expect(screen.getByTestId("admin-directory-held-row-plr_7")).toHaveTextContent("Written by Robin Owner");
+  expect(screen.queryByTestId("admin-directory-held-form-plr_7")).toBeNull();
+});
+
+test("a decision that needs step-up says so, keeps what was typed, and reads nothing again", async () => {
+  withHeld();
+  api.post.mockRejectedValue(stepUp);
+  show();
+  await openHeld();
+  fireEvent.click(screen.getByTestId("admin-directory-held-publish"));
+  fill("Reason (kept with the decision; the writer sees it)", "Fine");
+  fireEvent.click(screen.getByTestId("admin-directory-held-save"));
+  expect(await screen.findByTestId("admin-directory-held-notice")).toHaveTextContent(
+    "Enter your authenticator code in the box that opened, then press Save again. Nothing was saved yet.");
+  expect(screen.getByLabelText("Reason (kept with the decision; the writer sees it)")).toHaveValue("Fine");
+  expect(queueReads()).toBe(1);
+});
+
+test.each([
+  [{ status: 409, data: { detail: "Only a held review is decided." } }, "Only a held review is decided. The queue was read again."],
+  [{ status: 409, data: { detail: "This review was left before a review needed a completed visit or a paid invoice, so it can't be published." } },
+    "This review was left before a review needed a completed visit or a paid invoice, so it can't be published. The queue was read again."],
+  [{ status: 404, data: { detail: "Review not found." } }, "Review not found. The queue was read again."],
+])("a decision on a review that changed reads the queue again and says so (%#)", async (response, words) => {
+  withHeld();
+  api.post.mockRejectedValue({ response });
+  show();
+  await openHeld();
+  fireEvent.click(screen.getByTestId("admin-directory-held-reject"));
+  fill("Reason (kept with the decision; the writer sees it)", "No");
+  fireEvent.click(screen.getByTestId("admin-directory-held-save"));
+  expect(await screen.findByTestId("admin-directory-held-notice")).toHaveTextContent(words);
+  expect(queueReads()).toBe(2);
+});
+
+test.each([
+  ["A reviewer does not decide reviews of their own listing."],
+  ["A reviewer does not decide their own review."],
+  ["Platform role required: platform_admin, super_admin"],
+])("a refused decision shows the server's words: %s", async (detail) => {
+  withHeld();
+  api.post.mockRejectedValue({ response: { status: 403, data: { detail } } });
+  show();
+  await openHeld();
+  fireEvent.click(screen.getByTestId("admin-directory-held-reject"));
+  fill("Reason (kept with the decision; the writer sees it)", "No");
+  fireEvent.click(screen.getByTestId("admin-directory-held-save"));
+  expect(await screen.findByTestId("admin-directory-held-notice")).toHaveTextContent(detail);
+  expect(queueReads()).toBe(1);
+});
+
+test("a decision meeting the reviews switch turned off takes held reviews away and says so", async () => {
+  withHeld();
+  api.post.mockRejectedValue(off);
+  show();
+  await openHeld();
+  fireEvent.click(screen.getByTestId("admin-directory-held-reject"));
+  fill("Reason (kept with the decision; the writer sees it)", "No");
+  answers[QUEUE] = { data: { items: [version()] } };
+  fireEvent.click(screen.getByTestId("admin-directory-held-save"));
+  await waitFor(() => expect(screen.queryByTestId("admin-directory-held")).toBeNull());
+  expect(toast.error).toHaveBeenCalledWith("Reviews aren't switched on in this environment. Nothing was saved.");
+  expect(screen.getByTestId("admin-directory-row-plv_3")).toBeInTheDocument();
+  expect(screen.queryByTestId("admin-directory-off")).toBeNull();
+});
+
+test("a decision meeting the directory switched off says the directory is off", async () => {
+  withHeld();
+  api.post.mockRejectedValue(off);
+  show();
+  await openHeld();
+  fireEvent.click(screen.getByTestId("admin-directory-held-reject"));
+  fill("Reason (kept with the decision; the writer sees it)", "No");
+  answers[QUEUE] = off;
+  fireEvent.click(screen.getByTestId("admin-directory-held-save"));
+  expect(await screen.findByTestId("admin-directory-off")).toHaveTextContent("The provider directory is switched off in this environment.");
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+test("a double tap saves one held-review decision", async () => {
+  withHeld();
+  let finish;
+  api.post.mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
+  show();
+  await openHeld();
+  fireEvent.click(screen.getByTestId("admin-directory-held-publish"));
+  fill("Reason (kept with the decision; the writer sees it)", "Fine");
+  fireEvent.click(screen.getByTestId("admin-directory-held-save"));
+  fireEvent.click(screen.getByTestId("admin-directory-held-save"));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId("admin-directory-held-save")).toHaveTextContent("Saving...");
+  await act(async () => finish({ data: waiting({ status: "published" }) }));
 });
 
 test("a later queue read that fails says so and keeps the section", async () => {

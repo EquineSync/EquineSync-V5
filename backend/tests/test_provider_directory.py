@@ -48,6 +48,17 @@ def seed(db):
     return db
 
 
+def may_review(db, uid=OWNER, provider=VET, horse="pd-horse"):
+    """FF-27-R005: an adult owner whose horse the provider has completed a visit with may review the provider. The
+    visit is as core/provider_visits.py writes one once a result is recorded: still ``planned``, its result versioned."""
+    db.users.update_one({"id": uid}, {"$set": {"minor_status": "adult"}})
+    db.horses.insert_one({"id": horse, "barn_id": BARN, "name": "Dobbin", "owner_id": uid})
+    db.provider_visits.insert_one({
+        "id": f"pv-{horse}-{provider}", "provider_user_id": provider, "barn_id": BARN, "horse_ids": [horse],
+        "status": "planned", "created_at": "2026-12-01T09:00:00+00:00",
+        "results": [{"horse_id": horse, "outcome": "completed", "version": 1, "recorded_at": "2026-12-01T11:00:00+00:00"}]})
+
+
 def fields(name="Bluegrass Equine Vet", phone_public=False, states=("KY", "TN"), states_public=True):
     return {"display_name": {"value": name, "public": True},
             "bio": {"value": "Ambulatory equine practice", "public": True},
@@ -216,17 +227,19 @@ def test_reviews_are_held_and_never_shown(client, isolated_app_database, enabled
     url = f"/api/directory/providers/{lid}/reviews"
     for bad in ({"rating": 0}, {"rating": 6}, {"rating": True}):
         assert client.post(url, headers=h(OWNER), json=bad).status_code == 422
+    assert client.post(url, headers=h(OWNER), json={"rating": 5}).status_code == 403   # FF-27-R005: no visit, no invoice
+    may_review(db)
     first = client.post(url, headers=h(OWNER), json={"rating": 5, "text": "Came out at 2am"}).json()
     assert first["status"] == "held"
-    second = client.post(url, headers=h(OWNER), json={"rating": 4, "text": "Edited"}).json()
-    assert second["supersedes"] == first["id"]
+    again = client.post(url, headers=h(OWNER), json={"rating": 4, "text": "Edited"})
+    assert again.status_code == 409                                    # FF-27-R005: one review per person per listing
     assert client.post(url, headers=h(VET), json={"rating": 5}).status_code == 403          # not their own
     assert "rating" not in str(search(client).json()) and "Came out" not in str(search(client).json())
     assert "reviews" not in client.get("/api/service-provider/directory/listing", headers=h(VET)).json()
     held = client.get(f"/api/admin/provider-directory/listings/{lid}/reviews", headers=h(ADMIN)).json()["items"]
-    assert [r["rating"] for r in held] == [4, 5]
-    assert db.provider_listing_reviews.find_one({"id": first["id"]})["superseded_by"] == second["id"]
-    assert len(client.get("/api/directory/reviews/mine", headers=h(OWNER)).json()["items"]) == 2
+    assert [r["rating"] for r in held] == [5]
+    assert client.get(url, headers=h(OWNER)).json()["items"] == []     # held: nothing published
+    assert len(client.get("/api/directory/reviews/mine", headers=h(OWNER)).json()["items"]) == 1
 
 
 @pytest.mark.parametrize("bad", [
@@ -371,6 +384,10 @@ def test_reviews_have_their_own_switch(client, isolated_app_database, enabled, s
                        json={"rating": 5}).status_code == 404
     assert client.get("/api/directory/reviews/mine", headers=h(OWNER)).status_code == 404
     assert client.get(f"/api/admin/provider-directory/listings/{lid}/reviews", headers=h(ADMIN)).status_code == 404
+    assert client.get(f"/api/directory/providers/{lid}/reviews", headers=h(OWNER)).status_code == 404
+    assert client.post("/api/admin/provider-directory/reviews/plr_any/decision", headers=h(ADMIN),
+                       json={"decision": "publish", "reason": "x"}).status_code == 404
+    assert "held_reviews" not in client.get("/api/admin/provider-directory/queue", headers=h(ADMIN)).json()
 
 
 def test_paging_survives_a_pipe_and_breaks_ties_by_id(client, isolated_app_database, enabled, step_ups):
@@ -481,13 +498,15 @@ def test_the_admin_routes_are_named_outside_p01e_and_step_up_before_any_read():
     for method, path in (("GET", base + "/queue"), ("POST", base + "/versions/{version_id}/decision"),
                          ("POST", base + "/listings/{listing_id}/restrict"),
                          ("POST", base + "/listings/{listing_id}/lift"),
-                         ("GET", base + "/listings/{listing_id}/reviews")):
+                         ("GET", base + "/listings/{listing_id}/reviews"),
+                         ("POST", base + "/reviews/{review_id}/decision")):
         assert audit_policy.classify(method, path) == "outside_p01e", (method, path)
     src = inspect.getsource(routes.build_router)
     helper = src[src.index("def _reviewer("):src.index("async def _audit(")]
     assert "privileged_session.enforce_step_up(user)" in helper
     for start, end in (("async def decision(", "async def restrict("), ("async def restrict(", "async def lift("),
-                       ("async def lift(", "async def held_reviews(")):
+                       ("async def lift(", "async def held_reviews("),
+                       ("async def review_decision(", "return router")):
         body = src[src.index(start):src.index(end)]
         assert body.index("_reviewer(user, step_up=True)") < body.index("await "), start
 

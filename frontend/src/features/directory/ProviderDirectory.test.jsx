@@ -1,6 +1,6 @@
-// FF-27-R004, R005: the directory search page and held reviews, against the shapes GET /directory/providers,
-// POST /directory/providers/{id}/reviews and GET /directory/reviews/mine return (core/provider_directory.py
-// search(), leave_review(), my_reviews()). Refusal texts are the server's own.
+// FF-27-R004, R005: the directory search page and its reviews, against the shapes GET /directory/providers,
+// POST and GET /directory/providers/{id}/reviews and GET /directory/reviews/mine return (core/provider_directory.py
+// search(), leave_review(), published_reviews(), my_reviews()). Refusal texts are the server's own.
 import React from "react";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -31,9 +31,11 @@ const ORDERING = {
 const item = (over = {}) => ({ listing_id: "pls_a", category: "vet", display_name: "Avery Equine Vet", ...over });
 const page = (items, over = {}) => ({ data: { items, ordering: ORDERING, filters: { category: null, state: null }, next: null, ...over } });
 const off = { response: { status: 404, data: { detail: "Not found" } } };
-const held = (over = {}) => ({ id: "plr_1", listing_id: "pls_a", author_user_id: "u1", rating: 4, text: "Careful with a nervous mare.",
-  status: "held", superseded_by: null, supersedes: null, created_at: "2026-12-06T10:00:00+00:00",
-  note: "Held: review eligibility, moderation and publication rules are the founder's to set.", ...over });
+// The writer's own review as my_reviews() returns it: the last decision and its reason, never which admin made it.
+const held = (over = {}) => ({ id: "plr_1", listing_id: "pls_a", provider_user_id: "p1", author_user_id: "u1", rating: 4,
+  text: "Careful with a nervous mare.", status: "held", created_at: "2026-12-06T10:00:00+00:00", decision: null, ...over });
+const PUBLISHED = `${SEARCH}/pls_a/reviews`;
+const RULES = "You can review a provider once they've completed a visit with one of your horses, or once you've paid one of their invoices. Your review is held until a platform admin publishes it.";
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const show = () => render(<MemoryRouter><ProviderDirectory /></MemoryRouter>);
 let answers;
@@ -86,7 +88,9 @@ test("with the directory on and reviews off, search shows and nothing about revi
   await settle();
   expect(screen.queryByTestId("directory-review-open-pls_a")).toBeNull();
   expect(screen.queryByTestId("directory-my-reviews")).toBeNull();
-  expect(screen.getByTestId("provider-directory-page")).not.toHaveTextContent(/leave a review|your reviews|held|rating/i);
+  expect(screen.queryByTestId("directory-published-pls_a")).toBeNull();
+  expect(screen.getByTestId("provider-directory-page")).not.toHaveTextContent(/leave a review|your reviews|read reviews|published reviews|held|rating/i);
+  expect(api.get.mock.calls.filter(([url]) => url === PUBLISHED)).toHaveLength(0);
 });
 
 test("an answer for someone who has since changed is dropped", async () => {
@@ -293,16 +297,17 @@ test("a platform role or primary barn change also reads afresh; the same person 
   await waitFor(() => expect(searches()).toHaveLength(2));
 });
 
-// --- R005: held reviews, shown only where the reviews route answers; never published, no score.
+// --- R005: reviews, shown only where the reviews route answers. Each is held until a platform admin publishes it.
 test("with reviews on, a review is left with the body the route takes and the author's list reads again", async () => {
   answers[MINE] = { data: { items: [] } };
   api.post.mockResolvedValue({ data: held() });
   show();
   expect(await screen.findByTestId("directory-my-reviews-empty")).toHaveTextContent("You have not left a review.");
-  expect(screen.getByTestId("directory-my-reviews")).toHaveTextContent("Reviews are not published, and no ratings or averages are shown in search.");
+  expect(screen.getByTestId("directory-my-reviews")).toHaveTextContent("No ratings or averages are shown in search. Each review is held until a platform admin publishes it.");
   fireEvent.click(screen.getByTestId("directory-review-open-pls_a"));
   const form = screen.getByTestId("directory-review-form-pls_a");
-  expect(form).toHaveTextContent("Reviews are not published. Yours is held: it is not shown in search or to the provider");
+  expect(form).toHaveTextContent(RULES);
+  expect(form).toHaveTextContent("Once published it shows your rating, your words and the month you wrote it, never your name or your horse.");
   expect(screen.getByTestId("directory-review-send-pls_a")).toBeDisabled();   // a rating is required
   fireEvent.change(within(form).getByLabelText("Rating, 1 to 5"), { target: { value: "4" } });
   fireEvent.change(within(form).getByLabelText("What you want to say (optional)"), { target: { value: "  Careful with a nervous mare.  " } });
@@ -311,10 +316,13 @@ test("with reviews on, a review is left with the body the route takes and the au
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${SEARCH}/pls_a/reviews`, { rating: 4, text: "Careful with a nervous mare." }, mockConfig));
   const mine = await screen.findByTestId("directory-my-review-plr_1");
   expect(mine).toHaveTextContent("Avery Equine Vet");
-  expect(mine).toHaveTextContent("Held: not published");
+  expect(mine).toHaveTextContent("Waiting to be published");
   expect(mine).toHaveTextContent("Your rating: 4 out of 5 · date:2026-12-06T10:00:00+00:00");
-  expect(toast.success).toHaveBeenCalledWith("Review saved and held. Reviews are not published.");
+  expect(toast.success).toHaveBeenCalledWith("Review sent. It shows on the listing once a platform admin publishes it.");
   expect(screen.queryByTestId("directory-review-form-pls_a")).toBeNull();
+  // One review per person per listing: once yours is there, the button goes and a sentence says why.
+  expect(screen.queryByTestId("directory-review-open-pls_a")).toBeNull();
+  expect(screen.getByTestId("directory-reviewed-pls_a")).toHaveTextContent("You've reviewed this provider.");
 });
 
 test("an empty comment is sent as none", async () => {
@@ -328,25 +336,136 @@ test("an empty comment is sent as none", async () => {
   await waitFor(() => expect(api.post.mock.calls[0][1]).toEqual({ rating: 5, text: null }));
 });
 
-test("the author's reviews show each status in words, superseded ones too, and no score", async () => {
+test("the author's reviews show each status in words, a rejected one with its reason, and no score", async () => {
   answers[MINE] = { data: { items: [
-    held({ id: "plr_2", supersedes: "plr_1", text: null, rating: 2, listing_id: "pls_gone" }),
-    held({ id: "plr_1", superseded_by: "plr_2" }),
+    held({ id: "plr_3", listing_id: "pls_c", status: "rejected", decision: { decision: "reject", reason: "Names a member of staff", at: "2026-12-08T10:00:00+00:00" } }),
+    held({ id: "plr_2", text: null, rating: 2, listing_id: "pls_gone", status: "published", decision: { decision: "publish", reason: "Meets the rules", at: "x" } }),
+    held({ id: "plr_1", listing_id: "pls_b" }),
+    // A review from before FF-27-R005 may read superseded beside held.
+    held({ id: "plr_0", listing_id: "pls_b", superseded_by: "plr_1", supersedes: null }),
   ] } };
   show();
-  const newer = await screen.findByTestId("directory-my-review-plr_2");
-  expect(newer).toHaveTextContent("A provider listing");
-  expect(newer).toHaveTextContent("No written comment.");
-  expect(newer).toHaveTextContent("Held: not published");
-  expect(screen.getByTestId("directory-my-review-plr_1")).toHaveTextContent("Superseded by your later review of this listing.");
+  const rejected = await screen.findByTestId("directory-my-review-plr_3");
+  expect(rejected).toHaveTextContent("Not published");
+  expect(screen.getByTestId("directory-my-review-reason-plr_3")).toHaveTextContent("Why it wasn't published: Names a member of staff");
+  const published = screen.getByTestId("directory-my-review-plr_2");
+  expect(published).toHaveTextContent("A provider listing");
+  expect(published).toHaveTextContent("No written comment.");
+  expect(published).toHaveTextContent("Published");
+  expect(published).not.toHaveTextContent("Meets the rules");             // a publish reason is the admins' record
+  expect(screen.getByTestId("directory-my-review-plr_1")).toHaveTextContent("Waiting to be published");
+  expect(screen.getByTestId("directory-my-review-plr_0")).toHaveTextContent("Superseded by your later review of this listing.");
   expect(screen.getByTestId("provider-directory-page")).not.toHaveTextContent(/★|☆|average rating|score/i);
   expect(screen.getByTestId("provider-directory-page")).not.toHaveTextContent("founder");
+});
+
+test.each([
+  ["a status the page doesn't know", held({ status: "appealed" }), "appealed"],   // labelOf: its own word
+  ["a rejection with no reason", held({ status: "rejected", decision: { decision: "reject", reason: "  " } }), "Not published"],
+])("%s still reads in words, and nothing half-shown", async (_name, row, words) => {
+  answers[MINE] = { data: { items: [row] } };
+  show();
+  expect(await screen.findByTestId("directory-my-review-plr_1")).toHaveTextContent(words);
+  expect(screen.queryByTestId("directory-my-review-reason-plr_1")).toBeNull();
+});
+
+// --- R005: a listing's published reviews, read only when asked.
+test("Read Reviews shows each published review's rating, words and month, and nothing about who wrote it", async () => {
+  answers[MINE] = { data: { items: [] } };
+  answers[PUBLISHED] = { data: { items: [
+    { rating: 5, text: "Came out at 2am", month: "2026-12" },
+    { rating: 3, text: null, month: "2026-13" },            // a month that isn't one is left out
+    { rating: 6, text: "Off the scale", month: "2026-11" },  // not this route's shape: left out
+    { rating: 4, text: "  ", month: null },
+  ] } };
+  show();
+  await screen.findByTestId("directory-my-reviews");
+  expect(api.get.mock.calls.filter(([url]) => url === PUBLISHED)).toHaveLength(0);   // not read until asked
+  fireEvent.click(screen.getByTestId("directory-published-read-pls_a"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(PUBLISHED, mockConfig));
+  const list = await screen.findByText("Published Reviews");
+  const shown = list.closest("[data-testid='directory-published-pls_a']");
+  expect(within(shown).getByTestId("directory-published-pls_a-0")).toHaveTextContent("Rated 5 out of 5 · December 2026Came out at 2am");
+  expect(within(shown).getByTestId("directory-published-pls_a-1")).toHaveTextContent("Rated 3 out of 5No written comment.");
+  expect(within(shown).getByTestId("directory-published-pls_a-2")).toHaveTextContent("Rated 4 out of 5No written comment.");
+  expect(within(shown).queryByTestId("directory-published-pls_a-3")).toBeNull();
+  expect(shown).not.toHaveTextContent("Off the scale");
+  expect(shown).not.toHaveTextContent(/u1|plr_|by /);
+});
+
+test("a listing with no published review says so", async () => {
+  answers[MINE] = { data: { items: [] } };
+  answers[PUBLISHED] = { data: { items: [] } };
+  show();
+  fireEvent.click(await screen.findByTestId("directory-published-read-pls_a"));
+  expect(await screen.findByText("No published reviews yet.")).toBeInTheDocument();
+});
+
+test("published reviews that fail to load say so, and Try Again reads them again", async () => {
+  answers[MINE] = { data: { items: [] } };
+  answers[PUBLISHED] = { response: { status: 500, data: {} } };
+  show();
+  fireEvent.click(await screen.findByTestId("directory-published-read-pls_a"));
+  expect(await screen.findByText("The reviews could not be loaded.")).toBeInTheDocument();
+  answers[PUBLISHED] = { data: { items: [{ rating: 4, text: "Kind", month: "2026-12" }] } };
+  fireEvent.click(screen.getByTestId("directory-published-read-pls_a"));
+  expect(await screen.findByText("Kind")).toBeInTheDocument();
+  expect(api.get.mock.calls.filter(([url]) => url === PUBLISHED)).toHaveLength(2);
+});
+
+test("a listing that search no longer shows says its reviews aren't shown either", async () => {
+  answers[MINE] = { data: { items: [] } };
+  answers[PUBLISHED] = { response: { status: 404, data: { detail: "Listing not found" } } };
+  show();
+  fireEvent.click(await screen.findByTestId("directory-published-read-pls_a"));
+  expect(await screen.findByTestId("directory-published-pls_a")).toHaveTextContent("This listing isn't shown in search now, so its reviews aren't either.");
+  expect(screen.getByTestId("directory-my-reviews")).toBeInTheDocument();   // the other review parts stay
+});
+
+test("published reviews meeting the reviews switch turned off take every review part away", async () => {
+  answers[MINE] = { data: { items: [] } };
+  answers[PUBLISHED] = off;
+  show();
+  fireEvent.click(await screen.findByTestId("directory-published-read-pls_a"));
+  await waitFor(() => expect(screen.queryByTestId("directory-my-reviews")).toBeNull());
+  expect(screen.queryByTestId("directory-published-pls_a")).toBeNull();
+  expect(screen.queryByTestId("directory-review-open-pls_a")).toBeNull();
+  expect(screen.getByTestId("directory-result-pls_a")).toBeInTheDocument();
+});
+
+test("a double tap on Read Reviews reads once", async () => {
+  answers[MINE] = { data: { items: [] } };
+  let finish;
+  answers[PUBLISHED] = () => new Promise((resolve) => { finish = resolve; });
+  show();
+  fireEvent.click(await screen.findByTestId("directory-published-read-pls_a"));
+  expect(screen.getByTestId("directory-published-pls_a")).toHaveTextContent("Loading reviews...");
+  expect(screen.queryByTestId("directory-published-read-pls_a")).toBeNull();
+  await act(async () => finish({ data: { items: [] } }));
+  expect(api.get.mock.calls.filter(([url]) => url === PUBLISHED)).toHaveLength(1);
+});
+
+test("an answer for someone who has since changed fills no published reviews", async () => {
+  answers[MINE] = { data: { items: [] } };
+  let finish;
+  answers[PUBLISHED] = () => new Promise((resolve) => { finish = resolve; });
+  show();
+  fireEvent.click(await screen.findByTestId("directory-published-read-pls_a"));
+  mockCurrent = false;
+  await act(async () => finish({ data: { items: [{ rating: 5, text: "Stale", month: "2026-12" }] } }));
+  expect(screen.queryByText("Stale")).toBeNull();
 });
 
 test.each([
   [{ status: 422, data: { detail: "rating is a whole number from 1 to 5." } }, "rating is a whole number from 1 to 5."],
   [{ status: 404, data: { detail: "Listing not found" } }, "Listing not found"],
   [{ status: 403, data: { detail: "A provider does not review their own listing." } }, "A provider does not review their own listing."],
+  // FF-27-R005: core/provider_directory.py REVIEW_NOT_ELIGIBLE, REVIEW_NOT_ADULT and REVIEW_ALREADY.
+  [{ status: 403, data: { detail: "You can review a provider once they've completed a visit with one of your horses, or once you've paid one of their invoices." } },
+    "You can review a provider once they've completed a visit with one of your horses, or once you've paid one of their invoices."],
+  [{ status: 403, data: { detail: "Only an adult account can leave a review." } }, "Only an adult account can leave a review."],
+  [{ status: 409, data: { detail: "You've already reviewed this provider. Each person leaves one review of a listing." } },
+    "You've already reviewed this provider. Each person leaves one review of a listing."],
   [{ status: 422, data: { detail: [{ loc: ["body", "text"], msg: "String should have at most 2000 characters", type: "string_too_long" }] } }, "String should have at most 2000 characters"],
   [{ status: 500, data: {} }, "The review could not be saved. Try again."],
 ])("a refused review shows the server's words and keeps what was typed (%#)", async (response, words) => {
@@ -391,7 +510,7 @@ test("cancelling a review closes the form, sends nothing, and opening it again s
 });
 
 test("a later read of your reviews that fails keeps what was shown, says so, and Try again reads it again", async () => {
-  answers[MINE] = { data: { items: [held({ id: "plr_0" })] } };
+  answers[MINE] = { data: { items: [held({ id: "plr_0", listing_id: "pls_other" })] } };
   api.post.mockResolvedValue({ data: held() });
   show();
   await screen.findByTestId("directory-my-review-plr_0");
@@ -402,7 +521,7 @@ test("a later read of your reviews that fails keeps what was shown, says so, and
   const failed = await screen.findByTestId("directory-my-reviews-failed");
   expect(failed).toHaveTextContent("Your reviews could not be loaded.");
   expect(screen.getByTestId("directory-my-review-plr_0")).toBeInTheDocument();
-  answers[MINE] = { data: { items: [held(), held({ id: "plr_0" })] } };
+  answers[MINE] = { data: { items: [held(), held({ id: "plr_0", listing_id: "pls_other" })] } };
   fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
   expect(await screen.findByTestId("directory-my-review-plr_1")).toBeInTheDocument();
   expect(screen.queryByTestId("directory-my-reviews-failed")).toBeNull();
@@ -445,8 +564,11 @@ test("a foreign answer from the reviews route shows no review part", async () =>
 });
 
 test("nothing on the page promises that anyone is told", async () => {
-  answers[MINE] = { data: { items: [held()] } };
+  answers[MINE] = { data: { items: [held({ listing_id: "pls_other" })] } };
+  answers[PUBLISHED] = { data: { items: [] } };
   show();
   fireEvent.click(await screen.findByTestId("directory-review-open-pls_a"));
+  fireEvent.click(screen.getByTestId("directory-published-read-pls_a"));
+  await screen.findByText("No published reviews yet.");
   expect(screen.getByTestId("provider-directory-page")).not.toHaveTextContent(/notif|we.ll let|will be told|emailed|published once/i);
 });

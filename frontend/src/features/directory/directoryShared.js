@@ -26,8 +26,24 @@ export const VERSION_STATUS = {
   superseded: ["neutral", "Replaced by a later version"],
   withdrawn: ["neutral", "Withdrawn"],
 };
-// Review status: the server only ever writes `held`; nothing publishes a review.
-export const REVIEW_STATUS = { held: ["neutral", "Held: not published"] };
+// Review status (FF-27-R005, core: held | published | rejected): each review is held until a platform admin publishes or
+// rejects it. A review from before then may still read superseded beside held.
+export const REVIEW_STATUS = {
+  held: ["neutral", "Waiting to be published"],
+  published: ["success", "Published"],
+  rejected: ["critical", "Not published"],
+};
+// Why the server let a review be sent (core review_basis), for the admins who decide it.
+export const REVIEW_BASIS = { completed_visit: "after a completed visit", paid_invoice: "after a paid invoice" };
+
+// A published review's month as words: "2026-12" reads "December 2026"; anything else is left out.
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+  "November", "December"];
+export const monthWords = (month) => {
+  const match = typeof month === "string" ? /^(\d{4})-(\d{2})$/.exec(month) : null;
+  const index = match ? Number(match[2]) - 1 : -1;
+  return index >= 0 && index < 12 ? `${MONTHS[index]} ${match[1]}` : null;
+};
 
 // The allowlisted listing fields (core _fields: TEXT_FIELDS and LIST_FIELDS), in the order they are shown.
 export const FIELDS = [

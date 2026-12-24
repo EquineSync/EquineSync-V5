@@ -351,7 +351,8 @@ def test_a_receipt_read_shows_its_audit_repair_and_only_a_billing_role_s_read_wr
 # the 22 Oct matrix. Each leaves this list when its row is added. A route that isn't here must have a row. The
 # credential reopen (super admin only) came with #1706 after the list was made and was the 35th until #1711 gave it
 # its row. The rider route of the birthdate corrections came with #1512, is the 35th, and gets its row together with
-# the account route.
+# the account route. The directory's review decision (FF-27-R005, 24 Dec 2026) is the 36th: like the directory's
+# other decisions, its D-03 step-up entry awaits a Founder classification.
 UNMATRIXED = frozenset({
     "GET /api/admin/break-glass/grants", "POST /api/admin/break-glass/grants",
     "POST /api/admin/break-glass/grants/{grant_id}/close", "POST /api/admin/break-glass/grants/{grant_id}/review",
@@ -367,6 +368,7 @@ UNMATRIXED = frozenset({
     "POST /api/admin/provider-directory/listings/{listing_id}/lift",
     "POST /api/admin/provider-directory/listings/{listing_id}/restrict",
     "POST /api/admin/provider-directory/versions/{version_id}/decision",
+    "POST /api/admin/provider-directory/reviews/{review_id}/decision",
     "POST /api/admin/provider-dormancy/run", "POST /api/admin/provider-successions/run", "POST /api/admin/referrals/run",
     "GET /api/admin/retention/recovery/proposals", "POST /api/admin/retention/recovery/backups",
     "POST /api/admin/retention/recovery/proposals", "POST /api/admin/retention/recovery/proposals/{proposal_id}/revalidate",
@@ -390,7 +392,7 @@ def test_every_platform_route_the_app_serves_has_one_matrix_row_or_is_in_the_kno
     assert len(keys) == len(set(keys)), sorted({k for k in keys if keys.count(k) > 1})  # one row each
     served = {f"{m} {route.path}" for route in app.routes for m in (getattr(route, "methods", None) or ())
               if m not in ("HEAD", "OPTIONS") and _platform_route(route.path)}
-    assert len(UNMATRIXED) == 35
+    assert len(UNMATRIXED) == 36
     assert not (UNMATRIXED & set(rows)), sorted(UNMATRIXED & set(rows))  # a route with a row leaves the backlog
     assert UNMATRIXED <= served, sorted(UNMATRIXED - served)  # a route that's gone leaves it too
     without = served - set(rows) - UNMATRIXED

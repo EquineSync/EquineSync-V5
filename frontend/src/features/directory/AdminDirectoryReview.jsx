@@ -6,8 +6,10 @@
  * read the queue and a listing's held reviews; only super_admin and platform_admin publish, reject, restrict and
  * lift, never on their own listing, and each of those needs a fresh step-up (AdminLayout opens the code box and the
  * reviewer sends again, so this keeps what was typed). Every route answers 404 while PROVIDER_FEATURES omits
- * `directory`, and the section stays away until the queue has answered; held reviews show only once a reviews route
- * has answered (they also need `directory_reviews`). No route notifies anyone.
+ * `directory`, and the section stays away until the queue has answered; reviews show only once a reviews route has
+ * answered (they also need `directory_reviews`). Held reviews come with the queue while reviews are on (FF-27-R005):
+ * only these admins see who wrote one, and a decider publishes or rejects each with a reason, never on their own
+ * listing or their own review. No route notifies anyone.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -15,7 +17,7 @@ import { activeBarn, api, fmtDate } from "../../lib/api";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
-import { ADMIN, CATEGORY_LABEL, FIELDS, LISTING_STATE, MY_REVIEWS, REVIEW_STATUS, VERSION_STATUS, identityKey, labelOf, refusal, switchedOff, valueWords } from "./directoryShared";
+import { ADMIN, CATEGORY_LABEL, FIELDS, LISTING_STATE, MY_REVIEWS, REVIEW_BASIS, REVIEW_STATUS, VERSION_STATUS, identityKey, labelOf, refusal, switchedOff, valueWords } from "./directoryShared";
 
 // core/provider_directory.py DECIDER_ROLES (founder Q24-1, 15 Nov 2026: "platform only").
 const DECIDER_ROLES = ["super_admin", "platform_admin"];
@@ -76,12 +78,17 @@ function DirectoryReview() {
   const [toolNotice, setToolNotice] = useState(null);
   const [result, setResult] = useState(null);
   const [reviews, setReviews] = useState(null);
+  const [held, setHeld] = useState(null);         // held reviews from the queue's answer; null while reviews are off
+  const [heldOpen, setHeldOpen] = useState(null);
+  const [heldDecision, setHeldDecision] = useState(EMPTY_DECISION);
+  const [heldNotice, setHeldNotice] = useState(null);
   const [working, setWorking] = useState(null);
   const loaded = useRef(false);   // the section shows only after the queue has answered once
   const busy = useRef(false);     // one write at a time, even between two taps in the same frame
   const reads = useRef(0);        // the queue's reads, counted as they are sent: only the latest one sent is heard
   const { capture, requestConfig } = useOperationalContext(() => {
     setItems(null); setAvailable(false); setOff(null); setReviewsOn(false); loaded.current = false; busy.current = false; setWorking(null);
+    setHeld(null);
   });
 
   // Once the section has shown, a switch turned off is said in words, not left as a section that vanished.
@@ -101,6 +108,7 @@ function DirectoryReview() {
       if (!Array.isArray(data?.items)) { if (loaded.current) setFailed(true); return null; }   // not this route's answer
       loaded.current = true;
       setItems(data.items); setAvailable(true); setFailed(false);
+      setHeld(Array.isArray(data.held_reviews) ? data.held_reviews.filter((row) => row && typeof row === "object" && row.id) : null);
       return "ok";
     } catch (error) {
       if (!latest()) return null;
@@ -174,6 +182,50 @@ function DirectoryReview() {
     }
   };
 
+  const chooseHeld = (row) => {
+    if (busy.current) return;
+    setHeldOpen(heldOpen === row.id ? null : row.id); setHeldDecision(EMPTY_DECISION); setHeldNotice(null);
+  };
+
+  const decideHeld = async (event, row) => {
+    event.preventDefault();
+    if (busy.current || !heldDecision.decision || !heldDecision.reason.trim()) return;
+    const current = capture();
+    busy.current = true; setWorking("held"); setHeldNotice(null);
+    try {
+      await api.post(`${ADMIN}/reviews/${encodeURIComponent(row.id)}/decision`, { decision: heldDecision.decision, reason: heldDecision.reason.trim() }, requestConfig);
+      if (!current()) return;
+      toast.success(heldDecision.decision === "publish"
+        ? "Published: the listing shows this review's rating, words and month. Nobody is notified."
+        : "Rejected: the review isn't shown. Nobody is notified; the writer sees your reason with their review.");
+      setHeldDecision(EMPTY_DECISION); setHeldOpen(null);
+      await load();
+    } catch (error) {
+      if (!current()) return;
+      const status = error?.response?.status;
+      if (privilegedSessionCode(error) === "step_up_required") {
+        setHeldNotice(STEP_UP("Save"));
+      } else if (switchedOff(error)) {
+        // Either switch answers this way: the queue says which. With the directory on, only reviews are off, and the
+        // queue's answer then carries no held reviews, so their block goes and the words show in a toast.
+        if (await load() !== "off" && current()) {
+          setReviewsOn(false); setHeldOpen(null);
+          toast.error("Reviews aren't switched on in this environment. Nothing was saved.");
+        }
+      } else if (status === 409 || status === 404) {
+        // Decided already, or gone: the queue is read again, and what was typed stays while the review is still held.
+        const words = refusal(error, "This review changed.");
+        await load();
+        if (!current()) return;
+        setHeldNotice({ words, reread: "decision" });
+      } else {
+        setHeldNotice(refusal(error, "The decision could not be saved."));
+      }
+    } finally {
+      if (current()) { busy.current = false; setWorking(null); }
+    }
+  };
+
   const target = listingId.trim();
   const pickTool = (action) => { if (busy.current) return; setTool({ ...EMPTY_TOOL, action }); setToolNotice(null); };
 
@@ -223,7 +275,7 @@ function DirectoryReview() {
     try {
       const { data } = await api.get(`${ADMIN}/listings/${encodeURIComponent(target)}/reviews`, requestConfig);
       if (!current()) return;
-      if (!Array.isArray(data?.items)) { setToolNotice("The held reviews could not be read."); return; }
+      if (!Array.isArray(data?.items)) { setToolNotice("The reviews could not be read."); return; }
       setReviews({ listingId: target, items: data.items });
     } catch (error) {
       if (!current()) return;
@@ -231,10 +283,10 @@ function DirectoryReview() {
         // Either switch answers this way: the queue says which. With the directory on, only held reviews are off.
         if (await load() !== "off" && current()) {
           setReviewsOn(false);
-          setToolNotice("Held reviews aren't switched on in this environment.");
+          setToolNotice("Reviews aren't switched on in this environment.");
         }
       } else {
-        setToolNotice(refusal(error, "The held reviews could not be read."));
+        setToolNotice(refusal(error, "The reviews could not be read."));
       }
     } finally {
       if (current()) { busy.current = false; setWorking(null); }
@@ -264,7 +316,7 @@ function DirectoryReview() {
         </p>
         {!decides && (
           <p className={`${NOTE} mt-2`} data-testid="admin-directory-read-only">
-            You can read the queue{reviewsOn ? " and held reviews" : ""}. Only a platform admin or a super admin publishes, rejects, restricts or lifts, and never on their own listing.
+            You can read the queue{reviewsOn ? " and reviews" : ""}. Only a platform admin or a super admin publishes, rejects, restricts or lifts, and never on their own listing{reviewsOn ? " or their own review" : ""}.
           </p>
         )}
       </div>
@@ -334,6 +386,62 @@ function DirectoryReview() {
       {/* Outside the row: a refused decision re-reads the queue, and the version it answered may have left it. */}
       {decisionNotice && <p className="mb-6 text-sm text-equinesync-graphite" role="status" data-testid="admin-directory-decision-notice">{noticeWords(decisionNotice, failed)}</p>}
 
+      {held && (
+        <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 space-y-3 mb-6" data-testid="admin-directory-held">
+          <h3 className="text-[15px] text-equinesync-graphite font-medium">Held Reviews</h3>
+          <p className={NOTE}>
+            Reviews waiting for a decision, oldest first. Each was checked against a completed visit or a paid invoice when it
+            was sent. Publishing shows its rating, its words and the month on the listing, never the writer's name or horse;
+            rejecting shows nothing, and the writer sees your reason. Only moderators see who wrote a review. Nobody is notified.
+          </p>
+          {held.length === 0 && <p className={NOTE} data-testid="admin-directory-held-empty">No review is waiting for a decision.</p>}
+          {held.map((row) => (
+            <div key={row.id} className="rounded-lg border border-equinesync-graphite/15" data-testid={`admin-directory-held-${row.id}`}>
+              <button type="button" onClick={() => chooseHeld(row)} aria-expanded={heldOpen === row.id} data-testid={`admin-directory-held-row-${row.id}`}
+                className="w-full text-left p-3 hover:bg-equinesync-frost">
+                <span className="block text-sm text-equinesync-graphite font-medium break-words">
+                  {valueWords(row.listing_name)} · rating {row.rating} of 5{row.created_at ? ` · ${fmtDate(row.created_at)}` : ""}
+                </span>
+                <span className="block text-sm text-equinesync-graphite/75 break-all">
+                  Written by {valueWords(row.author_name)} (account {row.author_user_id}){REVIEW_BASIS[row.basis] ? `, ${REVIEW_BASIS[row.basis]}` : ""}
+                </span>
+              </button>
+              {heldOpen === row.id && (
+                <div className="p-3 bg-equinesync-frost space-y-3" data-testid={`admin-directory-held-detail-${row.id}`}>
+                  <p className="text-sm text-equinesync-graphite break-words whitespace-pre-wrap">{row.text || "No written comment."}</p>
+                  {row.checked !== true && (
+                    <p className={NOTE} data-testid={`admin-directory-held-unchecked-${row.id}`}>
+                      Left before a review needed a completed visit or a paid invoice, so it can't be published. You can reject it.
+                    </p>
+                  )}
+                  {decides && (
+                    <form onSubmit={(event) => decideHeld(event, row)} className="space-y-3 max-w-xl" data-testid={`admin-directory-held-form-${row.id}`}>
+                      <div className="flex gap-2">
+                        {[["publish", "Publish"], ["reject", "Reject"]].filter(([value]) => value === "reject" || row.checked === true).map(([value, label]) => (
+                          <button key={value} type="button" data-testid={`admin-directory-held-${value}`} disabled={Boolean(working)}
+                            onClick={() => setHeldDecision((before) => ({ ...before, decision: value }))}
+                            className={`px-3 py-1.5 rounded-lg text-sm border ${heldDecision.decision === value ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-equine-surface text-equinesync-graphite border-equinesync-graphite/20"}`}>
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <label className={LABEL}>Reason (kept with the decision; the writer sees it)
+                        <textarea className={FIELD} rows={2} maxLength={1000} value={heldDecision.reason} disabled={Boolean(working)}
+                          onChange={(event) => setHeldDecision((before) => ({ ...before, reason: event.target.value }))} />
+                      </label>
+                      <button type="submit" className={BUTTON} disabled={!heldDecision.decision || !heldDecision.reason.trim() || Boolean(working)} data-testid="admin-directory-held-save">
+                        {working === "held" ? "Saving..." : "Save"}
+                      </button>
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
+          ))}
+          {heldNotice && <p className="text-sm text-equinesync-graphite" role="status" data-testid="admin-directory-held-notice">{noticeWords(heldNotice, failed)}</p>}
+        </div>
+      )}
+
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 space-y-3" data-testid="admin-directory-listing-tools">
         <h3 className="text-[15px] text-equinesync-graphite font-medium">A listing</h3>
         <p className={NOTE} data-testid="admin-directory-where-ids">
@@ -355,7 +463,7 @@ function DirectoryReview() {
           {reviewsOn && (
             <button type="button" data-testid="admin-directory-tool-reviews" disabled={!target || Boolean(working)} onClick={readReviews}
               className="px-3 py-1.5 rounded-lg text-sm border bg-white text-equinesync-graphite border-equinesync-graphite/20 disabled:opacity-50">
-              {working === "reviews" ? "Reading..." : "Read held reviews"}
+              {working === "reviews" ? "Reading..." : "Read Reviews"}
             </button>
           )}
         </div>
@@ -402,7 +510,7 @@ function DirectoryReview() {
         )}
         {reviews && (
           <div className="space-y-2" data-testid="admin-directory-reviews">
-            <p className={NOTE}>Held reviews of listing {reviews.listingId}, newest first. They are not published: not shown in search or to the provider.</p>
+            <p className={NOTE}>Every review of listing {reviews.listingId}, newest first, with where each stands. Only a published one shows on the listing.</p>
             {reviews.items.length === 0 && <p className={NOTE} data-testid="admin-directory-reviews-empty">No reviews of this listing.</p>}
             {reviews.items.map((row) => {
               const [, words] = labelOf(REVIEW_STATUS, row.status);
