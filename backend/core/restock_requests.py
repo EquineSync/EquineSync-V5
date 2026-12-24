@@ -312,4 +312,8 @@ async def act(db, user, request_id_: str, body: Dict[str, Any]) -> Dict[str, Any
                                              "$inc": {"version": 1},
                                              "$push": {"history": {"action": "combine_undone", "by": _actor(user), "at": _now()}}})
             raise HTTPException(409, {"code": "combine_target_closed", "message": "The other request closed meanwhile. Nothing was combined."})
+    if action in ("decline", "cancel"):
+        # FF-24-R003: the requester is told, after the decision is saved; the notice never changes it or the reply.
+        from core import restock_notices
+        await restock_notices.emit_closed(db, saved, action, user)
     return _view(saved)

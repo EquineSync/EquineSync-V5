@@ -21,6 +21,7 @@ import copy
 import hmac
 import contextvars
 import hashlib
+import html
 import logging
 import inspect
 import os
@@ -592,6 +593,10 @@ def _summarize(event: dict, title: Optional[str] = None) -> str:
     if et == "message.received":
         # FF-28-R001: the subject, never the body.
         return snap.get("subject") or title
+    from core import restock_notices   # call time: harnesses stub core modules
+    if restock_notices.is_restock_event(et):
+        # FF-24-R003: the stored sentence with the reason as written.
+        return snap.get("summary") or title
     return title
 
 
@@ -623,6 +628,9 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
             if not words["full"]:
                 summary = _summarize(event, title=words["title"])
         subject = f"EquineSync · {summary}"
+        from core import restock_notices
+        # FF-24-R003: a restock notice carries a reason someone typed; in the email it reads as text.
+        shown = html.escape(summary, quote=False) if restock_notices.is_restock_event(event.get("event_type")) else summary
         body_text = f"Hi {user.get('full_name','there')},\n\n{summary}\n\n— EquineSync"
         # Use the existing render+send pipeline; fall back to plain text body.
         # mailer.send is a coroutine function; until 20 Sep 2026 this call was
@@ -633,7 +641,7 @@ async def _deliver_email(db, recipient_user_id: str, event: dict, mailer, to_ema
             subject=subject,
             html=email_look.message(
                 f"<p>Hi {user.get('full_name','there')},</p>"
-                f"<p>{summary}</p>"
+                f"<p>{shown}</p>"
                 f"<p>— {email_look.WORDMARK}</p>"
             ),
             text=body_text,
@@ -787,6 +795,11 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
         from core import message_notices
         still = set(await message_notices.current_readers(db, event))
         return sorted({str(x) for x in (event.get("recipient_user_ids") or []) if x and str(x) in still} - {actor})
+    from core import restock_notices
+    if restock_notices.is_restock_event(event.get("event_type")):
+        # FF-24-R003: the requester only, while still a member of that barn who may raise requests, never the
+        # person who made the decision.
+        return sorted(set(await restock_notices.current_recipients(db, event)) - {actor})
     if not barn_id:
         # No barn, no audience: without one the queries below would reach admins and owners of every barn.
         # The count shows whether any writer sends such events (3 Nov 2026).
@@ -879,6 +892,13 @@ async def _dispatch_event(db, event: dict, mailer):
             rules = prefs.get("inbox_rules") or {}
             inbox_ok = bool(prefs.get("inbox_enabled")) and (et not in rules or _rule_matches(rules, et, cat))
             email_ok = False
+        from core import restock_notices
+        if restock_notices.is_restock_event(et):
+            # FF-24-R003: the bell and an email, on by default (stored settings predate this event type); a
+            # person's own rule for it, if they have one, still decides, and email_enabled off means no email.
+            inbox_rules, email_rules = prefs.get("inbox_rules") or {}, prefs.get("email_rules") or {}
+            inbox_ok = bool(prefs.get("inbox_enabled")) and (et not in inbox_rules or _rule_matches(inbox_rules, et, cat))
+            email_ok = bool(prefs.get("email_enabled")) and (et not in email_rules or _rule_matches(email_rules, et, cat))
         if et == "owner_update.published":
             # FF-29-R009: the owner's cadence decides, not the category rules.
             from core import owner_update_email as oue
@@ -936,7 +956,16 @@ async def _dispatch_event(db, event: dict, mailer):
         if event.get("actor_user_id"):
             actor = await db.users.find_one({"id": event["actor_user_id"]}, {"_id": 0, "id": 1, "barn_id": 1,
                                                                              "role": 1, "minor_status": 1})
-        if event.get("event_type") == "owner_update.published":
+        from core import restock_notices
+        if restock_notices.is_restock_event(event.get("event_type")):
+            # FF-24-R003: words a manager wrote to the requester, not a schedule or system notice on the
+            # founder's allowlist, so the minor rules apply in full (a 13 to 17 requester's guardians are copied).
+            resolution = await resolve_delivery_recipients(
+                db, channel="email", recipient_user_ids=email_wanted,
+                source={"kind": "task_event", "id": event.get("id")},
+                template=restock_notices.EMAIL_TEMPLATE, actor_user=actor,
+            )
+        elif event.get("event_type") == "owner_update.published":
             # FF-29-R009: an owner update is not a schedule or system notice,
             # so it is not on the founder's allowlist: the minor rules apply in
             # full (a 13 to 17 owner's guardians are copied).
