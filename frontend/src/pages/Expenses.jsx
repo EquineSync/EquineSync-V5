@@ -205,7 +205,7 @@ function ScopedExpenses() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="expenses-add">
-              <Plus className="w-4 h-4" /> Add expense
+              <Plus className="w-4 h-4" /> Add Expense
             </button>
           </div>
         }
@@ -313,7 +313,7 @@ function ScopedExpenses() {
           <div className="font-display text-2xl text-equine-ivory mb-1">No expenses tracked</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add your first feed, bedding, labor, vet, farrier, maintenance, or show expense.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="expenses-empty-add">
-            <Plus className="w-4 h-4" /> Add first expense
+            <Plus className="w-4 h-4" /> Add First Expense
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
@@ -344,7 +344,7 @@ function ScopedExpenses() {
                     {record.review_status === "reviewed" && <StatusPill tone="success">Reviewed</StatusPill>}
                     {record.review_status === "unreviewed" && (
                       <button type="button" onClick={() => reviewRecord(record)} className="text-sm text-equine-navy hover:text-equine-deepIce" data-testid={`expense-review-${record.id}`}>
-                        Not reviewed yet · Mark reviewed
+                        Not Reviewed Yet · Mark Reviewed
                       </button>
                     )}
                     {data.receipt_url ? (
@@ -401,7 +401,7 @@ function ScopedExpenses() {
         endpoint="/feature-modules/expenses/records"
         initialValues={{ category: "feed", spent_at: new Date().toISOString().slice(0, 10) }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save expense"
+        submitLabel="Save Expense"
         testidPrefix="expenses-add"
         onCreated={load}
       />

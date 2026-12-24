@@ -19,6 +19,7 @@ import { purchaseLabel } from "./TrainerPackagesShop";
 import { describeTerms, expiryToSend, purchaseExpiry } from "../lib/packageExpiry";
 import { RefundDueSheet, refundDue } from "./TrainerRefundDue";
 import { CreditWalletList, useCreditWallets } from "./AccountCreditWallets";
+import PackageCreditHistory from "./PackageCreditHistory";
 
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
@@ -236,6 +237,7 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
                     Refunded {centsToMoney(s.refunded_amount_cents)}{s.platform_fee_retained_cents > 0 ? `; platform service fee ${centsToMoney(s.platform_fee_retained_cents)} retained` : ""}
                   </div>
                 )}
+                {purchasesCurrent && <PackageCreditHistory purchase={s} testId={`trainer-package-sale-history-${s.id}`} />}
               </div>
             ))}
           </div>

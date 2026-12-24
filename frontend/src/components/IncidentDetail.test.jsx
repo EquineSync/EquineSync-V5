@@ -232,3 +232,30 @@ test.each([["h1", true], [null, false]])("the resolution box says the horse's ow
   await screen.findByTestId("incident-resolve-text");
   expect(screen.queryByText("This horse's owner can read this.") !== null).toBe(says);
   });
+
+// Owner notices PR 2 (FF-41-R003, #1700 7904421907): staff see who was told and when, as "told", never "read".
+test("staff see which owners were told, and when", async () => {
+  useAuth.mockReturnValue({ user: { role: "groom" } });
+  api.get.mockResolvedValue({ data: detail({ horse_id: "h1", owners_told: [
+    { user_id: "u1", name: "Olive Owner", why: "reported", told_at: "2026-12-24T06:00:00Z" },
+    { user_id: "u2", name: "Gina Guardian", why: "escalated", told_at: "2026-12-24T07:00:00Z" }] }) });
+  render(<IncidentDetail incidentId="i1" />);
+  await waitFor(() => expect(screen.queryByTestId("incident-owners-told")).toBeInTheDocument());
+  const told = screen.getByTestId("incident-owners-told");
+  expect(told).toHaveTextContent("Olive Owner, told 2026-12-24T06:00:00Z when it was reported");
+  expect(told).toHaveTextContent("Gina Guardian, told 2026-12-24T07:00:00Z when it was escalated to the owner");
+  expect(told).not.toHaveTextContent(/read/i);
+});
+
+test("an incident no owner was told about says so, and one without the list shows none", async () => {
+  useAuth.mockReturnValue({ user: { role: "groom" } });
+  api.get.mockResolvedValue({ data: detail({ horse_id: "h1", owners_told: [] }) });
+  const { unmount } = render(<IncidentDetail incidentId="i1" />);
+  await waitFor(() => expect(screen.queryByTestId("incident-owners-told")).toBeInTheDocument());
+  expect(screen.getByTestId("incident-owners-told")).toHaveTextContent("No owner has been told.");
+  unmount();
+  api.get.mockResolvedValue({ data: detail({ horse_id: "h1" }) });
+  render(<IncidentDetail incidentId="i1" />);
+  await waitFor(() => expect(screen.queryByTestId("incident-escalation")).toBeInTheDocument());
+  expect(screen.queryByTestId("incident-owners-told")).not.toBeInTheDocument();
+});

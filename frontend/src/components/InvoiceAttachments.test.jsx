@@ -82,7 +82,7 @@ test("changed attachment version requires a new unchecked review of the current 
   view.rerender(<InvoiceAttachmentReview invoice={{ id: "invoice-a", owner_id: "payer-b", attachment_version: 2 }} onConfirm={onConfirm} onCancel={() => {}} />);
   expect(await screen.findByText("Recipient: Payer B")).toBeInTheDocument();
   expect(screen.getByRole("checkbox", { name: /approve sharing/ })).not.toBeChecked();
-  expect(screen.getByRole("button", { name: "Continue to send" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Continue to Send" })).toBeDisabled();
   expect(onConfirm).not.toHaveBeenCalled();
 });
 

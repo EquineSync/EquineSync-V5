@@ -70,7 +70,7 @@ test("a failed personal read is unavailable with retry, not an absent or paid in
   expect(screen.queryByTestId("invoice-payment-missing")).not.toBeInTheDocument();
   expect(screen.queryByText("Paid — thank you.")).not.toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Back to My Bills" })).toHaveAttribute("href", "/my-bills");
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
   expect(await screen.findByText("Paid — thank you.")).toBeInTheDocument();
 });
 
@@ -102,7 +102,7 @@ test("refresh reads current payment state without creating another payment", asy
   show("barn", { id: "inv-1", status: "open", total: 100 }, "");
   await screen.findByTestId("invoice-payment-not-completed");
   api.get.mockResolvedValueOnce({ data: [{ id: "inv-1", status: "paid", total: 100 }] });
-  fireEvent.click(screen.getByRole("button", { name: "Refresh status" }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh Status" }));
   expect(await screen.findByText("Paid — thank you.")).toBeInTheDocument();
   expect(api.get.mock.calls.map(([path]) => path)).toEqual(["/billing/my-invoices", "/billing/my-invoices"]);
 });
