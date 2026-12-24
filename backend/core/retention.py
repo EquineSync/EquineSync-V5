@@ -31,6 +31,14 @@ A **legal hold** (``legal_holds`` collection, placed and lifted through
 record id, by user id, or by barn, optionally narrowed to one collection.
 Held rows are counted and reported, never touched.
 
+A row's **correction records** (``core.corrections``) go with it, except those
+a hold names. Each run ends with a step, ``correction_records_left_behind``,
+that removes the records of a removed type of row whose row is gone and that
+no current hold names, so a held record goes on the first run after its hold
+lifts (FF-43-R004 PR 3g). A record whose row is still there is never touched.
+The step is bounded like the passes, reported in its own phase rather than in
+the run's totals, and audited as ``retention.purged``.
+
 **Dry run is the default.** ``run_retention_job(db)`` reports what it would
 remove and writes nothing; only ``apply=True`` removes anything. The
 background loop in ``core/lifespan.py`` (``DISABLE_RETENTION_JOB`` to keep it
@@ -708,6 +716,38 @@ async def _purge_collection(
     return stats
 
 
+LEFT_BEHIND_PHASE = "correction_records_left_behind"
+
+
+async def _purge_records_left_behind(
+    db, *, holds: List[Dict[str, Any]], apply: bool, limit: int, run_id: str, actor: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """FF-43-R004 PR 3g (the lead, #1672 7899467897 c): the correction records of a removed type of row
+    (``corrections.FOLLOWS``) whose row is gone. A purge keeps those a current hold names as their row goes, and until
+    now nothing came back for them once the hold lifted. Removed here unless a current hold names them: at most
+    ``limit`` a type per run, the first by id. A record whose row is still there is never touched. Counted in this
+    phase, not in the run's totals (they count the app's own rows, and a row's records were never in them); each
+    removal is audited as ``retention.purged``, by record id and count."""
+    held_records = correction_record_holds(holds)
+    phase: Dict[str, Any] = {"collections": {}}
+    for collection in corrections.FOLLOWS:
+        found = [r["id"] for r in await corrections.left_behind(db, collection, limit=limit, keep=held_records)]
+        held = len(await corrections.left_behind(db, collection, limit=limit, held=held_records)) if held_records else 0
+        stats = {"candidates": len(found), "held": held, "purged": len(found)}   # a dry run: what apply would do
+        if apply:
+            stats["purged"] = await corrections.forget_left_behind(db, collection, found, keep=held_records)
+            if stats["purged"]:
+                await audit.record(
+                    action="retention.purged", user=actor, actor_role=None if actor else "system",
+                    resource_type="collection", resource_id=corrections.COLLECTION,
+                    metadata={"run_id": run_id, "policy_version": RETENTION_POLICY_VERSION, "phase": LEFT_BEHIND_PHASE,
+                              "rows_of": collection, "count": stats["purged"], "record_ids": found,
+                              "correction_records": stats["purged"]},
+                )
+        phase["collections"][collection] = stats
+    return phase
+
+
 async def _purge_deleted_accounts(
     db, *, cutoff: str, holds: List[Dict[str, Any]], apply: bool, limit: int,
     run_id: str, actor: Optional[Dict[str, Any]], trace: Optional[Dict[str, Any]] = None,
@@ -1030,6 +1070,11 @@ async def run_retention_job(
                 trace=None if uploads["counted_only"] else trace,
             )
 
+    # FF-43-R004 PR 3g: last, the correction records a lifted hold left behind (its own phase, not in the totals).
+    left_behind = await _purge_records_left_behind(
+        db, holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
+    )
+
     totals = {"candidates": 0, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 0}
     for block in (soft, legal, clinical, assistant) + (() if uploads["counted_only"] else (uploads,)):
         for stats in block["collections"].values():
@@ -1056,6 +1101,7 @@ async def run_retention_job(
             "clinical_records_expired": clinical,
             "assistant_counts_expired": assistant,
             "abandoned_uploads": uploads,
+            LEFT_BEHIND_PHASE: left_behind,
         },
         "totals": totals,
     }
