@@ -399,10 +399,14 @@ async def _receipt(db, user, locator, expected_fingerprint=None):
         return answer
     if locator["actor_id"] == user.get("id"):
         from core import care_hay_notices
+        version_id = answer["response"]["result"]["version_id"]
         try:
-            await care_hay_notices.tell_owner_side(db, barn_id=locator["barn_id"], actor=user,
-                                                   version_id=answer["response"]["result"]["version_id"])
-        except Exception as error:   # the save stands, and the next check of this receipt tells them
+            version = await db.care_instruction_versions.find_one({"id": version_id, "barn_id": locator["barn_id"]},
+                                                                  {"_id": 0, "horse_id": 1})
+            await care_hay_notices.owe(db, barn_id=locator["barn_id"], version_id=version_id,
+                                       horse_id=version["horse_id"], actor=user)
+            await care_hay_notices.settle(db, barn_id=locator["barn_id"], version_id=version_id)
+        except Exception as error:   # the save stands; what it owes is tried again at the next check or read
             logger.warning("Care W1 owner notice for %s was not written: %r", locator["request_id"], error)
     return answer
 

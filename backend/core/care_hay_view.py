@@ -132,7 +132,7 @@ def _hay(content: Mapping[str, Any]) -> Dict[str, Any]:
             "hay": ration_text({"hay_type": hay_type, "hay_lbs": amount})}
 
 
-def _versions_shown(selection, versions, authors, now) -> Optional[Dict[str, List[Dict[str, Any]]]]:
+def _versions_shown(selection, versions, authors, now, owners_told=None) -> Optional[Dict[str, List[Dict[str, Any]]]]:
     """Every version of one meal by state, or None when any part cannot be read: a partial history is not shown as
     the whole one."""
     shown = {w1.CURRENT: [], w1.SCHEDULED: [], w1.ENDED: []}
@@ -144,7 +144,8 @@ def _versions_shown(selection, versions, authors, now) -> Optional[Dict[str, Lis
                 "version_id": version["id"], **_hay(says),
                 "effective_from": interval["from"], "effective_until": interval["until"],
                 "zone": says["zone"], "local_time": says["local_time"],
-                "set_at": version["created_at"], "set_by": authors.get(version["id"])})
+                "set_at": version["created_at"], "set_by": authors.get(version["id"]),
+                "owner_side": (owners_told or {}).get(version["id"])})
     except (w1.CareAssignmentHeld, KeyError, TypeError):
         return None
     shown[w1.SCHEDULED].sort(key=lambda v: w1.utc(v["effective_from"]))
@@ -224,12 +225,15 @@ async def instructions_view(db, *, user: Mapping[str, Any], horse: Mapping[str, 
     # By the binding on this horse's own template and not by horse: a merge moves the template to the kept horse, and
     # the versions keep the horse they were set for.
     scope = {"tenant_id": w1.TENANT, "barn_id": barn_id, w1.MARKER: {"$in": bindings}}
-    selections, versions, authors, feedings = {}, {}, {}, {}
+    selections, versions, authors, feedings, owners_told = {}, {}, {}, {}, {}
     if bindings:
+        from core import care_hay_notices
+        await care_hay_notices.settle_for_horse(db, barn_id=barn_id, horse_id=horse["id"])   # what saves still owe
         selections = {s[w1.MARKER]: s for s in
                       await db.care_instruction_selections.find(scope, {"_id": 0}).to_list(None)}
         versions = {v["id"]: v for v in await db.care_instruction_versions.find(scope, {"_id": 0}).to_list(None)}
         authors = await _authors(db, scope)
+        owners_told = await care_hay_notices.told(db, barn_id=barn_id, version_ids=sorted(versions))
         feedings = await _open_feedings(db, barn_id, sorted(l["id"] for l in marked), bindings, now)
     person = _person_block(db, user, horse)
     # The saves are read only when their answer can matter.
@@ -244,7 +248,7 @@ async def instructions_view(db, *, user: Mapping[str, Any], horse: Mapping[str, 
             return out
         binding = link[w1.MARKER]
         selection = selections.get(binding)
-        shown = _versions_shown(selection, versions, authors, now) if selection else None
+        shown = _versions_shown(selection, versions, authors, now, owners_told) if selection else None
         state = w1.instruction_in_force(selection.get("intervals") or [], now)[0] if shown else w1.UNREADABLE
         out.update(state=state, open_feedings=feedings.get(binding, []), planned_until=link.get("materialized_until"))
         if state != w1.UNREADABLE:

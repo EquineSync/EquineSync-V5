@@ -370,9 +370,13 @@ def test_the_owner_side_is_told_once_what_the_hay_is_and_what_it_was(_require_mo
         zone = ZoneInfo("America/Chicago")
         first, last = (w1.utc(body["data"][k]).astimezone(zone) for k in ("effective_from", "effective_until"))
         assert notice["user_id"] == "owner-1" and notice["title"] == "Hay Instruction Set"
+        now = datetime.now(timezone.utc).astimezone(zone)
         assert notice["summary"] == (
-            f"Juniper's morning hay is 2 lb Timothy at 7:00 AM, {first:%B} {first.day} to {last:%B} {last.day}. "
-            "Set by Lee Lead. This meal had no hay instruction before.")
+            f"Juniper's morning hay: before, no hay instruction. Now 2 lb Timothy at 7:00 AM, {first:%b} {first.day} to "
+            f"{last:%b} {last.day}. Set by Lee Lead on {now:%b} {now.day}.")
+        assert notice["link"] == "/owner/horses/horse-1" and notice["category"] == "care"
+        [row] = (await call(LEAD, "GET", f"/api/care/w1/horses/{HORSE}/instructions")).json()["meals"]
+        assert next(iter(row["current"] and [row["current"]] or row["scheduled"]))["owner_side"]["state"] == "told"
     _run(scenario)
 
 
