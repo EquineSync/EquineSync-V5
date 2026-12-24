@@ -175,23 +175,20 @@ async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Lis
         both = [await _count(db, collection, barn_id, {"horse_id": h, **open_filter}) for h in (source_id, target_id)]
         if all(both):
             refused.append({"code": f"both_{collection}", "message": f"{message}. A person needs to end one first."})
-    if await _hay_notice_left_owed(db, barn_id, source_id, target_id):
+    if await _hay_notice_left_owed(db, barn_id, source_id):
         refused.append({"code": "hay_notice_owed", "message": "The other profile's owners haven't yet been told about "
                                                               "a hay instruction. Try the merge again once that notice "
                                                               "has gone."})
     return refused
 
 
-async def _hay_notice_left_owed(db, barn_id: str, source_id: str, target_id: str) -> bool:
-    """A notice a hay instruction still owes would be stranded by a merge that leaves the instruction history behind:
-    nothing reads the merged-away profile's owed notices again (core/care_hay_notices.settle_for_horse reads by horse).
-    So it is tried now, and the merge waits only while one still can't be written. One that moves with the history
-    (horse_merge_registry.FOLLOWS_HEAD) is tried on the kept horse's next read."""
+async def _hay_notice_left_owed(db, barn_id: str, source_id: str) -> bool:
+    """A notice a hay instruction still owes is sent before the merge: the owners are owed it whatever the merge does,
+    one left behind would never be read again (core/care_hay_notices.settle_for_horse reads by horse), and one moved
+    across would read as the kept horse's. The merge waits only while one still can't be written."""
     from core import care_hay_notices
     owed = {"barn_id": barn_id, "horse_id": source_id, "state": "owed"}
     if not await db[care_hay_notices.OWED].find_one(owed, {"_id": 1}):
-        return False
-    if (await care_plan_decision(db, barn_id, source_id, target_id))["move_head"]:
         return False
     await care_hay_notices.settle_for_horse(db, barn_id=barn_id, horse_id=source_id)
     return bool(await db[care_hay_notices.OWED].find_one(owed, {"_id": 1}))

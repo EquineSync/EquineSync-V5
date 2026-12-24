@@ -27,6 +27,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 REASON = "merged_duplicate"
 TOO_MANY = "it has too many open tasks to end in one step; a person ends it"   # a template left whole, its tasks with it
+# A feed template that follows a hay instruction, or meets one, is never merged into the kept horse's own for that meal:
+# it is left whole with its tasks, and the kept horse's own stands (FF-08-R001/R003).
+CARE_BOUND_STAYS = "the kept horse already has its own feed task for this meal, and one of them follows a hay instruction"
+LEFT_WITH_TASKS = (TOO_MANY, CARE_BOUND_STAYS)
 _FAR = datetime.max.replace(tzinfo=timezone.utc)
 CARE_MARKER = "care_instruction_binding_id"   # core/care_instruction_versions.MARKER: a care-bound template or task
 OPEN_TASK = ("scheduled", "in_progress")
