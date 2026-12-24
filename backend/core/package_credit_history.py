@@ -20,7 +20,7 @@ are listed than the purchase spent, ``credit_uses`` is null instead: no screen s
 the purchase.
 
 Each purchase also lists ``credit_removals``: credits its trainer removed, with the reason the buyer reads
-(FF-14-R007 b, core/package_credit_removal).
+(FF-14-R007 b, core/package_credit_removal). A removed credit is taken out, like a refunded one: never an unlisted use.
 
 Shown while TRAINING_FEATURES names ``packages``. Read only. A failed read raises, so no list shows a history with
 lessons missing from it.
@@ -51,10 +51,10 @@ def _returned_to(row: Dict[str, Any], entry: Dict[str, Any]) -> Optional[str]:
 # pending, or whose payment failed before it was given them, used none.
 ISSUED = frozenset({"active", "depleted", "refunded"})
 # What is not spent: the credits left, read as stored (a purchase without that count can't say what it spent), and
-# those taken out: refunded, or at expiry (forfeited, or owed as a refund). Those were added later, so a purchase
-# without one never had any.
+# those taken out: refunded, at expiry (forfeited, or owed as a refund) or removed by the trainer. Those were added
+# later, so a purchase without one never had any.
 LEFT = "lesson_credits_remaining"
-TAKEN_OUT = ("refunded_credits", "forfeited_credits", "refund_due_credits")
+TAKEN_OUT = ("refunded_credits", "forfeited_credits", "refund_due_credits", "removed_credits")
 
 
 def unlisted_credits(row: Dict[str, Any], uses: List[Dict[str, Any]]) -> Optional[int]:
