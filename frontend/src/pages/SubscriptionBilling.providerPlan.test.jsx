@@ -115,8 +115,8 @@ describe.each(["veterinarian", "farrier", "service_provider"])("a %s with no pai
     const offer = screen.getByTestId("subscription-provider-plan");
     expect(within(offer).getByTestId("subscription-provider-plan-name").textContent).toBe("Provider");
     expect(offer).toHaveTextContent("Choosing it starts a Stripe Checkout. Checkout shows what you pay today before you confirm.");
-    expect(within(offer).getByRole("button", { name: /Continue to monthly payment/ })).toBeInTheDocument();
-    expect(within(offer).getByRole("button", { name: /Continue to annual payment/ })).toBeInTheDocument();
+    expect(within(offer).getByRole("button", { name: /Continue to Monthly Payment/ })).toBeInTheDocument();
+    expect(within(offer).getByRole("button", { name: /Continue to Annual Payment/ })).toBeInTheDocument();
     expect(within(offer).getByTestId("subscription-provider-plan-price-monthly").textContent).toBe("$15 / mo");
     expect(within(offer).getByTestId("subscription-provider-plan-price-annual").textContent).toBe("$179.99 / yr");
     expect(within(offer).getByTestId("subscription-provider-plan-terms-monthly"))

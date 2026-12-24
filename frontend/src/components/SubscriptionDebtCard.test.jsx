@@ -47,7 +47,7 @@ test("a barn keeping its plan pays the fee on a button that says so, and no plan
     view();
     const pay = await screen.findByRole("button", { name: "Pay the $50 reinstatement fee" });
     expect(screen.queryByRole("button", { name: /Switch to/ })).not.toBeInTheDocument();
-    for (const button of screen.getAllByRole("button", { name: "Settle your balance first" })) expect(button).toBeDisabled();
+    for (const button of screen.getAllByRole("button", { name: "Settle Your Balance First" })) expect(button).toBeDisabled();
     await userEvent.click(pay);
     expect(api.post).toHaveBeenCalledTimes(1);
     expect(api.post.mock.calls[0][0]).toBe("/subscriptions/reinstatement-fee/checkout");
@@ -112,7 +112,7 @@ test("with no plan, the fee is named before the plan buttons that carry it, and 
   view();
   expect(await screen.findByTestId("subscription-debt-fee-on-plan")).toHaveTextContent("A $50 reinstatement fee is added when you choose a plan");
   expect(screen.queryByTestId("subscription-pay-fee-btn")).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Settle your balance first" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Settle Your Balance First" })).not.toBeInTheDocument();
 });
 
 test("an unpaid invoice shows what is owed and a link to pay it", async () => {

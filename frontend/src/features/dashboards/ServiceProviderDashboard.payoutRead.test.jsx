@@ -66,7 +66,7 @@ async function showFailedPayoutRead() {
   expect(within(said).getByText("Could not load payout status.")).toBeVisible();
   expect(screen.getByTestId("provider-connect-status")).toHaveTextContent("Payouts");
   expect(screen.getByTestId("provider-connect-status")).not.toHaveAttribute("data-connect-status");
-  expect(within(said).getByRole("button", { name: "Try again" })).toBeEnabled();
+  expect(within(said).getByRole("button", { name: "Try Again" })).toBeEnabled();
   expect(toast.error).not.toHaveBeenCalled();
   expect(reads(CENTER_URL)).toHaveLength(1);
   expect(reads(PAYOUT_URL)).toHaveLength(1);
@@ -74,8 +74,8 @@ async function showFailedPayoutRead() {
 }
 
 function retryFailedPayoutRead(said) {
-  fireEvent.click(within(said).getByRole("button", { name: "Try again" }));
-  expect(within(said).getByRole("button", { name: "Trying again…" })).toBeDisabled();
+  fireEvent.click(within(said).getByRole("button", { name: "Try Again" }));
+  expect(within(said).getByRole("button", { name: "Trying Again…" })).toBeDisabled();
   expect(said).toHaveTextContent("Could not load payout status.");
   expect(within(said).getByText("Could not load payout status.")).toBeVisible();
   expect(screen.getByTestId("provider-connect-status")).not.toHaveAttribute("data-connect-status");
@@ -91,7 +91,7 @@ test("the payout panel's failed read is said in place on the provider center, wi
   expect(screen.getByTestId("provider-connect-status")).toHaveAttribute("data-connect-status", "eligible");
   expect(screen.getByTestId("provider-connect-status")).toHaveTextContent("eligible");
   expect(screen.queryByTestId("provider-connect-status-read-failed")).toBeNull();
-  expect(screen.queryByRole("button", { name: /Try again|Trying again/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Try Again|Trying again/ })).toBeNull();
   expect(toast.error).not.toHaveBeenCalled();
   expect(reads(CENTER_URL)).toHaveLength(1);
   expect(reads(PAYOUT_URL)).toHaveLength(2);
@@ -117,7 +117,7 @@ test("a payout retry whose sign-in ended shows sign-in wording after the read co
   expect(screen.getByTestId("provider-connect-status-read-signed-out")).toHaveTextContent("Sign in again to see this.");
   expect(screen.getByTestId("provider-connect-status")).not.toHaveAttribute("data-connect-status");
   expect(screen.queryByTestId("provider-connect-status-read-failed")).toBeNull();
-  expect(screen.queryByRole("button", { name: /Try again|Trying again/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Try Again|Trying again/ })).toBeNull();
   expect(toast.error).not.toHaveBeenCalled();
   expect(reads(CENTER_URL)).toHaveLength(1);
   expect(reads(PAYOUT_URL)).toHaveLength(2);
