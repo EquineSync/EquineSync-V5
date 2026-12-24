@@ -287,6 +287,15 @@ def test_a_plan_sent_again_with_its_request_id_is_made_once(client, db):
     assert db[days_off.COLLECTION].count_documents({"live_key": "live"}) == 1
 
 
+def test_a_plan_sent_again_after_its_day_has_passed_is_answered_as_the_first(client, db, monkeypatch):
+    first = ok(plan(client, THU, request_id="req-plan-late"), 201)
+    monkeypatch.setattr(tp, "_utc_now", lambda: datetime(2026, 11, 6, 18, tzinfo=timezone.utc))   # Friday: Thursday passed
+    assert ok(plan(client, THU, request_id="req-plan-late"), 201) == first
+    late = plan(client, THU, request_id="req-plan-other")                                       # a new request is judged now
+    assert late.status_code == 422 and late.json()["detail"] == days_off.PAST
+    assert db[days_off.COLLECTION].count_documents({}) == 1
+
+
 def test_a_removal_sent_again_with_its_request_id_answers_once(client, db):
     planned = ok(plan(client, THU), 201)["day_off"]["id"]
     assert ok(remove(client, planned, request_id="req-remove-1")) == {"date": THU, "day_off": None}
