@@ -200,6 +200,28 @@ def test_the_notice_opens_the_billing_page_as_the_step_up_notice_does(client, is
     assert link_for(notice, db.users.find_one({"id": "vet-1"}, {"_id": 0})) == ("/billing", "Open billing")
 
 
+def test_a_delivery_stopped_part_way_through_the_people_tells_each_once_on_the_retry(client, isolated_app_database, on,
+                                                                                     monkeypatch):
+    from core import in_app_notices
+    db = isolated_app_database
+    _barn(db)
+    real, calls = in_app_notices.update_one, []
+
+    async def second_stops(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("the process stopped here")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(in_app_notices, "update_one", second_stops)
+    event = failed("evt_barn", account=BARN_ACCOUNT, payout_id="po_barn")
+    assert client.post(WEBHOOKS[1], json=event).status_code != 200               # Stripe will send it again
+    assert len(told(db)) == 1                                                       # one of the two was told
+
+    monkeypatch.setattr(in_app_notices, "update_one", real)
+    deliver(client, event, WEBHOOKS[1])
+    assert sorted(row["user_id"] for row in told(db)) == ["manager-1", "owner-1"]  # each once
+
+
 def test_a_repeat_after_the_notice_is_written_does_no_more_work(client, isolated_app_database, on, monkeypatch):
     from core import payout_failure_notice as notice
     db = isolated_app_database
