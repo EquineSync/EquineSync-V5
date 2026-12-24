@@ -67,8 +67,8 @@ def _version(entry: Any, held: Iterable[str]) -> Any:
 
 def for_reader(row: Dict[str, Any], may: Set[str], collection: str, *, prefer: Optional[str] = None) -> Dict[str, Any]:
     """The record as this reader may read it. Every key stays; only what was typed or paid for the whole visit is
-    replaced. A record whose every horse is the reader's comes back as it is. Its ``horse_id`` stays where it is one of
-    the reader's horses; otherwise it is ``prefer`` (the horse being read) where that is on the record."""
+    replaced. A record whose every horse is the reader's comes back as it is. Its ``horse_id`` is ``prefer`` (the horse
+    being read) where that is one of the reader's horses on it; otherwise it stays where it is one of them."""
     if not isinstance(row, dict) or not shared_for(row, may):
         return row
     out = dict(row)
@@ -76,7 +76,7 @@ def for_reader(row: Dict[str, Any], may: Set[str], collection: str, *, prefer: O
     if "horse_ids" in out:
         out["horse_ids"] = mine
     if "horse_id" in out:
-        out["horse_id"] = (row["horse_id"] if row["horse_id"] in mine else prefer if prefer in mine
+        out["horse_id"] = (prefer if prefer in mine else row["horse_id"] if row["horse_id"] in mine
                            else (mine[0] if mine else None))
     notes = NOTE_FIELDS[collection]
     held = {"title", *notes, *HELD}
@@ -167,8 +167,8 @@ def granted_at(grants: Iterable[Dict[str, Any]], barn_id: Optional[str]) -> Set[
 
 
 def for_providers(rows: Iterable[Dict[str, Any]], grants: Iterable[Dict[str, Any]],
-                  collection: str) -> List[Dict[str, Any]]:
+                  collection: str, *, prefer: Optional[str] = None) -> List[Dict[str, Any]]:
     """Each record as a provider reads it, against the horses their grants cover at that record's barn."""
     grants = list(grants)
-    return [for_reader(row, granted_at(grants, row.get("barn_id") if isinstance(row, dict) else None), collection)
-            for row in rows]
+    return [for_reader(row, granted_at(grants, row.get("barn_id") if isinstance(row, dict) else None), collection,
+                       prefer=prefer) for row in rows]

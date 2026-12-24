@@ -81,3 +81,17 @@ def test_each_grant_of_several_is_widened_and_the_callers_query_is_not_changed()
         {"barn_id": "b1", "$or": [{"horse_id": "h-a"}, {"horse_ids": "h-a"}]},
         {"barn_id": "b2", "$or": [{"horse_id": "h-b"}, {"horse_ids": "h-b"}]}]}
     assert grants == before
+
+
+def test_a_farrier_visits_notes_are_held_as_its_trim_notes_are():
+    row = {"id": "f", "horse_id": "h-a", "horse_ids": ["h-a", "h-b"], "trim_notes": "A's crack", "notes": "A's bill",
+           "cost": 60.0}
+    got = svr.for_reader(row, {"h-b"}, svr.FARRIER)
+    assert got["trim_notes"] == svr.SHARED_NOTE and got["notes"] == svr.SHARED_NOTE and got["cost"] is None
+
+
+def test_the_horse_being_read_is_named_before_another_of_the_readers_horses():
+    row = {**ROW, "horse_ids": ["h-a", "h-b", "h-c"]}
+    assert svr.for_reader(row, {"h-a", "h-b"}, svr.VET, prefer="h-b")["horse_id"] == "h-b"
+    assert svr.for_reader(row, {"h-a", "h-b"}, svr.VET)["horse_id"] == "h-a"
+    assert svr.for_reader(row, {"h-a", "h-b"}, svr.VET, prefer="h-c")["horse_id"] == "h-a"   # not hers: not named

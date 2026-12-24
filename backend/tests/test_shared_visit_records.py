@@ -399,7 +399,7 @@ def test_the_provider_care_export_carries_the_shared_visit_untitled_under_the_gr
 
 # ---------------- a move or sale carries the visit cut for the horse that goes ----------------
 
-def _carry(monkeypatch, db, horse_id="h-bella"):
+def _carry(monkeypatch, db, horse_id="h-bella", source="barn-1", destination="barn-2"):
     from core import authorship, clinical_corrections, horse_moves
 
     async def nothing(*_a, **_k):
@@ -407,10 +407,15 @@ def _carry(monkeypatch, db, horse_id="h-bella"):
 
     monkeypatch.setattr(authorship, "keep_for_the_owner", nothing)
     monkeypatch.setattr(clinical_corrections, "enabled", lambda: False)
-    asyncio.run(horse_moves.carry_health_history(db, horse_id, "barn-1", "barn-2", now="2026-12-24T09:00:00+00:00",
+    asyncio.run(horse_moves.carry_health_history(db, horse_id, source, destination, now="2026-12-24T09:00:00+00:00",
                                                  stamp={"carried_from_move_id": "mv-1"}))
-    return [r for r in db.vet_records.rows if r.get("barn_id") == "barn-2" and r.get("horse_id") == horse_id
+    return [r for r in db.vet_records.rows if r.get("barn_id") == destination and r.get("horse_id") == horse_id
             and r.get("carried_origin_id") == "vr-shared"]
+
+
+def _words(row):
+    """The row as text, less its id: a new copy's id is random hex, which can hold a held cost's digits."""
+    return str({k: v for k, v in row.items() if k != "id"})
 
 
 @pytest.mark.parametrize("first", ["h-willow", "h-bella"])
@@ -421,8 +426,9 @@ def test_a_horse_that_moves_takes_the_shared_visit_cut_for_it_alone(monkeypatch,
     assert len(copies) == 1, copies
     copy_ = copies[0]
     assert copy_["title"] == "Vet visit" and copy_["notes"] == SENTENCE and "horse_ids" not in copy_
+    assert copy_["notes_state"] == "shared_task"   # the sentence travels as the note's state, never as a typed note
     assert (copy_["type"], copy_["vet_name"], copy_["date"]) == ("dental", "Dr Vale", TODAY)
-    assert not any(word in str(copy_) for word in PRIVATE), copy_
+    assert not any(word in _words(copy_) for word in PRIVATE), copy_
 
 
 def test_a_shared_visits_earlier_versions_travel_without_a_held_value(monkeypatch):
@@ -432,9 +438,37 @@ def test_a_shared_visits_earlier_versions_travel_without_a_held_value(monkeypatc
          "after": {"title": "Floats", "notes": "PRIVATE Willow has a mouth ulcer", "vet_name": "Dr Vale"}}])
     [copy_] = _carry(monkeypatch, _world(vet=corrected))
     assert copy_["corrections"][0]["before"] == {"vet_name": "Dr Vail"}
-    assert not any(word in str(copy_) for word in PRIVATE), copy_
+    assert not any(word in _words(copy_) for word in PRIVATE), copy_
 
 
 def test_a_visit_for_the_horse_alone_travels_as_before(monkeypatch):
     [copy_] = _carry(monkeypatch, _world(vet=_vet("h-bella", horse_ids=["h-bella"])))
     assert copy_["title"] == _vet()["title"] and copy_["notes"] == _vet()["notes"]
+
+
+# ---------------- from the second review of #2256 ----------------
+
+def test_a_horse_that_comes_back_does_not_bring_the_shared_visit_twice(monkeypatch):
+    """Willow first: Bella goes to barn-2 with the visit cut for her, then comes back. Barn-1 still lists the original
+    under her (it names her), so a second copy there would list the visit twice."""
+    db = _world("h-willow")
+    assert len(_carry(monkeypatch, db, "h-bella")) == 1
+    assert _carry(monkeypatch, db, "h-bella", source="barn-2", destination="barn-1") == []
+    assert [r["id"] for r in db.vet_records.rows if r.get("barn_id") == "barn-1"].count("vr-shared") == 1
+
+
+def test_a_visit_already_at_the_barn_under_the_horse_as_first_is_not_brought_again(monkeypatch):
+    """Control, as before #2256: Bella first; the original names her as its horse."""
+    db = _world("h-bella")
+    assert len(_carry(monkeypatch, db, "h-bella")) == 1
+    assert _carry(monkeypatch, db, "h-bella", source="barn-2", destination="barn-1") == []
+
+
+def test_the_vet_records_of_one_horse_name_that_horse_where_she_owns_another_horse_on_the_visit():
+    """Hazel and Bella are Olive's, Willow is Wren's, and Hazel is first: read for Bella, the row names Bella."""
+    db = _world(vet=_vet("h-hazel", horse_ids=["h-hazel", "h-willow", "h-bella"]))
+    db.horses.rows.append({"id": "h-hazel", "barn_id": "barn-1", "name": "Hazel", "primary_owner_id": OWNER["id"]})
+    row = _one(_get(_care(db, OWNER), "/api/vet-records", horse_id="h-bella"), "vr-shared")
+    assert row["horse_id"] == "h-bella" and row["horse_ids"] == ["h-hazel", "h-bella"] and row["cost"] is None
+    health = _get(ledger_client(db, OWNER), "/api/horse-ledger/h-bella")["health"]
+    assert _one(health["vet_records_recent"], "vr-shared")["horse_id"] == "h-bella"

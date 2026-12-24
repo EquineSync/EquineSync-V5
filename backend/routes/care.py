@@ -238,7 +238,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Horse not found")
         return horse
 
-    async def _owner_side_visits(user, collection: str, query: Dict) -> List[Dict[str, Any]]:
+    async def _owner_side_visits(user, collection: str, query: Dict,
+                                 horse_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """G-071 (core/shared_visit_records): anyone but barn staff reads a vet or farrier visit for several horses
         under each of their own horses on it, held where another family's horse is on it too. Staff read it as
         before."""
@@ -246,14 +247,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return await list_collection(collection, query, sort_field="date")
         rows = await list_collection(collection, shared_visit_records.listing_every_horse(query), sort_field="date")
         mine = await shared_visit_records.own_horses_on(db, user, rows)
-        return shared_visit_records.for_readers(rows, mine, collection)
+        return shared_visit_records.for_readers(rows, mine, collection, prefer=horse_id)
 
     async def _provider_visits(user, collection: str, horse_id: Optional[str]) -> List[Dict[str, Any]]:
         """G-082: a provider reads such a visit the same way, by the horses their grants cover at its barn."""
         grants = await provider_grants(db, user)
         query = shared_visit_records.listing_every_horse(await _provider_care_scope(user, horse_id, grants))
         rows = await list_collection(collection, query, sort_field="date")
-        return shared_visit_records.for_providers(rows, grants, collection)
+        return shared_visit_records.for_providers(rows, grants, collection, prefer=horse_id)
 
     def _reject_provider_care_write(user) -> None:
         if is_provider_user(user):
@@ -984,7 +985,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # covers legacy rows), so barn_filter no longer hides engine-projected rows.
         extra = {"horse_id": horse_id} if horse_id else None
         rows = await _authors_for_readers(user, without_snapshot(
-            await _owner_side_visits(user, "vet_records", await care_read_filter(db, user, extra))))
+            await _owner_side_visits(user, "vet_records", await care_read_filter(db, user, extra), horse_id)))
         return await _clinical_for_readers(user, rows)
 
     @router.post("/vet-records")
@@ -1015,7 +1016,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # Staff read the whole store, which also holds the Farrier History module's rows with no horse id. Everyone
             # else reads their own horses by id, so a visit shared with a fenced horse stays visible to its owner.
             query = await health_module_fence.scoped(db, user, "farrier_history", query, query["barn_id"])
-        return await _owner_side_visits(user, "farrier_history", query)
+        return await _owner_side_visits(user, "farrier_history", query, horse_id)
 
     # ---------------- Injuries ----------------
 

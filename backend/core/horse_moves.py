@@ -433,15 +433,19 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
             # receives a record it already holds: a horse that goes away and
             # comes back does not arrive with its history twice.
             origin = old.get("carried_origin_id") or old.get("id")
-            if origin and await db[name].find_one(
-                    {"horse_id": horse_id, "barn_id": destination, "$or": [{"id": origin}, {"carried_origin_id": origin}]},
-                    {"_id": 0, "id": 1}):
+            there = {"horse_id": horse_id, "barn_id": destination,
+                     "$or": [{"id": origin}, {"carried_origin_id": origin}]}
+            # A visit the barn already lists under this horse (it is on the original there) is not brought again.
+            if origin and await db[name].find_one(svr.listing_every_horse(there) if visit else there,
+                                                  {"_id": 0, "id": 1}):
                 continue
             def copy_of(row: Dict[str, Any], *, name=name, fields=fields, corrected=corrected, origin=origin,
                         visit=visit) -> Dict[str, Any]:
                 if visit:
                     row = svr.for_reader(row, {horse_id}, name, prefer=horse_id)
                 new = {k: row[k] for k in fields if k in row}
+                if visit and row.get("notes_state"):
+                    new["notes_state"] = row["notes_state"]   # the sentence travels as a state, not a typed note
                 if corrected:   # its label and each version's kind, values and date: never the reason, never a person
                     new.update(clinical_corrections.carried(row, fields))   # each version: only what the copy carries
                 new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": destination,
