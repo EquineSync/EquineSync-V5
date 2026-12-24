@@ -6,9 +6,10 @@ name: Fault kits
 # pytest_files). Push one with
 #   .github/scripts/push_fault_kit.sh <name> <faults.json>
 # It commits the kit as .fault-kit/faults.json on top of the kit's head and pushes refs/heads/req/<name>. A push
-# runs the workflow file in the pushed commit, so this works before the file is on main; once it is on main,
-# workflow_dispatch runs an existing kit ref again. A req/ push without .fault-kit/faults.json (a ref for the Mac
-# runner) ends after the first job.
+# runs the workflow file in the pushed commit, so this works before the file is on main. A push is the only
+# trigger: every run, and every cache entry its code could write, stays in that req/ branch's own scope. To run a
+# kit again, use the run's "Re-run jobs". A req/ push without .fault-kit/faults.json (a ref for the Mac runner)
+# ends after the first job.
 #
 # Jobs:
 #   plan     checks the kit against its head (the kit commit's only parent; every anchor there exactly once)
@@ -31,20 +32,13 @@ on:
   push:
     branches:
       - 'req/**'
-  workflow_dispatch:
-    inputs:
-      ref:
-        description: 'A req/ branch (or full commit id) whose commit holds .fault-kit/faults.json'
-        required: true
-        type: string
 
 permissions:
   contents: read
 
-# A new push to the same kit ref, or a dispatch of it, supersedes the run in progress. Both use the full ref: a
-# dispatch input of req/<name> is made refs/heads/req/<name>, as github.ref is for a push.
+# A new push to the same kit ref supersedes the run in progress.
 concurrency:
-  group: fault-kits-${{ inputs.ref && (startsWith(inputs.ref, 'refs/') && inputs.ref || format('refs/heads/{0}', inputs.ref)) || github.ref }}
+  group: fault-kits-${{ github.ref }}
   cancel-in-progress: true
 
 # As ci.yml sets them for its backend jobs; fault_kits.py also points every *_TEST_MONGO_URL that the head's
@@ -84,7 +78,7 @@ jobs:
       # ... the kit commit with its parent, the head the kit tests ...
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref || github.sha }}
+          ref: ${{ github.sha }}
           path: kit
           fetch-depth: 2
           persist-credentials: false
@@ -100,7 +94,7 @@ jobs:
       - name: Check the kit and split its faults
         id: plan
         env:
-          KIT_REF: ${{ inputs.ref || github.ref_name }}
+          KIT_REF: ${{ github.ref_name }}
         run: |
           python3 -I tools/.github/scripts/fault_kits.py plan --tree kit --main main --out "$RUNNER_TEMP/bundle" \
             --ref "$KIT_REF" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
@@ -118,8 +112,8 @@ jobs:
           echo "The kit is not valid; the run summary lists why."
           exit 1
 
-# No dependency cache in clean or faults: both jobs run the kit's own checked-out code, and a cache saved
-# from a workflow_dispatch run (default-branch scope) could then be read by main's runs. Installs are slower.
+# No dependency cache in clean or faults: both jobs run the kit's own checked-out code, which must not be able
+# to plant a cache entry another branch's runs would restore. Installs are slower.
   clean:
     name: Clean run and controls
     needs: plan

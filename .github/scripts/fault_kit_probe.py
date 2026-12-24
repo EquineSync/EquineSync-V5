@@ -1,8 +1,10 @@
 """pytest plugin for the fault-kits workflow, loaded with ``-p fault_kit_probe`` by .github/scripts/fault_kits.py.
 
 For every phase of a test that raises, it records the exception's type, the innermost frame of the
-repository it passed through and the named test's own last line on the way, so the kit can tell the named test's own assert failing (F13) from an error
-that escaped from the app with no assert of the test's own failing (FQ3). It only reads: it changes no
+repository it passed through, the innermost app frame (a repository frame that is not test code) and the
+named test's own last line on the way, so the kit can tell the named test's own assert failing (F13) from an
+error that escaped from the app with no assert of the test's own failing (FQ3), and can say what a reviewer
+needs for a row that needs a ruling. It only reads: it changes no
 outcome, and a problem inside it is recorded, never raised. The records go to FAULT_KIT_PROBE_OUT as JSON.
 """
 import json
@@ -46,7 +48,7 @@ def pytest_runtest_makereport(item, call):
         own_file = Path(str(item.path)).resolve()
         value = call.excinfo.value
         names = [klass.__name__ for klass in type(value).__mro__]
-        raised_at, repo_frame, test_line = "", None, ""
+        raised_at, repo_frame, test_line, app_frame = "", None, "", ""
         for entry in call.excinfo.traceback:
             shown, absolute, line = _frame(entry, root)
             raised_at = "%s:%d" % (shown or absolute.name, line)
@@ -54,6 +56,8 @@ def pytest_runtest_makereport(item, call):
                 repo_frame = (shown, line, absolute == own_file)
                 if absolute == own_file:
                     test_line = "%s:%d" % (shown, line)
+                elif not _test_code(shown):
+                    app_frame = "%s:%d" % (shown, line)
         assertion = isinstance(value, (AssertionError, pytest.fail.Exception))
         message = (str(value).strip().splitlines() or [""])[0]
         _RECORDS.append({
@@ -68,6 +72,7 @@ def pytest_runtest_makereport(item, call):
             "repo_frame": "%s:%d" % repo_frame[:2] if repo_frame else "",
             "in_own_file": bool(repo_frame and repo_frame[2]),
             "test_line": test_line,
+            "app_frame": app_frame,
             "in_test_code": bool(repo_frame and _test_code(repo_frame[0])),
             "own_assert": bool(assertion and repo_frame and repo_frame[2]),
             "message": message[:300],

@@ -19,14 +19,18 @@ is run, alone; the original bytes are written back after each call.
                   (fault_kit_probe.py records it). Jest: an expect() or Testing Library query failure whose
                   innermost frame under frontend/src is in the named test's own file.
   needs a ruling  not counted until a reviewer rules on it, and counted apart so "caught x of y" is not read as
-                  final: an error that is not an assert, raised in the named test's own file; or an assert that
-                  failed in a helper in another test file. The row says where.
+                  final; neither kind is FQ3 by default. An error that is not an assert, raised in the named
+                  test's own file: the row gives its type and line, and the app frame it came from. An assert
+                  that failed in a helper in another test file: the row gives the helper's file and line, and the
+                  test line that called it (a helper counts only under a ruling's conditions).
   not counted     the named test failed, but not on an assert of its own: a refusal or another error escaped from
                   the app, or the test timed out (FQ3); or (Jest) the failing expect() or query is not located in
                   the named test's file, or its location is unknown (F13).
   survived        the named test passed with the fault planted.
   invalid         no verdict: the named test did not pass alone on the clean tree, the call ran no test or several,
-                  an error in collection, setup or teardown, a skip, an import, syntax or name error, a time limit.
+                  an error in collection, setup or teardown, a skip, an import, syntax or name error (never a
+                  catch, even when JUnit records it as a <failure>), a time limit. The clean job's probe self-test
+                  (SELFTEST) shows this on every run that has server tests.
 Each row also keeps the Mac 2 kit's own verdict (caught, passed, not run, never or other, and for a catch the
 first line's kind), read as kit.py reads it, so a run here compares with a run there row by row. A control is
 compared with that raw verdict, as the request-folder runner compares it.
@@ -47,6 +51,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -366,8 +371,9 @@ def js_kind(messages):
     return "thrown " + (lines[0].split(":", 1)[0] or "error"), lines[0]
 
 
-def js_where(messages):
-    """The innermost frame under frontend/src (not node_modules) in a failure's stack, as src/...:line."""
+def js_frames(messages):
+    """The frames under frontend/src (not node_modules) in a failure's stack, innermost first, as src/...:line."""
+    frames = []
     for match in JS_FRAME.finditer(ANSI.sub("", "\n".join(messages))):
         path = match.group(1)
         if "node_modules" in path:
@@ -375,8 +381,8 @@ def js_where(messages):
         cut = path.rfind("/frontend/")
         path = path[cut + len("/frontend/"):] if cut >= 0 else path
         if path.startswith("src/"):
-            return "%s:%s" % (path, match.group(2))
-    return ""
+            frames.append("%s:%s" % (path, match.group(2)))
+    return frames
 
 
 def read_jest(code, data, test):
@@ -402,7 +408,8 @@ def read_jest(code, data, test):
         kind, first = js_kind(messages)
         if kind == "import/syntax/name":
             return {"raw": "never", "words": first}
-        return {"raw": "caught", "kind": kind, "words": first, "where": js_where(messages)}
+        frames = js_frames(messages)
+        return {"raw": "caught", "kind": kind, "words": first, "where": frames[0] if frames else "", "frames": frames}
     return {"raw": "other", "words": "exit %s with the named test %s" % (code, mine[0]["status"])}
 
 
@@ -449,18 +456,22 @@ def count(read, test):
                                "other": "no verdict: "}[raw] + words
     if test["runner"] == "jest":
         # where: the innermost frame under frontend/src, as src/...:line, or "" when the stack has none.
-        where = read.get("where", "")
-        own = where.startswith(test["file"] + ":")
+        where, frames = read.get("where", ""), read.get("frames") or []
+        mine = test["file"] + ":"
+        own = where.startswith(mine)
         at = ("at %s" % where) if where else "at a place the stack does not show (no frame under frontend/src)"
         if read["kind"] == "assertion":
             if own:
                 return "caught", "F13", "at %s: %s" % (where, words)
             if JS_HELPER.search(where):
-                return RULING, "helper", "the failing assert is at %s, in a helper outside the named test's file: %s" % (where, words)
+                called = next((f for f in frames if f.startswith(mine)), "")
+                return RULING, "helper", "the failing assert is in a helper at %s, called at the test's line %s: %s" % (
+                    where, called or "(none of the named test's file in the stack)", words)
             return "not counted", "F13", "the failing expect or query is %s, not in the named test's file: %s" % (at, words)
         if own and read["kind"] != "timeout":
-            return RULING, "own-file error", "%s raised in the named test's own file at %s, not by an assert failing: %s" % (
-                read["kind"].replace("thrown ", "", 1), where, words)
+            app = next((f for f in frames if not f.startswith(mine) and not JS_HELPER.search(f)), "")
+            return RULING, "own-file error", "%s raised in the named test's own file at %s, not by an assert failing; app frame %s: %s" % (
+                read["kind"].replace("thrown ", "", 1), where, app or "none in the stack", words)
         return "not counted", "FQ3", "the test failed on a %s %s, not on an assert of its own: %s" % (read["kind"], at, words)
     rec = read.get("probe")
     if not rec or rec.get("probe_error"):
@@ -470,10 +481,13 @@ def count(read, test):
     if rec["own_assert"]:
         return "caught", "F13", "%s at %s: %s" % (rec["type"].rsplit(".", 1)[-1], rec["repo_frame"], one(rec["message"])[:200])
     if rec["assertion"] and rec["in_test_code"]:
-        return RULING, "helper", "the failing assert is at %s, in a helper outside the named test's file: %s" % (rec["repo_frame"], words)
+        return RULING, "helper", "the failing assert is in a helper at %s, called at the test's line %s: %s" % (
+            rec["repo_frame"], rec.get("test_line") or "(none of the named test's file in the traceback)", one(rec["message"])[:160])
     if rec["in_own_file"]:
-        return RULING, "own-file error", "%s raised in the named test's own file at %s, not by an assert failing: %s" % (
-            rec["type"], rec["repo_frame"], one(rec["message"])[:160])
+        raised = rec.get("raised_at", "")
+        return RULING, "own-file error", "%s raised in the named test's own file at %s%s, not by an assert failing; app frame %s: %s" % (
+            rec["type"], rec["repo_frame"], (" (from %s)" % raised) if raised and raised != rec["repo_frame"] else "",
+            rec.get("app_frame") or "none in the traceback", one(rec["message"])[:160])
     what = "a refusal (%s)" % rec["type"] if rec["refusal"] else rec["type"]
     return "not counted", "FQ3", "%s escaped from %s, called at %s; no assert of the test's own failed: %s" % (
         what, rec["repo_frame"] or rec["raised_at"], rec.get("test_line") or "a line outside the test's file",
@@ -502,7 +516,7 @@ class Runner:
     def __init__(self, args):
         self.kit = json.loads(Path(args.kit).read_text(encoding="utf-8"))
         self.tree = Path(args.tree).resolve()
-        self.out = Path(args.out)
+        self.out = Path(args.out).resolve()
         self.logs = self.out.parent / "logs"
         self.logs.mkdir(parents=True, exist_ok=True)
         self.tools = Path(__file__).resolve().parent
@@ -645,6 +659,67 @@ class Runner:
         return row
 
 
+# The probe self-test: a test file outside the repository, run through the probe and the counting rules. An import,
+# syntax or name error is never a catch, even though JUnit records each as a <failure>; the test's own assert is.
+SELFTEST = {
+    "test_fault_kit_selftest.py": (
+        "def test_a_missing_module():\n"
+        "    import fault_kit_selftest_no_such_module  # noqa: F401\n\n\n"
+        "def test_a_module_with_a_syntax_error():\n"
+        "    import fault_kit_selftest_broken  # noqa: F401\n\n\n"
+        "def test_a_name_error():\n"
+        "    assert fault_kit_selftest_undefined  # noqa: F821\n\n\n"
+        "def test_its_own_assert():\n"
+        "    assert 1 == 2\n"),
+    "fault_kit_selftest_broken.py": "def broken(:\n",
+    "pytest.ini": "[pytest]\n",
+}
+SELFTEST_WANT = {"test_a_missing_module": "invalid", "test_a_module_with_a_syntax_error": "invalid",
+                 "test_a_name_error": "invalid", "test_its_own_assert": "caught"}
+
+
+def probe_selftest(runner):
+    """Run SELFTEST; stop the kit unless every case gets the verdict SELFTEST_WANT gives it."""
+    work = Path(tempfile.mkdtemp(prefix="fault-kit-selftest-"))
+    cases = []
+    try:
+        for name, text in SELFTEST.items():
+            (work / name).write_text(text, encoding="utf-8")
+        for name, want in SELFTEST_WANT.items():
+            call = "selftest-" + name
+            junit, probe = runner.logs / (call + ".xml"), runner.logs / (call + ".probe.json")
+            args = [sys.executable, "-m", "pytest", "test_fault_kit_selftest.py::" + name, "-q", "-p", "no:cacheprovider",
+                    "-c", str(work / "pytest.ini"), "--rootdir", str(work), "--junitxml=%s" % junit, "-p", "fault_kit_probe"]
+            env = {**runner.env, "FAULT_KIT_PROBE_OUT": str(probe), "PYTHONPATH": str(runner.tools)}
+            code = runner.call(args, work, runner.logs / (call + ".log"), LIMIT, env)
+            test = {"runner": "pytest", "file": "test_fault_kit_selftest.py", "name": name}
+            read = read_pytest(code, junit, test, probe)
+            verdict, rule, why = count(read, test)
+            try:
+                junit_failure = any(c.find("failure") is not None for c in ET.parse(junit).getroot().iter("testcase"))
+            except Exception:  # noqa: BLE001 - no report is a failed self-test
+                junit_failure = False
+            # The probe's own record, read past the JUnit message check, must hold the rule too.
+            try:
+                records = json.loads(probe.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                records = []
+            rec = next((r for r in reversed(records) if r.get("when") == "call"), None)
+            probe_says = "caught" if rec and rec.get("own_assert") and not rec.get("never") else \
+                "invalid" if rec and rec.get("never") else "no record" if not rec else "other"
+            case = {"test": name, "want": want, "verdict": verdict, "rule": rule, "raw": read.get("raw"),
+                    "junit_failure": junit_failure, "probe_says": probe_says, "why": one(why)[:200]}
+            cases.append(case)
+            if verdict != want or probe_says != want or not junit_failure:
+                raise Stop("probe self-test: %s gave %s (the probe's record: %s; a JUnit failure: %s), not %s: %s" % (
+                    name, verdict, probe_says, junit_failure, want, one(why)[:160]))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        runner.result["probe_selftest"] = {"status": "passed" if len(cases) == len(SELFTEST_WANT) and all(
+            c["verdict"] == c["want"] for c in cases) else "failed", "cases": cases}
+        runner.save()
+
+
 def clean_files(runner):
     kit, facts = runner.kit, {}
     jest_tests = {t["name"]: t["file"] for t in kit["tests"].values() if t["runner"] == "jest"}
@@ -686,6 +761,11 @@ def run_clean(args):
     code = 1
     try:
         runner.check_tree()
+        kit = runner.kit
+        if kit.get("pytest_files") or any(t["runner"] == "pytest" for t in kit["tests"].values()):
+            probe_selftest(runner)
+        else:
+            runner.result["probe_selftest"] = {"status": "not run: the kit runs no pytest", "cases": []}
         runner.result["clean"] = clean_files(runner)
         runner.save()
         for item in runner.kit.get("controls", []):
@@ -788,7 +868,7 @@ def summary(args):
                    not_counted=[{"id": r["id"], "rule": r.get("rule"), "why": r.get("why")} for r in rows if r["verdict"] == "not counted"],
                    clean=(clean or {}).get("clean"), clean_status=(clean or {}).get("status", "no result"),
                    clean_stop=(clean or {}).get("stop", ""), controls=(clean or {}).get("rows", []), faults=rows,
-                   env=(clean or {}).get("env"))
+                   env=(clean or {}).get("env"), probe_selftest=(clean or {}).get("probe_selftest"))
         if not clean_ok:
             out["problems"].append("clean run: %s" % ((clean or {}).get("stop") or "no result"))
         head = plan_["head"]
@@ -813,6 +893,15 @@ def summary(args):
                 bits.append("pytest %s cases, %s failed, errored or skipped" % (facts["pytest"]["cases"], facts["pytest"]["failed_errored_or_skipped"]))
             lines.append("")
             lines.append("Clean run: " + "; ".join(bits) + ".")
+        selftest = (clean or {}).get("probe_selftest") or {}
+        if selftest:
+            lines.append("")
+            if selftest.get("status") == "passed":
+                lines.append("Probe self-test passed: %s, each a JUnit <failure>, gave invalid, never a catch; "
+                             "the test's own assert was caught." % ", ".join(
+                                 c["test"][len("test_"):].replace("_", " ") for c in selftest["cases"] if c["want"] == "invalid"))
+            else:
+                lines.append("Probe self-test: %s." % selftest.get("status"))
         controls = (clean or {}).get("rows", [])
         if controls:
             lines += ["", "| Control | Expected | Kit verdict | Test |", "|---|---|---|---|"]
