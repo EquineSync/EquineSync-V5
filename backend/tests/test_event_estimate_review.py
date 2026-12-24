@@ -884,3 +884,24 @@ def test_same_title_parties_project_their_own_event_date(client, show, db, monke
         assert r["start_date"] == expected[r[key]]
         other_date = next_date if expected[r[key]] == first_date else first_date
         assert other_date not in str(r)
+
+
+def test_a_guardian_goes_on_choosing_the_payer_for_a_rider_who_is_18_until_she_takes_over_the_billing(
+        client, show, db, monkeypatch):
+    from datetime import date
+    two_guardians(client, show, db, monkeypatch)
+    db.student_profiles.update_one({"id": "sp_teen_tc"}, {"$set": {"minor_status": "adult",
+                                                                  "birthdate": f"{date.today().year - 19}-01-01"}})
+    path = nomination_path(show, "r_teen")
+    names = lambda actor, q: [c["display_name"] for c in ok(client.get(path + "/choices", headers=h(actor), params={"q": q}))["items"]]
+    assert names("robin_tc", "Lee") == ["Lee"]  # Oz shares the name but is no guardian of Tia's
+    assert nominate(client, db, show, "r_teen", "robin_tc", "Lee")["status"] == "pending"
+    pays = lambda payer: db.billing_responsibilities.insert_one({
+        "id": f"br_{payer}", "barn_id": BARN, "payer_user_id": payer, "rider_id": "r_teen", "student_profile_id": None,
+        "horse_id": None, "status": "active", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01",
+        "effective_through": None})
+    pays("teen_tc")  # her own login accepts paying for herself
+    assert client.get(path + "/choices", headers=h("robin_tc"), params={"q": "Lee"}).status_code == 404
+    assert names("teen_tc", "") == ["teen_tc"]  # she decides for herself; Lee, who pays nothing, is no longer listed
+    pays("robin_tc")  # a guardian who still pays part keeps their place; one who pays nothing does not
+    assert names("robin_tc", "Lee") == [] and names("robin_tc", "Robin") == ["Robin"]

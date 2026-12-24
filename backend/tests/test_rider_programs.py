@@ -322,3 +322,21 @@ def test_rider_reassignment_during_mark_retries_against_live_contract(client, pr
     assert changed
     assert programs.rider_program_enrollments.find_one({"_id": eid})["marks"] == []
     assert programs.rider_program_receipts.count_documents({"action": "mark"}) == 0
+
+
+def test_an_adult_riders_guardian_reads_the_program_until_the_rider_takes_over_the_billing(client, programs):
+    programs.guardian_links.insert_one({"id": "gl_ada", "barn_id": BARN, "guardian_user_id": "guardian_rp", "student_profile_id": "s_rider",
+                                        "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    pid = ok(post(client, "rider-programs", "create-program", definition=definition()))["program_id"]
+    eid = ok(enroll(client, "r_adult", pid))["enrollment_id"]
+    read = lambda: client.get("/api/riders/r_adult/program", headers=h("guardian_rp"))
+    assert ok(read())["current"]["id"] == eid and ok(read())["can_manage"] is False
+    pays = lambda payer: programs.billing_responsibilities.insert_one({
+        "id": f"br_{payer}", "barn_id": BARN, "payer_user_id": payer, "rider_id": "r_adult", "student_profile_id": None,
+        "horse_id": None, "status": "active", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01",
+        "effective_through": None})
+    pays("rider_rp")  # her own login accepts paying for herself
+    assert read().status_code == 404
+    assert ok(client.get("/api/riders/r_adult/program", headers=h("rider_rp")))["current"]["id"] == eid
+    pays("guardian_rp")  # a guardian who still pays part keeps their place
+    assert ok(read())["current"]["id"] == eid

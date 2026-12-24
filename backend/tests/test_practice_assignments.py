@@ -1518,3 +1518,24 @@ def test_primary_photo_requires_stored_facility_standing(primary_owner_photo, cl
     assert client.get(path, headers=h("trainer_pa")).content == content
     db.account_memberships.update_one({"_id": row.inserted_id}, {"$set": {"role": "groom"}})
     assert client.get(path, headers=h("trainer_pa")).status_code == 404
+
+
+def _ada_pays(db, payer):
+    db.billing_responsibilities.insert_one({
+        "id": f"br_{payer}", "barn_id": BARN, "payer_user_id": payer, "rider_id": "r_adult", "student_profile_id": None,
+        "horse_id": None, "status": "active", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01",
+        "effective_through": None})
+
+
+def test_an_adult_riders_guardian_reads_and_reports_until_the_rider_takes_over_the_billing(client, db):
+    db.guardian_links.insert_one({"id": "gl_ada", "barn_id": BARN, "guardian_user_id": "guardian_pa", "student_profile_id": "s_rider",
+                                  "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    item = ok(add(client))
+    assert [i["text"] for i in ok(client.get("/api/my-practice/r_adult", headers=h("guardian_pa")))["items"]] == [item["text"]]
+    ok(report(client, item, rid="pa-rep-ada-g", user="guardian_pa"))
+    _ada_pays(db, "rider_pa")  # her own login accepts paying for herself
+    assert client.get("/api/my-practice/r_adult", headers=h("guardian_pa")).status_code == 404
+    assert report(client, item, rid="pa-rep-ada-g2", user="guardian_pa").status_code == 404
+    assert ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))["items"]
+    _ada_pays(db, "guardian_pa")  # a guardian who still pays part keeps their place
+    assert ok(client.get("/api/my-practice/r_adult", headers=h("guardian_pa")))["items"]

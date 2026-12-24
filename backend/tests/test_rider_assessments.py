@@ -533,3 +533,23 @@ def test_anyone_who_pays_for_the_rider_never_assesses_them(client, db):
     assert blocked("owner_ra")  # a checkout still pending
     db.trainer_package_purchases.update_one({"id": "tpp_pay"}, {"$set": {"rider_id": "r_minor"}})
     assert not blocked("owner_ra")  # a package for another rider
+
+
+def _ada_pays(db, payer):
+    db.billing_responsibilities.insert_one({
+        "id": f"br_{payer}", "barn_id": BARN, "payer_user_id": payer, "rider_id": "r_adult", "student_profile_id": None,
+        "horse_id": None, "status": "active", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01",
+        "effective_through": None})
+
+
+def test_an_adult_riders_guardian_reads_their_assessments_until_the_rider_takes_over_the_billing(client, db):
+    db.guardian_links.insert_one({"id": "gl_ada", "barn_id": BARN, "guardian_user_id": "guardian_ra", "student_profile_id": "s_adult",
+                                  "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+    ok(record(client, "ra-ada-g1"))
+    read = lambda user: client.get("/api/my-assessments/r_adult", headers=h(user))
+    assert ok(read("guardian_ra"))["reader"] == "guardian"
+    _ada_pays(db, "rider_ra")  # her own login accepts paying for herself; holding the account alone never counted
+    assert read("guardian_ra").status_code == 404
+    assert ok(read("rider_ra"))["reader"] == "rider"
+    _ada_pays(db, "guardian_ra")  # a guardian who still pays part keeps their place
+    assert ok(read("guardian_ra"))["reader"] == "guardian"

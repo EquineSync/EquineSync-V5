@@ -19,9 +19,10 @@ Location sharing is optional and separate: a person may consent and later
 withdraw; attendance never depends on it, and EquineSync does not collect a
 location yet. A consent counts only while the event is live (not cancelled,
 not past its last day in the barn's zone) and the person has an entered or
-waitlisted rider they decide for: themselves as an adult rider, or a minor
-ward as a verified guardian who is a current adult. A minor never consents for
-themselves, and a parent does not decide for an aged-out ward. Any future location code must read the
+waitlisted rider they decide for: themselves as an adult rider, or a ward as a
+verified guardian who is a current adult. A minor never consents for
+themselves. A guardian goes on deciding for a ward who is 18 until the rider has
+taken over the billing (core.rider_billing). Any future location code must read the
 derived ``location_sharing.consented``, never the stored field. Before any
 location is collected, a retention rule must be set. Nothing here sends a
 notice.
@@ -90,8 +91,9 @@ async def _live(db, event) -> bool:
 
 
 async def _can_consent(db, user, event, mine) -> bool:
-    """A live event and a placed rider this person decides for: themselves as an adult, or a minor ward as an adult guardian."""
-    from core import billing_age
+    """A live event and a placed rider this person decides for: themselves as an adult, or a ward as an adult guardian. A
+    guardian goes on deciding for a ward who is 18 until the rider has taken over the billing (core.rider_billing)."""
+    from core import billing_age, rider_billing
     from core.minor_safety import load_verified_guardian_linked_students
     te = _te()
     placed = sorted({e["rider_id"] for e in mine if e["state"] in (te.ENTERED, te.WAITLISTED)})
@@ -104,15 +106,22 @@ async def _can_consent(db, user, event, mine) -> bool:
     riders = await db.riders.find({"barn_id": event["barn_id"], "id": {"$in": placed}},
                                   {"_id": 0, "id": 1, "account_user_id": 1, "student_profile_id": 1}).to_list(len(placed))
     adults = await te._adult_rider_ids(db, user, set(placed))
-    # An adult rider decides for themselves; a parent does not decide for an aged-out ward.
+    # An adult rider decides for themselves.
     if any(r["id"] in adults and (r.get("account_user_id") == uid or str(r.get("student_profile_id") or "") in own_students)
            for r in riders):
         return True
     # A minor never decides alone: only a verified guardian who is a current adult, never the minor's own account.
-    wards = {str(item["student"]["id"]) for item in await load_verified_guardian_linked_students(
-        db, barn_id=event["barn_id"], guardian_user_id=uid) if (item.get("student") or {}).get("id")} - own_students
-    minor_wards = [r for r in riders if r["id"] not in adults and str(r.get("student_profile_id") or "") in wards]
-    return bool(minor_wards) and await billing_age.eligible(db, user)
+    students = {str(item["student"]["id"]): item["student"] for item in await load_verified_guardian_linked_students(
+        db, barn_id=event["barn_id"], guardian_user_id=uid) if (item.get("student") or {}).get("id")}
+    wards = set(students) - own_students
+    decides = False
+    for r in riders:
+        sid = str(r.get("student_profile_id") or "")
+        if sid in wards and (r["id"] not in adults
+                             or await rider_billing.guardian_keeps(db, event["barn_id"], students[sid], uid)):
+            decides = True
+            break
+    return decides and await billing_age.eligible(db, user)
 
 
 async def _personal(db, user, event, entries, trips, duty, own: Set[str]) -> Dict[str, Any]:

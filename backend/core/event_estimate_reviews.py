@@ -88,6 +88,9 @@ async def known_choices(auth, actor):
         links = await limited(auth.db.guardian_links.find({"student_profile_id": auth.student["id"],
             "barn_id": {"$in": [auth.barn, None]}, "status": "active"}))
         ids = {link["guardian_user_id"] for link in links if link.get("guardian_user_id")}
+    else:
+        # A rider who is 18 may name anyone by email; their guardians who still act for them are listed too.
+        ids |= set(await auth.kept_guardians())
     eligible = []
     for uid in sorted(ids):
         try:
