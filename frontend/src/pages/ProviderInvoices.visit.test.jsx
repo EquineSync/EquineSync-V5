@@ -72,6 +72,9 @@ describe("with invoice_visits true", () => {
     const choice = screen.getByTestId("provider-invoice-visit");
     expect(choice).toHaveValue("");
     expect(within(choice).getAllByRole("option").map((o) => o.textContent)).toEqual(["No visit", ...offered(comet.id).map(visitLabel)]);
+    await userEvent.selectOptions(screen.getByTestId("provider-invoice-horse"), bella.id);
+    expect(screen.getByTestId("provider-invoice-visit")).toHaveValue("");   // back on the first horse, nothing chosen
+    await userEvent.selectOptions(screen.getByTestId("provider-invoice-horse"), comet.id);
     const body = await billOneLine();
     expect(body.horse_id).toBe(comet.id);
     expect(body).not.toHaveProperty("visit_id");
