@@ -2,7 +2,8 @@
 
 The dormant W1 core (core/care_instruction_versions.py) stages a versioned hay
 instruction and its planned occurrences in a caller-owned transaction. This
-module is that caller, plus everything W1 needs before it may run:
+module is that caller, plus everything W1 needs before it may run, and the
+two reads a screen needs (core/care_hay_view.py):
 
 * **Transport.** The editor-command domain protocol claims the operation
   (``pending``, guard revision ``Int64(0)``). ``execute`` freezes the plan
@@ -63,7 +64,13 @@ LIMITS = (
     "Each assignment plans at most 14 days (15 occurrences) and is not extended: after its horizon the "
     "horse's hay tasks for that meal stop, and a second assignment for the same horse and meal is refused.",
     "A request id that returns 409 is finished, whatever happened; send a new request id to try again.",
+    "New assignments are closed (CREATE_OPEN): each is refused before it is claimed, because an instruction cannot "
+    "yet be changed, ended or planned past 14 days. An assignment made earlier still reads back through its receipt.",
 )
+# FF-08-R003/R004: closed until an instruction can be changed, ended and planned past its first 14 days. Without those,
+# a horse's hay tasks for the meal stop after the last planned day, and the meal can neither be switched on the
+# ordinary way nor given another instruction. Not an environment switch: only the change that adds them opens it.
+CREATE_OPEN = False
 
 # (collection, keys, options). Every W1 record also has a deterministic _id.
 INDEXES: Tuple[Tuple[str, Tuple[Tuple[str, int], ...], Dict[str, Any]], ...] = (
@@ -106,8 +113,8 @@ def switch_on(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
-    """For the capability matrix: switched on AND bound for a database here."""
-    return switch_on(env) and bool(w1._W1_BINDINGS)
+    """For the capability matrix: open, switched on AND bound for a database here."""
+    return CREATE_OPEN and switch_on(env) and bool(w1._W1_BINDINGS)
 
 
 def _ref(statement: str) -> str:
@@ -300,6 +307,8 @@ async def _authorize(db, user, context):
     barn_scope.require_barn_lead(user, "Barn management or a trainer assigns care instructions")
     if not active(db):
         raise _held("w1_not_activated")
+    if not CREATE_OPEN:   # before the claim, so an older screen or a direct call writes nothing either
+        raise _held("create_not_open")
     if context.get("source_version") != SOURCE_VERSION or not context.get("subject_id") or not context.get("record_id"):
         raise HTTPException(422, "This assignment's context is not a hay assignment.")
 
@@ -414,6 +423,37 @@ def build_router(*, db, get_current_user) -> APIRouter:
         router, db=db, get_current_user=get_current_user, adapter=w1.ADAPTER, action=w1.ACTION,
         model=dict, data_fields=fields, authorize=authorize, preflight=_preflight, execute=execute,
         receipt_handler=receipt, initialize_guard_revision=True)
+
+    async def horse_for_lead(user, horse_id):
+        from core import barn_scope
+        from core.horse_scope import horse_read_filter
+
+        barn_scope.require_barn_lead(user, "Barn management or a trainer reads care instructions")
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}))
+        if not horse:
+            raise HTTPException(404, "Horse not found")
+        return horse
+
+    @router.get("/care/w1/horses/{horse_id}/instructions")
+    async def read_instructions(horse_id: str, response: Response, user=Depends(get_current_user)):
+        """Each meal's versioned hay instruction for one horse: now, next and before, and whether one can start."""
+        from core import care_hay_view
+
+        horse = await horse_for_lead(user, horse_id)
+        response.headers["Cache-Control"] = "no-store"
+        return await care_hay_view.instructions_view(db, user=user, horse=horse)
+
+    @router.get("/care/w1/horses/{horse_id}/instructions/{meal_id}/preview")
+    async def preview_instruction(horse_id: str, meal_id: str, response: Response, start: str = "", end: str = "",
+                                  time: str = "", before: str = "30", after: str = "120",
+                                  user=Depends(get_current_user)):
+        """The exact feedings these dates and time would plan, or the field to change. Saves nothing."""
+        from core import care_hay_view
+
+        horse = await horse_for_lead(user, horse_id)
+        response.headers["Cache-Control"] = "no-store"
+        return await care_hay_view.preview(db, user=user, horse=horse, meal_id=meal_id, start=start, end=end,
+                                           local_time=time, before=before, after=after)
 
     @router.get("/care/w1/readiness")
     async def readiness(response: Response, user=Depends(get_current_user)):

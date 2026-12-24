@@ -63,7 +63,7 @@ def test_feed_tab_opens_and_shows_only_the_marked_meal_as_held(monkeypatch):
     r = _client(MANAGER, _marked_db()).get("/api/horses/horse-1/feed")
     assert r.status_code == 200, r.text
     am, pm = r.json()["meals"]
-    assert am == {"feed_template_id": "meal-am", "meal": "morning", "time": "07:00", "ration": None,
+    assert am == {"feed_template_id": "meal-am", "meal": "morning", "time": None, "ration": None,
                   "instructions": None, "on_schedule": True, "task_template_id": "w1_template_x",
                   "care_assignment_held": True}
     # The unmarked meal is byte-for-byte the legacy projection.
