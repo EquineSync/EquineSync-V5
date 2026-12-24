@@ -225,7 +225,9 @@ export const AuthProvider = ({ children }) => {
     // G1 WS-E (ES-FEAT-IDENTITY-004): the account has a second factor; no session yet.
     if (data?.mfa_required) {
       pendingMfa.current = { challenge: data.challenge, current };
-      return { mfa_required: true, challenge: data.challenge };
+      // can_remember_device passes through only when the server sends it; an older server sends none.
+      return { mfa_required: true, challenge: data.challenge,
+        ...(typeof data.can_remember_device === "boolean" ? { can_remember_device: data.can_remember_device } : {}) };
     }
     track(EVENTS.LOGIN_SUCCEEDED);
     return finishSession(data);

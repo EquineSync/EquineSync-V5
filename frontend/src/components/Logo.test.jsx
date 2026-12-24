@@ -4,7 +4,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { Logo } from "./Logo";
 import { SiteFooter } from "../pages/Landing";
 import horseFrost from "../assets/brand/icon_horse_frost.png";
-import horseDark from "../assets/brand/icon_horse_dark.png";
+import horsePurple from "../assets/brand/icon_horse_purple.svg";
 import horseFrostSquare from "../assets/brand/icon_horse_frost_square.png";
 import horseDarkSquare from "../assets/brand/icon_horse_dark_square.png";
 
@@ -25,11 +25,11 @@ function wordmark() {
 }
 
 test.each([
-  ["default", {}, horseDark, "#2A2A32", "#6E5A99"],
-  ["light", { tone: "light" }, horseDark, "#2A2A32", "#6E5A99"],
+  ["default", {}, horsePurple, "#2A2A32", "#6E5A99"],
+  ["light", { tone: "light" }, horsePurple, "#2A2A32", "#6E5A99"],
   ["dark", { tone: "dark" }, horseFrost, "#F7F8FA", "#B8AECF"],
   ["legacy navy", { onNavy: true }, horseFrost, "#F7F8FA", "#B8AECF"],
-  ["explicit light over navy", { tone: "light", onNavy: true }, horseDark, "#2A2A32", "#6E5A99"],
+  ["explicit light over navy", { tone: "light", onNavy: true }, horsePurple, "#2A2A32", "#6E5A99"],
 ])("%s logo preserves exact adjacent brand text and approved color treatment", (_name, props, icon, equineColor, syncColor) => {
   show(props);
   // Raw textContent deliberately rejects whitespace and hyphens between the two colored spans.
@@ -64,7 +64,7 @@ test.each(["uppercase", "lowercase", "capitalize"])("wordmark and tagline retain
 test.each([
   ["light icon", { variant: "icon", tone: "light" }, horseDarkSquare],
   ["dark icon", { variant: "icon", tone: "dark" }, horseFrostSquare],
-  ["text hidden", { withText: false }, horseDark],
+  ["text hidden", { withText: false }, horsePurple],
 ])("%s retains the canonical accessible brand with and without a home link", (_name, props, icon) => {
   const view = show(props);
   expect(screen.getByRole("img", { name: "EquineSync", exact: true })).toHaveAttribute("src", icon);
@@ -128,4 +128,12 @@ test("the site footer's In Sync. is large text, so its Sync colour clears 3:1 on
   // index.css draws the stacked tagline at 1.2x; bold text is "large" from 14pt (18.67px).
   expect(size * 1.2).toBeGreaterThanOrEqual((14 * 4) / 3);
   expect(screen.getByText("In Sync.")).toHaveStyle({ color: "#6E5A99" });
+});
+
+test("the light-ground horse draws its sync lines in the Sync purple, not a pale lilac that fades into the lavender header", () => {
+  const fs = require("fs");
+  const path = require("path");
+  const svg = fs.readFileSync(path.resolve(__dirname, "../assets/brand/icon_horse_purple.svg"), "utf8");
+  expect(svg.match(/fill="[^"]+"/g)).toEqual(['fill="#6E5A99"', 'fill="#232734"']);
+  expect(svg).not.toMatch(/opacity/);
 });

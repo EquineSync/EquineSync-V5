@@ -1055,7 +1055,12 @@ def build_router(db) -> APIRouter:
                 factor_claims["link_generation"] = user.get(google_identity.GENERATION)
             challenge = pyjwt.encode({**factor_claims, "sub": user["id"], "purpose": "mfa", SESSION_VERSION_CLAIM: _session_epoch(user), "jti": uuid.uuid4().hex, "exp": datetime.now(timezone.utc) + timedelta(minutes=5)}, JWT_SECRET, algorithm=JWT_ALG)
             await audit.record(action="auth.login.mfa_required", user=user, request=request, resource_type="session", resource_id=user["id"])
-            return {"mfa_required": True, "challenge": challenge, "expires_in_seconds": 300}
+            # can_remember_device lets the sign-in screen offer "Remember this
+            # device" only where it can be kept: P01-D never remembers a
+            # platform-role account (above, and at mfa/verify). Added field;
+            # an older screen that ignores it still shows its box.
+            return {"mfa_required": True, "challenge": challenge, "expires_in_seconds": 300,
+                    "can_remember_device": not privileged_session.holds_platform_role(user)}
         return await _issue_session(user, request, ua, ip, amr=[first_factor])
 
     async def _trusted_device_ok(user, device_token: str) -> bool:

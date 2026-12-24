@@ -75,7 +75,7 @@ export default function Login() {
     setErr(""); setLoading(true);
     try {
       if (mfa) {
-        const u = await verifyMfa(mfa.challenge, code, rememberDevice);
+        const u = await verifyMfa(mfa.challenge, code, mfa.canRemember && rememberDevice);
         navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
         return;
       }
@@ -85,7 +85,9 @@ export default function Login() {
       if (exchange?.signal.aborted) return;
       if (u?.mfa_required) {
         signingIn.current = false;
-        setMfa({ challenge: u.challenge, fromGoogle: Boolean(googleProof) });
+        // The box shows unless the server says this account is never remembered (a platform role);
+        // a server that sends no can_remember_device keeps the box, as before.
+        setMfa({ challenge: u.challenge, fromGoogle: Boolean(googleProof), canRemember: u.can_remember_device !== false });
         setCode("");
         return;
       }
@@ -158,10 +160,10 @@ export default function Login() {
                 <p id="login-mfa-hint" className="es-label text-equine-silver mb-2">6 digits, or a recovery code</p>
                 <input id="login-mfa-code" type="text" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} autoFocus
                   aria-describedby="login-mfa-hint" data-testid="login-mfa-code" className="input-field min-w-0" />
-                <label className="es-label flex items-start gap-2 mt-3 text-equine-ivory">
+                {mfa.canRemember && <label className="es-label flex items-start gap-2 mt-3 text-equine-ivory">
                   <input type="checkbox" checked={rememberDevice} onChange={(e) => setRememberDevice(e.target.checked)} data-testid="login-mfa-remember" className="h-4 w-4 shrink-0 mt-0.5" />
                   Remember this device for 30 days
-                </label>
+                </label>}
                 <div className="es-label text-equine-silver mt-2">Lost the app? A recovery code works once. <button type="button" onClick={() => { setMfa(null); setCode(""); }} className="underline" data-testid="login-mfa-back">Start over</button></div>
               </div>
             )}
