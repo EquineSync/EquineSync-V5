@@ -1021,26 +1021,25 @@ async def forget_person(db, uid: str) -> None:
 async def to_apply(db, user: Dict[str, Any], collection: str, entry: Dict[str, Any], horse: Optional[Dict[str, Any]],
                    request_id: Any, *, now: str) -> Dict[str, Any]:
     """The request a correction or marking of ``entry`` answers. It must still wait, and the entry must be as it was when
-    asked (14a): otherwise it goes stale, its requester is told, and nothing is written."""
-    refused = cc.refusal(user, entry, horse)
-    if refused:
-        raise HTTPException(403, refused)
+    asked (14a): otherwise it goes stale, its requester is told, and nothing is written. On a visit for several horses
+    it is judged on the horse it was asked from, whose people apply it (3b), so they get this far."""
     row = await db[COLLECTION].find_one({"id": request_id, "collection": collection, "record_id": entry["id"]},
                                         {"_id": 0}) if isinstance(request_id, str) else None
+    asked_on = await cc.asked_horse(db, row, horse)
+    refused = cc.refusal(user, entry, horse)
+    if refused and (asked_on is horse or cc.refusal(user, entry, asked_on)):
+        raise HTTPException(403, refused)
     if not row:
         raise HTTPException(404, NOT_FOUND)
     if row.get("route") != BARN:
         raise HTTPException(409, NOBODY_DECIDES)
     if row.get("status") != PENDING:
         raise HTTPException(409, NOT_WAITING)
-    asked_on = horse   # G-071: one asked from another horse on a shared visit is judged on that horse, as it is read
-    if row.get("horse_id") != (horse or {}).get("id"):
-        asked_on = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0, "id": 1, "barn_id": 1})
     why = _cant_apply(row, entry, asked_on)   # merged onto another profile, its horse moved, or changed since asked
     if why:
         await went_stale(db, [row], now=now, because=None if why == "changed" else why)
         raise HTTPException(409, MERGED_FOR_THE_DECIDER if why == "merged" else STALE_FOR_THE_DECIDER)
-    return row
+    return row   # who may write it is checked by the write itself (clinical_corrections.correct and mark)
 
 
 async def as_its_asker_reads(db, request: Dict[str, Any], collection: str, entry: Dict[str, Any]) -> Dict[str, Any]:

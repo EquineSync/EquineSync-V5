@@ -55,6 +55,10 @@ FIELDS = {
     "vet_records": ("type", "title", "date", "vet_name", "notes", "document_url", "cost"),
     "injuries": ("title", "description", "status", "severity", "start_date", "rehab_plan"),
 }
+# G-071, 3b (Care and Safety lead, 24 Dec 2026): on a vet visit for several horses, a request's horse's people apply a
+# change to what every horse's record reads alike. Any other field is held from the owner side as the whole visit's
+# (core/shared_visit_records.py), so changing it, or marking the visit, rewrites every horse's record.
+SHARED_FACTS = {"vet_records": ("type", "date", "vet_name")}
 # The feature modules whose generic PATCH becomes a correction with the switch on (lead ruling L4).
 MODULES = frozenset({"injury-tracking", "health-documents"})
 REASON_LIMIT = 500
@@ -101,6 +105,32 @@ def refusal(user: Optional[Dict[str, Any]], row: Dict[str, Any], horse: Optional
         return None
     recorder = row.get("created_by_user_id")
     return None if isinstance(recorder, str) and recorder and recorder == user.get("id") else NOT_YOURS
+
+
+async def asked_horse(db, request: Optional[Dict[str, Any]], horse: Optional[Dict[str, Any]]):
+    """The horse a correction answering ``request`` is judged on: the one it was asked from (3b), which on a visit for
+    several horses may not be the one the visit is stored under."""
+    asked = (request or {}).get("horse_id")
+    if not request or asked == (horse or {}).get("id"):
+        return horse
+    return await db.horses.find_one({"id": asked}, {"_id": 0}) if isinstance(asked, str) and asked else None
+
+
+async def every_horse_refusal(db, user: Dict[str, Any], collection: str, row: Dict[str, Any]) -> Optional[str]:
+    """None when this person may correct a vet visit for every horse it is on that is still at its barn (3b). A horse
+    that moved away took its own copy (horse_moves.carry_health_history), so this row no longer holds its record."""
+    from core import shared_visit_records as svr
+    if collection != svr.VET:
+        return None
+    ids = sorted({h for h in svr.named_horses(row) if isinstance(h, str) and h})
+    here = await db.horses.find({"id": {"$in": ids}, "barn_id": row.get("barn_id")}, {"_id": 0}).to_list(len(ids) or 1)
+    return next((why for why in (refusal(user, row, h) for h in here) if why), None)
+
+
+async def _for_every_horse(db, user: Dict[str, Any], collection: str, row: Dict[str, Any]) -> None:
+    refused = await every_horse_refusal(db, user, collection, row)
+    if refused:
+        raise HTTPException(403, refused)
 
 
 def version(row: Dict[str, Any]) -> int:
@@ -193,11 +223,13 @@ async def correct(db, user: Dict[str, Any], collection: str, row: Dict[str, Any]
     """A "typed wrong" correction. ``values`` holds the correctable fields as they should read, already checked by the
     store's own input model. The row takes them, and the version it had is kept in ``corrections``. ``request`` is the
     owner side's request it answers (R008-B), answered in the same transaction."""
-    _check(user, row, horse, expected_version)
+    _check(user, row, await asked_horse(db, request, horse), expected_version)
     why = _reason(reason)
     changes = {f: values[f] for f in FIELDS[collection] if f in values and not _same(values[f], row.get(f))}
     if not changes:
         raise HTTPException(422, NOTHING_CHANGED)
+    if request is not None and set(changes) - set(SHARED_FACTS.get(collection, FIELDS[collection])):
+        await _for_every_horse(db, user, collection, row)
     evidence = _evidence(collection, row, evidence_url, evidence_on_file)
     entry = {"id": new_id(), "kind": CORRECTED, "before": {f: row.get(f) for f in changes}, "after": changes,
              "reason": why, **evidence, **_by(user, now), **_asked(request)}
@@ -229,7 +261,9 @@ async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], h
     link the entry that replaces it. ``request``, as for ``correct``."""
     if state not in MARKED:
         raise HTTPException(422, NOT_A_MARK)
-    _check(user, row, horse, expected_version)
+    _check(user, row, await asked_horse(db, request, horse), expected_version)
+    if request is not None:
+        await _for_every_horse(db, user, collection, row)
     why = _reason(reason)
     link = None
     if replaced_by not in (None, ""):

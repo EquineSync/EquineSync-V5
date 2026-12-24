@@ -679,6 +679,131 @@ def test_an_owner_of_every_horse_on_the_visit_is_told_it_was_as_asked(first):
     assert decision["as_asked"] is True
 
 
+TRAINER_OF_WILLOW = {"id": "trainer-2", "role": "trainer", "barn_id": "barn-1", "email": "t2@x.test"}
+NOW = "2026-12-24T12:00:00+00:00"
+
+
+def _horse(world, horse_id):
+    return next(h for h in world.horses.rows if h["id"] == horse_id)
+
+
+def _applied(world, user, *, values=None, state=None):
+    """As the route does it (routes/care.py, _correct_clinical and _mark_clinical): the visit is read under its first
+    horse, the request it answers is checked (to_apply), then the correction or marking is written with it. Olive's
+    request is asked from Bella. Returns the request's decision; a refusal raises."""
+    from core import clinical_correction_requests as ccr
+    from core import clinical_corrections as cc
+    kind = {"kind": "marking", "state": state} if state else {"kind": "typed_wrong", "changes": values}
+    world.clinical_correction_requests.rows.append({
+        "id": "req-1", "collection": "vet_records", "record_id": "vr-shared", "horse_id": "h-bella", "route": "barn",
+        "status": "pending", "record_version": 0, "requested_by_user_id": OWNER["id"], "reason": "It reads wrong.",
+        **kind})
+    tx = _Tx(world)
+    entry = next(r for r in world.vet_records.rows if r["id"] == "vr-shared")
+    first = _horse(world, entry["horse_id"])
+
+    async def apply():
+        request = await ccr.to_apply(tx, dict(user), "vet_records", dict(entry), first, "req-1", now=NOW)
+        if state:
+            return await cc.mark(tx, dict(user), "vet_records", dict(entry), first, state=state,
+                                 reason="It was entered in error.", expected_version=0, now=NOW, request=request)
+        return await cc.correct(tx, dict(user), "vet_records", dict(entry), first, values={**entry, **values},
+                                reason="The visit record was typed wrong.", evidence_on_file=True, expected_version=0,
+                                now=NOW, request=request)
+
+    asyncio.run(apply())
+    answered = [u for q, u in tx["clinical_correction_requests"].writes if q.get("id") == "req-1"]
+    assert answered, "the request was not answered"
+    return answered[-1]["$set"]["decision"]
+
+
+def _refused(world, user, **kw):
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as refused:
+        _applied(world, user, **kw)
+    return refused.value
+
+
+HELD_CHANGES = {"notes": "Floats done, no ulcer.", "cost": 500.0, "title": "Floats",
+                "document_url": "https://files.example.test/floats.pdf"}
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_a_shared_fact_asked_from_one_horse_is_applied_by_that_horses_trainer(first):
+    """3b (Care and Safety lead, 24 Dec): the visit's shared facts (type, date, vet) are the request's horse's to
+    correct. Bella's trainer applies Olive's request, whichever horse the visit is stored under."""
+    decision = _applied(_world(first), TRAINER, values={"vet_name": "Dr Vail"})
+    assert decision["result"] == "corrected"
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_a_shared_fact_asked_from_one_horse_is_not_applied_by_the_other_horses_trainer(first):
+    """Willow's trainer manages Willow's care, not Bella's: they don't apply a request about Bella's record."""
+    world = _world(first)
+    _horse(world, "h-willow")["trainer_id"] = TRAINER_OF_WILLOW["id"]
+    refused = _refused(world, TRAINER_OF_WILLOW, values={"vet_name": "Dr Vail"})
+    assert refused.status_code == 403
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("field", sorted(HELD_CHANGES))
+def test_a_held_field_is_applied_only_by_someone_who_may_correct_every_horse_on_the_visit(field, first):
+    """The title, note, document and cost are held from Olive because they are the whole visit's, Willow's family's
+    too: a change to one rewrites Willow's record, so Bella's trainer alone may not apply it."""
+    refused = _refused(_world(first), TRAINER, values={field: HELD_CHANGES[field]})
+    assert refused.status_code == 403
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("who", ["management", "trainer of both"])
+def test_management_and_a_trainer_of_both_horses_apply_a_held_field(who, first):
+    world = _world(first)
+    if who == "trainer of both":
+        _horse(world, "h-willow")["trainer_id"] = TRAINER["id"]
+    decision = _applied(world, MANAGER if who == "management" else TRAINER, values={"notes": "Floats done."})
+    assert decision["result"] == "corrected"
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("kind", ["correction", "marking"])
+def test_a_held_field_is_not_held_up_by_a_horse_that_left_the_barn(kind, first):
+    """Willow moved away and took her own copy of the visit (horse_moves.carry_health_history); the original stays
+    here as Bella's record, so Bella's trainer applies the change to it, or marks it."""
+    world = _world(first)
+    _horse(world, "h-willow")["barn_id"] = "barn-2"
+    if kind == "marking":
+        assert _applied(world, TRAINER, state="entered_in_error")["result"] == "entered_in_error"
+    else:
+        assert _applied(world, TRAINER, values={"notes": "Floats done."})["result"] == "corrected"
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_a_marking_asked_from_one_horse_is_applied_only_by_someone_who_may_correct_every_horse(first):
+    """A marking labels the whole visit, Willow's record too, so it is applied as a held field is."""
+    assert _refused(_world(first), TRAINER, state="entered_in_error").status_code == 403
+    assert _applied(_world(first), MANAGER, state="entered_in_error")["result"] == "entered_in_error"
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_someone_with_only_the_requests_horse_may_still_decline_a_held_field_request(first, monkeypatch):
+    """3b: Bella's trainer may decline Olive's request about the note, though they may not apply it."""
+    from core import clinical_correction_requests as ccr
+    from core import hlc_features
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    world = _world(first)
+    world.clinical_correction_requests.rows.append({
+        "id": "req-1", "collection": "vet_records", "record_id": "vr-shared", "horse_id": "h-bella", "route": "barn",
+        "status": "pending", "record_version": 0, "requested_by_user_id": OWNER["id"], "reason": "It reads wrong.",
+        "kind": "typed_wrong", "changes": {"notes": "Floats done."}})
+
+    async def tell(*_a, **_k):
+        return True
+
+    monkeypatch.setattr(ccr, "_tell", tell)
+    asyncio.run(ccr.decline(world, dict(TRAINER), "req-1", "The note is as the vet wrote it.", now=NOW))
+    assert next(r for r in world.clinical_correction_requests.rows if r["id"] == "req-1")["status"] == "declined"
+
+
 def _removed_from_willow(db, user_id):
     next(h for h in db.horses.rows if h["id"] == "h-willow")["removed_custodian_user_ids"] = [user_id]
     return db
