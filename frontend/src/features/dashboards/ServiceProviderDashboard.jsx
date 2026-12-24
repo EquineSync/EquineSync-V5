@@ -14,6 +14,7 @@ import ProviderServicesSection from "../providerServices/ProviderServicesSection
 import ProviderVisitsPointer from "./ProviderVisitsPointer";
 import { ProviderCheckoutScope, ProviderPlanLink, showsPlanLink } from "../../components/ProviderPlanOffer";
 import ProviderVisitPrepCard from "./ProviderVisitPrepCard";
+import SharedListingCard from "../directory/SharedListing";
 import ProviderDocumentHandoffsCard from "./ProviderDocumentHandoffsCard";
 import ProviderTemporaryRequests from "./ProviderTemporaryRequests";
 import ProviderLocationRoster from "../../components/ProviderLocationRoster";
@@ -700,6 +701,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
                   <div className="flex items-center justify-between gap-3"><span className="text-equine-ink font-medium">{m.subject}</span><span className="text-sm text-equine-inkMuted">{fmtDate(m.created_at)}</span></div>
                   <div className="text-sm text-equine-inkMuted">{m.from_name || "You"}{m.horse_name ? ` · ${m.horse_name}` : ""}</div>
                   <div className="mt-1 text-equine-inkMuted whitespace-pre-wrap">{m.body}</div>
+                  <SharedListingCard value={m.shared_listing} testid={`provider-message-shared-listing-${m.id}`} />
                 </li>
               ))}
             </ul>

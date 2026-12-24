@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { toast } from "sonner";
 import { activeBarn, api, fmtDate } from "../../lib/api";
 import { Card, PageHeader, StatusPill } from "../../components/Primitives";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { CATEGORIES, CATEGORY_LABEL, FIELDS, MY_REVIEWS, REVIEW_STATUS, SEARCH, identityKey, labelOf, refusal, sharedWords, switchedOff, valueWords } from "./directoryShared";
+import { shareHref } from "./SharedListing";
 
 // FF-27-R004, R005: search the provider directory and leave a held review. GET /directory/providers answers 404
 // while PROVIDER_FEATURES omits `directory`, so the page shows nothing until it answers; the review parts show only
@@ -76,6 +78,8 @@ function DirectorySearch() {
         items: after && before ? [...before.items, ...data.items] : data.items,
         ordering: data.ordering,
         next: typeof data.next === "string" && data.next ? data.next : null,
+        // FF-27 D5 (PROVIDER_FEATURES=directory_shares): said only to someone who can start a message.
+        canShare: data.can_share === true,
       }));
       setNames((before) => ({ ...before, ...Object.fromEntries(data.items.map((item) => [item.listing_id, item.display_name])) }));
     } catch (error) {
@@ -213,6 +217,11 @@ function DirectorySearch() {
                     </dd>
                   </div>
                 </dl>
+                {answer.canShare && (
+                  <Link to={shareHref(item.listing_id)} state={{ sharedListing: item }} data-testid={`directory-share-${item.listing_id}`}
+                    aria-label={`Share ${valueWords(item.display_name)} in a message`}
+                    className="inline-flex items-center min-h-[44px] mt-2 mr-4 text-sm underline text-equine-ink">Share</Link>
+                )}
                 {reviewsOn && reviewing !== item.listing_id && (
                   <button type="button" className="text-sm underline text-equine-inkMuted mt-3" disabled={reviewWorking}
                     onClick={() => openReview(item.listing_id)} data-testid={`directory-review-open-${item.listing_id}`}>
