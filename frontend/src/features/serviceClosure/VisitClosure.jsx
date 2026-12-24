@@ -93,7 +93,8 @@ export default function VisitClosure({ horseId, visit }) {
                       <ul className="mt-1 space-y-0.5" data-testid={`${testid}-invoices`}>
                         {invoices.map((invoice) => (
                           <li key={invoice.id} className="text-equine-ink" data-testid={`${testid}-invoice-${invoice.id}`}>
-                            {[money(invoice.total), invoiceStatus(invoice), invoice.status === "open" && invoice.due_date ? `Due ${dayLabel(invoice.due_date)}` : null]
+                            {/* A due date only while nothing is on its way to pay it. */}
+                            {[money(invoice.total), invoiceStatus(invoice), invoiceStatus(invoice) === "Unpaid" && invoice.due_date ? `Due ${dayLabel(invoice.due_date)}` : null]
                               .filter(Boolean).join(" · ")}
                           </li>
                         ))}
