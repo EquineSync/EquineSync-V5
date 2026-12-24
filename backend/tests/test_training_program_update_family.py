@@ -282,7 +282,9 @@ def test_verification_after_publication_does_not_add_a_direct_reader_to_new_copy
     assert [r["id"] for r in ok(family(client, h("owner_b")))["items"]] == [legacy["id"]]
     direct = ok(family(client, h("owner_pu")))["items"]
     assert {r["id"] for r in direct} == {legacy["id"], receipt["id"]}
-    stamp_keys = publications.find_one({"id": receipt["id"]}).keys() - old_row.keys()
+    # FF-13-R009: the goal line is published beside the text, shown in the preview and the family read, so it is no
+    # direct-reader stamp.
+    stamp_keys = publications.find_one({"id": receipt["id"]}).keys() - old_row.keys() - {"goals"}
     assert stamp_keys and stamp_keys.isdisjoint(shown)
     assert all(stamp_keys.isdisjoint(row) and "audience_user_ids" not in row for row in direct)
     owners(db, "owner_b")

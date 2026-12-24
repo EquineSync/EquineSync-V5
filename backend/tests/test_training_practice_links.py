@@ -32,10 +32,10 @@ def practice(client, done, isolated_app_database, monkeypatch):
                              ("other", "r_other", "trainer_2"), ("cancelled", "r_cancelled", "trainer_2"),
                              ("archived", "r_own", "trainer_pu")):
         items[key] = ok(client.post(f"/api/riders/{rider}/practice-items", headers=h(user),
-                                    json={"request_id": f"pl-add-{key}", "text": f"Item {key}"}))
+                                    json={"request_id": f"plink-add-{key}", "text": f"Item {key}"}))
     archived = items["archived"]
     items["archived"] = ok(client.patch(f"/api/practice-items/{archived['id']}", headers=h(), json={
-        "request_id": "pl-archive", "version": archived["version"], "status": "archived"}))
+        "request_id": "plink-archive", "version": archived["version"], "status": "archived"}))
     return items
 
 
@@ -69,19 +69,19 @@ def test_the_sessions_trainer_is_offered_and_links_items_on_lists_they_keep(clie
     assert offered["available"] is True and offered["more"] is False
     assert sorted((i["rider_name"], i["text"]) for i in offered["items"]) == [("Ola", "Item own"), ("Tam", "Item taught")]
     assert ok(options(client, done, "manager_pu"))["items"] == offered["items"]  # management is offered the same lists
-    linked = ok(link(client, done, "pl-1", items=[practice["own"], practice["taught"]]))
-    assert sorted((l["item_id"], l["rider_id"], l["text"], l["linked_by_user_id"]) for l in linked["practice_links"]) == sorted([
+    linked = ok(link(client, done, "plink-1", items=[practice["own"], practice["taught"]]))
+    assert sorted((p["item_id"], p["rider_id"], p["text"], p["linked_by_user_id"]) for p in linked["practice_links"]) == sorted([
         (practice["own"]["id"], "r_own", "Item own", "trainer_pu"), (practice["taught"]["id"], "r_taught", "Item taught", "trainer_pu")])
     assert linked["goal_links"] == [] and not linked.get("goal_link_history")
     assert [e["item_ids"] for e in linked["practice_link_history"]] == [ids([practice["own"], practice["taught"]], "id")]
-    again = ok(link(client, done, "pl-1", items=[practice["own"], practice["taught"]]))  # the same request, sent again
+    again = ok(link(client, done, "plink-1", items=[practice["own"], practice["taught"]]))  # the same request, sent again
     assert again["version"] == linked["version"] and len(again["practice_link_history"]) == 1
 
 
 @pytest.mark.parametrize("key", ["other", "cancelled", "archived"])
 @pytest.mark.parametrize("user", ["trainer_pu", "manager_pu"])
 def test_an_item_the_sessions_trainer_does_not_keep_is_refused(client, done, practice, key, user, isolated_app_database):
-    refused = link(client, done, f"pl-{key}", user=user, items=[practice["own"], practice[key]])
+    refused = link(client, done, f"plink-{key}", user=user, items=[practice["own"], practice[key]])
     assert refused.status_code == 422 and refused.json()["detail"] == REFUSED
     assert "practice_links" not in isolated_app_database[WORK].find_one({"id": done["id"]})
 
@@ -90,38 +90,38 @@ def test_only_the_sessions_trainer_or_management_read_the_options(client, done, 
     assert options(client, done, "trainer_2").status_code == 403
     assert options(client, done, "owner_pu").status_code == 403
     assert options(client, done, "other_bm").status_code == 404
-    assert link(client, done, "pl-t2", user="trainer_2", items=[practice["other"]]).status_code == 403
+    assert link(client, done, "plink-t2", user="trainer_2", items=[practice["other"]]).status_code == 403
 
 
 def test_saving_goals_without_practice_ids_keeps_the_practice_links(client, done, practice):
-    linked = ok(link(client, done, "pl-1", items=[practice["own"]]))
-    goals = ok(link(client, linked, "pl-2", goals=["plan_h1"]))  # an older app sends goal_ids only
+    linked = ok(link(client, done, "plink-1", items=[practice["own"]]))
+    goals = ok(link(client, linked, "plink-2", goals=["plan_h1"]))  # an older app sends goal_ids only
     assert ids(goals["practice_links"]) == [practice["own"]["id"]] and ids(goals["goal_links"], "goal_id") == ["plan_h1"]
-    same = link(client, goals, "pl-3", goals=["plan_h1"], items=[practice["own"]])
+    same = link(client, goals, "plink-3", goals=["plan_h1"], items=[practice["own"]])
     assert same.status_code == 409 and code(same) == "no_change"
     assert same.json()["detail"]["message"] == "Those goals and practice items are already linked."
-    old_same = link(client, goals, "pl-4", goals=["plan_h1"])
+    old_same = link(client, goals, "plink-4", goals=["plan_h1"])
     assert old_same.status_code == 409 and old_same.json()["detail"]["message"] == "Those goals are already linked."
-    cleared = ok(link(client, goals, "pl-5", goals=["plan_h1"], items=[]))
+    cleared = ok(link(client, goals, "plink-5", goals=["plan_h1"], items=[]))
     assert cleared["practice_links"] == [] and ids(cleared["goal_links"], "goal_id") == ["plan_h1"]
     assert [e["item_ids"] for e in cleared["practice_link_history"]] == [[practice["own"]["id"]], []]
     assert len(cleared["goal_link_history"]) == 1  # saving practice links alone adds no goal history
 
 
 def test_an_unchanged_link_keeps_who_linked_it(client, done, practice):
-    linked = ok(link(client, done, "pl-1", items=[practice["own"]]))
-    both = ok(link(client, linked, "pl-2", user="manager_pu", items=[practice["own"], practice["taught"]]))
-    by = {l["item_id"]: l["linked_by_user_id"] for l in both["practice_links"]}
+    linked = ok(link(client, done, "plink-1", items=[practice["own"]]))
+    both = ok(link(client, linked, "plink-2", user="manager_pu", items=[practice["own"], practice["taught"]]))
+    by = {p["item_id"]: p["linked_by_user_id"] for p in both["practice_links"]}
     assert by == {practice["own"]["id"]: "trainer_pu", practice["taught"]["id"]: "manager_pu"}
 
 
 def test_practice_links_need_the_practice_switch(client, done, practice, monkeypatch, isolated_app_database):
-    linked = ok(link(client, done, "pl-1", items=[practice["own"]]))
+    linked = ok(link(client, done, "plink-1", items=[practice["own"]]))
     monkeypatch.setenv("TRAINING_FEATURES", "programs")
     assert ok(options(client, done)) == {"available": False, "items": [], "more": False}
-    refused = link(client, linked, "pl-2", items=[practice["own"], practice["taught"]])
+    refused = link(client, linked, "plink-2", items=[practice["own"], practice["taught"]])
     assert refused.status_code == 422 and refused.json()["detail"] == REFUSED
-    goals = ok(link(client, linked, "pl-3", goals=["plan_h1"]))
+    goals = ok(link(client, linked, "plink-3", goals=["plan_h1"]))
     assert "practice_links" not in goals  # not shown while practice lists are off, and kept
     assert ids(isolated_app_database[WORK].find_one({"id": done["id"]})["practice_links"]) == [practice["own"]["id"]]
     monkeypatch.setenv("TRAINING_FEATURES", "programs,practice")
