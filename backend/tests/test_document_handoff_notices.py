@@ -192,6 +192,22 @@ def test_a_create_sent_again_with_its_request_id_tells_nobody_twice(client, isol
     assert len(sent) == 4 and db.notifications.count_documents({"event_type": notices.EVENT_TYPE}) == 4
 
 
+def test_a_late_replay_is_answered_with_the_stored_handoff_whatever_has_changed_since(
+        client, isolated_app_database, enabled, sent):
+    """The first send stored the handoff and told its readers, and its answer was lost; then a recipient's account was
+    suspended, so a new handoff naming them is refused. The same send again is still answered from the stored handoff,
+    so the provider learns it was saved, and nobody is told again."""
+    db = seed(isolated_app_database)
+    first = handoff(client, request_id="pdh-request-late")
+    assert first.status_code == 201, first.text
+    db.users.update_one({"id": MANAGER}, {"$set": {"account_status": "suspended"}})
+    assert handoff(client).status_code == 409          # a new handoff naming them is refused now
+    again = handoff(client, request_id="pdh-request-late")
+    assert again.status_code == 201, again.text
+    assert again.json()["id"] == first.json()["id"]
+    assert len(sent) == 2 and db.provider_document_handoffs.count_documents({}) == 1
+
+
 def test_two_sends_of_one_request_meet_at_the_insert_and_only_the_first_tells(
         client, isolated_app_database, enabled, sent, monkeypatch):
     """A second send that looked before the first one stored the handoff finds it at the insert (the key is the row's
