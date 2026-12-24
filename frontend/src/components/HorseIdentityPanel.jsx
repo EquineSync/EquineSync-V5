@@ -254,7 +254,7 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
           <label className="flex items-start gap-2"><input type="checkbox" checked={urgentRead === true} onChange={(e) => onUrgentRead(e.target.checked)} data-testid="merge-urgent-change-read" className="mt-0.5" /><span>{preview.other_urgent_change.urgent === false ? "I've read the other profile's care plan, and this horse's plan covers it." : "I've read the urgent change, and this horse's plan covers it."}</span></label>
         </div>
       )}
-      {preview.own_care_plan_stays === true && <p data-testid="merge-care-plan-stays">The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from "Reconciled into this profile" on this page.</p>}
+      {preview.own_care_plan_stays === true && <p data-testid="merge-care-plan-stays">The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from "Merged Profiles" on this page.</p>}
       {Object.keys(preview.stays || {}).length > 0 && <p data-testid="merge-stays">Signed, financial and finished records, and records of work done, stay on the old profile, linked from this horse.</p>}
       {Object.keys(preview.running_money || {}).length > 0 && <p data-testid="merge-running-money">Recurring charges stay as they are. End them and set them up again here.</p>}
       {preview.same_medications?.length > 0 && <p>Both profiles list {preview.same_medications.join(", ")}. Check for doubles after the merge.</p>}

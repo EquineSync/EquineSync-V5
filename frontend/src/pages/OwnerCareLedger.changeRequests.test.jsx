@@ -462,7 +462,9 @@ describe("the full view (/owner/horses/:id): the same Request a change, behind t
     expect(screen.queryByTestId("owner-change-request-lessee")).not.toBeInTheDocument();
     expect(screen.getByTestId("owner-change-request-list-note")).toHaveTextContent(
       "Care changes, services and visibility changes asked for with Request a change.");
+    // Beside Change Requests, "Barn Requests" needs the line that says what the list holds.
     expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading", { name: "Barn Requests" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("owner-recent-requests")).getByText("Showing up to 10 recent requests sent with Ask the barn for this horse.")).toBeInTheDocument();
     await openDrawer();
     expect(typeOptions()).toEqual(["question", "other"]);
     const note = screen.getByTestId("owner-request-drawer-change-note");
@@ -562,6 +564,7 @@ describe("the full view (/owner/horses/:id): the same Request a change, behind t
     expect(screen.queryByTestId("owner-change-request-list")).not.toBeInTheDocument();
     expect(screen.queryByTestId("owner-change-requests")).not.toBeInTheDocument();
     expect(within(screen.getByTestId("owner-recent-requests")).getByRole("heading", { name: "Recent Requests" })).toBeInTheDocument();
+    expect(within(screen.getByTestId("owner-recent-requests")).queryByText(/^Showing up to 10 recent/)).not.toBeInTheDocument();
     await openDrawer();
     expect(typeOptions()).toEqual(["question", "care_follow_up", "appointment_request", "other"]);
     expect(screen.queryByTestId("owner-request-drawer-change-note")).not.toBeInTheDocument();

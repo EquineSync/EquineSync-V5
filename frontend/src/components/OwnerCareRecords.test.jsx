@@ -60,7 +60,7 @@ test('a failed or malformed read says so, can be retried, and is not an alert',a
   expect(await screen.findByText('Open Alerts could not be loaded. They are not shown, not missing.')).toBeInTheDocument();
   expect(screen.queryByRole('alert')).toBeNull();
   route({checks:{items:[]},open,closed:{items:[]}});
-  fireEvent.click(screen.getByRole('button',{name:'Try loading open alerts again'}));
+  fireEvent.click(screen.getByRole('button',{name:'Try loading Open Alerts again'}));
   expect(await screen.findByTestId('owner-alert-a1')).toBeInTheDocument();
 });
 

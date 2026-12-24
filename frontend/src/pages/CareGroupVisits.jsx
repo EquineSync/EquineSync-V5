@@ -13,7 +13,7 @@ import { useAuth } from "../context/AuthContext";
 export const MANAGEMENT_ROLES = ["admin", "barn_owner", "barn_manager"];
 const HOME = "/care/group-visits";
 const OWNER_HOME = "/owner/group-visits";
-const CATEGORIES = { vet: "Vet", farrier: "Farrier", body_worker: "Body work", rehab: "Rehab", other: "Other" };
+const CATEGORIES = { vet: "Vet", farrier: "Farrier", body_worker: "Bodywork", rehab: "Rehab", other: "Other" };
 const STATUS = { draft: "Taking sign-ups", sent: "Sent to the provider", cancelled: "Cancelled" };
 const REQUEST_STATUS = { open: "Waiting for the provider", accepted: "Planned by the provider",
   declined: "Declined by the provider", withdrawn: "Withdrawn", expired: "Past its reply date" };

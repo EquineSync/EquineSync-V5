@@ -197,7 +197,7 @@ function RecentOwnerRequests({ requests, showEmpty = false }) {
   if (!requests?.length && !showEmpty) return null;
   return <section className="rounded-lg border border-equine-hairline bg-equine-card p-4" data-testid="owner-recent-requests">
     <h2 className="label-eyebrow mb-3">{words?.title || "Recent Requests"}</h2>
-    {showEmpty && <p className="text-sm text-equine-inkMuted mb-3">{words?.note || "Showing up to 10 recent care requests for this horse."}</p>}
+    {(showEmpty || words) && <p className="text-sm text-equine-inkMuted mb-3">{words?.note || "Showing up to 10 recent care requests for this horse."}</p>}
     {requests?.length ? <ul className="space-y-4">{requests.map(request => <li key={request.id} data-testid={`owner-request-row-${request.id}`} className="space-y-2 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2">{!request.message && request.sender_deleted_at ? <p className="break-words">{CARE_MESSAGE_REMOVED}</p> : <p className="break-words">{request.message}</p>}<Pill status={request.status} /></div>
       {typeof request.staff_note === "string" && request.staff_note.trim() && <div className="border-l-2 border-equine-hairline pl-3"><div className="text-sm text-equine-inkMuted">Barn team note</div><p className="break-words">{request.staff_note}</p></div>}

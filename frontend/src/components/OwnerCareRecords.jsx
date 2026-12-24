@@ -63,7 +63,7 @@ function Section({ title, testid, state, reload, empty, more, children, level = 
       {state.failed && <div className="space-y-2">
         <p className="text-sm" role="status">{title} could not be loaded. They are not shown, not missing.</p>
         <button type="button" className="btn-secondary" onClick={reload} disabled={state.retrying}>
-          {state.retrying ? "Loading…" : `Try loading ${title.toLowerCase()} again`}</button>
+          {state.retrying ? "Loading…" : `Try loading ${title} again`}</button>
       </div>}
       {state.rows && state.rows.length === 0 && <p className="text-sm text-equine-inkMuted" role="status">{empty}</p>}
       {state.rows && state.rows.length > 0 && <ul className="text-sm divide-y divide-equine-hairline">{children}</ul>}
