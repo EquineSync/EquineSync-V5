@@ -52,8 +52,14 @@ def record(db, rider, attendance, horse_id=None, start=None):
 @pytest.fixture
 def two(client, db):
     """A group lesson with Ada on Zephyr and Tia on Bramble, two families' horses."""
+    from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
     opening = gt.ok(gt.make_group(client))
     gt.ok(gt.join(client, opening))
+    # Tia is a minor: her guardian joins her once the lesson consent stands, as in test_lesson_group_openings.
+    db.guardian_workflow_consents.insert_one({
+        "id": "consent_m", "barn_id": gt.BARN, "student_profile_id": "s_m", "guardian_user_id": "guardian_g",
+        "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope("s_m", WORKFLOW_LESSON_READY),
+        "policy_version": "lesson-ready-v1", "status": "granted", "version": 1})
     gt.ok(gt.join(client, opening, rider="r_m", user="guardian_g"))
     horse(db, "h_z", "Zephyr", "owner_z")
     horse(db, "h_b", "Bramble", "owner_b", barn_name="Bram")
