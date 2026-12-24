@@ -2,7 +2,7 @@ import React, { useCallback, useLayoutEffect, useRef, useState, useSyncExternalS
 import { api, sessionIdentity, subscribeAuthorityChanges } from "../lib/api";
 import { readFailure } from "../lib/readFailure";
 import { useRequestIds } from "../lib/riderAssessments";
-import { Cadence, ProgramReadStatus, useProgramRead } from "./TrainingProgramUpdateRead";
+import { Cadence, goalLine, ProgramReadStatus, useProgramRead } from "./TrainingProgramUpdateRead";
 
 const excludedWork = new Set(["not_completed", "already_published", "no_accepted_update", "update_stale"]);
 function unavailableReason(error) {
@@ -182,6 +182,7 @@ export function SelectedTrainingUpdate({ work, enrollmentContext, openerRef, onS
       </p>}
       <h3 ref={heading} tabIndex={openerRef ? -1 : undefined} className="font-display text-xl">Update Preview</h3>
       <p className="whitespace-pre-wrap">{preview.text}</p>
+      {goalLine(preview.goals) && <p>Training goals shown with it: {goalLine(preview.goals)}</p>}
       <h4 className="font-medium">Who Can Read</h4>
       {audience.owners.length > 0 ? <ul aria-label="Eligible owners">{audience.owners.map(person =>
         <li key={person.user_id}>{ownerLabel(person)}</li>)}</ul> : <p>No owners are eligible to read this update directly.</p>}

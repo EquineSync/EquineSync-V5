@@ -56,6 +56,18 @@ test("R006 opens an accepted completion from the horse's Training tab and previe
   expect(screen.queryByText("owner-id")).toBeNull();
   expect(api.post).not.toHaveBeenCalled();
 });
+test("R009 the preview shows the training goals that will be published with the text", async () => {
+  preview.mockResolvedValue({ data: { ...shown, goals: ["Lengthen stride"] } });
+  page();
+  fireEvent.click(await viewButton());
+  expect(await screen.findByText("Training goals shown with it: Lengthen stride")).toBeInTheDocument();
+});
+test("R009 a preview without training goals shows no goal line", async () => {
+  page();
+  fireEvent.click(await viewButton());
+  expect(await screen.findByText(shown.text)).toBeInTheDocument();
+  expect(screen.queryByText(/Training goals/)).toBeNull();
+});
 test("R006 only the chosen horse's accepted, unpublished, current session can offer a preview", async () => {
   eligible = () => [];
   queue.mockResolvedValue(settled({ ...work, horse_id: "other" }, { ...work, slot: 3, completion: { brief_update: { state: "declined" } } },

@@ -241,6 +241,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def link_goals(work_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         return await _work_step("training_work.goals_linked", updates.link_goals, work_id, request, body, user)
 
+    # FF-13-R009: the practice items this session's trainer keeps, for linking to the session.
+    @router.get("/training-work/{work_id}/practice-options")
+    async def practice_options(work_id: str, user=Depends(get_current_user)):
+        _on()
+        return await updates.practice_options(db, user, work_id)
+
     # FF-13-R002: a horse's week side by side, with no workload verdict.
     @router.get("/horses/{horse_id}/training-week")
     async def horse_week(horse_id: str, week_of: str | None = None, user=Depends(get_current_user)):

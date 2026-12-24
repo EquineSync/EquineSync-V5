@@ -13,7 +13,8 @@ function weekDate(monday, offset) {
 }
 
 const words = value => String(value || "").replace(/_/g, " ");
-const savedText = { exception: "Exception recorded.", correction: "Correction saved.", goals: "Goal links saved." };
+const savedText = { exception: "Exception recorded.", correction: "Correction saved.", goals: "Goal links saved.",
+  practice: "Practice links saved." };
 
 function Session({ item, date, canOpenWork, onSelect }) {
   switch (item.kind) {
