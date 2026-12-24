@@ -2,7 +2,7 @@
 // Your Requests (GET /care-help/requests/mine), each line only once its action is recorded; Need Help off still lets
 // them read and close it. Management are never told to contact their manager.
 import React from "react";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import CareNeedHelp from "./CareNeedHelp";
 import { api } from "../lib/api";
@@ -117,6 +117,24 @@ describe("Your Requests", () => {
     ask();
     await waitFor(() => expect(within(box).getByTestId("care-help-answer-state")).toHaveTextContent("Seen by Morgan Lee"));
     expect(within(box).getAllByTestId("care-help-answer")).toHaveLength(1);
+  });
+
+  test("a read started before a request was asked doesn't hide it when it answers last", async () => {
+    serve({ mine: [[answer(SEEN)]] });
+    const served = api.get.getMockImplementation();
+    let release;
+    const first = new Promise((resolve) => { release = resolve; });
+    let reads = 0;
+    api.get.mockImplementation((url) => (url === MINE && reads++ === 0 ? first : served(url)));
+    api.post.mockResolvedValue({ data: answer() });
+    render(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    const box = await yours();
+    await screen.findAllByRole("option", { name: "Comet" });
+    ask();
+    await waitFor(() => expect(within(box).getByTestId("care-help-answer-state")).toHaveTextContent("Seen by Morgan Lee"));
+    await act(async () => { release({ data: [] }); await first; });
+    expect(within(box).getByTestId("care-help-answer-state")).toHaveTextContent("Seen by Morgan Lee");
+    expect(within(box).queryByTestId("care-help-mine-empty")).toBeNull();
   });
 
   test("the person who asked closes it there after a reload", async () => {
