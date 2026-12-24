@@ -6,6 +6,7 @@ import { GUARDIAN_MANAGED_MESSAGE } from "./guardianManaged";
 import { allowedWhilePaymentRequired } from "./paymentGatePaths";
 import { TERMS_HOLD_EVENT, isTermsHoldRefusal } from "./termsHold";
 import { invoiceDollars } from "./invoiceFinancialProjection";
+import { noteDeparture, reportOutcome } from "./saveOutcome";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 export const API = `${BACKEND_URL}/api`;
@@ -157,7 +158,7 @@ api.interceptors.request.use((config) => {
     if ((barn || currentSessionIdentity?.barnId) !== config._expectedBarn) return Promise.reject(notSent("The queued work belongs to another active barn."));
     config.headers["X-Active-Barn"] = config._expectedBarn;
   } else if (barn) config.headers["X-Active-Barn"] = barn;
-  return config;
+  return noteDeparture(config);   // FF-39-R004: whether it left with no connection (lib/saveOutcome.js)
 });
 
 // Sent with no session, as a refresh is: the lost-device question (lib/deviceClear.js) comes from a device whose
@@ -241,13 +242,14 @@ const requestContextIsCurrent = (config) => {
 // from a refusal before sending, for which nothing was sent. (DelegationCard shows no failure toast for a marked error.)
 const refusedOnReturn = (message) => Object.assign(new Error(message), { refusedOnReturn: true });
 api.interceptors.response.use(
-  (r) => { if (!requestContextIsCurrent(r.config)) return Promise.reject(refusedOnReturn("The response belongs to an earlier session or barn.")); return r; },
+  (r) => { if (!requestContextIsCurrent(r.config)) return Promise.reject(refusedOnReturn("The response belongs to an earlier session or barn.")); reportOutcome(r.config); return r; },
   async (error) => {
     // A local request barrier has no dispatched config or server response.
     if (!error?.config) return Promise.reject(error);
     const original = error?.config || {};
     const status = error?.response?.status;
     if (!requestContextIsCurrent(original)) return Promise.reject(refusedOnReturn("The request belongs to an earlier session or barn."));
+    reportOutcome(original, error);   // FF-39-R004: a press with no answer and no connection says so (lib/saveOutcome.js)
     // The chosen barn is no longer one this person belongs to (the membership
     // ended): fall back to the home barn rather than fail every request.
     if (status === 403 && error?.response?.data?.detail === "You are not a member of that barn" && activeBarn.get()) {

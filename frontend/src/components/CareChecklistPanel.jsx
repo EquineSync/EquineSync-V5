@@ -232,7 +232,7 @@ function ReviewProposal({ root, horseId, jobId, onLock }) {
     <p role="status">{message}</p><button type="button" className="btn-secondary" disabled={busy} onClick={reload}>Reload this private proposal</button>
     {raw.pendingConfirmation && <button type="button" className="btn-secondary" disabled={busy || !recovery.ready} onClick={check}>Check original private review receipt</button>}
     {view && <>
-      <h5>Original selected instructions</h5>{view.original.sources.map(source => <Source key={source.id} source={source} />)}
+      <h5>Original Selected Instructions</h5>{view.original.sources.map(source => <Source key={source.id} source={source} />)}
       {view.original.photo && (points
         ? <div><h5>Photo extraction — not horse identification</h5><p>{view.original.photo.label}, {when(view.original.photo.as_of)}. {view.original.photo.note}</p></div>
         : <div><h5>Photo observations — uncertain, not horse identification</h5><pre className="whitespace-pre-wrap">{JSON.stringify(view.original.photo.observations, null, 2)}</pre></div>)}

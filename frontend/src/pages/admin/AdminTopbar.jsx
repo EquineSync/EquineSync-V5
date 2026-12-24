@@ -31,7 +31,7 @@ export default function AdminTopbar({ user }) {
         <div className="flex-1 flex items-center gap-2 max-w-xl md:ml-12 ml-12">
           <div className="relative w-full">
             <Search
-              className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-equinesync-graphite/40"
+              className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-equinesync-graphite/70"
               strokeWidth={1.6}
             />
             <input
@@ -39,7 +39,7 @@ export default function AdminTopbar({ user }) {
               placeholder="Search"
               disabled
               data-testid="admin-topbar-search"
-              className="w-full pl-9 pr-3 py-2 rounded-lg bg-equinesync-frost border border-equinesync-graphite/10 text-[13px] text-equinesync-graphite placeholder:text-equinesync-graphite/30 disabled:cursor-not-allowed disabled:opacity-60"
+              className="w-full pl-9 pr-3 py-2 rounded-lg bg-equinesync-frost border border-equinesync-graphite/10 text-[14px] text-equinesync-graphite placeholder:text-equinesync-graphite/70 disabled:cursor-not-allowed disabled:opacity-60"
             />
           </div>
         </div>
@@ -47,15 +47,15 @@ export default function AdminTopbar({ user }) {
         {/* Identity */}
         <div className="flex items-center gap-3" data-testid="admin-topbar-identity">
           <div className="hidden sm:flex flex-col text-right leading-tight">
-            <div className="text-[13px] font-medium text-equinesync-graphite">
+            <div className="text-[14px] font-medium text-equinesync-graphite">
               {user?.full_name || user?.email || "—"}
             </div>
-            <div className="text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
+            <div className="text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">
               {platformRole || "no platform role"}
             </div>
           </div>
           <div
-            className="w-9 h-9 rounded-full bg-equinesync-lilac/40 text-equinesync-graphite flex items-center justify-center text-[13px] font-medium"
+            className="w-9 h-9 rounded-full bg-equinesync-lilac/40 text-equinesync-graphite flex items-center justify-center text-[14px] font-medium"
             aria-hidden="true"
           >
             {(user?.full_name || user?.email || "?").slice(0, 1).toUpperCase()}
@@ -64,7 +64,7 @@ export default function AdminTopbar({ user }) {
             type="button"
             onClick={signOut}
             data-testid="admin-topbar-sign-out"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-equinesync-graphite/15 px-3 py-2 text-[12.5px] text-equinesync-graphite hover:bg-equinesync-frost"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-equinesync-graphite/15 px-3 py-2 text-[14px] text-equinesync-graphite hover:bg-equinesync-frost"
             title="Sign out of the admin portal"
           >
             <LogOut className="w-4 h-4" strokeWidth={1.6} /> <span className="hidden sm:inline">Sign out</span>

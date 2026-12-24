@@ -263,7 +263,7 @@ def test_incidents_are_the_staffs_and_a_family_sees_only_its_own_horse_without_t
     assert _ids(otto.get("/api/incidents").json()) == ["inc-otto"]
     assert otto.get("/api/incidents/inc-olive").status_code == 404
     own = otto.get("/api/incidents/inc-otto").json()
-    assert own["evidence"] == [] and own["emergency_contacts"] == []
+    assert "evidence" not in own and "emergency_contacts" not in own  # FF-41-R003 PR 1: the allowed fields alone
     assert _ids(_client(db, RIDER).get("/api/incidents").json()) == ["inc-rider"]
     staff = _client(db, GROOM).get("/api/incidents/inc-otto").json()
     assert len(staff["evidence"]) == 1 and len(staff["emergency_contacts"]) == 1
