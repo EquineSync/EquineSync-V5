@@ -146,7 +146,7 @@ def test_a_new_time_and_back_again_keeps_one_task_in_each_slot(_require_mongo):
         assert (later.json()["result"]["cancelled"], later.json()["result"]["created"]) == (4, 4)
         gone = [t for t in await _tasks(db) if t["status"] == "cancelled"]
         assert {t["superseded_by_version_id"] for t in gone} == {later.json()["result"]["version_id"]}
-        shown = await _shown(call, reason="x")
+        shown = await _shown(call)
         assert sorted(f["what"] for f in shown["feedings"]) == ["back"] * 4 + ["cancelled"] * 4
         assert shown["before"]["local_time"] == "08:00"   # what those days would have had
         back = await _send(call, LEAD, shown["command"], "change-0002")
