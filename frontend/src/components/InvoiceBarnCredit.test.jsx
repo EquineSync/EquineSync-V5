@@ -206,6 +206,8 @@ test("a refused Apply shows the server's words, and sending it again is a new re
 test.each([
   ["no answer came back", { message: "Network Error" }],
   ["the server failed", status(503, "Service unavailable")],
+  ["the request timed out (408)", status(408, "Request Timeout")],
+  ["the server asked to slow down (429)", status(429, "Too Many Requests")],
   ["the invoice was busy", status(409, "This invoice is being updated; repeat the same request to finish it")],
 ])("when %s, sending it again is the same request, so it is never applied twice", async (_why, failure) => {
   serve();
@@ -214,7 +216,7 @@ test.each([
   const form = await openApply("10");
   await userEvent.click(within(form).getByRole("button", { name: "Confirm Apply" }));
   expect(await within(form).findByRole("alert")).toBeInTheDocument();
-  await userEvent.click(within(form).getByRole("button", { name: "Confirm Apply" }));
+  await userEvent.click(within(form).getByRole("button", { name: "Check Again" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   const ids = api.post.mock.calls.map(([, body]) => body.request_id);
   expect(ids[0]).toBe(ids[1]);
@@ -231,23 +233,35 @@ test("after an answer that may not have arrived, the panel reads the credit agai
   expect(onChanged).toHaveBeenCalled();
 });
 
-test("editing a field after an uncertain send makes it a new request", async () => {
-  serve();
-  api.post.mockRejectedValueOnce({ message: "Network Error" });
-  render(<InvoiceBarnCredit invoice={invoice()} />);
-  const form = await openApply("10");
-  await userEvent.click(within(form).getByRole("button", { name: "Confirm Apply" }));
-  expect(await within(form).findByRole("alert")).toBeInTheDocument();
-  await userEvent.click(within(form).getByRole("button", { name: "Back" }));
-  await userEvent.clear(within(form).getByLabelText("Amount ($)"));
-  await userEvent.type(within(form).getByLabelText("Amount ($)"), "5");
-  await userEvent.click(within(form).getByRole("button", { name: "Continue" }));
-  await userEvent.click(within(form).getByRole("button", { name: "Confirm Apply" }));
-  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
-  const [first, second] = api.post.mock.calls.map(([, body]) => body);
-  expect(second.amount_cents).toBe(500);
-  expect(first.request_id).not.toBe(second.request_id);
-});
+// The lead on #2223 (8023789764): while an answer is uncertain, nothing may turn the request into a new one. A new id
+// could do it twice if the first was done and only its answer was lost.
+const FORMS = [
+  ["Apply Credit", () => openApply("10"), "Confirm Apply", APPLY],
+  ["Propose Transfer", () => openTransfer("7"), "Confirm Proposal", TRANSFER],
+  ["Record Overpayment", () => openOverpayment(), "Confirm Payment", OVERPAY],
+];
+const UNCERTAIN = [["no answer came back", { message: "Network Error" }], ["the server failed (500)", status(500, "Internal Server Error")]];
+test.each(FORMS.flatMap(([name, open, confirm, url]) => UNCERTAIN.map(([why, failure]) => [name, why, open, confirm, url, failure])))(
+  "%s, when %s: Back is gone, the fields are locked, and Check Again sends the same body and id",
+  async (_name, _why, open, confirm, url, failure) => {
+    serve();
+    api.post.mockRejectedValueOnce(failure);
+    render(<InvoiceBarnCredit invoice={invoice(4000)} />);
+    const form = await open();
+    await userEvent.click(within(form).getByRole("button", { name: confirm }));
+    expect(await within(form).findByRole("alert")).toBeInTheDocument();
+    expect(within(form).queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
+    expect(within(form).queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    const fields = [...form.querySelectorAll("input, select")];
+    expect(fields.length).toBeGreaterThan(0);
+    fields.forEach((field) => expect(field).toBeDisabled());
+    await userEvent.type(within(form).getByLabelText(/Amount/), "1");   // a locked field takes nothing
+    await userEvent.click(within(form).getByRole("button", { name: "Check Again" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    const [[firstUrl, first], [secondUrl, second]] = api.post.mock.calls;
+    expect([firstUrl, secondUrl]).toEqual([url, url]);
+    expect(second).toEqual(first);
+  });
 
 test("each step moves focus: the confirmation after Continue, the first field after Back", async () => {
   serve();
@@ -378,7 +392,7 @@ test("an overpayment whose answer may not have arrived stays open to finish, eve
   rerender(<InvoiceBarnCredit invoice={invoice(0, { status: "paid" })} />);   // the payment was written; the credit was not
   await settle();
   const still = screen.getByTestId("invoice-barn-credit-overpayment");
-  await userEvent.click(within(still).getByRole("button", { name: "Confirm Payment" }));
+  await userEvent.click(within(still).getByRole("button", { name: "Check Again" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   const ids = api.post.mock.calls.map(([, body]) => body.request_id);
   expect(ids[0]).toBe(ids[1]);

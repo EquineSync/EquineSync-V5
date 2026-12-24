@@ -15,9 +15,11 @@
  * - POST /invoices/{id}/barn-credit-transfers: asks the payer to move some of their credit to another adult at the
  *   barn, chosen from GET /billing/responsibility-candidates. Nothing moves unless the payer accepts, on My Bills.
  * Amounts are typed in dollars and sent as exact cents through the invoice editor's own parse (usdCents). Each write
- * carries a request id. It is kept while the answer is uncertain (none came back, the server failed, or a 409 asks for
- * the same request again), so sending it again never does it twice, and the panel reads the credit again meanwhile; a
- * form with such a request stays open to finish it. A definite refusal, or a changed field, makes the next send new.
+ * carries a request id. It is kept while the answer is uncertain (none came back, the server failed, it timed out (408)
+ * or was throttled (429), or a 409 asks for the same request again), so sending it again never does it twice, and the
+ * panel reads the credit again meanwhile. A form with such a request stays open, its fields locked and Back gone, and
+ * Check Again sends the same body with the same id (the lead on #2223, 8023789764). A definite refusal makes the next
+ * send new.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
@@ -89,10 +91,11 @@ function amountOf(text) {
   return { cents: parsed.cents };
 }
 
-// A failure whose request may still have been done, or may be finished by sending the same request again.
+// A failure whose request may still have been done, or may be finished by sending the same request again. Keeping
+// the id is never unsafe; a new id is the only way to do it twice.
 function uncertain(err) {
   const code = err?.response?.status;
-  if (!code || code >= 500) return true;
+  if (!code || code >= 500 || code === 408 || code === 429) return true;
   return code === 409 && /repeat the same request/i.test(refusalText(err, ""));
 }
 
@@ -110,8 +113,8 @@ function EntryRow({ entry }) {
   );
 }
 
-function Field({ field, value, onChange, inputRef }) {
-  const common = { className: "input mt-1", value, onChange, ref: inputRef };
+function Field({ field, value, onChange, inputRef, disabled }) {
+  const common = { className: "input mt-1", value, onChange, ref: inputRef, disabled };
   return (
     <label className="block text-sm mt-2">{field.label}
       {field.options ? (
@@ -131,6 +134,7 @@ function CreditForm({ testId, title, confirmLabel, fields, check, words, send, f
   const [step, setStep] = useState("edit");   // "edit" | "confirm"
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [held, setHeld] = useState(false);   // its answer is uncertain: only the same request may be sent again
   const requestId = useRef(newRequestId());
   const gate = useRef(false);
   const firstField = useRef(null);
@@ -155,16 +159,19 @@ function CreditForm({ testId, title, confirmLabel, fields, check, words, send, f
     try {
       const response = await send(values, requestId.current);
       if (!current()) return;
+      setHeld(false);
       onPending(false);
       onDone(values, response);
     } catch (err) {
       if (!current()) return;
       setError(refusalText(err, fallback));
       if (uncertain(err)) {
+        setHeld(true);
         onPending(true);   // keep this form open, and its id, until the request is finished
         onUncertain();
       } else {
         requestId.current = newRequestId();   // that request was refused for good: the next send is a new one
+        setHeld(false);
         onPending(false);
       }
     } finally {
@@ -175,18 +182,22 @@ function CreditForm({ testId, title, confirmLabel, fields, check, words, send, f
   return (
     <div className="mt-3" data-testid={testId}>
       <h4 className="label-eyebrow mb-1">{title}</h4>
-      {step === "edit" ? (
+      {(step === "edit" || held) && fields.map((field, index) => (
+        <Field key={field.name} field={field} value={values[field.name]} onChange={change(field.name)}
+               inputRef={index === 0 ? firstField : undefined} disabled={held} />
+      ))}
+      {step === "edit" && !held && (
         <>
-          {fields.map((field, index) => <Field key={field.name} field={field} value={values[field.name]} onChange={change(field.name)}
-                                               inputRef={index === 0 ? firstField : undefined} />)}
           <button type="button" className="btn-primary mt-2 mr-2" disabled={locked} onClick={proceed}>Continue</button>
           <button type="button" className="btn-secondary mt-2" onClick={onClose}>Cancel</button>
         </>
-      ) : (
+      )}
+      {step === "confirm" && (
         <>
           <p className="text-sm" tabIndex={-1} ref={sentence}>{words(values)}</p>
-          <button type="button" className="btn-primary mt-2 mr-2" disabled={busy || locked} onClick={submit}>{confirmLabel}</button>
-          <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => { setStep("edit"); setError(""); }}>Back</button>
+          {/* While held, the only send is the same request again; nothing here can make a new one. */}
+          <button type="button" className="btn-primary mt-2 mr-2" disabled={busy || locked} onClick={submit}>{held ? "Check Again" : confirmLabel}</button>
+          {!held && <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => { setStep("edit"); setError(""); }}>Back</button>}
         </>
       )}
       {error && <p role="alert" className="mt-2 text-sm">{error}</p>}
