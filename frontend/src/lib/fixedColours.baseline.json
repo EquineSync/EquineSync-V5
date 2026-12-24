@@ -30,9 +30,6 @@
  "components/BarnWalkCarePanel.jsx": {
   "white": 1
  },
- "components/BlockedPeopleCard.jsx": {
-  "name": 1
- },
  "components/CareHandoffPanel.jsx": {
   "white": 1
  },
@@ -255,9 +252,6 @@
  },
  "components/OwnerClientRequestsCard.jsx": {
   "name": 1
- },
- "components/OwnerConversationStart.jsx": {
-  "white": 1
  },
  "components/OwnerDigestCard.jsx": {
   "white": 1,
@@ -579,9 +573,6 @@
  "pages/Billing.jsx": {
   "name": 1
  },
- "pages/BlockedPeople.jsx": {
-  "name": 2
- },
  "pages/BulkImport.jsx": {
   "name": 5
  },
@@ -636,9 +627,6 @@
   "name": 2
  },
  "pages/FormsSignatures.jsx": {
-  "name": 1
- },
- "pages/GroupMessaging.jsx": {
   "name": 1
  },
  "pages/HandoffReports.jsx": {
@@ -705,7 +693,7 @@
   "name": 1
  },
  "pages/Messaging.jsx": {
-  "name": 11
+  "name": 3
  },
  "pages/MobileReadiness.jsx": {
   "white": 9,
@@ -750,9 +738,6 @@
  },
  "pages/Owners.jsx": {
   "name": 5
- },
- "pages/ParticipantInbox.jsx": {
-  "white": 1
  },
  "pages/PastureSchedule.jsx": {
   "name": 2
