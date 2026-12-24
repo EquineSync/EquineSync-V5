@@ -145,6 +145,22 @@ def test_a_turnout_with_another_familys_horse_says_there_is_a_note(monkeypatch, 
     assert seen["notes_state"] == SHARED and "PRIVATE" not in str(seen) and "Both fed" not in str(seen)
 
 
+def test_a_held_in_horses_copied_reason_never_reaches_another_familys_owner(monkeypatch, released):
+    """The record a turnout writes when one horse was held inside and the other went out (FF-09-R004): one event, the
+    held horses on it, and the reason copied into its note. Each owner reads their own horse's result, and that there
+    is a note, never what it says."""
+    event = {**_ev("t", "task.completed", "turnout_out", AT, title="PRIVATE Bella and Wren's mare", outcome="partial",
+                   notes=COPIED, turnout_held_horse_ids=["h-willow"]), "subject_horse_ids": ["h-olive", "h-willow"]}
+    db = _world([event])
+    olive = _timeline(monkeypatch, db, OLIVE, "h-olive", notes=1)["t"]
+    wren = _timeline(monkeypatch, db, WREN, "h-willow", notes=1)["t"]
+    assert (olive["event_type"], olive["payload_snapshot"]["outcome"]) == ("task.completed", "done")
+    assert (wren["event_type"], wren["payload_snapshot"]["outcome"]) == ("task.skipped", "skipped")
+    for seen in (olive, wren):
+        assert seen["notes_state"] == SHARED and "PRIVATE" not in str(seen) and "Both fed" not in str(seen)
+        assert "turnout_held_horse_ids" not in str(seen)
+
+
 def test_a_turnout_on_her_horse_alone_still_shows_its_note(monkeypatch, released):
     seen = _timeline(monkeypatch, _world([_out(event_type="task.skipped", horses=("h-olive",), notes=COPIED)]), OLIVE,
                      "h-olive", notes=1)["t"]
