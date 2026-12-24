@@ -155,6 +155,37 @@ test("words taken out again are written over the kept ones once; a newer version
   expect(written()).toHaveLength(2);
 });
 
+// FF-05-R006 (#1704): the AI draft review keeps its input at the top of its copy, beside the save it may hold, with no
+// form of its own.
+function ReviewForm() {
+  const [edits, setEdits] = useState({}); const [held, setHeld] = useState(null);
+  const recovery = useProtectedDraft({ adapter: "ai_review", label: "AI draft review", onRestore: (saved) => setEdits(saved.candidateEdits),
+    value: { reviewNote: "", candidateEdits: edits, candidateDisposition: {}, pendingSave: held },
+    isEmptyCopy: (saved) => !Object.keys(saved.candidateEdits).length && !saved.pendingSave });
+  return <><button onClick={() => setEdits({ "0.1": { item_name: "Part 1" } })}>Split</button>
+    <button onClick={() => setEdits({})}>Undo split</button>
+    <button onClick={() => setHeld({ request_id: "save-1" })}>Hold save</button><button onClick={() => setHeld(null)}>Release save</button>
+    <div>{recovery.status}</div></>;
+}
+const reviewWrites = () => mockSessions[0].write.mock.calls.map(([value]) =>
+  `${Object.keys(value.candidateEdits).join(",") || "none"}/${value.pendingSave ? "held" : "-"}`);
+
+test("a review taken back to how it opened is written over the copy kept before; a held save let go alone is not", async () => {
+  render(<ReviewForm />); await screen.findByText("ready"); await act(async () => {});
+  fireEvent.click(screen.getByText("Split")); fireEvent.click(screen.getByText("Undo split"));
+  expect(reviewWrites()).toEqual(["0.1/-", "none/-"]);
+  // Only the held save differs from the last copy: as with an editor's form, that render is not written over it.
+  fireEvent.click(screen.getByText("Hold save")); fireEvent.click(screen.getByText("Release save"));
+  expect(reviewWrites()).toEqual(["0.1/-", "none/-", "none/held"]);
+});
+
+test("a split restored from the kept copy and then undone is written over it, so a reload has nothing to bring back", async () => {
+  mockOpen = async () => ({ restored: true, value: { reviewNote: "", candidateEdits: { "0.1": { item_name: "Part 1" } }, candidateDisposition: {}, pendingSave: null } });
+  render(<ReviewForm />); await screen.findByText("ready"); await act(async () => {});
+  fireEvent.click(screen.getByText("Undo split"));
+  expect(reviewWrites()).toEqual(["none/-"]);
+});
+
 // The same editor while it holds an action that was sent. It knows the outcome only after saving it.
 const HELD = { request_id: "one" };
 function HeldForm({ optIn = true }) {
