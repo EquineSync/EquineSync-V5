@@ -189,9 +189,94 @@ def _public(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # Corrections are refused where another writer owns the record or a side
-# effect already left its own record: void and record again instead.
+# effect already left its own record.
 TURNOUT_CATEGORIES = frozenset({"turnout_out", "turnout_in"})  # core/turnout_recording.py
 HOOK_CATEGORIES = frozenset({"vet", "farrier"})  # vet_records / farrier_history and follow-ups
+OWN_RECORD_CATEGORIES = TURNOUT_CATEGORIES | HOOK_CATEGORIES
+NOT_SUPPORTED_CODE = "care_correction_not_supported"
+NOT_YOURS = "Only the person who recorded it, barn management or a trainer can correct it"
+
+# Where a record this route never corrects is put right, as Today's ``recorded`` block and this route's refusal both
+# say it (Care and Safety review, 24 Dec 2026, 8029153504 and 8029664425). Each line says what main's screens do today:
+# a vet record this outcome made is corrected on the horse's Health tab while clinical corrections are on
+# (core/clinical_corrections: the recorder, barn management or the horse's trainer). No screen corrects or voids a
+# farrier record, a turnout record or a task's dose yet (gap #2268 for a dose).
+DOSE_NOT_HERE = "A dose isn't corrected here."
+TURNOUT_NOT_HERE = "A turnout record isn't corrected here."
+FARRIER_NOT_HERE = "A farrier record isn't corrected here."
+VET_NOT_HERE = "A vet visit isn't corrected here."
+VET_ON_HEALTH_TAB = "Correct the vet record on the horse's Health tab."
+VET_RECORD_OUTCOMES = frozenset({"done", "partial"})   # TaskEngine._post_complete_hooks writes a vet record only then
+
+
+async def reader_lines(db, barn_id: str, pairs: List[tuple], user: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """The line each (task, completion) gives this reader, keyed by task id: :func:`corrected_where`, except that the
+    vet line names the Health tab only to a reader the clinical rule (``clinical_corrections.refusal``, the rule that
+    tab asks) lets correct the vet record this outcome made. Another reader gets no line, since the record can be
+    corrected, just not by them (Care and Safety review, 24 Dec 2026, 8030257152). A vet record nobody at the barn can
+    correct (none was written, it is marked, or its horse is now at another barn) reads as one no screen corrects."""
+    lines = {task["id"]: corrected_where(task, completion) for task, completion in pairs}
+    vet = [(t, c) for t, c in pairs if lines[t["id"]] == VET_ON_HEALTH_TAB and isinstance((c or {}).get("id"), str)]
+    if not vet:
+        return lines
+    from core import clinical_corrections
+    records = await db.vet_records.find(
+        {"barn_id": barn_id, "linked_completion_id": {"$in": [c["id"] for _, c in vet]}}, {"_id": 0}).to_list(None)
+    made = {r.get("linked_completion_id"): r for r in records}
+    horse_ids = sorted({r["horse_id"] for r in records if isinstance(r.get("horse_id"), str) and r["horse_id"]})
+    horses = {h["id"]: h for h in await db.horses.find({"id": {"$in": horse_ids}}, {"_id": 0}).to_list(None)} \
+        if horse_ids else {}
+    for task, completion in vet:
+        record = made.get(completion["id"])
+        horse = horses.get((record or {}).get("horse_id"))
+        if not record or not horse or horse.get("barn_id") != record.get("barn_id") \
+                or record.get("correction_state") in clinical_corrections.MARKED:
+            lines[task["id"]] = VET_NOT_HERE
+        elif clinical_corrections.refusal(user, record, horse) is not None:
+            lines[task["id"]] = None
+    return lines
+
+
+def corrected_where(task: Dict[str, Any], completion: Optional[Dict[str, Any]]) -> Optional[str]:
+    """The line for a recorded outcome that is not corrected here, or None for one that is."""
+    category = task.get("category")
+    if category == MEDICATION_CATEGORY:
+        return DOSE_NOT_HERE
+    if category in TURNOUT_CATEGORIES:
+        return TURNOUT_NOT_HERE
+    if category == "farrier":
+        return FARRIER_NOT_HERE
+    if category == "vet":
+        from core import clinical_corrections
+        made = bool(completion) and completion.get("outcome") in VET_RECORD_OUTCOMES and bool(task.get("linked_horse_ids"))
+        return VET_ON_HEALTH_TAB if made and clinical_corrections.enabled() else VET_NOT_HERE
+    return None
+
+
+def not_supported(task: Dict[str, Any], completion: Optional[Dict[str, Any]]) -> Dict[str, str]:
+    return {"code": NOT_SUPPORTED_CODE, "message": corrected_where(task, completion)}
+
+
+def correction_refusal(task: Dict[str, Any], completion: Optional[Dict[str, Any]], user: Dict[str, Any], *,
+                       is_lead: bool) -> Optional[tuple]:
+    """Why this person may not correct this recorded outcome, as the (status, detail) :func:`correct` refuses with, or
+    None. Today's read asks the same question for its Correct button (FF-21-R005 PR 2), so the screen never offers
+    what the route refuses and never repeats the role rule. What only the new outcome decides (no change, C58, the C65
+    hold, another record already closing the task) is checked when the correction is sent."""
+    if task.get("category") in OWN_RECORD_CATEGORIES:
+        return 409, not_supported(task, completion)
+    if not completion or completion.get("voided"):
+        return 404, "Recorded outcome not found"
+    if task.get("category") == MEDICATION_CATEGORY:
+        # Founder C59: a dose is corrected by whoever recorded it, within 24 hours of recording it (the server's
+        # time), or by barn management at any time, always with a reason. A trainer is not management here.
+        from core import dose_corrections
+        refusal = dose_corrections.corrector_refusal(user, recorded_by=completion.get("completed_by_user_id"),
+                                                     recorded_at=completion.get("server_received_at"))
+        return (403, refusal) if refusal else None
+    if not is_lead and completion.get("completed_by_user_id") != user["id"]:
+        return 403, NOT_YOURS
+    return None
 
 
 def correction_key(task_id: str, barn_id: str, user_id: str, client_correction_id: str) -> str:
@@ -374,27 +459,28 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
     task = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0})
     if not task:
         raise HTTPException(404, "Task not found")
-    if task.get("category") in TURNOUT_CATEGORIES | HOOK_CATEGORIES:
-        raise HTTPException(409, {"code": "care_correction_not_supported",
-                                  "message": "This kind of task keeps its own record. Void the outcome and "
-                                             "record it again instead."})
+    if task.get("category") in OWN_RECORD_CATEGORIES:   # a resend too: checked before the ledger is read
+        named = await db.task_completions.find_one(
+            {"id": body.completion_id, "task_id": task_id, "barn_id": barn_id}, {"_id": 0, "id": 1, "outcome": 1})
+        # The record it names, and who is asking, decide the vet line, as on Today. A reader the clinical rule refuses
+        # is told that rule's own words instead: the record can be corrected, just not by them.
+        line = (await reader_lines(db, barn_id, [(task, named)], user))[task["id"]]
+        if line is None:
+            from core import clinical_corrections
+            line = clinical_corrections.NOT_YOURS
+        raise HTTPException(409, {"code": NOT_SUPPORTED_CODE, "message": line})
     from core import care_dose_outcomes
     key = correction_key(task_id, barn_id, user["id"], body.client_correction_id)
     row = await db[CORRECTIONS].find_one({"_id": key})
     if row is None:
         completion = await db.task_completions.find_one(
             {"id": body.completion_id, "task_id": task_id, "barn_id": barn_id}, {"_id": 0})
-        if not completion or completion.get("voided"):
-            raise HTTPException(404, "Recorded outcome not found")
+        refusal = correction_refusal(task, completion, user, is_lead=is_lead)
+        if refusal:
+            raise HTTPException(*refusal)
         if task.get("category") == MEDICATION_CATEGORY:
-            # Founder C59: a dose is corrected by whoever recorded it, within 24 hours of recording it (the server's
-            # time), or by barn management at any time, always with a reason. A trainer is not management here.
             from core import dose_corrections
-            dose_corrections.require_corrector(user, recorded_by=completion.get("completed_by_user_id"),
-                                               recorded_at=completion.get("server_received_at"))
             dose_corrections.require_reason(body.reason)
-        elif not is_lead and completion.get("completed_by_user_id") != user["id"]:
-            raise HTTPException(403, "Only the person who recorded it, barn management or a trainer can correct it")
         before = completion.get("outcome")
         if body.outcome == before:
             raise HTTPException(409, {"code": "care_correction_no_change",
@@ -520,33 +606,92 @@ RECORDED_FIELD = "recorded_outcome"
 _RECORDED_STATUSES = frozenset({"completed", "skipped", OPEN_STATUS})
 
 
-async def decorate_recorded(db, barn_id: str, tasks: List[Dict[str, Any]]) -> None:
+RECORDED_BLOCK = "recorded"   # FF-21-R005 PR 2: which record speaks, and whether this reader may correct it
+
+# How a recorded outcome is put right, as the ``recorded`` block names it (Care and Safety review, 24 Dec 2026): a
+# correction here; not here for a task that keeps its own record (turnout, vet, farrier) or for a dose (C58/C59), with
+# ``corrected_where`` saying where, or that no screen does yet. A string, so a later kind is a new value, not a flag.
+CORRECTED_BY_CORRECTION = "correction"
+CORRECTED_BY_OWN_RECORD = "own_record"
+CORRECTED_BY_MEDICATIONS = "medications"
+
+
+def corrected_by(task: Dict[str, Any]) -> str:
+    category = task.get("category")
+    if category == MEDICATION_CATEGORY:
+        return CORRECTED_BY_MEDICATIONS
+    if category in OWN_RECORD_CATEGORIES:
+        return CORRECTED_BY_OWN_RECORD
+    return CORRECTED_BY_CORRECTION
+
+
+def recorded_block(task: Dict[str, Any], completion: Dict[str, Any], user: Dict[str, Any], *,
+                   is_lead: bool, where: Optional[str]) -> Dict[str, Any]:
+    """What a screen needs to offer a correction: the record that speaks for the task, how it is put right
+    (:func:`corrected_by`), whether this person may correct it here, by :func:`correction_refusal`, the rule the
+    correction route applies, and the line this reader is given (:func:`reader_lines`). Only a ``correction`` task is
+    ever corrected from this block."""
+    way = corrected_by(task)
+    return {"completion_id": completion["id"], "outcome": completion["outcome"],
+            "can_correct": way == CORRECTED_BY_CORRECTION
+            and correction_refusal(task, completion, user, is_lead=is_lead) is None,
+            "corrected_by": way, "corrected_where": where}
+
+
+async def decorate_recorded(db, barn_id: str, tasks: List[Dict[str, Any]], user: Optional[Dict[str, Any]] = None,
+                            *, is_lead: bool = False) -> None:
     """Set ``recorded_outcome`` on each task a live record speaks for: the outcome of the completion that closed it, or,
     on a task still open, ``partial`` where a live progress record stands. Read whatever the switch says, since a
-    partial recorded with it off closed its task. A task with no live record gets no field, and nothing is written."""
+    partial recorded with it off closed its task. A task with no live record gets no field, and nothing is written.
+
+    Given the reader, and with the switch on (the correction routes are mounted only then), also set ``recorded``:
+    :func:`recorded_block` for that record, the latest progress record on a task still open."""
     ids = [t["id"] for t in tasks if t.get("status") in _RECORDED_STATUSES and isinstance(t.get("id"), str)]
     if not ids:
         return
     rows = await db.task_completions.find(
         {"barn_id": barn_id, "task_id": {"$in": ids}, "voided": {"$ne": True}},
-        {"_id": 0, "task_id": 1, "outcome": 1, PROGRESS_FIELD: 1, "server_received_at": 1},
+        {"_id": 0, "id": 1, "task_id": 1, "outcome": 1, PROGRESS_FIELD: 1, "server_received_at": 1,
+         "completed_by_user_id": 1},
     ).sort("server_received_at", 1).to_list(None)
-    closing: Dict[str, str] = {}
-    progress = set()
+    closing: Dict[str, Dict[str, Any]] = {}
+    progress: Dict[str, Dict[str, Any]] = {}
     for row in rows:
-        outcome = row.get("outcome")
-        if outcome not in OUTCOMES:
+        if row.get("outcome") not in OUTCOMES:
             continue
         if row.get(PROGRESS_FIELD):
-            progress.add(row["task_id"])
+            progress[row["task_id"]] = row   # the latest one received stands for the task's progress
         else:
-            closing.setdefault(row["task_id"], outcome)   # the first live one closed it; a later one is a duplicate
+            closing.setdefault(row["task_id"], row)   # the first live one closed it; a later one is a duplicate
+    blocks = user is not None and enabled()
+    speaking_for: List[tuple] = []
     for task in tasks:
         if task.get("status") == OPEN_STATUS:
-            if task.get("id") in progress:
+            speaking = progress.get(task.get("id"))
+            if speaking:
                 task[RECORDED_FIELD] = "partial"
-        elif task.get("status") in _RECORDED_STATUSES and task.get("id") in closing:
-            task[RECORDED_FIELD] = closing[task["id"]]
+        elif task.get("status") in _RECORDED_STATUSES:
+            speaking = closing.get(task.get("id"))
+            if speaking:
+                task[RECORDED_FIELD] = speaking["outcome"]
+        else:
+            speaking = None
+        if speaking and blocks and isinstance(speaking.get("id"), str):
+            speaking_for.append((task, speaking))
+    if not speaking_for:
+        return
+    lines = await reader_lines(db, barn_id, speaking_for, user)
+    for task, speaking in speaking_for:
+        task[RECORDED_BLOCK] = recorded_block(task, speaking, user, is_lead=is_lead, where=lines[task["id"]])
+
+
+async def recorded_for(db, *, barn_id: str, task_id: str, user: Dict[str, Any], is_lead: bool) -> Optional[Dict[str, Any]]:
+    """The ``recorded`` block for one task, as Today's read gives it, or None (no such task here, or no live record)."""
+    task = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0})
+    if not task:
+        return None
+    await decorate_recorded(db, barn_id, [task], user, is_lead=is_lead)
+    return task.get(RECORDED_BLOCK)
 
 
 async def mark_audited(db, key: str) -> None:
