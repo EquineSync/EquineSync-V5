@@ -66,7 +66,7 @@ export default function MessagesForYouCard({ timezone }) {
       )}
       {read.status === "failed" && (
         <button type="button" className="btn-secondary min-h-[44px] mt-2" onClick={retry} disabled={read.retrying}>
-          {read.retrying ? "Trying again…" : "Try again"}
+          {read.retrying ? "Trying Again…" : "Try Again"}
         </button>
       )}
       {answered && answered.latest.length > 0 && (

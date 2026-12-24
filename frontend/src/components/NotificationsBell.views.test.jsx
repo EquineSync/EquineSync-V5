@@ -1,4 +1,4 @@
-// FF-29-R001: All / Unread / Action needed. Unread is the read marker; Action
+// FF-29-R001: All / Unread / Action Needed. Unread is the read marker; Action
 // needed is each record's state in its own domain, read or not.
 import React from "react";
 import { act, screen, render, waitFor } from "@testing-library/react";
@@ -43,7 +43,7 @@ const open = async () => {
 test("each view asks for its own list, and All is the default", async () => {
   await open();
   expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
-  await userEvent.click(screen.getByRole("button", { name: "Action needed" }));
+  await userEvent.click(screen.getByRole("button", { name: "Action Needed" }));
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/notifications?limit=25&view=action", expect.anything()));
   await userEvent.click(screen.getByRole("button", { name: "Unread" }));
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/notifications?limit=25&view=unread", expect.anything()));
@@ -57,9 +57,9 @@ test("Needs action shows only where the record still waits, never on an untracke
   expect(screen.queryByTestId("notification-action-plain")).not.toBeInTheDocument();
 });
 
-test("a read notification whose record still waits is listed under Action needed", async () => {
+test("a read notification whose record still waits is listed under Action Needed", async () => {
   await open();
-  await userEvent.click(screen.getByRole("button", { name: "Action needed" }));
+  await userEvent.click(screen.getByRole("button", { name: "Action Needed" }));
   expect(await screen.findByTestId("notification-asked")).toBeInTheDocument();
   expect(screen.queryByTestId("notification-done")).not.toBeInTheDocument();
   expect(screen.queryByTestId("notifications-mark-shown")).not.toBeInTheDocument();   // nothing shown is unread
@@ -75,7 +75,7 @@ test("marking read in a view sends only that view's shown unread ids", async () 
 test("an empty view says what it means", async () => {
   api.get.mockImplementation(() => Promise.resolve({ data: { unread: 0, items: [] } }));
   await open();
-  await userEvent.click(screen.getByRole("button", { name: "Action needed" }));
+  await userEvent.click(screen.getByRole("button", { name: "Action Needed" }));
   expect(await screen.findByTestId("notifications-empty")).toHaveTextContent("Nothing is waiting on you.");
 });
 
@@ -87,7 +87,7 @@ test("a slow reply for an earlier view never lands under the view now shown", as
     return Promise.resolve({ data: { unread: 1, items: byView[view] || [], view } });
   });
   await open();
-  await userEvent.click(screen.getByRole("button", { name: "Action needed" }));
+  await userEvent.click(screen.getByRole("button", { name: "Action Needed" }));
   expect(screen.getByTestId("notifications-loading")).toBeInTheDocument();      // never a false "nothing waiting"
   await userEvent.click(screen.getByRole("button", { name: "Unread" }));
   expect(await screen.findByTestId("notification-done")).toBeInTheDocument();
@@ -100,7 +100,7 @@ test("a slow reply for an earlier view never lands under the view now shown", as
 
 test("closed, the bell asks only for the cheap All view, whatever view was last chosen", async () => {
   await open();
-  await userEvent.click(screen.getByRole("button", { name: "Action needed" }));
+  await userEvent.click(screen.getByRole("button", { name: "Action Needed" }));
   const before = api.get.mock.calls.length;
   await userEvent.click(screen.getByLabelText("Notifications"));                   // close it
   await waitFor(() => expect(api.get.mock.calls.length).toBeGreaterThan(before));
@@ -108,7 +108,7 @@ test("closed, the bell asks only for the cheap All view, whatever view was last 
   expect(after).toEqual(["/notifications?limit=25&view=all"]);
 });
 
-test("pending service requests show under All and Action needed, never under Unread", async () => {
+test("pending service requests show under All and Action Needed, never under Unread", async () => {
   useAuth.mockReturnValue({ user: { id: "m", role: "barn_manager", barn_id: "barn" } });
   api.get.mockImplementation((url) => {
     if (url.startsWith("/service-requests")) return Promise.resolve({ data: [{ id: "sr1", status: "pending", type: "extra_ride" }] });
@@ -119,7 +119,7 @@ test("pending service requests show under All and Action needed, never under Unr
   expect(await screen.findByTestId("pending-requests-section")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Unread" }));
   await waitFor(() => expect(screen.queryByTestId("pending-requests-section")).not.toBeInTheDocument());
-  await userEvent.click(screen.getByRole("button", { name: "Action needed" }));
+  await userEvent.click(screen.getByRole("button", { name: "Action Needed" }));
   expect(await screen.findByTestId("pending-requests-section")).toBeInTheDocument();
 });
 

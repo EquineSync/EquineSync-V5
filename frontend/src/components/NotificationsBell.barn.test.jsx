@@ -106,7 +106,7 @@ test("barns with no names on file still ask, in plain words", async () => {
   await userEvent.click(await screen.findByTestId("notification-n1"));
   const dialog = await screen.findByRole("alertdialog", { name: "Switch barns to open this notice?" });
   expect(dialog).toHaveTextContent("You're working in your current barn. This notice is about another barn you belong to, so it opens there.");
-  await userEvent.click(screen.getByRole("button", { name: "Switch barns" }));
+  await userEvent.click(screen.getByRole("button", { name: "Switch Barns" }));
   await waitFor(() => expect(activateBarnContext).toHaveBeenCalledWith("second", "/today"));
 });
 

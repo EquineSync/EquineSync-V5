@@ -14,12 +14,12 @@ import { DECISION_STATES, decisionStateForServiceRequest } from "../lib/trustWor
 
 const DECIDER_ROLES = ["admin", "barn_manager", "trainer"];
 
-// FF-29-R001: Unread is the read marker; Action needed is the state of each
+// FF-29-R001: Unread is the read marker; Action Needed is the state of each
 // record in its own domain (read or not), so the two never settle each other.
 const VIEWS = [
   { id: "all", label: "All", empty: "A quiet inbox. We'll let you know." },
   { id: "unread", label: "Unread", empty: "Nothing unread." },
-  { id: "action", label: "Action needed", empty: "Nothing is waiting on you." },
+  { id: "action", label: "Action Needed", empty: "Nothing is waiting on you." },
 ];
 
 const REQUEST_TYPE_LABEL = {
@@ -280,7 +280,7 @@ function NotificationsWorkspace() {
                   disabled={markingShown}
                   className="text-sm text-equine-navy hover:underline inline-flex items-center gap-1"
                 >
-                  <CheckCheck className="w-3 h-3" /> Mark these read
+                  <CheckCheck className="w-3 h-3" /> Mark These Read
                 </button>
               )}
               <span className="sr-only" role="status" aria-live="polite" tabIndex={-1} ref={statusRef} data-testid="notifications-read-status">{readAnnouncement}</span>
@@ -511,7 +511,7 @@ function SwitchBarnAsk({ ask, targetName, currentName, onStay, onSwitch, returnF
             </AlertDialog.Cancel>
             <AlertDialog.Action asChild>
               <button type="button" className="btn-primary tap-44" onClick={onSwitch}>
-                {targetName ? `Switch to ${targetName}` : "Switch barns"}
+                {targetName ? `Switch to ${targetName}` : "Switch Barns"}
               </button>
             </AlertDialog.Action>
           </div>
