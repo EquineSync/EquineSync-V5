@@ -600,6 +600,8 @@ async def notify_owner_billing(db, *, owner_id: str, title: str, summary: str, e
                 outcome["status"] = "sandbox"
             elif status == "error":
                 outcome["status"] = "failed"
+                if result.get("reason") == "render_failed":   # FF-29-R007: nothing was handed to the provider
+                    outcome["reason"] = "render_failed"
         except Exception:
             # A transport exception may have occurred after provider acceptance.
             # Leave it unknown rather than implying that a blind retry is safe.
