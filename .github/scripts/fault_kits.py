@@ -14,22 +14,32 @@ Commands (standard library only):
 
 Counting, per fault (the rules the Mac 2 kits are read by). One edit is planted at a time and only the named test
 is run, alone; the original bytes are written back after each call.
-  caught       the named test failed on an assert of its own (F13). pytest: an AssertionError, pytest.fail or a
-               pytest.raises failure whose innermost frame in the repository is in the named test's own file
-               (fault_kit_probe.py records it). Jest: an expect() or Testing Library query failure located in the
-               named test's file.
-  not counted  the named test failed, but not on an assert of its own: a refusal or another error escaped from
-               the app, or the test timed out (FQ3); or the failing assert is in a helper in another file (an
-               earlier ruling may count it; the row says where).
-  survived     the named test passed with the fault planted.
-  invalid      no verdict: the named test did not pass alone on the clean tree, the call ran no test or several,
-               an error in collection, setup or teardown, a skip, an import, syntax or name error, a time limit.
+  caught          the named test failed on an assert of its own (F13). pytest: an AssertionError, pytest.fail or a
+                  pytest.raises failure whose innermost frame in the repository is in the named test's own file
+                  (fault_kit_probe.py records it). Jest: an expect() or Testing Library query failure whose
+                  innermost frame under frontend/src is in the named test's own file.
+  needs a ruling  not counted until a reviewer rules on it, and counted apart so "caught x of y" is not read as
+                  final: an error that is not an assert, raised in the named test's own file; or an assert that
+                  failed in a helper in another test file. The row says where.
+  not counted     the named test failed, but not on an assert of its own: a refusal or another error escaped from
+                  the app, or the test timed out (FQ3); or (Jest) the failing expect() or query is not located in
+                  the named test's file, or its location is unknown (F13).
+  survived        the named test passed with the fault planted.
+  invalid         no verdict: the named test did not pass alone on the clean tree, the call ran no test or several,
+                  an error in collection, setup or teardown, a skip, an import, syntax or name error, a time limit.
 Each row also keeps the Mac 2 kit's own verdict (caught, passed, not run, never or other, and for a catch the
-first line's kind), read as kit.py reads it, so a run here compares with a run there row by row.
+first line's kind), read as kit.py reads it, so a run here compares with a run there row by row. A control is
+compared with that raw verdict, as the request-folder runner compares it.
+
+The plan records the engine that scores the kit: the sha256 of this run's copies of ENGINE, each marked "same as
+main" or "DIFFERENT" against main's copy (a file missing on main is DIFFERENT). A push runs the pusher's own
+copies, so the result says which ran.
 """
 from __future__ import annotations
 
 import argparse
+import ast
+import hashlib
 import json
 import os
 import re
@@ -46,6 +56,9 @@ KIT = ".fault-kit/faults.json"
 KIT_COMMIT_PATHS = (".fault-kit/", ".github/workflows/fault-kits.yml", ".github/scripts/fault_kits.py",
                     ".github/scripts/fault_kit_probe.py", ".github/scripts/push_fault_kit.sh")
 TOOLS = ("fault_kits.py", "fault_kit_probe.py")
+# The engine: the files whose copies decide how a kit is run and scored, as paths from the repository root.
+ENGINE = (".github/workflows/fault-kits.yml", ".github/scripts/fault_kits.py", ".github/scripts/fault_kit_probe.py")
+RULING = "needs a ruling"
 ROWS_PER_JOB, MAX_JOBS = 6, 16
 LIMIT, CLEAN_LIMIT = 600, 2400   # seconds for a call of one test, and for a clean run of whole files
 EXPECT = ("caught", "passed", "not run")
@@ -135,6 +148,12 @@ def check_kit(kit, read):
         if test["file"] not in listed:
             problems.append("test %s: %s is not in %s_files, so the clean run would not cover it"
                             % (key, test["file"], test["runner"]))
+        if test["runner"] == "pytest":
+            klass = class_of(read(test["file"]), test["name"])
+            if klass:
+                problems.append("test %s: %s is a test inside class %s in %s. A kit cannot name a test inside a class: "
+                                "JUnit records its name without the class, so the clean run cannot find it. Name a "
+                                "module-level test function." % (key, test["name"], klass, test["file"]))
     rows = []
     for part in ("controls", "faults"):
         value = kit.get(part, [])
@@ -178,6 +197,66 @@ def check_kit(kit, read):
     return problems
 
 
+def class_of(source, name):
+    """The class a named pytest test is in, when the name is Class::test or the test is defined only inside a class."""
+    if "::" in name:
+        return name.split("::", 1)[0]
+    if source is None:
+        return None
+    try:
+        module = ast.parse(source)
+    except (SyntaxError, ValueError):
+        return None   # the clean run reports a file that does not parse
+    base = name.split("[", 1)[0]
+    functions = (ast.FunctionDef, ast.AsyncFunctionDef)
+    if any(isinstance(node, functions) and node.name == base for node in module.body):
+        return None
+    for node in module.body:
+        if isinstance(node, ast.ClassDef) and any(isinstance(m, functions) and m.name == base for m in node.body):
+            return node.name
+    return None
+
+
+def sha256(path):
+    """The sha256 of a file, or None when there is no such file."""
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return None
+
+
+def engine(root, main):
+    """This run's copies of ENGINE (under root), each with its sha256 and "same as main" or "DIFFERENT"."""
+    files = []
+    for path in ENGINE:
+        mine = sha256(root / path)
+        theirs = sha256(main / path) if main else None
+        files.append({"path": path, "sha256": mine, "main_sha256": theirs,
+                      "against_main": "same as main" if mine and mine == theirs else "DIFFERENT"})
+    main_commit = git(main, "rev-parse", "HEAD", check=False) if main and (main / ".git").exists() else ""
+    return {"same_as_main": all(f["against_main"] == "same as main" for f in files),
+            "main_commit": main_commit, "files": files}
+
+
+def engine_lines(info):
+    """The engine line, then a table of the three files."""
+    if not info:
+        return ["Engine: not recorded."]
+    if info["same_as_main"]:
+        first = "Engine: same as main"
+    else:
+        names = [f["path"].rsplit("/", 1)[-1] for f in info["files"] if f["against_main"] != "same as main"]
+        first = "Engine: DIFFERENT from main (%s); a result counts only with an engine that is the same as main's" % ", ".join(names)
+    first += " (main at `%s`)." % info["main_commit"] if info.get("main_commit") else "."
+    lines = [first, "", "| Engine file | sha256 in this run | Against main |", "|---|---|---|"]
+    for f in info["files"]:
+        against = f["against_main"]
+        if against != "same as main":
+            against += " (not on main)" if f["main_sha256"] is None else " (main: `%s`)" % f["main_sha256"]
+        lines.append("| `%s` | `%s` | %s |" % (f["path"], f["sha256"] or "missing", against))
+    return lines
+
+
 def split(kit):
     """The faults in jobs: one runner a job, in the kit's order, the rows of one named test kept together up to a job's size."""
     tests, per_job = kit["tests"], kit.get("rows_per_job", ROWS_PER_JOB)
@@ -210,7 +289,9 @@ def plan(args):
     lines = []
     kit_file = tree / KIT
     commit = git(tree, "rev-parse", "HEAD")
-    result = {"kit_commit": commit, "ref": args.ref, "planned": now(), "valid": False, "problems": []}
+    # This run's own copies of the engine: the checkout this script runs from (the commit the workflow file came from).
+    info = engine(Path(__file__).resolve().parents[2], Path(args.main).resolve() if args.main else None)
+    result = {"kit_commit": commit, "ref": args.ref, "planned": now(), "valid": False, "problems": [], "engine": info}
     if not kit_file.is_file():
         lines.append("No fault kit in %s (no `%s`); nothing to run." % (commit[:12], KIT))
     else:
@@ -256,6 +337,7 @@ def plan(args):
         tools = Path(__file__).resolve().parent
         for name in TOOLS:
             shutil.copy(tools / name, out / name)
+        lines += [""] + engine_lines(info)
     write_json(out / "plan.json", result)
     if args.github_output:
         with open(args.github_output, "a", encoding="utf-8") as handle:
@@ -366,12 +448,20 @@ def count(read, test):
         return "invalid", "", {"not run": "not run: ", "never": "an import, syntax or name error: ",
                                "other": "no verdict: "}[raw] + words
     if test["runner"] == "jest":
+        # where: the innermost frame under frontend/src, as src/...:line, or "" when the stack has none.
         where = read.get("where", "")
-        if read["kind"] != "assertion":
-            return "not counted", "FQ3", "the test failed on a %s, not on an assert of its own: %s" % (read["kind"], words)
-        if where and not where.startswith(test["file"] + ":") and JS_HELPER.search(where):
-            return "not counted", "helper", "the failing assert is at %s, outside the named test's file: %s" % (where, words)
-        return "caught", "F13", ("at %s: %s" % (where, words)) if where else words
+        own = where.startswith(test["file"] + ":")
+        at = ("at %s" % where) if where else "at a place the stack does not show (no frame under frontend/src)"
+        if read["kind"] == "assertion":
+            if own:
+                return "caught", "F13", "at %s: %s" % (where, words)
+            if JS_HELPER.search(where):
+                return RULING, "helper", "the failing assert is at %s, in a helper outside the named test's file: %s" % (where, words)
+            return "not counted", "F13", "the failing expect or query is %s, not in the named test's file: %s" % (at, words)
+        if own and read["kind"] != "timeout":
+            return RULING, "own-file error", "%s raised in the named test's own file at %s, not by an assert failing: %s" % (
+                read["kind"].replace("thrown ", "", 1), where, words)
+        return "not counted", "FQ3", "the test failed on a %s %s, not on an assert of its own: %s" % (read["kind"], at, words)
     rec = read.get("probe")
     if not rec or rec.get("probe_error"):
         return "invalid", "", "no record of how the named test failed (%s)" % ((rec or {}).get("probe_error") or "probe wrote nothing")
@@ -380,10 +470,10 @@ def count(read, test):
     if rec["own_assert"]:
         return "caught", "F13", "%s at %s: %s" % (rec["type"].rsplit(".", 1)[-1], rec["repo_frame"], one(rec["message"])[:200])
     if rec["assertion"] and rec["in_test_code"]:
-        return "not counted", "helper", "the failing assert is at %s, outside the named test's file: %s" % (rec["repo_frame"], words)
+        return RULING, "helper", "the failing assert is at %s, in a helper outside the named test's file: %s" % (rec["repo_frame"], words)
     if rec["in_own_file"]:
-        return "not counted", "FQ3", "%s raised in the named test's own file at %s, not by an assert failing; counting it needs a ruling" % (
-            rec["type"], rec["repo_frame"])
+        return RULING, "own-file error", "%s raised in the named test's own file at %s, not by an assert failing: %s" % (
+            rec["type"], rec["repo_frame"], one(rec["message"])[:160])
     what = "a refusal (%s)" % rec["type"] if rec["refusal"] else rec["type"]
     return "not counted", "FQ3", "%s escaped from %s, called at %s; no assert of the test's own failed: %s" % (
         what, rec["repo_frame"] or rec["raised_at"], rec.get("test_line") or "a line outside the test's file",
@@ -648,7 +738,7 @@ def run_faults(args):
 # ---------------------------------------------------------------------------------------------------------------
 # The summary
 
-ORDER = ("caught", "not counted", "survived", "invalid")
+ORDER = ("caught", RULING, "not counted", "survived", "invalid")
 
 
 def summary(args):
@@ -663,12 +753,14 @@ def summary(args):
     run = "%s/%s/actions/runs/%s" % (os.environ.get("GITHUB_SERVER_URL", ""), os.environ.get("GITHUB_REPOSITORY", ""),
                                      os.environ.get("GITHUB_RUN_ID", ""))
     out = {"ref": plan_.get("ref"), "kit_commit": plan_.get("kit_commit"), "head": plan_.get("head"), "run": run,
-           "planned": plan_.get("planned"), "summarised": now(), "valid": False, "problems": list(plan_.get("problems", []))}
-    lines = []
+           "planned": plan_.get("planned"), "summarised": now(), "valid": False, "problems": list(plan_.get("problems", [])),
+           "engine": plan_.get("engine")}
+    lines, engine_table = [], engine_lines(plan_.get("engine"))
     clean = parts.get("result-clean")
     if not plan_.get("valid"):
         lines.append("**INVALID: the kit did not pass its checks; nothing was run.**")
         lines += ["- %s" % p for p in plan_.get("problems", [])]
+        lines += [""] + engine_table
     else:
         faults, by_id, jobs = plan_["faults"], {}, {}
         for chunk in plan_["chunks"]:
@@ -692,6 +784,7 @@ def summary(args):
         counts = {k: sum(r["verdict"] == k for r in rows) for k in ORDER}
         clean_ok = bool(clean and clean.get("status") == "passed")
         out.update(valid=clean_ok and counts["invalid"] == 0, counts=counts, total=len(rows),
+                   needs_ruling=[{"id": r["id"], "rule": r.get("rule"), "why": r.get("why")} for r in rows if r["verdict"] == RULING],
                    not_counted=[{"id": r["id"], "rule": r.get("rule"), "why": r.get("why")} for r in rows if r["verdict"] == "not counted"],
                    clean=(clean or {}).get("clean"), clean_status=(clean or {}).get("status", "no result"),
                    clean_stop=(clean or {}).get("stop", ""), controls=(clean or {}).get("rows", []), faults=rows,
@@ -700,9 +793,13 @@ def summary(args):
             out["problems"].append("clean run: %s" % ((clean or {}).get("stop") or "no result"))
         head = plan_["head"]
         verdict = "VALID" if out["valid"] else "INVALID"
-        lines.append("**%s run. Caught %d of %d faults** (F13: the named test's own assert failed)." % (verdict, counts["caught"], len(rows)))
+        ruling = counts[RULING]
+        lines.append("**%s run. Caught %d of %d faults; %d %s a ruling%s** (F13: the named test's own assert failed)." % (
+            verdict, counts["caught"], len(rows), ruling, "needs" if ruling == 1 else "need",
+            ", so this count is not final" if ruling else ""))
         lines.append("Not counted %d, survived %d, invalid %d. Head `%s`, kit commit `%s`." % (
             counts["not counted"], counts["survived"], counts["invalid"], head, plan_.get("kit_commit", "")))
+        lines.append(engine_table[0])
         if not clean_ok:
             lines.append("")
             lines.append("**The clean run or a control stopped the kit:** %s" % ((clean or {}).get("stop") or "no result from the clean job"))
@@ -725,14 +822,16 @@ def summary(args):
             kit_verdict = r.get("raw", "") + (" (%s)" % r["kind"] if r.get("kind") else "")
             lines.append("| %s | %s | %s | %s | %s | %s |" % (r["id"], r["verdict"], r.get("rule", ""), kit_verdict,
                                                               one(r.get("test_name", r.get("test", "")))[:90], one(r.get("why", ""))[:220]))
+        lines += [""] + engine_table[2:]
     write_json(args.out, out)
     with open(args.markdown, "a", encoding="utf-8") as handle:
         handle.write("## Fault kit: result\n\n" + "\n".join(lines) + "\n")
     print("\n".join(lines))
     if out.get("counts"):
         c = out["counts"]
-        print("::notice title=Fault kit::%s: caught %d of %d; not counted %d; survived %d; invalid %d" % (
-            "valid" if out["valid"] else "INVALID", c["caught"], out["total"], c["not counted"], c["survived"], c["invalid"]))
+        print("::notice title=Fault kit::%s: caught %d of %d; needs a ruling %d; not counted %d; survived %d; invalid %d; engine %s" % (
+            "valid" if out["valid"] else "INVALID", c["caught"], out["total"], c[RULING], c["not counted"], c["survived"],
+            c["invalid"], "same as main" if (out.get("engine") or {}).get("same_as_main") else "DIFFERENT from main"))
     return 0 if out["valid"] else 1
 
 
@@ -743,6 +842,7 @@ def main(argv=None):
     p.add_argument("--tree", required=True, help="a checkout of the kit commit, with its parent fetched")
     p.add_argument("--out", required=True, help="folder for the bundle: plan.json, faults.json and the scripts")
     p.add_argument("--ref", default="")
+    p.add_argument("--main", help="a checkout of main's .github, to compare the engine with")
     p.add_argument("--github-output")
     p.add_argument("--summary")
     for name in ("clean", "faults"):
