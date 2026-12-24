@@ -239,6 +239,8 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
     ahead = registry.MOVE_SCOPES.get(collection, {}).get("ahead")
     if ahead:
         zone = await preview.barn_zone_or_none(db, run["barn_id"])
+        if reads is not None:   # its start is read again below, inside the move (FF-13-R002 C3: a planned day off)
+            reads[ahead] = 1
     keyed = registry.KEYED_BY_HORSE.get(collection)
     if collection in NAMED_COPY and reads is not None:
         reads[NAMED_COPY[collection]] = 1

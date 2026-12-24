@@ -91,14 +91,16 @@ def test_a_day_off_with_a_session_on_it_is_flagged_and_neither_is_blocked(client
     assert day(week(client), "2026-11-04")["review"] == "More than one session is recorded for this day; a person should check it."
     ok(plan(client, "2026-11-04"), 201)                                         # today, with two sessions recorded
     assert day(week(client), "2026-11-04")["review"] == program_week.DAY_OFF_CLASH
-    ok(plan(client, FRI), 201)
-    assert day(week(client), FRI)["review"] is None
-    db.lessons.insert_one({"id": "l_fri", "barn_id": BARN, "rider_id": "r1", "trainer_id": "trainer_wk", "trainer_name": "T",
-                           "horse_id": "h1", "start_time": "2026-11-06T15:00:00Z", "duration_min": 45})
-    assert day(week(client), FRI)["review"] == program_week.DAY_OFF_CLASH
+    ok(plan(client, THU), 201)                                                   # Thursday: no session recorded on h1
+    assert day(week(client), THU)["review"] is None
+    db.lessons.insert_one({"id": "l_thu", "barn_id": BARN, "rider_id": "r1", "trainer_id": "trainer_wk", "trainer_name": "T",
+                           "horse_id": "h1", "start_time": "2026-11-05T15:00:00Z", "duration_min": 45})
+    assert day(week(client), THU)["review"] == program_week.DAY_OFF_CLASH
     no_show = {"$set": {"attendance": "no_show"}}
-    db.lessons.update_one({"id": "l_fri"}, no_show)
-    assert day(week(client), FRI)["review"] is None                              # a no-show doesn't count, as on any day
+    db.lessons.update_one({"id": "l_thu"}, no_show)
+    assert day(week(client), THU)["review"] is None                              # a no-show doesn't count, as on any day
+    ok(plan(client, FRI), 201)                                                   # Friday: the seed's lesson ridden on h1
+    assert day(week(client), FRI)["review"] == program_week.DAY_OFF_CLASH
 
 
 def test_one_day_off_per_horse_per_day(client, db):
@@ -198,7 +200,7 @@ def test_a_manager_who_is_the_program_trainer_plans_as_the_trainer_on_their_days
     db.training_enrollments.insert_one({
         "id": "enrollment-h1-manager_wk", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "manager_wk",
         "program_id": "program-manager_wk", "create_request_id": "enrollment-h1-manager_wk", "live_key": "live",
-        "state": "accepted", "effective_from": THU, "effective_to": FRI})
+        "state": "accepted", "effective_from": TUE, "effective_to": FRI})   # current today (Wednesday), as lead_trainers reads
     db.training_program_work.insert_one({"id": "w_mgr", "barn_id": BARN, "horse_id": "h1", "date": THU, "slot": 1,
                                          "planned_category": "ride", "state": "open", "trainer_user_id": "manager_wk"})
     thursday = day(week(client, user="manager_wk"), THU)["sessions"]
