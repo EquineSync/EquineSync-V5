@@ -132,8 +132,8 @@ def aged(c, status, *, profile, rider, login=None):
         c.db.users.update_one({"id": login}, {"$set": {"minor_status": status}})
 
 
-def read_asker(c, uid, rows):
-    """lesson_questions.asker for this person, for each (rider, source) pair, on the app's database."""
+def read_asker(c, uid, riders):
+    """lesson_questions.asker for this person, for each rider, on the app's database."""
     from motor.motor_asyncio import AsyncIOMotorClient
     from core import lesson_questions
     person = c.db.users.find_one({"id": uid}, {"_id": 0})
@@ -141,7 +141,7 @@ def read_asker(c, uid, rows):
     async def read():
         client = AsyncIOMotorClient(os.environ["MONGO_URL"])
         try:
-            return [await lesson_questions.asker(client[c.db.name], person, rider, source) for rider, source in rows]
+            return [await lesson_questions.asker(client[c.db.name], person, rider) for rider in riders]
         finally:
             client.close()
     return asyncio.run(read())
@@ -322,7 +322,7 @@ def test_a_guardian_the_send_would_refuse_is_not_offered_the_question_and_cannot
     assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
     assert questions(c) == []
     rider = c.db.riders.find_one({"id": young}, {"_id": 0})
-    assert read_asker(c, guardian, [(rider, {"can_open": True})]) == [None]
+    assert read_asker(c, guardian, [rider]) == [None]
 
 
 @pytest.mark.parametrize("status", ["minor_13_to_17", "unknown"])
@@ -339,7 +339,7 @@ def test_a_minor_or_a_rider_of_unknown_age_never_asks_for_themselves(on, status)
     assert questions(c) == []
     # The rule itself, not only a later gate: the rider's own login under 18 or of unknown age is never the asker.
     rider = c.db.riders.find_one({"id": young}, {"_id": 0})
-    assert read_asker(c, young_login, [(rider, {"can_open": False})]) == [None]
+    assert read_asker(c, young_login, [rider]) == [None]
 
 
 def test_an_adult_riders_question_reaches_no_guardian_still_linked_from_before_18(on):
@@ -360,17 +360,45 @@ def test_an_adult_riders_question_reaches_no_guardian_still_linked_from_before_1
     assert question not in str(ok(c.call("GET", "/messages/inbox", role="parent")))
 
 
-def test_a_payer_asks_only_while_they_pay(on):
-    """My Lessons shows a rider's lessons only to the rider's own login, their adult account and a minor's guardian, so
-    the payer rule is read here directly: an adult rider's payer, about what they pay for, and only while they do."""
+def test_a_buyer_who_is_neither_the_rider_nor_a_guardian_is_refused_and_nothing_is_stored(on):
+    """The buyer of an adult rider's package who isn't the rider or their guardian: My Lessons doesn't show them that
+    rider's single uses, so the send refuses them with the one sentence and stores nothing. Paying makes nobody the
+    asker, read here directly so the rule holds on its own."""
     c = on
-    payer = login(c, "parent", "parent")
-    guardian = login(c, "guardian", "parent")
-    _, young = minor(c, guardian)
+    buyer = login(c, "buyer", "parent")
+    purchase, lesson = used(c, rider=c.rider, buyer=buyer)
+    before = stored(c)
+    refused = ask(c, lesson, purchase, role="buyer")
+    assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
+    assert (questions(c), stored(c)) == ([], before)
     adult = c.db.riders.find_one({"id": c.rider}, {"_id": 0})
-    under = c.db.riders.find_one({"id": young}, {"_id": 0})
-    assert read_asker(c, payer, [(adult, {"can_open": True}), (adult, {"can_open": False}), (under, {"can_open": True})]) == [
-        {"relation": "payer", "student_profile_id": None}, None, None]
+    assert read_asker(c, buyer, [adult]) == [None]
+
+
+def test_an_account_holder_of_an_adult_rider_is_offered_the_question_exactly_when_they_may_send_it(on):
+    """A parent whose account holds an adult rider sees that rider on My Lessons (the adult account link). They ask as
+    the rider's own account, so only while their own record is a known adult: the control and the send agree on both
+    sides. Unknown age first, so a control offered without the asker rule shows there."""
+    c = on
+    holder = login(c, "holder", "parent")
+    held = c.key + "-held"
+    c.db.riders.insert_one({"id": held, "barn_id": c.barn, "full_name": "Synthetic held rider", "minor_status": "adult",
+                            "age": 30, "account_user_id": holder, "trainer_id": c.trainer, "status": "active"})
+    purchase, lesson = used(c, rider=held, buyer=holder)
+    c.db.users.update_one({"id": holder}, {"$set": {"minor_status": "unknown"}})
+    before = stored(c)
+    assert state(c, purchase, "holder") == [(None, None)]
+    refused = ask(c, lesson, purchase, role="holder")
+    assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
+    assert (questions(c), stored(c)) == ([], before)
+
+    c.db.users.update_one({"id": holder}, {"$set": {"minor_status": "adult"}})
+    assert state(c, purchase, "holder") == [(None, True)]
+    question = c.db.messages.find_one({"id": asked(c, lesson, purchase, role="holder")}, {"_id": 0})
+    assert (question["from_user_id"], question["to_user_id"], question["lesson_question"]["relation"]) == (
+        holder, c.trainer, "rider")
+    assert (sorted(question["participant_user_ids"]), question.get("guardian_user_ids") or []) == (
+        sorted([holder, c.trainer]), [])
 
 
 @pytest.mark.parametrize("where, change", [
@@ -388,8 +416,71 @@ def test_a_guardian_asks_only_by_a_current_consented_link_for_lessons_and_only_f
         c.db[where].update_one({"student_profile_id": profile, "guardian_user_id": guardian}, {"$set": change})
     under = c.db.riders.find_one({"id": young}, {"_id": 0})
     expected = {"relation": "guardian", "student_profile_id": profile} if where is None else None
-    assert read_asker(c, guardian, [(under, {"can_open": False})]) == [expected]
-    # Once the rider is an adult the link no longer makes them the asker's to write about: only a payer may ask then.
+    assert read_asker(c, guardian, [under]) == [expected]
+    # Once the rider is an adult the link no longer makes them the asker's to write about.
     c.db.student_profiles.update_one({"id": profile}, {"$set": {"minor_status": "adult"}})
     grown = {**under, "minor_status": "adult", "age": 19}
-    assert read_asker(c, guardian, [(grown, {"can_open": False})]) == [None]
+    assert read_asker(c, guardian, [grown]) == [None]
+
+
+# ---------------- Safeguards: a blocked pair ----------------
+# Nothing in Ask Trainer reads a block ahead of the send: the send's own check decides, so the two can't drift, and a
+# control that vanished for a blocked pair would tell the blocked person so (a block never says why).
+
+def on_motor(c, work):
+    """``work(db)`` on the app's database through its own client, as the app's modules read it."""
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    async def run():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await work(client[c.db.name])
+        finally:
+            client.close()
+    return asyncio.run(run())
+
+
+def block(c, by, of):
+    """``by`` blocks ``of`` in the barn, through the block's own writer, and the block applies to them now."""
+    from core import contact_blocks
+    on_motor(c, lambda db: contact_blocks.record_block(db, barn_id=c.barn, blocker_user_id=by, blocked_user_id=of))
+    assert on_motor(c, lambda db: contact_blocks.contact_allowed(db, barn_id=c.barn, sender_id=of, recipient_id=by)) is False
+
+
+def stored(c):
+    """Every message and every bell notice, so a refusal can be shown to have written neither."""
+    return (c.db.messages.count_documents({}), c.db.notifications.count_documents({}))
+
+
+@pytest.fixture
+def blocks(ctx, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",packages")
+    monkeypatch.setenv("COMMS_FEATURES", "lesson_questions,contact_blocks")
+    return ctx
+
+
+def test_a_question_to_a_trainer_who_blocked_the_rider_is_refused_and_nothing_is_stored_or_noticed(blocks):
+    """The send's block check refuses it (it would reach the trainer, who blocked the rider). The rider sees the one
+    sentence in place of the block's words, and neither of them gets a notice."""
+    c = blocks
+    purchase, lesson = used(c)
+    block(c, c.trainer, c.payer)
+    before = stored(c)
+    assert state(c, purchase) == [(None, True)]
+    refused = ask(c, lesson, purchase)
+    assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
+    assert (questions(c), stored(c)) == ([], before)
+
+
+def test_a_rider_who_blocked_the_trainer_may_ask_but_the_answer_is_refused_and_nothing_is_stored_or_noticed(blocks):
+    """A block stops the blocked person's messages to the blocker, not the blocker's own: the rider's question goes, and
+    the send's block check refuses the trainer's answer with the one sentence, writing nothing."""
+    c = blocks
+    purchase, lesson = used(c)
+    block(c, c.payer, c.trainer)
+    question = asked(c, lesson, purchase)
+    before = stored(c)
+    assert [q[0] for q in open_for(c)] == [question]
+    refused = answer(c, question)
+    assert (refused.status_code, refused.json().get("detail")) == (403, ANSWER_REFUSED)
+    assert (answers(c), stored(c)) == ([], before)
