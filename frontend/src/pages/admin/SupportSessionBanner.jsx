@@ -61,13 +61,13 @@ export default function SupportSessionBanner({ pathname, session, checking, ende
   const assist = isAssistPath(pathname);
   const button = (label, testId) => (
     <button type="button" onClick={onEndSession} disabled={busy} data-testid={testId}
-            className="ml-auto rounded-full border border-equinesync-graphite/30 px-3 py-1 text-[12px] text-equinesync-graphite disabled:opacity-60">
+            className="ml-auto rounded-full border border-equinesync-graphite/30 px-3 py-1 text-[14px] text-equinesync-graphite disabled:opacity-60">
       {label}
     </button>
   );
   return (
     <div role="region" aria-label="Admin session" data-testid="admin-support-banner"
-         className="border-b border-equinesync-graphite/15 bg-equinesync-frost px-6 py-2 text-[12.5px] text-equinesync-graphite">
+         className="border-b border-equinesync-graphite/15 bg-equinesync-frost px-6 py-2 text-[14px] text-equinesync-graphite">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         {assist && <span className="font-medium" data-testid="admin-support-read-only">Support access: read-only. Every read is audited.</span>}
         {ended ? (
