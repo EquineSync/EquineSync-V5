@@ -12,12 +12,14 @@ never from the client, while they are a current trainer of the barn with a curre
 - a verified guardian of a minor rider of known age (the same links My Lessons reads), whose link carries the
   communication authority the send's guardian gate needs. The question names the minor's student profile, so the
   minor rules in compose_message decide who else receives it.
-- the current payer of the use's source (the purchase's buyer or the agreement's payer), about an adult rider's lesson
-  on what they pay for. It is their bill, not the rider's conversation with the trainer, so the rider isn't copied.
-A minor, or anyone whose age is unknown, never asks: the control isn't offered and the send is refused.
+A minor, or anyone whose age is unknown, never asks: the control isn't offered and the send is refused. Nor does
+anyone else, a buyer or payer who is neither included: My Lessons doesn't show them an adult rider's single uses, and
+the send refuses them.
 
 Both the question and the answer are ordinary roots written by compose_message through send_message_once, so every
-minor, guardian, safeguarding, block and sender-policy gate runs unchanged. Two additive keys link them:
+minor, guardian, safeguarding, block and sender-policy gate runs unchanged and decides alone: nothing here reads
+a gate ahead of the send. A gate's refusal keeps what the gate wrote (a minor gate's notice to the sender), and the
+reader sees this page's one sentence in place of the gate's words. Two additive keys link them:
 ``lesson_question`` on the question and ``lesson_question_answer`` on the answer (an older app shows both as ordinary
 conversations). A trainer can't reply inside a family's conversation (participant_inbox allows participants only), so
 they answer from the question on their Lessons page. The first answer from the addressed trainer makes the question
@@ -44,7 +46,7 @@ REFUSED = "This question can't be sent here. Your draft is kept."
 ANSWER_REFUSED = "This answer can't be sent here. Your draft is kept."
 PRIVATE = {'Cache-Control': 'no-store, private'}
 OPEN, ANSWERED, NOT_ANSWERED = 'open', 'answered', 'not_answered'
-RELATIONS = frozenset({'rider', 'guardian', 'payer'})
+RELATIONS = frozenset({'rider', 'guardian'})
 
 
 def enabled() -> bool:
@@ -121,10 +123,11 @@ async def _guardian_of(db, user, profile: Dict[str, Any]) -> bool:
     return False
 
 
-async def asker(db, user, rider: Dict[str, Any], source: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """How ``user`` may ask about a lesson of ``rider`` counted on ``source`` (My Lessons' source of that use), or None:
-    ``{'relation': 'rider' | 'guardian' | 'payer', 'student_profile_id': the profile the question names}``."""
-    from core import billing_responsibility as br, rider_access
+async def asker(db, user, rider: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """How ``user`` may ask about a lesson of ``rider``, or None:
+    ``{'relation': 'rider' | 'guardian', 'student_profile_id': the profile the question names}``. Paying for the
+    lesson gives no ground, so what the use was counted on isn't read."""
+    from core import rider_access
     from core.minor_safety import minor_status_for_student
     uid = user.get('id')
     fresh = await db.users.find_one({'id': uid}, {'_id': 0}) if uid else None
@@ -144,12 +147,6 @@ async def asker(db, user, rider: Dict[str, Any], source: Optional[Dict[str, Any]
         return None
     if profile is not None and minor_status_for_student(profile) != 'adult' and await _guardian_of(db, user, profile):
         return {'relation': 'guardian', 'student_profile_id': profile['id']}
-    if (source or {}).get('can_open') is True and adult_rider:
-        try:
-            await br.require_adult(db, user, uid)
-        except HTTPException:
-            return None
-        return {'relation': 'payer', 'student_profile_id': None}
     return None
 
 
@@ -175,8 +172,11 @@ async def _compose(db, user, doc, request, *, new_id, refusal):
     try:
         return await compose_message(db, user, doc, request, new_id=new_id)
     except HTTPException as error:
-        if error.status_code in (403, 409):
-            _refuse(refusal)  # a gate refused it: one sentence, no reason (the gate kept its own record)
+        detail = error.detail if isinstance(error.detail, dict) else {}
+        if error.status_code in (403, 409) or (error.status_code == 422 and detail.get('code') == 'NO_ELIGIBLE_RECIPIENT'):
+            # A gate refused it (a block's or the recipient rules' 422 included): one sentence, no reason, and the
+            # gate kept its own record. Its words ("Choose another recipient") don't fit a send with no recipient choice.
+            _refuse(refusal)
         raise
 
 
@@ -204,7 +204,7 @@ async def ask(db, user, payload: Dict[str, Any], request) -> Dict[str, Any]:
 
     async def compose(db_, user_, doc, request_, *, new_id):
         row, use, lesson, rider = await _shown_use(db_, user_, doc['allowance_id'], doc['lesson_id'])
-        who = await asker(db_, user_, rider, row.get('source'))
+        who = await asker(db_, user_, rider)
         trainer = await _current_teacher(db_, user_, lesson)
         if who is None or trainer is None:
             _refuse()
@@ -325,10 +325,10 @@ async def mark_uses(db, user, allowances: List[Dict[str, Any]]) -> None:
             else:
                 state = OPEN if here and q.get('to_user_id') == trainer_id else NOT_ANSWERED
             use['question'] = state
-        key = (lesson.get('rider_id'), bool((row.get('source') or {}).get('can_open')))
+        key = lesson.get('rider_id')
         if key not in riders:
             rider = await db.riders.find_one(barn_filter(user, {'id': lesson.get('rider_id')}), {'_id': 0})
-            riders[key] = rider and await asker(db, user, rider, row.get('source'))
+            riders[key] = rider and await asker(db, user, rider)
         if here and riders[key] and state != OPEN:
             use['can_ask'] = True
 
