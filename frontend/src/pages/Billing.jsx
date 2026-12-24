@@ -327,7 +327,7 @@ function SendDatePrompt({ inv, onChoose, onCancel }) {
   };
   return (
     <div className="rounded-xl border border-equine-hairline p-4 mb-4 flex flex-wrap items-center gap-3" role="dialog" ref={promptRef} tabIndex={-1} aria-labelledby={`send-date-title-${inv.id}`} data-testid={`send-date-prompt-${inv.id}`}>
-      <h2 id={`send-date-title-${inv.id}`} className="w-full text-[15px] font-medium">Review invoice {inv.invoice_number || ""} before sending</h2>
+      <h2 id={`send-date-title-${inv.id}`} className="w-full text-[15px] font-medium">Review Invoice {inv.invoice_number || ""}</h2>
       <div className="text-sm text-equine-ink flex-1 min-w-[200px]">
         {oldDraft ? `${inv.invoice_number} is dated ${fmtDate(originalIssue)}. Change the invoice date to today, the send date?` : needsDueDate ? `${inv.invoice_number} needs a due date before sending.` : `Review invoice ${inv.invoice_number || ""} before sending.`}
       </div>
