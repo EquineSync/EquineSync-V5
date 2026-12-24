@@ -78,6 +78,24 @@ test("a removal a hold kept part of says so in one neutral sentence and stays op
   expect(screen.queryByTestId("horse-move-kept-back-m6")).toBeNull();
 });
 
+test("removing what the old barn kept says the health records are archived, not deleted", async () => {
+  // The clinical archive (the lead on #1672, 8028475205 and 8033271976): kept for at least seven years, out of the barn's sight.
+  wire([
+    { id: "m7", kind: "facility", status: "completed", horse_name: "Duke", destination_barn_name: "Birch Stables", initiated_by_name: "Olive", created_at: "2026-10-04T10:00:00Z", can_delete_retained: true },
+    { id: "m8", kind: "facility", status: "completed", horse_name: "Comet", destination_barn_name: "Birch Stables", initiated_by_name: "Olive", created_at: "2026-10-03T10:00:00Z", retained_deleted_at: "2026-10-06T10:00:00Z" },
+  ]);
+  const confirm = jest.spyOn(window, "confirm").mockReturnValue(true);
+  render(<MemoryRouter><HorseMoves /></MemoryRouter>);
+  const button = await screen.findByTestId("horse-move-delete-m7");
+  expect(button).toHaveTextContent("Remove the Records We Kept");
+  await userEvent.click(button);
+  expect(confirm).toHaveBeenCalledWith("Remove what you kept about Duke? Its vet, farrier, injury, medication and wellness records are kept for at least seven years, and your barn won't see them. A vet or farrier visit shared with another horse whose records you still keep stays, for that horse. Its daily checks, alerts and feed tasks are deleted. This can't be undone.");
+  await waitFor(() => expect(mockTransitionExecute).toHaveBeenCalledWith("delete-retained", {confirmed:true}));
+  expect(screen.getByTestId("horse-move-retained-m8")).toHaveTextContent("The old barn removed what it kept on");
+  expect(screen.getByTestId("horse-move-retained-m8")).toHaveTextContent("Its health records are kept for at least seven years, out of the barn's sight.");
+  confirm.mockRestore();
+});
+
 test("every owner outcome the server sends has words, including an owner who works at the old barn", async () => {
   // core/horse_moves.py _settle_owner and the no-account case
   for (const key of ["moved_with_horse", "stays_other_horses", "stays_staff", "stays_other_role", "already_at_destination", "account_elsewhere", "no_account"]) {
