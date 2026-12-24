@@ -67,7 +67,13 @@ export default function IncidentDetail({ incidentId, onChanged }) {
   const editor = useCareEditor({ name: "incident", subjectId: incidentId,
     form: { level, note, resolution, evKind, evText, exTaskId, exReason, exSubstitute },
     setForm: saved => { setLevel(saved.level || "manager"); setNote(saved.note || ""); setResolution(saved.resolution || ""); setEvKind(saved.evKind || "statement"); setEvText(saved.evText || ""); setExTaskId(saved.exTaskId || ""); setExReason(saved.exReason || ""); setExSubstitute(saved.exSubstitute || ""); },
-    label: "Incident actions and evidence", onSuccess: async () => { await load(); onChanged?.(); }, onLock: () => { setData(null); setAuthorization(null); } });
+    label: "Incident actions and evidence",
+    holdsInput: saved => [saved.note, saved.resolution, saved.evText, saved.exTaskId, saved.exReason, saved.exSubstitute].some(text => text?.trim()),
+    onSuccess: async (_result, action) => {
+      if (action === "escalate") setNote(""); if (action === "resolve") setResolution(""); if (action === "evidence") setEvText("");
+      if (action === "care_exception") { setExTaskId(""); setExReason(""); setExSubstitute(""); setTasksRead((n) => n + 1); }
+      await load(); onChanged?.();
+    }, onLock: () => { setData(null); setAuthorization(null); } });
   const read = editor.read;
   const load = useCallback(() => read(`/incidents/${incidentId}`).then((r) => { setData(r.data); setError(null); })
     .catch((err) => setError(err?.response?.data?.detail || "Could not load the incident.")), [incidentId, read]);
@@ -143,7 +149,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
               {(data.escalation_levels || []).map((l) => <option key={l} value={l}>{humanize(l)}</option>)}
             </select>
             <input disabled={editor.busy || editor.pending || editor.locked} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Why, and what you need" data-testid="incident-escalate-note" className={input} />
-            <button type="button" disabled={busy === "escalate" || editor.disabled} onClick={() => act("escalate", () => editor.execute("escalate", { level, note }).then(result => { if (result) setNote(""); return result; }), "Escalated; managers notified")} data-testid="incident-escalate-submit" className="btn-primary text-sm !py-2 w-full disabled:opacity-50">Escalate</button>
+            <button type="button" disabled={busy === "escalate" || editor.disabled} onClick={() => act("escalate", () => editor.execute("escalate", { level, note }), "Escalated; managers notified")} data-testid="incident-escalate-submit" className="btn-primary text-sm !py-2 w-full disabled:opacity-50">Escalate</button>
           </div>
         )}
         {resolved ? (
@@ -179,7 +185,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
           </select>
           <textarea disabled={editor.busy || editor.pending || editor.locked} rows={2} value={evText} onChange={(e) => setEvText(e.target.value)} placeholder={evKind === "link" ? "https://…" : "What you saw, in your own words"} data-testid="incident-evidence-text" className={input} />
           <div className="flex gap-2">
-            <button type="button" disabled={!evText.trim() || busy === "evidence" || editor.disabled} onClick={() => act("evidence", () => editor.execute("evidence", evKind === "link" ? { kind: "link", url: evText.trim() } : { kind: "statement", text: evText.trim() }).then(result => { if (result) setEvText(""); return result; }), "Evidence recorded")} data-testid="incident-evidence-submit" className="btn-primary text-sm !py-2 flex-1 disabled:opacity-40">Add evidence</button>
+            <button type="button" disabled={!evText.trim() || busy === "evidence" || editor.disabled} onClick={() => act("evidence", () => editor.execute("evidence", evKind === "link" ? { kind: "link", url: evText.trim() } : { kind: "statement", text: evText.trim() }), "Evidence recorded")} data-testid="incident-evidence-submit" className="btn-primary text-sm !py-2 flex-1 disabled:opacity-40">Add evidence</button>
             {canResolve && !data.preserved_at && (
               <button type="button" disabled={busy === "preserve" || editor.disabled} onClick={() => act("preserve", () => editor.execute("preserve", {}), "Evidence preserved and sealed")} data-testid="incident-preserve" className="btn-secondary text-sm !py-2 disabled:opacity-50" title="Seal the evidence as it stands with a hash">Preserve</button>
             )}
@@ -216,7 +222,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
               <input disabled={editor.busy || editor.pending || editor.locked} value={exReason} onChange={(e) => setExReason(e.target.value)} placeholder="Why it wasn't done" data-testid="incident-care-exception-reason" className={input} aria-label="Why it wasn't done" />
               <input disabled={editor.busy || editor.pending || editor.locked} value={exSubstitute} onChange={(e) => setExSubstitute(e.target.value)} placeholder="What was done instead (optional)" data-testid="incident-care-exception-substitute" className={input} aria-label="What was done instead" />
               <button type="button" disabled={!exTaskId || !exReason.trim() || busy === "care_exception" || editor.disabled}
-                onClick={() => act("care_exception", () => editor.execute("care_exception", { task_id: exTaskId, reason: exReason, substitute_action: exSubstitute || null }).then((done) => { if (done) { setExTaskId(""); setExReason(""); setExSubstitute(""); setTasksRead((n) => n + 1); } return done; }), "Recorded as not done")}
+                onClick={() => act("care_exception", () => editor.execute("care_exception", { task_id: exTaskId, reason: exReason, substitute_action: exSubstitute || null }), "Recorded as not done")}
                 className="btn-secondary text-sm" data-testid="incident-care-exception-submit">Record as not done</button>
               <div className="text-sm text-equine-inkMuted">This closes the task as not done. It doesn't change a medication or care plan.</div>
             </>}
