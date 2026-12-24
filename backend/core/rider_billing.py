@@ -64,3 +64,13 @@ async def guardian_stops(db, barn_id: str, student: Dict[str, Any], guardian_use
     if guardian_user_id in payers or payers.isdisjoint(await adulthood.rider_user_ids(db, student)):
         return False
     return not await _live_rows(db, barn_id, student, account_user_id=guardian_user_id)
+
+
+async def guardian_keeps(db, barn_id: str, student: Dict[str, Any], guardian_user_id: str) -> bool:
+    """Whether a guardian's standing link still counts for what turning 18 doesn't change (everything but messages
+    between the rider and their trainer): always for a minor, and for an adult rider until ``guardian_stops``. The link
+    itself is the caller's to check first. A failed read raises."""
+    from core.minor_safety import minor_status_for_student
+    if minor_status_for_student(student) != "adult":
+        return True
+    return not await guardian_stops(db, barn_id, student, guardian_user_id)

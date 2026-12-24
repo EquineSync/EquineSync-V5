@@ -596,7 +596,9 @@ async def family_view(db, user, rider_id: str) -> Dict[str, Any]:
                     for s in full["standing"] if s["achieved"]]
         return {"rider_id": rider["id"], "reader": "rider", "levels_achieved": achieved,
                 "note": "Levels achieved in EquineSync's own rubric. They are not the certifications of any riding body."}
-    if minor and await pa.verified_guardian(db, user, rider):
+    # An adult rider's guardian reads on until the rider has taken over the billing (pa.verified_guardian). Their
+    # notices are unchanged: from 18 a guardian isn't told (guardian_audience).
+    if await pa.verified_guardian(db, user, rider):
         return {**await _full(db, rider), "reader": "guardian"}
     # The account that pays for an adult rider, or anyone else the lesson workspace lets see the rider.
     raise HTTPException(404, "Rider not found")
