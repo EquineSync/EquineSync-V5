@@ -59,6 +59,16 @@ test('a bulk completion that includes a held horse is not sent',async()=>{
  await waitFor(()=>expect(toast.error).toHaveBeenCalledWith(expect.stringContaining('Care instructions for Comet changed urgently')));
  expect(enqueueBulkComplete).not.toHaveBeenCalled();
 });
+test('in bulk, a held horse\'s row recorded Not Done is sent with its reason: only Done and Partly Done are held',async()=>{
+ await act(async () => { render(<MemoryRouter><Today/></MemoryRouter>); });
+ await screen.findByTestId('task-instruction-review-comet');
+ fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
+ chooseAll(['muck'],'skipped');fireEvent.change(screen.getByTestId('bulk-outcome-reason-muck'),{target:{value:'Farrier in the stall'}});chooseAll(['gate']);
+ fireEvent.click(screen.getByTestId('bulk-complete-confirm'));
+ await waitFor(()=>expect(enqueueBulkComplete).toHaveBeenCalledTimes(1));
+ expect(enqueueBulkComplete.mock.calls[0][0]).toEqual([{task_id:'muck',outcome:'skipped',reason:'Farrier in the stall'},{task_id:'gate',outcome:'done',reason:''}]);
+ expect(toast.error).not.toHaveBeenCalled();
+});
 test('a routine change only flags the task, and where reviews are off nothing changes',async()=>{
  mine=()=>Promise.resolve({data:{items:[{horse_id:'comet',horse_name:'Comet',version:2,urgent:false,changes:[]}]}});
  const view=await act(async () => render(<MemoryRouter><Today/></MemoryRouter>));
