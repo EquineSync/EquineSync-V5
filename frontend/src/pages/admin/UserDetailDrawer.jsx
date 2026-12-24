@@ -36,7 +36,7 @@ function ActionButton({ id, label, onClick, primary, busyAction }) {
       onClick={onClick}
       disabled={!!busyAction}
       data-testid={`admin-user-action-${id}`}
-      className={`px-3 py-1.5 rounded-lg text-[12px] tracking-wide disabled:opacity-50 ${
+      className={`px-3 py-1.5 rounded-lg text-[14px] tracking-wide disabled:opacity-50 ${
         primary
           ? "bg-equinesync-slate text-equinesync-frost hover:bg-equinesync-graphite"
           : "border border-equinesync-graphite/15 text-equinesync-graphite hover:bg-equinesync-frost"
@@ -121,7 +121,7 @@ function UserDetailBody({
         <AdminLiveName kind="User" name={u?.full_name || u?.email} />
         <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
-            <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
+            <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               User detail
             </div>
             <AdminDialogTitle asChild>
@@ -133,7 +133,7 @@ function UserDetailBody({
           <button
             type="button"
             onClick={onClose}
-            className={`${CLOSE_TARGET} text-equinesync-graphite/40 hover:text-equinesync-graphite`}
+            className={`${CLOSE_TARGET} text-equinesync-graphite/70 hover:text-equinesync-graphite`}
             data-testid="admin-user-drawer-close"
             aria-label="Close"
           >
@@ -150,7 +150,7 @@ function UserDetailBody({
             </div>
           )}
           {err && (
-            <div className="text-[13px] text-equinesync-graphite/70" data-testid="admin-user-drawer-error">
+            <div className="text-[14px] text-equinesync-graphite/70" data-testid="admin-user-drawer-error">
               {err}
             </div>
           )}
@@ -159,8 +159,8 @@ function UserDetailBody({
             <>
               {/* Identity row */}
               <div className="space-y-2">
-                <div className="flex items-center gap-2 text-[13.5px] text-equinesync-graphite">
-                  <Mail className="w-3.5 h-3.5 text-equinesync-graphite/40" />
+                <div className="flex items-center gap-2 text-[14px] text-equinesync-graphite">
+                  <Mail className="w-3.5 h-3.5 text-equinesync-graphite/70" />
                   {u.email}
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -173,7 +173,7 @@ function UserDetailBody({
                     <UserStatusBadge value={u.platform_role} kind="platform" />
                   )}
                 </div>
-                <div className="text-[11.5px] text-equinesync-graphite/55">
+                <div className="text-[14px] text-equinesync-graphite/70">
                   Created {formatTs(u.created_at)}
                   {u.last_login_at && <> · Last login {formatTs(u.last_login_at)}</>}
                 </div>
@@ -181,7 +181,7 @@ function UserDetailBody({
                   <div
                     data-testid="admin-user-rider-health-purge-failed"
                     role="status"
-                    className="rounded-lg border border-equine-clay/40 bg-equine-clay/10 px-3 py-2 text-[12.5px] text-equine-clay"
+                    className="rounded-lg border border-equine-clay/40 bg-equine-clay/10 px-3 py-2 text-[14px] text-equine-clay"
                   >
                     Rider health purge failed. This deleted account's rider health data could not be removed
                     after {u.rider_health_purge_attempts || "several"} tries, and automatic retries stopped
@@ -216,26 +216,26 @@ function UserDetailBody({
 
               {/* Barn / facility summary */}
               <section data-testid="admin-user-drawer-barn">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <Building2 className="w-3 h-3" />
                   Facility
                 </div>
                 {detail?.barn ? (
-                  <div className="rounded-lg bg-equinesync-frost p-3 text-[13px] text-equinesync-graphite">
+                  <div className="rounded-lg bg-equinesync-frost p-3 text-[14px] text-equinesync-graphite">
                     <div className="font-medium">{detail.barn.name || detail.barn.id}</div>
-                    <div className="text-[11.5px] text-equinesync-graphite/55 mt-0.5">
+                    <div className="text-[14px] text-equinesync-graphite/70 mt-0.5">
                       {detail.barn.subscription_tier_code || "—"} ·{" "}
                       {detail.barn.id}
                     </div>
                   </div>
                 ) : (
-                  <div className="text-[12.5px] text-equinesync-graphite/50">No facility associated.</div>
+                  <div className="text-[14px] text-equinesync-graphite/70">No facility associated.</div>
                 )}
               </section>
 
               {/* Horses */}
               <section data-testid="admin-user-drawer-horses">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <Heart className="w-3 h-3" />
                   Horses ({detail?.horses?.count || 0})
                 </div>
@@ -244,35 +244,35 @@ function UserDetailBody({
                     {detail.horses.recent.map((h) => (
                       <li
                         key={h.id}
-                        className="text-[12.5px] text-equinesync-graphite/80 flex items-center justify-between"
+                        className="text-[14px] text-equinesync-graphite/80 flex items-center justify-between"
                       >
                         <span>{h.name || h.id}</span>
-                        <span className="text-equinesync-graphite/40">{formatTs(h.created_at)}</span>
+                        <span className="text-equinesync-graphite/70">{formatTs(h.created_at)}</span>
                       </li>
                     ))}
                   </ul>
                 ) : (
-                  <div className="text-[12.5px] text-equinesync-graphite/50">No horses on record.</div>
+                  <div className="text-[14px] text-equinesync-graphite/70">No horses on record.</div>
                 )}
               </section>
 
               {/* Recent audit */}
               <section data-testid="admin-user-drawer-audit">
-                <div className="flex items-center gap-2 text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-2">
+                <div className="flex items-center gap-2 text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-2">
                   <History className="w-3 h-3" />
                   Recent admin activity
                 </div>
                 {detail?.recent_audit?.length ? (
                   <ul className="space-y-1.5">
                     {detail.recent_audit.map((a, i) => (
-                      <li key={a.id || `${a.action}-${i}`} className="text-[12px] text-equinesync-graphite/75">
+                      <li key={a.id || `${a.action}-${i}`} className="text-[14px] text-equinesync-graphite/75">
                         <span className="text-equinesync-graphite font-medium">{a.action}</span>{" "}
                         · {formatTs(a.ts)} <AuditOutcomePill outcome={a.outcome} />
                       </li>
                     ))}
                   </ul>
                 ) : (
-                  <div className="text-[12.5px] text-equinesync-graphite/50">No matching audit entries.</div>
+                  <div className="text-[14px] text-equinesync-graphite/70">No matching audit entries.</div>
                 )}
               </section>
             </>

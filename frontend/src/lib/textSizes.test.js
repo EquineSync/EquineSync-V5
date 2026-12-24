@@ -11,12 +11,9 @@ const sources = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((e
   if (entry.isDirectory()) return sources(full);
   return /\.(jsx?|css|html)$/.test(entry.name) && !/\.test\.jsx?$/.test(entry.name) ? [full] : [];
 });
-// The admin portal has its own change to come.
-const ADMIN = /^pages\/(?:admin\/|AdminBillingDashboard\.jsx$)/;
 const PUBLIC = path.resolve(SRC, "../public");
 const FILES = [...sources(SRC), ...sources(PUBLIC)]
-  .map((full) => ({ name: path.relative(full.startsWith(PUBLIC) ? path.dirname(PUBLIC) : SRC, full).split(path.sep).join("/"), text: fs.readFileSync(full, "utf8") }))
-  .filter(({ name }) => !ADMIN.test(name));
+  .map((full) => ({ name: path.relative(full.startsWith(PUBLIC) ? path.dirname(PUBLIC) : SRC, full).split(path.sep).join("/"), text: fs.readFileSync(full, "utf8") }));
 
 // A count in a small round badge, one in each file, is 12px.
 const BADGES = { "components/NotificationsBell.jsx": ["text-[12px]"], "components/Sidebar.jsx": ["text-[12px]"] };
@@ -39,7 +36,7 @@ test("the scan reads the app's files and knows a small size when it sees one", (
   expect(small("a text-sm b text-[14px] c text-[15px] d fontSize: 14 e font-size: 1rem")).toEqual([]);
 });
 
-test("nothing outside the admin portal is under 14px, except the two count badges", () => {
+test("nothing is under 14px, the admin portal included, except the two count badges", () => {
   const found = Object.fromEntries(FILES.map(({ name, text }) => [name, small(text)]).filter(([, list]) => list.length));
   expect(found).toEqual(BADGES);
 });

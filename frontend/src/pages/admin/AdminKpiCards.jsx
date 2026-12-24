@@ -70,7 +70,7 @@ const RecurringDetail = ({ summary }) => {
   const others = Object.keys(currencies).filter((c) => c !== "usd").sort();
   const conditionalCodes = Object.keys(conditional).sort();
   return (
-    <div data-testid="admin-kpi-mrr-detail" className="mt-3 text-[11px] text-equinesync-graphite/60 space-y-0.5">
+    <div data-testid="admin-kpi-mrr-detail" className="mt-3 text-[14px] text-equinesync-graphite/70 space-y-0.5">
       <div data-testid="admin-kpi-mrr-label" className="font-medium text-equinesync-graphite/70">{summary.label}</div>
       <div>
         USD active (counted): {usd.active?.actual_count ?? 0} actual; estimated {formatCurrencyCents(usd.active?.estimated_cents ?? 0, "usd")} ({usd.active?.estimated_count ?? 0}, catalog list price, not in the headline).
@@ -115,14 +115,14 @@ const Card = ({ icon: Icon, label, value, trend, accent = false, testid }) => (
   >
     <div className="flex items-start justify-between gap-3">
       <div
-        className={`text-[10.5px] tracking-[0.22em] uppercase ${
-          accent ? "text-equinesync-lilac" : "text-equinesync-graphite/50"
+        className={`text-[14px] tracking-[0.22em] uppercase ${
+          accent ? "text-equinesync-lilac" : "text-equinesync-graphite/70"
         }`}
       >
         {label}
       </div>
       <Icon
-        className={`w-4 h-4 ${accent ? "text-equinesync-lilac" : "text-equinesync-graphite/40"}`}
+        className={`w-4 h-4 ${accent ? "text-equinesync-lilac" : "text-equinesync-graphite/70"}`}
         strokeWidth={1.5}
       />
     </div>
@@ -137,8 +137,8 @@ const Card = ({ icon: Icon, label, value, trend, accent = false, testid }) => (
     </div>
     {trend !== undefined && trend !== null && (
       <div
-        className={`mt-2 inline-flex items-center gap-1 text-[11px] tracking-wide ${
-          accent ? "text-equinesync-lilac" : "text-equinesync-graphite/50"
+        className={`mt-2 inline-flex items-center gap-1 text-[14px] tracking-wide ${
+          accent ? "text-equinesync-lilac" : "text-equinesync-graphite/70"
         }`}
       >
         <TrendingUp className="w-3 h-3" strokeWidth={1.6} />
@@ -167,7 +167,7 @@ export default function AdminKpiCards({ kpis, loading, error }) {
     return (
       <div
         data-testid="admin-kpi-error"
-        className="rounded-xl border border-equinesync-graphite/10 bg-white p-5 text-[13px] text-equinesync-graphite/70"
+        className="rounded-xl border border-equinesync-graphite/10 bg-white p-5 text-[14px] text-equinesync-graphite/70"
       >
         Could not load KPIs. The dashboard is read-only; try refreshing in a moment.
       </div>
@@ -182,7 +182,7 @@ export default function AdminKpiCards({ kpis, loading, error }) {
         <div
           data-testid="admin-kpi-partial"
           role="status"
-          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost px-4 py-3 text-[12.5px] text-equinesync-graphite/80"
+          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost px-4 py-3 text-[14px] text-equinesync-graphite/80"
         >
           Partial data: {unavailable.length} of {coverage?.expected ?? "?"} metrics unavailable
           {unavailable.length > 0 && <> ({unavailable.join(", ")})</>}. Coverage {coverage?.observed ?? "?"}/
@@ -244,7 +244,7 @@ export default function AdminKpiCards({ kpis, loading, error }) {
       />
     </div>
       <RecurringDetail summary={kpis.recurring_revenue} />
-      <div data-testid="admin-kpi-freshness" className="mt-3 text-[11px] text-equinesync-graphite/50">
+      <div data-testid="admin-kpi-freshness" className="mt-3 text-[14px] text-equinesync-graphite/70">
         Coverage {coverage?.observed ?? "?"}/{coverage?.expected ?? "?"} · data through {formatTs(kpis._data_through)}
       </div>
     </div>

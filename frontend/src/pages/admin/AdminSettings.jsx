@@ -16,10 +16,10 @@ import { adminReadError } from "../../lib/adminErrorText";
 const Pill = ({ truthy, trueLabel = "On", falseLabel = "Off", testid }) => (
   <span
     data-testid={testid}
-    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] tracking-[0.18em] uppercase ${
+    className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[14px] tracking-[0.18em] uppercase ${
       truthy
         ? "bg-equinesync-lilac/15 text-equinesync-slate"
-        : "bg-equinesync-frost text-equinesync-graphite/60"
+        : "bg-equinesync-frost text-equinesync-graphite/70"
     }`}
   >
     {truthy ? trueLabel : falseLabel}
@@ -31,8 +31,8 @@ const Row = ({ label, children, testid }) => (
     data-testid={testid}
     className="flex items-center justify-between py-2 border-b border-equinesync-graphite/5 last:border-0 gap-3"
   >
-    <span className="text-[13px] text-equinesync-graphite/70">{label}</span>
-    <span className="text-[13px] text-equinesync-graphite tabular-nums">{children}</span>
+    <span className="text-[14px] text-equinesync-graphite/70">{label}</span>
+    <span className="text-[14px] text-equinesync-graphite tabular-nums">{children}</span>
   </div>
 );
 
@@ -43,7 +43,7 @@ const Card = ({ title, Icon, children, testid }) => (
   >
     <div className="flex items-center gap-2">
       <Icon className="w-4 h-4 text-equinesync-slate" />
-      <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+      <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
         {title}
       </div>
     </div>
@@ -78,13 +78,13 @@ export default function AdminSettings() {
     <div className="max-w-5xl mx-auto" data-testid="admin-settings-page">
       <div className="mb-6 flex items-end justify-between flex-wrap gap-3">
         <div>
-          <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+          <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
             Admin Portal · Settings
           </div>
           <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">
             Settings
           </h1>
-          <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
+          <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
             Read-only configuration inventory. No secrets, raw env values,
             URLs with credentials, or webhook secrets are exposed.
           </p>
@@ -93,7 +93,7 @@ export default function AdminSettings() {
           type="button"
           onClick={() => setReloadKey((k) => k + 1)}
           data-testid="admin-settings-refresh"
-          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-equinesync-graphite/15 text-[12.5px] text-equinesync-graphite hover:bg-equinesync-frost"
+          className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-equinesync-graphite/15 text-[14px] text-equinesync-graphite hover:bg-equinesync-frost"
         >
           <RefreshCcw className="w-3.5 h-3.5" /> Refresh
         </button>
@@ -102,7 +102,7 @@ export default function AdminSettings() {
       {err && (
         <div
           data-testid="admin-settings-error"
-          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
         >
           <span className="inline-flex items-center gap-2">
             <AlertOctagon className="w-3.5 h-3.5" /> {err}
@@ -113,7 +113,7 @@ export default function AdminSettings() {
       {loading ? (
         <div
           data-testid="admin-settings-loading"
-          className="rounded-2xl border border-equinesync-graphite/10 bg-white p-10 text-center text-[13px] text-equinesync-graphite/55"
+          className="rounded-2xl border border-equinesync-graphite/10 bg-white p-10 text-center text-[14px] text-equinesync-graphite/70"
         >
           Loading configuration…
         </div>
@@ -135,7 +135,7 @@ export default function AdminSettings() {
               />
             </Row>
             <Row label="Health probe">
-              <code className="text-[12px]">{data.health_probe}</code>
+              <code className="text-[14px]">{data.health_probe}</code>
             </Row>
           </Card>
 
@@ -194,7 +194,7 @@ export default function AdminSettings() {
             <Row label="Policy" testid="settings-cors-policy">{data.cors.policy}</Row>
             <Row label="Allowed origins">
               {data.cors.policy === "wildcard"
-                ? <span className="text-equinesync-graphite/60">wildcard</span>
+                ? <span className="text-equinesync-graphite/70">wildcard</span>
                 : <span className="tabular-nums">{data.cors.count}</span>}
             </Row>
           </Card>
@@ -210,7 +210,7 @@ export default function AdminSettings() {
       )}
 
       {data?._generated_at && (
-        <div className="mt-6 text-[11.5px] text-equinesync-graphite/45 text-right">
+        <div className="mt-6 text-[14px] text-equinesync-graphite/70 text-right">
           Snapshot generated {fmtDateTime(data._generated_at)}
         </div>
       )}
