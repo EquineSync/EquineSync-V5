@@ -35,6 +35,7 @@ GENERIC = {"type": "update", "privacy": "generic"}
 REFUSAL = "Safety, welfare and emergency notices always reach your phone."
 REAL_SEND = fcm_push.send_message   # kept before any test replaces it; only ever called with a stand-in transport
 ACCEPTED = {"provider": "fcm", "http_status": 200, "provider_ok": True, "message_id_present": True}
+FAKE_BEARER = "test-bearer-never-a-real-token"   # what the stand-in service account hands out; no request is made
 
 
 # ------------------------------------------------------------------ the stand-in for Google
@@ -46,9 +47,15 @@ class Google:
         self.sent = []
         self.answers = {}
         self.configured = True
+        self.bearers = []          # the bearer each send was given
+        self.token_fetches = []    # each access_token() call: whether it ran off the event loop's thread
+        self.on_send = None        # an async hook run as each send starts (it sees the delivery as it stands)
 
-    async def send_message(self, token, *, title, body, data=None, **_):
+    async def send_message(self, token, *, title, body, data=None, bearer=None, **_):
         self.sent.append({"token": token, "title": title, "body": body, "data": dict(data or {})})
+        self.bearers.append(bearer)
+        if self.on_send is not None:
+            await self.on_send(token)
         answer = self.answers.get(token, ACCEPTED)
         if isinstance(answer, Exception):
             raise answer
@@ -64,9 +71,14 @@ def google(monkeypatch):
     monkeypatch.setattr(fcm_push, "send_message", fake.send_message)
     monkeypatch.setattr(fcm_push, "fcm_configured", lambda: fake.configured)
 
-    def no_credentials():
-        raise AssertionError("a test never reads FCM credentials")
-    monkeypatch.setattr(fcm_push, "access_token", no_credentials)
+    import threading
+    loop_thread = threading.get_ident()
+
+    def stand_in_service_account():
+        # Never the real one: it would read the service-account file and ask Google for a token.
+        fake.token_fetches.append(threading.get_ident() != loop_thread)
+        return FAKE_BEARER
+    monkeypatch.setattr(fcm_push, "access_token", stand_in_service_account)
     for name in ("FCM_PROJECT_ID", "FCM_SERVICE_ACCOUNT_FILE", "GOOGLE_APPLICATION_CREDENTIALS"):
         monkeypatch.delenv(name, raising=False)
     return fake
@@ -488,33 +500,47 @@ def test_a_location_closing_pushes_and_another_status_does_not(on, google, monke
     run(check)
 
 
+LOS_ANGELES = "America/Los_Angeles"
+
+
+def local_day(zone, days):
+    """The barn-local calendar date ``days`` from today, as a day-mode visit stores it."""
+    return (datetime.now(ZoneInfo(zone)).date() + timedelta(days=days)).isoformat()
+
+
 def _moves():
+    """{move: (the barn's zone, timing before, timing after, moved later today)}."""
     zone = noon_zone()
-    return zone, {
-        "later_today": (exact(at_local(zone, 0, 14)), exact(at_local(zone, 0, 16)), True),
-        "later_today_window": ({"mode": "window", "window_start": at_local(zone, 0, 13), "window_end": at_local(zone, 0, 15)},
-                               {"mode": "window", "window_start": at_local(zone, 0, 17), "window_end": at_local(zone, 0, 19)},
-                               True),
-        "earlier_today": (exact(at_local(zone, 0, 16)), exact(at_local(zone, 0, 14)), False),
-        "to_another_day": (exact(at_local(zone, 0, 14)), exact(at_local(zone, 1, 9)), False),
-        "later_on_another_day": (exact(at_local(zone, 2, 14)), exact(at_local(zone, 2, 16)), False),
-        "day_to_day": ({"mode": "day", "day": at_local(zone, 0, 0)[:10]}, {"mode": "day", "day": at_local(zone, 1, 0)[:10]},
-                       False),
+    return {
+        "later_today": (zone, exact(at_local(zone, 0, 14)), exact(at_local(zone, 0, 16)), True),
+        "later_today_window": (zone, {"mode": "window", "window_start": at_local(zone, 0, 13),
+                                      "window_end": at_local(zone, 0, 15)},
+                               {"mode": "window", "window_start": at_local(zone, 0, 17),
+                                "window_end": at_local(zone, 0, 19)}, True),
+        "earlier_today": (zone, exact(at_local(zone, 0, 16)), exact(at_local(zone, 0, 14)), False),
+        "to_another_day": (zone, exact(at_local(zone, 0, 14)), exact(at_local(zone, 1, 9)), False),
+        "later_on_another_day": (zone, exact(at_local(zone, 2, 14)), exact(at_local(zone, 2, 16)), False),
+        # A barn in Los Angeles: a day-only visit moved to the barn's next local day, and a timed one moved past local
+        # midnight (23:30 to 00:30, both the same day in UTC) are moves to another day.
+        "day_to_day": (LOS_ANGELES, {"mode": "day", "day": local_day(LOS_ANGELES, 0)},
+                       {"mode": "day", "day": local_day(LOS_ANGELES, 1)}, False),
+        "past_local_midnight": (LOS_ANGELES, exact(at_local(LOS_ANGELES, 0, 23, 30)),
+                                exact(at_local(LOS_ANGELES, 1, 0, 30)), False),
     }
 
 
 def test_a_visit_moved_later_today_pushes_and_an_earlier_or_another_day_move_does_not(on, google, monkeypatch):
     async def check(db):
         await switched_on(db)
-        zone, moves = _moves()
+        moves = _moves()
         tokens = {}
-        for n, (move, (before, after, _later)) in enumerate(moves.items()):
+        for n, (move, (zone, before, after, _later)) in enumerate(moves.items()):
             [tokens[move]] = await phone_of(db, await person(db, f"owner_{move}", role="horse_owner"))
             await write_booking_moved(db, f"owner_{move}", monkeypatch, before=before, after=after, zone=zone, n=n)
         rows = {r["user_id"].removeprefix("owner_"): r for r in await db.notifications.find({}, {"_id": 0}).to_list(None)}
         assert set(rows) == set(moves)
         assert {r["event_type"] for r in rows.values()} == {"provider_booking_request.visit_moved"}
-        later = {move for move, (_b, _a, later_today) in moves.items() if later_today}
+        later = {move for move, (_z, _b, _a, later_today) in moves.items() if later_today}
         assert {move for move, row in rows.items() if row.get("moved_later_today") is True} == later
         assert all("moved_later_today" not in row for move, row in rows.items() if move not in later)
         await phone.send_pass(db)
@@ -594,7 +620,10 @@ def test_a_same_day_push_waits_out_the_barns_quiet_hours_then_goes_even_past_thi
     run(check)
 
 
-def test_a_safety_push_goes_at_once_inside_quiet_hours(on, google):
+def test_a_safety_push_goes_at_once_inside_quiet_hours(google, monkeypatch):
+    # The reader's own window counts only with recipient_quiet_hours on (and dispatch_ledger, which it needs).
+    monkeypatch.setenv("COMMS_FEATURES", "phone_notifications,recipient_quiet_hours,dispatch_ledger")
+
     async def check(db):
         [token] = await phone_of(db, await person(db, "reader_1"))
         await barn_quiet(db, utc_now())
@@ -603,9 +632,14 @@ def test_a_safety_push_goes_at_once_inside_quiet_hours(on, google):
         await db.notification_preferences.insert_one({"user_id": "reader_1", "quiet_hours": own})
         await switched_on(db)
         nid = await notice(db, "reader_1", event_type="care.missed", title="1 care task missed")
+        held = await notice(db, "reader_1", event_type="facility_location.status_changed", category="facility",
+                            location_status="unavailable", title="Stall 4 is now unavailable")
         await phone.send_pass(db)
         assert google.tokens() == [token] and google.sent[0]["body"] == SAFETY_PREVIEW
         assert (await record_of(db, nid, "reader_1")).get("state") == "accepted"
+        # The same reader's same-day push in the same pass waits: their own quiet hours do cover now.
+        waiting = await record_of(db, held, "reader_1")
+        assert waiting.get("state") == "deferred" and (waiting.get("window") or {}).get("source") == "own"
     run(check)
 
 
@@ -813,15 +847,18 @@ def test_unregistered_and_invalid_tokens_are_disabled_with_their_reason_and_skip
 
         def google_endpoint(request):
             message = json.loads(request.content)["message"]
+            assert request.headers["Authorization"] == f"Bearer {FAKE_BEARER}"
             seen.append(message)
             status, body = answers[message["token"]]
             return httpx.Response(status, json=body)
 
-        async def through_a_stand_in(token, *, title, body, data=None, **_):
-            # The real send (its lock-screen check and its reading of Google's answer), to a stand-in endpoint.
+        async def through_a_stand_in(token, *, title, body, data=None, bearer=None, **_):
+            # The real send (its lock-screen check and its reading of Google's answer), to a stand-in endpoint, with
+            # the bearer the sender fetched (FAKE_BEARER here: the service account is a stand-in too).
             return await REAL_SEND(token, title=title, body=body, data=data,
-                                   transport=httpx.MockTransport(google_endpoint), bearer="test-bearer")
+                                   transport=httpx.MockTransport(google_endpoint), bearer=bearer)
         monkeypatch.setattr(fcm_push, "send_message", through_a_stand_in)
+        monkeypatch.setattr(phone, "_monotonic", lambda: 0.0, raising=False)   # the clock stands still: rows at `when`
         await switched_on(db)
         first = await notice(db, "reader_1")
         when = utc_now()
@@ -864,44 +901,87 @@ def test_every_push_carries_only_the_fixed_title_its_class_preview_and_generic_d
 
 # ------------------------------------------------------------------ the pass interval
 
-def test_the_pass_runs_on_every_dispatcher_round_at_most_a_minute_apart(monkeypatch):
-    mine = object()
-    calls, sleeps = [], []
-
+def _dispatcher_stand_ins(monkeypatch, mine, calls, *, stuck=False):
+    """The dispatcher's email drain and the phone pass replaced, recording only for this test's database; the
+    session's own dispatcher loop (on the app's database) still gets an answer at once."""
     async def no_indexes(_db):
         return None
 
     async def drain(db, _mailer=None):
-        if db is mine:
-            calls.append("drain")
+        if db is not mine:
+            return 0
+        calls.append("drain")
+        if stuck:
+            await asyncio.Event().wait()   # a mailer that never answers: this drain never returns
         return 0
 
     async def a_pass(db, **_):
         if db is mine:
             calls.append("phone")
         return {}
-
-    async def sleep(seconds):
-        sleeps.append(seconds)
-        if len(sleeps) == 3:
-            raise asyncio.CancelledError
-
     monkeypatch.setattr(N, "ensure_indexes", no_indexes)
     monkeypatch.setattr(N, "drain_once", drain)
     monkeypatch.setattr(phone, "send_pass", a_pass)
+
+
+async def _run_dispatcher_for(mine, calls, sleep, *, poll_seconds, enough):
+    """Start the dispatcher, let it run until ``enough(calls)`` (or a bound), cancel it, and report what ran after."""
+    task = asyncio.create_task(N.start_dispatcher(mine, sleep=sleep, poll_seconds=poll_seconds))
+    for _ in range(500):
+        await asyncio.sleep(0)
+        if enough(calls):
+            break
+    task.cancel()
+    try:
+        await task
+    except asyncio.CancelledError:
+        pass
+    ran = len(calls)
+    for _ in range(50):
+        await asyncio.sleep(0)
+    left = [t for t in asyncio.all_tasks() if t is not asyncio.current_task() and not t.done()]
+    return ran, left
+
+
+def test_the_phone_pass_and_the_email_drain_keep_their_own_rounds(monkeypatch):
+    mine = object()
+    calls, sleeps = [], []
+
+    async def sleep(seconds):
+        sleeps.append(seconds)
+        await asyncio.sleep(0)
+
+    _dispatcher_stand_ins(monkeypatch, mine, calls)
     monkeypatch.setenv("COMMS_FEATURES", "phone_notifications")
-    # However slow the dispatcher is set (NOTIFY_POLL_SECONDS), the phone pass keeps to a minute.
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(N.start_dispatcher(mine, sleep=sleep, poll_seconds=300))
-    assert calls == ["drain", "phone", "drain", "phone"]
-    assert sleeps[1:] == [phone.PASS_INTERVAL_MAX_SECONDS] * 2 and phone.PASS_INTERVAL_MAX_SECONDS <= 60
+    # However slow the email round is set (NOTIFY_POLL_SECONDS), the phone pass keeps to a minute.
+    ran, left = asyncio.run(_run_dispatcher_for(mine, calls, sleep, poll_seconds=300,
+                                                enough=lambda c: c.count("phone") >= 3 and c.count("drain") >= 3))
+    assert calls.count("phone") >= 3 and calls.count("drain") >= 3 and left == [] and len(calls) == ran
+    assert sleeps[0] == 8 and set(sleeps[1:]) == {300, phone.PASS_INTERVAL_MAX_SECONDS}
+    assert phone.PASS_INTERVAL_MAX_SECONDS <= 60
     calls.clear(), sleeps.clear()
     monkeypatch.setenv("COMMS_FEATURES", "")
-    with pytest.raises(asyncio.CancelledError):
-        asyncio.run(N.start_dispatcher(mine, sleep=sleep, poll_seconds=300))
-    assert calls == ["drain", "drain"] and sleeps[1:] == [300, 300]   # off: the dispatcher as it was
-    assert phone.pass_interval_seconds(10) == 10                       # the default round is every 10 s
+    ran, left = asyncio.run(_run_dispatcher_for(mine, calls, sleep, poll_seconds=300,
+                                                enough=lambda c: c.count("drain") >= 3))
+    assert "phone" not in calls and calls.count("drain") >= 3 and left == []   # off: the email round as it was
+    assert set(sleeps[1:]) == {300}
+    assert phone.pass_interval_seconds(10) == 10                                 # the default round is every 10 s
     assert phone.pass_interval_seconds(N.POLL_INTERVAL_SECONDS) <= 60
+
+
+def test_a_stuck_email_drain_never_holds_up_the_phone_pass_and_cancelling_stops_both(monkeypatch):
+    mine = object()
+    calls = []
+
+    async def sleep(_seconds):
+        await asyncio.sleep(0)
+
+    _dispatcher_stand_ins(monkeypatch, mine, calls, stuck=True)
+    monkeypatch.setenv("COMMS_FEATURES", "phone_notifications")
+    ran, left = asyncio.run(_run_dispatcher_for(mine, calls, sleep, poll_seconds=10,
+                                                enough=lambda c: c.count("phone") >= 2))
+    assert calls.count("drain") == 1 and calls.count("phone") >= 2   # the drain never came back; the phone pass ran
+    assert left == [] and len(calls) == ran                           # cancelled: neither loop runs on
 
 
 # ------------------------------------------------------------------ indexes and the deliveries view
@@ -941,6 +1021,216 @@ def test_the_deliveries_view_counts_each_task_notices_push_by_its_state(on):
                                                "not_sent": {"account_not_active": 1}}
         assert events["ev_pushed"]["email"]["states"] == {"accepted": 1}   # the email is counted on its own
         assert "push" not in events["ev_plain"]                            # no push, no new field
+    run(check)
+
+
+# ------------------------------------------------------------------ review fixes
+
+async def quietly(pass_):
+    """Run a pass; the error that escaped it, or None. The tests assert on what the pass left behind first."""
+    try:
+        await pass_
+    except Exception as exc:   # noqa: BLE001 - reported, then asserted on
+        return exc
+    return None
+
+
+async def sending_rows(db):
+    return await db[N.DELIVERY_COLLECTION].count_documents({"channel": "push", "state": "sending"})
+
+
+def test_an_error_before_any_send_gives_the_push_back_and_never_stops_the_rest_of_the_pass(on, google, monkeypatch):
+    from core import account_memberships
+    real = account_memberships.principal_is_current
+    broken = {"reader_a": 1}   # one transient failure of the account check for this reader
+
+    def flaky(user):
+        uid = (user or {}).get("id")
+        if broken.get(uid):
+            broken[uid] -= 1
+            raise RuntimeError("the database stepped down mid-read")
+        return real(user)
+    monkeypatch.setattr(account_memberships, "principal_is_current", flaky)
+
+    async def check(db):
+        [a_token] = await phone_of(db, await person(db, "reader_a"))
+        [b_token] = await phone_of(db, await person(db, "reader_b"))
+        await switched_on(db)
+        first = await notice(db, "reader_a", "n_a", event_type="incident.escalated")
+        second = await notice(db, "reader_b", "n_b", event_type="incident.escalated")
+        escaped = await quietly(phone.send_pass(db))
+        assert await sending_rows(db) == 0                          # nothing left "sending" to go unknown later
+        assert google.tokens() == [b_token]                          # the other row went in the same pass
+        assert await record_of(db, first, "reader_a") == {}          # given back: the next pass takes it again
+        assert (await record_of(db, second, "reader_b")).get("state") == "accepted"
+        assert escaped is None
+        await phone.send_pass(db)
+        await phone.send_pass(db)
+        assert google.tokens() == [b_token, a_token]                 # exactly once each
+        assert (await record_of(db, first, "reader_a")).get("state") == "accepted"
+    run(check)
+
+
+def test_an_error_before_any_send_puts_a_released_push_back_to_deferred_and_the_next_pass_sends_it(on, google,
+                                                                                                    monkeypatch):
+    async def check(db):
+        [token] = await phone_of(db, await person(db, "reader_1"))
+        await barn_quiet(db, utc_now())
+        await switched_on(db)
+        nid = await notice(db, "reader_1", event_type="task.skipped", category="medication", title="Bute skipped")
+        await phone.send_pass(db)
+        waiting = await record_of(db, nid, "reader_1")
+        assert waiting.get("state") == "deferred"
+        until = datetime.fromisoformat(waiting["until"])
+        real = N._get_user_prefs
+        broken = [1]
+
+        async def flaky(db_, uid):
+            if broken[0]:
+                broken[0] -= 1
+                raise RuntimeError("the preferences read timed out")
+            return await real(db_, uid)
+        monkeypatch.setattr(N, "_get_user_prefs", flaky)
+        escaped = await quietly(phone.send_pass(db, now=until + timedelta(minutes=1)))
+        back = await record_of(db, nid, "reader_1")
+        assert {k: back.get(k) for k in ("state", "until", "window", "reason")} == \
+            {k: waiting.get(k) for k in ("state", "until", "window", "reason")}
+        assert "lease_until" not in back and google.sent == [] and escaped is None
+        await phone.send_pass(db, now=until + timedelta(minutes=2))
+        await phone.send_pass(db, now=until + timedelta(minutes=3))
+        assert google.tokens() == [token]
+        assert (await record_of(db, nid, "reader_1")).get("state") == "accepted"
+    run(check)
+
+
+def test_a_utility_failure_pushes_only_the_leads_among_the_contacts_it_tells(on, google, monkeypatch):
+    from core import facility_maintenance as fm
+
+    async def check(db):
+        tokens = {}
+        for uid, role in (("groom_g", "groom"), ("lead_b", "barn_manager"), ("lead_c", "admin"), ("mgr_x", "barn_manager")):
+            [tokens[uid]] = await phone_of(db, await person(db, uid, role=role))
+        await switched_on(db)
+        # The barn names a groom as its primary facility contact and a manager as the backup, through the real path.
+        manager = {"id": "mgr_x", "role": "barn_manager", "barn_id": BARN, "full_name": "Mgr X"}
+        named = await fm.set_facility_contacts(db, manager, {"version": 0, "primary_user_id": "groom_g",
+                                                             "backup_user_id": "lead_b"})
+        assert named["primary"]["user_id"] == "groom_g" and named["backup"]["user_id"] == "lead_b"
+        await fm.escalate_utility_failure(db, {"id": "fmi_9", "barn_id": BARN, "utility_kind": "water",
+                                               "description": "No water", "affected": {}}, {"id": "reporter_r"})
+        rows = {r["user_id"]: r for r in await db.notifications.find({}, {"_id": 0}).to_list(None)}
+        assert set(rows) == {"groom_g", "lead_b"}                       # in the app, as the barn named them
+        await phone.send_pass(db)
+        assert google.tokens() == [tokens["lead_b"]]                     # the push: leads only
+        groom = await record_of(db, rows["groom_g"]["id"], "groom_g")
+        assert groom.get("state") == "not_sent" and groom.get("reason") == "not_a_lead"
+        assert (await record_of(db, rows["lead_b"]["id"], "lead_b")).get("state") == "accepted"
+        assert await db.notifications.find_one({"user_id": "groom_g"}, {"_id": 0}) == rows["groom_g"]   # untouched
+    run(check)
+
+
+def test_the_service_account_token_is_fetched_once_per_push_off_the_event_loop_and_sent_as_the_bearer(on, google):
+    async def check(db):
+        tokens = await phone_of(db, await person(db, "reader_1"), n=3)
+        await switched_on(db)
+        await notice(db, "reader_1")
+        await phone.send_pass(db)
+        assert sorted(google.tokens()) == sorted(tokens)
+        assert google.token_fetches == [True]                           # once, for three devices, in a worker thread
+        assert google.bearers == [FAKE_BEARER] * 3
+        await notice(db, "reader_1")
+        await phone.send_pass(db)
+        assert google.token_fetches == [True, True] and google.bearers == [FAKE_BEARER] * 6
+    run(check)
+
+
+@pytest.mark.parametrize("answers,expected", [
+    (("connect_timeout",), {"state": "failed", "device_count": None, "devices_failed": 1, "devices_unknown": 0}),
+    (("read_timeout",), {"state": "outcome_unknown", "device_count": None, "devices_failed": 0, "devices_unknown": 1}),
+    (("connect_error", "read_timeout"),
+     {"state": "outcome_unknown", "device_count": None, "devices_failed": 1, "devices_unknown": 1}),
+    (("accepted", "read_timeout", "connect_error"),
+     {"state": "accepted", "device_count": 1, "devices_failed": 1, "devices_unknown": 1}),
+], ids=["nothing_reached_fcm", "it_may_have_reached_fcm", "unknown_beats_failed", "accepted_with_counts"])
+def test_an_error_after_the_request_may_have_gone_out_is_not_called_not_sent(on, google, answers, expected):
+    errors = {"connect_timeout": httpx.ConnectTimeout("no connection"), "connect_error": httpx.ConnectError("refused"),
+              "read_timeout": httpx.ReadTimeout("no answer after the request went"), "accepted": None}
+
+    async def check(db):
+        tokens = await phone_of(db, await person(db, "reader_1"), n=len(answers))
+        for token, answer in zip(tokens, answers):
+            if errors[answer] is not None:
+                google.answers[token] = errors[answer]
+        await switched_on(db)
+        nid = await notice(db, "reader_1")
+        await phone.send_pass(db)
+        await phone.send_pass(db)
+        record = await record_of(db, nid, "reader_1")
+        assert {k: record.get(k) for k in expected} == expected
+        assert len(google.sent) == len(answers)                       # one try per push
+    run(check)
+
+
+def test_each_row_in_a_pass_is_decided_at_its_own_time(on, google, monkeypatch):
+    async def check(db):
+        owner = {}
+        for uid in ("reader_a", "reader_b"):
+            [token] = await phone_of(db, await person(db, uid))
+            owner[token] = uid
+        await switched_on(db)
+        await notice(db, "reader_a", "n_a")
+        await notice(db, "reader_b", "n_b")
+        ticks = iter([0.0, 0.0, 360.0])   # the pass starts; the first row at once; the second six minutes later
+        monkeypatch.setattr(phone, "_monotonic", lambda: next(ticks, 360.0), raising=False)
+        leases = {}
+
+        async def peek(token):
+            row = await db[N.DELIVERY_COLLECTION].find_one({"user_id": owner[token], "state": "sending"})
+            leases[owner[token]] = (row or {}).get("lease_until")
+        google.on_send = peek
+        start = utc_now()
+        await phone.send_pass(db, now=start)
+        assert leases == {"reader_a": iso(start + timedelta(minutes=5)),
+                          "reader_b": iso(start + timedelta(minutes=11))}   # 5 minutes from its own time
+        assert (await record_of(db, "n_b", "reader_b")).get("updated_at") == iso(start + timedelta(minutes=6))
+    run(check)
+
+
+def test_a_deferred_push_whose_notice_is_gone_is_not_sent(on, google):
+    async def check(db):
+        await phone_of(db, await person(db, "reader_1"))
+        await barn_quiet(db, utc_now())
+        await switched_on(db)
+        nid = await notice(db, "reader_1", event_type="facility_location.status_changed", category="facility",
+                           location_status="quarantined", title="Stall 4 is now quarantined")
+        await phone.send_pass(db)
+        waiting = await record_of(db, nid, "reader_1")
+        assert waiting.get("state") == "deferred"
+        await db.notifications.delete_one({"id": nid})
+        await phone.send_pass(db, now=datetime.fromisoformat(waiting["until"]) + timedelta(minutes=1))
+        record = await record_of(db, nid, "reader_1")
+        assert record.get("state") == "not_sent" and record.get("reason") == "notice_gone"
+        assert google.sent == []
+    run(check)
+
+
+def test_a_push_left_sending_past_its_lease_is_outcome_unknown_and_never_sent(on, google):
+    async def check(db):
+        await phone_of(db, await person(db, "reader_1"))
+        await switched_on(db)
+        now = utc_now()
+        stale, live = await notice(db, "reader_1", "n_stale"), await notice(db, "reader_1", "n_live")
+        for nid, lease in ((stale, now - timedelta(seconds=1)), (live, now + timedelta(minutes=4))):
+            # What a pass that stopped after taking the push leaves: the row "sending" under its lease.
+            await db[N.DELIVERY_COLLECTION].insert_one({
+                "_id": key(nid, "reader_1"), "notice_id": nid, "user_id": "reader_1", "channel": "push",
+                "class": "safety", "event": "incident_escalated", "state": "sending", "attempt_token": "gone",
+                "lease_until": iso(lease)})
+        await phone.send_pass(db, now=now)
+        assert (await record_of(db, stale, "reader_1")).get("state") == "outcome_unknown"
+        assert (await record_of(db, live, "reader_1")).get("state") == "sending"   # its pass may still be at it
+        await phone.send_pass(db, now=now + timedelta(minutes=1))
+        assert google.sent == []                                                   # never sent again
     run(check)
 
 
