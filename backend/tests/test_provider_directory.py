@@ -385,8 +385,9 @@ def test_reviews_have_their_own_switch(client, isolated_app_database, enabled, s
     assert client.get("/api/directory/reviews/mine", headers=h(OWNER)).status_code == 404
     assert client.get(f"/api/admin/provider-directory/listings/{lid}/reviews", headers=h(ADMIN)).status_code == 404
     assert client.get(f"/api/directory/providers/{lid}/reviews", headers=h(OWNER)).status_code == 404
-    assert client.post("/api/admin/provider-directory/reviews/plr_any/decision", headers=h(ADMIN),
-                       json={"decision": "publish", "reason": "x"}).status_code == 404
+    r = client.post("/api/admin/provider-directory/reviews/plr_any/decision", headers=h(ADMIN),
+                    json={"decision": "publish", "reason": "x"})
+    assert (r.status_code, r.json()["detail"]) == (404, "Not found")   # the switch's answer, not "Review not found."
     assert "held_reviews" not in client.get("/api/admin/provider-directory/queue", headers=h(ADMIN)).json()
 
 
