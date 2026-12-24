@@ -1,0 +1,1313 @@
+{
+  "responses": {
+    "accepted": {
+      "barn_id": "sp-barn",
+      "created_at": "2026-12-24T09:15:10.345736+00:00",
+      "end_decisions": [],
+      "horse_name": "Bella",
+      "id": "agr_297616f3259c4f73a0170135",
+      "pauses": [],
+      "provider_name": "Sp-Farrier",
+      "status": {
+        "continuation_terms": null,
+        "ends_on": "2027-01-13",
+        "expired_proposal": null,
+        "on": "2026-12-24",
+        "pause": null,
+        "pending_version": null,
+        "period": null,
+        "state": "ending_soon",
+        "version": 1
+      },
+      "subject_id": "sp-h1",
+      "terminated": null,
+      "updated_at": "2026-12-24T09:15:10.634380+00:00",
+      "versions": [
+        {
+          "continuation": null,
+          "continuation_terms": null,
+          "decided_at": "2026-12-24T09:15:10.634327+00:00",
+          "decided_side": "owner",
+          "effective_from": "2026-12-24",
+          "ends_on": "2027-01-13",
+          "number": 1,
+          "proposed_at": "2026-12-24T09:15:10.345629+00:00",
+          "proposed_side": "provider",
+          "replaced_versions": [],
+          "status": "accepted",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9000,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "28ff5159d9e9864158dfde27eee735dbd504e699d91f596e3b08e184cc5ea7f0"
+        }
+      ]
+    },
+    "compare_offer": {
+      "changed": {
+        "cadence": {
+          "from": null,
+          "to": "every_6_weeks"
+        },
+        "category": {
+          "from": null,
+          "to": "farrier"
+        },
+        "description": {
+          "from": null,
+          "to": "Front shoes reset each visit."
+        },
+        "ends_on": {
+          "from": null,
+          "to": "2027-01-13"
+        },
+        "price_cents": {
+          "from": null,
+          "to": 9000
+        },
+        "service": {
+          "from": null,
+          "to": "Trim and balance"
+        }
+      },
+      "current_number": null,
+      "effective_from": "2026-12-24",
+      "number": 1,
+      "status": "proposed",
+      "supersedes": [],
+      "terms_hash": "28ff5159d9e9864158dfde27eee735dbd504e699d91f596e3b08e184cc5ea7f0"
+    },
+    "compare_renewal": {
+      "changed": {
+        "ends_on": {
+          "from": "2027-01-13",
+          "to": "2027-07-12"
+        },
+        "price_cents": {
+          "from": 9000,
+          "to": 9500
+        }
+      },
+      "current_number": 1,
+      "effective_from": "2027-01-14",
+      "number": 2,
+      "status": "proposed",
+      "supersedes": [],
+      "terms_hash": "a7d1d24a78dee939094031f94a9af6737070b968869861ddbcac327a6a771483"
+    },
+    "continuation_scheduled": {
+      "barn_id": "sp-barn",
+      "created_at": "2026-12-24T09:15:10.916758+00:00",
+      "end_decisions": [],
+      "horse_name": "Bella",
+      "id": "agr_7d8e2c3f8fe6462fbc05b27b",
+      "pauses": [],
+      "provider_name": "Sp-Farrier",
+      "status": {
+        "continuation_terms": null,
+        "ends_on": "2027-01-03",
+        "expired_proposal": null,
+        "on": "2026-12-24",
+        "pause": null,
+        "pending_version": null,
+        "period": null,
+        "state": "continuation_scheduled",
+        "version": 1
+      },
+      "subject_id": "sp-h1",
+      "terminated": null,
+      "updated_at": "2026-12-24T09:15:10.982702+00:00",
+      "versions": [
+        {
+          "continuation": "month_to_month",
+          "continuation_terms": {
+            "notice_days": 30,
+            "price_cents": 8500
+          },
+          "decided_at": "2026-12-24T09:15:10.982680+00:00",
+          "decided_side": "owner",
+          "effective_from": "2026-12-24",
+          "ends_on": "2027-01-03",
+          "number": 1,
+          "proposed_at": "2026-12-24T09:15:10.916721+00:00",
+          "proposed_side": "provider",
+          "replaced_versions": [],
+          "status": "accepted",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9000,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "3d328e6c9dc9207700e10aea2c8462bc4e7a7584bb1a9e4f646dfa0ab3015f30"
+        }
+      ]
+    },
+    "ended_on_date": {
+      "barn_id": "sp-barn",
+      "created_at": "2026-12-24T09:15:10.916758+00:00",
+      "end_decisions": [
+        {
+          "at": "2026-12-24T09:15:11.021468+00:00",
+          "choice": "end_on_agreed_date",
+          "ends_on": "2027-02-03",
+          "id": "end_054aa7110d414117",
+          "side": "owner",
+          "status": "accepted",
+          "version": 1,
+          "withdrawal": null
+        }
+      ],
+      "horse_name": "Bella",
+      "id": "agr_7d8e2c3f8fe6462fbc05b27b",
+      "pauses": [],
+      "provider_name": "Sp-Farrier",
+      "status": {
+        "continuation_terms": null,
+        "ends_on": "2027-02-03",
+        "expired_proposal": null,
+        "on": "2026-12-24",
+        "pause": null,
+        "pending_version": null,
+        "period": null,
+        "state": "ending_soon",
+        "version": 1
+      },
+      "subject_id": "sp-h1",
+      "terminated": null,
+      "updated_at": "2026-12-24T09:15:11.021499+00:00",
+      "versions": [
+        {
+          "continuation": "month_to_month",
+          "continuation_terms": {
+            "notice_days": 30,
+            "price_cents": 8500
+          },
+          "decided_at": "2026-12-24T09:15:10.982680+00:00",
+          "decided_side": "owner",
+          "effective_from": "2026-12-24",
+          "ends_on": "2027-01-03",
+          "number": 1,
+          "proposed_at": "2026-12-24T09:15:10.916721+00:00",
+          "proposed_side": "provider",
+          "replaced_versions": [],
+          "status": "accepted",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9000,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "3d328e6c9dc9207700e10aea2c8462bc4e7a7584bb1a9e4f646dfa0ab3015f30"
+        }
+      ]
+    },
+    "offer_declined": {
+      "barn_id": "sp-barn",
+      "created_at": "2026-12-24T09:15:11.063017+00:00",
+      "end_decisions": [],
+      "horse_name": "Bella",
+      "id": "agr_347df9b176ea4b50a5dcb81d",
+      "pauses": [],
+      "provider_name": "Sp-Farrier",
+      "status": {
+        "continuation_terms": null,
+        "ends_on": null,
+        "expired_proposal": null,
+        "on": "2026-12-24",
+        "pause": null,
+        "pending_version": null,
+        "period": null,
+        "state": "not_started",
+        "version": null
+      },
+      "subject_id": "sp-h1",
+      "terminated": null,
+      "updated_at": "2026-12-24T09:15:11.117000+00:00",
+      "versions": [
+        {
+          "continuation": null,
+          "continuation_terms": null,
+          "decided_at": "2026-12-24T09:15:11.116979+00:00",
+          "decided_side": "owner",
+          "effective_from": "2026-12-24",
+          "ends_on": null,
+          "number": 1,
+          "proposed_at": "2026-12-24T09:15:11.062976+00:00",
+          "proposed_side": "provider",
+          "status": "declined",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9000,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "ba929189237a0653ea144ca19f185c010e62dfbb2232bf5ebf4a71b06de24204"
+        }
+      ]
+    },
+    "offered_owner_list": {
+      "items": [
+        {
+          "barn_id": "sp-barn",
+          "created_at": "2026-12-24T09:15:10.345736+00:00",
+          "end_decisions": [],
+          "horse_name": "Bella",
+          "id": "agr_297616f3259c4f73a0170135",
+          "pauses": [],
+          "provider_name": "Sp-Farrier",
+          "status": {
+            "continuation_terms": null,
+            "ends_on": null,
+            "expired_proposal": null,
+            "on": "2026-12-24",
+            "pause": null,
+            "pending_version": 1,
+            "period": null,
+            "state": "not_started",
+            "version": null
+          },
+          "subject_id": "sp-h1",
+          "terminated": null,
+          "updated_at": null,
+          "versions": [
+            {
+              "continuation": null,
+              "continuation_terms": null,
+              "decided_at": null,
+              "decided_side": null,
+              "effective_from": "2026-12-24",
+              "ends_on": "2027-01-13",
+              "number": 1,
+              "proposed_at": "2026-12-24T09:15:10.345629+00:00",
+              "proposed_side": "provider",
+              "status": "proposed",
+              "terms": {
+                "cadence": "every_6_weeks",
+                "category": "farrier",
+                "description": "Front shoes reset each visit.",
+                "price_cents": 9000,
+                "service": "Trim and balance"
+              },
+              "terms_hash": "28ff5159d9e9864158dfde27eee735dbd504e699d91f596e3b08e184cc5ea7f0"
+            }
+          ]
+        }
+      ]
+    },
+    "offered_provider": {
+      "barn_id": "sp-barn",
+      "created_at": "2026-12-24T09:15:10.345736+00:00",
+      "end_decisions": [],
+      "horse_name": "Bella",
+      "id": "agr_297616f3259c4f73a0170135",
+      "pauses": [],
+      "provider_name": "Sp-Farrier",
+      "status": {
+        "continuation_terms": null,
+        "ends_on": null,
+        "expired_proposal": null,
+        "on": "2026-12-24",
+        "pause": null,
+        "pending_version": 1,
+        "period": null,
+        "state": "not_started",
+        "version": null
+      },
+      "subject_id": "sp-h1",
+      "terminated": null,
+      "updated_at": null,
+      "versions": [
+        {
+          "continuation": null,
+          "continuation_terms": null,
+          "decided_at": null,
+          "decided_side": null,
+          "effective_from": "2026-12-24",
+          "ends_on": "2027-01-13",
+          "number": 1,
+          "proposed_at": "2026-12-24T09:15:10.345629+00:00",
+          "proposed_side": "provider",
+          "status": "proposed",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9000,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "28ff5159d9e9864158dfde27eee735dbd504e699d91f596e3b08e184cc5ea7f0"
+        }
+      ]
+    },
+    "owner_list": {
+      "items": [
+        {
+          "barn_id": "sp-barn",
+          "created_at": "2026-12-24T09:15:11.063017+00:00",
+          "end_decisions": [],
+          "horse_name": "Bella",
+          "id": "agr_347df9b176ea4b50a5dcb81d",
+          "pauses": [],
+          "provider_name": "Sp-Farrier",
+          "status": {
+            "continuation_terms": null,
+            "ends_on": null,
+            "expired_proposal": null,
+            "on": "2026-12-24",
+            "pause": null,
+            "pending_version": null,
+            "period": null,
+            "state": "not_started",
+            "version": null
+          },
+          "subject_id": "sp-h1",
+          "terminated": null,
+          "updated_at": "2026-12-24T09:15:11.117000+00:00",
+          "versions": [
+            {
+              "continuation": null,
+              "continuation_terms": null,
+              "decided_at": "2026-12-24T09:15:11.116979+00:00",
+              "decided_side": "owner",
+              "effective_from": "2026-12-24",
+              "ends_on": null,
+              "number": 1,
+              "proposed_at": "2026-12-24T09:15:11.062976+00:00",
+              "proposed_side": "provider",
+              "status": "declined",
+              "terms": {
+                "cadence": "every_6_weeks",
+                "category": "farrier",
+                "description": "Front shoes reset each visit.",
+                "price_cents": 9000,
+                "service": "Trim and balance"
+              },
+              "terms_hash": "ba929189237a0653ea144ca19f185c010e62dfbb2232bf5ebf4a71b06de24204"
+            }
+          ]
+        },
+        {
+          "barn_id": "sp-barn",
+          "created_at": "2026-12-24T09:15:10.916758+00:00",
+          "end_decisions": [
+            {
+              "at": "2026-12-24T09:15:11.021468+00:00",
+              "choice": "end_on_agreed_date",
+              "ends_on": "2027-02-03",
+              "id": "end_054aa7110d414117",
+              "side": "owner",
+              "status": "accepted",
+              "version": 1,
+              "withdrawal": null
+            }
+          ],
+          "horse_name": "Bella",
+          "id": "agr_7d8e2c3f8fe6462fbc05b27b",
+          "pauses": [],
+          "provider_name": "Sp-Farrier",
+          "status": {
+            "continuation_terms": null,
+            "ends_on": "2027-02-03",
+            "expired_proposal": null,
+            "on": "2026-12-24",
+            "pause": null,
+            "pending_version": null,
+            "period": null,
+            "state": "ending_soon",
+            "version": 1
+          },
+          "subject_id": "sp-h1",
+          "terminated": null,
+          "updated_at": "2026-12-24T09:15:11.021499+00:00",
+          "versions": [
+            {
+              "continuation": "month_to_month",
+              "continuation_terms": {
+                "notice_days": 30,
+                "price_cents": 8500
+              },
+              "decided_at": "2026-12-24T09:15:10.982680+00:00",
+              "decided_side": "owner",
+              "effective_from": "2026-12-24",
+              "ends_on": "2027-01-03",
+              "number": 1,
+              "proposed_at": "2026-12-24T09:15:10.916721+00:00",
+              "proposed_side": "provider",
+              "replaced_versions": [],
+              "status": "accepted",
+              "terms": {
+                "cadence": "every_6_weeks",
+                "category": "farrier",
+                "description": "Front shoes reset each visit.",
+                "price_cents": 9000,
+                "service": "Trim and balance"
+              },
+              "terms_hash": "3d328e6c9dc9207700e10aea2c8462bc4e7a7584bb1a9e4f646dfa0ab3015f30"
+            }
+          ]
+        },
+        {
+          "barn_id": "sp-barn",
+          "created_at": "2026-12-24T09:15:10.345736+00:00",
+          "end_decisions": [],
+          "horse_name": "Bella",
+          "id": "agr_297616f3259c4f73a0170135",
+          "pauses": [
+            {
+              "decided_at": "2026-12-24T09:15:10.802206+00:00",
+              "decided_side": "provider",
+              "effects": {
+                "charges": "reduced",
+                "note": "Box rest after the abscess.",
+                "reduced_price_cents": 4500,
+                "visits": "made_up_later"
+              },
+              "effects_hash": "6ba538672d53c902534712bc4d9ebe7d83af1be0408fe0357bc3c6f80fffcf87",
+              "end_date_effect_days": 7,
+              "expected_return_on": "2027-01-07",
+              "id": "pause_ae017a612581439c",
+              "proposed_at": "2026-12-24T09:15:10.758889+00:00",
+              "proposed_side": "owner",
+              "return_review": null,
+              "returned_on": null,
+              "starts_on": "2026-12-24",
+              "status": "accepted",
+              "version": 1
+            }
+          ],
+          "provider_name": "Sp-Farrier",
+          "status": {
+            "continuation_terms": null,
+            "ends_on": "2027-01-20",
+            "expired_proposal": null,
+            "on": "2026-12-24",
+            "pause": {
+              "effects": {
+                "charges": "reduced",
+                "note": "Box rest after the abscess.",
+                "reduced_price_cents": 4500,
+                "visits": "made_up_later"
+              },
+              "end_date_effect_days": 7,
+              "expected_return_on": "2027-01-07",
+              "id": "pause_ae017a612581439c",
+              "return_due": false,
+              "returned_on": null,
+              "starts_on": "2026-12-24"
+            },
+            "pending_version": null,
+            "period": null,
+            "state": "paused",
+            "underlying_state": "ending_soon",
+            "version": 1
+          },
+          "subject_id": "sp-h1",
+          "terminated": null,
+          "updated_at": "2026-12-24T09:15:10.861542+00:00",
+          "versions": [
+            {
+              "continuation": null,
+              "continuation_terms": null,
+              "decided_at": "2026-12-24T09:15:10.634327+00:00",
+              "decided_side": "owner",
+              "effective_from": "2026-12-24",
+              "ends_on": "2027-01-13",
+              "number": 1,
+              "proposed_at": "2026-12-24T09:15:10.345629+00:00",
+              "proposed_side": "provider",
+              "replaced_versions": [],
+              "status": "accepted",
+              "terms": {
+                "cadence": "every_6_weeks",
+                "category": "farrier",
+                "description": "Front shoes reset each visit.",
+                "price_cents": 9000,
+                "service": "Trim and balance"
+              },
+              "terms_hash": "28ff5159d9e9864158dfde27eee735dbd504e699d91f596e3b08e184cc5ea7f0"
+            },
+            {
+              "continuation": null,
+              "continuation_terms": null,
+              "decided_at": "2026-12-24T09:15:10.861518+00:00",
+              "decided_side": "owner",
+              "effective_from": "2027-01-14",
+              "ends_on": "2027-07-12",
+              "number": 2,
+              "proposed_at": "2026-12-24T09:15:10.683625+00:00",
+              "proposed_side": "provider",
+              "status": "declined",
+              "terms": {
+                "cadence": "every_6_weeks",
+                "category": "farrier",
+                "description": "Front shoes reset each visit.",
+                "price_cents": 9500,
+                "service": "Trim and balance"
+              },
+              "terms_hash": "a7d1d24a78dee939094031f94a9af6737070b968869861ddbcac327a6a771483"
+            }
+          ]
+        }
+      ]
+    },
+    "pause_provider": {
+      "barn_id": "sp-barn",
+      "created_at": "2026-12-24T09:15:10.345736+00:00",
+      "end_decisions": [],
+      "horse_name": "Bella",
+      "id": "agr_297616f3259c4f73a0170135",
+      "pauses": [
+        {
+          "decided_at": null,
+          "decided_side": null,
+          "effects": {
+            "charges": "reduced",
+            "note": "Box rest after the abscess.",
+            "reduced_price_cents": 4500,
+            "visits": "made_up_later"
+          },
+          "effects_hash": "6ba538672d53c902534712bc4d9ebe7d83af1be0408fe0357bc3c6f80fffcf87",
+          "end_date_effect_days": 7,
+          "expected_return_on": "2027-01-07",
+          "id": "pause_ae017a612581439c",
+          "proposed_at": "2026-12-24T09:15:10.758889+00:00",
+          "proposed_side": "owner",
+          "return_review": null,
+          "returned_on": null,
+          "starts_on": "2026-12-24",
+          "status": "proposed",
+          "version": 1
+        }
+      ],
+      "provider_name": "Sp-Farrier",
+      "status": {
+        "continuation_terms": null,
+        "ends_on": "2027-01-13",
+        "expired_proposal": null,
+        "on": "2026-12-24",
+        "pause": null,
+        "pending_version": 2,
+        "period": null,
+        "state": "ending_soon",
+        "version": 1
+      },
+      "subject_id": "sp-h1",
+      "terminated": null,
+      "updated_at": "2026-12-24T09:15:10.758940+00:00",
+      "versions": [
+        {
+          "continuation": null,
+          "continuation_terms": null,
+          "decided_at": "2026-12-24T09:15:10.634327+00:00",
+          "decided_side": "owner",
+          "effective_from": "2026-12-24",
+          "ends_on": "2027-01-13",
+          "number": 1,
+          "proposed_at": "2026-12-24T09:15:10.345629+00:00",
+          "proposed_side": "provider",
+          "replaced_versions": [],
+          "status": "accepted",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9000,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "28ff5159d9e9864158dfde27eee735dbd504e699d91f596e3b08e184cc5ea7f0"
+        },
+        {
+          "continuation": null,
+          "continuation_terms": null,
+          "decided_at": null,
+          "decided_side": null,
+          "effective_from": "2027-01-14",
+          "ends_on": "2027-07-12",
+          "number": 2,
+          "proposed_at": "2026-12-24T09:15:10.683625+00:00",
+          "proposed_side": "provider",
+          "status": "proposed",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9500,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "a7d1d24a78dee939094031f94a9af6737070b968869861ddbcac327a6a771483"
+        }
+      ]
+    },
+    "paused": {
+      "barn_id": "sp-barn",
+      "created_at": "2026-12-24T09:15:10.345736+00:00",
+      "end_decisions": [],
+      "horse_name": "Bella",
+      "id": "agr_297616f3259c4f73a0170135",
+      "pauses": [
+        {
+          "decided_at": "2026-12-24T09:15:10.802206+00:00",
+          "decided_side": "provider",
+          "effects": {
+            "charges": "reduced",
+            "note": "Box rest after the abscess.",
+            "reduced_price_cents": 4500,
+            "visits": "made_up_later"
+          },
+          "effects_hash": "6ba538672d53c902534712bc4d9ebe7d83af1be0408fe0357bc3c6f80fffcf87",
+          "end_date_effect_days": 7,
+          "expected_return_on": "2027-01-07",
+          "id": "pause_ae017a612581439c",
+          "proposed_at": "2026-12-24T09:15:10.758889+00:00",
+          "proposed_side": "owner",
+          "return_review": null,
+          "returned_on": null,
+          "starts_on": "2026-12-24",
+          "status": "accepted",
+          "version": 1
+        }
+      ],
+      "provider_name": "Sp-Farrier",
+      "status": {
+        "continuation_terms": null,
+        "ends_on": "2027-01-20",
+        "expired_proposal": null,
+        "on": "2026-12-24",
+        "pause": {
+          "effects": {
+            "charges": "reduced",
+            "note": "Box rest after the abscess.",
+            "reduced_price_cents": 4500,
+            "visits": "made_up_later"
+          },
+          "end_date_effect_days": 7,
+          "expected_return_on": "2027-01-07",
+          "id": "pause_ae017a612581439c",
+          "return_due": false,
+          "returned_on": null,
+          "starts_on": "2026-12-24"
+        },
+        "pending_version": 2,
+        "period": null,
+        "state": "paused",
+        "underlying_state": "ending_soon",
+        "version": 1
+      },
+      "subject_id": "sp-h1",
+      "terminated": null,
+      "updated_at": "2026-12-24T09:15:10.802232+00:00",
+      "versions": [
+        {
+          "continuation": null,
+          "continuation_terms": null,
+          "decided_at": "2026-12-24T09:15:10.634327+00:00",
+          "decided_side": "owner",
+          "effective_from": "2026-12-24",
+          "ends_on": "2027-01-13",
+          "number": 1,
+          "proposed_at": "2026-12-24T09:15:10.345629+00:00",
+          "proposed_side": "provider",
+          "replaced_versions": [],
+          "status": "accepted",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9000,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "28ff5159d9e9864158dfde27eee735dbd504e699d91f596e3b08e184cc5ea7f0"
+        },
+        {
+          "continuation": null,
+          "continuation_terms": null,
+          "decided_at": null,
+          "decided_side": null,
+          "effective_from": "2027-01-14",
+          "ends_on": "2027-07-12",
+          "number": 2,
+          "proposed_at": "2026-12-24T09:15:10.683625+00:00",
+          "proposed_side": "provider",
+          "status": "proposed",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9500,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "a7d1d24a78dee939094031f94a9af6737070b968869861ddbcac327a6a771483"
+        }
+      ]
+    },
+    "provider_list": {
+      "items": [
+        {
+          "barn_id": "sp-barn",
+          "created_at": "2026-12-24T09:15:11.157310+00:00",
+          "end_decisions": [],
+          "horse_name": "Copper",
+          "id": "agr_68a58145ed3947db88ef4649",
+          "pauses": [],
+          "provider_name": "Sp-Farrier",
+          "status": {
+            "continuation_terms": null,
+            "ended_reason": "horse_sold",
+            "ends_on": null,
+            "expired_proposal": null,
+            "on": "2026-12-24",
+            "pause": null,
+            "pending_version": null,
+            "period": null,
+            "state": "ended",
+            "version": 1
+          },
+          "subject_id": "sp-h3",
+          "terminated": {
+            "at": "2026-12-24T09:15:11.258238+00:00",
+            "reason": "horse_sold"
+          },
+          "updated_at": "2026-12-24T09:15:11.208424+00:00",
+          "versions": [
+            {
+              "continuation": null,
+              "continuation_terms": null,
+              "decided_at": "2026-12-24T09:15:11.208396+00:00",
+              "decided_side": "owner",
+              "effective_from": "2026-12-24",
+              "ends_on": null,
+              "number": 1,
+              "proposed_at": "2026-12-24T09:15:11.157252+00:00",
+              "proposed_side": "provider",
+              "replaced_versions": [],
+              "status": "accepted",
+              "terms": {
+                "cadence": "every_6_weeks",
+                "category": "farrier",
+                "description": "Front shoes reset each visit.",
+                "price_cents": 9000,
+                "service": "Trim and balance"
+              },
+              "terms_hash": "53e9742f7574486c69b0477e8996982041dc002bf168cc470ea9f8c210fff3c6"
+            }
+          ]
+        },
+        {
+          "barn_id": "sp-barn",
+          "created_at": "2026-12-24T09:15:11.063017+00:00",
+          "end_decisions": [],
+          "horse_name": "Bella",
+          "id": "agr_347df9b176ea4b50a5dcb81d",
+          "pauses": [],
+          "provider_name": "Sp-Farrier",
+          "status": {
+            "continuation_terms": null,
+            "ends_on": null,
+            "expired_proposal": null,
+            "on": "2026-12-24",
+            "pause": null,
+            "pending_version": null,
+            "period": null,
+            "state": "not_started",
+            "version": null
+          },
+          "subject_id": "sp-h1",
+          "terminated": null,
+          "updated_at": "2026-12-24T09:15:11.117000+00:00",
+          "versions": [
+            {
+              "continuation": null,
+              "continuation_terms": null,
+              "decided_at": "2026-12-24T09:15:11.116979+00:00",
+              "decided_side": "owner",
+              "effective_from": "2026-12-24",
+              "ends_on": null,
+              "number": 1,
+              "proposed_at": "2026-12-24T09:15:11.062976+00:00",
+              "proposed_side": "provider",
+              "status": "declined",
+              "terms": {
+                "cadence": "every_6_weeks",
+                "category": "farrier",
+                "description": "Front shoes reset each visit.",
+                "price_cents": 9000,
+                "service": "Trim and balance"
+              },
+              "terms_hash": "ba929189237a0653ea144ca19f185c010e62dfbb2232bf5ebf4a71b06de24204"
+            }
+          ]
+        },
+        {
+          "barn_id": "sp-barn",
+          "created_at": "2026-12-24T09:15:10.916758+00:00",
+          "end_decisions": [
+            {
+              "at": "2026-12-24T09:15:11.021468+00:00",
+              "choice": "end_on_agreed_date",
+              "ends_on": "2027-02-03",
+              "id": "end_054aa7110d414117",
+              "side": "owner",
+              "status": "accepted",
+              "version": 1,
+              "withdrawal": null
+            }
+          ],
+          "horse_name": "Bella",
+          "id": "agr_7d8e2c3f8fe6462fbc05b27b",
+          "pauses": [],
+          "provider_name": "Sp-Farrier",
+          "status": {
+            "continuation_terms": null,
+            "ends_on": "2027-02-03",
+            "expired_proposal": null,
+            "on": "2026-12-24",
+            "pause": null,
+            "pending_version": null,
+            "period": null,
+            "state": "ending_soon",
+            "version": 1
+          },
+          "subject_id": "sp-h1",
+          "terminated": null,
+          "updated_at": "2026-12-24T09:15:11.021499+00:00",
+          "versions": [
+            {
+              "continuation": "month_to_month",
+              "continuation_terms": {
+                "notice_days": 30,
+                "price_cents": 8500
+              },
+              "decided_at": "2026-12-24T09:15:10.982680+00:00",
+              "decided_side": "owner",
+              "effective_from": "2026-12-24",
+              "ends_on": "2027-01-03",
+              "number": 1,
+              "proposed_at": "2026-12-24T09:15:10.916721+00:00",
+              "proposed_side": "provider",
+              "replaced_versions": [],
+              "status": "accepted",
+              "terms": {
+                "cadence": "every_6_weeks",
+                "category": "farrier",
+                "description": "Front shoes reset each visit.",
+                "price_cents": 9000,
+                "service": "Trim and balance"
+              },
+              "terms_hash": "3d328e6c9dc9207700e10aea2c8462bc4e7a7584bb1a9e4f646dfa0ab3015f30"
+            }
+          ]
+        },
+        {
+          "barn_id": "sp-barn",
+          "created_at": "2026-12-24T09:15:10.345736+00:00",
+          "end_decisions": [],
+          "horse_name": "Bella",
+          "id": "agr_297616f3259c4f73a0170135",
+          "pauses": [
+            {
+              "decided_at": "2026-12-24T09:15:10.802206+00:00",
+              "decided_side": "provider",
+              "effects": {
+                "charges": "reduced",
+                "note": "Box rest after the abscess.",
+                "reduced_price_cents": 4500,
+                "visits": "made_up_later"
+              },
+              "effects_hash": "6ba538672d53c902534712bc4d9ebe7d83af1be0408fe0357bc3c6f80fffcf87",
+              "end_date_effect_days": 7,
+              "expected_return_on": "2027-01-07",
+              "id": "pause_ae017a612581439c",
+              "proposed_at": "2026-12-24T09:15:10.758889+00:00",
+              "proposed_side": "owner",
+              "return_review": null,
+              "returned_on": null,
+              "starts_on": "2026-12-24",
+              "status": "accepted",
+              "version": 1
+            }
+          ],
+          "provider_name": "Sp-Farrier",
+          "status": {
+            "continuation_terms": null,
+            "ends_on": "2027-01-20",
+            "expired_proposal": null,
+            "on": "2026-12-24",
+            "pause": {
+              "effects": {
+                "charges": "reduced",
+                "note": "Box rest after the abscess.",
+                "reduced_price_cents": 4500,
+                "visits": "made_up_later"
+              },
+              "end_date_effect_days": 7,
+              "expected_return_on": "2027-01-07",
+              "id": "pause_ae017a612581439c",
+              "return_due": false,
+              "returned_on": null,
+              "starts_on": "2026-12-24"
+            },
+            "pending_version": null,
+            "period": null,
+            "state": "paused",
+            "underlying_state": "ending_soon",
+            "version": 1
+          },
+          "subject_id": "sp-h1",
+          "terminated": null,
+          "updated_at": "2026-12-24T09:15:10.861542+00:00",
+          "versions": [
+            {
+              "continuation": null,
+              "continuation_terms": null,
+              "decided_at": "2026-12-24T09:15:10.634327+00:00",
+              "decided_side": "owner",
+              "effective_from": "2026-12-24",
+              "ends_on": "2027-01-13",
+              "number": 1,
+              "proposed_at": "2026-12-24T09:15:10.345629+00:00",
+              "proposed_side": "provider",
+              "replaced_versions": [],
+              "status": "accepted",
+              "terms": {
+                "cadence": "every_6_weeks",
+                "category": "farrier",
+                "description": "Front shoes reset each visit.",
+                "price_cents": 9000,
+                "service": "Trim and balance"
+              },
+              "terms_hash": "28ff5159d9e9864158dfde27eee735dbd504e699d91f596e3b08e184cc5ea7f0"
+            },
+            {
+              "continuation": null,
+              "continuation_terms": null,
+              "decided_at": "2026-12-24T09:15:10.861518+00:00",
+              "decided_side": "owner",
+              "effective_from": "2027-01-14",
+              "ends_on": "2027-07-12",
+              "number": 2,
+              "proposed_at": "2026-12-24T09:15:10.683625+00:00",
+              "proposed_side": "provider",
+              "status": "declined",
+              "terms": {
+                "cadence": "every_6_weeks",
+                "category": "farrier",
+                "description": "Front shoes reset each visit.",
+                "price_cents": 9500,
+                "service": "Trim and balance"
+              },
+              "terms_hash": "a7d1d24a78dee939094031f94a9af6737070b968869861ddbcac327a6a771483"
+            }
+          ]
+        }
+      ]
+    },
+    "renewal_declined": {
+      "barn_id": "sp-barn",
+      "created_at": "2026-12-24T09:15:10.345736+00:00",
+      "end_decisions": [],
+      "horse_name": "Bella",
+      "id": "agr_297616f3259c4f73a0170135",
+      "pauses": [
+        {
+          "decided_at": "2026-12-24T09:15:10.802206+00:00",
+          "decided_side": "provider",
+          "effects": {
+            "charges": "reduced",
+            "note": "Box rest after the abscess.",
+            "reduced_price_cents": 4500,
+            "visits": "made_up_later"
+          },
+          "effects_hash": "6ba538672d53c902534712bc4d9ebe7d83af1be0408fe0357bc3c6f80fffcf87",
+          "end_date_effect_days": 7,
+          "expected_return_on": "2027-01-07",
+          "id": "pause_ae017a612581439c",
+          "proposed_at": "2026-12-24T09:15:10.758889+00:00",
+          "proposed_side": "owner",
+          "return_review": null,
+          "returned_on": null,
+          "starts_on": "2026-12-24",
+          "status": "accepted",
+          "version": 1
+        }
+      ],
+      "provider_name": "Sp-Farrier",
+      "status": {
+        "continuation_terms": null,
+        "ends_on": "2027-01-20",
+        "expired_proposal": null,
+        "on": "2026-12-24",
+        "pause": {
+          "effects": {
+            "charges": "reduced",
+            "note": "Box rest after the abscess.",
+            "reduced_price_cents": 4500,
+            "visits": "made_up_later"
+          },
+          "end_date_effect_days": 7,
+          "expected_return_on": "2027-01-07",
+          "id": "pause_ae017a612581439c",
+          "return_due": false,
+          "returned_on": null,
+          "starts_on": "2026-12-24"
+        },
+        "pending_version": null,
+        "period": null,
+        "state": "paused",
+        "underlying_state": "ending_soon",
+        "version": 1
+      },
+      "subject_id": "sp-h1",
+      "terminated": null,
+      "updated_at": "2026-12-24T09:15:10.861542+00:00",
+      "versions": [
+        {
+          "continuation": null,
+          "continuation_terms": null,
+          "decided_at": "2026-12-24T09:15:10.634327+00:00",
+          "decided_side": "owner",
+          "effective_from": "2026-12-24",
+          "ends_on": "2027-01-13",
+          "number": 1,
+          "proposed_at": "2026-12-24T09:15:10.345629+00:00",
+          "proposed_side": "provider",
+          "replaced_versions": [],
+          "status": "accepted",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9000,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "28ff5159d9e9864158dfde27eee735dbd504e699d91f596e3b08e184cc5ea7f0"
+        },
+        {
+          "continuation": null,
+          "continuation_terms": null,
+          "decided_at": "2026-12-24T09:15:10.861518+00:00",
+          "decided_side": "owner",
+          "effective_from": "2027-01-14",
+          "ends_on": "2027-07-12",
+          "number": 2,
+          "proposed_at": "2026-12-24T09:15:10.683625+00:00",
+          "proposed_side": "provider",
+          "status": "declined",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9500,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "a7d1d24a78dee939094031f94a9af6737070b968869861ddbcac327a6a771483"
+        }
+      ]
+    },
+    "renewal_owner": {
+      "barn_id": "sp-barn",
+      "created_at": "2026-12-24T09:15:10.345736+00:00",
+      "end_decisions": [],
+      "horse_name": "Bella",
+      "id": "agr_297616f3259c4f73a0170135",
+      "pauses": [],
+      "provider_name": "Sp-Farrier",
+      "status": {
+        "continuation_terms": null,
+        "ends_on": "2027-01-13",
+        "expired_proposal": null,
+        "on": "2026-12-24",
+        "pause": null,
+        "pending_version": 2,
+        "period": null,
+        "state": "ending_soon",
+        "version": 1
+      },
+      "subject_id": "sp-h1",
+      "terminated": null,
+      "updated_at": "2026-12-24T09:15:10.683703+00:00",
+      "versions": [
+        {
+          "continuation": null,
+          "continuation_terms": null,
+          "decided_at": "2026-12-24T09:15:10.634327+00:00",
+          "decided_side": "owner",
+          "effective_from": "2026-12-24",
+          "ends_on": "2027-01-13",
+          "number": 1,
+          "proposed_at": "2026-12-24T09:15:10.345629+00:00",
+          "proposed_side": "provider",
+          "replaced_versions": [],
+          "status": "accepted",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9000,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "28ff5159d9e9864158dfde27eee735dbd504e699d91f596e3b08e184cc5ea7f0"
+        },
+        {
+          "continuation": null,
+          "continuation_terms": null,
+          "decided_at": null,
+          "decided_side": null,
+          "effective_from": "2027-01-14",
+          "ends_on": "2027-07-12",
+          "number": 2,
+          "proposed_at": "2026-12-24T09:15:10.683625+00:00",
+          "proposed_side": "provider",
+          "status": "proposed",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9500,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "a7d1d24a78dee939094031f94a9af6737070b968869861ddbcac327a6a771483"
+        }
+      ]
+    },
+    "settings": {
+      "new_owner_range_miles": 75,
+      "offer_to_new_owners": true,
+      "range_note": "Not yet applied: we use whether you still serve the horse's barn."
+    },
+    "settings_saved": {
+      "new_owner_range_miles": 75,
+      "offer_to_new_owners": false,
+      "range_note": "Not yet applied: we use whether you still serve the horse's barn."
+    },
+    "sold_provider": {
+      "barn_id": "sp-barn",
+      "created_at": "2026-12-24T09:15:11.157310+00:00",
+      "end_decisions": [],
+      "horse_name": "Copper",
+      "id": "agr_68a58145ed3947db88ef4649",
+      "pauses": [],
+      "provider_name": "Sp-Farrier",
+      "status": {
+        "continuation_terms": null,
+        "ended_reason": "horse_sold",
+        "ends_on": null,
+        "expired_proposal": null,
+        "on": "2026-12-24",
+        "pause": null,
+        "pending_version": null,
+        "period": null,
+        "state": "ended",
+        "version": 1
+      },
+      "subject_id": "sp-h3",
+      "terminated": {
+        "at": "2026-12-24T09:15:11.258238+00:00",
+        "reason": "horse_sold"
+      },
+      "updated_at": "2026-12-24T09:15:11.208424+00:00",
+      "versions": [
+        {
+          "continuation": null,
+          "continuation_terms": null,
+          "decided_at": "2026-12-24T09:15:11.208396+00:00",
+          "decided_side": "owner",
+          "effective_from": "2026-12-24",
+          "ends_on": null,
+          "number": 1,
+          "proposed_at": "2026-12-24T09:15:11.157252+00:00",
+          "proposed_side": "provider",
+          "replaced_versions": [],
+          "status": "accepted",
+          "terms": {
+            "cadence": "every_6_weeks",
+            "category": "farrier",
+            "description": "Front shoes reset each visit.",
+            "price_cents": 9000,
+            "service": "Trim and balance"
+          },
+          "terms_hash": "53e9742f7574486c69b0477e8996982041dc002bf168cc470ea9f8c210fff3c6"
+        }
+      ]
+    }
+  },
+  "sent": {
+    "accept": {
+      "accept": true,
+      "terms_hash": "28ff5159d9e9864158dfde27eee735dbd504e699d91f596e3b08e184cc5ea7f0"
+    },
+    "decline": {
+      "accept": false
+    },
+    "offer": {
+      "continuation": null,
+      "continuation_terms": null,
+      "effective_from": "2026-12-24",
+      "ends_on": "2027-01-13",
+      "horse_id": "sp-h1",
+      "terms": {
+        "cadence": "every_6_weeks",
+        "category": "farrier",
+        "description": "Front shoes reset each visit.",
+        "price_cents": 9000,
+        "service": "Trim and balance"
+      }
+    },
+    "offer_continuing": {
+      "continuation": "month_to_month",
+      "continuation_terms": {
+        "notice_days": 30,
+        "price_cents": 8500
+      },
+      "effective_from": "2026-12-24",
+      "ends_on": "2027-01-03",
+      "horse_id": "sp-h1",
+      "terms": {
+        "cadence": "every_6_weeks",
+        "category": "farrier",
+        "description": "Front shoes reset each visit.",
+        "price_cents": 9000,
+        "service": "Trim and balance"
+      }
+    },
+    "pause": {
+      "effects": {
+        "charges": "reduced",
+        "note": "Box rest after the abscess.",
+        "reduced_price_cents": 4500,
+        "visits": "made_up_later"
+      },
+      "end_date_effect_days": 7,
+      "expected_return_on": "2027-01-07",
+      "starts_on": "2026-12-24"
+    },
+    "pause_accept": {
+      "accept": true,
+      "effects_hash": "6ba538672d53c902534712bc4d9ebe7d83af1be0408fe0357bc3c6f80fffcf87"
+    },
+    "renewal": {
+      "continuation": null,
+      "continuation_terms": null,
+      "effective_from": "2027-01-14",
+      "ends_on": "2027-07-12",
+      "supersede": false,
+      "terms": {
+        "cadence": "every_6_weeks",
+        "category": "farrier",
+        "description": "Front shoes reset each visit.",
+        "price_cents": 9500,
+        "service": "Trim and balance"
+      }
+    },
+    "settings": {
+      "new_owner_range_miles": 75,
+      "offer_to_new_owners": false
+    }
+  }
+}
