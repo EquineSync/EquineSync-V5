@@ -70,7 +70,7 @@ def saved(**asked):
     assert len(rows["tasks"]) == 6 or asked
     return {"template": rows["task_templates"][0], "selection": rows["care_instruction_selections"][0],
             "versions": {v["id"]: v for v in rows["care_instruction_versions"]}, "tasks": rows["tasks"],
-            "live": set(), "recorded": set(), "meal": copy.deepcopy(MEAL_ROW), "horse": copy.deepcopy(HORSE_ROW)}
+            "live": set(), "recorded": set(), "can_act": set(), "meal": copy.deepcopy(MEAL_ROW), "horse": copy.deepcopy(HORSE_ROW)}
 
 
 def current(state, now=NOW):
@@ -235,9 +235,9 @@ def test_the_version_taken_over_from_is_the_one_the_chosen_day_had_not_todays():
 
 
 def test_a_time_whose_feeding_cannot_come_back_holds_the_change_and_names_the_day():
-    """The 7:00 AM feeding was given to a person, then a change to 8:00 cancelled it. Back to 7:00, it stays as it was."""
+    """The 7:00 AM feeding had a note, then a change to 8:00 cancelled it. Back to 7:00, it stays as it was."""
     state = saved()
-    state["tasks"][2]["assignee_user_id"] = "groom-1"
+    state["tasks"][2]["notes"] = "Soak it first"
     state = applied(state, made(state, asked(state, local_time="08:00"))[2])
     with pytest.raises(change.HayChangeRefused) as refused:
         planned(state, asked(state, reason="Back to seven"), request_id="r-2")
@@ -245,6 +245,34 @@ def test_a_time_whose_feeding_cannot_come_back_holds_the_change_and_names_the_da
                                 "The 7:00 AM feeding on Sunday, December 27, 2026 was already planned once, then moved "
                                 "or cancelled, so a change can't plan it again. Choose another time, or a first day "
                                 "after it.")
+
+
+@pytest.mark.parametrize("still_can", [True, False], ids=["can_still_be_given_it", "cannot"])
+def test_a_reopened_feeding_keeps_whoever_had_it_only_while_they_can_be_given_it(still_can):
+    state = saved()
+    state["tasks"][2].update(assignee_user_id="groom-1", assignee_role="groom", last_reassignment={"id": "r1"})
+    state = applied(state, made(state, asked(state, local_time="08:00"))[2])
+    state["can_act"] = {"groom-1"} if still_can else set()
+    plan, operation, records = made(state, asked(state, reason="Back to seven"), request_id="r-2")
+    assert admitted(plan, operation, records)["result"]["reopened"] == 5
+    [back] = [t for t in rows_of(records, "tasks") if t["scheduled_at"] == seven(27)]
+    assert (back["status"], back["assignee_user_id"]) == ("scheduled", "groom-1" if still_can else None)
+    assert back["assignee_role"] == "groom" and back["last_reassignment"] == {"id": "r1"}
+    assert plan["unassigned"] == ([] if still_can else [back["_id"]])   # frozen: an account ended since is a conflict
+
+
+def test_who_can_still_be_given_a_feeding(monkeypatch):
+    """Staff of this barn with a current account, whom the horse's owner has not removed."""
+    from core import facility_maintenance
+
+    async def here(db, barn_id, people, *, session=None):   # one whose account ended, or who left, is not among them
+        assert barn_id == BARN and "left" in people
+        return {p: {"id": p, "role": "rider" if p == "a-rider" else "groom"} for p in people if p != "left"}
+    monkeypatch.setattr(facility_maintenance, "barn_principals", here)
+    horse = {**HORSE_ROW, "removed_custodian_user_ids": ["removed", "its-owner"], "owner_id": "its-owner"}
+    given = [{"assignee_user_id": p} for p in ("groom-1", "left", "a-rider", "removed", "its-owner", None)]
+    assert asyncio.run(change.can_act(None, BARN, horse, given)) == {"groom-1", "its-owner"}
+    assert asyncio.run(change.can_act(None, BARN, None, given)) == set()
 
 
 def test_a_feeding_moved_then_cancelled_never_has_its_id_planned_twice():
@@ -351,6 +379,19 @@ def test_todays_feeding_moved_to_later_today_takes_the_new_hay_there():
     assert done == {five: "scheduled", **{seven(day): "scheduled" for day in (27, 28, 29, 30)}}
 
 
+def test_a_moved_feeding_is_written_only_in_what_a_change_may_write():
+    """Moved, it takes the new hay. Moved with a note, it stays whole, and no other feeding is planned that day."""
+    state, four = saved(), "2026-12-27T22:00:00.000000Z"
+    _move(state, seven(27), four)
+    plan, operation, records = made(state, asked(state))
+    admitted(plan, operation, records)
+    [(pre, post)] = [r[2:] for r in records if r[:2] == ("update", "tasks") and r[2]["scheduled_at"] == four]
+    assert policies._changed(pre, post) <= policies._UPDATE_FIELDS["tasks"] and post["payload"]["hay_type"] == "Alfalfa"
+    next(t for t in state["tasks"] if t["scheduled_at"] == four)["notes"] = "Fed in the far paddock"
+    done = _what_happens(state, asked(state))
+    assert done == {seven(day): "scheduled" for day in (26, 28, 29, 30)}
+
+
 def test_a_change_never_cancels_todays_feeding_with_none_in_its_place():
     """Fed at 7:00 PM; at noon it is changed to 6:00 AM from today."""
     now = datetime(2026, 12, 26, 18, 0, tzinfo=timezone.utc)
@@ -360,6 +401,10 @@ def test_a_change_never_cancels_todays_feeding_with_none_in_its_place():
     assert problem(refused) == ("start", "day_left_without",
                                 "6:00 AM has already passed on Saturday, December 26, 2026, and that day's 7:00 PM "
                                 "feeding would be cancelled. Choose a later time, or a first day after it.")
+    with pytest.raises(change.HayChangeRefused) as alone:   # for today alone, a later last day would not put it right
+        planned(state, asked(state, now=now, effective_from=w1.stamp(now), local_time="06:00",
+                             effective_until="2026-12-27T06:00:00.000000Z"))
+    assert problem(alone) == problem(refused)
     tomorrow = _what_happens(state, asked(state, now=now, effective_from="2026-12-27T06:00:00.000000Z", local_time="06:00"))
     assert "2026-12-27T01:00:00.000000Z" not in tomorrow   # tonight's, 7:00 PM on the 26th, stays as it is
     ended = _what_happens(state, asked(state, now=now, effective_from=w1.stamp(now), ends=True))
@@ -611,6 +656,10 @@ TAMPERED = {
         r, "care_instruction_selections", "update",
         lambda row: {**row, "intervals": [*row["intervals"], {"from": "a", "until": "b", "version_id": "v-forged"}]}),
     "a_feeding_given_to_another_horse": lambda r: _swapped(r, "tasks", "update", _with(linked_horse_ids=["horse-2"])),
+    "a_feeding_given_to_two_horses": lambda r: _swapped(r, "tasks", "update", _with(linked_horse_ids=[HORSE, "horse-2"])),
+    "a_feeding_given_to_no_horse": lambda r: _swapped(r, "tasks", "update", _with(linked_horse_ids=[])),
+    "an_updated_feeding_taken_off_a_person": lambda r: [
+        ("update", x[1], {**x[2], "assignee_user_id": "groom-1"}, x[3]) if x[:2] == ("update", "tasks") else x for x in r],
     "a_version_given_other_days": lambda r: _swapped(
         r, "care_instruction_selections", "update",
         lambda row: {**row, "intervals": [{**row["intervals"][0], "from": "2026-12-01T06:00:00.000000Z"},
@@ -688,6 +737,16 @@ def test_only_a_feeding_this_writer_cancelled_may_be_reopened():
     assert len(was) == 5
     with pytest.raises(CareAuthorityUnavailable, match="staged_record_out_of_scope"):
         admitted(plan, operation, tampered)
+
+
+def test_a_reopened_feeding_may_be_given_back_to_nobody_and_never_to_anyone():
+    state = saved()
+    state = applied(state, made(state, asked(state, local_time="08:00"))[2])
+    plan, operation, records = made(state, asked(state, reason="Back to seven"), request_id="r-2")
+    given = [(*r[:3], {**r[3], "assignee_user_id": "groom-1"})
+             if r[:2] == ("update", "tasks") and r[2]["status"] == "cancelled" else r for r in records]
+    with pytest.raises(CareAuthorityUnavailable, match="staged_record_out_of_scope"):
+        admitted(plan, operation, given)
 
 
 def test_a_new_instruction_never_updates_anything():

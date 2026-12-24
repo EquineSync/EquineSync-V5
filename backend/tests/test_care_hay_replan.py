@@ -100,14 +100,24 @@ def test_both_of_this_writers_own_reasons_can_be_reopened(reason):
     assert ids(out["reopen"]) == ["t-25-13"]
 
 
-@pytest.mark.parametrize("extra,recorded", [
-    ({"notes": "Soak it first"}, ()), ({"assignee_user_id": "groom-1"}, ()), ({"assignee_role": "groom"}, ()),
-    ({"last_reassignment": {"id": "r1"}}, ()), ({}, ("t-25-13",))],
-    ids=["notes", "a_person", "a_role", "reassigned", "a_completion_even_withdrawn"])
+TOUCHED = pytest.mark.parametrize("extra,recorded", [
+    ({"notes": "Soak it first"}, ()), ({"community_review_state": "pending"}, ()), ({}, ("t-25-13",))],
+    ids=["notes", "a_report_waiting_for_staff", "a_completion_even_withdrawn"])
+
+
+@TOUCHED
 def test_a_feeding_someone_touched_before_it_was_cancelled_is_not_reopened(extra, recorded):
     out = plan([task(25, 13, status="cancelled", cancel_reason=change.CANCEL_REASON, **extra)], [at(25, 13)],
                recorded=recorded)
     assert out["reopen"] == [] and out["hold"] == [at(25, 13)] and out["create"] == []
+
+
+@pytest.mark.parametrize("extra", [
+    {"assignee_user_id": "groom-1"}, {"assignee_role": "groom"}, {"last_reassignment": {"id": "r1"}}],
+    ids=["a_person", "a_role", "reassigned"])
+def test_a_feeding_that_was_only_given_to_someone_is_reopened(extra):
+    out = plan([task(25, 13, status="cancelled", cancel_reason=change.CANCEL_REASON, **extra)], [at(25, 13)])
+    assert ids(out["reopen"]) == ["t-25-13"] and out["hold"] == [] and out["create"] == []
 
 
 def test_a_reopened_feeding_whose_window_is_open_is_reopened_and_not_lost():
@@ -172,6 +182,17 @@ def test_a_feeding_moved_to_another_day_the_new_version_covers_takes_its_hay_the
     assert ids(out["update"]) == ["t-27-13"] and out["create"] == [] and out["hold"] == []
 
 
+@TOUCHED
+def test_a_feeding_moved_and_touched_as_well_stays_as_it_is(extra, recorded):
+    """Moved alone, it takes the new hay where it stands. With a note, a report or a record, it is left, and its day is
+    not given a second one."""
+    assert ids(plan([moved(25, 13, 25, 16)], [at(25, 13)])["update"]) == ["t-25-13"]
+    assert ids(plan([task(25, 13, **extra)], [at(25, 13)], recorded=recorded)["update"]) == ["t-25-13"]   # not moved
+    out = plan([moved(25, 13, 25, 16, **extra)], [at(25, 13), at(26, 13)], recorded=recorded, until=at(27, 6))
+    assert ids(out["keep"]) == ["t-25-13"] and out["update"] == [] and out["cancel"] == []
+    assert out["create"] == [at(26, 13)] and out["hold"] == [] and out["skip"] == []
+
+
 def test_a_feeding_moved_past_the_new_versions_last_day_never_takes_its_hay():
     """Its own day is left without one, and its id is in use, so the change is held rather than quietly missing a day."""
     out = plan([moved(27, 13, 28, 18)], [at(27, 13)], until=at(28, 6))
@@ -187,6 +208,32 @@ def test_a_moved_and_cancelled_feeding_that_cannot_come_back_holds_its_own_time(
     """Its id is still its first time's: a new feeding there would be a second row with the same id."""
     out = plan([held], [at(25, 23)], start=at(25, 19), now=at(25, 19), until=at(26, 6))
     assert out["hold"] == [at(25, 23)] and out["create"] == [] and out["reopen"] == []
+
+
+def test_a_moved_and_cancelled_feeding_never_comes_back_on_another_day():
+    ours = moved(25, 13, 26, 18, status="cancelled", cancel_reason=change.CANCEL_REASON)
+    out = plan([ours, task(26, 13)], [at(25, 13), at(26, 13)], until=at(27, 6))
+    assert out["reopen"] == [] and out["hold"] == [at(25, 13)] and ids(out["update"]) == ["t-26-13"]
+
+
+def test_a_day_whose_feeding_leaves_it_and_whose_own_is_on_another_day_holds_the_change():
+    """The 28th's feeding is on the 29th and the 26th's is on the 28th. New hay from the 27th at the same time cancels
+    the 26th's where it stands, and the 28th's own id is in use on the 29th, so the 28th would be left with none."""
+    out = plan([moved(26, 13, 28, 18), task(27, 13), moved(28, 13, 29, 18)], [at(27, 13), at(28, 13), at(29, 13)],
+               start=at(27, 6), until=at(30, 6))
+    assert ids(out["cancel"]) == ["t-26-13"] and ids(out["update"]) == ["t-27-13", "t-28-13"]
+    assert out["hold"] == [at(28, 13)] and out["create"] == [] and out["bare"] == []
+
+
+@pytest.mark.parametrize("off", [
+    task(25, 13, status="skipped", cancel_reason=change.CANCEL_REASON),
+    task(25, 13, status="cancelled", cancel_reason=change.FED_REASON)], ids=["refused_from_an_old_page", "stood_down"])
+def test_one_off_the_plan_that_gave_no_hay_never_counts_as_its_days_feeding(off):
+    """8:00 replaced it, and now 9:00 replaces 8:00: the day still gets its hay."""
+    out = plan([off, task(25, 14)], [at(25, 15)], recorded=("t-25-13",), until=at(26, 6))
+    assert ids(out["cancel"]) == ["t-25-14"] and out["create"] == [at(25, 15)]
+    back = plan([off, task(25, 14)], [at(25, 13)], recorded=("t-25-13",), until=at(26, 6))
+    assert back["reopen"] == [] and back["hold"] == [at(25, 13)]   # its record stands, so its time can't be used again
 
 
 def test_a_moved_and_cancelled_feeding_comes_back_at_the_time_a_person_gave_it():

@@ -181,7 +181,7 @@ def test_every_meal_says_new_instructions_are_not_available_while_create_is_clos
         "meal_id": "meal-am", "meal": "morning", "state": "none", "current": None, "scheduled": [], "history": [],
         "open_feedings": [], "planned_until": None, "can_start": False,
         "reason": {"code": "create_not_open",
-                   "message": "Versioned hay instructions are not available to start yet."}}]
+                   "message": "Hay instructions are not available to start yet."}}]
 
 
 def test_a_confirmed_hay_meal_can_start_once_create_is_open(monkeypatch):

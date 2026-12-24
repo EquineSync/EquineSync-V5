@@ -25,11 +25,11 @@ _POUNDS = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,4})?")
 _WHAT = {"update": "changed", "cancel": "cancelled", "reopen": "back"}
 
 BLOCKS = {
-    "create_not_open": "Changing a versioned hay instruction is not available yet.",
+    "create_not_open": "Changing a hay instruction is not available yet.",
     "not_ready": view.BLOCKS["not_ready"],
     "horse_merged": view.BLOCKS["horse_merged"],
-    "not_home_barn": "Only someone whose own barn this is can change a versioned instruction.",
-    "none_to_change": "This meal has no versioned instruction to change.",
+    "not_home_barn": "Only someone whose own barn this is can change a hay instruction.",
+    "none_to_change": "This meal has no hay instruction to change.",
     "already_ended": "This instruction has already ended.",
     "unreadable": "This instruction cannot be read, so it cannot be changed.",
     "changed_just_now": "This horse, its instruction or one of its feedings changed just now. Check it again.",

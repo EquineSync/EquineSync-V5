@@ -273,21 +273,24 @@ def test_the_other_profile_is_not_the_one_to_keep_when_this_one_still_gives_anot
 
 def test_an_instruction_saved_after_the_merge_was_checked_still_holds_it(client, isolated_app_database, monkeypatch):
     """Both checks before the merge's transaction see one feeding of the meal; the one inside it sees two."""
-    from core import horse_merge_same_work as same_work
+    from core import horse_merge_preview, horse_merge_same_work as same_work
     db = isolated_app_database
     _seed(db)
     _saved_instruction(db)
     preview = _preview(client)
     assert preview["refused"] == []
-    real, asked = same_work.care_bound_refusals, []
+    real, built, asked = same_work.care_bound_refusals, horse_merge_preview.build, []
 
-    async def then_saved(database, **given):
-        found = await real(database, **given)
+    async def noted(database, **given):
         asked.append(given.get("session") is not None)
-        if len(asked) == 2:
-            _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
+        return await real(database, **given)
+
+    async def then_saved(*args, **given):   # once the merge has agreed the preview is still the one that was shown
+        found = await built(*args, **given)
+        _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
         return found
-    monkeypatch.setattr(same_work, "care_bound_refusals", then_saved)
+    monkeypatch.setattr(same_work, "care_bound_refusals", noted)
+    monkeypatch.setattr(horse_merge_preview, "build", then_saved)
     made = client.post("/api/horses/h_main/merge", headers=_headers(),
                        json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
     assert made.status_code == 409, made.text
@@ -306,6 +309,25 @@ def test_a_feeding_already_open_does_not_hold_the_merge(client, isolated_app_dat
     _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
     db.tasks.update_one({"id": "hk_1"}, {"$set": {"window_start": _stamp(minutes=-5), "scheduled_at": _stamp(minutes=25)}})
     assert _preview(client)["refused"] == []
+
+
+def test_that_open_feeding_is_on_the_kept_horses_day_and_can_still_be_recorded(client, isolated_app_database):
+    """Its instruction stays with the duplicate, and the feeding itself is the kept horse's to be given."""
+    db = isolated_app_database
+    _seed(db)
+    _saved_instruction(db)
+    _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
+    db.tasks.update_one({"id": "hk_1"}, {"$set": {"window_start": _stamp(minutes=-30), "scheduled_at": _stamp()}})
+    _merge(client, _preview(client)["version"])
+    assert db.task_templates.find_one({"id": "ht_1"})["feed_horse_id"] == "h_dup"
+    today = client.get("/api/tasks/today", headers=_headers())
+    assert today.status_code == 200, today.text
+    [listed] = [t for group in today.json()["groups"].values() for t in group if t["id"] == "hk_1"]
+    assert listed["linked_horse_ids"] == ["h_main"] and listed["status"] in {"due", "scheduled"}
+    made = client.post("/api/tasks/hk_1/complete", headers=_headers(),
+                       json={"client_completion_id": "after-the-merge", "outcome": "done"})
+    assert made.status_code == 200, made.text
+    assert db.tasks.find_one({"id": "hk_1"})["status"] == "completed"
 
 
 def test_a_switched_off_feed_task_left_behind_is_listed_too(client, isolated_app_database):

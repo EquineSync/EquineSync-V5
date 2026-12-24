@@ -880,6 +880,7 @@ class TaskEngine:
         if not task:
             raise HTTPException(404, "Task not found")
 
+        from core import care_hay_fed   # FF-08-R003: one feeding a day, when one off the plan is recorded all the same
         # Idempotency: same (task_id, client_completion_id) — return existing.
         existing = await self.db.task_completions.find_one(
             {"task_id": task_id, "tenant_id": tenant_id, "barn_id": barn_id,
@@ -895,6 +896,7 @@ class TaskEngine:
                 require_replay_author(existing, "completed_by_user_id", user)
             from core import care_dose_outcomes  # C58: a replay tells whoever its first attempt missed
             await care_dose_outcomes.after_record(self.db, task, existing, user)
+            await care_hay_fed.settle(self.db, task, actor_id=user["id"])
             return {"task": task, "completion": existing, "deduped": True}
 
         self._require_finite_cost(task, body)
@@ -947,6 +949,7 @@ class TaskEngine:
             completion.pop("_id", None)
             await self._append_duplicate_note(canonical_row, body, user)
             await care_dose_outcomes.after_record(self.db, task, completion, user)   # a second dose is still an error
+            await care_hay_fed.settle(self.db, task, actor_id=user["id"])
             return {"task": task, "completion": canonical_row, "deduped": False,
                     "duplicate_note_appended": True}
 
@@ -1020,6 +1023,7 @@ class TaskEngine:
         )
         if not stays_open:  # C58: a medication error tells management, the owner side and a vet with a grant
             await care_dose_outcomes.after_record(self.db, task, completion, user)
+        await care_hay_fed.settle(self.db, task, actor_id=user["id"])
         try:
             res = self._track(f"task.{body.outcome}", {"task_id": task_id, "category": task.get("category")}, user["id"])
             # _track may be sync or async depending on how the engine was wired.
@@ -1044,7 +1048,8 @@ class TaskEngine:
     async def void_completion(self, task_id: str, reason: str, user: dict,
                               tenant_id: str = DEFAULT_TENANT_ID, *, client_void_id=None, expected_completion_id=None) -> dict:
         barn_id = resolve_barn_id(user)
-        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"category": 1})
+        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {
+            "category": 1, "id": 1, "barn_id": 1, "care_instruction_binding_id": 1})
         if (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import void
             return await void(self, task_id, reason or "voided", user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
@@ -1061,7 +1066,9 @@ class TaskEngine:
             canonical = await self.db.task_completions.find_one(
                 {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0},
             )
+        from core import care_hay_fed   # FF-08-R003: what a record off the plan stood down is work again without it
         if not canonical:
+            await care_hay_fed.settle(self.db, category_row or {}, actor_id=user["id"])   # what a first try left undone
             raise HTTPException(404, "No active completion to void")
         if dose and expected_completion_id and expected_completion_id != canonical["id"]:
             # The record this void was written about is no longer the live one: never void another dose instead.
@@ -1109,6 +1116,7 @@ class TaskEngine:
                 actor_user_id=user["id"],
                 extra={"reason": reason, "voided_completion_id": canonical["id"]},
             )
+            await care_hay_fed.settle(self.db, task, actor_id=user["id"])
         return {"ok": True, "voided_completion_id": canonical["id"]}
 
 

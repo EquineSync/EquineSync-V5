@@ -188,6 +188,8 @@ def _update_in_scope(collection, pre, post, *, barn_id, horse_id, meal_id):
             or post.get("_id") != pre["_id"] or pre.get("barn_id") != barn_id or type(pre.get(MARKER)) is not str):
         return False
     how = _TASK_UPDATES.get((pre.get("status"), post.get("status"))) if collection == "tasks" else None
+    if how == "reopen" and post.get("assignee_user_id") is None:
+        fields = fields | {"assignee_user_id"}   # taken off a feeding that comes back; never given to anyone
     changed = _changed(pre, post)
     if not changed or changed - fields:
         return False

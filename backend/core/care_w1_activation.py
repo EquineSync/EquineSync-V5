@@ -311,7 +311,7 @@ def _held(reason: str) -> HTTPException:
     # 404 so the editor-command framework answers "not currently available"
     # rather than "receipt pending"; GET /care/w1/readiness says why.
     return HTTPException(404, {"code": "care_w1_unavailable",
-                               "message": "Versioned hay assignment is not available here yet.", "reason": reason})
+                               "message": "Hay instructions are not available here yet.", "reason": reason})
 
 
 async def _authorize(db, user, context, action=w1.ACTION):

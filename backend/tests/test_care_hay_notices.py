@@ -160,6 +160,15 @@ def test_long_names_never_cut_when_an_end_starts(monkeypatch):
     assert len(summary) <= 200 and summary.endswith("hay instruction on Dec 12. From Dec 24: no hay instruction.")
 
 
+@pytest.mark.parametrize("starts,said", [(None, " Now: no hay instruction."), (3, " From Dec 24: no hay instruction.")],
+                         ids=["now", "later"])
+def test_an_end_is_always_said_to_its_full_stop(monkeypatch, starts, said):
+    for long in range(60, 110):   # wherever the whole sentence is one letter too long, a name gives way and not its end
+        (_, _, _, _, summary), = _changed(monkeypatch, ends=True, starts=starts and _at(days=starts),
+                                          names=(("Alexandra " * 4)[:40], ("Starlight " * 11)[:long]))
+        assert len(summary) <= 200 and summary.endswith(said), long
+
+
 def test_a_change_too_long_for_a_notice_still_says_what_the_hay_is_now(monkeypatch):
     (_, _, _, _, summary), = _changed(monkeypatch, hay=("Orchard Grass and Alfalfa Mix, " * 4, 3.5))
     assert summary == ("Lee Lead changed Comet's morning hay on Dec 12. Now: 2 lb Timothy at 7:15 AM, Dec 12 to "

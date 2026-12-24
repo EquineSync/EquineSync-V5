@@ -12,14 +12,17 @@ and receipt as a new one (core/care_w1_activation.py). Nothing here grants anyth
 
   - a feeding before the change starts, or whose window has opened, or that someone worked on, stays as it is;
   - a feeding still scheduled is updated in place when the new version keeps its time, and cancelled when it doesn't.
-    One a person moved keeps the time they gave it, while that falls on the new version's days;
-  - a feeding this writer cancelled earlier is reopened when its time comes back, unless someone had touched it or
-    moved it to another day;
+    One a person moved keeps the time they gave it, while that falls on the new version's days. If it also has a note
+    or was ever recorded, it stays as it is, with the hay it had;
+  - a feeding this writer cancelled earlier is reopened when its time comes back, unless it has a note, was ever
+    recorded, or was moved to another day. Whoever it was given to keeps it while they can still be given it, and
+    otherwise nobody has it;
   - a time whose feeding is there but can be neither updated nor reopened holds the change: its id is that time's;
-  - a time with no feeding gets a new one, except on a day whose feeding stays: one instruction is one feeding a day,
-    so a change made while today's is open or done starts the next day;
-  - a change that would cancel a day's only feeding and put none in its place is refused. An end is not: that is what
-    it is for;
+  - a time with no feeding gets a new one, except on a day whose feeding stays, or that a person gave another day's:
+    one instruction is one feeding a day, so a change made while today's is open or done starts the next day;
+  - a change that would cancel a feeding on a day of its own and leave that day with none is refused. An end is not,
+    nor is a day past the new last day: leaving those with none is what was asked for;
+  - one it cancelled can still be recorded, from a page read before the change (core/care_hay_fed.py);
   - each feeding it writes goes to the horse its template is on: a merge moves the template, and leaves with the other
     profile the feedings that were cancelled or recorded by then.
 
@@ -45,10 +48,11 @@ from core import care_instruction_versions as w1
 ACTION = w1.CHANGE
 CANCEL_REASON = "replaced by a changed hay instruction"
 END_REASON = "the hay instruction ended"
-OURS = frozenset({CANCEL_REASON, END_REASON})
+FED_REASON = "that day's hay was already given"   # core/care_hay_fed.py
+OURS = frozenset({CANCEL_REASON, END_REASON, FED_REASON})
 # Every task but a feeding this writer took off the plan: what a list of the day's work, or a count of it, asks for.
 # One cancelled for another reason reads as it always has. One recorded as done all the same is completed, so it stays;
-# a partial record leaves it off the plan, and is read where the horse's records are.
+# with CARE_TASK_OUTCOMES_ENABLED on, a partial record leaves it off the plan, and is read where the horse's records are.
 STILL_PLANNED = {"$or": [{"status": {"$ne": "cancelled"}}, {"cancel_reason": {"$nin": sorted(OURS)}}]}
 
 
@@ -61,6 +65,8 @@ def settled(task: Mapping[str, Any], status: str) -> str:
     """The status a task is left with when a record of it is withdrawn or corrected. A feeding this writer took off the
     plan, recorded from a page not read again since, is done, skipped or off the plan again: never work to do."""
     return "cancelled" if task.get("cancel_reason") in OURS and status not in {"completed", "skipped"} else status
+
+
 # Ids only, and a category of its own: a screen that does not know the event says "Care update", where one filed under
 # feed would read "completed" for a feeding nobody gave.
 EVENT_TYPE, EVENT_CATEGORY = "task.instruction_changed", "care_instruction"
@@ -126,8 +132,15 @@ class HayChangeIn(BaseModel):
 
 # ---------------------------------------------------------------- the feedings already planned
 
-def _worked_on(row: Mapping[str, Any]) -> bool:
-    return any(row.get(field) for field in ("notes", "assignee_user_id", "assignee_role", "last_reassignment"))
+def touched(row: Mapping[str, Any], recorded: Set[str]) -> bool:
+    """Whether anyone did more to this feeding than move it or give it to a person: a note, a report from community
+    help waiting for staff, or any record at all, one withdrawn since included. One started is not "scheduled"."""
+    return bool(row.get("notes") or row.get("community_review_state") == "pending" or row["_id"] in recorded)
+
+
+def fed_nobody(row: Mapping[str, Any]) -> bool:
+    """Off the plan, and not recorded as given: its day still needs its hay."""
+    return row.get("status") == "cancelled" or row.get("status") == "skipped" and row.get("cancel_reason") in OURS
 
 
 def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effective_from: str, now: str,
@@ -135,7 +148,8 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
            until: Optional[str] = None, passed: Optional[Mapping[str, str]] = None) -> Dict[str, List[Any]]:
     """{"keep", "update", "cancel", "reopen"}: the existing feedings, each in one; {"create", "hold", "skip"}: the new
     version's times that need a new feeding, whose own feeding can be neither updated nor reopened, or whose day
-    already has a feeding that stays; {"bare"}: feedings among the cancelled whose first day would be left with none.
+    already has a feeding that stays or came from another day; {"bare"}: feedings among the cancelled whose first day
+    would be left with none.
 
     ``wanted``: each of the new version's times, with the id a feeding planned there gets; ``passed``: the same for the
     first day's time when it has gone by, whose feeding a person may have moved to later that day. ``versions``: every
@@ -161,12 +175,14 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
         # it, whose id it still has, unless another feeding is at that time.
         moved_from = own.get(row["_id"])
         slot = when if when in slots else moved_from if moved_from not in at_their_time else None
-        if row.get("status") == "cancelled":
+        if fed_nobody(row):
             cancelled.append((when, slot, row))
             continue
         opened = w1.utc(row["window_start"]) <= moment if row.get("window_start") else True
+        moved = own.get(row["_id"]) != when
         if (when < start or opened or row.get("status") != "scheduled" or row["_id"] in live
-                or row.get("instruction_version_id") not in versions):
+                or row.get("instruction_version_id") not in versions
+                or moved and slot is not None and within(when) and touched(row, recorded)):
             out["keep"].append(row)
             fed.add(day(when))
         elif slot is not None and within(when):
@@ -183,8 +199,7 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
             out["keep"].append(row)
             continue
         taken.add(slot)
-        if (row.get("cancel_reason") in OURS and row["_id"] not in recorded and not _worked_on(row)
-                and within(when) and day(when) == day(slot)):
+        if off_the_plan(row) and not touched(row, recorded) and within(when) and day(when) == day(slot):
             out["reopen"].append(row)
         else:
             out["keep"].append(row)
@@ -197,7 +212,7 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
             out["skip" if day(when) in fed else "hold" if used else "create"].append(instant)
     if end is not None:
         left = {day(w1.utc(row["scheduled_at"])) for how in ("keep", "update", "reopen") for row in out[how]
-                if how == "reopen" or row.get("status") != "cancelled"} | {day(w1.utc(i)) for i in out["create"]}
+                if how == "reopen" or not fed_nobody(row)} | {day(w1.utc(i)) for i in out["create"]}
         times = {day(when): instant for when, instant in slots.items()}
         for row in out["cancel"]:
             when = w1.utc(row["scheduled_at"])
@@ -212,6 +227,24 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
 
 
 # ---------------------------------------------------------------- what is there now
+
+async def can_act(db, barn_id: str, horse: Optional[Mapping[str, Any]], tasks: Iterable[Mapping[str, Any]],
+                  session=None) -> Set[str]:
+    """The people these feedings were given to who can still be given one: a current account, held by someone who is
+    staff at this barn now, whom the horse's owner has not removed. The first two are a reassignment's own rule."""
+    from core.facility_maintenance import barn_principals
+    from core.horse_ledger_grants import REMOVED_FIELD
+    from core.leasee_grants import is_owner_of
+    from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
+
+    people = {t["assignee_user_id"] for t in tasks if isinstance(t.get("assignee_user_id"), str)}
+    if not people or not horse:
+        return set()
+    here = await barn_principals(db, barn_id, sorted(people), session=session)
+    removed = horse.get(REMOVED_FIELD) or []
+    return {person for person, member in here.items() if member["role"] in STAFF_ASSIGNMENT_TARGET_ROLES
+            and (person not in removed or is_owner_of({"id": person}, horse))}
+
 
 async def read_state(db, *, barn_id: str, horse_id: str, meal_id: str, since: str, wanted: Iterable[str],
                      session=None) -> Dict[str, Any]:
@@ -242,6 +275,8 @@ async def read_state(db, *, barn_id: str, horse_id: str, meal_id: str, since: st
             "versions": {v["id"]: v for v in versions}, "tasks": tasks,
             "live": {o["task_id"] for o in outcomes if o.get("voided") is not True},
             "recorded": {o["task_id"] for o in outcomes},
+            "can_act": await can_act(db, barn_id, horses[0] if len(horses) == 1 else None,
+                                     [t for t in tasks if off_the_plan(t)], session),
             "meal": meals[0] if len(meals) == 1 else None, "horse": horses[0] if len(horses) == 1 else None}
 
 
@@ -381,14 +416,14 @@ def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Ma
                  until=data.effective_until, passed=passed_ids(data, barn_id=barn_id, template_id=template["id"]))
     if out["hold"]:
         raise HayChangeRefused(_hold_problems(out["hold"], data))
+    if out["bare"]:   # before what a later last day would put right, since this would still be in the way
+        _refuse("start", "day_left_without", _bare_problem(out["bare"][0], data))
     if not data.ends and not (out["create"] or out["update"] or out["reopen"]):
         if wanted:   # there are times to come, and every one is a feeding that stays, or its day has one
-            _refuse("end", "feeding_stays", "The feeding on the days chosen is already open or recorded, so it stays "
-                                            "as it is. Choose a later last day.")
+            _refuse("end", "feeding_stays", "The feeding on the days chosen is already open, recorded or noted, so "
+                                            "it stays as it is. Choose a later last day.")
         _refuse("time", "time_passed", "That time has already passed on the days chosen. Choose a later time or a "
                                        "later last day.")
-    if out["bare"]:
-        _refuse("start", "day_left_without", _bare_problem(out["bare"][0], data))
     version_id = None if data.ends else w1._id("version", [key["_id"], operation["fingerprint"]])
     content = None if data.ends else w1._ProducerMeal.model_validate(
         {"meal": state["meal"].get("meal") or "", "hay_type": data.hay_type.strip(), "hay_lbs": data.hay_lbs}
@@ -414,6 +449,9 @@ def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Ma
         "horizon": until or min(since if left else w1.stamp(as_of), template.get("materialized_until") or since,
                                 key=w1.utc),
         "occurrences": out["create"], "occurrence_keys": [wanted[i] for i in out["create"]], "skipped": out["skip"],
+        # Reopened, and given back to nobody: whoever had it can no longer be given it.
+        "unassigned": [row["_id"] for row in out["reopen"]
+                       if row.get("assignee_user_id") and row["assignee_user_id"] not in state["can_act"]],
         "intervals": left + ([] if data.ends else [{"from": since, "until": until, "version_id": version_id}]),
         "updates": [{"collection": c, "id": row["_id"], "was": digest_of(row), "how": how} for c, row, how in rows]}
 
@@ -441,6 +479,8 @@ def _posts(plan: Dict[str, Any], digest: str, how: str, row: Dict[str, Any], sta
         post["status"] = "scheduled"
         post.pop("cancel_reason", None)
         post.pop("superseded_by_version_id", None)
+        if row["_id"] in plan["unassigned"]:
+            post["assignee_user_id"] = None
     at = w1.utc(row["scheduled_at"])
     post.update(instruction_version_id=plan["version_id"],
                 window_start=w1.stamp(at - timedelta(minutes=plan["window_minutes_before"])),

@@ -483,6 +483,8 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
                                                      "Reload and try again."})
     status = await _settle_status(db, engine, task, barn_id, stamp)
     task["status"] = status
+    from core import care_hay_fed   # FF-08-R003: one feeding a day, when one off the plan now counts as given, or no longer
+    await care_hay_fed.settle(db, task, actor_id=user["id"])
     # The event is written before the row is marked applied, under an id taken
     # from the correction, so a retry or a resend neither loses nor repeats it.
     event_id = "evt_" + key

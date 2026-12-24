@@ -120,7 +120,7 @@ def _words(row, horse, version, before) -> tuple:
     hay = w1.version_says(version, version.get(w1.MARKER))["hay_type"].strip() if version else ""
     for most in (200, 30, 20):
         room = 201 - len(f"{who(most)} {now('x')}")
-        if room >= min(len(hay), 20):
+        if room >= max(1, min(len(hay), 20)):   # an end has no hay to shorten, and must still fit whole
             break
     return title, f"{who(most)} {now(_short(hay, max(room, 1)))}"[:200]
 

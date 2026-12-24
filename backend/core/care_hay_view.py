@@ -27,14 +27,14 @@ _MINUTES = re.compile(r"[0-9]{1,4}")
 
 # Why a new instruction cannot start for a meal, in words a barn manager can act on.
 BLOCKS = {
-    "create_not_open": "Versioned hay instructions are not available to start yet.",
-    "not_ready": "Versioned hay instructions are not set up here yet.",
+    "create_not_open": "Hay instructions are not available to start yet.",
+    "not_ready": "Hay instructions are not set up here yet.",
     "horse_merged": "This profile was merged into another horse. Use that horse's profile.",
-    "not_home_barn": "Only someone whose own barn this is can start a versioned instruction.",
-    "already_versioned": "This meal already has a versioned instruction.",
-    "already_scheduled": "This meal is on the feed schedule now, or was before, so it cannot start a versioned "
+    "not_home_barn": "Only someone whose own barn this is can start a hay instruction.",
+    "already_versioned": "This meal already has a hay instruction.",
+    "already_scheduled": "This meal is on the feed schedule now, or was before, so it cannot start a hay "
                          "instruction yet.",
-    "not_hay_only": "A versioned instruction covers hay only. This meal has something else in it.",
+    "not_hay_only": "A hay instruction covers hay only. This meal has something else in it.",
     "hay_missing": "This meal has no hay type or no hay amount.",
     "meal_unconfirmed": "How this meal was saved cannot be confirmed. Barn management can add it again in Setup and "
                         "remove this one, then start here.",

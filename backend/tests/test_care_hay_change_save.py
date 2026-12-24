@@ -159,6 +159,28 @@ def test_a_new_time_and_back_again_keeps_one_task_in_each_slot(_require_mongo):
     _run(scenario)
 
 
+def test_a_feeding_that_comes_back_keeps_only_a_person_who_can_still_be_given_it(_require_mongo):
+    """Given to three people, moved to 8:00, and back to 7:00: by then one account is suspended, and the horse's owner
+    has removed another person from its care."""
+    async def scenario(db, call):
+        await _started(db, call)
+        await db.users.insert_many([{"id": who, "role": "groom", "barn_id": BARN} for who in ("suspended", "removed")])
+        people = ["groom", "suspended", "removed"]
+        given = dict(zip([t["_id"] for t in await _tasks(db)][1:], people))
+        for task_id, who in given.items():
+            await db.tasks.update_one({"_id": task_id}, {"$set": {"assignee_user_id": who}})
+        assert (await _send(call, LEAD, (await _shown(call, time="08:00"))["command"], "change-0001")).json()["state"] == "completed"
+        await db.users.update_one({"id": "suspended"}, {"$set": {"account_status": "suspended"}})
+        await db.horses.update_one({"id": HORSE}, {"$set": {"removed_custodian_user_ids": ["removed"]}})
+        back = await _send(call, LEAD, (await _shown(call))["command"], "change-0002")
+        assert back.json()["state"] == "completed" and back.json()["result"]["reopened"] == 4, back.text
+        after = {t["_id"]: t for t in await _tasks(db)}
+        assert {who: after[task_id]["assignee_user_id"] for task_id, who in given.items()} == {
+            "groom": "groom", "suspended": None, "removed": None}
+        assert {after[task_id]["status"] for task_id in given} == {"scheduled"}
+    _run(scenario)
+
+
 def test_an_end_cancels_what_is_left_and_the_meal_reads_ended(_require_mongo):
     async def scenario(db, call):
         await _started(db, call)
@@ -348,6 +370,19 @@ def test_an_updated_record_that_is_not_what_was_planned_from_is_refused_by_ident
         rows = await _rows(db)
         assert (await _send(call, LEAD, command, "change-0001")).json() == {"state": "rejected"}
         assert await _rows(db) == rows
+    _run(scenario)
+
+
+def test_a_feeding_written_for_any_other_horse_holds_the_save(_require_mongo, monkeypatch):
+    async def scenario(db, call):
+        await _started(db, call)
+        command = (await _shown(call))["command"]
+        real, rows = change.change_records, await _rows(db)
+        for n, horses in enumerate((["horse-2"], [HORSE, "horse-2"], [])):
+            monkeypatch.setattr(change, "change_records", lambda *a, **k: [
+                (*r[:3], {**r[3], "linked_horse_ids": horses}) if r[:2] == ("update", "tasks") else r for r in real(*a, **k)])
+            assert (await _send(call, LEAD, command, f"change-000{n}")).json() == {"state": "rejected"}, horses
+            assert await _rows(db) == rows
     _run(scenario)
 
 
