@@ -116,7 +116,7 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
   if (!ready) return null;
   return (
     <section ref={panel} id="provider-dormant" data-testid="owner-dormant" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
-      <div className="label-eyebrow mb-2">Inactive provider</div>
+      <div className="label-eyebrow mb-2">Inactive Provider</div>
       {failed && (
         <p className="mb-2 text-sm text-equine-clay" data-testid="owner-dormant-stale">
           This may be out of date. <button type="button" className="underline" onClick={() => load(landing)}>Try again</button>
