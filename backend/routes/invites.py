@@ -774,7 +774,21 @@ def build_router(
                         raise closed
                     invite_barn = inv.get("barn_id") or PRIMARY_BARN_ID
                     if invite_barn != PRIMARY_BARN_ID and not await find_barn_doc(db, invite_barn, {"_id": 0, "id": 1}):
-                        raise joins.Refused(409, "This invitation's barn no longer exists. The barn can send a new invitation.")
+                        raise joins.Refused(409, "This invitation's barn no longer exists. The barn can send a new invitation.",
+                                            lapse="barn_gone")
+                    # As the minor's own accept found them: the invitation's address still names this account, and it
+                    # isn't a child's login a guardian now manages (founder answer 13). Else the guardian is told only
+                    # that it can't go ahead now.
+                    changed = joins.Refused(409, joins.cant_join_sentence(joins.first_name(minor),
+                                                                          await joins.barn_name(db, invite_barn)),
+                                            lapse="account_changed")
+                    named = await db.users.find_one({"email": inv["email"]}, {"_id": 0, "id": 1})
+                    if not named or named.get("id") != minor.get("id"):
+                        raise changed
+                    if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
+                        from core.guardian_managed_login import guardian_managed
+                        if await guardian_managed(db, minor):
+                            raise changed
                     try:
                         await acceptance.granting(minor["id"])
                     except HTTPException:

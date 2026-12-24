@@ -16,12 +16,18 @@ The Care and Safety lead's rulings (24 Dec 2026):
   written, and the invitation stays open until it expires.
 - Every guardian who counts is asked once per wait, even when the minor accepts again. The first agreement completes
   the join, and the others' asks clear. An ask that can't be sent changes nothing: the wait stands.
-- FIRST_ANSWER_SETTLES (for Rian to confirm): a decline closes the wait and the invitation, and a later agreement
-  doesn't reopen it. The barn sees "declined", without who or why; the minor is told it didn't go ahead, without a
-  reason.
+- The first answer settles it (founder, 24 Dec 2026): a decline closes the wait and the invitation, and a later
+  agreement doesn't reopen it. The barn sees "declined", without who or why; the minor is told it didn't go ahead,
+  without a reason.
 - The invitation's own expiry applies: a wait lapses with its link (expired, withdrawn or sent again), nothing is
   granted, and the ask goes. The barn can send a new invitation.
-- PRIVATE_WORKSPACE_WAITS (for Rian to confirm): a minor still in their own workspace, joining a first barn, waits too.
+- A minor still in their own workspace, joining a first barn, waits too (founder, 24 Dec 2026).
+- An agreement completes the join later, without the minor, so it checks again then what the minor's own accept
+  checked: the link is still open, the account is still current and still the one the invitation names, the barn
+  still exists, the guardian still counts, and the account still belongs to a minor. A rider who is no longer a minor
+  decides for themselves: the wait lapses and their invitation stays open for their own accept. A decline is checked
+  the same way, so a guardian never closes an adult's invitation. When a check fails nothing is granted, and the
+  guardian is told in a sentence.
 
 What a guardian is asked names the child and the barn, and nobody else; it carries no link.
 """
@@ -46,9 +52,6 @@ KINDS = (BARN_INVITE, OWNER_RECORD)
 WAITING, AGREED, DECLINED, LAPSED = "waiting", "agreed", "declined", "lapsed"
 # The invitation status a decline leaves, on either kind of invitation: the barn's list reads it as "Declined".
 INVITATION_DECLINED = "declined"
-# Two of the rulings are Rian's to confirm (Care and Safety lead, 24 Dec 2026). Each is this one condition.
-FIRST_ANSWER_SETTLES = True       # a decline closes the wait; a later agreement doesn't reopen it
-PRIVATE_WORKSPACE_WAITS = True    # a minor in their own workspace, joining a first barn, waits too
 ANSWER_LEASE_SECONDS = 60         # one answer at a time per wait; a stopped process's lease runs out
 ASK_LIMIT = 100                   # waits read per guardian per list
 ASK_TEMPLATE = "guardian_join_ask"
@@ -80,6 +83,18 @@ def ask_summary(first_name: str, barn_name: str) -> str:
             f"decide whether they join. Open EquineSync to agree or decline.")
 
 
+def cant_join_sentence(first_name: str, barn_name: str) -> str:
+    """To the guardian when the account or the record changed since the minor accepted. Says no more than that."""
+    return (f"{first_name} can't join {barn_name} from this invitation now, so nothing was changed. The barn can send "
+            f"a new invitation.")
+
+
+def own_decision_sentence(first_name: str, barn_name: str) -> str:
+    """To the guardian when the rider is no longer a minor: the invitation waits for the rider's own accept."""
+    return (f"{first_name} no longer needs a parent or guardian to agree, so nothing was changed. They can accept "
+            f"{barn_name}'s invitation themselves.")
+
+
 def declined_title(barn_name: str) -> str:
     return f"Your invitation to {barn_name} didn't go ahead"
 
@@ -97,11 +112,12 @@ class Held(Exception):
 
 
 class Refused(Exception):
-    """A guardian's answer that can't be recorded, with its status and sentence."""
+    """A guardian's answer that can't be recorded, with its status and sentence. With ``lapse``, the wait can't be
+    answered again either, and it lapses for that reason."""
 
-    def __init__(self, status: int, message: str) -> None:
+    def __init__(self, status: int, message: str, *, lapse: Optional[str] = None) -> None:
         super().__init__(message)
-        self.status, self.message = status, message
+        self.status, self.message, self.lapse = status, message, lapse
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -191,10 +207,7 @@ async def hold(db, *, kind: str, invitation: Dict[str, Any], barn_id: str, user:
     (409), no guardian who counts (403), or an age that can't be read (503). Only a wait is written, never a grant."""
     if not enabled():
         return
-    from core import barn_joining
     if await _already_member(db, user, barn_id):
-        return
-    if barn_joining.in_private_workspace(user) and not PRIVATE_WORKSPACE_WAITS:
         return
     try:
         if not await is_minor(db, user):
@@ -412,6 +425,27 @@ async def _tell_minor_declined(db, row: Mapping[str, Any], minor: Mapping[str, A
 Complete = Callable[[Any, Dict[str, Any], Dict[str, Any], Dict[str, Any]], Awaitable[Dict[str, Any]]]
 
 
+async def _still_theirs_to_answer(db, row: Mapping[str, Any], gid: str, *, agree: bool) -> Dict[str, Any]:
+    """Under the answer's lease, as things stand now: the guardian still counts, the rider is still a minor, and for an
+    agreement the account is still current. Returns the minor's account as read now; raises Refused."""
+    from core.account_memberships import principal_is_current
+    minor = await db.users.find_one({"id": row.get("minor_user_id"), "account_status": {"$ne": "deleted"}}, {"_id": 0})
+    if not minor:
+        raise Refused(410, LAPSED_WORDS, lapse="account_gone")
+    if gid not in await guardians_who_count(db, minor):
+        raise Refused(404, NOT_LISTED)
+    name = await barn_name(db, row.get("barn_id"))
+    try:
+        still_minor = await is_minor(db, minor)
+    except terms_prompt.LinkedAgeUnreadable:
+        raise Refused(503, UNREADABLE)   # nothing written: the wait stands
+    if not still_minor:   # theirs to decide now, by their own accept: the invitation stays open
+        raise Refused(409, own_decision_sentence(first_name(minor), name), lapse="no_longer_minor")
+    if agree and not principal_is_current(minor):
+        raise Refused(409, cant_join_sentence(first_name(minor), name), lapse="account_not_current")
+    return minor
+
+
 async def answer(db, guardian: Mapping[str, Any], wait_id: str, *, agree: bool, complete: Complete) -> Dict[str, Any]:
     """One guardian's answer. ``complete(db, wait, minor, guardian)`` makes the join the invitation would have made,
     and raises Refused when its invitation closed meanwhile. Raises Refused: 404 not on this guardian's list, 409
@@ -425,25 +459,25 @@ async def answer(db, guardian: Mapping[str, Any], wait_id: str, *, agree: bool, 
     live = await _live(db, row)
     if not live:
         raise Refused(410, LAPSED_WORDS)
-    minor = live[1]
-    if gid not in await guardians_who_count(db, minor):
+    if gid not in await guardians_who_count(db, live[1]):
         raise Refused(404, NOT_LISTED)
     lease = await _take_lease(db, row, gid)
     now = _now().isoformat()
     try:
+        minor = await _still_theirs_to_answer(db, row, gid, agree=agree)
         if agree:
             joined = await complete(db, row, minor, dict(guardian))
-        else:
-            # FIRST_ANSWER_SETTLES: the first decline closes it. Were it False, a decline would only take this
-            # guardian's ask off the wait, and the wait would close when no guardian who counts is left to answer.
+        else:   # the first answer settles it: a decline closes the invitation, and no later agreement reopens it
             await _close_invitation(db, row)
             joined = None
         await db[COLLECTION].update_one(
             {"id": row["id"], "status": WAITING, "answering.id": lease},
             {"$set": {"status": AGREED if agree else DECLINED, "answered_by_user_id": gid, "answered_at": now},
              "$unset": {"answering": ""}})
-    except BaseException:
+    except BaseException as stopped:
         await db[COLLECTION].update_one({"id": row["id"], "answering.id": lease}, {"$unset": {"answering": ""}})
+        if isinstance(stopped, Refused) and stopped.lapse:
+            await _lapse(db, row, stopped.lapse)
         raise
     await _clear_asks(db, row["id"])   # every guardian's ask: this one's is answered, the others' go (Gap 2)
     from core import audit

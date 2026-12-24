@@ -245,11 +245,16 @@ async def complete_for_guardian(db, wait: Dict[str, Any], minor: Dict[str, Any])
     if not row or not joins._same_link(wait, row):
         raise closed
     try:
+        # Every check the minor's own accept ran, as things stand now (the address, a verified inbox, not staff there,
+        # not a managed child's login, the record not linked meanwhile), and then the link.
         done = await _accept_row(db, row, minor, bad=HTTPException(410, joins.LAPSED_WORDS), guardian_agreed=True)
     except HTTPException as refusal:
-        detail = refusal.detail
-        raise joins.Refused(refusal.status_code,
-                            detail.get("message") if isinstance(detail, dict) else str(detail)) from refusal
+        if refusal.status_code == 410:
+            raise closed from refusal
+        # Those refusals speak to the minor; the guardian is told only that it can't go ahead now.
+        name = await joins.barn_name(db, row.get("barn_id"))
+        raise joins.Refused(409, joins.cant_join_sentence(joins.first_name(minor), name),
+                            lapse="account_changed") from refusal
     await after_link(db, done, minor, request=None)
     return {"barn_id": done["record"].get("barn_id"), "membership_id": done["membership"].get("membership_id")}
 

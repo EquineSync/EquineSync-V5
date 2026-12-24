@@ -323,7 +323,6 @@ def test_a_minor_in_their_own_workspace_waits_for_a_first_barn(client, isolated_
     db = isolated_app_database
     _, token, _ = _world(db)
     db.users.update_one({"id": RIDER}, {"$set": {"barn_id": f"acct_owner_{RIDER}", "workspace": "private"}})
-    assert joins.PRIVATE_WORKSPACE_WAITS is True
     assert _accept(client, token).status_code == 409 and len(_waits(db)) == 1
 
 
@@ -379,7 +378,6 @@ def test_a_decline_closes_the_invitation_and_a_later_agreement_doesnt_reopen_it(
     [ask] = _asks(client, headers["pat_parent"])
     r = _answer(client, headers["pat_parent"], ask["id"], "decline")
     assert r.status_code == 200 and r.json()["answer"] == "declined", r.text
-    assert joins.FIRST_ANSWER_SETTLES is True
     assert db.invites.find_one({"id": iid})["status"] == "declined" and _joined(db) == 0
     row = _barn_row(client, db, iid)
     assert row["status"] == "declined" and row["awaiting_guardian"] is False
@@ -559,3 +557,121 @@ def test_a_double_press_opens_one_wait(isolated_app_database):
     with pytest.raises(DuplicateKeyError):
         db[joins.COLLECTION].insert_one({"id": "gjw_2", **row})
     db[joins.COLLECTION].insert_one({"id": "gjw_3", **row, "status": joins.LAPSED})
+
+
+# ---------------------------------------------------------------- the agreement checks again (Care and Safety, 24 Dec)
+def _robin_changes(db, monkeypatch, case):
+    if case == "account_not_current":
+        db.users.update_one({"id": RIDER}, {"$set": {"account_status": "disabled"}})
+    elif case == "address_moved":
+        db.users.update_one({"id": RIDER}, {"$set": {"email": "robin.elsewhere@example.test"}})
+    elif case == "barn_gone":
+        db.barns.delete_one({"id": OTHER})
+    elif case == "guardian_managed":
+        from core import guardian_managed_login
+
+        async def managed(_db, user):
+            return user.get("id") == RIDER
+        monkeypatch.setenv("IDENTITY_FEATURES", "guardian_first_joins,under_13_guardian_profiles")
+        monkeypatch.setattr(guardian_managed_login, "guardian_managed", managed)
+
+
+@pytest.mark.parametrize("case", ["account_not_current", "address_moved", "barn_gone", "guardian_managed"])
+def test_an_agreement_runs_the_minors_own_checks_again_and_grants_nothing_when_one_fails(
+        client, isolated_app_database, monkeypatch, sent, case):
+    _on(monkeypatch)
+    db = isolated_app_database
+    iid, token, headers = _world(db)
+    _accept(client, token)
+    [ask] = _asks(client, headers["pat_parent"])
+    _robin_changes(db, monkeypatch, case)
+    r = _answer(client, headers["pat_parent"], ask["id"], "agree")
+    words = ("This invitation's barn no longer exists. The barn can send a new invitation." if case == "barn_gone"
+             else joins.cant_join_sentence("Robin", BARN_NAME))
+    assert (r.status_code, r.json()["detail"]) == (409, words), r.text
+    assert _joined(db) == 0 and db.invites.find_one({"id": iid})["status"] == "pending"
+    [wait] = _waits(db)
+    assert wait["status"] == "lapsed" and "answering" not in wait
+    assert wait["lapsed_reason"] == {"account_not_current": "account_not_current", "barn_gone": "barn_gone"}.get(
+        case, "account_changed")
+    assert _asked_in_app(db) == []
+
+
+@pytest.mark.parametrize("answer", ["agree", "decline"])
+def test_a_rider_no_longer_a_minor_decides_for_themselves(client, isolated_app_database, monkeypatch, sent, answer):
+    _on(monkeypatch)
+    db = isolated_app_database
+    iid, token, headers = _world(db)
+    _accept(client, token)
+    [ask] = _asks(client, headers["pat_parent"])
+    db.users.update_one({"id": RIDER}, {"$set": {"birthdate": ADULT}})
+    db.student_profiles.update_one({"id": "sp_robin"}, {"$set": {"birthdate": ADULT}})
+    r = _answer(client, headers["pat_parent"], ask["id"], answer)
+    assert (r.status_code, r.json()["detail"]) == (409, joins.own_decision_sentence("Robin", BARN_NAME)), r.text
+    assert db.invites.find_one({"id": iid})["status"] == "pending" and _joined(db) == 0   # neither granted nor closed
+    assert _waits(db)[0]["status"] == "lapsed" and _waits(db)[0]["lapsed_reason"] == "no_longer_minor"
+    assert list(db[NOTICES].find({"user_id": RIDER}, {"_id": 0})) == []                    # no "didn't go ahead"
+    mine = _accept(client, token)                                                          # Robin's own accept
+    assert mine.status_code == 200, mine.text
+    assert _joined(db) == 1
+
+
+def test_an_age_that_cant_be_read_at_the_agreement_writes_nothing(client, isolated_app_database, monkeypatch, sent):
+    _on(monkeypatch)
+    db = isolated_app_database
+    iid, token, headers = _world(db)
+    _accept(client, token)
+    [ask] = _asks(client, headers["pat_parent"])
+
+    async def unreadable(_db, _user):
+        raise terms_prompt.LinkedAgeUnreadable()
+    monkeypatch.setattr(joins, "is_minor", unreadable)
+    r = _answer(client, headers["pat_parent"], ask["id"], "agree")
+    assert (r.status_code, r.json()["detail"]) == (503, joins.UNREADABLE), r.text
+    [wait] = _waits(db)
+    assert wait["status"] == "waiting" and "answering" not in wait                    # the wait stands, free to answer
+    assert _joined(db) == 0 and db.invites.find_one({"id": iid})["status"] == "pending"
+
+
+def test_a_guardian_whose_link_ends_while_answering_is_refused(client, isolated_app_database, monkeypatch, sent):
+    _on(monkeypatch)
+    db = isolated_app_database
+    _, token, headers = _world(db)
+    _accept(client, token)
+    [ask] = _asks(client, headers["pat_parent"])
+    take = joins._take_lease
+
+    async def ends_then_takes(_db, row, gid):
+        db.guardian_links.update_one({"id": "gl_pat_parent"}, {"$set": {"status": "ended"}})
+        return await take(_db, row, gid)
+    monkeypatch.setattr(joins, "_take_lease", ends_then_takes)
+    r = _answer(client, headers["pat_parent"], ask["id"], "agree")
+    assert (r.status_code, r.json()["detail"]) == (404, joins.NOT_LISTED), r.text
+    assert _joined(db) == 0 and "answering" not in _waits(db)[0]
+
+
+def test_an_owner_records_agreement_checks_the_address_again(client, isolated_app_database, monkeypatch, sent):
+    from core import hlc_features
+    from test_owner_record_invitation import PAT, _accept as accept_owner, _invite, _token, _world as owner_world
+    monkeypatch.setenv(hlc_features.ENV_VAR, "owner_invitations,identity_authority")
+    _on(monkeypatch)
+    db = isolated_app_database
+    owner_world(db)
+    db.users.update_one({"id": PAT}, {"$set": {"birthdate": TEEN, "minor_status": "minor_13_to_17"}})
+    db.student_profiles.insert_one({"id": "sp_pat", "barn_id": "pat_home", "display_name": "Pat Owner",
+                                    "linked_user_id": PAT, "birthdate": TEEN})
+    guardian = _adult(db, "pat_parent")
+    db.guardian_links.insert_one({"id": "gl_pat", "guardian_user_id": "pat_parent", "student_profile_id": "sp_pat",
+                                  "barn_id": "pat_home", "status": "active",
+                                  "authority_scopes": ["ACCOUNT_CREATION", "COMMUNICATION"],
+                                  "created_at": "2026-09-01T00:00:00+00:00"})
+    assert accept_owner(client, _token(_invite(client))).status_code == 409
+    [ask] = _asks(client, guardian)
+    db.users.update_one({"id": PAT}, {"$set": {"email": "pat.elsewhere@example.test"}})
+    r = _answer(client, guardian, ask["id"], "agree")
+    pat = db.users.find_one({"id": PAT}, {"_id": 0})
+    assert r.status_code == 409, r.text
+    assert r.json()["detail"].startswith(f"{joins.first_name(pat)} can't join ") and "nothing was changed" in r.json()["detail"]
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
+    assert _waits(db)[0]["lapsed_reason"] == "account_changed"
+
