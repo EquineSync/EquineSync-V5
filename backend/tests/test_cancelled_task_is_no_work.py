@@ -2,10 +2,10 @@
 GET /tasks lists one only where it is shown on purpose.
 
 A task is cancelled when its template is deleted (task_engine.delete_template cancels the template's scheduled tasks),
-when a merge ends a double (core.horse_merge_run, cancel_reason merged_duplicate), and by a changed hay instruction
-(#2297). Its row stays. The Today board's grouping had no branch for "cancelled", so such a task fell through to
-"upcoming" or "later today" with Complete offered, and the pulse's work card counted it as completed. A cancelled
-feeding or dose offered as work can prompt one nobody planned.
+and when a merge ends a double (core.horse_merge_run, cancel_reason merged_duplicate). Its row stays. The Today
+board's grouping had no branch for "cancelled", so such a task fell through to "upcoming" or "later today" with
+Complete offered, and the pulse's work card counted it as completed. A cancelled feeding or dose offered as work can
+prompt one nobody planned.
 
 Now the day's read leaves a cancelled task out, as the earlier days' overdue read already did, and the pulse counts
 completed and skipped tasks as done, never a cancelled one. A skipped task reads as before.
@@ -59,13 +59,14 @@ def evening(isolated_app_database, clock):  # noqa: F811
 
 def test_today_lists_no_cancelled_task_in_any_group(client, evening):
     """Cancelled for a merge's double, a deleted template, or with no reason; due soon, late, earlier today or
-    informational: none is listed, and the counts are the groups' own."""
+    informational: none is listed or counted."""
     _, headers = evening
     body, _ = _today(client, headers)
     assert _ids(body["groups"]) == {
         "overdue_critical": [], "due_now": [], "upcoming_next_4h": ["tonight"], "later_today": ["late"],
         "completed_today": ["fed", "refused"], "informational": []}
-    assert body["counts"] == {name: len(tasks) for name, tasks in body["groups"].items()}
+    assert body["counts"] == {"overdue_critical": 0, "due_now": 0, "upcoming_next_4h": 1, "later_today": 1,
+                              "completed_today": 2, "informational": 0}
 
 
 def test_the_pulse_counts_no_cancelled_task_as_done(client, evening):
