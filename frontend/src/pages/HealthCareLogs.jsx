@@ -500,7 +500,7 @@ export default function HealthCareLogs() {
 }
 
 const Metric = ({ label, value }) => (
-  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-equine-surface/70 p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
   </div>
@@ -519,7 +519,7 @@ const LogColumn = ({ title, icon: Icon, records, emptyText, onAdd, render }) => 
     </div>
     <div className="space-y-3">
       {records.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-sm text-equine-inkMuted">
+        <div className="rounded-xl border border-dashed border-equine-hairline bg-equine-surface/45 py-8 text-center text-sm text-equine-inkMuted">
           {emptyText}
         </div>
       ) : records.map(render)}
@@ -555,7 +555,7 @@ const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary
 // FF-10-R010: the answer to a write was lost on its way back. Check again sends the same write under the same request
 // id: the server answers it as the first if it was saved, and saves it if it was not.
 const NotConfirmed = ({ onCheck, busy }) => (
-  <div role="status" className="mt-3 flex items-start gap-2 rounded-lg border border-equine-hairline bg-white p-3 text-sm text-equine-ink">
+  <div role="status" className="mt-3 flex items-start gap-2 rounded-lg border border-equine-hairline bg-equine-surface p-3 text-sm text-equine-ink">
     <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-equine-clay" aria-hidden="true" />
     <div className="min-w-0 flex-1">
       Not confirmed. The connection dropped before the answer came back, so this change may already be saved. Check again
@@ -567,7 +567,7 @@ const NotConfirmed = ({ onCheck, busy }) => (
 
 // FF-10-R010: stays on the row until the person acts on the entry again or dismisses it.
 const ChangedSinceOpened = ({ fields, onDismiss }) => (
-  <div role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-equine-hairline bg-white p-3 text-sm text-equine-ink">
+  <div role="alert" className="mt-3 flex items-start gap-2 rounded-lg border border-equine-hairline bg-equine-surface p-3 text-sm text-equine-ink">
     <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-equine-clay" aria-hidden="true" />
     <div className="min-w-0 flex-1">
       This entry was changed after you opened it, so your change was not saved.
@@ -627,7 +627,7 @@ const CorrectionReason = ({ recordId, onSubmit, onCancel, question = "Why is thi
       <label className="block text-sm text-equine-ink">
         {question}
         <input value={reason} maxLength={500} disabled={busy} onChange={(e) => setReason(e.target.value)}
-          className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
+          className="mt-1 w-full bg-equine-surface border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
       </label>
       <p className="text-sm text-equine-inkMuted">{note}</p>
       <div className="flex gap-2">

@@ -10,12 +10,14 @@ instruction is in force whether or not it is written.
 """
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 from core import care_instruction_versions as w1
 
+_log = logging.getLogger(__name__)
 OWED = "care_hay_owner_notices"
 EVENT_TYPE = "care.hay_instruction_set"
 STAFF_ROLES = {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}   # who opens /horses/:id
@@ -128,13 +130,16 @@ async def _record(db, version_id: str, *, people: List[str], written: set) -> Di
 
 
 async def settle_for_horse(db, *, barn_id: str, horse_id: str) -> None:
-    """Try again what this horse's saves still owe. A failure leaves them owed."""
+    """Try again what this horse's saves still owe. A failure leaves them owed, and is logged: a merge waits on it."""
     for row in await db[OWED].find({"barn_id": barn_id, "horse_id": horse_id, "state": "owed"},
-                                   {"_id": 0, "id": 1}).to_list(50):
+                                   {"_id": 0, "id": 1}).to_list(None):
         try:
-            await settle(db, barn_id=barn_id, version_id=row["id"])
+            settled = await settle(db, barn_id=barn_id, version_id=row["id"])
         except Exception:   # owed, and tried again at the next read
-            pass
+            _log.exception("Hay owner notice %s could not be written", row["id"])
+            continue
+        if (settled or {}).get("state") == "owed":
+            _log.warning("Hay owner notice %s is still owed after %s tries", row["id"], settled.get("tries"))
 
 
 async def told(db, *, barn_id: str, version_ids: List[str]) -> Dict[str, Dict[str, Any]]:

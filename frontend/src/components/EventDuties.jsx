@@ -3,6 +3,7 @@ import { Card } from "./Primitives";
 import EventStaffChoices from "./EventStaffChoices";
 import { words } from "./EventSectionPage";
 import { Attendance, attendanceLabel, DutyPlan, sectionName } from "./EventDutyPlan";
+import EventFamilyAttendance, { familyTermsFields, validFamilyTerms } from "./EventFamilyAttendance";
 import { distinguishLabels, eventRiders } from "../lib/eventRiderLabels";
 
 import { isRecord, isText, isTextList } from "../hooks/useWidgetRead";
@@ -18,7 +19,7 @@ export function validDuties(data, event) {
     (data.fee_terms == null || (typeof data.fee_terms.reference === "string" && Number.isInteger(data.fee_terms.version))) &&
     data.sections.every(s => typeof s.enabled === "boolean" && Array.isArray(s.items) && s.items.every(i => itemOK(i) && isText(i.evidence) &&
       (i.assignee == null || (isRecord(i.assignee) && (typeof i.assignee.rider_id === "string" || typeof i.assignee.user_id === "string")))));
-  return agreementsOK(data.my_agreements) && Array.isArray(data.my_duties) &&
+  return agreementsOK(data.my_agreements) && validFamilyTerms(data) && Array.isArray(data.my_duties) &&
     data.my_duties.every(i => itemOK(i) && typeof i.rider_id === "string" && typeof i.section === "string");
 }
 export function dutyFields(data, event) {
@@ -26,7 +27,7 @@ export function dutyFields(data, event) {
   return { event_id: data.event_id, version: data.version, attendance_rule: data.attendance_rule,
     sections: data.sections.map(({ key, title }) => ({ key, title })),
     my_duties: data.my_duties.map(({ id, rider_id, section, label, status }) => ({ id, rider_id, section, label, status })),
-    my_agreements: Object.fromEntries(Object.entries(data.my_agreements).map(([id, a]) => [id, { scope: a.scope, sections: a.sections }])) };
+    ...familyTermsFields(data) };
 }
 const itemPath = id => "/duties/items/" + encodeURIComponent(id);
 
@@ -102,11 +103,11 @@ function Duties({ data, event, write, staff = [] }) {
     <Card><h2 className="font-display text-xl">Attendance</h2><p>{attendanceLabel(data.attendance_rule)}</p>
       {manage ? <>
         {data.fee_terms && <><p>Work-fee terms · {data.fee_terms.reference} · Version {data.fee_terms.version}</p>
-          {data.attendance_rule !== "none" && <p>The rider or their family accepts the work-fee terms. Families cannot accept them on the web yet.</p>}</>}
+          {data.attendance_rule !== "none" && <p>The rider or their family accepts the work-fee terms on this page. For a child, that is their guardian. For an
+            adult rider, it is the rider or the account the barn bills for them. A rider whose guardian still agrees for
+            them waits until they have taken over their own billing.</p>}</>}
         <Attendance {...{ data, event, roster, write }} />
-      </> : <ul>{Object.entries(data.my_agreements).map(([id, a]) => <li key={id}>
-        {roster.get(id)?.label || "Rider"} · {words(a.scope)}
-        {a.sections?.length > 0 && " · " + a.sections.map(key => sectionName(data.sections, key)).join(", ")}</li>)}</ul>}
+      </> : <EventFamilyAttendance {...{ data, event, roster, write }} />}
     </Card>
     {manage && event.status !== "cancelled" && <Card>{editing ? <DutyPlan {...{ data, write }} close={() => edit(false)} /> :
       <button type="button" className="btn-secondary" onClick={() => edit(true)}>Edit duty plan</button>}</Card>}

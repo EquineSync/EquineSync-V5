@@ -53,7 +53,7 @@ function Workspace({ job }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   if (scope.locked) return <p>Care review is locked. Reopen it in your current account.</p>;
-  return <section className="my-4 rounded-lg border border-equine-cloud bg-white p-3 text-equine-ink" aria-label="Review care items">
+  return <section className="my-4 rounded-lg border border-equine-cloud bg-equine-surface p-3 text-equine-ink" aria-label="Review care items">
     <h3 className="font-semibold">Record Reported Care</h3>
     <p className="text-sm">Review each transcript passage and select its horse. A feeding report records feeding only; an observation never completes a task. Medication requires its separate qualified workflow.</p>
     <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={load}>Review care items</button>
