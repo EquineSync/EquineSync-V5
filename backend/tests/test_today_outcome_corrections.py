@@ -6,7 +6,8 @@ and another sends the correction, each against the same expected answer, so a fa
 both sides (Care and Safety review, 24 Dec 2026). ``corrected_by`` names how the record is put right: "correction",
 "own_record" (turnout, vet, farrier) or "medications" (a dose). For the last two, ``corrected_where`` is the line that
 says where the record is corrected, or that it isn't corrected here, and the route refuses with the same line (review
-8029153504 and 8029664425). Fake DB, no Mongo.
+8029153504 and 8029664425). The vet line names the Health tab only to a reader the clinical rule lets correct that vet
+record; another reader gets no line, and the route tells them that rule's words (review 8030257152). Fake DB, no Mongo.
 """
 from __future__ import annotations
 
@@ -16,7 +17,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from core import care_task_outcomes as outcomes, hlc_features
+from core import care_task_outcomes as outcomes, clinical_corrections, hlc_features
 from routes.care_task_corrections import build_router as build_corrections_router
 from task_engine import CompleteBody, TaskEngine, build_router as build_task_router
 
@@ -154,16 +155,100 @@ def test_a_task_that_keeps_its_own_record_says_where_and_is_never_offered_a_corr
     assert _line_and_refusal(_own(_seeded_db(), task_id, category=category), task_id) == line
 
 
-@pytest.mark.parametrize("outcome", ["done", "partial"])
-def test_a_vet_visit_that_made_a_vet_record_names_the_horses_health_tab(honest, monkeypatch, outcome):
+def _vet(db, user=GROOM):
+    """A vet visit recorded done as Today records one: the Task Engine writes the vet record, stamped with its
+    recorder."""
+    cid = _record(db, "task-vet", "vet-000001", "done", user=user)
+    assert [(r["linked_completion_id"], r["created_by_user_id"]) for r in db.vet_records.rows] == [(cid, user["id"])]
+    return cid
+
+
+def _vet_line(db, user, cid):
+    """The vet line Today gives this reader, and what the route tells the same reader."""
+    block = _board(db, user, "task-vet")[outcomes.RECORDED_BLOCK]
+    assert (block["can_correct"], block["corrected_by"]) == (False, "own_record")
+    r = _correct(db, user, "task-vet", cid, "skipped")
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "care_correction_not_supported"
+    return block["corrected_where"], r.json()["detail"]["message"]
+
+
+HEALTH_TAB = ("Correct the vet record on the horse's Health tab.",) * 2
+NOWHERE = ("A vet visit isn't corrected here.",) * 2
+# Who corrects a vet record on the Health tab (core/clinical_corrections.refusal): its recorder, barn management or the
+# horse's own trainer. Bella (horse-2) has no trainer, so trainer-1 may not.
+VET_ROLES = [("recorder", GROOM, True), ("another-groom", GROOM_2, False), ("barn-manager", MANAGER, True),
+             ("barn-owner", BARN_OWNER, True), ("admin", ADMIN, True), ("trainer", TRAINER, False)]
+
+
+@pytest.mark.parametrize("who,user,may", VET_ROLES, ids=[r[0] for r in VET_ROLES])
+def test_today_names_the_health_tab_only_to_whom_the_clinical_rule_lets_correct_it(honest, monkeypatch, who, user, may):
     monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
-    line = _line_and_refusal(_own(_seeded_db(), "task-vet", outcome), "task-vet")
-    assert line == "Correct the vet record on the horse's Health tab."
+    db = _db()
+    line, told = _vet_line(db, user, _vet(db))
+    if may:
+        assert (line, told) == HEALTH_TAB
+    else:   # the record can be corrected, just not by them: no line, never "isn't corrected here"
+        assert line is None
+        assert told == clinical_corrections.NOT_YOURS == (
+            "Only the person who recorded this, or the barn's owner, manager or the horse's trainer, can correct it.")
+
+
+def test_a_vet_visit_that_made_a_vet_record_names_the_horses_health_tab(honest, monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    db = _db()
+    assert _vet_line(db, MANAGER, _vet(db)) == HEALTH_TAB
+
+
+def test_a_partial_vet_visit_has_no_vet_record_while_its_task_is_open_so_is_corrected_nowhere(honest, monkeypatch):
+    # With task outcomes on, a partial keeps the task open, and the engine writes the vet record only when it closes.
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    db = _db()
+    cid = _record(db, "task-vet", "vet-000001", "partial", reason="Half done")
+    assert db.vet_records.rows == []
+    assert _board(db, MANAGER, "task-vet")["status"] == outcomes.OPEN_STATUS
+    assert _vet_line(db, MANAGER, cid) == NOWHERE
+
+
+def test_the_horses_own_trainer_is_named_the_health_tab(honest, monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    db = _db()
+    next(h for h in db.horses.rows if h["id"] == "horse-2")["trainer_id"] = TRAINER["id"]
+    assert _vet_line(db, TRAINER, _vet(db)) == HEALTH_TAB
+
+
+@pytest.mark.parametrize("state", ["entered_in_error", "duplicate", "wrong_horse"])
+def test_a_vet_record_already_marked_is_corrected_nowhere(honest, monkeypatch, state):
+    # The Health tab offers nothing on a marked record (clinical_corrections.with_can_correct), so no one is sent there.
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    db = _db()
+    cid = _vet(db)
+    db.vet_records.rows[0]["correction_state"] = state
+    for user in (MANAGER, GROOM):
+        assert _vet_line(db, user, cid) == NOWHERE
+
+
+def test_a_vet_record_whose_horse_moved_barns_is_corrected_nowhere(honest, monkeypatch):
+    # The clinical rule wants the horse at the barn that entered the record, so no one at either barn may correct it.
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    db = _db()
+    cid = _vet(db)
+    next(h for h in db.horses.rows if h["id"] == "horse-2")["barn_id"] = "barn-2"
+    assert _vet_line(db, MANAGER, cid) == NOWHERE
+
+
+def test_a_vet_visit_whose_vet_record_was_never_written_is_corrected_nowhere(honest, monkeypatch):
+    # The engine's hooks never block a completion, so a done visit can stand without its vet record.
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    db = _db()
+    cid = _vet(db)
+    db.vet_records.rows.clear()
+    assert _vet_line(db, MANAGER, cid) == NOWHERE
 
 
 def test_with_clinical_corrections_off_no_screen_corrects_the_vet_record(honest, monkeypatch):
     monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)
-    assert _line_and_refusal(_own(_seeded_db(), "task-vet"), "task-vet") == "A vet visit isn't corrected here."
+    db = _db()
+    assert _vet_line(db, MANAGER, _vet(db)) == NOWHERE
 
 
 @pytest.mark.parametrize("outcome", ["skipped", "refused", "issue"])   # Not Done is stored as "skipped"
