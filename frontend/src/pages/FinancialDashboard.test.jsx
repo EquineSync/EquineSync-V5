@@ -1,5 +1,5 @@
 import React from "react";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import FinancialDashboard from "./FinancialDashboard";
 import { useAuth } from "../context/AuthContext";
@@ -109,4 +109,95 @@ test("a dashboard original kept from an earlier edit is not called first recorde
  show();
  const line=await screen.findByTestId("finance-expense-original-pre");
  expect(line).toHaveTextContent("Corrected; before the first logged correction $27.00");expect(line).not.toHaveTextContent("first recorded");
+});
+
+// FF-37-R009 PR 2 (AC009, the lead's Q30 ruling on #1701): a held invoice withholds only its own currency's totals.
+// The report names each withheld currency and why, in words; every other currency shows its figures as before.
+const PENDING_TEXT = "$60.00 remaining, payment attempt pending, not received";
+const eurGroup = group({ currency: "EUR", issued_service_amount_cents: 0, remaining_service_amount_cents: 0, recorded_payment_cents: 0, expense_amount_cents: 1000 });
+const heldUsd = { currency: "USD", held_invoice_count: 1, pending_attempt_count: 1, reason: "USD totals are withheld: 1 invoice has a payment attempt pending, not received." };
+const pendingRow = { id: "inv-ac009", invoice_number: "INV-0009", owner_name: "Avery", status: "open", due_date: "2026-10-30", currency: "USD",
+ issued_service_amount_cents: 18000, remaining_service_amount_cents: null, recorded_payment_cents: 12000,
+ collection_hold: "Another payment or adjustment needs confirmation. Refresh this bill; do not submit another payment.",
+ projection_state: "pending_confirmation", payment_attempt: "pending", confirmed_remaining_service_amount_cents: 6000, payment_attempt_summary: PENDING_TEXT };
+const ac009 = (extra = {}) => report({ status: "review_required", review_required_count: 1, groups: [eurGroup], withheld_groups: [heldUsd], all_withheld_reason: null,
+ invoice_rows: [pendingRow], expense_rows: [{ id: "exp-eur", vendor: "Hay EU", amount_cents: 1000, currency: "EUR" }], ...extra });
+const settled = () => waitFor(() => expect(screen.queryByText("Loading Money Summary...")).not.toBeInTheDocument());
+
+test("a withheld currency is named with its reason in words while the other currency shows its figures", async () => {
+ data = ac009(); show(); await settled();
+ expect(screen.queryByText(/Totals need review/)).not.toBeInTheDocument();
+ const usd = screen.queryByTestId("finance-withheld-USD");
+ expect(usd).toHaveTextContent("USD totals are withheld: 1 invoice has a payment attempt pending, not received.");
+ expect(usd).toHaveTextContent("Totals withheld");
+ expect(screen.queryByTestId("finance-currency-USD")).not.toBeInTheDocument();
+ expect(screen.getByTestId("finance-EUR-expense_amount_cents")).toHaveTextContent("€10.00");
+ expect(screen.getByTestId("finance-EUR-remaining_service_amount_cents")).toHaveTextContent("€0.00");
+ expect(screen.getByText(/Profit or loss is unavailable/)).toBeInTheDocument();
+});
+
+test("the held row reads what remains after confirmed payments, that an attempt is pending, and that it is not received", async () => {
+ data = ac009(); show(); await settled();
+ const held = screen.getByTestId("finance-invoice-inv-ac009");
+ expect(held).toHaveTextContent(PENDING_TEXT);
+ expect(held).toHaveTextContent("Originally issued service: $180.00");
+ expect(held).not.toHaveTextContent("Needs review");
+ expect(held).not.toHaveTextContent("$120.00 remaining");
+});
+
+test("only a pending row with a whole remaining figure is labelled; any other reads Needs review, never a made-up amount", async () => {
+ data = ac009({ invoice_rows: [pendingRow, { ...pendingRow, id: "text", confirmed_remaining_service_amount_cents: "6000" }, { ...pendingRow, id: "negative", confirmed_remaining_service_amount_cents: -1 }] });
+ show(); await settled();
+ expect(screen.getByTestId("finance-invoice-inv-ac009")).toHaveTextContent(PENDING_TEXT);
+ expect(screen.getByTestId("finance-invoice-text")).toHaveTextContent("Remaining service balance: Needs review");
+ expect(screen.getByTestId("finance-invoice-negative")).toHaveTextContent("Remaining service balance: Needs review");
+ expect(screen.getAllByText(/remaining, payment attempt pending, not received/)).toHaveLength(1);
+});
+
+test("a held row that is not a payment attempt still reads Needs review", async () => {
+ data = ac009({ withheld_groups: [{ ...heldUsd, pending_attempt_count: 0, reason: "USD totals are withheld: 1 invoice needs review." }],
+  invoice_rows: [{ ...pendingRow, payment_attempt: undefined, confirmed_remaining_service_amount_cents: undefined, payment_attempt_summary: undefined }] });
+ show(); await settled();
+ expect(screen.queryByTestId("finance-withheld-USD")).toHaveTextContent("USD totals are withheld: 1 invoice needs review.");
+ expect(screen.getByTestId("finance-invoice-inv-ac009")).toHaveTextContent("Remaining service balance: Needs review");
+ expect(screen.getByTestId("finance-EUR-expense_amount_cents")).toHaveTextContent("€10.00");
+});
+
+test("one withheld currency and nothing else to show still names that currency and why", async () => {
+ data = ac009({ groups: [] }); show(); await settled();
+ expect(screen.queryByTestId("finance-withheld-USD")).toHaveTextContent(heldUsd.reason);
+ expect(screen.queryByText(/Totals need review/)).not.toBeInTheDocument();
+});
+
+test("a report that withholds every currency says why", async () => {
+ const why = "No currency totals are shown. The report reached its row limit, so it may be missing records in any currency.";
+ data = ac009({ groups: [], withheld_groups: [], all_withheld_reason: why }); show(); await settled();
+ const alert = screen.getByRole("alert");
+ expect(alert).toHaveTextContent("Totals need review");
+ expect(alert).toHaveTextContent(why);
+ expect(screen.queryByTestId("finance-withheld-USD")).not.toBeInTheDocument();
+ expect(screen.queryByTestId("finance-currency-EUR")).not.toBeInTheDocument();
+});
+
+test.each([
+ ["a partial report that names no withheld currency", () => ac009({ withheld_groups: undefined })],
+ ["a currency both shown and withheld", () => ac009({ groups: [group(), eurGroup] })],
+ ["a ready report that withholds a currency", () => ac009({ status: "ready" })],
+ ["a withheld currency with no reason in words", () => ac009({ withheld_groups: [{ ...heldUsd, reason: " " }] })],
+ ["a withheld currency that is no currency code", () => ac009({ withheld_groups: [{ ...heldUsd, currency: "usd" }] })],
+ ["a currency withheld twice", () => ac009({ withheld_groups: [heldUsd, heldUsd] })],
+ ["a reason for withholding everything beside shown figures", () => ac009({ all_withheld_reason: "No currency totals are shown." })],
+ ["a malformed shown group beside a withheld one", () => ac009({ groups: [{ ...eurGroup, expense_amount_cents: "1000" }] })],
+])("%s is not trusted and shows no figures", async (_, make) => {
+ data = make(); show(); await settled();
+ expect(screen.queryByRole("alert")).toHaveTextContent("unavailable");
+ expect(screen.queryByText("€10.00")).not.toBeInTheDocument();
+ expect(screen.queryByTestId("finance-withheld-USD")).not.toBeInTheDocument();
+});
+
+test("the withheld notice and the held row carry no low-contrast text classes", async () => {
+ data = ac009(); show(); await settled();
+ const markup = (screen.queryByTestId("finance-withheld-USD")?.outerHTML || "") + screen.getByTestId("finance-invoice-inv-ac009").outerHTML;
+ expect(markup).toContain("Totals withheld");
+ expect(markup).not.toMatch(/equine-platinum|inkSoft/);
 });
