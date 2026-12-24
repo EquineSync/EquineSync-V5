@@ -158,3 +158,31 @@ def test_a_turnout_record_keeps_its_horses_versions_too(_require_mongo):
         kept = (await db.task_completions.find_one({"task_id": "turnout"}))[FIELD]
         assert kept["horses"] == {"juniper": 2, "willow": None} and "hay" not in kept
     run(check)
+
+
+def test_an_owner_reading_a_shared_dose_never_gets_another_familys_horse_or_its_version(monkeypatch):
+    """Care and Safety review (24 Dec 2026, 8029154037): ``horses`` holds every horse on the task, other families'
+    included, so no read outside barn staff may pass it on. Every reply that carries the whole completion document is
+    behind barn_scope.require_barn_staff (complete, skip, a completion's receipt). The medications-given list is the
+    owner-side read that loads whole completion documents (core/care_dose_list.doses_for_horse), for an owner, a
+    lessee or someone who speaks for the horse; each row is built from named fields, so the field never reaches them."""
+    import json
+
+    from core import care_dose_list, care_note_release
+
+    from .test_care_owner_dose_list import PATH, _items, _world
+    from .test_owner_sees_everything import OWNER, _client
+    monkeypatch.setenv(care_dose_list.ENV, "1")
+    monkeypatch.delenv("CARE_NOTES_RELEASE_FROM", raising=False)
+    monkeypatch.delenv(care_note_release.REVIEW_ENV, raising=False)
+    db = _world("c-shared")
+    # A dose on Bella and another family's horse, given on one task: the event names both horses, and the record keeps
+    # both horses' versions, in the shape complete_task stores (the first test in this file).
+    db.task_events.rows[-1]["subject_horse_ids"] = ["h-bella", "h-other-family"]
+    db.task_completions.rows[-1][FIELD] = {"read_at": "2026-12-24T08:00:00+00:00",
+                                           "horses": {"h-bella": 2, "h-other-family": 5}}
+    row = _items(db, OWNER)["c-shared"]
+    assert row["medication"] == "Bute" and row["outcome"] == "done"   # the owner reads the dose itself
+    assert FIELD not in row
+    text = json.dumps(_client(db, OWNER).get(PATH).json())
+    assert "h-other-family" not in text and FIELD not in text
