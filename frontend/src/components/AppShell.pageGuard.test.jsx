@@ -81,7 +81,7 @@ test("the error is reported, and none of it is shown", async () => {
   expect(caught).toHaveLength(1);
   expect(caught[0]).toBeInstanceOf(Error);
   expect(logged).toHaveBeenCalledWith("The page could not be shown", caught[0]);
-  expect(screen.getByTestId("page-problem").textContent).toBe(`${WORDS}Try again`);
+  expect(screen.getByTestId("page-problem").textContent).toBe(`${WORDS}Try Again`);
 });
 
 test("another page opens from the menu, and going back draws the first page afresh", async () => {
@@ -105,16 +105,16 @@ test("a redirect to the same page clears the notice and draws the page afresh", 
   expect(mounts).toBe(2);
 });
 
-test("Try again mounts the page afresh, and it can fail and be tried again", async () => {
+test("Try Again mounts the page afresh, and it can fail and be tried again", async () => {
   show(); await settle();
   breakPage();
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
   expect(screen.getByTestId("payment-page")).toBeInTheDocument();
   expect(mounts).toBe(2);
   breakPage();
   expect(screen.getByTestId("page-problem")).toBeInTheDocument();
   mockAnswer = "Your card was declined.";
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
   breakPage();
   expect(screen.getByText("Your card was declined.")).toBeInTheDocument();
   expect(screen.queryByTestId("page-problem")).not.toBeInTheDocument();
