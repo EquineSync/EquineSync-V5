@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import bcrypt
+import pytest
 
 from test_ff14_r002_allowance_counting import ON, _book_group_lessons, ctx, ok  # noqa: F401  (ctx is that file's fixture)
 
@@ -249,9 +250,62 @@ def test_credits_spent_before_uses_were_listed_are_one_line_so_the_list_still_ad
 def test_a_package_list_with_more_uses_than_credits_spent_is_not_shown(monkeypatch):
     from core import own_lessons
     monkeypatch.setenv("TRAINING_FEATURES", ON + ",packages")
-    row = {"id": "p", "rider_id": "r", "lesson_credits_total": 4, "lesson_credits_remaining": 4, "package_name": "Four",
+    row = {"id": "p", "rider_id": "r", "status": "active", "lesson_credits_total": 4, "lesson_credits_remaining": 4,
+           "package_name": "Four",
            "lesson_credit_events": [{"lesson_id": "l", "completed_at": "2026-03-02T17:00:00+00:00", "restored": False}]}
     assert own_lessons._package_uses({"id": "u"}, row)["uses"] is None  # the screen says the list couldn't be loaded
+
+
+class _NoLessons:
+    """The purchase lists read each use's lesson start; these rows' lessons are not stored."""
+    class lessons:
+        @staticmethod
+        def find(*_args, **_kwargs):
+            class Cursor:
+                async def to_list(self, length=None):
+                    return []
+            return Cursor()
+
+
+def _used(lesson, returned=False):
+    return {"lesson_id": lesson, "completed_at": "2026-03-02T17:00:00+00:00", "restored": returned}
+
+
+@pytest.mark.parametrize("counts", [
+    pytest.param({"lesson_credits_remaining": 7, "lesson_credit_events": [_used("l-1")]}, id="spent_before_listing"),
+    pytest.param({"status": "depleted", "lesson_credits_remaining": 0,
+                  "lesson_credit_events": [_used("l-1"), _used("l-2", returned=True)]}, id="depleted"),
+    pytest.param({"status": "refunded", "lesson_credits_remaining": 0, "refunded_credits": 6,
+                  "lesson_credit_events": [_used("l-1")]}, id="refunded"),
+    pytest.param({"lesson_credits_remaining": 2, "forfeited_credits": 3, "refund_due_credits": 1},
+                 id="taken_out_at_expiry"),
+    pytest.param({"lesson_credits_remaining": None}, id="credits_left_unreadable"),
+    pytest.param({"status": "pending", "lesson_credits_remaining": 0}, id="pending"),
+    pytest.param({"lesson_credits_remaining": 10, "lesson_credit_events": [_used("l-1")]}, id="more_uses_than_spent"),
+])
+def test_my_lessons_counts_unlisted_credits_as_the_purchase_lists_do(monkeypatch, counts):
+    """One rule for every list of a purchase's uses (FF-14-R007 (a)): My Lessons and the purchase lists agree on
+    whether the list is shown and on the credits spent with no use listed."""
+    from core import own_lessons, package_credit_history as history
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",packages")
+    row = {"id": "p", "rider_id": "r", "barn_id": "b", "status": "active", "lesson_credits_total": 10,
+           "package_name": "Ten", **counts}
+    mine = own_lessons._package_uses({"id": "u"}, row)
+    theirs, = asyncio.run(history.with_credit_uses(_NoLessons, [dict(row)]))
+    assert (mine.get("uses") is None, mine.get("unlisted_credits")) == (
+        theirs.get("credit_uses") is None, theirs.get("unlisted_credits"))
+
+
+def test_a_pending_purchase_has_no_credits_spent_on_either_list(monkeypatch):
+    """A purchase is stored with no credits while its payment is pending; it has spent none."""
+    from core import own_lessons, package_credit_history as history
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",packages")
+    row = {"id": "p", "rider_id": "r", "barn_id": "b", "status": "pending", "lesson_credits_total": 10,
+           "lesson_credits_remaining": 0, "package_name": "Ten"}
+    mine = own_lessons._package_uses({"id": "u"}, row)
+    theirs, = asyncio.run(history.with_credit_uses(_NoLessons, [dict(row)]))
+    assert (mine.get("uses"), mine.get("unlisted_credits")) == ([], None)
+    assert (theirs.get("credit_uses"), theirs.get("unlisted_credits")) == ([], None)
 
 
 def test_a_credit_forfeited_after_the_credits_expired_is_listed_as_forfeited(ctx, monkeypatch):
