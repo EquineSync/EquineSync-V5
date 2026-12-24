@@ -158,7 +158,8 @@ export default function TrainingPrograms() {
     }
   }
 
-  if (locked) return <p role="alert">You do not have access to training programs.</p>;
+  // The signed-in person or barn changed under the page (hooks/useOperationalRecovery): nothing more is read or sent.
+  if (locked) return <p role="status">Training programs are locked. Reopen this page after signing in.</p>;
   const creating = editing && !editing.program;
   return (
     <div className="mx-auto max-w-4xl space-y-6 px-4 py-8 sm:px-6">

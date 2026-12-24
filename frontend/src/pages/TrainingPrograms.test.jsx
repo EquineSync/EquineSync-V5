@@ -301,6 +301,18 @@ test.each([
   await waitFor(() => expect(screen.queryByText(words)).not.toBeInTheDocument());
 });
 
+test("when the signed-in person changes under the page it locks, and nothing more is sent", async () => {
+  mockUser = PEOPLE.trainer;
+  serve({ items: [responses.create] });
+  const { rerender } = render(<MemoryRouter><TrainingPrograms /></MemoryRouter>);
+  await screen.findByRole("heading", { name: responses.create.terms.name });
+  mockUser = { ...PEOPLE.trainer, id: "someone-else" };
+  rerender(<MemoryRouter><TrainingPrograms /></MemoryRouter>);
+  expect(await screen.findByText("Training programs are locked. Reopen this page after signing in.")).toBeInTheDocument();
+  expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 test.each([
   ["refused (403)", answer(responses.refused.status, responses.refused.detail), "You do not have access to training programs."],
   ["off (404)", answer(responses.off.status, responses.off.detail), "Training programs are unavailable."],
