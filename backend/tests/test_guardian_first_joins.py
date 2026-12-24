@@ -166,6 +166,21 @@ def _barn_row(client, db, iid):
     return row
 
 
+def _owner_token(client, sent):
+    """The owner invitation's token, from the link in the email it sent: what the invitee opens."""
+    import re
+    r = client.post("/api/owners/own_rec/invitations", headers=_owner_admin())
+    assert r.status_code == 200, r.text
+    [token] = {m for mail in sent.seen for m in re.findall(r"/owner-invitation\?token=([A-Za-z0-9_\-]+)",
+                                                           f"{mail['text']} {mail['html']}")}
+    return token
+
+
+def _owner_admin():
+    from test_owner_record_invitation import _admin
+    return _admin()
+
+
 def _asked_in_app(db):
     return list(db[NOTICES].find({"event_type": "guardian_join_ask"}, {"_id": 0}))
 
@@ -220,7 +235,9 @@ def test_a_minors_accept_waits_and_the_barn_sees_only_that(client, isolated_app_
     assert verify.status_code == 200 and verify.json()["awaiting_guardian"] is True
     row = _barn_row(client, db, iid)
     assert row["status"] == "pending" and row["awaiting_guardian"] is True
-    assert "pat_parent" not in str(row) and "sp_robin" not in str(row)
+    others = {k: v for k, v in row.items() if k != "email"}   # the address the barn typed holds Robin's id
+    assert "pat_parent" not in str(row) and wait["id"] not in str(row) and "sp_robin" not in str(others)
+    assert [k for k in row if "guardian" in k] == ["awaiting_guardian"]
     # The guardian is asked once, in the app and by email; nothing goes to Robin.
     [notice] = _asked_in_app(db)
     assert (notice["user_id"], notice["title"], notice["summary"]) == (
@@ -477,7 +494,7 @@ def test_a_link_sent_again_starts_a_new_wait(client, isolated_app_database, monk
 
 def test_an_owner_records_invitation_waits_too(client, isolated_app_database, monkeypatch, sent):
     from core import hlc_features
-    from test_owner_record_invitation import PAT, _accept as accept_owner, _admin, _invite, _token, _world as owner_world
+    from test_owner_record_invitation import PAT, _accept as accept_owner, _admin, _world as owner_world
     monkeypatch.setenv(hlc_features.ENV_VAR, "owner_invitations,identity_authority")
     _on(monkeypatch)
     db = isolated_app_database
@@ -490,7 +507,7 @@ def test_an_owner_records_invitation_waits_too(client, isolated_app_database, mo
                                   "barn_id": "pat_home", "status": "active",
                                   "authority_scopes": ["ACCOUNT_CREATION", "COMMUNICATION"],
                                   "created_at": "2026-09-01T00:00:00+00:00"})
-    token = _token(_invite(client))
+    token = _owner_token(client, sent)
     sent.seen.clear()
     r = accept_owner(client, token)
     assert r.status_code == 409, r.text
@@ -510,7 +527,7 @@ def test_an_owner_records_invitation_waits_too(client, isolated_app_database, mo
 
 def test_an_owner_records_decline_is_shown_to_the_barn_without_who(client, isolated_app_database, monkeypatch, sent):
     from core import hlc_features
-    from test_owner_record_invitation import PAT, _accept as accept_owner, _admin, _invite, _token, _world as owner_world
+    from test_owner_record_invitation import PAT, _accept as accept_owner, _admin, _world as owner_world
     monkeypatch.setenv(hlc_features.ENV_VAR, "owner_invitations,identity_authority")
     _on(monkeypatch)
     db = isolated_app_database
@@ -522,7 +539,7 @@ def test_an_owner_records_decline_is_shown_to_the_barn_without_who(client, isola
     db.guardian_links.insert_one({"id": "gl_pat", "guardian_user_id": "pat_parent", "student_profile_id": "sp_pat",
                                   "barn_id": "pat_home", "status": "active",
                                   "authority_scopes": ["ACCOUNT_CREATION"], "created_at": "2026-09-01T00:00:00+00:00"})
-    accept_owner(client, _token(_invite(client)))
+    accept_owner(client, _owner_token(client, sent))
     [ask] = _asks(client, guardian)
     assert _answer(client, guardian, ask["id"], "decline").status_code == 200
     link = client.get("/api/owners/own_rec/link", headers=_admin()).json()
@@ -661,7 +678,7 @@ def test_a_guardian_whose_link_ends_while_answering_is_refused(client, isolated_
 
 def test_an_owner_records_agreement_checks_the_address_again(client, isolated_app_database, monkeypatch, sent):
     from core import hlc_features
-    from test_owner_record_invitation import PAT, _accept as accept_owner, _invite, _token, _world as owner_world
+    from test_owner_record_invitation import PAT, _accept as accept_owner, _world as owner_world
     monkeypatch.setenv(hlc_features.ENV_VAR, "owner_invitations,identity_authority")
     _on(monkeypatch)
     db = isolated_app_database
@@ -674,7 +691,7 @@ def test_an_owner_records_agreement_checks_the_address_again(client, isolated_ap
                                   "barn_id": "pat_home", "status": "active",
                                   "authority_scopes": ["ACCOUNT_CREATION", "COMMUNICATION"],
                                   "created_at": "2026-09-01T00:00:00+00:00"})
-    assert accept_owner(client, _token(_invite(client))).status_code == 409
+    assert accept_owner(client, _owner_token(client, sent)).status_code == 409
     [ask] = _asks(client, guardian)
     db.users.update_one({"id": PAT}, {"$set": {"email": "pat.elsewhere@example.test"}})
     r = _answer(client, guardian, ask["id"], "agree")
