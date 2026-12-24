@@ -29,7 +29,9 @@ inflate the attempt counter beyond the actual mailer calls. Status values:
                  copies answered dev_logged); key was pulled, no retry (FF-29-R007 PR 2)
 
 Rows written before FF-29-R007 PR 2 stay as written (no backfill): a dev_logged or sandbox
-answer was then recorded as `sent`, and such a row is told apart only by its missing `message_id`.
+answer was then recorded as `sent`. Such a row has no `message_id`, but a missing id does not prove
+it: a row whose guardian copy really went while the minor's own copy answered dev_logged was also
+written `sent` without one.
 
 Strict guardrails
 -----------------
