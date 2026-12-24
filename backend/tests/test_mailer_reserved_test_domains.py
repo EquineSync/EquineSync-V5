@@ -144,3 +144,60 @@ def test_with_the_policy_off_a_send_written_under_it_still_reads_saved(monkeypat
            "sends": [{**s, invite_holds.MARKER: True} for s in SENDS]}
     out = invite_holds.public_invite(row)
     assert [s["status"] for s in out["sends"]] == ["saved", "saved", "error", "saved", "saved"]
+
+
+# FF-29-R007 PR 1: mailer.send renders its template inside a try. A template that fails to render is answered as a
+# definite failure, "error" with reason "render_failed", and nothing is handed to the provider. On main it raised before
+# the send's own try: the invoice notice then read an unknown outcome, and the invite routes answered 500.
+RENDER_FAILED = {"status": "error", "reason": "render_failed", "error": "template render failed", "dev": False}
+
+
+def _break_template(monkeypatch, name):
+    """``name`` fails to render as a stray brace in its markup would (str.format_map raises ValueError). Every other
+    template, the layouts included, is read as stored."""
+    real = mailer._load_template
+    monkeypatch.setattr(mailer, "_load_template", lambda n: "<style>p { color: red }</style>" if n == name else real(n))
+
+
+def _answered(**kwargs):
+    """mailer.send's answer, or the name of what it raised instead, so that a raise fails the assertion, not the call."""
+    try:
+        return asyncio.run(mailer.send("Pat.Private@stable.example.org", "Subject line", **kwargs))
+    except Exception as raised:  # noqa: BLE001 - reported by the assertion that reads it
+        return {"raised": type(raised).__name__}
+
+
+@pytest.mark.parametrize("template,kwargs", [
+    ("barn_invoice_notice", {"preserve_ambiguity": True}),   # the invoice notice
+    ("onboarding_invite", {"preserve_ambiguity": True}),     # invitations, reminders and guardian invitations
+    ("provider_invoice_notice", {}),                         # a caller that keeps today's answers
+    ("password_reset", {"base": "_base_auth"}),              # a link mail
+])
+def test_a_template_that_fails_to_render_is_answered_render_failed_and_reaches_no_provider(provider, monkeypatch,
+                                                                                         template, kwargs):
+    _break_template(monkeypatch, template)
+    assert _answered(template=template, variables={"full_name": "Pat Private"}, **kwargs) == RENDER_FAILED
+    assert provider == []
+
+
+def test_a_broken_layout_is_a_render_failure_too(provider, monkeypatch):
+    _break_template(monkeypatch, "_base")
+    assert _answered(template="onboarding_invite", variables={}, preserve_ambiguity=True) == RENDER_FAILED
+    assert provider == []
+
+
+def test_without_a_mail_key_a_template_that_fails_to_render_still_reads_render_failed(monkeypatch):
+    # The message could not be built, so it reads as a failure, not as "not configured" (dev_logged).
+    monkeypatch.setenv("RESEND_API_KEY", "")
+    _break_template(monkeypatch, "onboarding_invite")
+    assert _answered(template="onboarding_invite", variables={}, preserve_ambiguity=True) == RENDER_FAILED
+
+
+def test_the_render_failure_log_names_the_template_and_error_type_never_the_address_or_a_value(provider, monkeypatch,
+                                                                                               caplog):
+    _break_template(monkeypatch, "barn_invoice_notice")
+    with caplog.at_level(logging.INFO, logger="equinesync.mailer"):
+        _answered(template="barn_invoice_notice", variables={"owner_name": "Pat Private"}, preserve_ambiguity=True)
+    assert ("[mailer] not handed to the provider: template render failed template=barn_invoice_notice "
+            "error_type=ValueError") in caplog.text
+    assert "pat" not in caplog.text.lower() and "stable" not in caplog.text and "Subject line" not in caplog.text
