@@ -18,7 +18,8 @@ import Lessons from "./Lessons";
 const lateCancel = { id: "l3", rider_id: "r1", rider_name: "Riley", horse_id: "h1", horse_name: "Comet",
   start_time: "2026-10-01T10:00:00", status: "cancelled", cancelled: true, cancel_late: true, attendance: "late_cancel",
   completion_state: { delivery: "not_recorded", allocation: "not_used" } };
-const held = { ...lateCancel, package_allocation_state: "held", package_allocation_reason: "late_cancel_review" };
+// No allocation state: a "held" state reads elsewhere as a use still to be resolved (core/package_late_cancel).
+const held = { ...lateCancel, package_allocation_state: null, package_allocation_reason: "late_cancel_review" };
 const SENTENCE = "No package credit was used for this late cancel: the package needed review when the lesson was cancelled.";
 
 function mockLoads(lessons) {
@@ -42,6 +43,7 @@ test.each([
   ["a late cancel that used a credit", { ...lateCancel, package_allocation_state: "late_cancel",
     completion_state: { delivery: "not_recorded", allocation: "used_by_late_cancel" } }],
   ["a lesson held for another reason", { ...held, package_allocation_reason: "completion_review" }],
+  ["a lesson whose package use is still held", { ...held, package_allocation_state: "held" }],
   ["a late cancel with nothing recorded", lateCancel],
 ])("FF-14-R007-b %s says nothing about review", async (_name, lesson) => {
   useAuth.mockReturnValue({ user: { role: "trainer" } });

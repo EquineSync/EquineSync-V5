@@ -272,7 +272,7 @@ function LessonsWorkspace() {
                     {" · Agreement "}{use.agreement_id}, version {use.version}
                   </li>)}
                 </ul>}
-                {isTrainer && l.package_allocation_state === "held" && l.package_allocation_reason === "late_cancel_review" &&
+                {isTrainer && !l.package_allocation_state && l.package_allocation_reason === "late_cancel_review" &&
                   <p className="text-sm text-equine-inkMuted basis-full" data-testid={`lesson-late-cancel-no-credit-${l.id}`}>
                     No package credit was used for this late cancel: the package needed review when the lesson was cancelled.</p>}
                 {underStop && <StatusPill tone="critical" data-testid={`lesson-safety-stop-badge-${l.id}`}>safety stop</StatusPill>}

@@ -2,8 +2,10 @@
 
 A late cancel uses what the completed lesson would have used. An agreement's unit comes first (FF-14-R002, GP5b). With
 no unit, the rider's package credit is used: the same purchase completion would pick (``purchase_for``), under the same
-checks. The cancel itself is never refused for the credit. A purchase or lesson that needs review marks the lesson
-``held`` for the trainer, and nothing moves.
+checks. The cancel itself is never refused for the credit. While the purchase or lesson needs review, the late cancel
+uses no credit, then or later: the lesson keeps no allocation state, only the reason ``late_cancel_review`` for the
+trainer's sentence, and nothing moves. (A ``held`` state would read as a use still to be resolved: an invoice draft
+flags it as unresolved and an undo refuses it.)
 
 The credit is a ``lesson_credit_events`` entry like a completion's, with ``kind: "late_cancel"``. Its ``completed_at`` is
 the moment the credit was used, which is the cancel's time: every reader of the events requires one
@@ -27,8 +29,9 @@ from fastapi import HTTPException
 from core.tenancy import barn_filter
 
 KIND = "late_cancel"
-USED, RETURNED, HELD = "late_cancel", "returned", "held"
-HELD_FIELDS = {"package_allocation_state": HELD, "package_allocation_reason": "late_cancel_review"}
+USED, RETURNED = "late_cancel", "returned"
+REVIEW_REASON = "late_cancel_review"
+NO_CREDIT_FIELDS = {"package_allocation_state": None, "package_allocation_reason": REVIEW_REASON}
 
 
 def on() -> bool:
@@ -43,7 +46,8 @@ def counts(lesson: Dict[str, Any]) -> bool:
 
 
 async def use_credit(db, user, lesson: Dict[str, Any], decision, at: str, session) -> Dict[str, Any]:
-    """The lesson fields for a late cancel that no unit covers: a credit used, ``held``, or nothing (no package)."""
+    """The lesson fields for a late cancel that no unit covers: a credit used, none (the package needs review), or
+    nothing (no package)."""
     from core import lesson_allowance as allowance, lesson_coverage_safety as coverage
     if not counts(lesson) or not allowance.package_used(decision):
         return {}
@@ -52,7 +56,7 @@ async def use_credit(db, user, lesson: Dict[str, Any], decision, at: str, sessio
         return {}
     if (decision.state == "review" or not coverage.protocol_ready() or coverage.package_hold(purchase)
             or await coverage.needs_review(db, user, lesson, session, decision=decision)):
-        return dict(HELD_FIELDS)
+        return dict(NO_CREDIT_FIELDS)
     event_id = f"{lesson['id']}:{KIND}:{uuid.uuid4().hex}"
     remaining = int(purchase.get("lesson_credits_remaining") or 0) - 1
     events = list(purchase.get("lesson_credit_events") or [])
@@ -67,7 +71,7 @@ async def use_credit(db, user, lesson: Dict[str, Any], decision, at: str, sessio
         "lesson_credit_events": purchase["lesson_credit_events"] if "lesson_credit_events" in purchase else {"$exists": False}}),
         {"$set": updates}, session=session)
     if changed.matched_count != 1:
-        return dict(HELD_FIELDS)
+        return dict(NO_CREDIT_FIELDS)
     return {"package_credit_purchase_id": purchase["id"], "package_credit_event_id": event_id,
             "package_allocation_state": USED, "lesson_credits_remaining": remaining}
 

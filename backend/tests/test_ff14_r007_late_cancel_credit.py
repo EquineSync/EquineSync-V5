@@ -29,6 +29,29 @@ def give_back(c, lesson, request_id=None, reason="Family emergency", role="train
                   {"request_id": request_id or "return-" + uuid4().hex, "reason": reason}, role=role)
 
 
+def billing_flags(row):
+    """What an invoice draft (core/ai_invoice_drafts) reads for a stored lesson, run on that module's own test harness.
+    The row is moved into the harness's payer, horse and period; its package fields stay as stored."""
+    import asyncio
+
+    import test_ai_invoice_draft_bridge as harness  # the module, so its tests aren't collected here again
+    from core import ai_invoice_drafts
+
+    case = harness.BridgeTests("test_recorded_package_use_and_partial_month_remain_unresolved")
+    lesson = {**row, "id": "late-cancel", "barn_id": "barn", "horse_id": "horse", "rider_id": None,
+              "student_profile_id": None, "start_time": "2026-10-05T12:00:00Z"}
+
+    async def read():
+        await case.asyncSetUp()
+        try:
+            case.db.lessons.rows = [lesson]
+            scope = ai_invoice_drafts.Scope(**case.scope).model_dump()
+            return (await case.bridge.evidence(case.user, scope, "lesson", "late-cancel"))["flags"]
+        finally:
+            await case.asyncTearDown()
+    return asyncio.run(read())
+
+
 def family_row(c, lesson):
     rows = [row for row in ok(c.call("GET", "/my-lessons", role="rider"))["lessons"] if row["id"] == lesson]
     assert len(rows) == 1, rows
@@ -124,7 +147,10 @@ def _agreement_undecided(c, package):
 
 
 @pytest.mark.parametrize("why", [_refund_claimed, _agreement_undecided], ids=["refund_claimed", "agreement_undecided"])
-def test_a_package_under_review_holds_the_credit_and_the_cancel_still_stands(on, why):
+def test_a_late_cancel_while_the_package_needs_review_uses_no_credit_and_the_cancel_still_stands(on, why):
+    """No credit is used, then or later: the lesson keeps no allocation state, only the reason for the trainer's
+    sentence. So nothing reads it as a use still to be resolved: an invoice draft doesn't flag it, and the undo answers
+    as for any cancelled lesson."""
     c = on
     package = c.package(credits=2)
     why(c, package)
@@ -133,11 +159,17 @@ def test_a_package_under_review_holds_the_credit_and_the_cancel_still_stands(on,
     assert ok(_family_cancel(c, late))["late"] is True
     stored = c.stored(late)
     assert stored["cancelled"] is True and stored["attendance"] == "late_cancel"
-    assert (stored["package_allocation_state"], stored["package_allocation_reason"]) == ("held", "late_cancel_review")
+    assert (stored["package_allocation_state"], stored["package_allocation_reason"]) == (None, "late_cancel_review")
     assert not stored.get("package_credit_event_id") and purchase(c, package) == before
     assert refused(give_back(c, late), "lesson_allowance_not_returnable")["message"] == (
         "Nothing to return. Only a lesson cancelled late, with an allowance unit or a package credit used, "
         "can have it returned here.")
+    flags = billing_flags(stored)
+    assert not {"included_service", "included_service_unresolved"} & set(flags), flags
+    assert "included_service_unresolved" in billing_flags({**stored, "package_allocation_state": "held"})  # the control
+    undo = c.call("POST", f"/lessons/{late}/reopen", {"reason": "Marked on the wrong lesson"})
+    assert undo.status_code == 409 and "Lesson is not marked complete" in undo.text and "review" not in undo.text, undo.text
+    assert purchase(c, package) == before
 
 
 def test_a_late_cancel_credit_returned_after_expiry_follows_the_terms_and_says_why(on, monkeypatch):
@@ -259,7 +291,7 @@ def test_the_trainers_list_says_which_late_cancel_used_a_credit(on):
     assert listed_state(c, held) == {"delivery": "not_recorded", "allocation": "not_used"}
     assert purchase(c, package) == before
     row = {r["id"]: r for r in ok(c.call("GET", "/lessons"))}[held]
-    assert (row["package_allocation_state"], row["package_allocation_reason"]) == ("held", "late_cancel_review")
+    assert (row["package_allocation_state"], row["package_allocation_reason"]) == (None, "late_cancel_review")
 
 
 def test_undoing_a_completion_never_gives_back_a_credit_a_late_cancel_used(on):
