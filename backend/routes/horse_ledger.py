@@ -672,8 +672,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             ).sort("date", -1).limit(20)
         ], keep_barn=horse.get("barn_id"))
         if owner_view:   # this horse is the reader's to read here, wherever it is now; a visit's others are checked
-            mine = await shared_visit_records.own_horses(db, user, horse.get("barn_id")) | {horse["id"]}
-            vet_records = shared_visit_records.for_readers(vet_records, mine, shared_visit_records.VET)
+            mine = await shared_visit_records.own_horses_on(db, user, vet_records, horse.get("barn_id"))
+            vet_records = shared_visit_records.for_readers(vet_records, mine | {horse["id"]}, shared_visit_records.VET,
+                                                           prefer=horse["id"])
         injuries = without_author([
             i async for i in db.injuries.find(
                 {**here, "status": {"$ne": "resolved"}},
@@ -3299,8 +3300,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         vet_records = await db.vet_records.find(here if staff else shared_visit_records.listing_every_horse(here),
                                                 {"_id": 0}).sort("date", -1).to_list(20)
         if not staff:
-            mine = await shared_visit_records.own_horses(db, user, horse.get("barn_id")) | {horse["id"]}
-            vet_records = shared_visit_records.for_readers(vet_records, mine, shared_visit_records.VET)
+            mine = await shared_visit_records.own_horses_on(db, user, vet_records, horse.get("barn_id"))
+            vet_records = shared_visit_records.for_readers(vet_records, mine | {horse["id"]}, shared_visit_records.VET,
+                                                           prefer=horse["id"])
         injuries = await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50)
         # 14d: the owner reads who recorded each entry, including at a barn the horse has left. Only the owner side: a
         # manager's preview of this page is the current barn's staff, and a lessee isn't the owner.

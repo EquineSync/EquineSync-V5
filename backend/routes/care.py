@@ -245,14 +245,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if barn_scope.is_barn_staff(user):
             return await list_collection(collection, query, sort_field="date")
         rows = await list_collection(collection, shared_visit_records.listing_every_horse(query), sort_field="date")
-        return shared_visit_records.for_readers(rows, await shared_visit_records.own_horses(db, user), collection)
+        mine = await shared_visit_records.own_horses_on(db, user, rows)
+        return shared_visit_records.for_readers(rows, mine, collection)
 
     async def _provider_visits(user, collection: str, horse_id: Optional[str]) -> List[Dict[str, Any]]:
-        """G-082: a provider reads such a visit the same way, by the horses their grants name."""
+        """G-082: a provider reads such a visit the same way, by the horses their grants cover at its barn."""
         grants = await provider_grants(db, user)
         query = shared_visit_records.listing_every_horse(await _provider_care_scope(user, horse_id, grants))
         rows = await list_collection(collection, query, sort_field="date")
-        return shared_visit_records.for_readers(rows, shared_visit_records.granted_horses(grants), collection)
+        return shared_visit_records.for_providers(rows, grants, collection)
 
     def _reject_provider_care_write(user) -> None:
         if is_provider_user(user):

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 from datetime import datetime, timezone
 
 import pytest
@@ -296,3 +297,144 @@ def test_a_correction_request_on_a_visit_for_her_horse_alone_is_read_as_before(m
     with pytest.raises(HTTPException) as refused:
         _ask(monkeypatch, _world(vet=alone), {"cost": 450.0})
     assert refused.value.status_code == 422
+
+
+# ---------------- from the independent review of #2256 ----------------
+
+FARRIER = {"id": "prov-farrier", "role": "farrier", "barn_id": "barn-1", "email": "farrier@x.test", "full_name": "Fay"}
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_a_farrier_granted_one_horse_reads_the_shared_farrier_visit_held(first):
+    """The provider's /farrier-history carried the whole visit's trim notes and cost on the first horse's grant."""
+    db = _world(first)
+    db.users.rows.append(dict(FARRIER))
+    db.horse_provider_assignments.rows.append({"id": "hpa-farrier", "horse_id": "h-bella", "barn_id": "barn-1",
+                                               "category": "farrier", "provider_user_id": FARRIER["id"],
+                                               "status": "active"})
+    row = _one(_get(_care(db, FARRIER), "/api/farrier-history"), "fh-shared")
+    _held(row, note_field="trim_notes", title=None)
+
+
+def test_a_record_for_another_familys_horse_alone_still_lists_nowhere_for_her():
+    """Widening the listing adds only the reader's own horses on a record: Willow's own visits stay Wren's."""
+    db = _world()
+    db.vet_records.rows += [_vet("h-willow", id="vr-willow", horse_ids=["h-willow"]),
+                            {**_vet("h-willow", id="vr-willow-legacy"), "horse_ids": None}]
+    ids = [r["id"] for r in _get(_care(db, OWNER), "/api/vet-records")]
+    assert "vr-willow" not in ids and "vr-willow-legacy" not in ids and "vr-shared" in ids
+
+
+def test_a_provider_granted_the_other_horse_at_another_barn_only_reads_the_visit_held():
+    """A grant covers its horse at its own barn: one for Willow at another barn does not let the provider read a
+    barn-1 visit for Willow and Bella whole."""
+    db = _vet_granted_bella(_world())
+    db.horse_provider_assignments.rows.append({"id": "hpa-vet-2", "horse_id": "h-willow", "barn_id": "barn-2",
+                                               "category": "vet", "provider_user_id": VET["id"], "status": "active"})
+    _held(_one(_get(_care(db, VET), "/api/vet-records"), "vr-shared"))
+
+
+def _willow_moved_to_another_barn_and_hers(db):
+    willow = next(h for h in db.horses.rows if h["id"] == "h-willow")
+    willow.update(barn_id="barn-2", primary_owner_id=OWNER["id"])
+    return db
+
+
+def test_an_owner_of_every_horse_on_the_visit_reads_it_whole_after_one_has_moved_barns():
+    """Her own-horse list reads one barn, so Willow at barn-2 read as another family's: the visit was held."""
+    db = _willow_moved_to_another_barn_and_hers(_world())
+    assert _one(_get(_care(db, OWNER), "/api/vet-records"), "vr-shared") == _vet()
+    health = _get(ledger_client(db, OWNER), "/api/horse-ledger/h-bella")["health"]
+    assert _one(health["vet_records_recent"], "vr-shared")["cost"] == 450.0
+
+
+def test_the_owner_ledger_names_the_horse_read_when_she_owns_two_horses_on_the_visit():
+    """Willow (Wren's) first, then Hazel and Bella (both Olive's): Bella's ledger names Bella, not Hazel."""
+    db = _world(vet=_vet(horse_ids=["h-willow", "h-hazel", "h-bella"]))
+    db.horses.rows.append({"id": "h-hazel", "barn_id": "barn-1", "name": "Hazel", "primary_owner_id": OWNER["id"]})
+    health = _get(ledger_client(db, OWNER), "/api/horse-ledger/h-bella")["health"]
+    row = _one(health["vet_records_recent"], "vr-shared")
+    assert row["horse_id"] == "h-bella" and row["horse_ids"] == ["h-hazel", "h-bella"] and row["cost"] is None
+
+
+def test_a_correction_request_on_her_horses_own_visit_is_read_whole_where_her_own_horse_list_leaves_it_out(monkeypatch):
+    """A requester who may ask about the horse (a guardian, say) may not be on its own-horse list. The horse asked
+    about is theirs to ask about, so a visit for it alone is read whole: a request equal to it asks nothing."""
+    from fastapi import HTTPException
+    from core import shared_visit_records as svr
+
+    async def none_of_them(*_a, **_k):
+        return set()
+
+    monkeypatch.setattr(svr, "own_horses", none_of_them)
+    with pytest.raises(HTTPException) as refused:
+        _ask(monkeypatch, _world(vet=_vet("h-bella", horse_ids=["h-bella"])), {"cost": 450.0})
+    assert refused.value.status_code == 422
+
+
+@pytest.mark.parametrize("first", ["horse-2", "horse-1"])
+def test_the_provider_care_export_carries_the_shared_visit_untitled_under_the_granted_horse(monkeypatch, first):
+    """The export read the same grants as the operating center without the hold: the whole visit's title, under the
+    first horse only."""
+    from report_cursor_fixture import install
+    from test_service_provider_advanced_reporting import _capture_audit, _center_client, _premium_db, _premium_user
+    from test_service_provider_premium_readiness import _Cursor
+
+    install(monkeypatch, _Cursor)   # the report's cursor calls, as test_service_provider_advanced_reporting does
+    _capture_audit(monkeypatch)
+    db = _premium_db()
+    db.vet_records.rows.append({"id": "vr-shared", "barn_id": "barn-1", "horse_id": first,
+                                "horse_ids": [first, "horse-1" if first == "horse-2" else "horse-2"],
+                                "type": "dental", "title": "Floats for Nimbus and Comet, Nimbus's owner pays",
+                                "date": "2026-09-03", "vet_name": "Dr Vale", "cost": 450.0,
+                                "notes": "PRIVATE Nimbus has a mouth ulcer"})
+    client = _center_client(_premium_user(), db)
+    care = client.post("/api/service-provider/reports/care/export", json={"format": "manifest"}).json()
+    rows = care["sections"][0]["rows"]
+    assert sorted(r["id"] for r in rows) == ["vr-1", "vr-shared"]
+    shared = _one(rows, "vr-shared")
+    assert shared["title"] == "Vet visit" and shared["horse_id"] == "horse-1"
+    assert "Nimbus" not in json.dumps(care) and "PRIVATE" not in json.dumps(care)
+
+
+# ---------------- a move or sale carries the visit cut for the horse that goes ----------------
+
+def _carry(monkeypatch, db, horse_id="h-bella"):
+    from core import authorship, clinical_corrections, horse_moves
+
+    async def nothing(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(authorship, "keep_for_the_owner", nothing)
+    monkeypatch.setattr(clinical_corrections, "enabled", lambda: False)
+    asyncio.run(horse_moves.carry_health_history(db, horse_id, "barn-1", "barn-2", now="2026-12-24T09:00:00+00:00",
+                                                 stamp={"carried_from_move_id": "mv-1"}))
+    return [r for r in db.vet_records.rows if r.get("barn_id") == "barn-2" and r.get("horse_id") == horse_id
+            and r.get("carried_origin_id") == "vr-shared"]
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_a_horse_that_moves_takes_the_shared_visit_cut_for_it_alone(monkeypatch, first):
+    """Bella first: the copy named Bella alone with the whole visit's title and note, so every reader at the new barn
+    read them. Willow first: the visit stayed behind."""
+    copies = _carry(monkeypatch, _world(first))
+    assert len(copies) == 1, copies
+    copy_ = copies[0]
+    assert copy_["title"] == "Vet visit" and copy_["notes"] == SENTENCE and "horse_ids" not in copy_
+    assert (copy_["type"], copy_["vet_name"], copy_["date"]) == ("dental", "Dr Vale", TODAY)
+    assert not any(word in str(copy_) for word in PRIVATE), copy_
+
+
+def test_a_shared_visits_earlier_versions_travel_without_a_held_value(monkeypatch):
+    corrected = _vet("h-bella", correction_state="corrected", correction_version=1, corrections=[
+        {"kind": "corrected", "corrected_at": "2026-12-21T09:00:00+00:00", "reason": "PRIVATE Willow's owner disputed",
+         "before": {"title": "PRIVATE Willow only", "notes": "PRIVATE first note", "vet_name": "Dr Vail"},
+         "after": {"title": "Floats", "notes": "PRIVATE Willow has a mouth ulcer", "vet_name": "Dr Vale"}}])
+    [copy_] = _carry(monkeypatch, _world(vet=corrected))
+    assert copy_["corrections"][0]["before"] == {"vet_name": "Dr Vail"}
+    assert not any(word in str(copy_) for word in PRIVATE), copy_
+
+
+def test_a_visit_for_the_horse_alone_travels_as_before(monkeypatch):
+    [copy_] = _carry(monkeypatch, _world(vet=_vet("h-bella", horse_ids=["h-bella"])))
+    assert copy_["title"] == _vet()["title"] and copy_["notes"] == _vet()["notes"]

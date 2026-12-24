@@ -14,7 +14,9 @@ Safety lead's ruling of 24 Dec 2026:
 - the record's horse ids cut to their own horses, and the record listed under each of them, not just the first.
 
 Barn staff read the record as before. Nothing here is switched: it only takes text away, and lists a record where its
-own reader's horse is on it. A record is never split at write time: the hold at read time covers every record written.
+own reader's horse is on it. A record is never split at write time: the hold at read time covers every record written,
+and a horse that moves or is sold takes a copy cut for it alone (core/horse_moves.carry_health_history), since the copy
+names that horse only.
 """
 from __future__ import annotations
 
@@ -25,7 +27,8 @@ from core.care_note_release import SHARED_TASK
 SHARED_NOTE = "The barn recorded a note on a task shared with other horses. Ask the barn about it."
 VET, FARRIER = "vet_records", "farrier_history"
 TITLES = {VET: "Vet visit", FARRIER: "Farrier visit"}
-NOTE_FIELD = {VET: "notes", FARRIER: "trim_notes"}
+# Where a note is typed: a farrier visit's is trim_notes (task_engine._build_farrier_record); notes is held too.
+NOTE_FIELDS = {VET: ("notes",), FARRIER: ("trim_notes", "notes")}
 # What another family's side typed once for every horse on the visit, or what it cost: held (null) where present.
 HELD = ("cost", "document_url", "horse_name")
 
@@ -62,9 +65,10 @@ def _version(entry: Any, held: Iterable[str]) -> Any:
     return out
 
 
-def for_reader(row: Dict[str, Any], may: Set[str], collection: str) -> Dict[str, Any]:
+def for_reader(row: Dict[str, Any], may: Set[str], collection: str, *, prefer: Optional[str] = None) -> Dict[str, Any]:
     """The record as this reader may read it. Every key stays; only what was typed or paid for the whole visit is
-    replaced. A record whose every horse is the reader's comes back as it is."""
+    replaced. A record whose every horse is the reader's comes back as it is. Its ``horse_id`` stays where it is one of
+    the reader's horses; otherwise it is ``prefer`` (the horse being read) where that is on the record."""
     if not isinstance(row, dict) or not shared_for(row, may):
         return row
     out = dict(row)
@@ -72,24 +76,27 @@ def for_reader(row: Dict[str, Any], may: Set[str], collection: str) -> Dict[str,
     if "horse_ids" in out:
         out["horse_ids"] = mine
     if "horse_id" in out:
-        out["horse_id"] = row["horse_id"] if row["horse_id"] in mine else (mine[0] if mine else None)
-    note = NOTE_FIELD[collection]
-    held = {"title", note, *HELD}
+        out["horse_id"] = (row["horse_id"] if row["horse_id"] in mine else prefer if prefer in mine
+                           else (mine[0] if mine else None))
+    notes = NOTE_FIELDS[collection]
+    held = {"title", *notes, *HELD}
     if "title" in out or collection == VET:
         out["title"] = TITLES[collection]
     for key in HELD:
         if key in out:
             out[key] = None
-    if isinstance(out.get(note), str) and out[note].strip():
-        out[note] = SHARED_NOTE
-        out["notes_state"] = SHARED_TASK
+    for note in notes:
+        if isinstance(out.get(note), str) and out[note].strip():
+            out[note] = SHARED_NOTE
+            out["notes_state"] = SHARED_TASK
     if isinstance(out.get("corrections"), list):
         out["corrections"] = [_version(e, held) for e in out["corrections"]]
     return out
 
 
-def for_readers(rows: Iterable[Dict[str, Any]], may: Set[str], collection: str) -> List[Dict[str, Any]]:
-    return [for_reader(row, may, collection) for row in rows]
+def for_readers(rows: Iterable[Dict[str, Any]], may: Set[str], collection: str, *,
+                prefer: Optional[str] = None) -> List[Dict[str, Any]]:
+    return [for_reader(row, may, collection, prefer=prefer) for row in rows]
 
 
 def _positive(condition: Any) -> bool:
@@ -129,6 +136,39 @@ async def own_horses(db, user: Dict[str, Any], barn_id: Optional[str] = None) ->
     return set(await barn_scope.own_horse_ids(db, user, barn_id or resolve_barn_id(user)))
 
 
-def granted_horses(grants: Iterable[Dict[str, Any]]) -> Set[str]:
-    """The horses a provider's grants name (core/provider_access.grant_care_filter)."""
-    return {g["horse_id"] for g in grants if isinstance(g.get("horse_id"), str) and g["horse_id"]}
+# The other barns read for one answer's rows; a horse at a barn past these stays another family's (held).
+OTHER_BARNS = 20
+
+
+async def own_horses_on(db, user: Dict[str, Any], rows: Iterable[Dict[str, Any]],
+                        barn_id: Optional[str] = None) -> Set[str]:
+    """The reader's own horses among those these rows name. ``own_horses`` reads one barn, so a horse of theirs that
+    has moved to another barn is read there, by the same rule: an owner of every horse on a visit reads it whole."""
+    from core import barn_scope
+    from core.tenancy import resolve_barn_id
+    here = barn_id or resolve_barn_id(user)
+    mine = await own_horses(db, user, here)
+    others = sorted({h for row in rows if isinstance(row, dict) for h in named_horses(row)
+                     if isinstance(h, str) and h and h not in mine})
+    if not others:
+        return mine
+    found = await db.horses.find({"id": {"$in": others}}, {"_id": 0, "barn_id": 1}).to_list(len(others))
+    barns = sorted({h.get("barn_id") for h in found if isinstance(h.get("barn_id"), str) and h.get("barn_id") != here})
+    for barn in barns[:OTHER_BARNS]:
+        mine |= set(await barn_scope.own_horse_ids(db, user, barn))
+    return mine
+
+
+def granted_at(grants: Iterable[Dict[str, Any]], barn_id: Optional[str]) -> Set[str]:
+    """The horses a provider's grants cover at this barn, as core/provider_access.grant_care_filter reads them: a
+    grant for a barn covers its horse there only, and one that names no barn covers its horse anywhere."""
+    return {g["horse_id"] for g in grants if isinstance(g.get("horse_id"), str) and g["horse_id"]
+            and (not g.get("barn_id") or g.get("barn_id") == barn_id)}
+
+
+def for_providers(rows: Iterable[Dict[str, Any]], grants: Iterable[Dict[str, Any]],
+                  collection: str) -> List[Dict[str, Any]]:
+    """Each record as a provider reads it, against the horses their grants cover at that record's barn."""
+    grants = list(grants)
+    return [for_reader(row, granted_at(grants, row.get("barn_id") if isinstance(row, dict) else None), collection)
+            for row in rows]

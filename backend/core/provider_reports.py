@@ -203,11 +203,15 @@ async def build_family_sheets(db, user: Dict[str, Any], family_key: str,
             "created_at", VISIT_COLUMNS, safe_visit, fam.date_field, lambda raw: raw.get("provider_user_id") == uid)
     elif fam.key == "care":
         from core.clinical_corrections import NOT_ON_THE_WRONG_HORSE   # FF-06-R008-A condition 1
+        # G-082 (core/shared_visit_records): as in the operating center, a visit for several horses is a row under each
+        # granted horse on it, and where another horse is on it too its title reads "Vet visit".
+        from core import shared_visit_records as svr
         for title, collection in [("Vet records", "vet_records"), ("Farrier records", "farrier_history")]:
-            query = grant_care_filter(grants) if grants else None
+            query = svr.listing_every_horse(grant_care_filter(grants)) if grants else None
             if query is not None and collection == "vet_records":
                 query = {**query, **NOT_ON_THE_WRONG_HORSE}
-            await add(title, collection, query, "date", CARE_COLUMNS, safe_care, fam.date_field)
+            await add(title, collection, query, "date", CARE_COLUMNS,
+                      lambda raw, c=collection: safe_care(svr.for_providers([raw], grants, c)[0]), fam.date_field)
     elif fam.key == "horses":
         await add("Horses", "horses", grant_horse_filter(grants) if grants else None, "name", HORSE_COLUMNS,
             lambda raw: safe_horse(redact_for_grants(raw, grants)), None)

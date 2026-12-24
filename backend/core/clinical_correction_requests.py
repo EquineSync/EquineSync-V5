@@ -350,9 +350,8 @@ async def ask(db, user: Dict[str, Any], horse_id: str, body: Dict[str, Any], *, 
         row.update(await _provider_part(db, horse, record_id, body.get("result_version")))
     else:
         from core import shared_visit_records   # G-071: the entry as this requester was shown it
-        mine = await shared_visit_records.own_horses(db, user, horse.get("barn_id")) \
-            if collection == shared_visit_records.VET else None
-        row.update(await _barn_part(db, horse, collection, record_id, body, mine=mine))
+        reader = user if collection == shared_visit_records.VET else None
+        row.update(await _barn_part(db, horse, collection, record_id, body, reader=reader))
     if row["status"] == UNRESOLVED:   # nobody here can review it: asking the same again is the one already kept
         kept = await db[COLLECTION].find_one(
             {"requested_by_user_id": user["id"], "collection": collection, "record_id": record_id, "horse_id": horse_id,
@@ -467,7 +466,7 @@ async def _changed_while_saving(db, row: Dict[str, Any]) -> bool:
 
 
 async def _barn_part(db, horse: Dict[str, Any], collection: str, record_id: str, body: Dict[str, Any], *,
-                     mine: Optional[set] = None) -> Dict[str, Any]:
+                     reader: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     entry = await db[collection].find_one({"id": record_id, "horse_id": horse["id"]}, {"_id": 0})
     if not entry or entry.get("correction_state") == cc.WRONG_HORSE or entry.get(cc.REMOVED_COPY):
         raise HTTPException(404, "Record not found")   # read as removed, or not this horse's
@@ -478,11 +477,15 @@ async def _barn_part(db, horse: Dict[str, Any], collection: str, record_id: str,
         raise HTTPException(422, NOT_A_KIND)
     part: Dict[str, Any] = {"kind": kind, "barn_id": entry.get("barn_id"), "record_version": cc.version(entry)}
     if kind == TYPED_WRONG:
-        # G-071: what the request differs from is the entry as the requester reads it (``mine``, their own horses). On a
-        # visit shared with another family's horse its held fields read as held, so a request is never refused for
-        # matching a value the requester was not shown: the refusal would say what that value is.
-        from core import shared_visit_records
-        seen = entry if mine is None else shared_visit_records.for_reader(entry, mine, collection)
+        # G-071: what the request differs from is the entry as the requester (``reader``) reads it: this horse, which
+        # they may ask about, and their own horses. On a visit shared with another family's horse its held fields read
+        # as held, so a request is never refused for matching a value the requester was not shown: the refusal would
+        # say what that value is.
+        from core import shared_visit_records as svr
+        seen = entry
+        if reader is not None:
+            mine = await svr.own_horses_on(db, reader, [entry], horse.get("barn_id")) | {horse["id"]}
+            seen = svr.for_reader(entry, mine, collection, prefer=horse["id"])
         part["changes"] = _changes(collection, seen, body.get("changes"))
     elif kind == MARKING:
         if body.get("state") not in cc.MARKED:

@@ -415,11 +415,16 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
     (``CARRIED_FIELDS``); the originals stay with the old barn. Shared by a facility move and a sale to another barn.
     ``stamp`` names what carried them (the move or the transfer)."""
     from core import clinical_corrections
+    from core import shared_visit_records as svr
     carried: Dict[str, int] = {}
     for name, fields in CARRIED_FIELDS.items():
         # FF-06-R008-A: a row recorded on the wrong horse never travels with it (the lead, 22 Nov 2026).
         corrected = name in clinical_corrections.FIELDS
-        rows = await db[name].find({"horse_id": horse_id, "barn_id": source,
+        # G-071: a vet or farrier visit for several horses travels with each of them, cut for that horse alone: the
+        # copy names only this horse, so what was typed or paid for the whole visit stays behind (shared_visit_records).
+        visit = name in svr.NOTE_FIELDS
+        here = {"horse_id": horse_id, "barn_id": source}
+        rows = await db[name].find({**(svr.listing_every_horse(here) if visit else here),
                                     **(clinical_corrections.NOT_ON_THE_WRONG_HORSE if corrected else {})},
                                    {"_id": 0}).to_list(5000)
         copied = 0
@@ -432,7 +437,10 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
                     {"horse_id": horse_id, "barn_id": destination, "$or": [{"id": origin}, {"carried_origin_id": origin}]},
                     {"_id": 0, "id": 1}):
                 continue
-            def copy_of(row: Dict[str, Any], *, name=name, fields=fields, corrected=corrected, origin=origin) -> Dict[str, Any]:
+            def copy_of(row: Dict[str, Any], *, name=name, fields=fields, corrected=corrected, origin=origin,
+                        visit=visit) -> Dict[str, Any]:
+                if visit:
+                    row = svr.for_reader(row, {horse_id}, name, prefer=horse_id)
                 new = {k: row[k] for k in fields if k in row}
                 if corrected:   # its label and each version's kind, values and date: never the reason, never a person
                     new.update(clinical_corrections.carried(row, fields))   # each version: only what the copy carries

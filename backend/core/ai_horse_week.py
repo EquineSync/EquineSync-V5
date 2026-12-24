@@ -158,7 +158,8 @@ async def sources(db, reader, horse_id):
     # whole visit's, so where another family's horse is on it the summary reads "Vet visit".
     from core import shared_visit_records as svr
     vets = await db.vet_records.find({**svr.listing_every_horse(here), **NOT_MARKED, "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
-    vets = svr.for_readers(vets, await svr.own_horses(db, reader, horse.get("barn_id")) | {horse["id"]}, svr.VET)
+    mine = await svr.own_horses_on(db, reader, vets, horse.get("barn_id")) | {horse["id"]}
+    vets = svr.for_readers(vets, mine, svr.VET, prefer=horse["id"])
     for row in take(vets):
         rows.append({"id": "vet:" + row["id"], "kind": "vet_record", "label": clean(f"Vet record {day(row.get('date'))}", 120),
                      "values": {"title": clean(row.get("title"), 200), "date": row.get("date")}, "as_of": row.get("date")})
@@ -197,8 +198,10 @@ SPEC = Spec(
     kind="horse-week", feature=FEATURE, label="Your horse's week", actor=actor, sources=sources, subject=True,
     notice=NOTICE, sensitive_kinds=HEALTH_KINDS, reader_filtered=_minor_filter,
     # FF-11-R005, FF11-1: a week built before updates were limited to the readers they were published to may hold
-    # another reader's update, so it is stale and the next ask rebuilds it.
-    source_rule="ff11-r005-published-audience",
+    # another reader's update, so it is stale and the next ask rebuilds it. G-071: so is a week built before a vet
+    # visit for several horses read "Vet visit" for a reader who may not read every horse on it: it may hold the
+    # whole visit's title.
+    source_rule="g071-shared-visits-held",
     prompt=("Write a short, plain-language summary for the owner of how the horse's week went, from the separately "
             "identified records: shared training, published updates, vet visits, medications, injuries, wellness "
             "checks and documents. For any vet, provider, medication, injury or wellness record, restate only what "

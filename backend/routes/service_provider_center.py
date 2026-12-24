@@ -133,13 +133,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                   await db.horses.find({**grant_horse_filter(grants), **NOT_MERGED}, {"_id": 0}).sort("name", 1).to_list(500)]
         from core.clinical_corrections import NOT_ON_THE_WRONG_HORSE   # FF-06-R008-A condition 1
         # G-082 (core/shared_visit_records): a vet or farrier visit for several horses lists under each granted horse on
-        # it, and where another horse is on it too its title is held ("Vet visit") and only the granted horse is named.
+        # it, and where another horse is on it too (or one granted at another barn only) its title is held ("Vet
+        # visit") and only the granted horse is named.
         from core import shared_visit_records as svr
-        visits, granted = svr.listing_every_horse(grant_care_filter(grants)), svr.granted_horses(grants)
-        vet_records = svr.for_readers(await db.vet_records.find({**visits, **NOT_ON_THE_WRONG_HORSE}, {"_id": 0})
-                                      .sort("date", -1).to_list(50), granted, svr.VET)
-        farrier = svr.for_readers(await db.farrier_history.find(visits, {"_id": 0}).sort("date", -1).to_list(50),
-                                  granted, svr.FARRIER)
+        listed = svr.listing_every_horse(grant_care_filter(grants))
+        vet_records = svr.for_providers(await db.vet_records.find({**listed, **NOT_ON_THE_WRONG_HORSE}, {"_id": 0})
+                                        .sort("date", -1).to_list(50), grants, svr.VET)
+        farrier = svr.for_providers(await db.farrier_history.find(listed, {"_id": 0}).sort("date", -1).to_list(50),
+                                    grants, svr.FARRIER)
         # Another provider's note (its title, category and dates are typed words too) shows only on a horse this
         # provider holds through a share the owner side issued (the founder, 31 Oct: "only shared at owner's
         # approval"; the lead, 15 Nov 2026). This provider's own notes show on every granted horse.
