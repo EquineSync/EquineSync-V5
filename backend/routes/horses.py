@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from core import care_editor_commands, emergency_vet_record
 
+import hashlib
+import json
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
@@ -109,6 +111,9 @@ class HorseIdentityEditIn(BaseModel):
     version: int
     updates: Dict[str, Any] = Field(default_factory=dict)
     note: Optional[str] = None
+    # FF-06-R010 (b): the sender's operation id. Sent again (a retry after a lost answer), it answers as the saved change
+    # did and never changes the horse twice. Optional: an app copy that sends none is answered as before.
+    operation_id: Optional[str] = Field(None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
 
 
 class HorseIdentityRequestIn(BaseModel):
@@ -845,13 +850,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                             _active=Depends(enforce_active_facility)):
         """FF-06-R001 (founder C83, C84): the owner changes any identity item, with no approval. A change to breed, age,
         sex or date of birth needs a note, which stays with the passport. With no owner on file, barn management acts
-        as the owner and the history says so."""
+        as the owner and the history says so.
+
+        FF-06-R010 (b): sent with an operation id, the same change sent again (a retry after a lost answer) answers as the
+        saved change did and never changes the horse twice. A change that meets a newer profile version keeps its 409's
+        code and message, and names the identity fields changed since that version, with their values now."""
         from core import horse_identity_authority as authority
         await limited_trial.require_write_allowed(db, user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
             raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner changes this "
                                                                                 "directly."})
+        asked = _edit_asked(horse_id, body) if body.operation_id else None
+        if body.operation_id:
+            prior = await _edit_replayed(user, horse_id, body.operation_id, asked)
+            if prior:
+                return clean(prior)
         today = _now_utc().date()
         wanted, birth = authority.clean_updates(body.updates, today=today)
         note = authority.clean_note(body.note)
@@ -870,9 +884,58 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             return changes, also
 
         fallback = "Changed by the owner" if acting == authority.OWNER else "Changed by the barn, no owner on file"
-        return clean(await _commit_identity(user, horse_id, reason=note or fallback, updates={},
-                                            prepare=prepare, on_commit=_keeper(note, horse_id, barn_id, user, acting),
-                                            stamped={"source": "identity_edit", "acting": acting}))
+        stamped = {"source": "identity_edit", "acting": acting}
+        if body.operation_id:
+            stamped.update(operation_id=body.operation_id, asked_sha256=asked)
+        try:
+            return clean(await _commit_identity(user, horse_id, reason=note or fallback, updates={},
+                                                prepare=prepare, on_commit=_keeper(note, horse_id, barn_id, user, acting),
+                                                stamped=stamped))
+        except HTTPException as refused:
+            code = refused.detail.get("code") if isinstance(refused.detail, dict) else None
+            if code not in ("horse_changed", "horse_correction_unknown"):
+                raise
+            # The same change sent twice at once: the other send saved it and moved the version. Or the commit's result
+            # was lost: read back, it is the saved change.
+            prior = await _edit_replayed(user, horse_id, body.operation_id, asked) if body.operation_id else None
+            if prior:
+                return clean(prior)
+            if code != "horse_changed":
+                raise
+            raise HTTPException(409, {**refused.detail, **await _identity_changed_since(user, horse_id, body.version)}) from None
+
+    def _edit_asked(horse_id: str, body: HorseIdentityEditIn) -> str:
+        """What an owner's change was sent with, so the same operation id sent again is known as the same change."""
+        sent = json.dumps({"horse_id": horse_id, "version": body.version, "updates": body.updates, "note": body.note},
+                          sort_keys=True, default=str)
+        return hashlib.sha256(sent.encode()).hexdigest()
+
+    async def _edit_replayed(user, horse_id: str, operation_id: str, asked: str) -> Optional[Dict[str, Any]]:
+        """FF-06-R010 (b): this person's change already saved under this operation id, as it was saved; None if there is
+        none. The same id sent with a different change is refused, never read as the first. Read with majority concern,
+        so a save a failover could still roll back is never answered as saved."""
+        from pymongo.read_concern import ReadConcern
+        saved = db.horse_corrections.with_options(read_concern=ReadConcern("majority"))
+        prior = await saved.find_one({"horse_id": horse_id, "created_by_user_id": user.get("id"), "source": "identity_edit",
+                                      "operation_id": operation_id}, {"_id": 0})
+        if prior and prior.get("asked_sha256") != asked:
+            raise HTTPException(409, {"code": "operation_id_reused",
+                                      "message": "This was already sent as a different change. Reload the horse and "
+                                                 "try again."})
+        return prior
+
+    async def _identity_changed_since(user, horse_id: str, version: int) -> Dict[str, Any]:
+        """FF-06-R010 (b): the identity fields changed after the profile version this person read, and their values now,
+        from the history each identity change keeps with the version it made. A profile edit that changed no identity
+        field names none. The person editing reads every identity field (they act as the owner)."""
+        from core import horse_identity_authority as authority
+        horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0}) or {}
+        since = await db.horse_corrections.find(
+            {"horse_id": horse_id, "status": "applied", "version": {"$gt": version}}, {"_id": 0, "updates": 1}).to_list(500)
+        fields = sorted({key for row in since for key in (row.get("updates") or {}) if key in authority.FIELDS})
+        current = {key: authority.stated_birth(horse) if key == "date_of_birth" else authority.as_stored(horse.get(key))
+                   for key in fields}
+        return {"changed_fields": fields, "current": current}
 
     def _keeper(note: str, horse_id: str, barn_id: str, user, acting: str, *, after=None):
         """Keeps the note with the passport, in the change's own transaction."""

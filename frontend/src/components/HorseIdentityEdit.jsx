@@ -22,6 +22,11 @@ const shown = (value) => (value == null || value === "" ? "blank" : text(value))
 const newOperationId = () => globalThis.crypto?.randomUUID?.() || `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 const OUTCOME_NOT_TOLD = { delivery_failed: "The notice couldn't be sent.", requester_unreachable: "They couldn't be reached in EquineSync.",
   sending: "Sending the notice didn't finish." };
+const LOST_ASK = "The answer didn't arrive, so the request may or may not have been saved. Send it again: it won't be asked twice.";
+const LOST_EDIT = "The answer didn't arrive, so the change may or may not have been saved. Send it again: it won't be saved twice.";
+// A date of birth as typed, in the words the server's history uses for it (horse_identity_authority.range_text).
+const birthText = (birth) => (birth.mode === "range" ? `${birth.low} to ${birth.high} years` : birth.value);
+const LABELS = { date_of_birth: "Date of birth" };
 const birthForm = (data) => {
   const stated = data.values.date_of_birth || "";
   if (data.date_of_birth_precision === "age_range" && data.age_range) return { mode: "range", value: "", low: text(data.age_range.low), high: text(data.age_range.high) };
@@ -35,6 +40,8 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
   const [birth, setBirth] = useState({ mode: "day", value: "", low: "", high: "" });
   const [note, setNote] = useState("");
   const [error, setError] = useState("");
+  // FF-06-R010 (b): a change that met a newer version: the fields changed since, their values now, and what was typed.
+  const [conflict, setConflict] = useState(null);
   const [busy, setBusy] = useState(false);
   const editing = useRef(false);   // a save elsewhere re-reads the version without wiping what is being typed here
   // FF-06-R007: the request as it was sent, {id, body}. Sent again after a lost answer it goes exactly as it went, even
@@ -70,29 +77,49 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
   const noteNeeded = canAsk ? dirtyAny : changedBirth || data.note_fields.some((field) => field in updates);
   const dirty = dirtyAny;
   const save = async (e) => {
-    e.preventDefault(); setBusy(true); setError("");
+    e.preventDefault(); setBusy(true); setError(""); setConflict(null);
     try {
       let told = true;
-      if (canEdit) await api.post(`/horses/${encodeURIComponent(horseId)}/identity/edit`, { version: data.version, updates, note });
+      // FF-06-R007, R010 (b): the change or the request goes with the operation id of the one effect intended.
+      if (!operation.current) operation.current = { id: newOperationId(), body: canEdit
+        ? { version: data.version, updates, note } : { updates, reason: note, base_version: data.version } };
+      const { id, body } = operation.current;
+      if (canEdit) await api.post(`/horses/${encodeURIComponent(horseId)}/identity/edit`, { ...body, operation_id: id });
       else {
-        if (!operation.current) operation.current = { id: newOperationId(), body: { updates, reason: note, base_version: data.version } };
-        const { id, body } = operation.current;
         // Told only when the server says so: a state it never kept is not a notice sent.
         told = (await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests`,
           { ...body, operation_id: id }))?.data?.notification?.state === "notified";
-        operation.current = null;
       }
+      operation.current = null;
       editing.current = false; toast.success(canEdit ? "Saved" : told ? "Sent to the owner" : NOT_NOTIFIED); await load(); onChanged?.();
     } catch (err) {
-      // A request whose answer never arrived may have been saved: sending it again is the same request, never a second.
-      // A refusal the server confirmed (a 4xx that isn't "may or may not have been saved") saved nothing, so the next
-      // send is a new request, against the horse as read again (a version that changed meanwhile, say).
+      // A change or request whose answer never arrived may have been saved: sending it again is the same one, never a
+      // second. A refusal the server confirmed (a 4xx that isn't "may or may not have been saved") saved nothing, so the
+      // next send is a new one, against the horse as read again (a version that changed meanwhile, say).
       const status = err?.response?.status;
-      if (!canEdit && status && status < 500 && err.response.data?.detail?.code !== "identity_request_unknown") operation.current = null;
-      setError(!canEdit && !err?.response ? "The answer didn't arrive, so the request may or may not have been saved. Send it again: it won't be asked twice." : message(err));
+      const detail = err?.response?.data?.detail;
+      const unknown = detail?.code === (canEdit ? "horse_correction_unknown" : "identity_request_unknown");
+      if (status && status < 500 && !unknown) operation.current = null;
+      setError(!err?.response ? (canEdit ? LOST_EDIT : LOST_ASK) : unknown && canEdit ? LOST_EDIT : message(err));
+      if (canEdit && detail?.code === "horse_changed" && Array.isArray(detail.changed_fields)) {
+        // FF-06-R010 (b): the horse is read again, and what this person typed stays over it; every other field shows the
+        // horse as it stands, so saving again never puts back a value someone else changed.
+        const typed = Object.fromEntries(FIELDS.filter(([key]) => key in updates).map(([key]) => [key, form[key]]));
+        const typedBirth = changedBirth ? birth : null;
+        setConflict({ fields: detail.changed_fields, current: detail.current || {}, typed: { ...typed, ...(typedBirth ? { date_of_birth: birthText(typedBirth) } : {}) } });
+        const typedNote = note;
+        editing.current = false;
+        await load();
+        editing.current = Object.keys(typed).length > 0 || Boolean(typedBirth);
+        setForm((now) => ({ ...now, ...typed }));
+        if (typedBirth) setBirth(typedBirth);
+        setNote(typedNote);   // the reason they gave stays with what they typed
+      }
     }
     finally { setBusy(false); }
   };
+  // FF-06-R010 (b): start again from the horse as it stands, dropping what was typed.
+  const startFromCurrent = async () => { setConflict(null); setError(""); editing.current = false; operation.current = null; await load(); };
   const retry = async (row) => {
     setBusy(true); setError("");
     try {
@@ -206,6 +233,18 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
           <textarea required className={input} rows={3} value={note} onChange={(e) => setNote(e.target.value)} data-testid="identity-note" />
         </label>}
         {error && <p role="alert" className="text-sm" data-testid="identity-error">{error}</p>}
+        {conflict && <div className="space-y-2 text-sm" data-testid="identity-conflict">
+          {conflict.fields.length > 0 && <ul className="space-y-2">
+            {conflict.fields.map((key) => (
+              <li key={key} data-testid={`identity-conflict-${key}`}>
+                <div className="font-medium">{LABELS[key] || FIELDS.find(([field]) => field === key)?.[1] || key.replace(/_/g, " ")}</div>
+                <div>Now: {shown(conflict.current[key])}</div>
+                {key in conflict.typed && <div>Yours: {shown(conflict.typed[key])}</div>}
+              </li>
+            ))}
+          </ul>}
+          <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={startFromCurrent} data-testid="identity-use-current">Use These Values</button>
+        </div>}
         <button type="submit" className="btn-secondary min-h-11" disabled={!dirty || busy} data-testid="identity-save">{busy ? "Saving…" : canEdit ? "Save changes" : "Send to the owner"}</button>
       </form>
       {data.acting === "owner" && data.notes?.length > 0 && <div data-testid="identity-notes">

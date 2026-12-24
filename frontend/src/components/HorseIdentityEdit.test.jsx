@@ -75,7 +75,7 @@ test('a name saves with no note, sending only what changed and the version it re
   fireEvent.change(await screen.findByTestId('identity-name'),{target:{value:'Star'}});
   expect(screen.queryByTestId('identity-note')).toBeNull();
   fireEvent.click(screen.getByTestId('identity-save'));
-  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/horses/h/identity/edit',{version:3,updates:{name:'Star'},note:''}));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/horses/h/identity/edit',{version:3,updates:{name:'Star'},note:'',operation_id:expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/)}));
 });
 
 test('changing the breed asks why, and the note goes with it',async()=>{
@@ -83,7 +83,7 @@ test('changing the breed asks why, and the note goes with it',async()=>{
   fireEvent.change(await screen.findByTestId('identity-breed'),{target:{value:'Arabian'}});
   fireEvent.change(await screen.findByTestId('identity-note'),{target:{value:'Registry paper'}});
   fireEvent.click(screen.getByTestId('identity-save'));
-  await waitFor(()=>expect(api.post.mock.calls[0][1]).toEqual({version:3,updates:{breed:'Arabian'},note:'Registry paper'}));
+  await waitFor(()=>expect(api.post.mock.calls[0][1]).toEqual({version:3,updates:{breed:'Arabian'},note:'Registry paper',operation_id:expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/)}));
 });
 
 test('year only sends the year',async()=>{
@@ -102,7 +102,7 @@ test('an age range sends low and high, and asks why',async()=>{
   fireEvent.change(screen.getByTestId('identity-birth-high'),{target:{value:'20'}});
   fireEvent.change(screen.getByTestId('identity-note'),{target:{value:'Vet estimate'}});
   fireEvent.click(screen.getByTestId('identity-save'));
-  await waitFor(()=>expect(api.post.mock.calls[0][1]).toEqual({version:3,updates:{age_range:{low:'18',high:'20'}},note:'Vet estimate'}));
+  await waitFor(()=>expect(api.post.mock.calls[0][1]).toEqual({version:3,updates:{age_range:{low:'18',high:'20'}},note:'Vet estimate',operation_id:expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/)}));
 });
 
 test('the barn acting for no owner is told so',async()=>{
@@ -128,7 +128,7 @@ test('a save beside it re-reads the version and keeps what is being typed',async
   rerender(<HorseIdentityEdit horseId='h' refresh={1}/>);
   await waitFor(()=>expect(api.get).toHaveBeenCalledTimes(2));
   fireEvent.click(await screen.findByTestId('identity-save'));
-  await waitFor(()=>expect(api.post.mock.calls[0][1]).toEqual({version:4,updates:{name:'Star'},note:''}));
+  await waitFor(()=>expect(api.post.mock.calls[0][1]).toEqual({version:4,updates:{name:'Star'},note:'',operation_id:expect.stringMatching(/^[A-Za-z0-9_-]{1,64}$/)}));
 });
 
 test('founder 14b: Change requests keeps the decided ones, and an asker can open My Requests',async()=>{
@@ -341,4 +341,93 @@ test("FF-06-R007: an answer that says the request may or may not have been saved
   fireEvent.click(screen.getByTestId('identity-save'));
   await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1]).toEqual(api.post.mock.calls[0][1]);
+});
+
+// FF-06-R010 (b): the owner's direct change is one intended effect too. Sent again after a lost answer it is the same
+// operation; a change that meets a newer version shows what changed beside what was typed, and never puts back a value
+// someone else changed.
+const LOST_EDIT="The answer didn't arrive, so the change may or may not have been saved. Send it again: it won't be saved twice.";
+const CHANGED='This horse changed while you were editing. Reload it and try again.';
+
+test('a direct change sent again after a lost answer is the same operation, and a changed one is new',async()=>{
+  api.post.mockRejectedValueOnce(new Error('Network Error'))
+    .mockRejectedValueOnce({response:{status:409,data:{detail:{code:'horse_correction_unknown',message:"The correction may or may not have been saved. Check the horse's history before trying again."}}}})
+    .mockResolvedValue({data:{}});
+  render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.change(await screen.findByTestId('identity-name'),{target:{value:'Star'}});
+  fireEvent.click(screen.getByTestId('identity-save'));
+  expect(await screen.findByTestId('identity-error')).toHaveTextContent(LOST_EDIT);
+  fireEvent.click(screen.getByTestId('identity-save'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
+  await waitFor(()=>expect(screen.getByTestId('identity-error')).toHaveTextContent(LOST_EDIT));
+  fireEvent.click(screen.getByTestId('identity-save'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(3));
+  const ids=api.post.mock.calls.map(([,body])=>body.operation_id);
+  expect(ids[0]).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+  expect(ids[1]).toBe(ids[0]);
+  expect(ids[2]).toBe(ids[0]);
+  expect(api.post.mock.calls[2][1]).toEqual(api.post.mock.calls[0][1]);
+});
+
+test('a direct change refused for another reason is not sent again as the same operation',async()=>{
+  api.post.mockRejectedValueOnce({response:{status:422,data:{detail:'Nothing has changed.'}}}).mockResolvedValue({data:{}});
+  render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.change(await screen.findByTestId('identity-name'),{target:{value:'Star'}});
+  fireEvent.click(screen.getByTestId('identity-save'));
+  expect(await screen.findByTestId('identity-error')).toHaveTextContent('Nothing has changed.');
+  fireEvent.click(screen.getByTestId('identity-save'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
+});
+
+test('a change that met a newer version shows each field changed since beside what was typed, and keeps what was typed',async()=>{
+  api.post.mockRejectedValueOnce({response:{status:409,data:{detail:{code:'horse_changed',message:CHANGED,changed_fields:['name','color'],current:{name:'Nova',color:'grey'}}}}})
+    .mockResolvedValue({data:{}});
+  render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.change(await screen.findByTestId('identity-name'),{target:{value:'Star'}});
+  // The horse as it stands now: someone changed its name and colour.
+  api.get.mockResolvedValue(reading({values:{name:'Nova',breed:'Morgan',age:9,color:'grey',date_of_birth:'2015-04-02'},version:5}));
+  fireEvent.click(screen.getByTestId('identity-save'));
+  expect(await screen.findByTestId('identity-error')).toHaveTextContent(CHANGED);
+  expect(screen.getByTestId('identity-conflict-name')).toHaveTextContent('Name');
+  expect(screen.getByTestId('identity-conflict-name')).toHaveTextContent('Now: Nova');
+  expect(screen.getByTestId('identity-conflict-name')).toHaveTextContent('Yours: Star');
+  expect(screen.getByTestId('identity-conflict-color')).toHaveTextContent('Now: grey');
+  expect(screen.getByTestId('identity-conflict-color')).not.toHaveTextContent('Yours');
+  // Read again: the typed name stays; the colour shows the horse as it stands, so it is not sent back.
+  await waitFor(()=>expect(screen.getByTestId('identity-color')).toHaveValue('grey'));
+  expect(screen.getByTestId('identity-name')).toHaveValue('Star');
+  fireEvent.click(screen.getByTestId('identity-save'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
+  const {operation_id:id,...body}=api.post.mock.calls[1][1];
+  expect(body).toEqual({version:5,updates:{name:'Star'},note:''});
+  expect(id).not.toBe(api.post.mock.calls[0][1].operation_id);
+});
+
+test('Use These Values starts again from the horse as it stands, dropping what was typed',async()=>{
+  api.post.mockRejectedValueOnce({response:{status:409,data:{detail:{code:'horse_changed',message:CHANGED,changed_fields:['name'],current:{name:'Nova'}}}}});
+  render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.change(await screen.findByTestId('identity-name'),{target:{value:'Star'}});
+  api.get.mockResolvedValue(reading({values:{name:'Nova',breed:'Morgan',age:9,date_of_birth:'2015-04-02'},version:4}));
+  fireEvent.click(screen.getByTestId('identity-save'));
+  fireEvent.click(await screen.findByTestId('identity-use-current'));
+  await waitFor(()=>expect(screen.getByTestId('identity-name')).toHaveValue('Nova'));
+  expect(screen.queryByTestId('identity-conflict')).toBeNull();
+  expect(screen.queryByTestId('identity-error')).toBeNull();
+  expect(screen.getByTestId('identity-save')).toBeDisabled();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test('a breed change that met a newer version keeps its note with what was typed',async()=>{
+  api.post.mockRejectedValueOnce({response:{status:409,data:{detail:{code:'horse_changed',message:CHANGED,changed_fields:['breed'],current:{breed:'Arabian'}}}}});
+  render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.change(await screen.findByTestId('identity-breed'),{target:{value:'Lusitano'}});
+  fireEvent.change(screen.getByTestId('identity-note'),{target:{value:'Registry paper'}});
+  api.get.mockResolvedValue(reading({values:{name:'Comet',breed:'Arabian',age:9,date_of_birth:'2015-04-02'},version:4}));
+  fireEvent.click(screen.getByTestId('identity-save'));
+  expect(await screen.findByTestId('identity-conflict-breed')).toHaveTextContent('Now: Arabian');
+  expect(screen.getByTestId('identity-conflict-breed')).toHaveTextContent('Yours: Lusitano');
+  await waitFor(()=>expect(api.get).toHaveBeenCalledTimes(2));
+  expect(screen.getByTestId('identity-breed')).toHaveValue('Lusitano');
+  expect(screen.getByTestId('identity-note')).toHaveValue('Registry paper');
 });
