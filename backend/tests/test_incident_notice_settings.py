@@ -145,3 +145,94 @@ def test_the_setting_is_saved_and_read_back_through_the_preferences_route(client
     assert (read.get("inbox_rules") or {}).get("incident.reported") == []
     iid = _report(client).json().get("id")
     assert _told(world, iid) == ["coowner_c", "lessee_c"]
+
+
+# #1700 8033271430, condition 1: a save from an older settings card, which knows nothing of the switch, keeps it as
+# stored. A request whose rules leave it out never turns a person's "off" back on, by either save path.
+OLDER_CARD_RULES = {"task.completed": ["medication"], "task.skipped": ["vet"]}
+EDITOR = "notification_preferences"
+_requests = iter(range(1, 10_000))
+
+
+def _editor_save(client, user, rules):
+    source = client.get(f"/api/editor-sources/{EDITOR}", headers=h(user), params={"subject_id": BARN})
+    assert source.status_code == 200, source.text
+    data = {"inbox_enabled": True, "email_enabled": True, "push_enabled": False, "digest_enabled": True,
+            "inbox_rules": rules, "email_rules": {}}
+    body = {"request_id": f"request-{next(_requests):08d}", "base_version": source.json()["source_version"],
+            "context": {"subject_id": BARN, "source_version": "everyday-editor:v1"}, "data": data}
+    return client.post(f"/api/editor-commands/{EDITOR}/save", headers=h(user), json=body)
+
+
+def _stored_rules(db, uid):
+    return (db.notification_preferences.find_one({"user_id": uid}) or {}).get("inbox_rules")
+
+
+@pytest.mark.parametrize("switch", [[], ["*"]])
+def test_an_older_card_s_save_through_the_route_keeps_the_switch_as_stored(client, world, switch):
+    _prefs(world, "owner_c", inbox_rules={"incident.reported": switch, "task.completed": ["vet"]})
+    saved = client.put("/api/notifications/preferences", headers=h("owner_c"), json={"inbox_rules": OLDER_CARD_RULES})
+    assert saved.status_code == 200, saved.text
+    assert _stored_rules(world, "owner_c") == {**OLDER_CARD_RULES, "incident.reported": switch}
+    assert (saved.json().get("inbox_rules") or {}).get("incident.reported") == switch
+
+
+@pytest.mark.parametrize("switch", [[], ["*"]])
+def test_an_older_card_s_save_through_the_editor_keeps_the_switch_as_stored(client, world, switch):
+    _prefs(world, "owner_c", inbox_rules={"incident.reported": switch, "task.completed": ["vet"]})
+    saved = _editor_save(client, "owner_c", OLDER_CARD_RULES)
+    assert saved.status_code == 200 and saved.json().get("state") == "completed", saved.text
+    assert _stored_rules(world, "owner_c") == {**OLDER_CARD_RULES, "incident.reported": switch}
+
+
+@pytest.mark.parametrize("path", ["route", "editor"])
+def test_a_save_with_no_rules_at_all_keeps_an_off_switch(client, world, path):
+    _prefs(world, "owner_c", inbox_rules={"incident.reported": []})
+    if path == "route":
+        saved = client.put("/api/notifications/preferences", headers=h("owner_c"), json={"inbox_rules": None})
+    else:
+        saved = _editor_save(client, "owner_c", None)
+    assert saved.status_code == 200, saved.text
+    assert (_stored_rules(world, "owner_c") or {}).get("incident.reported") == []
+
+
+def test_after_older_cards_save_an_off_switch_still_tells_that_person_nothing(client, world):
+    _prefs(world, "owner_c", inbox_rules={"incident.reported": []})
+    assert client.put("/api/notifications/preferences", headers=h("owner_c"),
+                      json={"inbox_rules": OLDER_CARD_RULES}).status_code == 200
+    assert _editor_save(client, "owner_c", OLDER_CARD_RULES).status_code == 200
+    iid = _report(client).json().get("id")
+    assert _told(world, iid) == ["coowner_c", "lessee_c"]
+
+
+@pytest.mark.parametrize("path", ["route", "editor"])
+def test_a_save_that_names_the_switch_changes_it(client, world, path):
+    _prefs(world, "owner_c", inbox_rules={"incident.reported": []})
+    rules = {**OLDER_CARD_RULES, "incident.reported": ["*"]}
+    if path == "route":
+        saved = client.put("/api/notifications/preferences", headers=h("owner_c"), json={"inbox_rules": rules})
+    else:
+        saved = _editor_save(client, "owner_c", rules)
+    assert saved.status_code == 200, saved.text
+    assert _stored_rules(world, "owner_c") == rules
+
+
+def test_the_route_never_writes_back_a_switch_another_save_changed_meanwhile(client, world, monkeypatch):
+    """The route reads the stored switch before it writes. When another save turns it off in between, the write
+    must not put back the "on" it read."""
+    from core import incident_owner_notices as notices
+
+    _prefs(world, "owner_c", inbox_rules={"incident.reported": ["*"]})
+    real, calls = notices.keeps_switch, []
+
+    def meanwhile(sent, stored):
+        calls.append(stored)
+        if len(calls) == 1:
+            world.notification_preferences.update_one({"user_id": "owner_c"},
+                                                      {"$set": {"inbox_rules": {"incident.reported": []}}})
+        return real(sent, stored)
+
+    monkeypatch.setattr(notices, "keeps_switch", meanwhile)
+    saved = client.put("/api/notifications/preferences", headers=h("owner_c"), json={"inbox_rules": OLDER_CARD_RULES})
+    assert saved.status_code == 200, saved.text
+    assert _stored_rules(world, "owner_c") == {**OLDER_CARD_RULES, "incident.reported": []}

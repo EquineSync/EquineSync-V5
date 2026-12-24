@@ -67,6 +67,19 @@ async def _write(db, user_ids: List[str], *, event_type: str, incident: Dict[str
     return written
 
 
+def keeps_switch(sent: Any, stored: Any) -> Any:
+    """The rules a save writes, with the switch as stored when the save leaves it out (#1700 8033271430). An older
+    settings card knows nothing of the switch, so its save never turns a person's "off" back on, or an "on" off.
+    A save with no rules at all keeps the switch alone, which reads for every task event as no rules did."""
+    if not isinstance(stored, dict) or REPORTED not in stored:
+        return sent
+    if sent is None:
+        return {REPORTED: stored[REPORTED]}
+    if isinstance(sent, dict) and REPORTED not in sent:
+        return {**sent, REPORTED: stored[REPORTED]}
+    return sent
+
+
 def _rule_allows(rules: Any) -> bool:
     """``inbox_rules["incident.reported"]`` as ``notifications._rule_matches`` reads a rule: "*", or a list holding
     "*" or "incident"."""

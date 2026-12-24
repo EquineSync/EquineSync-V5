@@ -1457,6 +1457,24 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         }
         sent["user_id"] = user["id"]
         sent["updated_at"] = _iso(_now())
+        if "inbox_rules" in sent:
+            # #1700 8033271430: rules sent without the incident switch keep it as stored. The write is made only
+            # while the rules are still the ones read, so a switch another save changed in between is never undone.
+            from core import incident_owner_notices as notices
+
+            for _ in range(5):
+                row = await db.notification_preferences.find_one({"user_id": user["id"]}, {"_id": 0, "inbox_rules": 1})
+                if row is None:
+                    break
+                stored = row.get("inbox_rules")
+                changed = await db.notification_preferences.update_one(
+                    {"user_id": user["id"], "inbox_rules": stored},
+                    {"$set": {**sent, "inbox_rules": notices.keeps_switch(sent["inbox_rules"], stored)}},
+                )
+                if changed.matched_count:
+                    return await _get_user_prefs(db, user["id"])
+            else:
+                raise HTTPException(409, "The settings changed while saving.")
         new_row = {key: value for key, value in _default_prefs(user["id"]).items() if key not in sent}
         await db.notification_preferences.update_one(
             {"user_id": user["id"]}, {"$set": sent, "$setOnInsert": new_row}, upsert=True,
