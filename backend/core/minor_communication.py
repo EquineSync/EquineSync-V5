@@ -668,8 +668,9 @@ async def resolve_adult_wards(db: Any, *, barn_id: str, user_ids: Iterable[Any])
     same rules (an active link, a current account, not withheld by a protected report).
 
     Guardian access doesn't end at 18 (the owner, 21 Dec 2026; the lead on #1672, 7907057020), so the places a guardian
-    acts or reads for a ward read this list beside the minors'. Never message routing: an adult's messages go to them
-    alone. Minors, unknown ages and anyone with no link at all are not listed: an unknown age stays on the minors' list.
+    acts or reads for a ward read this list beside the minors'. It ends once the rider takes over the billing, for each
+    guardian who then pays nothing for them (core.rider_billing.guardian_stops). Never message routing: an adult's
+    messages go to them alone. Minors, unknown ages and anyone with no link at all are not listed: an unknown age stays on the minors' list.
     A link that has ended still lists the adult, with no guardian for it, as resolve_minor_recipients lists a minor;
     each caller then checks a guardian's own link. For people resolve_minor_recipients doesn't list: the profile's own
     age decides here, and the stricter reading of a person's other records is that function's."""
@@ -686,6 +687,13 @@ async def resolve_adult_wards(db: Any, *, barn_id: str, user_ids: Iterable[Any])
             continue
         item = await _guardians_item(db, barn_id=barn_id, user_id=uid, student=student, status=status,
                                      rule=RULE_DIRECT)
+        # A kept link lasts until the rider takes over the billing, and on while the guardian still pays part (the
+        # owner, 21 and 24 Dec 2026; the lead on #2233, 8028332064): core.rider_billing.guardian_stops is the one
+        # rule, asked once for each guardian. A read it can't make raises, never a yes or a no.
+        from core import rider_billing
+        student_barn = str(student.get("barn_id") or barn_id)
+        item["guardian_user_ids"] = [g for g in item["guardian_user_ids"]
+                                     if not await rider_billing.guardian_stops(db, student_barn, student, g)]
         out.append({**item, "adult_ward": True})
     return out
 
