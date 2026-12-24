@@ -1,0 +1,262 @@
+{
+ "head": "967d4cc35453248b82459cf121cbcf26159d30b7",
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_billing_takeover_ends_link.py"
+ ],
+ "tests": {
+  "ends": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_once_the_rider_takes_over_the_billing_a_guardian_who_pays_nothing_is_ended"
+  },
+  "pays": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_a_guardian_who_still_pays_keeps_their_link"
+  },
+  "minor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_only_an_adult_rider_takes_a_link_away[minor_13_to_17]"
+  },
+  "unknown": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_only_an_adult_rider_takes_a_link_away[unknown]"
+  },
+  "once": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_each_guardian_is_asked_once_before_anything_is_written_and_a_failed_read_ends_nothing"
+  },
+  "barn": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_a_link_at_another_barn_is_asked_about_that_barns_billing"
+  },
+  "told": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_both_people_are_told"
+  },
+  "withheld": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_a_guardian_withheld_by_a_protected_report_is_ended_but_not_told"
+  },
+  "audit": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_each_ended_link_is_audited"
+  },
+  "accept": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_the_rider_accepting_a_billing_responsibility_ends_the_guardians_who_pay_nothing"
+  },
+  "off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_with_the_switch_off_accepting_ends_nothing"
+  },
+  "agreement": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_the_rider_accepting_a_trainer_agreement_ends_the_guardians_who_pay_nothing"
+  },
+  "sweep_off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_with_the_switch_off_the_sweep_does_nothing"
+  },
+  "bounded": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_the_sweep_is_bounded_and_comes_round_to_every_rider"
+  },
+  "back": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_the_sweep_counts_a_failed_read_and_comes_back_to_it_first"
+  },
+  "sweep": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_the_sweep_ends_a_link_for_an_acceptance_made_before_this"
+  },
+  "partway": {
+   "runner": "pytest",
+   "file": "backend/tests/test_billing_takeover_ends_link.py",
+   "name": "test_a_write_that_fails_before_the_link_ends_leaves_it_active_for_the_next_try"
+  }
+ },
+ "controls": [
+  {
+   "id": "S1",
+   "file": "backend/core/billing_takeover.py",
+   "old": "# Asked once for each guardian at each barn, before anything is written: a read that raises ends nothing.",
+   "new": "# (self-test) Asked once for each guardian at each barn, before anything is written: a read that raises ends nothing.",
+   "test": "ends",
+   "expect": "passed"
+  },
+  {
+   "id": "S2",
+   "file": "backend/core/billing_takeover.py",
+   "old": "REASON = \"rider_took_over_billing\"",
+   "new": "REASON = ((\"rider_took_over_billing\"",
+   "test": "ends",
+   "expect": "not run"
+  },
+  {
+   "id": "S3",
+   "file": "backend/core/billing_takeover.py",
+   "old": "            stops[key] = bool(await rider_billing.guardian_stops(db, key[0], profile, key[1]))\n",
+   "new": "            stops[key] = False\n",
+   "test": "ends",
+   "expect": "caught"
+  }
+ ],
+ "faults": [
+  {
+   "id": "N1",
+   "file": "backend/core/billing_takeover.py",
+   "old": "            stops[key] = bool(await rider_billing.guardian_stops(db, key[0], profile, key[1]))\n",
+   "new": "            stops[key] = False\n",
+   "test": "ends"
+  },
+  {
+   "id": "N2",
+   "file": "backend/core/billing_takeover.py",
+   "old": "            stops[key] = bool(await rider_billing.guardian_stops(db, key[0], profile, key[1]))\n",
+   "new": "            stops[key] = True\n",
+   "test": "pays"
+  },
+  {
+   "id": "N3",
+   "file": "backend/core/billing_takeover.py",
+   "old": "    if not _adult(profile):\n        return out\n",
+   "new": "    if False:\n        return out\n",
+   "test": "minor"
+  },
+  {
+   "id": "N4",
+   "file": "backend/core/billing_takeover.py",
+   "old": "    return not requires_guardian(profile.get(\"minor_status\"))",
+   "new": "    return profile.get(\"minor_status\") not in (\"minor_13_to_17\", \"under_13\")",
+   "test": "unknown"
+  },
+  {
+   "id": "N5",
+   "file": "backend/core/billing_takeover.py",
+   "old": "            stops[key] = bool(await rider_billing.guardian_stops(db, key[0], profile, key[1]))\n",
+   "new": "            try:\n                stops[key] = bool(await rider_billing.guardian_stops(db, key[0], profile, key[1]))\n            except Exception:\n                stops[key] = False\n",
+   "test": "once"
+  },
+  {
+   "id": "N6",
+   "file": "backend/core/billing_takeover.py",
+   "old": "rider_billing.guardian_stops(db, key[0], profile, key[1])",
+   "new": "rider_billing.guardian_stops(db, profile.get(\"barn_id\"), profile, key[1])",
+   "test": "barn"
+  },
+  {
+   "id": "N7",
+   "file": "backend/core/billing_takeover.py",
+   "old": "             \"status\": CONSENT_GRANTED},\n            {\"$set\": {\"status\": \"revoked\"",
+   "new": "             \"status\": \"never\"},\n            {\"$set\": {\"status\": \"revoked\"",
+   "test": "ends"
+  },
+  {
+   "id": "N8",
+   "file": "backend/core/billing_takeover.py",
+   "old": "        if riders:\n            from core.leasee_grants",
+   "new": "        if False:\n            from core.leasee_grants",
+   "test": "ends"
+  },
+  {
+   "id": "N9",
+   "file": "backend/core/billing_takeover.py",
+   "old": "        if guardian not in withheld:",
+   "new": "        if True:",
+   "test": "withheld"
+  },
+  {
+   "id": "N10",
+   "file": "backend/core/billing_takeover.py",
+   "old": "        for rider in riders:",
+   "new": "        for rider in []:",
+   "test": "told"
+  },
+  {
+   "id": "N11",
+   "file": "backend/core/billing_takeover.py",
+   "old": "summary=f\"{rider_name} has taken over their own billing",
+   "new": "summary=f\"{rider_name} has taken over their billing",
+   "test": "told"
+  },
+  {
+   "id": "N12",
+   "file": "backend/core/billing_takeover.py",
+   "old": "        await audit.record(action=AUDIT_ACTION,",
+   "new": "        await audit.record(action=\"identity.other\",",
+   "test": "audit"
+  },
+  {
+   "id": "N13",
+   "file": "backend/routes/billing_responsibilities.py",
+   "old": "await billing_takeover.after_acceptance(db, barn_id=row.get('barn_id'), payer_user_id=user['id'])",
+   "new": "await billing_takeover.after_acceptance(db, barn_id=row.get('barn_id'), payer_user_id=None)",
+   "test": "accept"
+  },
+  {
+   "id": "N14",
+   "file": "backend/core/billing_takeover.py",
+   "old": "    if not enabled() or not payer_user_id:",
+   "new": "    if not payer_user_id:",
+   "test": "off"
+  },
+  {
+   "id": "N15",
+   "file": "backend/routes/trainer_billing_authority.py",
+   "old": "        if body.accept and answer.get('status') == 'accepted':",
+   "new": "        if False:",
+   "test": "agreement"
+  },
+  {
+   "id": "N16",
+   "file": "backend/core/billing_takeover.py",
+   "old": "    if not enabled():\n        return {}",
+   "new": "    if False:\n        return {}",
+   "test": "sweep_off"
+  },
+  {
+   "id": "N17",
+   "file": "backend/core/billing_takeover.py",
+   "old": "[:max(limit, 0)]",
+   "new": "[:]",
+   "test": "bounded"
+  },
+  {
+   "id": "N18",
+   "file": "backend/core/billing_takeover.py",
+   "old": "            logger.exception(\"Billing takeover sweep: profile %s not settled; asked again next pass\", pid)\n            continue\n",
+   "new": "            logger.exception(\"Billing takeover sweep: profile %s not settled; asked again next pass\", pid)\n",
+   "test": "back"
+  },
+  {
+   "id": "N19",
+   "file": "backend/core/billing_takeover.py",
+   "old": "                counts[\"ended\"] += len((await settle(db, profile))[\"ended\"])",
+   "new": "                counts[\"ended\"] += 0",
+   "test": "sweep"
+  },
+  {
+   "id": "N20",
+   "file": "backend/core/billing_takeover.py",
+   "old": "        # The consents and the horse's fields first, the link last: a failure part-way leaves the link active, so the\n        # next settle (the hook's retry, or the sweep) finds it and finishes. Both writes are safe to repeat.\n        await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].update_many(\n            {\"student_profile_id\": profile[\"id\"], \"barn_id\": link_barn, \"guardian_user_id\": guardian,\n             \"status\": CONSENT_GRANTED},\n            {\"$set\": {\"status\": \"revoked\", \"revoked_at\": now, \"updated_at\": now}, \"$inc\": {\"version\": 1}})\n        if riders:\n            from core.leasee_grants import OWNER_FIELDS\n            owned = {\"barn_id\": link_barn, \"$or\": [{field: {\"$in\": riders}} for field in OWNER_FIELDS]}\n            await db.horses.update_many({**owned, \"guardian_user_ids\": guardian},\n                                        {\"$pull\": {\"guardian_user_ids\": guardian}})\n            await db.horses.update_many({**owned, \"guardian_user_id\": guardian}, {\"$set\": {\"guardian_user_id\": None}})\n        ended = await db[GUARDIAN_LINK_COLLECTION].update_one(\n            {\"id\": link[\"id\"], \"status\": GUARDIAN_LINK_ACTIVE},\n            {\"$set\": {\"status\": GUARDIAN_LINK_REVOKED, \"revoked_at\": now, \"revoked_reason\": REASON, \"updated_at\": now},\n             \"$inc\": {\"version\": 1}})\n        if ended.modified_count != 1:\n            continue     # ended meanwhile (a manager, or another run): it has gone already, so nobody is told twice\n",
+   "new": "        ended = await db[GUARDIAN_LINK_COLLECTION].update_one(\n            {\"id\": link[\"id\"], \"status\": GUARDIAN_LINK_ACTIVE},\n            {\"$set\": {\"status\": GUARDIAN_LINK_REVOKED, \"revoked_at\": now, \"revoked_reason\": REASON, \"updated_at\": now},\n             \"$inc\": {\"version\": 1}})\n        if ended.modified_count != 1:\n            continue     # ended meanwhile (a manager, or another run): it has gone already, so nobody is told twice\n        # The consents and the horse's fields first, the link last: a failure part-way leaves the link active, so the\n        # next settle (the hook's retry, or the sweep) finds it and finishes. Both writes are safe to repeat.\n        await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].update_many(\n            {\"student_profile_id\": profile[\"id\"], \"barn_id\": link_barn, \"guardian_user_id\": guardian,\n             \"status\": CONSENT_GRANTED},\n            {\"$set\": {\"status\": \"revoked\", \"revoked_at\": now, \"updated_at\": now}, \"$inc\": {\"version\": 1}})\n        if riders:\n            from core.leasee_grants import OWNER_FIELDS\n            owned = {\"barn_id\": link_barn, \"$or\": [{field: {\"$in\": riders}} for field in OWNER_FIELDS]}\n            await db.horses.update_many({**owned, \"guardian_user_ids\": guardian},\n                                        {\"$pull\": {\"guardian_user_ids\": guardian}})\n            await db.horses.update_many({**owned, \"guardian_user_id\": guardian}, {\"$set\": {\"guardian_user_id\": None}})\n",
+   "test": "partway"
+  }
+ ]
+}
