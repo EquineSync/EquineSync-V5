@@ -182,7 +182,11 @@ STAYS: Tuple[str, ...] = (
     # FU-HLC-01 slice 1: a stored profile photo is keyed by its horse's id (subject_id) and stays with the merged-away
     # profile, which still shows it, for no one to change; the kept horse keeps its own photo. Moving it, or offering
     # it on the kept horse, is later work.
-    "media_attachments", *HOLDS)
+    "media_attachments",
+    # FF-08-R001/R003: a hay instruction's binding and selection stay with the horse they were saved for. The binding is
+    # unique per horse and meal, so it can't follow onto a kept horse with its own; and no reader finds either by
+    # horse: each is read through the binding on the feed task template, which the merge moves (task_templates).
+    "care_instruction_bindings", "care_instruction_selections", *HOLDS)
 # Shown on the preview as staying: collection, and the field that names the horse.
 SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "horse_id", "incidents": "horse_id",
                                  # Evidence that stays (lead, 11 Nov 2026), named so the person merging knows it won't follow:
