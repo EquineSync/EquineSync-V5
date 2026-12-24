@@ -1,0 +1,109 @@
+{
+ "head": "0f70a17097eb7c9ab355dfeac7c9d10990493eee",
+ "pytest_files": [
+  "backend/tests/test_incident_owner_view.py",
+  "backend/tests/test_incident_delegate_answers.py"
+ ],
+ "jest_files": [
+  "src/components/OwnerIncidentsPanel.test.jsx"
+ ],
+ "tests": {
+  "read_owner": {
+   "runner": "pytest",
+   "file": "backend/tests/test_incident_owner_view.py",
+   "name": "test_an_older_app_copy_gets_every_list_it_reads_and_each_is_empty[owner_c-inc_med]"
+  },
+  "write_reporter": {
+   "runner": "pytest",
+   "file": "backend/tests/test_incident_delegate_answers.py",
+   "name": "test_a_write_s_answer_gives_an_older_app_copy_every_list_it_reads_empty[reporter_d-inc_r-keys1]"
+  },
+  "panel_filter": {
+   "runner": "jest",
+   "file": "src/components/OwnerIncidentsPanel.test.jsx",
+   "name": "a list an older server sends for every horse shows only this horse's incidents"
+  }
+ },
+ "faults": [
+  {
+   "id": "P1-contacts-dropped",
+   "what": "point 1: the view leaves out emergency_contacts, the list the old screen reads unguarded",
+   "file": "backend/core/incident_reading.py",
+   "old": "OLDER_APP_LISTS = (\"escalations\", \"evidence\", \"emergency_contacts\", \"escalation_levels\", \"safety_stops\")",
+   "new": "OLDER_APP_LISTS = (\"escalations\", \"evidence\", \"escalation_levels\", \"safety_stops\")",
+   "test": "read_owner"
+  },
+  {
+   "id": "P2-owner-side-only",
+   "what": "point 2: only the owner side's view keeps the lists, not a reader linked only as the reporter",
+   "file": "backend/core/incident_reading.py",
+   "old": "    out.update({key: [] for key in OLDER_APP_LISTS})\n    return out",
+   "new": "    if owner_side:\n        out.update({key: [] for key in OLDER_APP_LISTS})\n    return out",
+   "test": "write_reporter"
+  },
+  {
+   "id": "P4-no-horse-filter",
+   "what": "point 4: the panel shows every row an older server sends, other horses' included",
+   "file": "frontend/src/components/OwnerIncidentsPanel.jsx",
+   "old": "const rows = data.filter((row) => row?.horse_id === horseId);",
+   "new": "const rows = data;",
+   "test": "panel_filter"
+  }
+ ],
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (P1's)",
+   "file": "backend/core/incident_reading.py",
+   "old": "OLDER_APP_LISTS = (\"escalations\", \"evidence\", \"emergency_contacts\", \"escalation_levels\", \"safety_stops\")",
+   "new": "OLDER_APP_LISTS = (\"escalations\", \"evidence\", \"escalation_levels\", \"safety_stops\")",
+   "test": "read_owner",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment",
+   "file": "backend/core/incident_reading.py",
+   "old": "# The lists the production incident screen (IncidentDetail.jsx) reads.",
+   "new": "# The lists the production incident screen (IncidentDetail.jsx) reads, kept.",
+   "test": "read_owner",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-an-import-that-exists",
+   "what": "control: an import that exists",
+   "file": "backend/core/incident_reading.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport re as _kit_unused  # noqa: F401\n",
+   "test": "read_owner",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-a-broken-import",
+   "what": "control: an import that does not exist",
+   "file": "backend/core/incident_reading.py",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nfrom core import no_such_module_for_the_kit\n",
+   "test": "read_owner",
+   "expect": "not run"
+  },
+  {
+   "id": "C5-screen-real",
+   "what": "control: a real screen fault (P4's)",
+   "file": "frontend/src/components/OwnerIncidentsPanel.jsx",
+   "old": "const rows = data.filter((row) => row?.horse_id === horseId);",
+   "new": "const rows = data;",
+   "test": "panel_filter",
+   "expect": "caught"
+  },
+  {
+   "id": "C6-screen-comment",
+   "what": "control: a screen comment",
+   "file": "frontend/src/components/OwnerIncidentsPanel.jsx",
+   "old": "// An older server ignores ?horse_id= and sends every horse's incidents",
+   "new": "// An older server ignores ?horse_id=, sending every horse's incidents",
+   "test": "panel_filter",
+   "expect": "passed"
+  }
+ ]
+}
