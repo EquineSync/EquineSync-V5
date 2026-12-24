@@ -18,9 +18,11 @@ and receipt as a new one (core/care_w1_activation.py). Nothing here grants anyth
   - a time with no feeding gets a new one, except on a day whose feeding stays: one instruction is one feeding a day,
     so a change made while today's is open or done starts the next day.
 
-* **What it is checked against.** The plan names every row it will update with a digest of that row as it was read. It
-  is built once before the transaction and again inside it, and the two must be equal, so a feeding, a completion or
-  another change that landed in between refuses this one (``HayChanged``).
+* **What it is checked against.** The request says which version and days the person was shown, and what was to happen
+  to each feeding (``feedings_digest``), so a feeding given, opened or cancelled since is a conflict and never a quiet
+  difference. The plan names every row it will update with a digest of that row as it was read; it is built once before
+  the transaction and again inside it, and the two must be equal, so anything that landed in between refuses this one
+  too (``HayChanged``).
 """
 from __future__ import annotations
 
@@ -70,6 +72,7 @@ class HayChangeIn(BaseModel):
     meal_id: str = Field(min_length=1, max_length=256)
     horse_source_version: str = Field(pattern=r"^[0-9a-f]{64}$")
     intervals_digest: str = Field(pattern=r"^[0-9a-f]{64}$")   # every version's days, as the person was shown them
+    feedings_digest: str = Field(pattern=r"^[0-9a-f]{64}$")   # what the preview said would happen to each feeding
     ends: bool
     reason: str = Field(min_length=1, max_length=REASON_MAX)
     effective_from: str
@@ -202,6 +205,13 @@ def digest_of(row: Mapping[str, Any]) -> str:
 def intervals_digest(selection: Optional[Mapping[str, Any]]) -> str:
     return w1._digest([[i.get("from"), i.get("until"), i.get("version_id")]
                        for i in (selection or {}).get("intervals") or []])
+
+
+def feedings_digest(plan: Mapping[str, Any]) -> str:
+    """What a plan does to each feeding: the part of it the person reads in the preview. A note added to a feeding
+    that is still changed the same way is not a difference."""
+    return w1._digest([sorted([u["how"], u["id"]] for u in plan["updates"] if u["collection"] == "tasks"),
+                       plan["occurrences"], plan["skipped"]])
 
 
 def in_force(state: Mapping[str, Any], now) -> Dict[str, Any]:
@@ -432,8 +442,9 @@ def unclaimed(barn_id: str, base_version: str) -> Dict[str, Any]:
             "base_version": base_version}
 
 
-async def plan_for(db, *, operation: Dict[str, Any], data: HayChangeIn, session=None):
-    """(plan, the rows it was built from), as the database stands in this read."""
+async def plan_for(db, *, operation: Dict[str, Any], data: HayChangeIn, session=None, previewing: bool = False):
+    """(plan, the rows it was built from), as the database stands in this read. Raises ``HayChanged`` when it would do
+    something else to a feeding than the person was shown; the preview itself, ``previewing``, is what shows them."""
     key = operation["receipt_key"]
     first = await read_state(db, barn_id=key["barn_id"], horse_id=data.horse_id, meal_id=data.meal_id,
                              since=data.effective_from, wanted=[], session=session)
@@ -442,7 +453,10 @@ async def plan_for(db, *, operation: Dict[str, Any], data: HayChangeIn, session=
     wanted = wanted_ids(data, barn_id=key["barn_id"], template_id=first["template"]["id"])
     state = await read_state(db, barn_id=key["barn_id"], horse_id=data.horse_id, meal_id=data.meal_id,
                              since=data.effective_from, wanted=wanted.values(), session=session)
-    return build_change_plan(operation=operation, data=data, state=state), state
+    plan = build_change_plan(operation=operation, data=data, state=state)
+    if not previewing and feedings_digest(plan) != data.feedings_digest:
+        raise HayChanged("feedings_changed")
+    return plan, state
 
 
 async def stage_hay_change(db, *, original, operation, raw_data, session, view):

@@ -148,7 +148,8 @@ async def preview(db, *, user: Mapping[str, Any], horse: Mapping[str, Any], meal
     try:
         plan, planned_from = await change.plan_for(
             db, operation=change.unclaimed(barn_id, base),
-            data=change.HayChangeIn.model_validate({**data, "reason": "Asked for in the form"}))
+            data=change.HayChangeIn.model_validate({**data, "reason": "Asked for in the form",
+                                                    "feedings_digest": "0" * 64}), previewing=True)
     except change.HayChangeRefused as error:
         return {**answer, "problems": error.problems}
     except w1.CareAssignmentHeld:   # it changed between these two reads, or a record it needs cannot be read
@@ -163,6 +164,7 @@ async def preview(db, *, user: Mapping[str, Any], horse: Mapping[str, Any], meal
                            **{k: data[k] for k in ("effective_from", "effective_until", "local_time",
                                                    "window_minutes_before", "window_minutes_after")}}
     if answer["reason"] is None:
+        data["feedings_digest"] = change.feedings_digest(plan)
         answer.update(can_change=True, command={
             "adapter": w1.ADAPTER, "action": change.ACTION, "base_version": base,
             "context": {"subject_id": horse["id"], "record_id": meal_id,

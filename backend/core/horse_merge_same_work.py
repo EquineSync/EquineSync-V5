@@ -341,6 +341,57 @@ async def care_bound_meals(db, rows: List[Dict[str, Any]], barn_id: str) -> List
     return out
 
 
+async def _still_feeds(db, template: Dict[str, Any], now: datetime) -> bool:
+    """Whether feedings are still to come from this feed template: an ordinary one goes on making them while it is on,
+    and any one's planned feedings count until their window opens, which is what ending an instruction can cancel."""
+    if CARE_MARKER not in template and template.get("active") is not False:
+        return True
+    rows = await db.tasks.find({"template_id": template.get("id"), "status": "scheduled"},
+                               {"_id": 0, "window_start": 1, "scheduled_at": 1}).to_list(None)
+    return any((_parse(row.get("window_start")) or _parse(row.get("scheduled_at")) or _FAR) > now for row in rows)
+
+
+async def care_bound_refusals(db, *, barn_id: str, source: str, target: str,
+                              now: Optional[datetime] = None) -> List[Dict[str, str]]:
+    """What a merge would leave feeding the old profile for a hay instruction: that horse is the kept one, so the meal
+    would be given twice. One refusal for each thing a person has to do first, naming its meals. Keeping the other
+    profile is offered only where that merge would not be refused the same way."""
+    now = now or datetime.now(timezone.utc)
+    fields = {"_id": 0, "id": 1, "active": 1, CARE_MARKER: 1}
+    ending: List[str] = []
+    switching: List[str] = []
+    other_way = True
+    for row in await care_bound_stays(db, barn_id=barn_id, source=source, target=target):
+        left = await db.task_templates.find_one({"_id": row["_id"]}, fields) or {}
+        if not left or not await _still_feeds(db, left, now):
+            continue
+        meal = await db.feed_templates.find_one({"id": row.get("feed_template_id"), "barn_id": barn_id},
+                                                {"_id": 0, "meal": 1}) or {}
+        (ending if CARE_MARKER in left else switching).append(str(meal.get("meal") or "same").strip())
+        kept = await db.task_templates.find({"barn_id": barn_id, "feed_horse_id": target,
+                                             "feed_template_id": row.get("feed_template_id")}, fields).to_list(5)
+        for own in kept:
+            other_way = other_way and not await _still_feeds(db, own, now)
+
+    def meals(names: List[str]) -> str:
+        names = sorted(set(names))
+        return f"{' and '.join([', '.join(names[:-1]), names[-1]] if names[1:] else names)} meal{'s' if names[1:] else ''}"
+
+    out: List[Dict[str, str]] = []
+    if ending:
+        many = len(set(ending)) > 1
+        out.append({"code": "hay_instruction_left", "message": (
+            f"The other profile has its own hay instruction{'s' if many else ''} for the {meals(ending)}. "
+            f"End {'them' if many else 'it'} there first{', or keep that profile' if other_way else ''}.")})
+    if switching:
+        many = len(set(switching)) > 1
+        out.append({"code": "hay_meal_left", "message": (
+            f"This horse follows {'hay instructions' if many else 'a hay instruction'} for the {meals(switching)}, and "
+            f"the other profile has its own feed task{'s' if many else ''} for {'them' if many else 'it'}. Switch "
+            f"{'those' if many else 'that one'} off on the other profile first.")})
+    return out
+
+
 async def preview(db, *, barn_id: str, source: str, target: str, user: Optional[Dict[str, Any]], zone: Any) -> Dict[str, Any]:
     """The preview's ``same_work``: what will end as an exact double, the pairs to check, and the older feed tasks that
     move as they are (counted, never matched). Inside the preview's version, so a double that appears or goes since

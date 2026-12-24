@@ -1,0 +1,371 @@
+"""Changing and ending a horse's hay instruction, saved (FF-08-R003, FF-08-R004): on a real replica set.
+
+Each scenario previews the change, sends the command the preview returned with the reason a person typed, and reads it
+back, through the routes, Identity's real A1 policy, a real transaction and the real unique indexes. What the plan and
+its records hold case by case is in test_care_hay_change.py.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from core import care_authority_policies as policies
+from core import care_hay_change as change
+from core import care_hay_change_paths as paths
+from core import care_instruction_versions as w1
+from core import care_w1_activation as activation
+from core import editor_commands as commands
+from core import feed_schedule, turnout_approvals
+from tests.test_care_w1_activation import (  # noqa: F401  (the fixture opens the writer and restores the registries)
+    BARN, GROOM, HORSE, LEAD, MEAL, PRODUCER_INPUT, _activate, _restore_registries, _run, _sha, _shipped)
+
+ZONE = "America/Chicago"
+READ = f"/api/care/w1/horses/{HORSE}/instructions"
+CHANGE = "/api/editor-commands/care_hay_assignment/change"
+KEPT = ("tasks", "task_events", "task_templates", "care_assignment_proofs", "care_instruction_versions",
+        "care_instruction_selections", "care_hay_owner_notices", "audit_log", "notifications")
+
+
+def _day(ahead):
+    return str(datetime.now(ZoneInfo(ZONE)).date() + timedelta(days=ahead))
+
+
+async def _send(call, user, command, request_id, reason="Losing weight", **data):
+    return await call(user, "POST", f"/api/editor-commands/{command['adapter']}/{command['action']}", json={
+        "request_id": request_id, "base_version": command["base_version"], "context": command["context"],
+        "original_scope": {"actor_id": user["id"], "barn_id": BARN},
+        "data": {**command["data"], **({} if command["action"] == w1.ACTION else {"reason": reason}), **data}})
+
+
+async def _started(db, call, *, first=2, last=6, time="07:00", before="30", owner=True):
+    """A saved instruction, 2 lb Timothy a day, made through its own preview and command."""
+    assert await _activate(db) is None
+    await db.barns.insert_one({"id": BARN, "timezone": ZONE})
+    if owner:
+        await db.users.insert_one({"id": "owner-1", "role": "horse_owner", "barn_id": BARN, "full_name": "Ona Owner"})
+        await db.horses.update_one({"id": HORSE}, {"$set": {"owner_id": "owner-1", "owner_ids": ["owner-1"]}})
+    await db.onboarding_command_receipts.update_one({"request_id": "save-meal-am"}, {"$set": {
+        "fingerprint": _sha({"data": {**PRODUCER_INPUT, "hay_lbs": 2}, "base_version": "new"})}})
+    shown = (await call(LEAD, "GET", f"{READ}/{MEAL}/preview", params={
+        "start": _day(first), "end": _day(last), "time": time, "before": before})).json()
+    assert shown["can_start"] is True, shown
+    saved = await _send(call, LEAD, shown["command"], "start-0001")
+    assert saved.status_code == 200 and saved.json()["state"] == "completed", saved.text
+    return saved.json()["result"]
+
+
+async def _shown(call, user=LEAD, **asked):
+    params = {"start": _day(3), **asked}
+    if not params.get("ends"):
+        params = {"end": _day(6), "time": "07:00", "hay_type": "Alfalfa", "hay_lbs": "3", **params}
+    got = await call(user, "GET", f"{READ}/{MEAL}/change-preview", params=params)
+    assert got.status_code == 200, got.text
+    return got.json()
+
+
+async def _tasks(db):
+    return await db.tasks.find({}).sort("scheduled_at", 1).to_list(100)
+
+
+async def _rows(db):
+    return {c: await db[c].find({}).sort("_id", 1).to_list(1000) for c in KEPT}
+
+
+async def _meal(call):
+    [row] = (await call(LEAD, "GET", READ)).json()["meals"]
+    return row
+
+
+def test_a_change_saves_exactly_what_its_preview_showed(_require_mongo):
+    async def scenario(db, call):
+        first = await _started(db, call)
+        before = {t["_id"]: t for t in await _tasks(db)}
+        shown = await _shown(call)
+        assert shown["can_change"] is True and shown["problems"] == [], shown
+        assert shown["before"]["hay"] == "2 lb Timothy" and shown["after"]["hay"] == "3 lb Alfalfa"
+        assert [f["what"] for f in shown["feedings"]] == ["changed"] * 4
+        assert "reason" not in shown["command"]["data"]
+        saved = await _send(call, LEAD, shown["command"], "change-0001")
+        assert saved.status_code == 200 and saved.json()["state"] == "completed", saved.text
+        result = saved.json()["result"]
+        assert (result["updated"], result["cancelled"], result["created"], result["ended"]) == (4, 0, 0, False)
+        after = {t["_id"]: t for t in await _tasks(db)}
+        assert set(after) == set(before)   # the same feedings, updated in place
+        changed = [t for t in after.values() if t["instruction_version_id"] == result["version_id"]]
+        assert [t["scheduled_at"] for t in sorted(changed, key=lambda t: t["scheduled_at"])] == [
+            f["scheduled_at"] for f in shown["feedings"]]
+        assert {(t["payload"]["hay_type"], t["payload"]["hay_lbs"], t["status"]) for t in changed} == {
+            ("Alfalfa", 3.0, "scheduled")}
+        [untouched] = [t for t in after.values() if t["instruction_version_id"] == first["version_id"]]
+        assert untouched == before[untouched["_id"]]
+        # The history keeps both, says why, and the one before is only cut short.
+        row = await _meal(call)
+        assert [(v["hay"], v["change_reason"]) for v in row["scheduled"]] == [
+            ("2 lb Timothy", None), ("3 lb Alfalfa", "Losing weight")]
+        assert row["scheduled"][0]["effective_until"] == row["scheduled"][1]["effective_from"]
+        old = await db.care_instruction_versions.find_one({"id": first["version_id"]})
+        assert old["effective_until"] == shown["after"]["effective_until"] and "reason" not in old
+        [audit] = await db.audit_log.find({"action": policies.CHANGED}).to_list(5)
+        assert audit["metadata"]["reason"] == "Losing weight" and audit["actor_user_id"] == "lead"
+        assert (await db.feed_templates.find_one({"id": MEAL}))["hay_type"] == "Timothy"   # shared with other horses
+        # Sent again, it is the same save and nothing more; its receipt reads it back.
+        rows = await _rows(db)
+        again = await _send(call, LEAD, shown["command"], "change-0001")
+        assert again.json() == saved.json() and await _rows(db) == rows
+        receipt = await call(LEAD, "GET", f"{CHANGE}/change-0001",
+                             params={"original_actor_id": "lead", "original_barn_id": BARN})
+        assert receipt.status_code == 200 and receipt.json() == saved.json()
+        assert (await _send(call, LEAD, shown["command"], "change-0001", reason="Another")).status_code == 409
+    _run(scenario)
+
+
+def test_the_owner_side_is_told_what_changed_and_when_it_ends(_require_mongo):
+    async def scenario(db, call):
+        await _started(db, call)
+        assert (await _send(call, LEAD, (await _shown(call))["command"], "change-0001")).json()["state"] == "completed"
+        ended = await _send(call, LEAD, (await _shown(call, ends=True, start=_day(5)))["command"], "end-00001")
+        assert ended.json()["state"] == "completed", ended.text
+        told = await db.notifications.find({"user_id": "owner-1"}).sort("created_at", 1).to_list(10)
+        assert [n["title"] for n in told] == ["Hay Instruction Set", "Hay Instruction Changed", "Hay Instruction Ended"]
+        assert "Before: 2 lb Timothy" in told[1]["summary"] and "Now: 3 lb Alfalfa" in told[1]["summary"]
+        assert "Before: 3 lb Alfalfa" in told[2]["summary"] and "no hay instruction" in told[2]["summary"]
+        assert all("Losing weight" not in n["summary"] for n in told)
+        assert await db.care_hay_owner_notices.count_documents({"state": "owed"}) == 0
+    _run(scenario)
+
+
+def test_a_new_time_and_back_again_keeps_one_task_in_each_slot(_require_mongo):
+    """The unique index holds a cancelled feeding's slot, so going back to the first time reopens those same tasks."""
+    async def scenario(db, call):
+        await _started(db, call)
+        later = await _send(call, LEAD, (await _shown(call, time="08:00"))["command"], "change-0001")
+        assert later.json()["state"] == "completed", later.text
+        assert (later.json()["result"]["cancelled"], later.json()["result"]["created"]) == (4, 4)
+        gone = [t for t in await _tasks(db) if t["status"] == "cancelled"]
+        assert {t["superseded_by_version_id"] for t in gone} == {later.json()["result"]["version_id"]}
+        shown = await _shown(call, reason="x")
+        assert sorted(f["what"] for f in shown["feedings"]) == ["back"] * 4 + ["cancelled"] * 4
+        assert shown["before"]["local_time"] == "08:00"   # what those days would have had
+        back = await _send(call, LEAD, shown["command"], "change-0002")
+        assert back.json()["state"] == "completed", back.text
+        tasks = await _tasks(db)
+        assert len(tasks) == 9 and {t["_id"] for t in gone} == {
+            t["_id"] for t in tasks if t["instruction_version_id"] == back.json()["result"]["version_id"]}
+        assert [t["status"] for t in tasks].count("scheduled") == 5
+    _run(scenario)
+
+
+def test_an_end_cancels_what_is_left_and_the_meal_reads_ended(_require_mongo):
+    async def scenario(db, call):
+        await _started(db, call)
+        shown = await _shown(call, ends=True, start=_day(0))
+        assert shown["can_change"] is True and shown["after"] is None, shown
+        assert [f["what"] for f in shown["feedings"]] == ["cancelled"] * 5
+        saved = await _send(call, LEAD, shown["command"], "end-00001", reason="Going to pasture")
+        assert saved.json()["state"] == "completed", saved.text
+        assert (saved.json()["result"]["ended"], saved.json()["result"]["cancelled"]) == (True, 5)
+        assert {(t["status"], t["cancel_reason"]) for t in await _tasks(db)} == {("cancelled", change.END_REASON)}
+        row = await _meal(call)
+        assert (row["state"], row["current"], row["scheduled"], row["open_feedings"]) == ("ended", None, [], [])
+        horse = await db.horses.find_one({"id": HORSE})
+        [meal] = (await feed_schedule.horse_feed_view(db, barn_id=BARN, horse=horse))["meals"]
+        assert (meal["ration"], meal["on_schedule"]) == (None, False)
+        again = await _shown(call, ends=True, start=_day(1))
+        assert again["reason"]["code"] == "already_ended" and again["command"] is None
+    _run(scenario)
+
+
+def test_a_feeding_already_open_stays_with_the_hay_it_was_opened_with(_require_mongo):
+    """Its window opened today, a day ahead; a change from now starts with the next one."""
+    async def scenario(db, call):
+        moment = datetime.now(ZoneInfo(ZONE)) - timedelta(minutes=2)
+        first = str(moment.date() + timedelta(days=1))
+        at, last = f"{moment:%H:%M}", str(moment.date() + timedelta(days=4))
+        await _started(db, call, first=(moment.date() + timedelta(days=1) - datetime.now(ZoneInfo(ZONE)).date()).days,
+                       last=4, time=at, before="1440")
+        opened = (await _tasks(db))[0]
+        assert w1.utc(opened["window_start"]) <= datetime.now(timezone.utc)
+        shown = await _shown(call, start=first, end=last, time=at, before="30")
+        assert shown["feedings"][0]["what"] == "kept" and {f["what"] for f in shown["feedings"][1:]} == {"changed"}
+        assert (await _send(call, LEAD, shown["command"], "change-0001")).json()["state"] == "completed"
+        assert await db.tasks.find_one({"_id": opened["_id"]}) == opened
+    _run(scenario)
+
+
+# ---------------------------------------------------------------- changed meanwhile
+
+@pytest.mark.parametrize("meanwhile", ["another_change", "a_feeding_recorded", "a_feeding_cancelled", "the_horse"])
+def test_what_changed_since_the_preview_is_a_conflict_and_saves_nothing(_require_mongo, meanwhile):
+    async def scenario(db, call):
+        await _started(db, call)
+        shown = await _shown(call)
+        task = (await _tasks(db))[2]
+        if meanwhile == "another_change":
+            other = await _shown(call, hay_type="Brome")
+            assert (await _send(call, LEAD, other["command"], "change-0002")).json()["state"] == "completed"
+        elif meanwhile == "a_feeding_recorded":
+            await db.task_completions.insert_one({"id": "done-1", "task_id": task["id"], "tenant_id": "default",
+                                                  "barn_id": BARN, "completed_by": "groom", "progress_record": True})
+        elif meanwhile == "a_feeding_cancelled":
+            await db.tasks.update_one({"_id": task["_id"]}, {"$set": {"status": "cancelled"}})
+        else:
+            await db.horses.update_one({"id": HORSE}, {"$set": {"name": "Renamed"}})
+        rows = await _rows(db)
+        lost = await _send(call, LEAD, shown["command"], "change-0001")
+        # A feeding cancelled at the barn holds the change, which its own form says before anything is claimed.
+        if meanwhile == "a_feeding_cancelled":
+            assert lost.status_code == 422
+            assert await db[commands.COLLECTION].count_documents({"request_id": "change-0001"}) == 0
+        else:
+            assert lost.status_code == 200 and lost.json() == {"state": "conflict"}, lost.text
+            claim = await db[commands.COLLECTION].find_one({"request_id": "change-0001"})
+            assert (claim["state"], claim["rejection_code"]) == ("rejected", activation.CHANGED_MEANWHILE)
+            asked = await call(LEAD, "GET", f"{CHANGE}/change-0001",
+                               params={"original_actor_id": "lead", "original_barn_id": BARN})
+            assert asked.json() == {"state": "conflict"}   # and the same answer when it is asked for again
+        assert await _rows(db) == rows
+    _run(scenario)
+
+
+def test_what_lands_between_the_plan_and_its_transaction_is_a_conflict(_require_mongo, monkeypatch):
+    async def scenario(db, call):
+        await _started(db, call)
+        shown, task = await _shown(call), (await _tasks(db))[2]
+        real = change.stage_hay_change
+
+        async def late(database, **asked):
+            await db.tasks.update_one({"_id": task["_id"]}, {"$set": {"notes": "Soak it"}})
+            return await real(database, **asked)
+        monkeypatch.setattr(change, "stage_hay_change", late)
+        answer = await _send(call, LEAD, shown["command"], "change-0001")
+        assert answer.json() == {"state": "conflict"}, answer.text
+        assert await db.care_instruction_versions.count_documents({}) == 1
+        assert await db.audit_log.count_documents({"action": policies.CHANGED}) == 0
+    _run(scenario)
+
+
+def test_a_feeding_that_opens_between_the_preview_and_the_save_is_a_conflict(_require_mongo):
+    """Nothing in the database changed; the clock did. The feeding stays as it was opened, so the preview is out of date."""
+    async def scenario(db, call):
+        await _started(db, call)
+        task = (await _tasks(db))[2]
+        opens = datetime.now(timezone.utc) + timedelta(seconds=3)
+        await db.tasks.update_one({"_id": task["_id"]}, {"$set": {"window_start": w1.stamp(opens)}})
+        shown = await _shown(call)
+        assert [f["what"] for f in shown["feedings"]] == ["changed"] * 4   # not open yet
+        await asyncio.sleep(max(0, (opens - datetime.now(timezone.utc)).total_seconds()) + 0.2)
+        rows = await _rows(db)
+        assert (await _send(call, LEAD, shown["command"], "change-0001")).json() == {"state": "conflict"}
+        assert await _rows(db) == rows
+        assert [f["what"] for f in (await _shown(call))["feedings"]] == ["changed", "kept", "changed", "changed"]
+    _run(scenario)
+
+
+def test_two_changes_at_once_leave_one(_require_mongo):
+    async def scenario(db, call):
+        await _started(db, call)
+        one, two = await _shown(call), await _shown(call, hay_type="Brome")
+        answers = await asyncio.gather(_send(call, LEAD, one["command"], "change-0001"),
+                                       _send(call, LEAD, two["command"], "change-0002"))
+        assert sorted(a.json()["state"] for a in answers) == ["completed", "conflict"], [a.text for a in answers]
+        assert await db.care_instruction_versions.count_documents({}) == 2
+        [selection] = await db.care_instruction_selections.find({}).to_list(5)
+        assert len(selection["intervals"]) == 2
+        assert await db.audit_log.count_documents({"action": policies.CHANGED}) == 1
+    _run(scenario)
+
+
+# ---------------------------------------------------------------- refused before anything is claimed
+
+def test_what_the_form_can_put_right_is_refused_unclaimed_in_the_previews_words(_require_mongo):
+    async def scenario(db, call):
+        await _started(db, call)
+        good = (await _shown(call))["command"]
+        rows = await _rows(db)
+        same = await _shown(call, hay_type="Timothy", hay_lbs="2", before="30")
+        assert [p["message"] for p in same["problems"]] == ["Nothing would change."] and same["command"] is None
+        gap = await _shown(call, start=_day(8), end=_day(9))
+        assert [p["code"] for p in gap["problems"]] == ["gap"]
+        terms = {"hay_type": "Timothy", "hay_lbs": 2}
+        for bad in (terms, {"reason": "  "}, {"reason": "x" * 501}, {"hay_lbs": 0}, {"ends": True},
+                    {"as_of": w1.stamp(datetime.now(timezone.utc) - timedelta(hours=1))}, {"grain_lbs": 1}):
+            assert (await _send(call, LEAD, good, "change-0001", **bad)).status_code == 422, bad
+        assert await db[commands.COLLECTION].count_documents({"action": w1.CHANGE}) == 0
+        assert await _rows(db) == rows
+    _run(scenario)
+
+
+def test_only_management_with_the_owners_standing_permission_or_a_trainer_changes_it(_require_mongo, monkeypatch):
+    async def scenario(db, call):
+        await _started(db, call)
+        command = (await _shown(call))["command"]
+        assert (await call(GROOM, "GET", f"{READ}/{MEAL}/change-preview", params={"start": _day(3)})).status_code == 403
+        assert (await _send(call, GROOM, command, "change-0001")).status_code == 403
+        # Taken back after the save was let through: Identity's policy reads it again in the transaction.
+        real = change.stage_hay_change
+
+        async def taken_back(database, **asked):
+            await db[turnout_approvals.AUTHORITY].insert_one({"id": "a-1", "barn_id": BARN, "horse_id": HORSE,
+                                                              "granted": False})
+            return await real(database, **asked)
+        with monkeypatch.context() as patch:
+            patch.setattr(change, "stage_hay_change", taken_back)
+            assert (await _send(call, LEAD, command, "change-0001")).json() == {"state": "rejected"}
+        assert await db.care_instruction_versions.count_documents({}) == 1
+        # And before it is sent, the form says whose approval it needs.
+        shown = await _shown(call)
+        assert shown["reason"] == {"code": "owner_approval_needed", "message": paths.REQUEST_REFUSAL}
+        assert shown["command"] is None and len(shown["feedings"]) == 4   # what it would do is still shown
+        assert (await _send(call, LEAD, command, "change-0002")).status_code == 403
+        assert await db[commands.COLLECTION].count_documents({"request_id": "change-0002"}) == 0
+        # A trainer still saves directly, and the owner side is told.
+        trainer = {**LEAD, "id": "trainer", "role": "trainer", "home_role": "trainer", "full_name": "Tia Trainer"}
+        await db.users.insert_one({"id": "trainer", "role": "trainer", "barn_id": BARN, "full_name": "Tia Trainer",
+                                   "account_status": "active"})
+        saved = await _send(call, trainer, (await _shown(call, trainer))["command"], "change-0003")
+        assert saved.json()["state"] == "completed", saved.text
+        assert "Tia Trainer changed" in (await db.notifications.find_one({"title": "Hay Instruction Changed"}))["summary"]
+    _run(scenario)
+
+
+def test_an_updated_record_that_is_not_what_was_planned_from_is_refused_by_identity(_require_mongo, monkeypatch):
+    """The policy reads each updated row again itself: it never takes the writer's word for what was there."""
+    async def scenario(db, call):
+        await _started(db, call)
+        command = (await _shown(call))["command"]
+        real = change.change_records
+
+        def told_otherwise(*args, **kwargs):
+            return [("update", r[1], {**r[2], "title": "Something else"}, {**r[3], "title": "Something else"})
+                    if r[:2] == ("update", "task_templates") else r for r in real(*args, **kwargs)]
+        monkeypatch.setattr(change, "change_records", told_otherwise)
+        rows = await _rows(db)
+        assert (await _send(call, LEAD, command, "change-0001")).json() == {"state": "rejected"}
+        assert await _rows(db) == rows
+    _run(scenario)
+
+
+def test_changes_ship_closed_and_a_closed_one_claims_nothing(_require_mongo, monkeypatch):
+    async def scenario(db, call):
+        assert _shipped().CREATE_OPEN is False
+        await _started(db, call)
+        command = (await _shown(call))["command"]
+        rows = await _rows(db)
+        monkeypatch.setattr(activation, "CREATE_OPEN", False)
+        refused = await _send(call, LEAD, command, "change-0001")
+        assert refused.status_code == 404 and refused.json()["detail"]["code"] == "editor_operation_unavailable"
+        assert await db[commands.COLLECTION].count_documents({"action": w1.CHANGE}) == 0 and await _rows(db) == rows
+        shown = await _shown(call)
+        assert shown["reason"]["code"] == "create_not_open" and shown["command"] is None
+    _run(scenario)
+
+
+def test_the_lookup_of_a_meals_save_has_its_index(_require_mongo):
+    async def scenario(db, call):
+        assert await activation.install_indexes(db, activation.LOOKUPS) == []
+        found = (await db.onboarding_command_receipts.index_information())["care_w1_meal_receipt_lookup"]
+        assert not found.get("unique")   # two saves of one meal are for the reader to tell apart, never refused here
+    _run(scenario)

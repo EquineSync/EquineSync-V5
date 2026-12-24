@@ -80,7 +80,7 @@ def current(state, now=NOW):
 
 def asked(state, now=NOW, **changes):
     data = {"horse_id": HORSE, "meal_id": MEAL, "horse_source_version": hay_horse_source_version(HORSE_ROW),
-            "intervals_digest": change.intervals_digest(state["selection"]), "ends": False, "reason": "Losing weight",
+            "intervals_digest": change.intervals_digest(state["selection"]), "feedings_digest": "0" * 64, "ends": False, "reason": "Losing weight",
             "hay_type": "Alfalfa", "hay_lbs": 4, "effective_from": "2026-12-26T06:00:00.000000Z",
             "effective_until": LAST, "zone": ZONE, "local_time": "07:00", "window_minutes_before": 30,
             "window_minutes_after": 120, "as_of": w1.stamp(now), **changes}
@@ -369,6 +369,19 @@ def test_a_feeding_touched_after_the_plan_makes_another_plan(meanwhile):
         task.update(status="cancelled", cancel_reason=change.CANCEL_REASON)
     assert w1._json(planned(later, data)[0]) != w1._json(first)
     assert w1._json(planned(copy.deepcopy(state), data)[0]) == w1._json(first)
+
+
+def test_what_is_shown_is_what_happens_to_each_feeding_and_nothing_else():
+    state = saved()
+    data = asked(state)
+    shown = change.feedings_digest(planned(state, data)[0])
+    noted = copy.deepcopy(state)
+    noted["tasks"][3]["notes"] = "Soak it"   # still changed the same way, and keeps its note
+    assert change.feedings_digest(planned(noted, data)[0]) == shown
+    given = copy.deepcopy(state)
+    given["live"].add(given["tasks"][3]["_id"])   # stays as it is now, which is not what was shown
+    assert change.feedings_digest(planned(given, data)[0]) != shown
+    assert change.feedings_digest(planned(state, asked(state, ends=True))[0]) != shown
 
 
 # ---------------------------------------------------------------- what a request may say

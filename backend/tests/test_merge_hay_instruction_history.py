@@ -3,7 +3,9 @@
 - Their bindings and selections stay with the horse they were saved for: a binding is unique per horse and meal, and
   every reader finds them through the binding on the feed task template.
 - That template moves to the kept horse unless the kept horse has its own feed task for the meal; then the duplicate's
-  stays, with its feedings, and nothing on the kept horse reads it.
+  stays, with what is left of its feedings, and nothing on the kept horse reads it. While any are still to come the
+  merge is refused, since one horse would be given the meal twice: the instruction is ended, or the other feed task
+  switched off, first.
 - Versions and owner-notice records follow the instruction head (core/horse_merge_registry.FOLLOWS_HEAD): they move
   when the history moves and stay with it when it stays.
 - A notice a version still owes is sent before any merge, and the merge waits only while one can't be.
@@ -28,8 +30,7 @@ def _versioned(db, horse="h_dup"):
         "local_time": "06:30", "effective_from": "2026-12-26T13:00:00.000000Z",
         "effective_until": "2026-12-28T07:00:00.000000Z", "created_at": "2026-12-24T12:00:00.000000Z",
         "source": {"content": {"meal": "morning", "hay_type": "Orchard", "hay_lbs": 3.5}}})
-    db.care_hay_owner_notices.insert_one({"_id": "hv_1", "id": "hv_1", "barn_id": BARN, "horse_id": horse,
-                                          "actor_id": "cpu_mgr", "state": "owed", "tries": 1, "told": []})
+    _versioned_notice_only(db, horse)
 
 
 def _hay_on(db):
@@ -47,7 +48,7 @@ def test_when_the_history_moves_every_version_and_notice_record_moves_with_it(cl
     assert run["state"] == "completed", run
     assert _hay_on(db) == {c: ["h_main"] for c in HAY}
     # The notice was sent before the merge (nobody owns the duplicate, so nobody was told), and its record moved too.
-    assert db.care_hay_owner_notices.find_one({"id": "hv_1"})["state"] == "written"
+    assert db.care_hay_owner_notices.find_one({"version_id": "hv_1"})["state"] == "written"
 
 
 def test_when_the_history_stays_its_versions_and_notice_records_stay_with_it(client, isolated_app_database):
@@ -66,12 +67,12 @@ def _stamp(**delta):
     return (datetime.now(timezone.utc) + timedelta(**delta)).isoformat(timespec="microseconds").replace("+00:00", "Z")
 
 
-def _saved_instruction(db, horse="h_dup", n="1", hay=("Orchard", 3.5)):
+def _saved_instruction(db, horse="h_dup", n="1", hay=("Orchard", 3.5), meal="meal-am"):
     """Every record one save leaves for a horse's morning meal, with the version in force now and its next feeding."""
     if not db.feed_templates.find_one({"id": "meal-am"}):
         db.feed_templates.insert_one({"id": "meal-am", "barn_id": BARN, "meal": "morning", "hay_type": "Timothy",
                                       "hay_lbs": 2.0})
-    common = {"tenant_id": "default", "barn_id": BARN, "horse_id": horse, "feed_template_id": "meal-am",
+    common = {"tenant_id": "default", "barn_id": BARN, "horse_id": horse, "feed_template_id": meal,
               "care_instruction_binding_id": f"hb_{n}"}
     start, until = _stamp(days=-1), _stamp(days=2)
     db.care_instruction_bindings.insert_one({**common, "_id": f"hb_{n}", "id": f"hb_{n}", "state": "scheduled"})
@@ -111,6 +112,23 @@ def _hay_meals(preview):
     return [item for item in preview["same_work"]["check"] if item.get("why") == "hay_instruction_stays"]
 
 
+def _refused(client, preview):
+    """The refusals the preview lists, once the merge itself has given the same ones: [(code, sentence)]."""
+    made = client.post("/api/horses/h_main/merge", headers=_headers(),
+                       json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
+    assert made.status_code == 409, made.text
+    detail = made.json()["detail"]
+    assert detail["code"] == "horse_merge_refused" and detail["refused"] == preview["refused"]
+    assert detail["message"] == preview["refused"][0]["message"]
+    return [(r["code"], r["message"]) for r in preview["refused"]]
+
+
+def _end_feedings(db, n="1"):
+    """The feedings still to come, cancelled, as ending the instruction leaves them."""
+    db.tasks.update_many({"template_id": f"ht_{n}", "status": "scheduled"},
+                         {"$set": {"status": "cancelled", "cancel_reason": "the hay instruction ended"}})
+
+
 def _meal_on(client, horse):
     feed = client.get(f"/api/horses/{horse}/feed", headers=_headers())
     assert feed.status_code == 200, feed.text
@@ -123,7 +141,15 @@ def test_when_both_have_an_instruction_for_the_meal_the_kept_horses_own_stands(c
     _saved_instruction(db)                                          # the duplicate's: 3.5 lb Orchard
     _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))   # the kept horse's own
     preview = _preview(client)
-    # Listed for a person before they confirm: the old profile keeps planned feedings for the same meal (no doubles).
+    # Two feedings of one meal are still to come for one horse, so the duplicate's is ended first. Keeping the other
+    # profile would meet the same thing the other way round, so it is not offered.
+    assert _refused(client, preview) == [
+        ("hay_instruction_left", "The other profile has its own hay instruction for the morning meal. End it there first.")]
+    assert db.task_templates.find_one({"id": "ht_1"})["feed_horse_id"] == "h_dup"   # nothing moved
+    _end_feedings(db)
+    preview = _preview(client)
+    assert preview["refused"] == []
+    # Listed for a person before they confirm: the old profile keeps the ended one.
     assert _hay_meals(preview) == [{"kind": "recurring", "why": "hay_instruction_stays", "meal": "morning"}]
     assert _merge(client, preview["version"])["state"] == "completed_with_items_left"   # left for a person to check
     # The duplicate's feed template stays on it, with its feeding, and the kept horse's own stands untouched.
@@ -145,6 +171,8 @@ def test_an_ordinary_meal_on_the_kept_horse_keeps_the_duplicates_instruction_whe
     db.task_templates.insert_one({"_id": "plain", "id": "plain", "tenant_id": "default", "barn_id": BARN,
                                   "category": "feed", "title": "Morning feed", "linked_horse_ids": ["h_main"],
                                   "feed_horse_id": "h_main", "feed_template_id": "meal-am", "active": True})
+    assert [code for code, _ in _refused(client, _preview(client))] == ["hay_instruction_left"]
+    _end_feedings(db)
     preview = _preview(client)
     assert _hay_meals(preview) == [{"kind": "recurring", "why": "hay_instruction_stays", "meal": "morning"}]
     assert _merge(client, preview["version"])["state"] == "completed_with_items_left"
@@ -152,6 +180,29 @@ def test_an_ordinary_meal_on_the_kept_horse_keeps_the_duplicates_instruction_whe
     assert db.tasks.find_one({"id": "hk_1"})["linked_horse_ids"] == ["h_dup"]
     [meal] = _meal_on(client, "h_main")
     assert meal["task_template_id"] == "plain" and "care_assignment_held" not in meal
+
+
+def test_the_other_profile_is_offered_only_when_keeping_it_would_not_double_the_meal(client, isolated_app_database):
+    """The kept horse's own feed task for the meal is switched off, so keeping the other profile leaves one feeding."""
+    db = isolated_app_database
+    _seed(db)
+    _saved_instruction(db)
+    db.task_templates.insert_one({"_id": "off", "id": "off", "tenant_id": "default", "barn_id": BARN,
+                                  "category": "feed", "title": "Morning feed", "linked_horse_ids": ["h_main"],
+                                  "feed_horse_id": "h_main", "feed_template_id": "meal-am", "active": False})
+    assert _refused(client, _preview(client)) == [
+        ("hay_instruction_left", "The other profile has its own hay instruction for the morning meal. End it there "
+                                 "first, or keep that profile.")]
+
+
+def test_a_feeding_already_open_does_not_hold_the_merge(client, isolated_app_database):
+    """Ending the instruction can't cancel it, so a merge that waited for it would ask for what is already done."""
+    db = isolated_app_database
+    _seed(db)
+    _saved_instruction(db)
+    _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
+    db.tasks.update_one({"id": "hk_1"}, {"$set": {"window_start": _stamp(minutes=-5), "scheduled_at": _stamp(minutes=25)}})
+    assert _preview(client)["refused"] == []
 
 
 def test_a_switched_off_feed_task_left_behind_is_listed_too(client, isolated_app_database):
@@ -188,9 +239,27 @@ def test_a_feed_task_left_for_a_hay_instruction_is_listed_once_and_never_ended_a
     preview = _preview(client)
     listed = [item for item in preview["same_work"]["check"] + preview["same_work"]["will_end"]]
     assert [item.get("why") for item in listed] == ["hay_instruction_stays"]
-    _merge(client, preview["version"])
+    # Switched on, it would go on feeding the meal beside the kept horse's instruction.
+    assert _refused(client, preview) == [
+        ("hay_meal_left", "This horse follows a hay instruction for the morning meal, and the other profile has its own "
+                          "feed task for it. Switch that one off on the other profile first.")]
+    db.task_templates.update_one({"id": "dup-am"}, {"$set": {"active": False}})   # as the Feed tab switches it off
+    _merge(client, _preview(client)["version"])
     row = db.task_templates.find_one({"id": "dup-am"})
-    assert row["feed_horse_id"] == "h_dup" and row.get("active") is True and "duplicate_of" not in row
+    assert row["feed_horse_id"] == "h_dup" and "duplicate_of" not in row
+
+
+def test_two_meals_left_behind_are_named_in_one_sentence(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.feed_templates.insert_one({"id": "meal-pm", "barn_id": BARN, "meal": "evening", "hay_type": "Timothy",
+                                  "hay_lbs": 2.0})
+    for horse, n, meal in (("h_dup", "1", "meal-am"), ("h_dup", "2", "meal-pm"), ("h_main", "k", "meal-am"),
+                           ("h_main", "l", "meal-pm")):
+        _saved_instruction(db, horse=horse, n=n, meal=meal)
+    assert _refused(client, _preview(client)) == [
+        ("hay_instruction_left", "The other profile has its own hay instructions for the evening and morning meals. End "
+                                 "them there first.")]
 
 
 def test_a_notice_that_can_be_sent_now_is_sent_before_a_merge_that_leaves_it_behind(client, isolated_app_database):
@@ -200,7 +269,7 @@ def test_a_notice_that_can_be_sent_now_is_sent_before_a_merge_that_leaves_it_beh
     _versioned_notice_only(db)
     preview = _preview(client)
     assert preview["refused"] == []
-    assert db.care_hay_owner_notices.find_one({"id": "hv_1"})["state"] == "written"   # nobody to tell, and so said
+    assert db.care_hay_owner_notices.find_one({"version_id": "hv_1"})["state"] == "written"   # nobody to tell, and so said
     assert _merge(client, preview["version"])["state"] == "completed"
 
 
@@ -213,7 +282,7 @@ def test_a_notice_owed_is_sent_before_a_merge_that_moves_the_history_too(client,
     _saved_instruction(db)
     _versioned_notice_only(db)
     assert _preview(client)["refused"] == []
-    assert db.care_hay_owner_notices.find_one({"id": "hv_1"})["state"] == "written"
+    assert db.care_hay_owner_notices.find_one({"version_id": "hv_1"})["state"] == "written"
 
 
 def test_a_notice_still_owed_holds_a_merge_that_would_leave_it_behind(client, isolated_app_database):
@@ -227,9 +296,12 @@ def test_a_notice_still_owed_holds_a_merge_that_would_leave_it_behind(client, is
     made = client.post("/api/horses/h_main/merge", headers=_headers(),
                        json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
     assert made.status_code == 409 and made.json()["detail"]["refused"][0]["code"] == "hay_notice_owed", made.text
-    assert db.care_hay_owner_notices.find_one({"id": "hv_1"})["horse_id"] == "h_dup"
+    assert db.care_hay_owner_notices.find_one({"version_id": "hv_1"})["horse_id"] == "h_dup"
 
 
-def _versioned_notice_only(db):
-    db.care_hay_owner_notices.insert_one({"_id": "hv_1", "id": "hv_1", "barn_id": BARN, "horse_id": "h_dup",
-                                          "actor_id": "cpu_mgr", "state": "owed", "tries": 1, "told": []})
+def _versioned_notice_only(db, horse="h_dup"):
+    """Keyed by the save's own receipt, and naming the version it set."""
+    db.care_hay_owner_notices.insert_one({"_id": "rcpt_1", "id": "rcpt_1", "version_id": "hv_1",
+                                          "before_version_id": None, "effective_from": "2026-12-26T13:00:00.000000Z",
+                                          "barn_id": BARN, "horse_id": horse, "actor_id": "cpu_mgr", "state": "owed",
+                                          "tries": 1, "told": []})

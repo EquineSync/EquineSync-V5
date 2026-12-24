@@ -70,7 +70,8 @@ def _instruction(db, intervals, *, meal_id="meal-am", binding="bind-1", planned=
         rows.append({"from": start, "until": end, "version_id": version})
         db.seed("care_instruction_versions", [{
             **base, "id": version, "zone": ZONE, "local_time": "06:30", "created_at": _at(days=-9),
-            "effective_from": start, "effective_until": end,
+            "effective_from": start, "effective_until": end, "window_minutes_before": 30, "window_minutes_after": 120,
+            **({"reason": f"Reason {number}"} if number > 1 else {}),
             "source": {"content": {**HAY, "hay_type": "Orchard", "hay_lbs": 3.5, **(content or {})}}}])
         db.seed("care_assignment_proofs", [{
             **base, "id": f"proof-{version}", "result": {"version_id": version},
@@ -139,8 +140,13 @@ def test_the_one_in_force_wins_then_the_next_to_start_then_the_last_to_end():
     assert w1.instruction_in_force([past, older], NOW) == (w1.ENDED, past)
 
 
+def test_no_interval_left_is_an_instruction_ended_before_it_started():
+    """What an end from now leaves of one that had not started yet: ended, with no hay to show."""
+    assert w1.instruction_in_force([], NOW) == (w1.ENDED, None)
+
+
 @pytest.mark.parametrize("intervals", [
-    [], None, "text", [None], [{}], [{"from": "2026-12-20T00:00:00", "until": "2026-12-30T00:00:00"}],
+    None, {}, "", "text", [None], [{}], [{"from": "2026-12-20T00:00:00", "until": "2026-12-30T00:00:00"}],
     [{"from": "2026-12-30T00:00:00Z", "until": "2026-12-20T00:00:00Z"}],
     [{"from": "2026-12-20T00:00:00Z", "until": "2026-12-30T00:00:00Z"}] * 2,
 ])
@@ -240,6 +246,7 @@ def test_a_current_instruction_shows_its_own_hay_dates_and_who_set_it(monkeypatc
     assert row["current"] == {
         "version_id": "bind-1-v1", "hay_type": "Orchard", "amount": 3.5, "unit": "lb", "hay": "3.5 lb Orchard",
         "effective_from": _at(days=-1), "effective_until": _at(days=3), "zone": ZONE, "local_time": "06:30",
+        "window_minutes_before": 30, "window_minutes_after": 120, "change_reason": None,   # a first one has no reason
         "set_at": _at(days=-9), "set_by": {"id": "manager-1", "name": "Manager 1"},   # not who described the meal
         "owner_side": None}   # saved before owner notices were kept
     assert row["scheduled"] == row["history"] == []
@@ -254,6 +261,18 @@ def test_versions_are_kept_apart_by_when_they_apply():
     assert row["current"]["version_id"] == "bind-1-v3"
     assert [v["version_id"] for v in row["scheduled"]] == ["bind-1-v5", "bind-1-v4"]   # soonest first
     assert [v["version_id"] for v in row["history"]] == ["bind-1-v2", "bind-1-v1"]     # latest first
+    assert [v["change_reason"] for v in (row["current"], *row["history"])] == ["Reason 3", "Reason 2", None]
+
+
+def test_an_instruction_ended_before_it_started_reads_ended_and_shows_no_hay(monkeypatch):
+    db = _fake()
+    _instruction(db, [(_at(days=2), _at(days=5))], planned=_at())
+    db.care_instruction_selections.rows[0]["intervals"] = []   # as the end leaves it
+    row = _read(db)["meals"][0]
+    assert (row["state"], row["current"], row["scheduled"], row["history"]) == ("ended", None, [], [])
+    monkeypatch.setattr(fs, "now_utc", lambda: NOW)
+    [tab] = asyncio.run(fs.horse_feed_view(db, barn_id=BARN, horse=HORSE))["meals"]
+    assert (tab["ration"], tab["time"], tab["on_schedule"]) == (None, None, False)
 
 
 @pytest.mark.parametrize("interval,state,where", [((1, 3), "scheduled", "scheduled"), ((-5, -1), "ended", "history")])
