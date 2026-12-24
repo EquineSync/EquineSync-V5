@@ -66,20 +66,23 @@ async def _names(db, ids: Iterable[str]) -> Dict[str, str]:
     return out
 
 
-async def attach(db, items: List[Dict[str, Any]], *, barn_id: str) -> List[Dict[str, Any]]:
+async def attach(db, items: List[Dict[str, Any]], *, barn_id: str, kinds: Iterable[str]) -> List[Dict[str, Any]]:
     """Each item, with ``people`` where a person is on record and named. The caller decides the reader may read
-    names (``reads_names``)."""
+    names (``reads_names``). ``kinds``: the categories of the history's own records (its task categories and identity);
+    any other row on the list, such as a notice, is returned as it was and nobody on it is looked up."""
     from core.care_dose_list import _reporters
-    completions = sorted({c for c in ((i.get("payload_snapshot") or {}).get("completion_id") for i in items
+    kinds = set(kinds)
+    records = [i for i in items if i.get("category") in kinds]
+    completions = sorted({c for c in ((i.get("payload_snapshot") or {}).get("completion_id") for i in records
                                       if i.get("event_type") in REPORTED_WORK) if isinstance(c, str) and c})
     reporters = await _reporters(db, barn_id, completions)
     ids = set()
-    for item in items:
+    for item in records:
         ids.update(i for i in performer_and_recorder(item, reporters) if i)
     names = await _names(db, ids)
     out = []
     for item in items:
-        people = people_for(item, reporters, names)
+        people = people_for(item, reporters, names) if item.get("category") in kinds else None
         out.append({**item, "people": people} if people else item)
     return out
 

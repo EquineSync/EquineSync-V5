@@ -1804,6 +1804,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         staff_read = barn_scope.is_barn_staff(user)
         # FF-06-R003 (Q6): who did each thing and who recorded it, for staff and the owner side only.
         named = await history_people.reads_names(db, user, horse, staff=staff_read)
+        named_kinds = (*CATEGORIES, horse_history.CATEGORY)   # the history's own records, never a notice on the list
         joined = []
         if horse and (not owner or speaks or staff_read):   # only a horse of this barn: staff reach here for any id
             joined = await horse_history.events(db, horse_id=horse_id, barn_id=barn_id, zone=zone, staff=not owner,
@@ -1812,7 +1813,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # "Show notes" is the owner side's (founder Q2); a rider who only rides keeps the curated view.
         if not owner:
             page = _page(timeline_order([*items, *joined]), span, cap, unread)
-            page["items"] = await history_people.attach(db, page["items"], barn_id=barn_id)   # the page's items only
+            # Named on the page's items only: a filtered read takes up to 5000 rows and returns at most one page.
+            page["items"] = await history_people.attach(db, page["items"], barn_id=barn_id, kinds=named_kinds)
             return {**page, "barn_timezone": zone.key}
         from core import care_note_release
         # A task's own title is free text that can name horses and people (core/task_event_scope; lead, 16 Nov 2026):
@@ -1825,7 +1827,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         out = _page(timeline_order([*(owner_timeline_view(e, show_notes=notes and wide) for e in items), *joined]),
                     span, cap, unread)
         if named:
-            out["items"] = await history_people.attach(db, out["items"], barn_id=barn_id)
+            out["items"] = await history_people.attach(db, out["items"], barn_id=barn_id, kinds=named_kinds)
             # The owner side reads a name, never the account: a history item gave its recorder only to be named.
             out["items"] = [{k: v for k, v in e.items() if k != "actor_user_id"} if str(e.get("id") or "").startswith("identity-")
                             else e for e in out["items"]]

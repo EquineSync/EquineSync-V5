@@ -62,11 +62,16 @@ def test_staff_read_who_did_each_thing_and_who_recorded_it(client, isolated_app_
     _task_event(db, "reported", "2026-10-24T15:00:00+00:00", completion="c-rep")
     _report(db, "c-rep")
     _task_event(db, "system", "2026-10-25T15:00:00+00:00", actor=None, event_type="task.created")
+    db.task_events.insert_one({"id": "notice", "tenant_id": "default", "barn_id": BARN, "event_type": "message.received",
+                               "category": "message", "subject_horse_ids": ["h_star"], "actor_user_id": OWNER,
+                               "occurred_at": "2026-10-26T15:00:00+00:00", "recipient_user_ids": [ADMIN],
+                               "payload_snapshot": {"title": "New message"}})
     items = _by_id(client.get(URL, headers=_headers(ADMIN, "admin")))
     assert items["fed"]["people"] == {"by": "Ada Admin"}
     assert items["reported"]["people"] == {"done_by": "Max Member", "recorded_by": "Ada Admin"}
     assert items["identity-e-passport"]["people"] == {"by": "Ada Admin"}
     assert "people" not in items["system"]
+    assert "people" not in items["notice"]   # a notice on the list is not one of the history's records
     assert items["fed"]["actor_user_id"] == ADMIN   # staff keep the account, as before
 
 

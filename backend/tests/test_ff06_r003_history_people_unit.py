@@ -14,8 +14,12 @@ from core.account_lifecycle import DELETED_NAME
 NAMES = {"olive": "Olive Hart", "sam": "Sam Lee"}
 
 
+KINDS = ("feed", "medication", "identity")
+
+
 def _done(event_type="task.completed", actor="olive", completion="c1"):
-    return {"id": "e1", "event_type": event_type, "actor_user_id": actor, "payload_snapshot": {"completion_id": completion}}
+    return {"id": "e1", "event_type": event_type, "category": "feed", "actor_user_id": actor,
+            "payload_snapshot": {"completion_id": completion}}
 
 
 def test_one_person_reads_by():
@@ -83,9 +87,9 @@ def test_attach_names_each_item_and_a_deleted_account_reads_deleted_user():
               {"id": "sam", "full_name": "Sam Lee", "account_status": "deleted"},
               {"id": "blank", "full_name": "  ", "account_status": "active"}],
              [{"completion_id": "c1", "reported_by_user_id": "sam", "barn_id": "b", "status": "approved"}])
-    items = [_done(), {"id": "sys", "event_type": "task.created", "payload_snapshot": {}},
-             {"id": "e3", "event_type": "task.voided", "actor_user_id": "blank", "payload_snapshot": {}}]
-    out = asyncio.run(hp.attach(db, items, barn_id="b"))
+    items = [_done(), {"id": "sys", "event_type": "task.created", "category": "feed", "payload_snapshot": {}},
+             {"id": "e3", "event_type": "task.voided", "category": "medication", "actor_user_id": "blank", "payload_snapshot": {}}]
+    out = asyncio.run(hp.attach(db, items, barn_id="b", kinds=KINDS))
     assert out[0]["people"] == {"done_by": DELETED_NAME, "recorded_by": "Olive Hart"}
     assert "people" not in out[1] and "people" not in out[2]
     assert out[1] is items[1]   # an unnamed item is returned as it was
@@ -94,9 +98,17 @@ def test_attach_names_each_item_and_a_deleted_account_reads_deleted_user():
 
 def test_attach_with_no_people_reads_no_accounts():
     db = _Db([])
-    assert asyncio.run(hp.attach(db, [{"id": "sys", "event_type": "task.created"}], barn_id="b")) == [
-        {"id": "sys", "event_type": "task.created"}]
+    assert asyncio.run(hp.attach(db, [{"id": "sys", "event_type": "task.created", "category": "feed"}], barn_id="b",
+                                 kinds=KINDS)) == [{"id": "sys", "event_type": "task.created", "category": "feed"}]
     assert db.users.queries == [] and db.reports.queries == []
+
+
+def test_a_row_outside_the_historys_own_records_is_never_named_or_looked_up():
+    db = _Db([{"id": "olive", "full_name": "Olive Hart", "account_status": "active"}])
+    notice = {"id": "n1", "event_type": "message.received", "category": "message", "actor_user_id": "olive",
+              "payload_snapshot": {"title": "New message"}}
+    assert asyncio.run(hp.attach(db, [notice], barn_id="b", kinds=KINDS)) == [notice]
+    assert db.users.queries == []
 
 
 def test_staff_read_names_and_nobody_reads_them_without_a_horse():
