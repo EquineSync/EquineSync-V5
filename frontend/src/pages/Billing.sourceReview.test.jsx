@@ -572,7 +572,7 @@ test.each([
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith(expect.stringMatching(/in-app notice created.*delivery is not confirmed/i)));
   } else {
     expect(await row.findByRole("button", { name: "Send Again" })).toBeEnabled();
-    expect(row.queryByRole("button", { name: /original Send/ })).not.toBeInTheDocument();
+    expect(row.queryByRole("button", { name: /Original Send/ })).not.toBeInTheDocument();
     expect(api.post).toHaveBeenCalledTimes(1);
   }
 });
