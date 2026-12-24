@@ -141,6 +141,12 @@ function stateWords(record) {
   }
   return STATE[record.state] || record.state;
 }
+// A refusal in the server's own words, then ours, with exactly one stop between them whatever the server ended with.
+const thenSay = (refusal, next) => {
+  const words = String(refusal).trim();
+  return `${/[.!?]$/.test(words) ? words : `${words}.`} ${next}`;
+};
+
 function handlingWords(responsibility) {
   return `${responsibility.by?.name || "Someone"} is handling it, since ${fmtDateTime(responsibility.at)}.`;
 }
@@ -634,7 +640,7 @@ export default function CareNeedHelp() {
           ? <p className="text-equine-inkMuted" data-testid="care-help-unavailable">Need Help is not available here.</p>
           : probe.refusal ? (
             <p role="alert" className="text-equine-inkMuted" data-testid="care-help-refused">
-              {`${probe.refusal.replace(/\.$/, "")}. ${management ? "Contact someone who can help directly." : "Contact your manager directly."}`}
+              {thenSay(probe.refusal, management ? "Contact someone who can help directly." : "Contact your manager directly.")}
             </p>
           ) : (
             <div className="space-y-2" data-testid="care-help-unreachable">

@@ -171,6 +171,21 @@ describe("management are never told to contact their manager", () => {
     noManager();
   });
 
+  test.each([
+    ["with no full stop", "Email not verified"],
+    ["with its own full stop", "Email not verified."],
+    ["with a full stop and a space", "Email not verified. "],
+    ["ending in a question", "Is the email verified?"],
+  ])("a refusal %s is followed by exactly one stop", async (_name, detail) => {
+    mockUser = person("admin", "a9");
+    serve({ settingsReads: [{ response: { status: 403, data: { detail } } }] });
+    render(<MemoryRouter><CareNeedHelp /></MemoryRouter>);
+    const said = (await screen.findByTestId("care-help-refused")).textContent;
+    const words = detail.trim();
+    expect(said).toBe(`${/[.!?]$/.test(words) ? words : `${words}.`} Contact someone who can help directly.`);
+    expect(said).not.toMatch(/[.!?]\s*\./);
+  });
+
   test("Need Help could not be reached", async () => {
     mockUser = person("barn_owner", "o9");
     serve({ settingsReads: [{ response: { status: 502, data: {} } }] });
