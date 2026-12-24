@@ -19,6 +19,7 @@ import LoginRedirect from "./components/LoginRedirect";
 import Landing from "./pages/Landing";
 import RolePage from "./pages/RolePage";
 import OurStory from "./pages/OurStory";
+import PressPage from "./pages/PressPage";
 import { HowItWorksPage, JoinPage, PricingPage } from "./pages/SitePages";
 import Signup from "./pages/Signup";
 import LegalPage from "./pages/LegalPage";
@@ -355,6 +356,7 @@ function App() {
             <Route path="/for/:role" element={isNativeShell() ? <Navigate to="/login" replace /> : <RolePage />} />
             <Route path="/how-it-works" element={isNativeShell() ? <Navigate to="/login" replace /> : <HowItWorksPage />} />
             <Route path="/our-story" element={isNativeShell() ? <Navigate to="/login" replace /> : <OurStory />} />
+            <Route path="/press" element={isNativeShell() ? <Navigate to="/login" replace /> : <PressPage />} />
             <Route path="/pricing" element={isNativeShell() ? <Navigate to="/login" replace /> : <PricingPage />} />
             <Route path="/join" element={isNativeShell() ? <Navigate to="/login" replace /> : <JoinPage />} />
             <Route path="/enroll" element={<Enrollment />} />
