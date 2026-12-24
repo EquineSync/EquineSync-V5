@@ -220,6 +220,19 @@ def test_the_adult_ward_list_holds_adults_with_a_link_only(world):
     _motor(world, check)
 
 
+def test_a_store_with_no_accounts_or_links_has_no_adult_ward():
+    """Some stores (tests' in-memory ones) have no users, riders or guardian_links: that's no ward, never an error."""
+    from core.minor_communication import resolve_adult_wards
+    from test_rf11_property_location_map_community_help import _FakeDB
+
+    async def check():
+        try:
+            return await resolve_adult_wards(_FakeDB(), barn_id="barn-1", user_ids=["owner-1", "manager-1"])
+        except Exception as exc:  # noqa: BLE001 - the pin is that nothing is raised
+            return exc
+    assert asyncio.run(check()) == []
+
+
 def test_an_ended_rider_account_is_nobodys_ward(world):
     world.users.update_one({"id": "rider_g18"}, {"$set": {"account_status": "deleted", "deleted_at": PAST}})
 
