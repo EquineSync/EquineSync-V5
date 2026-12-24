@@ -289,6 +289,9 @@ def test_a_minor_or_a_rider_of_unknown_age_never_asks_for_themselves(on, status)
     refused = ask(c, lesson, purchase, role="young")
     assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
     assert questions(c) == []
+    # The rule itself, not only a later gate: the rider's own login under 18 or of unknown age is never the asker.
+    rider = c.db.riders.find_one({"id": young}, {"_id": 0})
+    assert read_asker(c, young_login, [(rider, {"can_open": False})]) == [None]
 
 
 def test_an_adult_riders_question_reaches_no_guardian_still_linked_from_before_18(on):
