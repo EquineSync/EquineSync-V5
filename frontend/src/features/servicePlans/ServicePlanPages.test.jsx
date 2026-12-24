@@ -175,7 +175,8 @@ describe("Offer a Plan", () => {
 
 describe("the ways in", () => {
   test("Provider Home's button counts what waits for the provider, and stays away while plans are off", async () => {
-    reads = { [PROVIDER_LIST]: () => Promise.resolve({ data: { items: [R.pause_provider, R.sold_provider] } }) };
+    // The owner's pause waits for the provider; the provider's own renewal waits for the owner; an ended plan waits for no one.
+    reads = { [PROVIDER_LIST]: () => Promise.resolve({ data: { items: [R.pause_provider, R.renewal_owner, R.sold_provider] } }) };
     const first = render(<MemoryRouter><ProviderServicePlansLink /></MemoryRouter>);
     const link = await screen.findByTestId("provider-service-plans-link");
     expect(link).toHaveTextContent(/^Service Plans\s*\(1 waiting\)$/);
