@@ -119,9 +119,11 @@ export default function AdminLogin() {
       if (u?.mfa_required) {
         // The account has a second factor; no session yet. The code is asked
         // for on its own page, which gets the challenge and where to go after
-        // in router state only (never the URL or storage).
+        // in router state only (never the URL or storage). It takes this
+        // entry's place, so Back from it, or from where the sign-in lands,
+        // reaches the page before sign-in; Start over is the way back here.
         setSubmitting(false);
-        navigate(ADMIN_LOGIN_VERIFY, { state: { challenge: u.challenge, redirect: target } });
+        navigate(ADMIN_LOGIN_VERIFY, { replace: true, state: { challenge: u.challenge, redirect: target } });
         return;
       }
       finish(u);

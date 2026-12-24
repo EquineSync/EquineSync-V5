@@ -1,8 +1,9 @@
 // G1 WS-E (ES-FEAT-IDENTITY-004): the second-factor step of the customer sign-in, on its own page at /login/verify.
 // Login.jsx sends a person here when the server answers the password or Google step with mfa_required, and hands over
-// the challenge, whether the device may be remembered, whether it came from Google, and returnTo, in router state
-// only. The page reads that once and takes it out of this history entry, so a typed URL, a bookmark, a new tab, a
-// reload or Forward finds no challenge and goes to the sign-in page.
+// the challenge, whether the device may be remembered, and returnTo, in router state only. This page takes the sign-in
+// page's history entry (replace), reads that state once and takes it out of the entry, so a typed URL, a bookmark, a
+// new tab, a reload or Forward finds no challenge and goes to the sign-in page. Start over is unavailable while a code
+// is being checked: that request may still sign the person in.
 import React, { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
@@ -18,7 +19,6 @@ const readHandover = (state) => (typeof state?.challenge === "string" && state.c
     challenge: state.challenge,
     // The box shows unless the server said this account is never remembered (a platform role).
     canRemember: state.canRemember !== false,
-    fromGoogle: Boolean(state.fromGoogle),
     returnTo: typeof state.returnTo === "string" ? state.returnTo : undefined,
   }
   : null);
@@ -53,6 +53,11 @@ export default function LoginVerify() {
   const toSignIn = (notice) => {
     const state = { ...(requestedPath ? { returnTo: requestedPath } : {}), ...(notice ? { notice } : {}) };
     navigate(LOGIN_PATH, { replace: true, state: Object.keys(state).length ? state : null });
+  };
+  // A press while a code is being checked does nothing: that check may still finish the sign-in.
+  const startOver = () => {
+    if (signingIn.current) return;
+    toSignIn();
   };
 
   const submit = async (e) => {
@@ -103,7 +108,7 @@ export default function LoginVerify() {
                 <input type="checkbox" checked={rememberDevice} onChange={(e) => setRememberDevice(e.target.checked)} data-testid="login-mfa-remember" className="h-4 w-4 shrink-0 mt-0.5" />
                 Remember this device for 30 days
               </label>}
-              <div className="es-label text-equine-inkMuted mt-2">Lost the app? A recovery code works once. <button type="button" onClick={() => toSignIn()} className="underline" data-testid="login-mfa-back">Start over</button></div>
+              <div className="es-label text-equine-inkMuted mt-2">Lost the app? A recovery code works once. <button type="button" onClick={startOver} disabled={loading} className="underline disabled:opacity-60 disabled:no-underline" data-testid="login-mfa-back">Start over</button></div>
             </div>
             {err && <div className="es-label text-equine-clay" data-testid="login-error">{err}</div>}
             <button type="submit" disabled={loading || !code.trim()} data-testid="login-submit"

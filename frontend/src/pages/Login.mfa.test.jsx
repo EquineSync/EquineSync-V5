@@ -1,7 +1,7 @@
 // G1 WS-E (ES-FEAT-IDENTITY-004): when the account has a second factor, the sign-in page sends the person to the code
 // page (/login/verify), which asks only for the code. What the code page needs travels in router state only.
 import React from "react";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { BrowserRouter, MemoryRouter, Routes, Route, useLocation, useNavigate } from "react-router-dom";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, tokens: { get: jest.fn(), set: jest.fn() } }));
 const mockLogin = jest.fn();
@@ -16,7 +16,11 @@ const CHALLENGE = "synthetic-challenge-7f3a";
 
 function Proof() {
   const l = useLocation(), navigate = useNavigate();
-  return <><output data-testid="location">{l.pathname}{l.search}{l.hash}</output><button onClick={() => navigate(-1)}>Back proof</button></>;
+  return <>
+    <output data-testid="location">{l.pathname}{l.search}{l.hash}</output>
+    <button onClick={() => navigate(-1)}>Back proof</button>
+    <button onClick={() => navigate(1)}>Forward proof</button>
+  </>;
 }
 const routes = <Routes>
   <Route path="/login" element={<Login />} />
@@ -135,22 +139,58 @@ test.each([
   expect(mockVerifyMfa).not.toHaveBeenCalled();
 });
 
-test("Back from the code page returns to the sign-in page", async () => {
+// The code page takes the sign-in page's history entry, so the sign-in is one entry, as with the old inline code box.
+test("Back after a code sign-in reaches the page before sign-in", async () => {
+  await toCodePage();
+  enterCode("123456");
+  await waitFor(() => expect(screen.getByTestId("landing")).toBeInTheDocument());
+  fireEvent.click(screen.getByText("Back proof"));
+  await waitFor(() => expect(where()).toBe("/before"));
+  expect(mockVerifyMfa).toHaveBeenCalledTimes(1);
+});
+
+test("Back from the code page leaves sign-in and never reaches the code page again", async () => {
   await toCodePage();
   fireEvent.click(screen.getByText("Back proof"));
+  await waitFor(() => expect(where()).toBe("/before"));
+  expect(screen.queryByTestId("login-mfa")).toBeNull();
+  // Forward returns to the entry the code page emptied: the sign-in page takes its place, not the code page.
+  fireEvent.click(screen.getByText("Forward proof"));
   await waitFor(() => expect(where()).toBe("/login"));
   expect(screen.getByTestId("login-email")).toBeInTheDocument();
   expect(screen.queryByTestId("login-mfa")).toBeNull();
+  expect(mockVerifyMfa).not.toHaveBeenCalled();
 });
 
-test("Start over goes back to the sign-in page without sending the code", async () => {
+test("Start over goes back to the sign-in page without sending the code, in a single sign-in entry", async () => {
   await toCodePage();
   fireEvent.change(screen.getByTestId("login-mfa-code"), { target: { value: "123" } });
+  expect(screen.getByTestId("login-mfa-back")).toBeEnabled();
   fireEvent.click(screen.getByTestId("login-mfa-back"));
   await waitFor(() => expect(where()).toBe("/login"));
   expect(screen.getByTestId("login-email")).toBeInTheDocument();
   expect(screen.queryByTestId("login-error")).toBeNull();
   expect(mockVerifyMfa).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Back proof"));
+  await waitFor(() => expect(where()).toBe("/before"));
+});
+
+test("while a code is being checked Start over is unavailable; the page stays put and the check finishes the sign-in", async () => {
+  let finish;
+  mockVerifyMfa.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+  await toCodePage();
+  enterCode("123456");
+  await waitFor(() => expect(mockVerifyMfa).toHaveBeenCalledWith(CHALLENGE, "123456", true));
+  expect(screen.getByTestId("login-submit")).toHaveTextContent("Signing in…");
+  expect(screen.getByTestId("login-mfa-back")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("login-mfa-back"));
+  expect(where()).toBe("/login/verify");
+  expect(screen.getByTestId("login-mfa")).toBeInTheDocument();
+  expect(screen.queryByTestId("login-email")).toBeNull();
+  await act(async () => { finish(MANAGER); });
+  await waitFor(() => expect(where()).toBe(resolveLoginReturnPath(MANAGER, null)));
+  expect(screen.getByTestId("landing")).toBeInTheDocument();
+  expect(mockVerifyMfa).toHaveBeenCalledTimes(1);
 });
 
 test.each([
@@ -180,4 +220,7 @@ test.each([
   expect(screen.getByTestId("login-error")).toHaveTextContent(detail);
   expect(screen.getByTestId("login-email")).toBeInTheDocument();
   expect(screen.queryByTestId("login-mfa")).toBeNull();
+  // One sign-in entry: Back reaches the page before sign-in.
+  fireEvent.click(screen.getByText("Back proof"));
+  await waitFor(() => expect(where()).toBe("/before"));
 });

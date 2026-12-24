@@ -79,8 +79,10 @@ export default function Login() {
         // G1 WS-E (ES-FEAT-IDENTITY-004): the second-factor step has its own page (LoginVerify.jsx). What it needs
         // goes in router state only, never the URL or storage. The remember box shows unless the server says this
         // account is never remembered (a platform role); a server that sends no can_remember_device keeps the box.
-        navigate(LOGIN_VERIFY_PATH, { state: {
-          challenge: u.challenge, fromGoogle: Boolean(googleProof), canRemember: u.can_remember_device !== false,
+        // The code page takes this entry's place, so the whole sign-in is one history entry: Back from the code
+        // page, or from where the sign-in lands, reaches the page before sign-in. Start over is the way back here.
+        navigate(LOGIN_VERIFY_PATH, { replace: true, state: {
+          challenge: u.challenge, canRemember: u.can_remember_device !== false,
           ...(requestedPath ? { returnTo: requestedPath } : {}),
         } });
         return;

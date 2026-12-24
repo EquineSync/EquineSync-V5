@@ -60,7 +60,7 @@ test("web submits an explicit Google credential and nonce, then lands on the cod
   await act(async () => credentialCallback({ credential: "synthetic-token" }));
   expect(mockGoogleLogin).toHaveBeenCalledWith("synthetic-token", "server-nonce", expect.any(AbortSignal));
   // What the code page needs goes in router state only, never the URL.
-  expect(mockNavigate).toHaveBeenCalledWith("/login/verify", { state: { challenge: "mfa-challenge", fromGoogle: true, canRemember: true } });
+  expect(mockNavigate).toHaveBeenCalledWith("/login/verify", { replace: true, state: { challenge: "mfa-challenge", canRemember: true } });
   expect(await screen.findByTestId("login-mfa")).toBeVisible();
   expect(screen.queryByTestId("login-email")).toBeNull();
   expect(screen.queryByRole("button", { name: "Sign in with Google" })).toBeNull();

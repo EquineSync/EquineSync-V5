@@ -5,9 +5,10 @@
  *
  * AdminLogin sends a person here when `POST /api/auth/login` answers
  * mfa_required, and hands over the challenge and the safe redirect in router
- * state only (never the URL, a query string or storage). The page reads that
- * once and takes it out of this history entry: a typed URL, a bookmark, a new
- * tab, a reload or Forward finds no challenge and goes to the sign-in page.
+ * state only (never the URL, a query string or storage). This page takes the
+ * sign-in page's history entry (replace), reads that state once and takes it
+ * out of the entry: a typed URL, a bookmark, a new tab, a reload or Forward
+ * finds no challenge and goes to the sign-in page.
  *
  * Kept from the single-page sign-in (P01-C, P01-D):
  * - the code completes `POST /api/auth/mfa/verify` with remember_device=false:

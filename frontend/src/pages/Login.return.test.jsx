@@ -55,10 +55,11 @@ test("MFA keeps the target but does not reach it before actual second-factor suc
   expect(screen.queryByTestId("invoice-page")).not.toBeInTheDocument();
   await enterCode(); await screen.findByTestId("invoice-page");
   expect(screen.getByTestId("location")).toHaveTextContent(exact); expect(mfaCalls).toHaveLength(1);
-  // The finished sign-in replaced the code page: Back reaches the sign-in entry, which sends this signed-in
-  // person to their landing, never to the code page or a replay of the invoice.
+  // The code page took the sign-in entry and the finished sign-in took the code page's: Back reaches the page
+  // before sign-in, never the sign-in page, the code page or a replay of the invoice.
   await act(async () => { fireEvent.click(screen.getByText("Back proof")); });
-  await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/dashboard/owner"));
+  await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/before"));
+  expect(screen.queryByTestId("login-email")).not.toBeInTheDocument();
   expect(screen.queryByTestId("login-mfa")).not.toBeInTheDocument();
   expect(screen.queryByTestId("invoice-page")).not.toBeInTheDocument();
   expect(mfaCalls).toHaveLength(1);
@@ -73,6 +74,8 @@ test("an expired code step goes back to sign-in with the message and keeps the i
   await submitLogin(); await enterCode(); await screen.findByTestId("invoice-page");
   expect(screen.getByTestId("location")).toHaveTextContent(exact);
   expect(loginCalls).toHaveLength(2); expect(mfaCalls).toHaveLength(2);
+  await act(async () => { fireEvent.click(screen.getByText("Back proof")); });
+  await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/before"));
 });
 
 test.each(["//outside.example/x", "/login/verify", "/admin/portal/users"])("a forged %s target through the code page still lands on the role's own page", async returnTo => {
@@ -88,6 +91,8 @@ test("Start over on the code page keeps the invoice target for the next sign-in"
   expect(mfaCalls).toHaveLength(0);
   await submitLogin(); await enterCode(); await screen.findByTestId("invoice-page");
   expect(screen.getByTestId("location")).toHaveTextContent(exact);
+  await act(async () => { fireEvent.click(screen.getByText("Back proof")); });
+  await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/before"));
 });
 
 test("failed authentication retains sign-in and exposes no invoice", async () => {

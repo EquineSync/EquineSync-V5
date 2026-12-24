@@ -7,10 +7,18 @@
 // portal; the form stays, and submitting ends the refused sign-in before signing in again.
 import React from "react";
 import { cleanup, render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 const mockNavigate = jest.fn();
-jest.mock("react-router-dom", () => ({ ...jest.requireActual("react-router-dom"), useNavigate: () => mockNavigate }));
+// Navigation is recorded; a test that sets mockFollowNavigation also follows it, so real history moves.
+let mockFollowNavigation = false;
+jest.mock("react-router-dom", () => {
+  const actual = jest.requireActual("react-router-dom");
+  return { ...actual, useNavigate: () => {
+    const navigate = actual.useNavigate();
+    return mockFollowNavigation ? (...args) => { mockNavigate(...args); return navigate(...args); } : mockNavigate;
+  } };
+});
 // One mutable context object: tests set `user` / `loading` on it, and the
 // mocked login / verifyMfa set `user` the way the real AuthContext does.
 const mockAuth = { login: jest.fn(), verifyMfa: jest.fn(), logout: jest.fn(), user: null, loading: false };
@@ -18,7 +26,7 @@ jest.mock("../../context/AuthContext", () => ({ useAuth: () => mockAuth }));
 const mockLogin = mockAuth.login;
 const mockVerifyMfa = mockAuth.verifyMfa;
 const auth = mockAuth;
-import AdminLogin, { safeRedirectTarget, ADMIN_HOME, ADMIN_LOGIN_VERIFY } from "./AdminLogin";
+import AdminLogin, { safeRedirectTarget, ADMIN_HOME, ADMIN_LOGIN, ADMIN_LOGIN_VERIFY } from "./AdminLogin";
 import AdminLoginVerify from "./AdminLoginVerify";
 
 const PLATFORM = { id: "u-sup", email: "sup@equinesync.test", role: "horse_owner", platform_role: "support_admin" };
@@ -42,6 +50,7 @@ function fillCredentials() {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockFollowNavigation = false;
   auth.user = null;
   auth.loading = false;
   auth.logout.mockResolvedValue(true);
@@ -79,7 +88,7 @@ test("a challenge sends the person to the code page with the challenge and the s
   renderAt("/admin/portal/login?redirect=%2Fadmin%2Fportal%2Fsupport");
   fillCredentials();
   await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith(ADMIN_LOGIN_VERIFY, {
-    state: { challenge: "chal-1", redirect: "/admin/portal/support" },
+    replace: true, state: { challenge: "chal-1", redirect: "/admin/portal/support" },
   }));
   expect(mockNavigate).toHaveBeenCalledTimes(1);
   expect(mockNavigate.mock.calls[0][0]).not.toContain("chal-1");
@@ -91,7 +100,7 @@ test("an unsafe redirect is handed to the code page as the dashboard", async () 
   renderAt("/admin/portal/login?redirect=https%3A%2F%2Fevil.example%2Fx");
   fillCredentials();
   await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith(ADMIN_LOGIN_VERIFY, {
-    state: { challenge: "chal-1", redirect: ADMIN_HOME },
+    replace: true, state: { challenge: "chal-1", redirect: ADMIN_HOME },
   }));
 });
 
@@ -274,6 +283,73 @@ test("Start over is enabled before any verification is sent", () => {
 });
 
 // ---------------------------------------------------------------------------
+// History: the code page takes the sign-in page's entry
+// ---------------------------------------------------------------------------
+
+function HistoryProof() {
+  const l = useLocation(), navigate = useNavigate();
+  return <>
+    <output data-testid="location">{l.pathname}{l.search}{l.hash}</output>
+    <button onClick={() => navigate(-1)}>Back proof</button>
+    <button onClick={() => navigate(1)}>Forward proof</button>
+  </>;
+}
+// The real router follows every navigation, from the page before sign-in through sign-in and the code page.
+function renderHistory() {
+  mockFollowNavigation = true;
+  return render(<MemoryRouter initialEntries={["/before", SIGN_IN_WITH_REDIRECT]} initialIndex={1}>
+    <HistoryProof />
+    <Routes>
+      <Route path={ADMIN_LOGIN} element={<AdminLogin />} />
+      <Route path={ADMIN_LOGIN_VERIFY} element={<AdminLoginVerify />} />
+      <Route path="*" element={<div data-testid="elsewhere">Elsewhere</div>} />
+    </Routes>
+  </MemoryRouter>);
+}
+const where = () => screen.getByTestId("location").textContent;
+async function toCodePageWithHistory() {
+  mockLogin.mockResolvedValue({ mfa_required: true, challenge: "chal-1" });
+  renderHistory();
+  fillCredentials();
+  expect(await screen.findByTestId("admin-login-mfa")).toBeInTheDocument();
+  expect(where()).toBe(ADMIN_LOGIN_VERIFY);
+}
+
+test("Back after a code sign-in reaches the page before sign-in, never the sign-in page, the code page or a replay", async () => {
+  mockVerifyMfa.mockImplementation(async () => { auth.user = PLATFORM; return PLATFORM; });
+  await toCodePageWithHistory();
+  enterCode("123456");
+  await waitFor(() => expect(where()).toBe("/admin/portal/support"));
+  fireEvent.click(screen.getByText("Back proof"));
+  await waitFor(() => expect(where()).toBe("/before"));
+  expect(screen.queryByTestId("admin-login-form")).toBeNull();
+  expect(screen.queryByTestId("admin-login-mfa")).toBeNull();
+  expect(mockVerifyMfa).toHaveBeenCalledTimes(1);
+});
+
+test("Back from the code page leaves sign-in, and Forward finds no challenge to reuse", async () => {
+  await toCodePageWithHistory();
+  fireEvent.click(screen.getByText("Back proof"));
+  await waitFor(() => expect(where()).toBe("/before"));
+  expect(screen.queryByTestId("admin-login-mfa")).toBeNull();
+  // Forward returns to the entry the code page emptied: the sign-in page takes its place, not the code page.
+  fireEvent.click(screen.getByText("Forward proof"));
+  await waitFor(() => expect(where()).toBe(ADMIN_LOGIN));
+  expect(screen.getByTestId("admin-login-email")).toBeInTheDocument();
+  expect(screen.queryByTestId("admin-login-mfa")).toBeNull();
+  expect(mockVerifyMfa).not.toHaveBeenCalled();
+});
+
+test("Start over leaves one sign-in entry: Back from the sign-in page reaches the page before it", async () => {
+  await toCodePageWithHistory();
+  fireEvent.click(screen.getByTestId("admin-login-mfa-back"));
+  await waitFor(() => expect(where()).toBe(SIGN_IN_WITH_REDIRECT));
+  expect(screen.getByTestId("admin-login-email")).toBeInTheDocument();
+  fireEvent.click(screen.getByText("Back proof"));
+  await waitFor(() => expect(where()).toBe("/before"));
+});
+
+// ---------------------------------------------------------------------------
 // Access restriction preserved
 // ---------------------------------------------------------------------------
 
@@ -366,7 +442,7 @@ test.each(["expired_idle", "revoked", "mfa_not_proven", "enrolment_required", "n
   await waitFor(() => expect(mockLogin).toHaveBeenCalledWith("sup@equinesync.test", "securepass1"));
   expect(order).toEqual(["logout", "login"]);
   await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith(ADMIN_LOGIN_VERIFY, {
-    state: { challenge: "chal-2", redirect: "/admin/portal/users" },
+    replace: true, state: { challenge: "chal-2", redirect: "/admin/portal/users" },
   }));
   // The code page, with what the sign-in page handed it.
   cleanup(); mockNavigate.mockClear();
