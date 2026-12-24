@@ -1100,3 +1100,75 @@ describe("the way to the Provider plan", () => {
     expect(screen.queryByTestId("provider-visits-plan-link")).toBeNull();
   });
 });
+
+// FF-10-R010 (G-064): the results answer says when the result was saved but its care-history entry wasn't written
+// (care_ledger, core/provider_service_closure.ledger_outcome): "failed" where sending the same result again can write
+// it, "refused" where it can't. The row says so; Try Again sends the identical request, the same operation id.
+describe("a result saved without its care history entry", () => {
+  const recheck = routes.visits.items.find((row) => row.service === "Recheck");
+  const bella = routes.center.shared_horses.find((horse) => horse.name === "Bella").id;
+  const NOT_YET = "Result saved. It isn't in the horse's care history yet.";
+  const REFUSED = "Result saved. It couldn't be added to the horse's care history.";
+  const save = async () => {
+    fireEvent.click(await screen.findByTestId(`visit-result-open-${recheck.id}-${bella}`));
+    fireEvent.click(screen.getByTestId("result-save"));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Result saved."));
+  };
+
+  test("a failed write says so, and Try Again sends the identical request once, then the notice goes", async () => {
+    serve();
+    api.post.mockResolvedValueOnce({ data: { ...recheck, care_ledger: "failed" } });
+    show();
+    await save();
+    const notice = await screen.findByTestId(`visit-ledger-${recheck.id}-${bella}`);
+    expect(notice).toHaveTextContent(NOT_YET);
+    let release;
+    api.post.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }));
+    const again = within(notice).getByRole("button", { name: "Try Again" });
+    fireEvent.click(again);
+    fireEvent.click(again);   // a double click sends once
+    expect(api.post).toHaveBeenCalledTimes(2);
+    const [[url, first, config], [url2, second, config2]] = api.post.mock.calls;
+    expect([url2, config2]).toEqual([url, config]);
+    expect(second).toEqual(first);   // the same body, operation id and revision included
+    expect(second.operation_id).toEqual(expect.any(String));
+    await act(async () => { release({ data: recheck }); });
+    await waitFor(() => expect(screen.queryByTestId(`visit-ledger-${recheck.id}-${bella}`)).toBeNull());
+  });
+
+  test("a resend that fails again keeps the notice and its button", async () => {
+    serve();
+    api.post.mockResolvedValueOnce({ data: { ...recheck, care_ledger: "failed" } })
+      .mockResolvedValueOnce({ data: { ...recheck, care_ledger: "failed" } });
+    show();
+    await save();
+    fireEvent.click(within(await screen.findByTestId(`visit-ledger-${recheck.id}-${bella}`)).getByRole("button", { name: "Try Again" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    await act(settle);
+    const notice = screen.getByTestId(`visit-ledger-${recheck.id}-${bella}`);
+    expect(notice).toHaveTextContent(NOT_YET);
+    expect(within(notice).getByRole("button", { name: "Try Again" })).toBeEnabled();
+  });
+
+  test("a refused write says so, with no button, since sending it again can't help", async () => {
+    serve();
+    api.post.mockResolvedValueOnce({ data: { ...recheck, care_ledger: "refused" } });
+    show();
+    await save();
+    const notice = await screen.findByTestId(`visit-ledger-${recheck.id}-${bella}`);
+    expect(notice).toHaveTextContent(REFUSED);
+    expect(within(notice).queryByRole("button")).toBeNull();
+  });
+
+  test("an answer with nothing wrong, or a word the page doesn't know, shows no notice", async () => {
+    for (const answer of [recheck, { ...recheck, care_ledger: "recorded" }, { ...recheck, care_ledger: null }]) {
+      serve();
+      api.post.mockResolvedValueOnce({ data: answer });
+      const { unmount } = show();
+      await save();
+      await act(settle);
+      expect(screen.queryByTestId(`visit-ledger-${recheck.id}-${bella}`)).toBeNull();
+      unmount(); jest.clearAllMocks();
+    }
+  });
+});
