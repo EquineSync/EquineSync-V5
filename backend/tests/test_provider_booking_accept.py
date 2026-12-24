@@ -319,6 +319,8 @@ def test_planning_is_the_requests_own_provider_s_and_needs_the_capability(client
     premium(db, VET3)
     assert plan(client, rid, VET3).status_code == 404
     db.subscriptions.delete_many({"owner_user_id": VET})
+    # FF-27-R001: the seed puts the provider on the Provider plan on their user row too, so the plan lapses there.
+    db.users.update_one({"id": VET}, {"$set": {"subscription_status": "canceled"}})
     assert plan(client, rid).status_code == 403
     assert visits(db) == []
 
