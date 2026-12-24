@@ -20,6 +20,7 @@ import { groupName } from "../lib/groupLessonNames";
 import { OPERATIONAL_MESSAGING_ROLES, PARTICIPANT_MESSAGING_ROLES } from "../lib/participantInbox";
 import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
+import PageBoundary from "./PageBoundary";
 import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
 import MissingAgesPrompt from "./MissingAgesPrompt";
 import GuardianTermsPrompt from "./GuardianTermsPrompt";
@@ -667,7 +668,7 @@ export default function AppShell() {
         {/* relative: an absolutely placed element inside a page (a screen-reader label, a hidden radio) stays in this
             scrolled area; the fade leaves no transform behind to hold it (see the fade-in rules in src/index.css). */}
         <main className="relative flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
-          <Outlet />
+          <PageBoundary><Outlet /></PageBoundary>
         </main>
         {!desktop && (
           <nav aria-label="Mobile navigation"

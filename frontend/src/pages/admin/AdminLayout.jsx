@@ -11,6 +11,7 @@ import AdminForbidden from "./AdminForbidden";
 import StepUpDialog from "./StepUpDialog";
 import { SIGN_IN_AGAIN_CODES, privilegedSessionCode, signInAgainText } from "../../lib/privilegedSession";
 import MfaCard from "../../components/MfaCard";
+import PageBoundary from "../../components/PageBoundary";
 
 /**
  * Admin-1 — outer shell for the /admin/* namespace.
@@ -276,7 +277,7 @@ function AdminPortalLayout() {
         <AdminTopbar user={user} />
         <AuditDegradedBanner audit={health.audit} observedAt={health.observedAt} readFailedAt={health.readFailedAt} />
         <main className="flex-1 overflow-y-auto p-6 md:p-8" data-testid="admin-content">
-          <Outlet />
+          <PageBoundary><Outlet /></PageBoundary>
         </main>
       </div>
     </div>
