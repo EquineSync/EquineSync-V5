@@ -156,10 +156,15 @@ JOBS: Tuple[JobSpec, ...] = (
             "(FF-48-R005, consent draft 7.3).", "AI owner", (DATA_DELETE, DATA_WRITE), "hourly after a 9 min warm-up"),
     JobSpec("docusign_signed_copy_retry", "_docusign_signed_copy_retry_loop", "DISABLE_DOCUSIGN_SIGNED_COPY_RETRY",
             True,
-            "Checks a completed DocuSign agreement against DocuSign and keeps its signed copy and certificate when the "
-            "first check after completion could not finish; at most 50 a pass, five tries each, then staff are "
-            "flagged (FF-30-R006). No-op unless COMMS_FEATURES names docusign_signed_copies and "
-            "signature_webhook_gate.", "Communications owner", (DATA_WRITE, PROVIDER_CALL),
+            "Two passes. First, checks a completed DocuSign agreement against DocuSign and keeps its signed copy and "
+            "certificate when the first check after completion could not finish; at most 50 a pass, five tries each, "
+            "then staff are flagged (FF-30-R006); that pass is a no-op unless COMMS_FEATURES names "
+            "docusign_signed_copies and signature_webhook_gate. Second, whatever those switches, the guardian copies' "
+            "sweep (FF-30-R009): it finishes a void left unfinished, and checks again a signature or an open copy "
+            "checked while who is withheld couldn't be read, so none waits on another webhook; a no-op with none "
+            "waiting. DISABLE_DOCUSIGN_SIGNED_COPY_RETRY switches off both, the hourly guardian "
+            "sweep included (the sweep after each DocuSign webhook still runs).", "Communications owner",
+            (DATA_WRITE, PROVIDER_CALL),
             "hourly after a 13 min warm-up"),
     JobSpec("deletion_removal_retry", "_deletion_removal_retry_loop", "DISABLE_DELETION_REMOVAL_RETRY", True,
             "Finishes removing a deleted account's tack list, recurring orders and saved report settings, and "

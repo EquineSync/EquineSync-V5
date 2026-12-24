@@ -566,6 +566,8 @@ function PassportTransferDrawer({ horseId, onClose }) {
   const editor = useCareEditor({ name: "transfer", subjectId: horseId,
     form: { newOwnerUserId, destinationBarnId, categories: Array.from(categories), createdId: created?.id || null },
     setForm: saved => { setNewOwnerUserId(saved.newOwnerUserId || ""); setDestinationBarnId(saved.destinationBarnId || ""); setCategories(new Set(saved.categories || [])); setCreated(saved.createdId ? { id: saved.createdId } : null); setPreview(null); },
+    // The created transfer's id lives only in this copy, and reopening the drawer to cancel it needs that id.
+    retainOnSuccess: (_result, action) => action === "create",
     label: "Horse passport transfer", onSuccess: async (result, action) => {
       if (action === "cancel") { onClose(); return; }
       setCreated(result);

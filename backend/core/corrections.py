@@ -21,8 +21,9 @@ One act is recorded under one kind, but two kinds may name one type of record: a
 (``dose``, dose C). A reader of what corrected a completion goes by the target, not the kind (the lead, #2165).
 
 ``audit_action_id`` names the audit row of the correction: for a kind with one audit row, that row's own id (a
-message, a care-task outcome); for a kind written under ``core.audit.required_action`` (a barn age, a date of birth),
-the action id its intent and outcome rows both carry (``metadata.action_id``).
+message, a care-task outcome; an expense or a dose in the backlog's routes, its ``backlog_audit_events`` row); for a
+kind written under ``core.audit.required_action`` (a barn age, a date of birth), the action id its intent and outcome
+rows both carry (``metadata.action_id``).
 
 A reason is required, except for a message, whose author may leave it out today. The operator comes from the
 signed-in user, and the authority and the person acted for are checked as an audit context is (core.audit,
@@ -45,7 +46,8 @@ messages and task completions their records (by ``target.barn_id``; ``CORRECTED_
 moves), and with its tagged riders and accounts theirs (by ``target.id``; ``TAGGED_TARGETS``, PR 3e). A message
 correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b), and so do a care-task outcome's
 (core/care_task_outcomes.py, PR 3c), a rider's barn age, on the barn's route and support's rider route
-(core/barn_age_corrections.py, PR 3d), and an account's date of birth (core/birthdate_corrections.py, PR 3e); no other
+(core/barn_age_corrections.py, PR 3d), an account's date of birth (core/birthdate_corrections.py, PR 3e), and an
+expense's correction and a Health Care Logs dose record's correction or archive (routes/backlog.py, PR 3f); no other
 kind does yet.
 """
 from __future__ import annotations
@@ -483,6 +485,48 @@ async def forget(db, collection: str, ids: List[str], *, keep: Optional[List[Dic
     return int(getattr(result, "deleted_count", 0) or 0)
 
 
+async def left_behind(db, collection: str, *, limit: int, keep: Optional[List[Dict[str, Any]]] = None,
+                      held: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """Records of rows of ``collection`` that are gone, the first ``limit`` by id: what a purge kept because a legal
+    hold named them (FF-43-R004 PR 3g), or any a removal left. Each as ``{"id", "target_id"}``. A record whose row is
+    still there is never one, and neither is one whose target id isn't text. ``keep``: clauses for records to leave
+    out, such as those a current hold names; ``held``: only records matching one of these clauses."""
+    if collection not in FOLLOWS or limit <= 0:
+        return []
+    if await db[COLLECTION].find_one({"target.resource_type": FOLLOWS[collection]}, {"_id": 1}) is None:
+        return []   # no record of this type at all (the usual run until a kind writes them): nothing to look up
+    clauses: List[Dict[str, Any]] = [{"target.resource_type": FOLLOWS[collection], "target.id": {"$type": "string"}}]
+    if keep:
+        clauses.append({"$nor": list(keep)})
+    if held is not None:
+        if not held:
+            return []
+        clauses.append({"$or": list(held)})
+    pipeline = [
+        {"$match": {"$and": clauses}},
+        {"$sort": {"id": 1}},
+        {"$lookup": {"from": collection, "let": {"row": "$target.id"}, "as": "row", "pipeline": [
+            {"$match": {"$expr": {"$eq": ["$id", "$$row"]}}}, {"$limit": 1}, {"$project": {"_id": 1}}]}},
+        {"$match": {"row": {"$size": 0}}},
+        {"$limit": limit},
+        {"$project": {"_id": 0, "id": 1, "target_id": "$target.id"}},
+    ]
+    return await db[COLLECTION].aggregate(pipeline).to_list(limit)
+
+
+async def forget_left_behind(db, collection: str, record_ids: List[str], *,
+                             keep: Optional[List[Dict[str, Any]]] = None) -> int:
+    """Remove these records that ``left_behind`` found for ``collection``, and return how many went. ``keep`` as
+    there: a record a current hold names stays, whatever it is asked."""
+    if collection not in FOLLOWS or not record_ids:
+        return 0
+    query: Dict[str, Any] = {"id": {"$in": list(record_ids)}, "target.resource_type": FOLLOWS[collection]}
+    if keep:
+        query = {"$and": [query, {"$nor": list(keep)}]}
+    result = await db[COLLECTION].delete_many(query)
+    return int(getattr(result, "deleted_count", 0) or 0)
+
+
 def audit_reference(row: Dict[str, Any]) -> Dict[str, Any]:
     """How an audit row's context names a correction's record (core.audit ``before``/``after``)."""
     return {"resource_type": "correction_record", "id": row["id"], "fields": list(row["fields"])}
@@ -519,12 +563,29 @@ def not_stored(act, error: Exception, *, not_saved: Dict[str, str], unconfirmed:
     ``unconfirmed``. Logged to the kind's own ``log`` as ``what``, with the error's class and code, never its
     message."""
     name = f"{type(error).__name__} code={getattr(error, 'code', None)}"
-    if getattr(error, "has_error_label", lambda _label: False)("UnknownTransactionCommitResult"):
+    if _answer_lost(error):
         log.error("%s not confirmed (%s)", what, name)
         return NotStored(unconfirmed)
     act.no_effect()
     log.error("%s not saved (%s)", what, name)
     return NotStored(not_saved)
+
+
+def _answer_lost(error: Exception) -> bool:
+    return bool(getattr(error, "has_error_label", lambda _label: False)("UnknownTransactionCommitResult"))
+
+
+def unsaved_answer(error: Exception, *, not_saved: Dict[str, str], unconfirmed: Dict[str, str], what: str,
+                   log: logging.Logger) -> HTTPException:
+    """not_stored's answer for a correction written outside a required_action (an expense, a dose in the backlog's
+    routes, PR 3f): 503 ``not_saved`` when the transaction ended unapplied, or ``unconfirmed`` when its commit's answer
+    was lost. Logged to the kind's own ``log`` as ``what``, with the error's class and code, never its message."""
+    name = f"{type(error).__name__} code={getattr(error, 'code', None)}"
+    if _answer_lost(error):
+        log.error("%s not confirmed (%s)", what, name)
+        return HTTPException(503, unconfirmed)
+    log.error("%s not saved (%s)", what, name)
+    return HTTPException(503, not_saved)
 
 
 @asynccontextmanager

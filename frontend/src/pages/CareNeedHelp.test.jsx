@@ -12,7 +12,7 @@ let mockUser;
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn() }, fmtDateTime: (v) => `at ${v}` }));
 
-const LEAD_REFUSAL = { response: { status: 403, data: { detail: "Barn management or a trainer reviews Need Help" } } };
+const LEAD_REFUSAL = { response: { status: 403, data: { detail: "Barn management or a trainer reviews Need help" } } };
 const NOT_HERE = { response: { status: 404, data: { detail: "Not Found" } } };
 const HORSES = [{ id: "h1", name: "Comet" }, { id: "h2", name: "Bramble" }, { id: "h3", name: "Comet (old profile)", merged: true }];
 const settings = (extra = {}) => ({ barn_id: "b1", need_help_enabled: true, recipient_user_ids: ["m1"],
@@ -76,7 +76,13 @@ describe("the probe", () => {
   test.each([
     ["the settings a lead reads", { data: { need_help_enabled: false } }, true],
     ["the refusal other barn staff get while the routes are mounted", LEAD_REFUSAL, true],
-  ])("counts %s as here", async (_name, answer, expected) => {
+    ["the same refusal from a server that says Need Help",
+      { response: { status: 403, data: { detail: "Barn management or a trainer reviews Need Help" } } }, true],
+    ["a 403 in other words", { response: { status: 403, data: { detail: "Need Help is for barn staff" } } }, false],
+    ["the same words without a 403",
+      { response: { status: 409, data: { detail: "Barn management or a trainer reviews Need help" } } }, false],
+    ["a 403 whose detail is not a sentence", { response: { status: 403, data: { detail: { code: "refused" } } } }, false],
+  ])("reads %s: here or not", async (_name, answer, expected) => {
     api.get.mockImplementation(() => (answer.response ? Promise.reject(answer) : Promise.resolve(answer)));
     await expect(careHelpAvailable()).resolves.toBe(expected);
   });

@@ -372,7 +372,7 @@ async def come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Optio
             gone = {str(link["guardian_user_id"]) for link in ended if link.get("guardian_user_id")}
             return {"student_profile_id": profile_id, "adulthood_case_id": case["id"],
                     "outcome": case.get("outcome") or adulthood.COMPLETED,
-                    RELEASED_KEY: sorted((standing | gone) - await _active_guardian_ids(db, profile_id))}
+                    RELEASED_KEY: sorted(standing | gone)}
     done_already = (case or {}).get("status") == adulthood.COMPLETED and mark is not None \
         and minor_status_for_student(profile, as_of=today) == MINOR_STATUS_ADULT
     if adulthood.enabled() and not done_already:
@@ -411,7 +411,7 @@ async def come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Optio
         # None: another run holds the case ("completing") and the sweep finishes it, or a record changed meanwhile.
         return {"student_profile_id": profile_id, "adulthood_case_id": (case or {}).get("id"),
                 "outcome": outcome if outcome is not None else "already_completing",
-                RELEASED_KEY: sorted(standing - await _active_guardian_ids(db, profile_id))}
+                RELEASED_KEY: sorted(standing)}
     adult = {"minor_status": MINOR_STATUS_ADULT, "minor_status_source": "birthdate_correction",
              "updated_at": datetime.now(timezone.utc).isoformat()}
     if mark is None:
@@ -426,7 +426,7 @@ async def come_of_age_one(db, profile_id: str, *, today, expect_birthdate: Optio
         await rider_ages.clear_mark(db, profile_id, mark)   # last: until then the mark brings the step back
     return {"student_profile_id": profile_id, "guardian_links_ended": revoked,
             **({"accounts_updated": lifted} if lifted else {}),
-            RELEASED_KEY: sorted(standing - await _active_guardian_ids(db, profile_id))}
+            RELEASED_KEY: sorted(standing)}
 
 
 def step_done(row: Optional[Dict[str, Any]]) -> bool:
@@ -498,7 +498,9 @@ async def guardians_to_invite_again(db, change: Dict[str, Any]) -> Optional[int]
         return None
 
 
-# The guardians a coming-of-age step released (user ids). Routes take it out of the row before noting or returning it.
+# The guardians standing for a profile a coming-of-age step made adult (user ids): messages to the rider no longer copy
+# them, and since 21 December 2026 (#1672) nothing else ends for them. Routes take it out of the row before noting or
+# returning it.
 RELEASED_KEY = "guardians_released"
 
 
@@ -520,7 +522,7 @@ async def _active_guardian_ids(db, profile_id: str) -> set:
 
 def join_guardian_reads(first: List[str], second: List[str], released: set) -> List[str]:
     """The lead's reviewer on #1512: the guardians read just after the write are told only while they still stand at the
-    second read, or when this correction's own coming-of-age step released them (they are told their access ends). A
+    second read, or when this correction's own coming-of-age step made the rider an adult for them (they are told). A
     link revoked between the reads is never told. Those found only by the second read are told too."""
     keep = [g for g in first if g in second or g in released]
     return list(dict.fromkeys([*keep, *[g for g in second if g not in first]]))
@@ -649,15 +651,14 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
     for guardian_id in recipients:
         if guardian_id in copied:
             continue
-        from core import adulthood
         ended = ""
         if change.get("to_adult") and guardian_id in (released or set()):
-            # Only a guardian whose link this correction's own step ended is told it did (the lead's reviewer on #1512:
-            # S2, with B1): a step that failed, or met a case another run holds or already finished, ended nobody's.
-            ended = f" {name} is now recorded as 18 or over, so your guardian access ends as it does at 18"
-            ended += (", unless you chose to continue for billing or horse care." if adulthood.enabled() else ".")
-        elif change.get("to_adult") and not replaced:   # replaced: the newer correction tells them about access
-            ended = " Guardian access hasn't changed yet."
+            # Only a guardian this correction's own step made the rider an adult for is told it is done (the lead's
+            # reviewer on #1512: S2, with B1): a step that failed, or met a case another run holds, changed nothing yet.
+            ended = (f" {name} is now recorded as 18 or over, so messages to them no longer copy you. Your guardian "
+                     "access doesn't end at 18.")
+        elif change.get("to_adult") and not replaced:   # replaced: the newer correction tells them
+            ended = " Messages to them still copy you for now."
         if await send(row(guardian_id, f"{name}'s date of birth was corrected",
                           f"EquineSync support corrected the date of birth on {name}'s account to "
                           f"{change['birthdate']}.{ended} If this is wrong, contact {SUPPORT}."), True) is not None:

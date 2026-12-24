@@ -8,6 +8,7 @@ import { api, activeBarn } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import OwnerProviderInvoicesCard from "../components/OwnerProviderInvoicesCard";
 import OwnerBillingCard from "../components/OwnerBillingCard";
+import BarnCreditCard from "../components/BarnCreditCard";
 import { isMinorAccount } from "../lib/billingAccess";
 import BillingAgeConfirmation, { validBillingAgeEligibility } from "../components/BillingAgeConfirmation";
 
@@ -146,6 +147,8 @@ function MyBillsWorkspace() {
       <OwnerProviderInvoicesCard endpoint="/billing/my-provider-invoices" />
       <PackagePurchaseHistory />
     </React.Fragment>}
+    {/* FF-34-R004 PR 1: the payer's barn credit; shown outside my_bills, since credit stays with a barn the payer left */}
+    {current && !current.error && <BarnCreditCard key={`credit:${context}`} />}
     {current && !current.error && payerEligible && current.caps?.trainer_invoices === true && <TrainerPayerInvoices key={`trainer:${context}`} checkingPayment={query.get("payment") === "checking"} />}
     {current && !current.error && current.caps?.historical_bills && <HistoricalInvoices key={context} />}
     {current && !current.error && payerEligible && !current.caps?.my_bills && !current.reviews?.length && <p>No current billing responsibility is available for this account.</p>}

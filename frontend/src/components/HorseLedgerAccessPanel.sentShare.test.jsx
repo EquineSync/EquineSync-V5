@@ -1,6 +1,6 @@
 // FF-07-R009 (h): a share that was sent does not stay behind as a private draft. Once the create is recorded the panel's
 // editor completes its saved copy and opens empty, so nothing refills the share form later (after a sign-out, say) and
-// no kept copy can send the same share again. Ending access keeps its copy, as every care editor does.
+// no kept copy can send the same share again. Ending access keeps the panel's one copy, with the reason it sent cleared from it (FF-39-R001).
 // The real care editor runs here; only the saved-copy store and the API are stand-ins.
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
@@ -68,7 +68,7 @@ test("a recorded share completes the saved copy, so nothing of it is kept to ref
   expect(screen.getByTestId("ledger-grant-purpose")).toHaveValue("");
 });
 
-test("ending access still keeps its saved copy, as every care editor does", async () => {
+test("ending access clears the reason it sent, so the panel's copy holds nothing to bring back", async () => {
   render(<HorseLedgerAccessPanel horseId="h1" />);
   await userEvent.click(await screen.findByTestId("ledger-grant-revoke-g1"));
   await userEvent.type(screen.getByTestId("ledger-revoke-reason"), "Exam finished");
@@ -77,5 +77,9 @@ test("ending access still keeps its saved copy, as every care editor does", asyn
   await waitFor(() => expect(commands()).toHaveLength(1));
   expect(commands()[0][0]).toBe("/editor-commands/care_editor_access_ledger/revoke");
   await waitFor(() => expect(lastPreserved()).toEqual(expect.objectContaining({ pendingCreate: null })));
-  expect(complete).not.toHaveBeenCalled();
+  expect(complete).not.toHaveBeenCalled();   // the one copy serves the other forms too
+  await waitFor(() => expect(options.value.form.revokeReason).toBe(""));
+  expect(options.value.form.revokeFor).toBeNull();
+  expect(options.isEmptyCopy(options.value)).toBe(true);
+  expect(options.dirty).toBe(false);
 });

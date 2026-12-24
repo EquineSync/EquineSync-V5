@@ -36,7 +36,7 @@ export default function EventItinerary({ data, event, write }) {
   const { group, personal, location_sharing: location } = data;
   const acknowledged = data.itinerary_version === data.acknowledged_version;
   return <>
-    <Card><section aria-label="Group itinerary"><h2 className="font-display text-xl">Group itinerary</h2>
+    <Card><section aria-label="Group Itinerary"><h2 className="font-display text-xl">Group Itinerary</h2>
       {group.event.status === "cancelled" && event.status !== "cancelled" && <p>This event is cancelled.</p>}
       <p>{[group.event.start_date, group.event.end_date !== group.event.start_date && group.event.end_date, group.event.location].filter(Boolean).join(" · ")}</p>
       {!!group.divisions.length && <p>Divisions · {group.divisions.join(", ")}</p>}
@@ -45,7 +45,7 @@ export default function EventItinerary({ data, event, write }) {
       <Trips trips={group.trips} />
       {group.roster?.length > 0 && <ul>{group.roster.map((r, i) => <li key={i}>{r.rider_name} · {r.division}</li>)}</ul>}
     </section></Card>
-    {personal && <Card><section aria-label="Your itinerary"><h2 className="font-display text-xl">Your itinerary</h2>
+    {personal && <Card><section aria-label="Your Itinerary"><h2 className="font-display text-xl">Your Itinerary</h2>
       {personal.entries.length === 0 && <p>No entries are on your itinerary.</p>}
       {personal.entries.map(row => <div key={row.entry_id} className="py-2">
         <strong>{[row.rider_name, row.horse_name, row.division].filter(Boolean).join(" · ")}</strong><p>{words(row.state)}</p>
@@ -61,7 +61,7 @@ export default function EventItinerary({ data, event, write }) {
       {!acknowledged && <button type="button" className="btn-primary" onClick={() => write("post", "/itinerary/acknowledge",
         { version: data.itinerary_version }, "Itinerary acknowledged.", false)}>Acknowledge itinerary</button>}
     </Card>
-    {personal && <Card><h2 className="font-display text-xl">Location consent</h2>
+    {personal && <Card><h2 className="font-display text-xl">Location Consent</h2>
       <p>Location consent · {location.consented ? "Given" : "Not given"}</p><p>{location.note}</p>
     </Card>}
   </>;

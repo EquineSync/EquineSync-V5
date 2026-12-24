@@ -1357,7 +1357,9 @@ export function VisibilityTemplateDrawer({ onClose }) {
   const [saving, setSaving] = useState(false);
   const [templateReady, setTemplateReady] = useState(false);
   const editor = useCareEditor({ name: "visibility_template", subjectId: null, enabled: templateReady,
-    form: { allow }, setForm: saved => setAllow(saved.allow || {}), onSuccess: (result, action) => setMessage(action === "apply" ? `Applied to ${result.applied_count ?? 0} horses.` : "Barn template saved."), label: "Care Ledger visibility template" });
+    form: { allow }, setForm: saved => setAllow(saved.allow || {}),
+    // Apply sends the saved template, not the choices on screen, so choices not yet saved are still kept after it.
+    retainOnSuccess: (_result, action) => action === "apply", onSuccess: (result, action) => setMessage(action === "apply" ? `Applied to ${result.applied_count ?? 0} horses.` : "Barn template saved."), label: "Care Ledger visibility template" });
 
   const read=editor.read;
   const [applying, setApplying] = useState(false);

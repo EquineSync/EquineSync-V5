@@ -407,15 +407,26 @@ async def _notify_payer(db, row: Dict[str, Any]) -> None:
         "title": "Your barn asks to move some of your credit",
         "summary": f"Your barn asks to move ${row['amount_cents'] / 100:,.2f} of your credit with it to another "
                    "person. Nothing moves unless you accept.",
-        "link": "/billing", "link_label": "Review", "task_id": None, "subject_horse_ids": [],
+        # The payer answers on My Bills (BarnCreditCard, FF-34-R004 PR 1); /billing is the barn's own page.
+        "link": "/my-bills", "link_label": "Review", "task_id": None, "subject_horse_ids": [],
         "occurred_at": row["proposed_at"], "read_at": None, "created_at": row["proposed_at"]}}, upsert=True)
 
 
 async def pending_transfers(db, payer_user_id: str) -> List[Dict[str, Any]]:
+    """The payer's transfers waiting for an answer, each naming who would receive the credit (FF-34-R004 PR 1, the
+    lead on #1670, 7899468255): accepting moves the payer's credit to someone, so the payer sees who. The name is
+    read now, as the recipient has it when the payer answers; the name only, never another account field. An empty
+    name is None, and the screen says "another person at this barn"."""
     now = datetime.now(timezone.utc).isoformat()
     rows = await db[TRANSFERS].find({"payer_user_id": payer_user_id, "status": "proposed", "expires_at": {"$gt": now}},
                                     {"_id": 0}).sort("proposed_at", -1).to_list(100)
-    return [transfer_view(r) for r in rows]
+    views = [transfer_view(r) for r in rows]
+    ids = sorted({v["recipient_user_id"] for v in views if v.get("recipient_user_id")})
+    # A deleted account keeps a placeholder name ("Deleted User"), so it is not read; a name that is not text is none.
+    people = (await db.users.find({"id": {"$in": ids}, "account_status": {"$ne": "deleted"}},
+                                  {"_id": 0, "id": 1, "full_name": 1}).to_list(len(ids)) if ids else [])
+    names = {p["id"]: (p["full_name"].strip() or None) if isinstance(p.get("full_name"), str) else None for p in people}
+    return [{**v, "recipient_name": names.get(v.get("recipient_user_id"))} for v in views]
 
 
 async def decide_transfer(db, user: Dict[str, Any], transfer_id: str, *, accept: bool) -> Tuple[Dict[str, Any], bool]:

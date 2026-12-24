@@ -768,7 +768,7 @@ export default function Landing() {
                 alt="EquineSync on a horse owner's phone, scrolling to today's updates from the barn about two horses, Juniper and Atlas."
               />
               <figcaption className="mt-4 text-center text-sm text-equine-charcoal">
-                An owner's view of the day. Sample barn.
+                An owner's view of the day.
               </figcaption>
             </figure>
           </div>
