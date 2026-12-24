@@ -208,7 +208,7 @@ def test_a_correction_decides_it_again_both_ways(client, morning, monkeypatch):
     assert morning.stands() == [GIVEN, FED]
     for n, (outcome, now) in enumerate((("refused", [("skipped", change.CANCEL_REASON), TO_DO]), ("done", [GIVEN, FED]))):
         fixed = client.post(f"/api/tasks/{morning.seven}/outcome-corrections", headers=morning.headers, json={
-            "client_correction_id": f"fix-{n}", "completion_id": recorded, "outcome": outcome, "reason": "Asked the groom"})
+            "client_correction_id": f"fix-number-{n}", "completion_id": recorded, "outcome": outcome, "reason": "Asked the groom"})
         assert fixed.status_code == 200, fixed.text[:300]
         assert morning.stands() == now, outcome
 
@@ -268,10 +268,10 @@ def test_a_change_being_saved_now_and_this_cannot_both_go_by_the_day_as_it_was(c
     real, refused = fed.decide, []
 
     def meanwhile(*args):
-        with morning.db.client.start_session() as session, session.start_transaction():
-            with pytest.raises(OperationFailure) as error:
+        with morning.db.client.start_session() as session, pytest.raises(OperationFailure) as error:
+            with session.start_transaction():
                 morning.db.task_templates.update_one({}, {"$set": {"updated_at": "now"}}, session=session)
-            refused.append(error.value.code)
+        refused.append(error.value.code)
         return real(*args)
     monkeypatch.setattr(fed, "decide", meanwhile)
     morning.record(client, morning.seven)
