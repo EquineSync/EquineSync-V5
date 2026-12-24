@@ -44,7 +44,7 @@ function serve({ row = open, weekRead = () => ok(week), queueRead = () => ok(que
 }
 async function openRecord() {
   fireEvent.click(await screen.findByRole("button", { name: /View work record/ }));
-  await screen.findByRole("heading", { name: "Work record" });
+  await screen.findByRole("heading", { name: "Work Record" });
 }
 beforeEach(() => { api.get.mockReset(); api.post.mockReset(); });
 
@@ -166,7 +166,7 @@ test("R010 corrections retain the recorded old and new value, author, time and r
   expect(api.post).toHaveBeenCalledWith("/training-work/w1/correction", { version: 2, request_id: expect.any(String),
     field: "notes", value: "Lengthened.", reason: "Checked the log." }, scope.requestConfig);
   expect(await screen.findByText("Correction saved.")).toHaveFocus();
-  const history = within(screen.getByRole("region", { name: "Correction history" }));
+  const history = within(screen.getByRole("region", { name: "Correction History" }));
   for (const line of ["Worked calmly.", "Lengthened.", "trainer1", "Checked the log."]) {
     expect(history.queryByText(line, { exact: false })).toBeVisible();
   }

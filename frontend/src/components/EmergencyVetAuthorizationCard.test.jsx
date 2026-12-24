@@ -55,8 +55,8 @@ const saveOnce = async () => {
   await waitFor(() => expect(screen.queryByTestId("emergency-authorization-save")).toBeNull());
 };
 
-test("straight after a save the card doesn't say a draft is waiting", async () => {
-  mockRecovery.current = { status: "account" };
+test.each(["completed", "preparing"])("straight after a save the card says nothing while its copy is %s", async (status) => {
+  mockRecovery.current = { status };
   await saveOnce();
   expect(screen.queryByTestId("care-editor-recovery")).toBeNull();
 });

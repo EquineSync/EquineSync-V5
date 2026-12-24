@@ -62,7 +62,7 @@ export default function RiderPractice() {
   if (locked) return <p role="status">Practice lists are locked. Reopen after signing in.</p>;
   if (unavailable) return <p role="status" data-testid="rider-practice-unavailable">Practice lists are not available.</p>;
   return <div data-testid="rider-practice-page">
-    <PageHeader eyebrow="Program" title="Practice lists" subtitle="Keep a rider's work-on list between lessons, and reply to what the family reports." />
+    <PageHeader eyebrow="Program" title="Practice Lists" subtitle="Keep a rider's work-on list between lessons, and reply to what the family reports." />
     {loadError && <p role="alert">{loadError} <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Try again</button></p>}
     {!riders ? !loadError && <p role="status">Loading riders…</p> : <>
       <label className="block text-sm text-equine-inkMuted mb-5 max-w-md">Rider
@@ -120,7 +120,7 @@ function List({ view, riderId, reload, requestConfig }) {
   return <div className="space-y-5">
     <AddItem riderId={riderId} onSaved={reload} requestConfig={requestConfig} />
     <Card>
-      <h2 className="font-display text-2xl text-equine-ivory">On the list</h2>
+      <h2 className="font-display text-2xl text-equine-ivory">On the List</h2>
       {notice && <p role="status" className="mt-2 text-sm">{notice}</p>}
       {active.length === 0 && <p className="mt-2 text-sm">No practice items are on the list.</p>}
       {/* One flat list for both groups: an item archived or restored by someone else keeps an open edit or reply. */}
@@ -146,7 +146,7 @@ function List({ view, riderId, reload, requestConfig }) {
       ]}</ul>
     </Card>
     {(view.observed_lessons || []).length > 0 && <Card>
-      <h2 className="font-display text-2xl text-equine-ivory">Lessons recorded as completed</h2>
+      <h2 className="font-display text-2xl text-equine-ivory">Completed Lessons</h2>
       <ul className="mt-2 text-sm list-disc pl-5">{view.observed_lessons.map((lesson) => <li key={lesson.id}>
         {barnTime(lesson.start_time, view.barn_timezone, LESSON_TIME, "Not recorded")}{lesson.trainer_name ? ` with ${lesson.trainer_name}` : ""}
       </li>)}</ul>
@@ -274,7 +274,7 @@ function AddItem({ riderId, onSaved, requestConfig }) {
     } finally { setBusy(false); }
   };
   return <Card>
-    <h2 className="font-display text-2xl text-equine-ivory">Add an item</h2>
+    <h2 className="font-display text-2xl text-equine-ivory">Add an Item</h2>
     <label className="text-sm block mt-2">Item<textarea className={input} rows={2} maxLength={TEXT_LIMIT} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} /></label>
     <button type="button" className="btn-primary mt-3" disabled={busy || !text.trim()} onClick={save}>Add to the list</button>
     {message && <p role="status" className="mt-2 text-sm">{message}</p>}

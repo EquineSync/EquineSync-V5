@@ -130,7 +130,7 @@ test.each(changes)("R008–R010 discard outstanding work intake after a %s switc
     }] } });
   });
   expect(screen.queryByText(/Previous work notes/)).not.toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Work record" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Work Record" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Record exception|Edit linked goals|Correct record/ })).not.toBeInTheDocument();
   expect(api.get.mock.calls.filter(([path]) => path === "/training-work/queue")).toHaveLength(1);
   expect(api.post).not.toHaveBeenCalled();

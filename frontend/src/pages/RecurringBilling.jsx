@@ -182,7 +182,7 @@ export default function RecurringBilling() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add recurring rule"
+        title="Add Recurring Rule"
         eyebrow="Financial"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/recurring-billing/records"

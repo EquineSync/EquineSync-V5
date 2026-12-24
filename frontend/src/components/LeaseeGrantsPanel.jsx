@@ -40,6 +40,7 @@ const termsForm = (t) => ({
   uses_note: t?.uses_note || "",
   proposed_end_on: t?.proposed_end_on || "",
 });
+const termsTyped = (t) => Boolean(t && (t.agreement_reference || t.starts_on || t.permitted_uses?.length || t.uses_note || t.proposed_end_on));
 const fmtDay = (day) => (day ? fmtDate(`${day}T12:00:00`) : "");
 // The server refuses the same; checking here keeps the mistake out of a saved attempt.
 const termsProblem = (t) => (t?.starts_on && t?.proposed_end_on && t.proposed_end_on < t.starts_on
@@ -117,7 +118,15 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const editor = useCareEditor({ name: "access_lease", subjectId: horseId, enabled: data?.people_shown === true,
     form: { grant: form, revokeFor, revokeReason, termsFor, termsDraft },
     setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}), terms: termsForm(saved.grant?.terms) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setTermsFor(saved.termsFor?.id ? saved.termsFor : null); setTermsDraft(termsForm(saved.termsDraft)); },
-    label: "Horse lease access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
+    label: "Horse lease access", onRestore: () => setShowForm(true),
+    holdsInput: ({ grant, ...saved }) => Boolean(grant?.target || grant?.ends_at || grant?.note || termsTyped(grant?.terms)
+      || saved.revokeFor || saved.revokeReason || saved.termsFor || termsTyped(saved.termsDraft)),
+    onSuccess: (_result, action) => {
+      if (action === "create") { setForm(EMPTY_GRANT); setShowForm(false); }
+      if (action === "revoke") { setRevokeFor(null); setRevokeReason(""); }
+      if (action === "terms") { setTermsFor(null); setTermsDraft(EMPTY_TERMS); }
+      return load();
+    }, onLock: () => { setData(null); setForbidden(true); } });
   const read = editor.read;
   const load = useCallback(() => {
     return read(`/horses/${horseId}/leasee-grants`)
@@ -172,9 +181,6 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
         : r.data?.status === "pending"
           ? "Grant recorded; it activates when that email joins the barn."
           : "Leasee access granted.");
-      setForm(EMPTY_GRANT);
-      setShowForm(false);
-      await load();
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Could not grant leasee access.");
     } finally {
@@ -188,9 +194,6 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
     try {
       if (editor.disabled || !await editor.execute("revoke", { grant_id: grant.id, reason: revokeReason.trim() })) return;
       toast.success("Leasee access revoked.");
-      setRevokeFor(null);
-      setRevokeReason("");
-      await load();
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Could not revoke.");
     } finally {
@@ -206,9 +209,6 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
       // The version the editor opened with, so terms recorded meanwhile are never overwritten.
       if (editor.disabled || !await editor.execute("terms", { grant_id: grant.id, terms: termsBody(termsDraft), expected_version: termsFor.version })) return;
       toast.success("Lease terms recorded.");
-      setTermsFor(null);
-      setTermsDraft(EMPTY_TERMS);
-      await load();
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Could not record the lease terms.");
     } finally {

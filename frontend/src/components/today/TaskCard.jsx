@@ -4,7 +4,7 @@ import usePrivateAttachments from "../../hooks/usePrivateAttachments";
 import CareEditorStatus from "../CareEditorStatus";
 import React, { useCallback, useRef, useState } from "react";
 import { Check, X, AlertTriangle, Clock, CheckCircle2, Paperclip } from "lucide-react";
-import { fmtTime } from "../../lib/api";
+import { barnTaskTime } from "../../lib/barnTime";
 import { Link, useInRouterContext } from "react-router-dom";
 import { CATEGORY_META } from "../../lib/todayMeta";
 import { SyncDot } from "./SyncBadges";
@@ -29,7 +29,7 @@ function InstructionsLink({ horseId, label }) {
 
 const TaskCard = ({
   task, horses, onComplete, onSkip, onSelectToggle,
-  selected, bulkMode, syncStateForTask, onFeedReviewChange, instructionReviews,
+  selected, bulkMode, syncStateForTask, onFeedReviewChange, instructionReviews, timezone, localDate,
 }) => {
   const meta = CATEGORY_META[task.category] || CATEGORY_META.custom;
   const Icon = meta.icon;
@@ -173,7 +173,7 @@ const TaskCard = ({
             </div>
             <div className="flex items-center gap-2 text-sm text-equine-inkMuted flex-wrap">
               <Clock className="w-3 h-3" />
-              <span>{fmtTime(task.scheduled_at)}</span>
+              <span>{barnTaskTime(task.scheduled_at, timezone, localDate)}</span>
               <span className="text-equine-inkMuted">·</span>
               <span className="truncate">{horsesLabel}</span>
               {task.assignee_role && (

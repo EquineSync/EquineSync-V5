@@ -33,7 +33,7 @@ test.each(["rider", "parent", "horse_owner"])("%s normal navigation reaches actu
   expect(screen.getByText("Package credits: 7 remaining of 10.")).toBeInTheDocument();
   expect(screen.getByText("Contract allowance: 2 private lessons per week.")).toBeInTheDocument();
   expect(screen.getByText(/remaining balance is not calculated/)).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "My lessons" })).toHaveAttribute("href", "/my-lessons");
+  expect(screen.getByRole("link", { name: "My Lessons" })).toHaveAttribute("href", "/my-lessons");
   expect(screen.queryByText(/SECRET|999999/)).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /pay|buy|book|complete/i })).not.toBeInTheDocument();
   expect(api.get).toHaveBeenCalledWith("/my-lessons", { _expectedUser: "minor", _expectedBarn: "barn-a" });
@@ -200,11 +200,11 @@ test("the practice list shows only where the server says practice is on, for eac
     pageRead.mockResolvedValue({ data });
     const off = render(view());
     await screen.findByRole("heading", { name: "My rider" });
-    expect(screen.queryByRole("heading", { name: "Practice list" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Practice List" })).not.toBeInTheDocument();
     off.unmount();
     pageRead.mockResolvedValue({ data: { ...data, practice_available: true } });
     const on = render(view());
-    expect(await screen.findByRole("heading", { name: "Practice list" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Practice List" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Open practice list" })).toBeInTheDocument();
     on.unmount();
   }

@@ -50,10 +50,12 @@ const scopeHeld = "This action's original context is unavailable. Keep the saved
 // input. Without it, a rejected domain receipt stays held as before.
 // holdsInput(form), optional: whether the person has typed anything in the form. With it, only typed input or a held
 // action is kept, restored and asked about on leaving, not a value the page filled in or a form emptied by its own send.
+// keepFormOnSuccess: when a recorded action's copy is not kept, the form is left as the page has it (it shows the saved
+// record) instead of being emptied, and that form is what the next change is measured against (FF-39-R002).
 export default function useRegisteredEditor({ adapter, subjectId, recordId = null, recoveryDraftId,
   sourceVersion = "everyday-editor:v1", routePrefix = "", form, setForm, emptyForm = {},
   baseVersion = "new", setBaseVersion, enabled = true, label,
-  onSuccess, onRestore, onLock, onDiscard, onRejected, retainOnSuccess, recoveryMetadata = {}, retainedSnapshot, dirty: dirtyOverride,
+  onSuccess, onRestore, onLock, onDiscard, onRejected, retainOnSuccess, keepFormOnSuccess = false, recoveryMetadata = {}, retainedSnapshot, dirty: dirtyOverride,
   holdsInput, retainOriginalScope = false, validateDomainResult, resendOnRecovery = false, settlesRejected = false }) {
   const domainProtocol = retainOriginalScope === true;
   const resend = resendOnRecovery === true && !domainProtocol;
@@ -69,6 +71,12 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
   // by repeating the action.
   const [auditNotice, setAuditNotice] = useState(null);
   const formBaseline = useRef(JSON.stringify(form));
+  // Taken at the render that reopens the copy, so whatever onSuccess did to the form is already in it.
+  const baselineEpoch = useRef(epoch), leftOnScreen = useRef(false);
+  if (baselineEpoch.current !== epoch) {
+    baselineEpoch.current = epoch;
+    if (leftOnScreen.current) { leftOnScreen.current = false; formBaseline.current = JSON.stringify(form); }
+  }
   const gate = useRef(false);
   const pendingRef = useRef(null);
   const attemptGeneration = useRef(0);
@@ -300,7 +308,10 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     assignPending(null);
     const completedGeneration = attemptGeneration.current;
     const completionCurrent = () => current() && (!domainProtocol || attemptGeneration.current === completedGeneration);
-    if (!retained) { setForm(emptyForm); setRestored(false); formBaseline.current = JSON.stringify(emptyForm); }
+    if (!retained) {
+      setRestored(false);
+      if (!keepFormOnSuccess) { setForm(emptyForm); formBaseline.current = JSON.stringify(emptyForm); }
+    }
     // Receipt checks after reload use the same completion callback as a direct
     // acknowledgement, so the visible record is refreshed in both paths.
     try { await onSuccess?.(result, attempt.action); }
@@ -308,7 +319,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     if (!completionCurrent()) return null;
     // Reopen even retained forms after a known action so a later action receives
     // a fresh baseline; the retained snapshot remains privately recoverable.
-    if (!retained) setEpoch(n => n + 1);
+    if (!retained) { leftOnScreen.current = keepFormOnSuccess; setEpoch(n => n + 1); }
     return { data: result };
   };
   const check = async () => {
