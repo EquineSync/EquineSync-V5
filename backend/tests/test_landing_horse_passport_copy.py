@@ -87,7 +87,7 @@ def test_landing_states_the_six_pillars():
     for phrase in [
         "The horse comes first, and so do the people.",
         "Owners and barns read the same record.",
-        "The horse's story stays intact.",
+        "The horse's story stays whole.",
         "Built for real barn life.",
         "Everyone knows what matters today.",
         "From one horse to a whole business.",

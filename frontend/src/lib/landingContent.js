@@ -46,7 +46,7 @@ export const PILLARS = [
   {
     id: "continuity",
     name: "Continuity",
-    title: "The horse's story stays intact.",
+    title: "The horse's story stays whole.",
     // FF-06, FF-07, FF-12, FF-31
     body: "Care history, training, shoeing, feed and documents belong with the horse. When a horse moves barns or changes hands, the horse ledger and horse passport go with it, so the next owner is not starting from a blank page. Where something is not known, the record says so instead of guessing.",
   },

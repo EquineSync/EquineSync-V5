@@ -23,7 +23,7 @@ test("the six pillars are stated in the approved order, each under its name", ()
   const section = screen.getByTestId("landing-pillars");
   const titles = within(section).getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
   expect(titles).toEqual([
-    "The horse's story stays intact.",
+    "The horse's story stays whole.",
     "Everyone knows what matters today.",
     "Owners and barns read the same record.",
     "Built for real barn life.",
