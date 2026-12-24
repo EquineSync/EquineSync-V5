@@ -371,6 +371,24 @@ def public_state(verdict: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any
             "step_up_at": verdict.get("step_up_at"), "auth_time": verdict.get("auth_time")}
 
 
+def session_window(verdict: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """When this privileged session ends if nothing more happens on it, from the
+    row the verdict was read from: the earlier of 30 minutes after its last
+    privileged activity and 12 hours after sign-in (FF-42-R004: the admin
+    shell's support banner shows this time, so a client clock never decides
+    it). ``ends_by`` names the clock that ends it first. None for a verdict
+    that is not ok, or one with no sign-in time."""
+    if not verdict or not verdict.get("ok"):
+        return None
+    started = _parse(verdict.get("auth_time"))
+    if started is None:
+        return None
+    idle = (_parse(verdict.get("last_activity_at")) or started) + timedelta(minutes=IDLE_MINUTES)
+    absolute = started + timedelta(hours=ABSOLUTE_HOURS)
+    ends, ends_by = (idle, "idle") if idle <= absolute else (absolute, "absolute")
+    return {"expires_at": _iso(ends), "ends_by": ends_by}
+
+
 def state_at_sign_in(user: Mapping[str, Any], claims: Mapping[str, Any]) -> Dict[str, Any]:
     """The public state of a session `open_session` has just written, derived
     from the user row and the claims (the row was just inserted; reading it
