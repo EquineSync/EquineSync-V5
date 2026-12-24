@@ -670,7 +670,8 @@ async def resolve_adult_wards(db: Any, *, barn_id: str, user_ids: Iterable[Any])
     Guardian access doesn't end at 18 (the owner, 21 Dec 2026; the lead on #1672, 7907057020), so the places a guardian
     acts or reads for a ward read this list beside the minors'. It ends once the rider takes over the billing, for each
     guardian who then pays nothing for them (core.rider_billing.guardian_stops). Never message routing: an adult's
-    messages go to them alone. Minors, unknown ages and anyone with no link at all are not listed: an unknown age stays on the minors' list.
+    messages go to them alone. Minors, unknown ages and anyone with no link at all are not listed: an unknown age
+    stays on the minors' list.
     A link that has ended still lists the adult, with no guardian for it, as resolve_minor_recipients lists a minor;
     each caller then checks a guardian's own link. For people resolve_minor_recipients doesn't list: the profile's own
     age decides here, and the stricter reading of a person's other records is that function's."""
