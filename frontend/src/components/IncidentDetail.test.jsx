@@ -281,9 +281,13 @@ const onIncident = (read) => {
 
 test("the incident shows the owner's procedure approvals and instructions once the disclaimer is agreed", async () => {
   onIncident(PROCEDURES);
-  const shown = await screen.findByTestId("incident-vet-procedures", {}, { timeout: 5000 });
-  const line = (id) => within(shown).getByTestId(`emergency-authorization-procedure-${id}`);
-  expect(within(shown).getByTestId("emergency-authorization-approvers")).toHaveTextContent("The barn's owner or trainers may approve up to USD 2,500.");
+  // The owner's vet line renders inside the gate with the procedures, so once it shows the gate is open. A missing
+  // block or line then fails as an expect in this test, never as a thrown "Unable to find" (8033663351).
+  await screen.findByTestId("incident-vet-authorization", {}, { timeout: 5000 });
+  expect(screen.queryByTestId("incident-vet-procedures")).toBeInTheDocument();
+  const shown = screen.getByTestId("incident-vet-procedures");
+  const line = (id) => within(shown).queryByTestId(`emergency-authorization-procedure-${id}`);
+  expect(within(shown).queryByTestId("emergency-authorization-approvers")).toHaveTextContent("The barn's owner or trainers may approve up to USD 2,500.");
   expect(line("surgery")).toHaveTextContent("Surgery or Referral:Only after reaching the owner.");
   expect(line("hospital")).toHaveTextContent("Referral Hospital:Valley Equine Hospital · 555-0199");
   expect(line("transport")).toHaveTextContent("Transport:The barn manager.");
@@ -301,8 +305,12 @@ test("the incident shows the owner's procedure approvals and instructions once t
 
 test("a record saved before the roles reads the clause's default on the incident", async () => {
   onIncident({ set: true, authorized: true, max_amount: 300 });
-  const shown = await screen.findByTestId("incident-vet-procedures", {}, { timeout: 5000 });
-  expect(within(shown).getByTestId("emergency-authorization-approvers")).toHaveTextContent("Roles not named: the clause's default applies.");
+  // The owner's vet line renders inside the gate with the procedures, so once it shows the gate is open. A missing
+  // block or line then fails as an expect in this test, never as a thrown "Unable to find" (8033663351).
+  await screen.findByTestId("incident-vet-authorization", {}, { timeout: 5000 });
+  expect(screen.queryByTestId("incident-vet-procedures")).toBeInTheDocument();
+  const shown = screen.getByTestId("incident-vet-procedures");
+  expect(within(shown).queryByTestId("emergency-authorization-approvers")).toHaveTextContent("Roles not named: the clause's default applies.");
 });
 
 test("while the disclaimer is due, the incident shows none of the procedure approvals", async () => {
