@@ -114,6 +114,18 @@ def _at_version(expected: int) -> Dict[str, Any]:
     return {"$or": [{"correction_version": {"$exists": False}}, {"correction_version": None}, {"correction_version": 0}]}
 
 
+def _guarded(scope: Dict[str, Any], expected: int, collection: str, on_horse: Optional[str]) -> Dict[str, Any]:
+    """The guarded write's filter: the row at the version read and, when it answers a request, still on the horse the
+    request was asked on. A vet visit for several horses (G-071) is on every horse its ``horse_ids`` names, and a merge
+    rewrites those too, so a request asked from any of them is answered on it, and one whose horse a merge moved off it
+    is refused as changed."""
+    if not on_horse:
+        return {**scope, **_at_version(expected)}
+    on = ({"$or": [{"horse_id": on_horse}, {"horse_ids": on_horse}]} if collection == "vet_records"
+          else {"horse_id": on_horse})
+    return {**scope, "$and": [_at_version(expected), on]}
+
+
 def _same(a: Any, b: Any) -> bool:
     """A blank and nothing are the same value: clearing a field that was already blank is no change."""
     return a == b or (a in (None, "") and b in (None, ""))
@@ -192,8 +204,10 @@ async def correct(db, user: Dict[str, Any], collection: str, row: Dict[str, Any]
     fields = {**changes, "correction_state": CORRECTED}
     if request is None:
         return await _write(db, collection, row, fields, entry, expected_version, now)
+    from core import clinical_correction_requests as requests   # imports this module
+    seen = await requests.as_its_asker_reads(db, request, collection, {**row, **changes})
     return await _write_in_transaction(db, collection, row, fields, entry, expected_version, now, target=None,
-                                       label_copies=False, also=_answer(db, request, user, CORRECTED, now, {**row, **changes}),
+                                       label_copies=False, also=_answer(db, request, user, CORRECTED, now, seen),
                                        not_saved=CORRECTION_NOT_SAVED, on_horse=request.get("horse_id"))
 
 
@@ -304,7 +318,7 @@ async def _write_in_transaction(db, collection: str, row: Dict[str, Any], fields
                 await db[collection].update_one({"id": row["carried_origin_id"], "horse_id": row.get("horse_id")},
                                                 [{"$set": {"correction_version": _NEXT_VERSION}}], session=session)
         written = await db[collection].update_one(
-            {**scope, **_at_version(expected), **({"horse_id": on_horse} if on_horse else {})},
+            _guarded(scope, expected, collection, on_horse),
             {"$set": {**fields, "correction_version": expected + 1, "updated_at": now}, "$push": {"corrections": entry}},
             session=session)
         if not written.matched_count:

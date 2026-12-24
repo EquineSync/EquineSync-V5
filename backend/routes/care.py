@@ -29,7 +29,7 @@ from core.provider_access import (
 from core.schedule_conflict import classify_schedule_conflict
 from core.authorship import AUTHOR_FIELDS, SNAPSHOT_FIELDS, author_snapshot, strip_snapshot, without_snapshot  # FF-06-R008, 14d
 from core.authorship import authors_for_the_owner_side
-from core.horse_scope import care_read_filter, fenced_horse_ids, horse_read_filter
+from core.horse_scope import care_read_filter, fence_clause, fenced_horse_ids, horse_read_filter
 from core import clinical_correction_requests, clinical_corrections, dose_corrections, medication_orders, vet_records
 from core.medication_orders import MedicationIn  # moved to the one order path; kept importable here
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
@@ -242,8 +242,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                  horse_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """G-071 (core/shared_visit_records): a vet or farrier visit for several horses lists under each horse on it.
         Barn staff read it in full; anyone else reads it under each of their own horses on it, held where another
-        family's horse is on it too."""
-        rows = await list_collection(collection, shared_visit_records.listing_every_horse(query), sort_field="date")
+        family's horse is on it too. FD-27: a visit naming a horse whose owner removed the reader is closed to them
+        under every horse on it, as core/health_module_fence closes one."""
+        listed = shared_visit_records.listing_every_horse(query)
+        fence = await fence_clause(db, user, "horse_ids")
+        rows = await list_collection(collection, {"$and": [listed, fence]} if fence else listed, sort_field="date")
         if barn_scope.is_barn_staff(user):
             return rows
         mine = await shared_visit_records.own_horses_on(db, user, rows)

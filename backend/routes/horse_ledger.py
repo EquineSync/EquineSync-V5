@@ -58,7 +58,7 @@ from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
 from core import leasee_grants as fd08  # FF-07-R004: lessee reads go through the lease
 from core.horse_ledger_grants import is_removed_custodian, owns_in_own_right
-from core.horse_scope import NOT_MERGED
+from core.horse_scope import NOT_MERGED, fence_clause
 from core.provider_lessee_reads import is_active_lessee
 from routes.admin_portal._helpers import _redact_stripe_in_string
 
@@ -665,10 +665,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         med_logs = await _medication_logs(user, horse)
         # G-071 (core/shared_visit_records): a visit for several horses lists under this horse even when another horse
         # is first on it. Staff read it in full; the owner side reads it held where another family's horse is on it.
+        # FD-27: one naming a horse whose owner removed the reader is closed to them here too.
         from core import shared_visit_records
+        listed, fence = shared_visit_records.listing_every_horse(here), await fence_clause(db, user, "horse_ids")
         vet_records = without_author([
             v async for v in db.vet_records.find(
-                shared_visit_records.listing_every_horse(here), {"_id": 0},
+                {"$and": [listed, fence]} if fence else listed, {"_id": 0},
             ).sort("date", -1).limit(20)
         ], keep_barn=horse.get("barn_id"))
         if owner_view:   # this horse is the reader's to read here, wherever it is now; a visit's others are checked
@@ -3296,13 +3298,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         med_logs = await _medication_logs(user, horse)
         # G-071 (core/shared_visit_records): as on the owner side of the ledger. A manager's preview of this page reads
         # a visit for several horses as the horse's owner side does, held fields included: with co-owners, a horse on it
-        # counts as theirs only if it is every owner's, so the preview never shows more than one of them reads.
+        # counts as theirs only if it is every owner's, so the preview never shows more than one of them reads. An owner
+        # id may be an owner record, read as the people it names. FD-27: a visit naming a horse whose owner removed the
+        # reader is closed to them here as everywhere, though the owner reads it.
         from core import shared_visit_records
-        vet_records = await db.vet_records.find(shared_visit_records.listing_every_horse(here),
+        listed, fence = shared_visit_records.listing_every_horse(here), await fence_clause(db, user, "horse_ids")
+        vet_records = await db.vet_records.find({"$and": [listed, fence]} if fence else listed,
                                                 {"_id": 0}).sort("date", -1).to_list(20)
         if barn_scope.is_barn_staff(user):
             from core.horse_documents import owner_user_ids
-            owners = await db.users.find({"id": {"$in": owner_user_ids(horse)}}, {"_id": 0}).to_list(20)
+            people = await fd08.people_behind(db, owner_user_ids(horse))
+            owners = await db.users.find({"id": {"$in": people}}, {"_id": 0}).to_list(20)
             theirs = [await shared_visit_records.own_horses_on(db, owner, vet_records, horse.get("barn_id"))
                       for owner in owners]
             mine = set.intersection(*theirs) if theirs else set()

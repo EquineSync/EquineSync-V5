@@ -1033,11 +1033,27 @@ async def to_apply(db, user: Dict[str, Any], collection: str, entry: Dict[str, A
         raise HTTPException(409, NOBODY_DECIDES)
     if row.get("status") != PENDING:
         raise HTTPException(409, NOT_WAITING)
-    why = _cant_apply(row, entry, horse)   # merged onto another profile, or changed since it was asked
+    asked_on = horse   # G-071: one asked from another horse on a shared visit is judged on that horse, as it is read
+    if row.get("horse_id") != (horse or {}).get("id"):
+        asked_on = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0, "id": 1, "barn_id": 1})
+    why = _cant_apply(row, entry, asked_on)   # merged onto another profile, its horse moved, or changed since asked
     if why:
         await went_stale(db, [row], now=now, because=None if why == "changed" else why)
         raise HTTPException(409, MERGED_FOR_THE_DECIDER if why == "merged" else STALE_FOR_THE_DECIDER)
     return row
+
+
+async def as_its_asker_reads(db, request: Dict[str, Any], collection: str, entry: Dict[str, Any]) -> Dict[str, Any]:
+    """The entry as the request's asker reads it (G-071). A vet visit shared with another family's horse reads held for
+    them, and their request was read against what they were shown (``_barn_part``), so whether it now reads as they
+    asked (``as_asked``) is judged on that too: a held field never reads as asked, whatever is stored."""
+    from core import shared_visit_records as svr
+    asked_on = request.get("horse_id")
+    if collection != svr.VET or not svr.shared_for(entry, {asked_on}):
+        return entry
+    asker = await db.users.find_one({"id": request.get("requested_by_user_id")}, {"_id": 0})
+    mine = (await svr.own_horses_on(db, asker, [entry], entry.get("barn_id")) if asker else set()) | {asked_on}
+    return svr.for_reader(entry, mine, collection, prefer=asked_on)
 
 
 def as_asked(request: Dict[str, Any], result: str, entry: Dict[str, Any]) -> bool:

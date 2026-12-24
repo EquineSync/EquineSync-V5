@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+from types import SimpleNamespace
 from datetime import datetime, timezone
 
 import pytest
@@ -19,7 +20,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from routes import care as care_routes
-from test_owner_sees_everything import MANAGER, OWNER, _client as ledger_client, _db as ledger_db
+from test_owner_sees_everything import MANAGER, OWNER, TRAINER, _client as ledger_client, _db as ledger_db
+from test_owner_sees_everything import _matches
 
 SENTENCE = "The barn recorded a note on a task shared with other horses. Ask the barn about it."
 SHARED = "shared_task"
@@ -574,3 +576,178 @@ def test_the_vet_records_of_one_horse_name_that_horse_where_she_owns_another_hor
     assert row["horse_id"] == "h-bella" and row["horse_ids"] == ["h-hazel", "h-bella"] and row["cost"] is None
     health = _get(ledger_client(db, OWNER), "/api/horse-ledger/h-bella")["health"]
     assert _one(health["vet_records_recent"], "vr-shared")["horse_id"] == "h-bella"
+
+
+# ---------------- the review of a6e6201f and bdd4b544 ----------------
+
+class _TxColl:
+    """A collection the guarded write (clinical_corrections._write_in_transaction) writes in its transaction: each
+    filter is matched by the harness's own rules and recorded, and nothing is changed."""
+
+    def __init__(self, rows):
+        self.rows, self.writes = rows, []
+
+    async def find_one(self, query, projection=None, session=None):
+        return next((dict(r) for r in self.rows if _matches(r, query)), None)
+
+    async def update_one(self, query, update, session=None):
+        self.writes.append((query, update))
+        return SimpleNamespace(matched_count=sum(1 for r in self.rows if _matches(r, query)))
+
+    async def update_many(self, query, update, session=None):
+        return SimpleNamespace(matched_count=0)
+
+
+class _TxSession:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return False
+
+    async def with_transaction(self, apply, **_kw):
+        return await apply(self)
+
+
+class _Tx:
+    """The shared world, with a transaction for the visit and its requests; every other read is the world's."""
+
+    def __init__(self, world):
+        self._world, self.client = world, self
+        self._tx = {name: _TxColl(getattr(world, name).rows)
+                    for name in ("vet_records", "clinical_correction_requests")}
+
+    def __getitem__(self, name):
+        return self._tx.get(name) or self._world[name]
+
+    def __getattr__(self, name):
+        return getattr(self._world, name)
+
+    async def start_session(self):
+        return _TxSession()
+
+
+def _corrected_from_a_request(world, *, asked, values, asked_from="h-bella", asker="owner-1"):
+    """Staff correct the shared visit (stored under its first horse) from a request asked on ``asked_from``."""
+    from core import clinical_corrections as cc
+    request = {"id": "req-1", "collection": "vet_records", "record_id": "vr-shared", "horse_id": asked_from,
+               "route": "barn", "status": "pending", "record_version": 0, "kind": "typed_wrong", "changes": asked,
+               "requested_by_user_id": asker, "reason": "It reads wrong."}
+    world.clinical_correction_requests.rows.append(dict(request))
+    tx = _Tx(world)
+    entry = next(r for r in world.vet_records.rows if r["id"] == "vr-shared")
+    first = next(h for h in world.horses.rows if h["id"] == entry["horse_id"])
+    asyncio.run(cc.correct(tx, dict(MANAGER), "vet_records", dict(entry), first, values={**entry, **values},
+                           reason="The vet's name was misspelt.", evidence_on_file=True, expected_version=0,
+                           now="2026-12-24T12:00:00+00:00", request=request))
+    answered = [u for q, u in tx["clinical_correction_requests"].writes if q.get("id") == "req-1"]
+    assert answered, "the request was not answered"
+    return answered[-1]["$set"]["decision"]
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_a_correction_asked_from_either_horse_is_written_on_the_shared_visit(first):
+    """The guarded write names the horse the request was asked on. A visit stored under Willow is Bella's too, so a
+    request asked from Bella's side is answered on it, not refused as changed every time."""
+    decision = _corrected_from_a_request(_world(first), asked={"vet_name": "Dr Vail"}, values={"vet_name": "Dr Vail"})
+    assert decision["result"] == "corrected"
+
+
+def test_a_correction_from_a_horse_a_merge_moved_off_the_visit_is_refused_as_changed():
+    """A merge rewrites the visit's horses too: a request whose horse is no longer on it writes nothing."""
+    from fastapi import HTTPException
+    merged = _vet("h-willow", horse_ids=["h-willow", "h-kept"])
+    with pytest.raises(HTTPException) as refused:
+        _corrected_from_a_request(_world(vet=merged), asked={"vet_name": "Dr Vail"}, values={"vet_name": "Dr Vail"})
+    assert refused.value.status_code == 409
+
+
+@pytest.mark.parametrize("first", ["h-bella", "h-willow"])
+@pytest.mark.parametrize("asked_cost", [450.0, 999.0], ids=["stored", "other"])
+def test_whether_a_correction_was_as_asked_is_judged_on_what_the_asker_reads(asked_cost, first):
+    """Olive was shown no cost on the shared visit. Whatever cost she asked for, her receipt never says it now reads as
+    she asked, so it never tells her whether she guessed the stored one."""
+    decision = _corrected_from_a_request(_world(first), asked={"vet_name": "Dr Vail", "cost": asked_cost},
+                                         values={"vet_name": "Dr Vail"})
+    assert decision["as_asked"] is False
+
+
+@pytest.mark.parametrize("first", ["h-bella", "h-willow"])
+def test_an_owner_of_every_horse_on_the_visit_is_told_it_was_as_asked(first):
+    decision = _corrected_from_a_request(_world(first, owns_both=True), asked={"vet_name": "Dr Vail", "cost": 450.0},
+                                         values={"vet_name": "Dr Vail"})
+    assert decision["as_asked"] is True
+
+
+def _removed_from_willow(db, user_id):
+    next(h for h in db.horses.rows if h["id"] == "h-willow")["removed_custodian_user_ids"] = [user_id]
+    return db
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_staff_the_owner_removed_from_the_other_horse_read_no_shared_visit_under_this_one(first):
+    """FD-27, as core/health_module_fence closes a visit to several horses: Willow's owner removed Bella's trainer, so
+    the visit Willow is on is closed to them under Bella too, whichever horse is first on it."""
+    db = _removed_from_willow(_world(first), TRAINER["id"])
+    assert "vr-shared" not in [r["id"] for r in _get(_care(db, TRAINER), "/api/vet-records", horse_id="h-bella")]
+    assert "vr-shared" not in [r["id"] for r in _get(_care(db, TRAINER), "/api/vet-records")]
+
+
+def test_staff_not_removed_still_read_the_shared_visit_in_full_under_either_horse():
+    db = _removed_from_willow(_world("h-willow"), "someone-else")
+    row = _one(_get(_care(db, TRAINER), "/api/vet-records", horse_id="h-bella"), "vr-shared")
+    assert row["cost"] == 450.0 and row["notes"] == _vet()["notes"]
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_a_manager_removed_from_the_other_horse_reads_no_shared_visit_on_the_ledger_or_the_preview(first):
+    """The staff ledger, and the manager's preview of the owner summary, which otherwise reads as the owner does: a
+    visit closed to the manager by FD-27 stays closed there."""
+    db = _removed_from_willow(_world(first, owns_both=True), MANAGER["id"])
+    client = ledger_client(db, MANAGER)
+    ledger = _get(client, "/api/horse-ledger/h-bella")["health"]["vet_records_recent"]
+    preview = _get(client, "/api/horse-ledger/h-bella/owner-summary")
+    assert "vr-shared" not in [r["id"] for r in ledger]
+    assert "vr-shared" not in json.dumps(preview)
+
+
+def test_the_preview_finds_the_owners_an_owner_record_names():
+    """Bella's owner is named by an owner record (Olive) and by account (Wren, who also owns Willow). Olive reads the
+    visit held, so the manager's preview reads it held too, never whole as Wren alone would."""
+    db = _world("h-willow")
+    bella = next(h for h in db.horses.rows if h["id"] == "h-bella")
+    bella.update(primary_owner_id="own-olive", owner_user_ids=["owner-2"])
+    db.owners.rows.append({"id": "own-olive", "barn_id": "barn-1", "user_id": OWNER["id"]})
+    summary = _get(ledger_client(db, MANAGER), "/api/horse-ledger/h-bella/owner-summary")
+    _held(_one(summary["visible_sections"]["health"]["vet_records_recent"], "vr-shared"))
+
+
+def test_a_request_whose_horse_left_the_barn_goes_stale_when_applied_from_the_visit(monkeypatch):
+    """Applying is judged on the horse the request was asked on, as reading it is: Bella left the barn, so Olive's
+    request is stale with the words for a move, though Willow, first on the visit, is still here."""
+    from fastapi import HTTPException
+    from core import clinical_correction_requests as ccr
+    db = _world("h-willow")
+    next(h for h in db.horses.rows if h["id"] == "h-bella")["barn_id"] = "barn-2"
+    db.clinical_correction_requests.rows.append({
+        "id": "req-1", "collection": "vet_records", "record_id": "vr-shared", "horse_id": "h-bella", "route": "barn",
+        "status": "pending", "record_version": 0, "kind": "typed_wrong", "changes": {"vet_name": "Dr Vail"},
+        "requested_by_user_id": OWNER["id"], "reason": "It reads wrong."})
+    sent = []
+
+    async def tell(_db, _row, *, user_ids, summary, **_kw):
+        sent.append((user_ids, summary))
+        return True
+
+    async def limited(*_a, **_k):
+        return False
+
+    monkeypatch.setattr(ccr, "_tell", tell)
+    monkeypatch.setattr(ccr, "_limited", limited)
+    willow = next(h for h in db.horses.rows if h["id"] == "h-willow")
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(ccr.to_apply(db, dict(MANAGER), "vet_records", _vet("h-willow"), willow, "req-1",
+                                 now="2026-12-24T12:00:00+00:00"))
+    stored = next(r for r in db.clinical_correction_requests.rows if r["id"] == "req-1")
+    assert refused.value.status_code == 409 and stored["status"] == "stale" and stored["stale_because"] == "moved"
+    assert sent and sent[0][0] == [OWNER["id"]]
