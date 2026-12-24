@@ -57,8 +57,10 @@ def test_the_pages_fixture_is_what_the_routes_return(client, isolated_app_databa
     captured, sent = {}, {}
 
     # An offer, as each side reads it, and its comparison (nothing agreed yet).
-    sent["offer"] = _offer_body("sp-h1")
+    sent["offer"] = {**_offer_body("sp-h1"), "operation_id": "sp-offer-operation-1"}   # the screen sends its own id
     offered = _ok(client.post(PROVIDER_LIST, headers=h(FARRIER), json=sent["offer"]), 201)
+    # Check Again sends the same body: the answer is the plan already made, and it is the same answer.
+    assert _ok(client.post(PROVIDER_LIST, headers=h(FARRIER), json=sent["offer"]), 201) == offered
     captured["offered_provider"] = _plan(client, offered["id"], FARRIER)
     captured["offered_owner_list"] = _ok(client.get("/api/me/service-plans", headers=h(OWNER)))
     captured["compare_offer"], sent["accept"], captured["accepted"] = _accept(client, offered)

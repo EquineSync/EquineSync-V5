@@ -1251,6 +1251,7 @@
       "effective_from": "2026-12-24",
       "ends_on": "2027-01-13",
       "horse_id": "sp-h1",
+      "operation_id": "sp-offer-operation-1",
       "terms": {
         "cadence": "every_6_weeks",
         "category": "farrier",

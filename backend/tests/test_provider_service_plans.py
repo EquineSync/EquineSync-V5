@@ -562,3 +562,34 @@ def test_a_back_to_back_renewal_starts_its_own_chain_whenever_it_is_accepted(
                       json={"terms": {**monthly, "price_cents": 9900}, "effective_from": day(60)}).json()
     accept_v(client, mid, 3)
     assert billing(db, plan["id"], day(65))["anchor"] == day(31)                 # a mid-term change keeps it
+
+
+def test_an_offer_sent_again_under_its_operation_id_makes_one_plan_and_one_notice(
+        client, isolated_app_database, enabled):
+    # A lost answer is sent again with the same operation_id: the plan already made comes back, as the first answer
+    # gave it, and no owner is told twice. The same id with other terms names another offer, so it is refused.
+    db = seed(isolated_app_database)
+    first = offer(client, operation_id="sp-offer-retry-1")
+    again = offer(client, operation_id="sp-offer-retry-1")
+    assert first.status_code == again.status_code == 201, again.text
+    assert again.json() == first.json()
+    assert db.provider_service_plans.count_documents({}) == 1
+    assert db.notifications.count_documents({"event_type": "provider_service_plan.offered"}) == 2   # each owner, once
+    assert db.audit_log.count_documents({"resource_id": first.json()["id"],
+                                         "action": "provider_service_plan.offered"}) == 1
+    other = offer(client, operation_id="sp-offer-retry-1", ends_on=day(200))
+    assert other.status_code == 409 and other.json()["detail"] == "That operation_id names another offer."
+    assert db.provider_service_plans.count_documents({}) == 1
+
+
+def test_a_refused_offer_makes_nothing_and_a_new_operation_id_offers_afresh(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    refused = offer(client, operation_id="sp-offer-bad-1", terms={**TERMS, "price_cents": -5})
+    assert refused.status_code == 422 and db.provider_service_plans.count_documents({}) == 0
+    made = offer(client, operation_id="sp-offer-good-1")
+    assert made.status_code == 201 and db.provider_service_plans.count_documents({}) == 1
+    assert db.provider_service_plans.find_one({})["operation_id"] == "sp-offer-good-1"
+    # Offers with no operation_id (an older copy of the app) still make a plan each, as before.
+    assert offer(client).status_code == offer(client).status_code == 201
+    assert db.provider_service_plans.count_documents({}) == 3
+    assert offer(client, operation_id="short").status_code == 422

@@ -111,6 +111,9 @@ describe("the lists", () => {
 
 describe("Offer a Plan", () => {
   const horse = visitRoutes.center.shared_horses[0];
+  const { operation_id: recordedId, ...offerBody } = SENT.offer;   // the route took an id; the screen makes its own
+  const OPERATION = /^[A-Za-z0-9_-]{8,120}$/;   // core/provider_service_plans._OPERATION
+  const sentBodies = () => api.post.mock.calls.map(([, body]) => body);
   const fill = () => {
     fireEvent.change(screen.getByTestId("offer-horse"), { target: { value: horse.id } });
     fireEvent.change(screen.getByTestId("offer-service"), { target: { value: SENT.offer.terms.service } });
@@ -130,7 +133,10 @@ describe("Offer a Plan", () => {
     fill();
     fireEvent.click(screen.getByTestId("service-plan-offer-send"));
     expect(await screen.findByTestId("opened-plan")).toHaveTextContent(R.offered_provider.id);
-    expect(api.post.mock.calls.map(([url, body]) => [url, body])).toEqual([[PROVIDER_LIST, { ...SENT.offer, horse_id: horse.id }]]);
+    expect(recordedId).toMatch(OPERATION);
+    const [[url, { operation_id: madeId, ...made }]] = api.post.mock.calls;
+    expect([url, made]).toEqual([PROVIDER_LIST, { ...offerBody, horse_id: horse.id }]);
+    expect(madeId).toMatch(OPERATION);
   });
 
   test("nothing is sent without a horse or a price", async () => {
@@ -146,7 +152,7 @@ describe("Offer a Plan", () => {
     expect(api.post).not.toHaveBeenCalled();
   });
 
-  test("a refusal says the server's words; an answer that never came back sends the provider to check, not to offer again", async () => {
+  test("a refusal says the server's words and frees the form; the next offer goes with a new operation_id", async () => {
     ready();
     api.post.mockImplementationOnce(() => fail(422, "This horse's access doesn't carry that category."));
     show(`${PROVIDER_LIST}/new`, <ServicePlanOffer />);
@@ -154,11 +160,40 @@ describe("Offer a Plan", () => {
     fill();
     fireEvent.click(screen.getByTestId("service-plan-offer-send"));
     expect(await screen.findByTestId("service-plan-offer-problem")).toHaveTextContent("This horse's access doesn't carry that category.");
-    api.post.mockImplementationOnce(lost);
+    expect(screen.getByTestId("service-plan-offer-fields")).not.toBeDisabled();
+    expect(screen.getByTestId("service-plan-offer-send")).toHaveTextContent("Offer Plan");
+    api.post.mockResolvedValueOnce({ data: R.offered_provider });
     fireEvent.click(screen.getByTestId("service-plan-offer-send"));
-    await waitFor(() => expect(screen.getByTestId("service-plan-offer-problem")).toHaveTextContent("We couldn't confirm the offer was made. Check your service plans before offering it again."));
-    expect(within(screen.getByTestId("service-plan-offer-problem")).getByRole("link")).toHaveAttribute("href", PROVIDER_LIST);
-    expect(api.post).toHaveBeenCalledTimes(2);
+    expect(await screen.findByTestId("opened-plan")).toHaveTextContent(R.offered_provider.id);
+    const [first, second] = sentBodies();
+    expect(second.operation_id).toMatch(OPERATION);
+    expect(second.operation_id).not.toBe(first.operation_id);
+  });
+
+  test.each([
+    ["no answer", lost], ["a 500", () => fail(500, "Internal Server Error")], ["a 408", () => fail(408, "Request Timeout")],
+    ["a 429", () => fail(429, "Too many requests.")],
+  ])("after %s the fields stay as sent, and Check Again sends the same offer, operation_id included", async (_, answer) => {
+    ready();
+    api.post.mockImplementationOnce(answer);
+    show(`${PROVIDER_LIST}/new`, <ServicePlanOffer />);
+    await screen.findByTestId("offer-horse");
+    fill();
+    fireEvent.click(screen.getByTestId("service-plan-offer-send"));
+    const problem = await screen.findByTestId("service-plan-offer-problem");
+    expect(problem).toHaveTextContent("We couldn't confirm the offer was made. Check Again sends this same offer, and it can't make a second plan.");
+    expect(within(problem).getByRole("link")).toHaveAttribute("href", PROVIDER_LIST);
+    expect(screen.getByTestId("service-plan-offer-fields")).toBeDisabled();
+    expect(screen.getByTestId("offer-horse")).toBeDisabled();
+    expect(screen.getByTestId("offer-effective_from")).toBeDisabled();
+    fireEvent.change(screen.getByTestId("offer-price"), { target: { value: "95" } });   // whatever is typed now, the body as sent goes
+    expect(screen.getByTestId("service-plan-offer-send")).toHaveTextContent("Check Again");
+    api.post.mockResolvedValueOnce({ data: R.offered_provider });
+    fireEvent.click(screen.getByTestId("service-plan-offer-send"));
+    expect(await screen.findByTestId("opened-plan")).toHaveTextContent(R.offered_provider.id);
+    const [first, again] = sentBodies();
+    expect(again).toEqual(first);
+    expect(first.operation_id).toMatch(OPERATION);
   });
 
   test("no form while service plans are off, and none without a shared horse", async () => {

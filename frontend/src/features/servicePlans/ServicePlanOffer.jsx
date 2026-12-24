@@ -5,18 +5,19 @@ import { Card, PageHeader } from "../../components/Primitives";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { readFailure } from "../../lib/readFailure";
-import { refusal } from "../../lib/providerVisits";
-import { unclear } from "../../lib/providerServiceMenu";
+import { newOperationId, refusal } from "../../lib/providerVisits";
 import ReadProblem from "../../components/ReadProblem";
 import SignInAgain from "../../components/SignInAgain";
 import PlanTermsFields, { EMPTY_TERMS, termsBody, termsProblem } from "./PlanTermsFields";
-import { PROVIDER_LIST, pagePath, utcToday } from "../../lib/servicePlans";
+import { PROVIDER_LIST, pagePath, uncertain, utcToday } from "../../lib/servicePlans";
 
 // FF-46-R006: a provider offers a recurring plan for one horse they already reach (POST /service-provider/service-plans,
 // core/provider_service_plans.offer). The horse's adult owners decide it; nothing is booked or charged. The horses are
 // those shared with this provider now (the operating center's roster); the server checks the access again, and that
-// the category is one their access to this horse carries. An offer has no operation id, so an answer that never came
-// back is not sent again from here: the person is sent to their plans to see whether it was made.
+// the category is one their access to this horse carries. Each offer carries an operation_id. After an answer that says
+// nothing about whether it landed, the fields stay as sent and Check Again sends that same body, id included: the
+// server returns the plan already made under it rather than a second one. Only a definite refusal frees the form, and
+// the next offer gets a new id.
 const CENTER = "/service-provider/operating-center";
 
 export default function ServicePlanOffer() {
@@ -32,6 +33,7 @@ function OfferWorkspace() {
   const [form, setForm] = useState(() => ({ ...EMPTY_TERMS, effective_from: utcToday() }));
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState(null);   // { text, unclear }
+  const [pending, setPending] = useState(null);   // the body last sent, kept while its answer is uncertain
   const gate = useRef(false);
   const { capture, requestConfig, locked } = useOperationalContext(() => { setHorses(null); setFailed(null); gate.current = false; setSending(false); });
 
@@ -52,20 +54,28 @@ function OfferWorkspace() {
   const send = async (event) => {
     event.preventDefault();
     if (gate.current) return;
-    const why = !horseId ? "Choose the horse this plan is for." : termsProblem(form);
-    if (why) { setProblem({ text: why }); return; }
+    let body = pending;
+    if (!body) {
+      const why = !horseId ? "Choose the horse this plan is for." : termsProblem(form);
+      if (why) { setProblem({ text: why }); return; }
+      body = { horse_id: horseId, ...termsBody(form), operation_id: newOperationId() };
+    }
     gate.current = true;
     const current = capture();
     setSending(true); setProblem(null);
     try {
-      const { data } = await api.post(PROVIDER_LIST, { horse_id: horseId, ...termsBody(form) }, requestConfig);
+      const { data } = await api.post(PROVIDER_LIST, body, requestConfig);
       if (!current()) return;
       navigate(pagePath("provider", data.id), { replace: true });
     } catch (err) {
       if (!current()) return;
-      setProblem(unclear(err)
-        ? { text: "We couldn't confirm the offer was made. Check your service plans before offering it again.", unclear: true }
-        : { text: refusal(err, "This plan could not be offered.") });
+      if (uncertain(err)) {
+        setPending(body);
+        setProblem({ text: "We couldn't confirm the offer was made. Check Again sends this same offer, and it can't make a second plan.", unclear: true });
+      } else {
+        setPending(null);
+        setProblem({ text: refusal(err, "This plan could not be offered.") });
+      }
     } finally {
       gate.current = false;
       if (current()) setSending(false);
@@ -86,14 +96,17 @@ function OfferWorkspace() {
         ) : (
           <Card hover={false}>
             <form onSubmit={send} className="space-y-5" noValidate>
-              <div>
-                <label htmlFor="offer-horse" className="block text-sm text-equine-ink mb-1">Horse</label>
-                <select id="offer-horse" className="input w-full min-h-[44px]" value={horseId} onChange={(e) => setHorseId(e.target.value)} data-testid="offer-horse">
-                  <option value="">Choose a horse</option>
-                  {horses.map((horse) => <option key={horse.id} value={horse.id}>{horse.name || "A horse"}</option>)}
-                </select>
-              </div>
-              <PlanTermsFields form={form} setForm={setForm} idPrefix="offer" minDate={utcToday()} />
+              {/* Locked as sent while an offer's answer is uncertain: Check Again may send only that same body. */}
+              <fieldset disabled={Boolean(pending)} className="space-y-5 min-w-0" data-testid="service-plan-offer-fields">
+                <div>
+                  <label htmlFor="offer-horse" className="block text-sm text-equine-ink mb-1">Horse</label>
+                  <select id="offer-horse" className="input w-full min-h-[44px]" value={horseId} onChange={(e) => setHorseId(e.target.value)} data-testid="offer-horse">
+                    <option value="">Choose a horse</option>
+                    {horses.map((horse) => <option key={horse.id} value={horse.id}>{horse.name || "A horse"}</option>)}
+                  </select>
+                </div>
+                <PlanTermsFields form={form} setForm={setForm} idPrefix="offer" minDate={utcToday()} />
+              </fieldset>
               {problem && (
                 <p role="alert" className="text-sm text-equine-clay" data-testid="service-plan-offer-problem">
                   {problem.text}{problem.unclear && <> <Link to={PROVIDER_LIST} className="underline">Open Service Plans</Link></>}
@@ -101,7 +114,7 @@ function OfferWorkspace() {
               )}
               <div className="flex gap-3 flex-wrap">
                 <button type="submit" className="btn-primary min-h-[44px]" disabled={sending} aria-busy={sending || undefined} data-testid="service-plan-offer-send">
-                  {sending ? "Offering…" : "Offer Plan"}
+                  {sending ? (pending ? "Checking…" : "Offering…") : pending ? "Check Again" : "Offer Plan"}
                 </button>
                 <Link to={PROVIDER_LIST} className="btn-secondary inline-flex items-center min-h-[44px]">Cancel</Link>
               </div>

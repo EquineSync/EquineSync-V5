@@ -9,6 +9,14 @@ export const OWNER_LIST = "/me/service-plans";
 export const SETTINGS = "/service-provider/service-plans/settings";
 export const planRoute = (planId) => `/service-plans/${encodeURIComponent(planId)}`;
 // The pages: the server's notices link to the two lists (core/provider_service_plans.py _tell_other_side).
+// An answer that says nothing about whether a write landed: none at all, the server's own failure, a timeout (408), a
+// rate limit (429), or a sign-in that lapsed (401: the earlier send may have landed before it). A write sent again after
+// one of these goes with the same operation_id, so the server returns what was made rather than making it twice.
+export const uncertain = (err) => {
+  const status = err?.response?.status;
+  return !err?.response || status >= 500 || [401, 408, 429].includes(status);
+};
+
 export const pagePath = (side, planId) => `${side === "provider" ? PROVIDER_LIST : OWNER_LIST}${planId ? `/${encodeURIComponent(planId)}` : ""}`;
 
 export const CATEGORIES = ["vet", "farrier", "body_worker", "rehab", "other"];   // core/provider_service_plans.CATEGORIES
