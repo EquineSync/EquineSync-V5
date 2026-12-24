@@ -297,8 +297,8 @@ def test_an_account_credit_notice_owed_alongside_still_sends_and_an_unknown_kind
     purchase = on.package(credits=3)
     credit = {"entry_id": "led-" + uuid4().hex, "purchase_id": purchase, "payer_user_id": on.payer, "credit_cents": 500,
               "credits": 1, "package_name": "Ten lessons", "at": "2026-12-01T00:00:00+00:00"}
-    unknown = {"kind": "credits_added", "correction_id": "cor-unknown", "purchase_id": purchase,
-               "payer_user_id": on.payer, "credits": 1, "reason": "Not a kind this code sends"}
+    # Shaped as an account-credit record in every field but its kind, so only the kind keeps it from being sent as one.
+    unknown = {**credit, "entry_id": "led-" + uuid4().hex, "kind": "credits_added"}
     on.db.trainer_package_purchases.update_one({"id": purchase}, {"$set": {ledger.NOTICES_OWED: [credit, unknown]}})
     with monkeypatch.context() as patch:
         patch.setattr(ledger, "_write_notice", _failing)
