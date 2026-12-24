@@ -399,7 +399,7 @@ test("failed private handoff preserves the original preparation and does not ret
 });
 test("resume opens the exact owned context and restores raw edits without restoring approval or dispatching", async () => {
   await open(); fireEvent.click(screen.getByText("Find My Preparations"));
-  fireEvent.click(await screen.findByText("Resume Preparation 2026-10-01 through 2026-10-31"));
+  fireEvent.click(await screen.findByText("Resume Preparation 2026-10-01 Through 2026-10-31"));
   await waitFor(() => expect(mockRecovery.recordId).toBe("preparation"));
   act(() => mockRecovery.onRestore({ ...mockRecovery.value, scope, edits: { one: { id: "one", disposition: "reviewed", description: "Private raw description", quantity: "1.", unit: "lesson", unit_amount: "", rate_source_reference: "", review_note: "still unresolved", billability_confirmed: true } }, selected: ["one"] }));
   fireEvent.click(screen.getByText("Reload Current Preparation"));
@@ -411,7 +411,7 @@ test("resume opens the exact owned context and restores raw edits without restor
 });
 test("an owned preparation without a private mirror can be explicitly reloaded from current authorized scope", async () => {
   await open(); fireEvent.click(screen.getByText("Find My Preparations"));
-  fireEvent.click(await screen.findByText("Resume Preparation 2026-10-01 through 2026-10-31"));
+  fireEvent.click(await screen.findByText("Resume Preparation 2026-10-01 Through 2026-10-31"));
   await waitFor(() => expect(mockRecovery.recordId).toBe("preparation"));
   expect(screen.getByText("Start Another Preparation")).toBeDisabled();
   fireEvent.click(screen.getByText("Reload Current Preparation")); await screen.findByRole("region", { name: "Review Lesson one" });
@@ -419,7 +419,7 @@ test("an owned preparation without a private mirror can be explicitly reloaded f
 });
 test("retained request blocks switching and preserves the original GET-only receipt identity after resume", async () => {
   await open(); fireEvent.click(screen.getByText("Find My Preparations"));
-  fireEvent.click(await screen.findByText("Resume Preparation 2026-10-01 through 2026-10-31"));
+  fireEvent.click(await screen.findByText("Resume Preparation 2026-10-01 Through 2026-10-31"));
   await waitFor(() => expect(mockRecovery.recordId).toBe("preparation"));
   const attempt = { action: "confirm", body: { request_id: "original-unknown", expected_version: hash("c"), units: { one: hash("e") }, issue_date: "2026-10-17", due_date: null, confirm_unsent_drafts: true } };
   act(() => mockRecovery.onRestore({ ...mockRecovery.value, scope, pendingConfirmation: attempt }));
@@ -447,7 +447,7 @@ test("late private handoff does not retire or open a workspace for a changed acc
 });
 test("explicit acknowledged discard from a resumed context returns to the new input context", async () => {
   await open(); fireEvent.click(screen.getByText("Find My Preparations"));
-  fireEvent.click(await screen.findByText("Resume Preparation 2026-10-01 through 2026-10-31"));
+  fireEvent.click(await screen.findByText("Resume Preparation 2026-10-01 Through 2026-10-31"));
   await waitFor(() => expect(mockRecovery.recordId).toBe("preparation"));
   act(() => mockRecovery.onDiscard());
   await waitFor(() => expect(mockRecovery.recordId).toBe("new"));

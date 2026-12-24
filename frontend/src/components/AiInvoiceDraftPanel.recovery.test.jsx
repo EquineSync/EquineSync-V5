@@ -51,7 +51,7 @@ test("recovery off shows only the manual path and makes no lane reads", async ()
   expect(await screen.findByText(/Manual Billing remains available/)).toBeInTheDocument();
   await waitFor(() => expect(api.get).toHaveBeenCalledWith(`${ROOT}/capabilities`));
   expect(api.get).not.toHaveBeenCalledWith(ROOT);
-  expect(screen.queryByText(/Existing preparations/)).not.toBeInTheDocument();
+  expect(screen.queryByText(/Existing Preparations/)).not.toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Existing Preparations" })).not.toBeInTheDocument();
 });
 

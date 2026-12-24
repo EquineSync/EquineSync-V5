@@ -174,9 +174,10 @@ async function showPreview(method) {
   expect(api.post.mock.calls[0][1].line_id).not.toBe("");
 }
 
-test.each(["fixed", "percentages"])("Winter Show compares the %s preview from Event cost estimates", async method => {
+test.each([["fixed", "Approve Fixed Split"], ["percentages", "Approve Percentages Split"]])("Winter Show compares the %s preview from Event cost estimates", async (method, approve) => {
   await openCostScreen();
   await showPreview(method);
+  expect(screen.getByRole("button", { name: approve })).toBeEnabled();
 });
 
 test("Winter Show previews days, retries the same approval and reopens the saved v1", async () => {
