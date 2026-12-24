@@ -171,7 +171,7 @@ test("Billing, read again from Stripe: an action's refusal keeps the server's se
   api.post.mockImplementation(() => refuse(VALIDATION_LIST, 422));
   fireEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
   await waitFor(() => expect(screen.getByTestId("admin-billing-kyc-resync-notice"))
-    .toHaveTextContent("Stripe could not be read. Nothing was changed."));
+    .toHaveTextContent("The request was refused before Stripe was read."));
   expect(screen.getByTestId("admin-billing-kyc-table")).toBeInTheDocument();
 });
 
