@@ -20,7 +20,7 @@ export default function AuditOutcomePill({ outcome, status }) {
   const words = slug.replace(/_/g, " ");
   return (
     <span
-      className={`inline-block whitespace-nowrap px-2 py-0.5 rounded-full text-[10px] tracking-wide uppercase border ${slug === "denied" ? DENIED : CALM}`}
+      className={`inline-block whitespace-nowrap px-2 py-0.5 rounded-full text-[14px] tracking-wide uppercase border ${slug === "denied" ? DENIED : CALM}`}
       data-tone={slug.replace(/_/g, "-")}
     >
       {words.charAt(0).toUpperCase() + words.slice(1)}

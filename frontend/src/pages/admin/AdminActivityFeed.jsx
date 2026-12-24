@@ -23,7 +23,7 @@ const formatTs = (iso) => {
 
 const ActionPill = ({ action }) => (
   <span
-    className="max-w-full [overflow-wrap:anywhere] px-2 py-0.5 rounded-xl text-[10.5px] tracking-wide uppercase bg-equinesync-lilac/20 text-equinesync-graphite/75 font-medium"
+    className="max-w-full [overflow-wrap:anywhere] px-2 py-0.5 rounded-xl text-[14px] tracking-wide uppercase bg-equinesync-lilac/20 text-equinesync-graphite/75 font-medium"
     data-testid={`admin-activity-action-${action}`}
   >
     {action}
@@ -44,16 +44,16 @@ const Row = ({ item }) => {
           <div className="flex items-center flex-wrap gap-2">
             <ActionPill action={item.action} />
             <AuditOutcomePill outcome={item.outcome} status={item.status_code} />
-            <span className="text-[11.5px] text-equinesync-graphite/50">
+            <span className="text-[14px] text-equinesync-graphite/70">
               {formatTs(item.ts)}
             </span>
           </div>
-          <div className="mt-1.5 text-[13px] text-equinesync-graphite truncate">
-            <span className="text-equinesync-graphite/65">{item.actor_email || "(system)"}</span>
+          <div className="mt-1.5 text-[14px] text-equinesync-graphite truncate">
+            <span className="text-equinesync-graphite/70">{item.actor_email || "(system)"}</span>
             {item.resource_type && (
               <>
-                <span className="text-equinesync-graphite/30 mx-2">·</span>
-                <span className="text-equinesync-graphite/65">
+                <span className="text-equinesync-graphite/70 mx-2">·</span>
+                <span className="text-equinesync-graphite/70">
                   {item.resource_type}
                   {item.resource_id ? ` ${String(item.resource_id).slice(0, 8)}…` : ""}
                 </span>
@@ -66,7 +66,7 @@ const Row = ({ item }) => {
             type="button"
             onClick={() => setOpen((o) => !o)}
             data-testid={`admin-activity-toggle-${item.id || item.action}`}
-            className="text-equinesync-graphite/55 hover:text-equinesync-graphite transition-colors flex items-center gap-1 text-[11px] tracking-wide"
+            className="text-equinesync-graphite/70 hover:text-equinesync-graphite transition-colors flex items-center gap-1 text-[14px] tracking-wide"
           >
             {open ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
             Details
@@ -75,7 +75,7 @@ const Row = ({ item }) => {
       </div>
       {open && hasMeta && (
         <pre
-          className="mt-3 p-3 rounded-lg bg-equinesync-frost text-[11.5px] text-equinesync-graphite/80 overflow-x-auto leading-relaxed"
+          className="mt-3 p-3 rounded-lg bg-equinesync-frost text-[14px] text-equinesync-graphite/80 overflow-x-auto leading-relaxed"
           data-testid={`admin-activity-meta-${item.id || item.action}`}
         >
 {JSON.stringify(meta, null, 2)}
@@ -93,10 +93,10 @@ export default function AdminActivityFeed({ items, loading, error }) {
     >
       <div className="flex items-start justify-between gap-4 mb-2">
         <div>
-          <div className="text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/50">
+          <div className="text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70">
             Recent activity
           </div>
-          <div className="mt-1 text-[13px] text-equinesync-graphite/65">
+          <div className="mt-1 text-[14px] text-equinesync-graphite/70">
             Curated to admin / subscription / user / login / billing-event entries.
           </div>
         </div>
@@ -110,12 +110,12 @@ export default function AdminActivityFeed({ items, loading, error }) {
         </div>
       )}
       {error && (
-        <div className="text-[13px] text-equinesync-graphite/70" data-testid="admin-activity-error">
+        <div className="text-[14px] text-equinesync-graphite/70" data-testid="admin-activity-error">
           {typeof error === "string" ? error : "Could not load activity feed."}
         </div>
       )}
       {!loading && items && items.length === 0 && (
-        <div className="text-[13px] text-equinesync-graphite/50 py-6 text-center" data-testid="admin-activity-empty">
+        <div className="text-[14px] text-equinesync-graphite/70 py-6 text-center" data-testid="admin-activity-empty">
           No matching activity yet.
         </div>
       )}

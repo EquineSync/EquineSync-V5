@@ -172,12 +172,12 @@ test.each([['parent','parent'],['horse_owner','horse_owner']])('the heading does
   mockActor={id:'someone',role,barn_id:'barn'};
   render(<MemoryRouter initialEntries={['/owner/horses/horse']}><Routes><Route path='/owner/horses/:horseId' element={<OwnerCareLedger/>}/></Routes></MemoryRouter>);
   await screen.findByTestId('owner-care-status');
-  expect(screen.getByRole('heading',{level:1})).toHaveTextContent("This horse's care");
+  expect(screen.getByRole('heading',{level:1})).toHaveTextContent("This Horse's Care");
 });
 test('query strings cannot turn the existing care route into a different content purpose',async()=>{
   render(<MemoryRouter initialEntries={['/owner/horses/horse?purpose=health&from=training']}><Routes><Route path='/owner/horses/:horseId' element={<OwnerCareLedger/>}/></Routes></MemoryRouter>);
   await screen.findByTestId('owner-care-status');
-  expect(screen.getByRole('heading',{level:1})).toHaveTextContent("This horse's care");
+  expect(screen.getByRole('heading',{level:1})).toHaveTextContent("This Horse's Care");
   expect(screen.getByTestId('owner-care-details')).toBeInTheDocument();
   expect(screen.getByRole('link',{name:'Back to Training Notes'})).toHaveAttribute('href','/my-horses/training');
 });

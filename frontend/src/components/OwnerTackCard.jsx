@@ -103,7 +103,7 @@ export function OwnerTackCard({ className = "mt-4" }) {
 
   return (
     <Card hover={false} className={className} data-testid="owner-tack">
-      <div className="label-eyebrow-muted mb-1">{whoseName ? `${whoseName}'s tack` : "My tack"}</div>
+      <div className="label-eyebrow-muted mb-1">{whoseName ? `${whoseName}'s Tack` : "My Tack"}</div>
       <div className="text-sm text-equine-inkMuted mb-3">
         {readOnly ? "Your guardian keeps this list for you." : "Your own tack goes with you. The barn where you keep an item sees its name and condition, never your notes."}
       </div>
