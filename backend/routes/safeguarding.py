@@ -121,6 +121,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         current = current_record(await end_by_recorded_changes(db, horse))[0]
         vet_lists.keep_stored(clean, current)
         procedures.keep_stored(clean, current)   # #1588: the procedure approvals, kept and checked the same way
+        sg.keep_clause_choice(clean, current)   # the lead on #1588 (8021765743): a save that leaves it out keeps it
         clean.update({"updated_at": sg._now_iso(), "updated_by_user_id": user.get("id"), "updated_by_name": user.get("full_name"),
                       # FF-10-R008: the owner, else (the only other way to be the owner reader) a minor owner's guardian.
                       "set_as": "owner" if is_owner_of(user, horse) else "guardian"})
@@ -156,6 +157,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             current = current_record(await end_by_recorded_changes(db, horse))[0]
             vet_lists.keep_stored(clean, current)
             procedures.keep_stored(clean, current)
+    # The card's command saves through write_emergency_authorization, so it keeps the clause choice the same way.
     editors.bind(router, db, get_current_user, "emergency", "save", write_emergency_authorization, arguments={"horse_id": "subject_id"}, validator=validate_emergency,
                  project_result=lambda row: {"ok": True, "horse_id": row["horse_id"]})
 
