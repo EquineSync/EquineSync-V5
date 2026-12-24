@@ -36,7 +36,7 @@ def _hay_on(db):
     return {c: sorted({r["horse_id"] for r in db[c].find({"barn_id": BARN}, {"_id": 0, "horse_id": 1})}) for c in HAY}
 
 
-def test_when_the_history_moves_every_version_and_owed_notice_moves_with_it(client, isolated_app_database):
+def test_when_the_history_moves_every_version_and_notice_record_moves_with_it(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
     _change(client, "h_dup", "3 qt")   # the duplicate's head, change and the groom's need
@@ -50,7 +50,7 @@ def test_when_the_history_moves_every_version_and_owed_notice_moves_with_it(clie
     assert db.care_hay_owner_notices.find_one({"id": "hv_1"})["state"] == "written"
 
 
-def test_when_the_history_stays_its_versions_and_owed_notices_stay_with_it(client, isolated_app_database):
+def test_when_the_history_stays_its_versions_and_notice_records_stay_with_it(client, isolated_app_database):
     db = isolated_app_database
     _seed(db, kept_plan=True)            # the kept horse has its own plan, so the other's plan and history stay
     _change(client, "h_dup", "3 qt")
@@ -152,6 +152,45 @@ def test_an_ordinary_meal_on_the_kept_horse_keeps_the_duplicates_instruction_whe
     assert db.tasks.find_one({"id": "hk_1"})["linked_horse_ids"] == ["h_dup"]
     [meal] = _meal_on(client, "h_main")
     assert meal["task_template_id"] == "plain" and "care_assignment_held" not in meal
+
+
+def test_a_switched_off_feed_task_left_behind_is_listed_too(client, isolated_app_database):
+    """The duplicate's meal was switched off the ordinary way (its template is kept, inactive); the kept horse has a hay
+    instruction for that meal. The merge leaves the duplicate's where it is, and says so before anyone confirms."""
+    db = isolated_app_database
+    _seed(db)
+    _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
+    db.task_templates.insert_one({"_id": "off", "id": "off", "tenant_id": "default", "barn_id": BARN,
+                                  "category": "feed", "title": "Morning feed", "linked_horse_ids": ["h_dup"],
+                                  "feed_horse_id": "h_dup", "feed_template_id": "meal-am", "active": False})
+    preview = _preview(client)
+    assert _hay_meals(preview) == [{"kind": "recurring", "why": "hay_instruction_stays", "meal": "morning"}]
+    assert _merge(client, preview["version"])["state"] == "completed_with_items_left"
+    assert db.task_templates.find_one({"id": "off"})["feed_horse_id"] == "h_dup"
+
+
+def test_a_feed_task_left_for_a_hay_instruction_is_listed_once_and_never_ended_as_a_double(client, isolated_app_database):
+    """Two of the barn's meals share a name. The duplicate's plain template for the hay meal pairs by name with the kept
+    horse's other meal, but it meets the kept horse's hay instruction, so it is listed only as staying, and it stays."""
+    db = isolated_app_database
+    _seed(db)
+    _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
+    db.feed_templates.insert_one({"id": "meal-am2", "barn_id": BARN, "meal": "morning", "grain_type": "Oats",
+                                  "grain_lbs": 1.0})
+    plain = {"tenant_id": "default", "barn_id": BARN, "category": "feed", "title": "Morning feed", "active": True,
+             "rrule": "FREQ=DAILY", "dtstart": "2026-11-02T15:00:00+00:00",
+             "payload_defaults": {"meal": "morning", "hay_type": "Timothy", "hay_lbs": 2.0}}
+    db.task_templates.insert_many([
+        {**plain, "_id": "dup-am", "id": "dup-am", "linked_horse_ids": ["h_dup"], "feed_horse_id": "h_dup",
+         "feed_template_id": "meal-am"},
+        {**plain, "_id": "kept-am2", "id": "kept-am2", "linked_horse_ids": ["h_main"], "feed_horse_id": "h_main",
+         "feed_template_id": "meal-am2"}])
+    preview = _preview(client)
+    listed = [item for item in preview["same_work"]["check"] + preview["same_work"]["will_end"]]
+    assert [item.get("why") for item in listed] == ["hay_instruction_stays"]
+    _merge(client, preview["version"])
+    row = db.task_templates.find_one({"id": "dup-am"})
+    assert row["feed_horse_id"] == "h_dup" and row.get("active") is True and "duplicate_of" not in row
 
 
 def test_a_notice_that_can_be_sent_now_is_sent_before_a_merge_that_leaves_it_behind(client, isolated_app_database):

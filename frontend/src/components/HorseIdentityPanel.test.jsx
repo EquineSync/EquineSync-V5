@@ -108,8 +108,8 @@ test("the preview names a meal whose hay instruction stays on the old profile, s
   render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
   await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
   expect(await screen.findByTestId("merge-hay-instruction-stays")).toHaveTextContent(
-    "Both profiles have their own feed task for the morning meal, and one of them follows a hay instruction. The other "
-    + "profile's stays on the old profile with its planned feedings, so after the merge check this horse isn't fed twice.");
+    "Both profiles have a feed task for the morning meal, and one of them follows a hay instruction. The other "
+    + "profile's stays where it is, with its planned feedings. After the merge, check how this horse is fed at that meal.");
 });
 
 test("C81: the merge waits for the preview, and goes ahead if the server offers none", async () => {

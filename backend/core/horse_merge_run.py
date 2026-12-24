@@ -258,11 +258,12 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
                 raise _Stays("its date couldn't be read")
             if start <= _now():
                 return
+        # Before any pairing: a template left for a hay instruction is never ended as a double either.
+        if collection == "task_templates" and await same_work.care_bound_meal(db, row_id, target, session):
+            raise _Stays(same_work.CARE_BOUND_STAYS)
         if matching and await _end_if_doubled(db, run, collection, row, zone, taken, entry, session, ended_templates):
             moved[0] = True   # progress for the pass; the journal counts it as ended, not moved
             return
-        if collection == "task_templates" and await same_work.care_bound_meal(db, row_id, target, session):
-            raise _Stays(same_work.CARE_BOUND_STAYS)
         changes = rewrite_row(row, fields, source, target)
         if not changes:
             raise _Stays("its reference to the horse couldn't be read")

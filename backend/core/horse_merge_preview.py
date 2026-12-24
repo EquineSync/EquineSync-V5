@@ -178,7 +178,7 @@ async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Lis
     if await _hay_notice_left_owed(db, barn_id, source_id):
         refused.append({"code": "hay_notice_owed", "message": "The other profile's owners haven't yet been told about "
                                                               "a hay instruction. Try the merge again once that notice "
-                                                              "has gone."})
+                                                              "has been sent."})
     return refused
 
 

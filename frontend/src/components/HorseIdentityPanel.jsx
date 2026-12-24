@@ -258,7 +258,7 @@ function MergePreview({ horseId, sourceId, read, onRefused, readAgain, urgentRea
       {Object.keys(preview.stays || {}).length > 0 && <p data-testid="merge-stays">Signed, financial and finished records, and records of work done, stay on the old profile, linked from this horse.</p>}
       {Object.keys(preview.running_money || {}).length > 0 && <p data-testid="merge-running-money">Recurring charges stay as they are. End them and set them up again here.</p>}
       {(preview.same_work?.check || []).filter((item) => item.why === "hay_instruction_stays").map((item, index) => (
-        <p key={`hay-${index}`} data-testid="merge-hay-instruction-stays">Both profiles have their own feed task for the {item.meal || "same"} meal, and one of them follows a hay instruction. The other profile's stays on the old profile with its planned feedings, so after the merge check this horse isn't fed twice.</p>
+        <p key={`hay-${index}`} data-testid="merge-hay-instruction-stays">Both profiles have a feed task for the {item.meal || "same"} meal, and one of them follows a hay instruction. The other profile's stays where it is, with its planned feedings. After the merge, check how this horse is fed at that meal.</p>
       ))}
       {preview.same_medications?.length > 0 && <p>Both profiles list {preview.same_medications.join(", ")}. Check for doubles after the merge.</p>}
       {preview.differences?.length > 0 && <p>The other profile says something different for: {preview.differences.map((f) => label(f).toLowerCase()).join(", ")}. This horse's details stand.</p>}

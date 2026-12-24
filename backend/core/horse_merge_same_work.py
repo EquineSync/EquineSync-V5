@@ -322,15 +322,22 @@ async def care_bound_meal(db, row_id: Any, target: str, session=None) -> bool:
     return bool(kept) and (CARE_MARKER in row or any(CARE_MARKER in k for k in kept))
 
 
-async def care_bound_meals(db, *, barn_id: str, source: str, target: str) -> List[Dict[str, Any]]:
-    """The meals whose feed template stays on the old profile because of a hay instruction, by the meal's own name."""
+async def care_bound_stays(db, *, barn_id: str, source: str, target: str) -> List[Dict[str, Any]]:
+    """Every template of the old profile the run leaves for a hay instruction: chosen as the run chooses templates (by
+    either field that names the horse, switched on or off), so the preview names each one the run will leave."""
+    rows = await db.task_templates.find(
+        {"barn_id": barn_id, "$or": [{"linked_horse_ids": source}, {"feed_horse_id": source}]},
+        {"_id": 1, "id": 1, "feed_template_id": 1}).to_list(None)
+    return [row for row in rows if await care_bound_meal(db, row["_id"], target)]
+
+
+async def care_bound_meals(db, rows: List[Dict[str, Any]], barn_id: str) -> List[Dict[str, Any]]:
+    """Those templates as the preview lists them, by the meal's own name."""
     out: List[Dict[str, Any]] = []
-    for row in await db.task_templates.find({"barn_id": barn_id, "feed_horse_id": source, "category": "feed",
-                                             "active": {"$ne": False}}, {"_id": 1, "feed_template_id": 1}).to_list(200):
-        if await care_bound_meal(db, row["_id"], target):
-            meal = await db.feed_templates.find_one({"id": row.get("feed_template_id"), "barn_id": barn_id},
-                                                    {"_id": 0, "meal": 1}) or {}
-            out.append({"kind": "recurring", "why": "hay_instruction_stays", "meal": meal.get("meal")})
+    for row in rows:
+        meal = await db.feed_templates.find_one({"id": row.get("feed_template_id"), "barn_id": barn_id},
+                                                {"_id": 0, "meal": 1}) or {}
+        out.append({"kind": "recurring", "why": "hay_instruction_stays", "meal": meal.get("meal")})
     return out
 
 
@@ -343,6 +350,9 @@ async def preview(db, *, barn_id: str, source: str, target: str, user: Optional[
     will_end: List[Dict[str, Any]] = []
     check: List[Dict[str, Any]] = []
     context = {"zone": zone, "barn_id": barn_id, "source": source, "target": target}
+    # Left whole for a hay instruction, with their tasks: listed once, by meal, never paired or ended as a double.
+    staying = await care_bound_stays(db, barn_id=barn_id, source=source, target=target)
+    staying_ids = {row.get("id") for row in staying} | {row["_id"] for row in staying}
     for collection in ("task_templates", "tasks"):
         candidates = await kept_work(db, collection, target)
         mine = {**open_query(collection, source), "barn_id": barn_id}
@@ -350,9 +360,8 @@ async def preview(db, *, barn_id: str, source: str, target: str, user: Optional[
             verdict, kept = best(collection, dup, candidates, **context)
             if verdict is None:
                 continue
-            # A feed template left on the old profile for a hay instruction is listed by its meal below instead.
-            if (verdict == "care_bound" and collection == "task_templates"
-                    and await care_bound_meal(db, dup.get("_id"), target)):
+            if (dup.get("_id") in staying_ids if collection == "task_templates"
+                    else dup.get("template_id") in staying_ids):
                 continue
             item: Dict[str, Any] = {"kind": "recurring" if collection == "task_templates" else "task",
                                     "title": dup.get("title") if _visible(user, fenced, dup, kept) else None}
@@ -373,7 +382,7 @@ async def preview(db, *, barn_id: str, source: str, target: str, user: Optional[
                                       "title": task.get("title") if _visible(user, fenced, task, kept) else None})
             else:
                 check.append({**item, "why": verdict})
-    check.extend(await care_bound_meals(db, barn_id=barn_id, source=source, target=target))
+    check.extend(await care_bound_meals(db, staying, barn_id))
     order = lambda item: (item["kind"], str(item.get("time") or item.get("at") or ""), str(item.get("title") or ""))  # noqa: E731
     older = await db.feed_tasks.count_documents({"barn_id": barn_id, "horse_id": source, "completed": {"$ne": True}})
     return {"will_end": sorted(will_end, key=order), "check": sorted(check, key=order), "older_feed_tasks": older}
