@@ -68,11 +68,16 @@ def settled(task: Mapping[str, Any], status: str) -> str:
     return "cancelled" if task.get("cancel_reason") in OURS and status not in {"completed", "skipped"} else status
 
 
+def follows(task: Mapping[str, Any]) -> bool:
+    """Whether a task is a feeding of a hay instruction."""
+    return isinstance(task.get(w1.MARKER), str)
+
+
 def as_read(task: Mapping[str, Any]) -> Dict[str, Any]:
     """For the filter of a status write worked out from a hay feeding read before it: only while it is still on, or
-    off, the plan as it was read. Another request that got there first left it right, and care_hay_fed.settle, which
-    runs next, goes by the records whichever wrote. Nothing for any other task."""
-    return {"cancel_reason": task.get("cancel_reason")} if isinstance(task.get(w1.MARKER), str) else {}
+    off, the plan as it was read. Another request got there first otherwise, and care_hay_fed.settle, which every such
+    writer calls next, goes by what is stored. Nothing for any other task."""
+    return {"cancel_reason": task.get("cancel_reason")} if follows(task) else {}
 
 
 # Ids only, and a category of its own: a screen that does not know the event says "Care update", where one filed under

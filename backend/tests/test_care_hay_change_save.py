@@ -172,7 +172,8 @@ def test_a_replaced_feeding_recorded_as_given_is_that_days_hay_before_its_own_ro
             await db.task_completions.update_one({"id": "done-1"}, {"$set": {"outcome": outcome}})
             shown = await _shown(call, time="09:00")
             assert [f["what"] for f in shown["feedings"]].count("new") == planned, outcome
-            assert (replaced["scheduled_at"], "kept") in [(f["scheduled_at"], f["what"]) for f in shown["feedings"]] or planned == 4
+            of_it = [f["what"] for f in shown["feedings"] if f["scheduled_at"] == replaced["scheduled_at"]]
+            assert of_it == (["kept"] if planned == 3 else []), outcome
         await db.task_completions.update_one({"id": "done-1"}, {"$set": {"outcome": "partial", PROGRESS_FIELD: True}})
         assert [f["what"] for f in (await _shown(call, time="09:00"))["feedings"]].count("new") == 4
     _run(scenario)

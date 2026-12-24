@@ -191,6 +191,9 @@ def test_a_feedings_status_is_what_its_records_say(monkeypatch, stored, outcomes
     monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN)
     feeding = {**row("seven", *stored), "window_start": "2026-12-26T12:30:00.000000Z"}
     assert fed.recorded_status(feeding, [{"outcome": o} for o in outcomes_standing]) == says
+
+
+def test_a_part_leaves_a_feeding_begun_unless_it_is_off_the_plan_or_closed():
     part = {"outcome": "partial", outcomes.PROGRESS_FIELD: True}
     assert fed.recorded_status(row("seven"), [part]) == outcomes.OPEN_STATUS
     assert fed.recorded_status(row("seven", "completed", change.CANCEL_REASON), [part]) == "cancelled"
@@ -294,6 +297,11 @@ class Morning:
         assert read.status_code == 200, read.text[:300]
         return {t["id"]: t["status"] for group in read.json()["groups"].values() for t in group
                 if t["scheduled_at"] >= "2026-12-26"}
+
+    def voided(self):
+        """(record, reason) of each withdrawal's event."""
+        return [(e["payload_snapshot"]["voided_completion_id"], e["payload_snapshot"]["reason"])
+                for e in self.db.task_events.find({"event_type": "task.voided"})]
 
     def told(self):
         """The events of feedings that stopped or started being work, oldest first."""
@@ -485,9 +493,11 @@ def test_a_withdrawal_that_stopped_half_way_is_finished_by_the_next(client, morn
     _withdrawn_and_no_more(client, morning, monkeypatch, task_id)
     assert morning.task(task_id)["status"] == "completed"
     assert morning.db.task_completions.count_documents({"task_id": task_id, "voided": True}) == 2
+    assert morning.voided() == []
     assert morning.withdraw(client, task_id)["voided_completion_id"] == recorded
     assert morning.stands() == [REPLACED, TO_DO] and set(morning.today(client)) == {morning.eight}
     morning.withdraw(client, task_id, expect=404)
+    assert morning.voided() == [(recorded, "wrong horse")]   # what the owners' counts leave it out by
 
 
 @pytest.mark.parametrize("sent_again", ["from-the-stall", "someone-elses"])
@@ -528,32 +538,87 @@ def test_a_part_whose_withdrawal_stopped_half_way_is_work_again(client, morning,
     assert morning.stands() == [GIVEN, FED]
 
 
-def test_a_withdrawal_sent_again_never_takes_the_part_recorded_before(client, morning, monkeypatch):
-    """A part of it, then the rest refused by mistake. The refusal's withdrawal stops half way and is sent again."""
+@pytest.mark.parametrize("then", ["refused", "done"])
+def test_a_withdrawal_sent_again_never_takes_the_part_recorded_before(client, morning, monkeypatch, then):
+    """A part of it, then the rest by mistake. That record's withdrawal stops half way and is sent again."""
     monkeypatch.setenv(outcomes.ENV, "true")
     part = morning.record(client, morning.eight, "partial", key="a-part-of-it")["completion"]["id"]
-    refused = morning.record(client, morning.eight, "refused")["completion"]["id"]
+    closed = morning.record(client, morning.eight, then)["completion"]["id"]
     _withdrawn_and_no_more(client, morning, monkeypatch, morning.eight)
-    assert morning.withdraw(client, morning.eight)["voided_completion_id"] == refused
+    assert morning.withdraw(client, morning.eight)["voided_completion_id"] == closed
     assert morning.stands()[1] == (outcomes.OPEN_STATUS, None)
     assert [c["id"] for c in morning.db.task_completions.find({"voided": {"$ne": True}})] == [part]
     assert morning.withdraw(client, morning.eight)["voided_completion_id"] == part   # asked for once more, it is
     assert morning.stands()[1][0] in fed.WAITING
 
 
-def _at_once(client, morning, act, other=None):
-    """``act(db, engine, user)`` twice at once, on the app's own connection: the second goes through whole after the
-    first has read the feeding and before it writes its status. ``other``: what the second one does instead."""
+def test_a_withdrawal_sent_again_names_the_last_one_withdrawn(client, morning, monkeypatch):
+    """A part, then the rest, both by mistake: the rest is withdrawn, and the part's withdrawal stops half way."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    kept = []
+    for minute, outcome in enumerate(("partial", "done")):
+        monkeypatch.setattr(task_engine, "now_utc", lambda at=BEFORE_SEVEN + timedelta(minutes=minute): at)
+        kept.append(morning.record(client, morning.eight, outcome, key=f"record-{minute}")["completion"]["id"])
+    monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN + timedelta(minutes=2))
+    assert morning.withdraw(client, morning.eight)["voided_completion_id"] == kept[1]
+    monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN + timedelta(minutes=3))
+    _withdrawn_and_no_more(client, morning, monkeypatch, morning.eight)
+    assert morning.withdraw(client, morning.eight)["voided_completion_id"] == kept[0]
+
+
+def test_a_withdrawal_after_a_half_finished_correction_takes_the_record_that_stands(client, morning, monkeypatch):
+    """8:00 is refused and that is withdrawn. It is recorded done, and corrected to a part by a server that stops before
+    the feeding says so: it still reads as done, and the withdrawal finished long ago is not what is asked for."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.record(client, morning.eight, "refused", key="by-mistake")
+    morning.withdraw(client, morning.eight)
+    monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN + timedelta(minutes=1))
+    recorded = morning.record(client, morning.eight)["completion"]["id"]
+
+    def stops(*args):
+        raise RuntimeError("the server stopped here")
+    with monkeypatch.context() as patched:
+        patched.setattr(change, "settled", stops)
+        with pytest.raises(RuntimeError):
+            client.portal.call(_correcting(morning.eight, recorded, "partial"), *_connection(morning))
+    assert morning.stands()[1] == ("completed", None)
+    assert morning.withdraw(client, morning.eight)["voided_completion_id"] == recorded
+    assert morning.stands()[1][0] in fed.WAITING
+
+
+def test_a_part_recorded_after_a_half_finished_withdrawal_leaves_it_begun(client, morning, monkeypatch):
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.record(client, morning.eight)
+    _withdrawn_and_no_more(client, morning, monkeypatch, morning.eight)
+    morning.record(client, morning.eight, "partial", key="a-part-of-it")
+    assert morning.stands()[1] == (outcomes.OPEN_STATUS, None)
+
+
+def _connection(morning):
     from core.db import db as app_db
-    user, done = morning.db.users.find_one({"id": "lead"}, {"_id": 0}), []
+    return app_db, task_engine.TaskEngine(app_db), morning.db.users.find_one({"id": "lead"}, {"_id": 0})
+
+
+def _at_once(client, morning, act, other=None, once_read=False):
+    """``act(db, engine, user)`` twice at once, on the app's own connection: the second goes through whole after the
+    first has read the feeding and before it writes its status. ``other``: what the second one does instead.
+    ``once_read``: right after the first one's first read of the feeding, before it reads or writes any record."""
+    app_db, engine, user = _connection(morning)
+    done = []
 
     class Tasks:
         def __getattr__(self, name):
             return getattr(app_db.tasks, name)
 
+        async def find_one(self, query, projection=None, **more):
+            found = await app_db.tasks.find_one(query, projection, **more)
+            if once_read and not done and projection == {"_id": 0}:   # the whole feeding, not a look at its kind
+                done.append(await (other or act)(app_db, engine, user))
+            return found
+
         async def update_one(self, *args, **more):
-            if not done:
-                done.append(await (other or act)(app_db, task_engine.TaskEngine(app_db), user))
+            if not once_read and not done:
+                done.append(await (other or act)(app_db, engine, user))
             return await app_db.tasks.update_one(*args, **more)
 
     class Slow:
@@ -576,12 +641,29 @@ def _withdrawing(task_id):
     return act
 
 
+def _recording(task_id, outcome="done", key="someone-elses"):
+    async def act(db, engine, user):
+        body = task_engine.CompleteBody(outcome=outcome, client_completion_id=key, notes="Seen at the stall")
+        return await engine.complete_task(task_id, body, user)
+    return act
+
+
+def _correcting(task_id, completion_id, outcome, n=1):
+    body = outcomes.CorrectionIn(client_correction_id=f"fix-number-{n}", completion_id=completion_id, outcome=outcome,
+                                 reason="Asked the groom")
+
+    async def act(db, engine, user):
+        return await outcomes.correct(db, engine, user=user, barn_id=BARN, task_id=task_id, body=body, is_lead=True,
+                                      now=task_engine.now_utc())
+    return act
+
+
 def test_two_withdrawals_at_once_put_it_back_on_the_plan(client, morning):
     """7:00 is given off the plan and the hay goes back to 7:00, so without the record it is that day's feeding."""
     morning.record(client, morning.seven)
     morning.change_again(local_time="07:00")
     assert len(_at_once(client, morning, _withdrawing(morning.seven))) == 2
-    assert morning.stands() == [TO_DO, FED]
+    assert morning.stands() == [TO_DO, FED] and len(morning.voided()) == 1
     morning.withdraw(client, morning.seven, expect=404)
 
 
@@ -599,24 +681,51 @@ def test_one_given_while_an_earlier_refusal_is_withdrawn_is_given(client, mornin
     monkeypatch.setenv(outcomes.ENV, "true")
     morning.record(client, morning.eight, "partial", key="a-part-of-it")
     morning.record(client, morning.eight, "refused")
-
-    async def gives(db, engine, user):
-        return await engine.complete_task(
-            morning.eight, task_engine.CompleteBody(outcome="done", client_completion_id="someone-elses"), user)
-    assert len(_at_once(client, morning, _withdrawing(morning.eight), gives)) == 2
+    assert len(_at_once(client, morning, _withdrawing(morning.eight), _recording(morning.eight))) == 2
     assert morning.stands()[1] == ("completed", None)
+
+
+@pytest.mark.parametrize("outcome", ["done", "refused", "partial"])
+def test_one_withdrawn_while_it_is_being_recorded_is_work_again(client, morning, monkeypatch, outcome):
+    """The record is stored, another person withdraws it, and only then does the first one's feeding say so."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    assert len(_at_once(client, morning, _recording(morning.eight, outcome), _withdrawing(morning.eight))) == 2
+    assert morning.stands()[1][0] in fed.WAITING
+
+
+def test_one_sent_twice_at_once_answers_both_times_with_what_is_stored(client, morning):
+    answers = _at_once(client, morning, _recording(morning.eight), once_read=True)
+    assert [a["task"]["status"] for a in answers] == ["completed", "completed"]
+    assert sorted(a["deduped"] for a in answers) == [False, True]
+
+
+def test_a_part_corrected_to_done_while_the_done_record_is_withdrawn_is_given(client, morning, monkeypatch):
+    """7:00 has a part and a done record off the plan, and the hay goes back to 7:00. The withdrawal puts it back on the
+    plan as begun; the correction, which read it off the plan, says it was given."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    part = morning.record(client, morning.seven, "partial", key="a-part-of-it")["completion"]["id"]
+    morning.record(client, morning.seven)
+    morning.change_again(local_time="07:00")
+    answers = _at_once(client, morning, _correcting(morning.seven, part, "done"), _withdrawing(morning.seven),
+                       once_read=True)
+    assert morning.stands() == [("completed", None), FED] and answers[0]["task_status"] == "completed"
+
+
+def test_two_corrections_of_one_record_at_once_leave_what_the_record_says(client, morning, monkeypatch):
+    monkeypatch.setenv(outcomes.ENV, "true")
+    recorded = morning.record(client, morning.seven)["completion"]["id"]
+    morning.change_again(local_time="07:00")
+    answers = _at_once(client, morning, _correcting(morning.seven, recorded, "refused", 2),
+                       _correcting(morning.seven, recorded, "partial"), once_read=True)
+    assert morning.stands() == [("skipped", None), FED] and answers[0]["task_status"] == "skipped"
+    assert answers[1]["task_status"] == outcomes.OPEN_STATUS   # as the day has it, not as the change had left it
 
 
 def test_a_correction_applied_twice_at_once_puts_it_back_on_the_plan(client, morning, monkeypatch):
     monkeypatch.setenv(outcomes.ENV, "true")
     recorded = morning.record(client, morning.seven)["completion"]["id"]
     morning.change_again(local_time="07:00")
-    body = outcomes.CorrectionIn(client_correction_id="fix-number-1", completion_id=recorded, outcome="partial",
-                                 reason="Asked the groom")
-
-    async def act(db, engine, user):
-        return await outcomes.correct(db, engine, user=user, barn_id=BARN, task_id=morning.seven, body=body, is_lead=True)
-    assert len(_at_once(client, morning, act)) == 2
+    assert len(_at_once(client, morning, _correcting(morning.seven, recorded, "partial"))) == 2
     assert morning.stands() == [(outcomes.OPEN_STATUS, None), FED]
 
 
