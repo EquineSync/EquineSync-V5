@@ -79,6 +79,9 @@ async def cost_surface(db, event, entries):
             "shared_allocations": await summaries(db, event)}
 
 
+# FF-36-R002: the rule a weighted split records; frontend/src/components/SharedAllocation.jsx words each rule.
+ROUNDING_RULE = "largest_remainder_then_rider_id"
+
 def units(value, maximum):
     if type(value) is not int or not 0 <= value <= maximum:
         raise te._bad("Enter a whole number of units within the allowed range.")
@@ -119,12 +122,17 @@ def calculate(body, event, rows):
     else:
         if not denominator or (method == "percentages" and denominator != 10000):
             raise te._bad("The weights must have a positive total and percentages must add up to 100%.")
-        cents = {rid: total * value // denominator for rid, value in weights.items()}
-        recipients = sorted(rid for rid in weights if weights[rid] > 0)[:total - sum(cents.values())]
+        # FF-36-R002: largest remainder. Each rider gets the whole cents of total * weight / denominator; the cents left
+        # over go one each to the largest remainders (total * weight mod denominator), ties broken by stable rider ID.
+        # A zero weight has no remainder, so it never gets one. Receipts approved before keep "floor_then_rider_id".
+        exact = {rid: divmod(total * value, denominator) for rid, value in weights.items()}
+        cents = {rid: whole for rid, (whole, _) in exact.items()}
+        ranked = sorted((rid for rid in weights if weights[rid] > 0), key=lambda rid: (-exact[rid][1], rid))
+        recipients = sorted(ranked[:total - sum(cents.values())])
         for rid in recipients:
             cents[rid] += 1
     return {**body, "label": label, "rows": [{**row, "cents": cents[row["rider_id"]]} for row in rows],
-            "remainder_recipients": recipients, "rounding_rule": "exact_cents" if method == "fixed" else "floor_then_rider_id"}
+            "remainder_recipients": recipients, "rounding_rule": "exact_cents" if method == "fixed" else ROUNDING_RULE}
 
 
 async def displayed(db, person, event, body, session, *, expected=None):
