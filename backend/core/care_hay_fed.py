@@ -9,7 +9,7 @@ then stop being work, or the horse is fed twice, and the day must have its hay a
 another one that day. It goes by what is stored for the day and not by what its caller did, so running it again leaves
 every feeding as it is, and a resend puts right a day the first try left. A record and its feeding's status are two
 writes: where a server stopped between them, or another request came between them, the records say what that status is,
-and it is written. ``finish_withdrawal`` tells a withdrawal sent again which record its first try took.
+and it is written.
 
 * **Given** is one off the plan that stands recorded as completed. One skipped or refused gave no hay. A partial leaves
   the day's own feeding as work, as a partial on the plan leaves its feeding open (CARE_TASK_OUTCOMES_ENABLED).
@@ -139,69 +139,53 @@ def decide(rows: List[Dict[str, Any]], own: set, planned: Optional[str], row: Op
     return None, steps
 
 
-async def _standing(db, barn_id: str, task_ids: List[str], session=None) -> List[Dict[str, Any]]:
-    """The records of those feedings that are not withdrawn."""
-    from core import care_task_outcomes as outcomes
-    return await db.task_completions.find(
-        {"barn_id": barn_id, "task_id": {"$in": task_ids}, "voided": {"$ne": True}},
-        {"_id": 0, "task_id": 1, "outcome": 1, outcomes.PROGRESS_FIELD: 1}, session=session).to_list(None)
+async def settle(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) -> Optional[str]:
+    """Put that feeding's day right, then write the event of each withdrawal of its records that has none. Called once
+    one of its records, or its status, is written, and by a request that may be a resend, whose first try stopped on the
+    way. Nothing for any task but a feeding of a hay instruction. The day is left alone when the feeding is on the plan
+    and recorded, and its status is what its records say: most of what is recorded.
 
-
-async def settle(db, task: Mapping[str, Any], *, actor_id: Optional[str]) -> bool:
-    """Put that feeding's day right, and say whether anything had to change. Called by whoever wrote one of its records
-    or its status, after both. Nothing for any task but a feeding of a hay instruction, nor for one on the plan whose
-    status is what its records say: most of what is recorded."""
+    The event is the last thing a withdrawal writes, so one without it was never finished. The answer is the id of the
+    record such a one took, or None."""
     if not change.follows(task):
-        return False
-    scope = {"tenant_id": w1.TENANT, "barn_id": task["barn_id"], w1.MARKER: task[w1.MARKER]}
-    # Read again: a change, or another person's record or withdrawal, may have come between this one's writes, and a
-    # first try may have stopped between them.
+        return None
+    db, scope = engine.db, {"tenant_id": w1.TENANT, "barn_id": task["barn_id"], w1.MARKER: task[w1.MARKER]}
+    records = await db.task_completions.find(
+        {"barn_id": task["barn_id"], "task_id": task["id"]}, {"_id": 0}).to_list(None)
+    # Read again: a change, or another person's record or withdrawal, may have come between this one's writes.
     row = await db.tasks.find_one({**scope, "id": task["id"]}, {"_id": 0})
-    if not row or (row["status"] not in WAITING and row.get("cancel_reason") not in change.OURS
-                   and recorded_status(row, await _standing(db, task["barn_id"], [task["id"]])) == row["status"]):
-        return False
+    if not row:
+        return None
 
     async def apply(session):
         return await _settle_once(db, scope, task["id"], actor_id, session)
-    try:
-        async with await db.client.start_session() as session:
-            return await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
-                                                  write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
-    except Exception:
-        # The record is stored and stands. It is still an error, because sending it again is what puts the day right.
-        _log.exception("care_hay_fed: a day's feedings were not put right after task %s was recorded", task["id"])
-        raise
+    if (row["status"] in WAITING or row.get("cancel_reason") in change.OURS
+            or recorded_status(row, [r for r in records if not r.get("voided")]) != row["status"]):
+        try:
+            async with await db.client.start_session() as session:
+                await session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                               write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+        except Exception:
+            # The record is stored and stands. It is still an error, because sending it again puts the day right.
+            _log.exception("care_hay_fed: a day's feedings were not put right after task %s was recorded", task["id"])
+            raise
+    finished = None
+    for record in records:   # a second person's record, kept as a double, is voided by nobody
+        if record.get("voided_by_user_id") and await _tell_withdrawn(engine, row, record):
+            finished = record["id"]
+    return finished
 
 
-async def tell_withdrawn(engine, task: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
-    """Write the event of a feeding's withdrawn record, which the owners' counts leave it out by, and say whether that
-    was still to do. Its id is the record's: one request can begin a withdrawal and another finish it, or both can."""
+async def _tell_withdrawn(engine, feeding: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """Write the event of a withdrawn record, which the owners' counts leave it out by, unless it has one. Its id is the
+    record's: one request can begin a withdrawal and another finish it."""
     try:
-        await engine.emit_event(tenant_id=w1.TENANT, event_type="task.voided", task=task,
+        await engine.emit_event(tenant_id=w1.TENANT, event_type="task.voided", task=feeding,
                                 actor_user_id=record["voided_by_user_id"], event_id=f"evt_voided_{record['id']}",
                                 extra={"reason": record["voided_reason"], "voided_completion_id": record["id"]})
         return True
     except DuplicateKeyError:
         return False
-
-
-async def finish_withdrawal(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) -> Optional[Dict[str, Any]]:
-    """For a withdrawal that finds nothing closing ``task``: the record a first try withdrew before it stopped, now that
-    the feeding's day is put right and its event written. None when there was nothing to finish, or when something was
-    recorded or corrected since the last one withdrawn: a part that still stands is what is asked for then."""
-    if not change.follows(task):
-        return None
-    records = await engine.db.task_completions.find(
-        {"barn_id": task["barn_id"], "task_id": task["id"]}, {"_id": 0}).to_list(None)
-    changed = await settle(engine.db, task, actor_id=actor_id)
-    # A second person's record, kept as a double, was never withdrawn: it has no such time.
-    last = max((r for r in records if r.get("voided_at")), key=lambda r: w1.utc(r["voided_at"]), default=None)
-    since = last and any(w1.utc(r.get("corrected_at") or r["server_received_at"]) > w1.utc(last["voided_at"])
-                         for r in records if not r.get("voided"))
-    if not last or since:
-        return None
-    whole = await engine.db.tasks.find_one({"barn_id": task["barn_id"], "id": task["id"]}, {"_id": 0})
-    return last if await tell_withdrawn(engine, whole or task, last) or changed else None
 
 
 async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Optional[str], session) -> bool:
@@ -229,7 +213,9 @@ async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Option
         {"scheduled_at": near}, {"_id": {"$in": sorted(dues)}}]}, session=session).to_list(None)
     rows = sorted((r for r in read if w1.utc(r["scheduled_at"]).astimezone(clock).date() == day),
                   key=lambda r: w1.utc(r["scheduled_at"]))
-    records = await _standing(db, scope["barn_id"], [r["id"] for r in rows], session)
+    records = await db.task_completions.find(
+        {"barn_id": scope["barn_id"], "task_id": {"$in": [r["id"] for r in rows]}, "voided": {"$ne": True}},
+        {"_id": 0, "task_id": 1, "outcome": 1, outcomes.PROGRESS_FIELD: 1}, session=session).to_list(None)
     unsaid = 0
     for feeding in rows:
         status = recorded_status(feeding, [c for c in records if c["task_id"] == feeding["id"]])

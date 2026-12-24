@@ -484,7 +484,8 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
     status = await _settle_status(db, engine, task, barn_id, stamp)
     task["status"] = status
     from core import care_hay_fed   # FF-08-R003: one feeding a day, when one off the plan now counts as given, or no longer
-    if await care_hay_fed.settle(db, task, actor_id=user["id"]):
+    if care_hay_fed.change.follows(task):
+        await care_hay_fed.settle(engine, task, actor_id=user["id"])
         stored = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0, "status": 1}) or {}
         task["status"] = status = stored.get("status") or status
     # The event is written before the row is marked applied, under an id taken

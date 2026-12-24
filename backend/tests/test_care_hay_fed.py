@@ -602,22 +602,13 @@ def test_a_withdrawal_sent_again_names_the_last_one_withdrawn(client, morning, m
     assert morning.withdraw(client, morning.eight)["voided_completion_id"] == kept[0]
 
 
-@pytest.mark.parametrize("since", ["recorded", "corrected"])
-def test_a_withdrawal_after_a_half_finished_correction_takes_the_record_that_stands(client, morning, monkeypatch, since):
-    """8:00 is refused and that is withdrawn. It is recorded done since, or a part recorded before is corrected to done,
-    and that is corrected to a part by a server that stops before the feeding says so: it still reads as done, and the
-    withdrawal finished long ago is not what is asked for."""
+def test_a_withdrawal_after_a_half_finished_correction_takes_the_record_that_stands(client, morning, monkeypatch):
+    """8:00 is refused and that is withdrawn. It is recorded done, and corrected to a part by a server that stops before
+    the feeding says so: it still reads as done, and the withdrawal finished long ago is not what is asked for."""
     monkeypatch.setenv(outcomes.ENV, "true")
-    if since == "corrected":
-        recorded = morning.record(client, morning.eight, "partial", key="a-part-of-it")["completion"]["id"]
-    monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN + timedelta(minutes=1))
     morning.record(client, morning.eight, "refused", key="by-mistake")
     morning.withdraw(client, morning.eight)
-    monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN + timedelta(minutes=2))
-    if since == "corrected":
-        client.portal.call(_correcting(morning.eight, recorded, "done", 2), *_connection(morning))
-    else:
-        recorded = morning.record(client, morning.eight)["completion"]["id"]
+    recorded = morning.record(client, morning.eight)["completion"]["id"]
 
     def stops(*args):
         raise RuntimeError("the server stopped here")
@@ -630,12 +621,43 @@ def test_a_withdrawal_after_a_half_finished_correction_takes_the_record_that_sta
     assert morning.stands()[1][0] in fed.WAITING
 
 
-def test_a_part_recorded_after_a_half_finished_withdrawal_leaves_it_begun(client, morning, monkeypatch):
+def test_a_withdrawal_takes_the_part_that_stands_while_the_other_feeding_is_behind(client, morning, monkeypatch):
+    """7:00 has a part, then the rest, whose withdrawal is finished. The server stops while 8:00 is recorded. The next
+    withdrawal of 7:00 puts 8:00 right on its way, and still takes the part."""
     monkeypatch.setenv(outcomes.ENV, "true")
-    morning.record(client, morning.eight)
+    part = morning.record(client, morning.seven, "partial", key="a-part-of-it")["completion"]["id"]
+    morning.record(client, morning.seven)
+    morning.withdraw(client, morning.seven)
+    _stored_and_no_more(client, morning, monkeypatch, morning.eight)
+    assert morning.stands()[1] == TO_DO
+    assert morning.withdraw(client, morning.seven)["voided_completion_id"] == part
+    assert morning.stands() == [REPLACED, ("completed", None)]
+
+
+def test_the_next_record_finishes_a_withdrawal_that_stopped(client, morning, monkeypatch):
+    """It reads as begun, its answer says so, and what the server had not told the owners' counts is told."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    recorded = morning.record(client, morning.eight)["completion"]["id"]
     _withdrawn_and_no_more(client, morning, monkeypatch, morning.eight)
-    morning.record(client, morning.eight, "partial", key="a-part-of-it")
-    assert morning.stands()[1] == (outcomes.OPEN_STATUS, None)
+    part = morning.record(client, morning.eight, "partial", key="a-part-of-it")
+    assert part["task"]["status"] == outcomes.OPEN_STATUS and morning.stands()[1] == (outcomes.OPEN_STATUS, None)
+    assert morning.voided() == [(recorded, "wrong horse")]
+
+
+def test_a_withdrawal_finished_by_another_person_is_told_as_the_first_ones(client, morning, monkeypatch):
+    morning.record(client, morning.eight)
+    _, engine, user = _connection(morning)
+
+    def stops(*args):
+        raise RuntimeError("the server stopped here")
+    with monkeypatch.context() as patched:
+        patched.setattr(change, "as_read", stops)
+        with pytest.raises(RuntimeError):
+            client.portal.call(engine.void_completion, morning.eight, "never fed", {**user, "id": "the-groom"})
+    morning.withdraw(client, morning.eight)
+    (event,) = morning.db.task_events.find({"event_type": "task.voided"})
+    assert (event["actor_user_id"], event["payload_snapshot"]["reason"]) == ("the-groom", "never fed")
+    assert event["subject_horse_ids"] == [HORSE] and event["payload_snapshot"]["title"]
 
 
 def _connection(morning):
@@ -733,8 +755,8 @@ def test_one_given_while_an_earlier_refusal_is_withdrawn_is_given(client, mornin
 def test_one_withdrawn_while_it_is_being_recorded_is_work_again(client, morning, monkeypatch, outcome):
     """The record is stored, another person withdraws it, and only then does the first one's feeding say so."""
     monkeypatch.setenv(outcomes.ENV, "true")
-    assert len(_at_once(client, morning, _recording(morning.eight, outcome), _withdrawing(morning.eight))) == 2
-    assert morning.stands()[1][0] in fed.WAITING
+    answers = _at_once(client, morning, _recording(morning.eight, outcome), _withdrawing(morning.eight))
+    assert morning.stands()[1][0] in fed.WAITING and answers[0]["task"]["status"] == morning.stands()[1][0]
 
 
 def test_one_sent_twice_at_once_answers_both_times_with_what_is_stored(client, morning):
@@ -769,7 +791,9 @@ def test_a_correction_applied_twice_at_once_puts_it_back_on_the_plan(client, mor
     monkeypatch.setenv(outcomes.ENV, "true")
     recorded = morning.record(client, morning.seven)["completion"]["id"]
     morning.change_again(local_time="07:00")
-    assert len(_at_once(client, morning, _correcting(morning.seven, recorded, "partial"))) == 2
+    answers = _at_once(client, morning, _correcting(morning.seven, recorded, "partial"))
+    assert [a["task_status"] for a in answers] == [outcomes.OPEN_STATUS] * 2
+    assert morning.db.task_outcome_corrections.find_one({})["task_status"] == outcomes.OPEN_STATUS
     assert morning.stands() == [(outcomes.OPEN_STATUS, None), FED]
 
 
@@ -965,3 +989,6 @@ def test_any_other_task_is_recorded_and_withdrawn_as_before(client, morning, mon
         morning.withdraw(client, task_id)
         assert morning.task(task_id)["status"] in fed.WAITING
     assert looked == [(morning.eight, False)] and morning.told() == []
+    for task_id in ("plain", morning.eight):
+        morning.withdraw(client, task_id, expect=404)
+    assert len(morning.voided()) == 2

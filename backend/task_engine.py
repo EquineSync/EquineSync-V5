@@ -883,11 +883,11 @@ class TaskEngine:
         from core import care_hay_fed   # FF-08-R003: one feeding a day, when one off the plan is recorded all the same
 
         async def _put_right():
-            # A first try may have stored its record and stopped there. This one finishes that feeding's day, and says
-            # what is stored now. Any other task is answered as it was read.
+            # The feeding as it is stored once its day is right, whoever put it so: this request, its first try or
+            # another person's meanwhile. Any other task is answered as it is here.
             if not care_hay_fed.change.follows(task):
                 return task
-            await care_hay_fed.settle(self.db, task, actor_id=user["id"])
+            await care_hay_fed.settle(self, task, actor_id=user["id"])
             return await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id},
                                                 {"_id": 0}) or task
         # Idempotency: same (task_id, client_completion_id) — return existing.
@@ -1030,7 +1030,7 @@ class TaskEngine:
         )
         if not stays_open:  # C58: a medication error tells management, the owner side and a vet with a grant
             await care_dose_outcomes.after_record(self.db, task, completion, user)
-        await care_hay_fed.settle(self.db, task, actor_id=user["id"])
+        task = await _put_right()
         try:
             res = self._track(f"task.{body.outcome}", {"task_id": task_id, "category": task.get("category")}, user["id"])
             # _track may be sync or async depending on how the engine was wired.
@@ -1060,7 +1060,7 @@ class TaskEngine:
         if (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import void
             return await void(self, task_id, reason or "voided", user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
-        from core import care_dose_outcomes, care_task_outcomes  # a partial progress record is not what closed the task
+        from core import care_task_outcomes  # a partial progress record is not what closed the task
         dose = (category_row or {}).get("category") == care_task_outcomes.MEDICATION_CATEGORY
         if not dose:
             reason = reason or "voided"   # other care keeps its rule: a void needs no reason
@@ -1069,16 +1069,15 @@ class TaskEngine:
             {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0},
         )
         from core import care_hay_fed   # FF-08-R003: what a record off the plan stood down is work again without it
-        hay = care_hay_fed.change.follows(category_row or {})
         if not canonical:
             # Nothing closed the task; a partial recorded by mistake can still be voided.
             canonical = await self.db.task_completions.find_one(
                 {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0},
             )
-            # Unless a first try withdrew a hay feeding's record and stopped there: that one is finished here.
-            gone = await care_hay_fed.finish_withdrawal(self, category_row or {}, actor_id=user["id"])
-            if gone:
-                return {"ok": True, "voided_completion_id": gone["id"]}
+            # Unless a first try withdrew a hay feeding's record and stopped on the way: that one is finished here.
+            finished = await care_hay_fed.settle(self, category_row or {}, actor_id=user["id"])
+            if finished:
+                return {"ok": True, "voided_completion_id": finished}
         if not canonical:
             raise HTTPException(404, "No active completion to void")
         if dose and expected_completion_id and expected_completion_id != canonical["id"]:
@@ -1099,7 +1098,7 @@ class TaskEngine:
                 "voided": True,
                 "voided_by_user_id": user["id"],
                 "voided_reason": reason or "voided",
-                **({"voided_at": iso(now_utc())} if dose or hay else {}),
+                **({"voided_at": iso(now_utc())} if dose else {}),
             }, "$unset": {care_task_outcomes.CLAIM_FIELD: ""}},  # a void releases the task's closing claim
         )
         if dose and not voided.matched_count:   # someone voided it between this read and this write
@@ -1120,10 +1119,7 @@ class TaskEngine:
                 {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
             )
             task["status"] = new_status
-            if hay:
-                await care_hay_fed.tell_withdrawn(self, task, {**canonical, "voided_reason": reason,
-                                                               "voided_by_user_id": user["id"]})
-            else:
+            if not care_hay_fed.change.follows(task):   # a hay feeding's is written once its day is right
                 await self.emit_event(
                     tenant_id=tenant_id,
                     event_type="task.voided",
@@ -1131,7 +1127,7 @@ class TaskEngine:
                     actor_user_id=user["id"],
                     extra={"reason": reason, "voided_completion_id": canonical["id"]},
                 )
-            await care_hay_fed.settle(self.db, task, actor_id=user["id"])
+            await care_hay_fed.settle(self, task, actor_id=user["id"])
         return {"ok": True, "voided_completion_id": canonical["id"]}
 
 
