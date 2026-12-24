@@ -585,7 +585,7 @@ class _TxColl:
     filter is matched by the harness's own rules and recorded, and nothing is changed."""
 
     def __init__(self, rows):
-        self.rows, self.writes = rows, []
+        self.rows, self.writes, self.many = rows, [], []
 
     async def find_one(self, query, projection=None, session=None):
         return next((dict(r) for r in self.rows if _matches(r, query)), None)
@@ -595,6 +595,7 @@ class _TxColl:
         return SimpleNamespace(matched_count=sum(1 for r in self.rows if _matches(r, query)))
 
     async def update_many(self, query, update, session=None):
+        self.many.append((query, update))
         return SimpleNamespace(matched_count=0)
 
 
@@ -687,18 +688,20 @@ def _horse(world, horse_id):
     return next(h for h in world.horses.rows if h["id"] == horse_id)
 
 
-def _applied(world, user, *, values=None, state=None):
+def _applied(world, user, *, values=None, state=None, asked=None, tx=None):
     """As the route does it (routes/care.py, _correct_clinical and _mark_clinical): the visit is read under its first
     horse, the request it answers is checked (to_apply), then the correction or marking is written with it. Olive's
-    request is asked from Bella. Returns the request's decision; a refusal raises."""
+    request is asked from Bella, for ``asked`` (by default, the ``values`` applied). Returns the request's decision; a
+    refusal raises."""
     from core import clinical_correction_requests as ccr
     from core import clinical_corrections as cc
-    kind = {"kind": "marking", "state": state} if state else {"kind": "typed_wrong", "changes": values}
+    kind = {"kind": "marking", "state": state} if state else {"kind": "typed_wrong",
+                                                              "changes": values if asked is None else asked}
     world.clinical_correction_requests.rows.append({
         "id": "req-1", "collection": "vet_records", "record_id": "vr-shared", "horse_id": "h-bella", "route": "barn",
         "status": "pending", "record_version": 0, "requested_by_user_id": OWNER["id"], "reason": "It reads wrong.",
         **kind})
-    tx = _Tx(world)
+    tx = tx or _Tx(world)
     entry = next(r for r in world.vet_records.rows if r["id"] == "vr-shared")
     first = _horse(world, entry["horse_id"])
 
@@ -979,14 +982,16 @@ def test_management_and_a_trainer_of_both_horses_make_a_held_change_directly(mon
 
 @pytest.mark.parametrize("first", ["h-willow", "h-bella"])
 @pytest.mark.parametrize("who", ["management", "trainer of the horse still here"])
-def test_with_one_horse_moved_away_a_held_change_is_made_directly(monkeypatch, who, first):
-    """Willow left, with her own copy: this row is Bella's record now, so management, or Bella's trainer, changes it."""
+@pytest.mark.parametrize("change", ["notes", "marking"])
+def test_with_one_horse_moved_away_a_held_change_is_made_directly(monkeypatch, change, who, first):
+    """Willow left, with her own copy: this row is Bella's record now, so management, or Bella's trainer, changes it
+    or marks it from Bella's page."""
     world = _world(first)
     _horse(world, "h-willow")["barn_id"] = "barn-2"
-    saved = _direct(monkeypatch, world, MANAGER if who == "management" else TRAINER, horse_id="h-bella",
-                    changes={"notes": "Floats done."})
+    kw = {"state": "entered_in_error"} if change == "marking" else {"changes": {"notes": "Floats done."}}
+    saved = _direct(monkeypatch, world, MANAGER if who == "management" else TRAINER, horse_id="h-bella", **kw)
     assert saved.status_code == 200, saved.text
-    assert _stored(world)["notes"] == "Floats done."
+    assert _stored(world)["correction_state"] == ("entered_in_error" if change == "marking" else "corrected")
 
 
 @pytest.mark.parametrize("first", ["h-willow", "h-bella"])
@@ -1032,12 +1037,12 @@ def test_a_marked_visit_offers_nothing(monkeypatch):
     assert "can_apply" not in row and row["can_correct"] is False
 
 
-def _decider_view(monkeypatch, world, user, *, kind="typed_wrong"):
+def _decider_view(monkeypatch, world, user, *, kind="typed_wrong", changes=None):
     from core import clinical_correction_requests as ccr
     from core import hlc_features
     monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
     body = {"kind": "marking", "state": "entered_in_error"} if kind == "marking" \
-        else {"kind": "typed_wrong", "changes": {"vet_name": "Dr Vail"}}
+        else {"kind": "typed_wrong", "changes": changes or {"vet_name": "Dr Vail"}}
     row = {"id": "req-1", "collection": "vet_records", "record_id": "vr-shared", "horse_id": "h-bella", "route": "barn",
            "status": "pending", "record_version": 0, "requested_by_user_id": OWNER["id"], "reason": "It reads wrong.",
            "created_at": NOW, **body}
@@ -1055,3 +1060,100 @@ def test_each_request_says_how_much_of_it_its_reader_may_apply(monkeypatch, kind
     world = _with_willows_trainer(_world(first))
     user = {"willow": TRAINER_OF_WILLOW, "bella": TRAINER, "manager": MANAGER}[reader]
     assert _decider_view(monkeypatch, world, user, kind=kind).get("can_apply") == level
+
+
+# ---------------- the review of a5b2d6a3 ----------------
+
+def _willows_copy_at_her_new_barn(world, *, back=False):
+    """Willow moved with her own copy of the visit stored under her (horse_moves.carry_health_history cuts it for her
+    alone). ``back``: she has since come back, and the copy stays with the barn she left."""
+    _horse(world, "h-willow")["barn_id"] = "barn-1" if back else "barn-2"
+    copy = {**_stored(world), "id": "vr-willow-copy", "barn_id": "barn-2", "horse_id": "h-willow",
+            "horse_ids": ["h-willow"], "carried_origin_id": "vr-shared"}
+    world.vet_records.rows.append(copy)
+    return copy
+
+
+def _marked_wrong_horse(world, user, *, path):
+    """On the wrong horse, from Bella: answering Olive's request, or directly from Bella's page (the route passes the
+    horse it acts from, _acting_horse). Returns the transaction's writes to the visits."""
+    from core import clinical_corrections as cc
+    tx = _Tx(world)
+    if path == "request":
+        _applied(world, user, state="wrong_horse", tx=tx)
+    else:
+        asyncio.run(cc.mark(tx, dict(user), "vet_records", dict(_stored(world)), _horse(world, "h-bella"),
+                            state="wrong_horse", reason="It was recorded on the wrong horse.", expected_version=0,
+                            now=NOW))
+    return tx["vet_records"]
+
+
+@pytest.mark.parametrize("path", ["request", "direct"])
+@pytest.mark.parametrize("who", ["management", "trainer of the horse still here"])
+def test_a_wrong_horse_marking_made_from_the_horse_still_here_leaves_the_moved_horses_copy_alone(path, who):
+    """Willow left. Her new barn holds its own copy of the visit stored under her, and the moved horse is skipped
+    (8032318937) because that copy is her record now. So marking this barn's row as on the wrong horse, from Bella,
+    marks this row and labels no copy her new barn holds."""
+    world = _world("h-willow")
+    copy = _willows_copy_at_her_new_barn(world)
+    visits = _marked_wrong_horse(world, MANAGER if who == "management" else TRAINER, path=path)
+    marked = [u for q, u in visits.writes if q.get("id") == "vr-shared" and "$push" in u]
+    assert marked and marked[-1]["$set"]["correction_state"] == "wrong_horse"
+    assert not any(_matches(copy, q) for q, _ in visits.many), visits.many
+
+
+def test_with_the_horse_it_is_stored_under_back_here_a_wrong_horse_marking_labels_its_copies_as_before():
+    """Control: Willow came back. Whoever marks was checked for her, so the copy a move carried is labelled, as for a
+    visit for one horse."""
+    world = _world("h-willow")
+    copy = _willows_copy_at_her_new_barn(world, back=True)
+    visits = _marked_wrong_horse(world, MANAGER, path="direct")
+    assert any(_matches(copy, q) for q, _ in visits.many), visits.many
+
+
+NOTE_ONLY = {"notes": "Floats done, no ulcer."}
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_a_request_for_a_held_field_alone_is_not_applied_by_someone_with_its_horse_alone(first):
+    """A trainer of Bella alone may decline Olive's request for a note, not apply it (8031264596): a change to the
+    type, date or vet would close it as applied while the note it asks for stays as it is."""
+    refused = _refused(_world(first), TRAINER, values={"vet_name": "Dr Vail"}, asked=NOTE_ONLY)
+    assert (refused.status_code, refused.detail) == (403, NOT_YOURS)
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_a_request_for_a_held_field_alone_is_applied_by_management(first):
+    assert _applied(_world(first), MANAGER, values={"vet_name": "Dr Vail"}, asked=NOTE_ONLY)["result"] == "corrected"
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_the_shared_facts_of_a_mixed_request_are_applied_by_someone_with_its_horse_alone(first):
+    """Control: the vet's name is a shared fact, so Bella's trainer applies that part; the request closes as not as
+    asked, since its note is not changed."""
+    mixed = {"vet_name": "Dr Vail", **NOTE_ONLY}
+    decision = _applied(_world(first), TRAINER, values={"vet_name": "Dr Vail"}, asked=mixed)
+    assert decision["result"] == "corrected" and decision["as_asked"] is False
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("asked, reader, level", [
+    (NOTE_ONLY, "bella", None), (NOTE_ONLY, "manager", "all"),
+    ({"vet_name": "Dr Vail", **NOTE_ONLY}, "bella", "shared"), ({"date": "2026-12-01"}, "bella", "shared")],
+    ids=["note-bella", "note-manager", "mixed-bella", "date-bella"])
+def test_a_request_for_a_held_field_alone_offers_its_horses_trainer_decline_only(
+        monkeypatch, asked, reader, level, first):
+    world = _world(first)
+    user = {"bella": TRAINER, "manager": MANAGER}[reader]
+    assert _decider_view(monkeypatch, world, user, changes=asked).get("can_apply") == level
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("reader", ["manager", "bella"])
+def test_a_request_offers_nothing_to_apply_to_staff_the_owner_removed_from_another_horse_on_the_visit(
+        monkeypatch, reader, first):
+    """FD-27, as the write reads it: the visit is closed to their corrections under every horse on it, so the request
+    from Bella is not offered for applying, only as before."""
+    user = {"manager": MANAGER, "bella": TRAINER}[reader]
+    world = _removed_from_willow(_world(first), user["id"])
+    assert "can_apply" not in _decider_view(monkeypatch, world, user)

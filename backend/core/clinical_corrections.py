@@ -144,6 +144,13 @@ async def every_horse_refusal(db, user: Dict[str, Any], collection: str, row: Di
     return _every_horse_refusal_in(user, collection, row, await _horses(db, _on(row)))
 
 
+def asks_only_held(collection: str, changes: Any) -> bool:
+    """A request (its ``changes``) for held fields alone (3b). Changing a shared fact would close it as applied while
+    what it asks for stays as it is, so it needs whoever applies it to pass the every-horse check."""
+    asked = set(changes) if isinstance(changes, dict) else set()
+    return bool(asked) and not asked & set(SHARED_FACTS.get(collection, FIELDS[collection]))
+
+
 def _level(user: Dict[str, Any], collection: str, row: Dict[str, Any], acting: Optional[Dict[str, Any]],
            horses: Dict[str, Dict[str, Any]]) -> Optional[str]:
     """ALL when this person, acting from ``acting``, may change every field of the row and mark it; SHARED when only
@@ -259,7 +266,8 @@ async def correct(db, user: Dict[str, Any], collection: str, row: Dict[str, Any]
     changes = {f: values[f] for f in FIELDS[collection] if f in values and not _same(values[f], row.get(f))}
     if not changes:
         raise HTTPException(422, NOTHING_CHANGED)
-    if set(changes) - set(SHARED_FACTS.get(collection, FIELDS[collection])):   # with a request or without
+    held = set(changes) - set(SHARED_FACTS.get(collection, FIELDS[collection]))
+    if held or asks_only_held(collection, (request or {}).get("changes")):   # with a request or without
         await _for_every_horse(db, user, collection, row)
     evidence = _evidence(collection, row, evidence_url, evidence_on_file)
     entry = {"id": new_id(), "kind": CORRECTED, "before": {f: row.get(f) for f in changes}, "after": changes,
@@ -293,7 +301,14 @@ async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], h
     if state not in MARKED:
         raise HTTPException(422, NOT_A_MARK)
     _check(user, row, await asked_horse(db, request, horse), expected_version)
-    await _for_every_horse(db, user, collection, row)   # a marking labels every horse's record, request or not
+    horses = await _horses(db, _on(row))
+    refused = _every_horse_refusal_in(user, collection, row, horses)   # a marking labels every horse's record
+    if refused:
+        raise HTTPException(403, refused)
+    # The copies a move carried are labelled only while the horse this row is stored under is still at its barn, so
+    # whoever marks was checked for it. One that moved took its own copy (3b), which a marking made from another horse
+    # on the visit never reaches.
+    stored_here = (horses.get(row.get("horse_id")) or {}).get("barn_id") == row.get("barn_id")
     why = _reason(reason)
     link = None
     if replaced_by not in (None, ""):
@@ -307,7 +322,7 @@ async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], h
         return await _write(db, collection, row, fields, entry, expected_version, now)
     target = await _check_replacement(db, user, collection, row, state, link) if link else None
     return await _write_in_transaction(db, collection, row, fields, entry, expected_version, now, target=target,
-                                       label_copies=state == WRONG_HORSE,
+                                       label_copies=state == WRONG_HORSE and stored_here,
                                        also=_answer(db, request, user, state, now, row) if request else None,
                                        on_horse=request.get("horse_id") if request else None)
 

@@ -229,7 +229,7 @@ test("a field stored blank isn't sent as a change when it wasn't edited", async 
 const SHARED = ["date", "type", "vet_name"];
 const shownFields = () => VET_FIELDS.map(([k]) => k).filter((k) => screen.queryByTestId(`correction-field-${k}`));
 
-test("3b: with \"shared\", Correct offers only the type, date and vet, and there is no Mark", async () => {
+test("3b: with 'shared', Correct offers only the type, date and vet, and there is no Mark", async () => {
   render(<CorrectionActions row={{ ...vet, can_apply: "shared" }} kind="vet-records" fields={VET_FIELDS} />);
   expect(screen.queryByTestId("mark-v1")).toBeNull();
   fireEvent.click(screen.getByTestId("correct-v1"));
@@ -242,7 +242,7 @@ test("3b: with \"shared\", Correct offers only the type, date and vet, and there
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/vet-records/v1/correction", expect.objectContaining({ changes: { vet_name: "Dr Vail" } })));
 });
 
-test("3b: with \"all\", Correct offers every field and Mark is there", () => {
+test("3b: with 'all', Correct offers every field and Mark is there", () => {
   render(<CorrectionActions row={{ ...vet, can_apply: "all" }} kind="vet-records" fields={VET_FIELDS} />);
   expect(screen.getByTestId("mark-v1")).toBeInTheDocument();
   fireEvent.click(screen.getByTestId("correct-v1"));

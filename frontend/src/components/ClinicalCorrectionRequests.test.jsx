@@ -282,10 +282,11 @@ const sharedVisit = { id: "v1", horse_id: "h1", horse_ids: ["h1", "h2"], title: 
 const vetRequest = { ...forStaff, collection: "vet_records", record_id: "v1", changes: { vet_name: "Dr Vail" } };
 const formFields = () => VET_FIELDS.map(([k]) => k).filter((k) => screen.queryByTestId(`correction-field-${k}`));
 
-test("3b: a request at \"shared\" is corrected with only the type, date and vet, and offers no Mark", async () => {
+test("3b: a request at 'shared' is corrected with only the type, date and vet, and offers no Mark", async () => {
   staff([{ ...vetRequest, can_apply: "shared" }], sharedVisit, VET_FIELDS, "vet-records");
+  const correct = await screen.findByTestId("correction-request-correct-ccr_1");
   expect(screen.queryByTestId("correction-request-mark-ccr_1")).toBeNull();
-  fireEvent.click(await screen.findByTestId("correction-request-correct-ccr_1"));
+  fireEvent.click(correct);
   expect(formFields().sort()).toEqual(["date", "type", "vet_name"]);
   expect(screen.getByTestId("correction-field-vet_name")).toHaveValue("Dr Vail");
   fireEvent.change(screen.getByTestId("correction-reason"), { target: { value: "The invoice" } });
@@ -296,7 +297,7 @@ test("3b: a request at \"shared\" is corrected with only the type, date and vet,
   expect(api.post.mock.calls[0][1]).not.toHaveProperty("horse_id");
 });
 
-test("3b: a request at \"all\" is corrected with every field, or marked", async () => {
+test("3b: a request at 'all' is corrected with every field, or marked", async () => {
   staff([vetRequest], { ...sharedVisit, can_apply: "shared" }, VET_FIELDS, "vet-records");
   expect(await screen.findByTestId("correction-request-mark-ccr_1")).toBeInTheDocument();
   fireEvent.click(screen.getByTestId("correction-request-correct-ccr_1"));
@@ -311,7 +312,7 @@ test("3b: a request with no can_apply offers Decline only, whatever the row says
   expect(screen.queryByTestId("correction-request-mark-ccr_1")).toBeNull();
 });
 
-test("3b: a marking request at \"all\" is marked, never corrected", async () => {
+test("3b: a marking request at 'all' is marked, never corrected", async () => {
   staff([{ ...vetRequest, kind: "marking", state: "duplicate", changes: undefined }], { ...sharedVisit, can_correct: false,
     can_apply: undefined }, VET_FIELDS, "vet-records");
   expect(await screen.findByTestId("correction-request-mark-ccr_1")).toBeInTheDocument();

@@ -827,6 +827,14 @@ async def sees_as_decider(db, user: Dict[str, Any], row: Dict[str, Any]) -> bool
     return bool(entry and horse and not _fenced(user, horse) and cc.refusal(user, entry, horse) is None)
 
 
+async def _fenced_on_the_visit(db, user: Dict[str, Any], entry: Dict[str, Any]) -> bool:
+    """FD-27, as the correction reads the entry (routes/care.py, _clinical_row): one naming a horse whose owner removed
+    this member of staff is closed to their corrections under every horse on it."""
+    from core import shared_visit_records as svr
+    from core.horse_scope import fenced_horse_ids
+    return bool(set(await fenced_horse_ids(db, user)) & set(svr.named_horses(entry)))
+
+
 async def for_decider(db, user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
     out = await _shown(db, row, limited=False)
     out.update(requested_by_name=row.get("requested_by_name"), requested_as=row.get("requested_as"),
@@ -839,7 +847,12 @@ async def for_decider(db, user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str
         # marking labels every horse's record, so it needs ALL.
         level = await cc.apply_level(db, user, row["collection"], entry, horse) \
             if entry and out["can_decide"] and barn_scope.is_barn_staff(user) else None
-        if level and (row.get("kind") != MARKING or level == cc.ALL):
+        if level and await _fenced_on_the_visit(db, user, entry):
+            level = None
+        only_held = row.get("kind") == MARKING or cc.asks_only_held(row["collection"], row.get("changes"))
+        if level == cc.SHARED and only_held:
+            level = None   # someone with the request's horse alone may decline it, not apply it
+        if level:
             out["can_apply"] = level
     return out
 
