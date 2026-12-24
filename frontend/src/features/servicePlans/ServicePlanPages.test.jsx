@@ -173,6 +173,8 @@ describe("Offer a Plan", () => {
   test.each([
     ["no answer", lost], ["a 500", () => fail(500, "Internal Server Error")], ["a 408", () => fail(408, "Request Timeout")],
     ["a 429", () => fail(429, "Too many requests.")],
+    // A Check Again answered 401 may follow a send that landed: the held offer stays held, id and all.
+    ["a 401", () => fail(401, "Not authenticated")],
   ])("after %s the fields stay as sent, and Check Again sends the same offer, operation_id included", async (_, answer) => {
     ready();
     api.post.mockImplementationOnce(answer);
