@@ -8,6 +8,7 @@ import { api, activeBarn } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import OwnerProviderInvoicesCard from "../components/OwnerProviderInvoicesCard";
 import OwnerBillingCard from "../components/OwnerBillingCard";
+import BarnCreditCard from "../components/BarnCreditCard";
 import { isMinorAccount } from "../lib/billingAccess";
 import BillingAgeConfirmation, { validBillingAgeEligibility } from "../components/BillingAgeConfirmation";
 
@@ -58,7 +59,7 @@ function PackagePurchaseHistory() {
   if (!state) return <p role="status">Loading package purchases…</p>;
   if (state.error) return <div role="alert"><p>Package purchases are unavailable.</p><button className="btn-secondary" onClick={() => setAttempt((v) => v + 1)}>Try again</button></div>;
   if (!state.rows.length) return null;
-  return <section className="my-6"><h2 className="font-display text-2xl">Lesson Package Purchases</h2><p>These purchases and lesson credits are separate from the facility invoice balance. A pending purchase is not a confirmed payment.</p>{state.rows.map((row) => <article key={row.id} className="border rounded-lg p-4 mt-3"><h3>{row.package_name || "Lesson package"}</h3><p>Status: {row.status || "Needs review"}{row.settlement_status ? ` · ${row.settlement_status}` : ""}</p>{Number.isSafeInteger(row.amount_cents) && <p>Purchase amount: ${(row.amount_cents / 100).toFixed(2)}</p>}<p>Available lesson credits: {row.financial_projection?.available_credits ?? "Needs review"}</p>{row.financial_projection?.hold && <p role="note">{row.financial_projection.hold}</p>}</article>)}</section>;
+  return <section className="my-6"><h2 className="font-display text-2xl">Lesson Package Purchases</h2><p>These purchases and lesson credits are separate from the facility invoice balance. A pending purchase is not a confirmed payment.</p>{state.rows.map((row) => <article key={row.id} className="border rounded-lg p-4 mt-3"><h3>{row.package_name || "Lesson Package"}</h3><p>Status: {row.status || "Needs review"}{row.settlement_status ? ` · ${row.settlement_status}` : ""}</p>{Number.isSafeInteger(row.amount_cents) && <p>Purchase amount: ${(row.amount_cents / 100).toFixed(2)}</p>}<p>Available lesson credits: {row.financial_projection?.available_credits ?? "Needs review"}</p>{row.financial_projection?.hold && <p role="note">{row.financial_projection.hold}</p>}</article>)}</section>;
 }
 
 export default function MyBills(){const {user}=useAuth();return <MyBillsWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id,user?.role,user?.minor_status])}/>;}
@@ -134,7 +135,7 @@ function MyBillsWorkspace() {
     {eligibility?.can_confirm && <BillingAgeConfirmation eligibility={eligibility} onConfirmed={ageConfirmed} />}
     {eligibility?.eligible && eligibility.evidence_method === "self_declared" && <BillingAgeConfirmation eligibility={eligibility} onConfirmed={ageConfirmed} />}
     {eligibility && ["review_required", "unavailable"].includes(eligibility.status) && <section className="border border-equine-hairline rounded-xl p-5 my-5" role="status">
-      <h2 className="font-display text-2xl">{eligibility.status === "review_required" ? "Billing eligibility needs review" : "Billing eligibility is unavailable"}</h2>
+      <h2 className="font-display text-2xl">{eligibility.status === "review_required" ? "Eligibility Needs Review" : "Eligibility Unavailable"}</h2>
       <p className="mt-2">{eligibility.reason || "Your account information must be reviewed before billing can be enabled."}</p>
       <p className="mt-2 text-sm">This page cannot change an existing age restriction or grant access to another person&apos;s records.</p>
       <button type="button" className="btn-secondary mt-3" onClick={() => setAttempt((value) => value + 1)}>Check eligibility again</button>
@@ -146,6 +147,8 @@ function MyBillsWorkspace() {
       <OwnerProviderInvoicesCard endpoint="/billing/my-provider-invoices" />
       <PackagePurchaseHistory />
     </React.Fragment>}
+    {/* FF-34-R004 PR 1: the payer's barn credit; shown outside my_bills, since credit stays with a barn the payer left */}
+    {current && !current.error && <BarnCreditCard key={`credit:${context}`} />}
     {current && !current.error && payerEligible && current.caps?.trainer_invoices === true && <TrainerPayerInvoices key={`trainer:${context}`} checkingPayment={query.get("payment") === "checking"} />}
     {current && !current.error && current.caps?.historical_bills && <HistoricalInvoices key={context} />}
     {current && !current.error && payerEligible && !current.caps?.my_bills && !current.reviews?.length && <p>No current billing responsibility is available for this account.</p>}

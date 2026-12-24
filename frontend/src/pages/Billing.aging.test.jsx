@@ -125,12 +125,12 @@ test("issued resend preserves its original basis and does not require a new issu
 test("late old-context preview cannot restore its timezone or approval",async()=>{
   let resolve;const get=api.get.getMockImplementation();api.get.mockImplementation(path=>path==="/billing/aging-basis"?new Promise(done=>{resolve=done;}):get(path));
   const view=show();await openReview();const oldResolve=resolve;
-  expect(screen.getByRole("dialog", { name: /Review invoice INV-A/ })).toBeVisible();
+  expect(screen.getByRole("dialog", { name: "Review Invoice INV-A" })).toBeVisible();
   useAuth.mockReturnValue({user:{id:"other",barn_id:"barn-b",role:"barn_manager"}});view.rerender(<MemoryRouter><Billing /></MemoryRouter>);
   await act(async()=>oldResolve({data:basis({issuer_timezone:"Pacific/Honolulu"})}));
   expect(await screen.findByTestId("invoice-group-toggle-owner")).toBeVisible();
   expect(screen.queryByText(/Pacific\/Honolulu/)).not.toBeInTheDocument();
-  expect(screen.queryByRole("dialog", { name: /Review invoice INV-A/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "Review Invoice INV-A" })).not.toBeInTheDocument();
   expect(screen.queryByRole("checkbox", { name: /I reviewed the invoice due date/ })).not.toBeInTheDocument();
   expect(screen.queryByTestId("send-date-keep-aging")).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
