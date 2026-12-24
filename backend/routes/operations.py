@@ -2771,6 +2771,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     from core import message_opens
     from core import message_ack_required
 
+    # FF-31-R006 PR 1 (the lead's Q2), a precondition. This route and the attachment download below judge a participant
+    # only by the barn and barn_scope.message_visible_to, not by their current membership and role_status as
+    # core/provider_messaging.readable_message does (through core/participant_inbox). That holds only while every way of
+    # ending someone's access also moves them out of the barn, as every way on main does. Any future way that ends a
+    # home-barn owner's access without moving them must first send both routes through
+    # participant_inbox.current_context / authorize_row.
     @router.get("/messages")
     async def list_messages(response: Response, view: Optional[str] = None, user=Depends(get_current_user)):
         # Audit finding 2 (2 Oct 2026): the inbox was the barn's every message.
@@ -2942,6 +2948,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     from core import attachment_withholding
     attachment_withholding.register_routes(router, db, get_current_user)
 
+    # FF-31-R006 PR 1 (the lead's Q2), a precondition. Like GET /messages, this judges a participant only by the barn
+    # and barn_scope.message_visible_to, not by their current membership and role_status as
+    # core/provider_messaging.readable_message does. Any future way that ends a home-barn owner's access without
+    # moving them must first send this route through participant_inbox.current_context / authorize_row.
     @router.get("/messages/{message_id}/attachments/{attachment_id}/download")
     async def message_attachment_download(message_id: str, attachment_id: str, request: Request, user=Depends(get_current_user)):
         """A short-lived signed read for anyone who can read the message."""
