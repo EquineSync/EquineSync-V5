@@ -668,6 +668,8 @@ COPY_OUT = ("A guardian's copy of this draft has been sent for signature, or a s
 GUARDIAN_DRAFT_BUSY = ("This draft is being sent or voided just now, so it isn't voided here. Try again in a few "
                       "minutes.")
 DRAFT_ENDED = "This draft has ended already. Reload it to see where it stands."
+SIGNATURE_BEING_CHECKED = ("A guardian has signed this draft, and the signature is still being checked, so it isn't "
+                           "voided here. Try again shortly.")
 
 
 async def _void_guardian_draft(db, request: Dict[str, Any], record: Dict[str, Any], scope: Dict[str, Any],
@@ -714,6 +716,13 @@ async def _void_guardian_draft(db, request: Dict[str, Any], record: Dict[str, An
         copies = await requests.find(
             {fanout.PARENT_FIELD: scope["id"], "barn_id": scope["barn_id"]},
             {"_id": 0, "local_status": 1, "provider_envelope_id": 1, "docusign_send.uncertain": 1}).to_list(None)
+        # A copy signed with no consent recorded and nothing for staff is a signature still being settled: one the
+        # reports couldn't be read for yet (it waits, "unread"), or one between DocuSign's "completed" and the
+        # consent's write. Voided now, the consent's write would skip the voided draft, and a signature that would
+        # have counted is lost, so the void waits for it (the lead on #2117 at ecd49964, point 1).
+        if not draft.get(fanout.CONSENT_FIELD) and not draft.get("guardian_attention") and any(
+                c.get("local_status") == "completed" for c in copies):
+            raise HTTPException(409, SIGNATURE_BEING_CHECKED)
         # Also a draft none of whose copies is out, of which one went (a withheld guardian's, voided as such, beside a
         # copy that never went or none): nothing can complete it, so staff end it here (the independent review of
         # round 7 on #2117, finding 1).

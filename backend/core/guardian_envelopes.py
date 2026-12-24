@@ -1003,12 +1003,19 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
     if "void_abandoned" in (parent.get(STAFF_FLAG) or []) and not await db[collection].count_documents(
             {PARENT_FIELD: parent_id, "barn_id": barn_id, f"{VOID_FIELD}.state": "abandoned",
              "local_status": {"$nin": sorted(TERMINAL)}}):
-        # Every copy whose void DocuSign never did has ended since (staff voided it there): nothing left to void.
-        await db[collection].update_one({"id": parent_id, "barn_id": barn_id}, {"$pull": {STAFF_FLAG: "void_abandoned"}})
+        # Every copy whose void DocuSign never did has ended since (staff voided it there): nothing left to void. Both
+        # of the abandoned void's messages go in one write, as the void wrote them (the lead on #2117 at ecd49964,
+        # point 2: guardian_attention stayed, and paperwork review reads both).
+        await db[collection].update_one({"id": parent_id, "barn_id": barn_id}, [{"$set": {
+            STAFF_FLAG: {"$setDifference": [{"$ifNull": [f"${STAFF_FLAG}", []]}, ["void_abandoned"]]},
+            "guardian_attention": {"$cond": [{"$eq": ["$guardian_attention", "void_abandoned"]}, "$$REMOVE",
+                                             "$guardian_attention"]}}}])
     if not_counted and not winner:
         # Staff are told as soon as a signature can't count, while the other copies may still be signed: staff-only,
         # and it doesn't end the request (the independent review of round 6, finding 3).
-        await db[collection].update_one({"id": parent_id, "barn_id": barn_id},
+        # Only while no consent is recorded, as the writes below (the lead on #2117 at ecd49964, point 4): a consent
+        # landing after this settle read the request has decided it.
+        await db[collection].update_one({"id": parent_id, "barn_id": barn_id, CONSENT_FIELD: {"$exists": False}},
                                         {"$addToSet": {STAFF_FLAG: "signature_not_counted"}})
     told = not_counted - held_since_signing - unread - {(parent.get(CONSENT_FIELD) or {}).get("row_id")}
     if told:

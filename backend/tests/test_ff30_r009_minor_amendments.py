@@ -2933,6 +2933,11 @@ def test_with_no_copy_left_a_withheld_void_flags_staff_and_a_send_once_the_repor
         assert copy["provider_envelope_id"] not in (None, "env-mom-2") and copy["local_status"] == "sent", copy
         assert [h["envelope_id"] for h in copy.get(fanout.COPY_HISTORY, [])] == ["env-mom-2"], copy
         assert "no_copy_open" not in ((await db[REQUESTS].find_one({"id": "req-2"}))[STAFF_ONLY] or [])
+        # A document manager who isn't a safeguarding lead never reads why her copy was renewed (the lead on #2117 at
+        # ecd49964, point 3): the history says "guardian_withheld".
+        read = await (await as_("mgr")).get(f"/api/document-signatures/requests/{mom_copy}")
+        assert read.status_code == 200, read.text
+        assert fanout.COPY_HISTORY not in read.json() and fanout.WITHHELD_CHECK not in read.json(), read.json()
     minor(scenario)
 
 
@@ -3005,3 +3010,110 @@ def test_a_copy_found_open_while_the_reports_cant_be_read_is_judged_by_when_it_w
         assert "env-mom" not in minor.voided and fanout.VOID_FIELD not in mom, (minor.voided, mom)
         assert fanout.WITHHELD_CHECK not in mom and mom["local_status"] not in fanout.TERMINAL, mom   # settled, open
     minor(scenario)
+
+
+def test_a_draft_is_not_voided_while_a_signature_on_it_is_still_being_checked(minor, ds, monkeypatch):  # noqa: F811
+    # The lead on #2117 at ecd49964, point 1: a guardian who isn't withheld signs the draft's only copy out while the
+    # reports can't be read, so settle marks it unread and records no consent. The draft still read "sent", staff could
+    # void it (copies_ended: a completed copy isn't "out"), and once the reports could be read the consent's write
+    # skipped the voided request, so a signature that would have counted was thrown away. The void is refused while a
+    # copy is completed with no consent recorded and nothing for staff (guardian_attention).
+    from pymongo.errors import PyMongoError
+
+    async def scenario(db, as_):
+        from core import safeguarding
+        assert (await propose(as_, db)).status_code == 200
+        new_id = (await decide(as_, "mom")).json()["new_request_id"]
+        sent = await (await as_("mgr")).post(f"/api/document-signatures/requests/{new_id}/docusign-send", json={})
+        assert sent.status_code == 200, sent.text
+        dad_copy, mom_copy = fanout.child_id(new_id, "dad"), fanout.child_id(new_id, "mom")
+        await db[REQUESTS].update_one({"id": dad_copy}, {"$set": {"status": "declined", "local_status": "declined"}})
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
+        real = safeguarding.guardian_notice_exception_periods
+
+        async def unreadable(*args, **kwargs):
+            raise PyMongoError("the reports couldn't be read")
+        monkeypatch.setattr(safeguarding, "guardian_notice_exception_periods", unreadable)
+        await sign_copy(db, new_id, "mom", datetime.now(timezone.utc).isoformat())
+        monkeypatch.setattr(safeguarding, "guardian_notice_exception_periods", real)
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert fanout.CONSENT_FIELD not in draft and "guardian_attention" not in draft, draft
+        void = await (await as_("mgr")).post(f"{STAFF}/2/void-draft")
+        assert void.status_code == 409 and "still being checked" in void.text, void.text
+        assert (await db[REQUESTS].find_one({"id": new_id}))["local_status"] != "voided"
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": mom_copy}, {"_id": 0}))
+        draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
+        assert (draft.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "mom", draft   # it counts now
+    minor(scenario)
+
+
+def test_an_abandoned_void_beside_a_consent_clears_both_staff_messages_once_its_copy_ends(minor, monkeypatch):
+    # The lead on #2117 at ecd49964, point 2: beside a consent, an abandoned void writes void_abandoned to both
+    # guardian_staff_attention and guardian_attention. Once its copy ended at DocuSign only the first was cleared, and
+    # paperwork review reads both, so staff were asked for good to void a copy already voided.
+    async def scenario(db, as_):
+        def void_fails(env, envelope_id, *, reason, timeout=15):
+            raise RuntimeError("DocuSign said no")
+        monkeypatch.setattr(envelopes, "void_envelope", void_fails)
+        monkeypatch.setattr(fanout, "VOID_MAX_ATTEMPTS", 1)
+        monkeypatch.setattr(fanout, "VOID_RETRY_DELAYS", (0.01, 0.01))
+        await sign_copy(db, "req-1", "dad", datetime.now(timezone.utc).isoformat())   # counts; mom's open copy owes a void
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert (parent.get(fanout.CONSENT_FIELD) or {}).get("guardian_user_id") == "dad", parent
+        assert parent.get(STAFF_ONLY) == ["void_abandoned"] and parent.get("guardian_attention") == "void_abandoned", \
+            parent
+        assert "guardian_copy_not_voided" in staff_sees(parent), staff_sees(parent)
+        await voided_at_docusign(db, fanout.child_id("req-1", "mom"))   # staff voided it in DocuSign
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert not parent.get(STAFF_ONLY) and "guardian_attention" not in parent, parent
+        assert "guardian_copy_not_voided" not in staff_sees(parent), staff_sees(parent)
+    minor(scenario, counted=False)
+
+
+def test_a_document_manager_never_reads_why_a_guardian_copy_was_renewed_or_checked(minor):
+    # The lead on #2117 at ecd49964, point 3: neither guardian_copy_history (whose "why" is guardian_withheld) nor
+    # guardian_withheld_check was a private document field, so GET /document-signatures/requests/{id} returned them
+    # on a copy's row to any document manager, telling one who isn't a safeguarding lead that a guardian is withheld.
+    async def scenario(db, as_):
+        mom_copy = fanout.child_id("req-1", "mom")
+        await db[REQUESTS].update_one({"id": mom_copy}, {"$set": {
+            fanout.COPY_HISTORY: [{"envelope_id": "env-old", "ended": "voided", "why": fanout.WITHHELD_VOID,
+                                   "replaced_at": "2026-12-20T09:00:00+00:00"}],
+            fanout.WITHHELD_CHECK: {"state": "unread", "at": "2026-12-20T09:00:00+00:00",
+                                    "found_at": "2026-12-20T09:00:00+00:00"}}})
+        read = await (await as_("mgr")).get(f"/api/document-signatures/requests/{mom_copy}")
+        assert read.status_code == 200, read.text
+        assert fanout.COPY_HISTORY not in read.json() and fanout.WITHHELD_CHECK not in read.json(), read.json()
+        assert fanout.WITHHELD_VOID not in read.text, read.text
+    minor(scenario, counted=False)
+
+
+def test_signature_not_counted_never_lands_after_a_consent(minor, monkeypatch):
+    # The lead on #2117 at ecd49964, point 4: the write that adds signature_not_counted had no "no consent recorded"
+    # condition, unlike the writes after it. A consent landing after settle read the request (here, mom's, as dad's
+    # signature that can't count is settled) left staff asked to decide a request already decided.
+    from motor.motor_asyncio import AsyncIOMotorCollection
+
+    async def scenario(db, as_):
+        dad_copy, mom_copy = fanout.child_id("req-1", "dad"), fanout.child_id("req-1", "mom")
+        await revoke(db, "dad")
+        at = datetime.now(timezone.utc).isoformat()
+        await db[REQUESTS].update_one({"id": dad_copy}, {"$set": {
+            "status": "completed", "local_status": "completed", "provider_status": "completed",
+            "provider_status_changed_at": at, "provider_event_at": at}})
+        real, landed = AsyncIOMotorCollection.update_one, []
+
+        async def update_one(self, filter, update, *args, **kwargs):
+            result = await real(self, filter, update, *args, **kwargs)
+            if filter.get("id") == dad_copy and not landed:
+                landed.append(True)   # mom's consent lands just after settle read the request
+                await real(self, {"id": "req-1"}, {"$set": {fanout.CONSENT_FIELD: {
+                    "guardian_user_id": "mom", "row_id": mom_copy, "order_key": "0"}}})
+            return result
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", update_one)
+        await fanout.settle(db, collection=REQUESTS, child=await db[REQUESTS].find_one({"id": dad_copy}, {"_id": 0}))
+        monkeypatch.setattr(AsyncIOMotorCollection, "update_one", real)
+        assert landed == [True]
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert "signature_not_counted" not in (parent.get(STAFF_ONLY) or []), parent
+    minor(scenario, counted=False)
