@@ -110,6 +110,33 @@ def minor(c, guardian, status="minor_13_to_17", own=None):
     return profile, rider
 
 
+def link(c, guardian, profile, **changes):
+    """A second verified guardian of the same minor, with their own lesson-ready consent."""
+    from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
+    c.db.guardian_links.insert_one({"id": f"{c.key}-link-{guardian}", "barn_id": c.barn, "guardian_user_id": guardian,
+                                    "student_profile_id": profile, "status": "active", "consent_status": "granted",
+                                    "authority_scopes": ["LESSON_PARTICIPATION"], **changes})
+    c.db.guardian_workflow_consents.insert_one({
+        "id": f"{c.key}-consent-{guardian}", "barn_id": c.barn, "student_profile_id": profile, "guardian_user_id": guardian,
+        "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope(profile, WORKFLOW_LESSON_READY),
+        "policy_version": "lesson-ready-v1", "status": "granted", "version": 1})
+
+
+def read_asker(c, uid, rows):
+    """lesson_questions.asker for this person, for each (rider, source) pair, on the app's database."""
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import lesson_questions
+    person = c.db.users.find_one({"id": uid}, {"_id": 0})
+
+    async def read():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return [await lesson_questions.asker(client[c.db.name], person, rider, source) for rider, source in rows]
+        finally:
+            client.close()
+    return asyncio.run(read())
+
+
 def test_off_every_route_answers_404_and_my_lessons_adds_nothing(ctx, monkeypatch):
     c = ctx
     monkeypatch.setenv("TRAINING_FEATURES", ON + ",packages")
@@ -194,6 +221,14 @@ def test_only_the_trainer_asked_answers_and_only_while_they_teach_the_lesson(on)
     assert c.db.messages.find_one({"id": again})["to_user_id"] == second
     assert open_for(c, "second") == [(again, lesson, "Who taught it?", "Synthetic adult")]
     assert state(c, purchase) == [("open", None)]
+    # The substitute leaves while the package's own trainer stays: the use is still listed, but nobody can be asked.
+    c.db.account_memberships.update_one({"id": second + "-membership"}, {"$set": {"membership_status": "ended"}})
+    assert state(c, purchase) == [("not_answered", None)]
+    left = ask(c, lesson, purchase, body="Is anyone covering?")
+    assert (left.status_code, left.json().get("detail")) == (403, REFUSED)
+    gone = answer(c, again, role="second")
+    assert (gone.status_code, gone.json().get("detail")) == (403, ANSWER_REFUSED)
+    assert answers(c) == []
 
 
 def test_a_trainer_whose_membership_ended_can_neither_answer_nor_be_asked(on):
@@ -226,7 +261,10 @@ def test_a_guardian_asks_about_a_minors_lesson_naming_the_minor_and_reads_the_an
     profile, young = minor(c, guardian)
     purchase, lesson = used(c, rider=young, buyer=guardian)
     assert state(c, purchase, "guardian") == [(None, True)]
+    other = login(c, "other", "parent")
+    link(c, other, profile)
     question = asked(c, lesson, purchase, role="guardian")
+    assert state(c, purchase, "other") == [(None, True)]  # a question is the asker's own: the other guardian may still ask
     stored = c.db.messages.find_one({"id": question}, {"_id": 0})
     assert (stored["from_user_id"], stored["to_user_id"], stored["student_profile_id"]) == (guardian, c.trainer, profile)
     assert stored["lesson_question"]["relation"] == "guardian"
@@ -274,22 +312,32 @@ def test_an_adult_riders_question_reaches_no_guardian_still_linked_from_before_1
 def test_a_payer_asks_only_while_they_pay(on):
     """My Lessons shows a rider's lessons only to the rider's own login, their adult account and a minor's guardian, so
     the payer rule is read here directly: an adult rider's payer, about what they pay for, and only while they do."""
-    from motor.motor_asyncio import AsyncIOMotorClient
-    from core import lesson_questions
     c = on
     payer = login(c, "parent", "parent")
     guardian = login(c, "guardian", "parent")
     _, young = minor(c, guardian)
     adult = c.db.riders.find_one({"id": c.rider}, {"_id": 0})
     under = c.db.riders.find_one({"id": young}, {"_id": 0})
-    person = c.db.users.find_one({"id": payer}, {"_id": 0})
+    assert read_asker(c, payer, [(adult, {"can_open": True}), (adult, {"can_open": False}), (under, {"can_open": True})]) == [
+        {"relation": "payer", "student_profile_id": None}, None, None]
 
-    async def read():
-        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
-        try:
-            db = client[c.db.name]
-            return [await lesson_questions.asker(db, person, rider, source) for rider, source in (
-                (adult, {"can_open": True}), (adult, {"can_open": False}), (under, {"can_open": True}))]
-        finally:
-            client.close()
-    assert asyncio.run(read()) == [{"relation": "payer", "student_profile_id": None}, None, None]
+
+@pytest.mark.parametrize("where, change", [
+    (None, {}), ("guardian_links", {"status": "revoked"}), ("guardian_links", {"suspended_at": "2026-03-01T00:00:00Z"}),
+    ("guardian_links", {"authority_scopes": ["MEDIA_RELEASE"]}), ("guardian_links", {"consent_status": "withdrawn"}),
+], ids=["verified", "link_revoked", "link_suspended", "other_scope", "consent_withdrawn"])
+def test_a_guardian_asks_only_by_a_current_consented_link_for_lessons_and_only_for_a_minor(on, where, change):
+    """A question also needs the use on the asker's My Lessons, which reads the same link rules; the rule is read here
+    directly so it holds on its own."""
+    c = on
+    guardian = login(c, "guardian", "parent")
+    profile, young = minor(c, guardian)
+    if where:
+        c.db[where].update_one({"student_profile_id": profile, "guardian_user_id": guardian}, {"$set": change})
+    under = c.db.riders.find_one({"id": young}, {"_id": 0})
+    expected = {"relation": "guardian", "student_profile_id": profile} if where is None else None
+    assert read_asker(c, guardian, [(under, {"can_open": False})]) == [expected]
+    # Once the rider is an adult the link no longer makes them the asker's to write about: only a payer may ask then.
+    c.db.student_profiles.update_one({"id": profile}, {"$set": {"minor_status": "adult"}})
+    grown = {**under, "minor_status": "adult", "age": 19}
+    assert read_asker(c, guardian, [(grown, {"can_open": False})]) == [None]
