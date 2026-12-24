@@ -182,6 +182,41 @@ def test_a_rider_of_unknown_age_is_still_found_as_a_minor_and_nobody_is_listed_t
     _motor(world, check)
 
 
+@pytest.mark.parametrize("way", ["the account names the profile", "the profile names the account", "a rider row"])
+def test_the_kept_link_is_found_however_the_profile_names_the_rider(world, way):
+    """The places a profile is read from for a person: the profile their account names, one that names them, or a rider
+    row joining the two. The account records its own age (adult) in each."""
+    if way != "the account names the profile":
+        world.users.update_one({"id": "rider_g18"}, {"$unset": {"student_profile_id": ""}})
+    if way != "the profile names the account":
+        world.student_profiles.update_one({"id": "sp_g18"}, {"$unset": {"user_id": ""}})
+    if way == "a rider row":
+        world.riders.insert_one({"id": "r_g18", "barn_id": BARN, "user_id": "rider_g18", "student_profile_id": "sp_g18",
+                                 "minor_status": "adult"})
+
+    async def check(m):
+        comet = await _horse(m, "h_g18")
+        assert await cii.owner_side_basis(m, PARENT, comet, BARN) == cii.OWNER_SIDE_GUARDIAN, way
+        assert await owner_update_readers.guardian_minors(m, PARENT) == {"kid_g18": "kid_g18", "rider_g18": "rider_g18"}
+    _motor(world, check)
+
+
+def test_the_adult_ward_list_holds_adults_with_a_link_only(world):
+    from core.minor_communication import resolve_adult_wards
+
+    async def check(m):
+        found = await resolve_adult_wards(m, barn_id=BARN, user_ids=["kid_g18", "rider_g18", "other_g18", "nobody"])
+        assert [(w["user_id"], w["student_profile_id"], w["rule"], w["adult_ward"]) for w in found] == [
+            ("rider_g18", "sp_g18", "direct", True)]
+        assert found[0]["guardian_user_ids"] == ["parent_g18"]
+        await m.guardian_links.update_one({"id": "gl_g18"}, {"$set": {"status": "revoked"}})
+        ended = await resolve_adult_wards(m, barn_id=BARN, user_ids=["rider_g18"])
+        assert [(w["user_id"], w["guardian_user_ids"]) for w in ended] == [("rider_g18", [])]   # listed, nobody stands
+        await m.guardian_links.delete_many({"student_profile_id": "sp_g18"})
+        assert await resolve_adult_wards(m, barn_id=BARN, user_ids=["rider_g18"]) == []
+    _motor(world, check)
+
+
 def test_an_ended_rider_account_is_nobodys_ward(world):
     world.users.update_one({"id": "rider_g18"}, {"$set": {"account_status": "deleted", "deleted_at": PAST}})
 
