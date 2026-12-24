@@ -35,6 +35,10 @@ def current_actuals(row: Dict[str, Any]) -> Dict[str, Any]:
     return current[-1] if current else {}
 
 
+# Attendance that means the rider didn't ride the lesson.
+NOT_RIDDEN_ATTENDANCE = ("no_show", "late_cancel")
+
+
 def attendance(row: Dict[str, Any]) -> str:
     value = current_actuals(row).get("attendance")
     return value if value in ATTENDANCE else "not_recorded"

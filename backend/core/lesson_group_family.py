@@ -6,7 +6,6 @@ from pymongo.errors import PyMongoError
 
 from core import barn_clock, lesson_group_bookings as groups, lesson_group_roster as roster, lesson_outcome
 from core import lesson_openings as lo
-from core.rider_ride_entries import NOT_RIDDEN_ATTENDANCE
 from core.schedule_participant_availability import effective_participants
 from core.tenancy import resolve_barn_id
 
@@ -107,7 +106,7 @@ async def _enrollment(db, user, opening_id, day, rider_id, session):
             continue
         riders.append(effective_participants(row)["rider"])
         # The lesson's horse, by the shared rule; None while none is chosen. A no-show or a late cancel rides no horse.
-        if lesson_outcome.attendance(row) not in NOT_RIDDEN_ATTENDANCE:
+        if lesson_outcome.attendance(row) not in lesson_outcome.NOT_RIDDEN_ATTENDANCE:
             horses.append(lesson_outcome.ridden_horse(row))
     if rider_id not in riders:
         raise HTTPException(404, "Group participants unavailable")
