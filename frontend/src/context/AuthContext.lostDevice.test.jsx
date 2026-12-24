@@ -30,7 +30,7 @@ beforeEach(() => {
   // The question goes without a session, through plain axios; each call takes the next answer.
   jest.spyOn(axios, "post").mockImplementation(async (url) => {
     sent.push(url.replace(/^.*\/api/, ""));
-    const next = answers.shift();
+    const next = await answers.shift();
     if (next instanceof Error) throw next;
     return { data: next };
   });
@@ -56,4 +56,18 @@ test("a sign-in ends a question still unanswered, so it is never asked on the ne
   await act(async () => { await auth.login("casey@example.test", "pw"); });
   expect(tokens.getRefresh()).toBe("refresh-b");
   expect(localStorage.getItem(PROOF_KEY)).toBeNull();
+});
+
+test("a session confirmed while the question waits for its answer stops the slower sign-in", async () => {
+  let release;
+  answers = [noAnswer()];
+  await started();
+  answers = [new Promise((resolve) => { release = resolve; })];
+  let result;
+  act(() => { result = auth.login("casey@example.test", "pw").catch((error) => error); });
+  act(() => { tokens.set({ token: "access-c", refresh_token: "refresh-c" }); auth.setSession({ ...b, id: "c" }); });
+  await act(async () => { release(noAnswer()); });
+  expect((await result).message).toContain("session changed");
+  expect(sent).not.toContain("/auth/login");
+  expect(tokens.getRefresh()).toBe("refresh-c");
 });

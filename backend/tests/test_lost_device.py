@@ -45,6 +45,13 @@ def _bearer(session):
     return {"Authorization": f"Bearer {session['token']}"}
 
 
+def _paywall_off(monkeypatch):
+    # A self-signed-up owner has no payment method, and the paywall refuses its push registration (402). That refusal
+    # is not what these tests check, so they register push with the paywall off.
+    from core import paywall_gate
+    monkeypatch.setenv(paywall_gate.DISABLE_ENV, "1")
+
+
 def _push(client, session, token, platform):
     r = client.post("/api/notifications/push-token", headers=_bearer(session), json={
         "provider": "fcm", "push_token": token, "platform": platform, "device_id": token, "enabled": True})
@@ -77,7 +84,8 @@ def test_devices_are_named_by_browser_and_system():
     assert device_label("testclient") == "Unknown device"
 
 
-def test_sign_out_everywhere_stops_push_on_every_device(client, isolated_app_database):
+def test_sign_out_everywhere_stops_push_on_every_device(client, isolated_app_database, monkeypatch):
+    _paywall_off(monkeypatch)
     db = isolated_app_database
     email = _signup(client)
     laptop = _login(client, email, LAPTOP_UA)
@@ -95,7 +103,9 @@ def test_sign_out_everywhere_stops_push_on_every_device(client, isolated_app_dat
     assert db.push_device_tokens.find_one({"user_id": someone_else["user"]["id"]})["enabled"] is True
 
 
-def test_a_lost_phone_is_signed_out_asked_to_clear_and_counted_cleared_only_once_it_confirms(client, isolated_app_database):
+def test_a_lost_phone_is_signed_out_asked_to_clear_and_counted_cleared_only_once_it_confirms(
+        client, isolated_app_database, monkeypatch):
+    _paywall_off(monkeypatch)
     db = isolated_app_database
     email = _signup(client)
     laptop = _login(client, email, LAPTOP_UA)

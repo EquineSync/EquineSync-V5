@@ -187,9 +187,15 @@ export const AuthProvider = ({ children }) => {
     pendingMfa.current = null;
     // FF-39-R009: a lost-device question this device kept is answered before anyone signs in on it, so a yes clears
     // what the earlier session left, never the next person's work. On the sign-in page a yes only clears; the
-    // sign-in then goes on (lib/deviceClear.js, lib/loginReturn.js).
-    if (typeof resumeLostDeviceClear === "function") await resumeLostDeviceClear().catch(() => false);
-    const current = beginSignIn();
+    // sign-in then goes on (lib/deviceClear.js, lib/loginReturn.js). The attempt is taken before that wait, so a
+    // session confirmed during it still stops this one; a yes signs this device out itself, so after a yes the
+    // sign-in goes on only while no one has signed in since.
+    const before = beginSignIn();
+    const answered = typeof resumeLostDeviceClear === "function" && await resumeLostDeviceClear().catch(() => false);
+    if (answered ? tokens.getAccess() || tokens.getRefresh() : !before()) {
+      throw new Error("The sign-in session changed. Continue with the current account.");
+    }
+    const current = answered ? beginSignIn() : before;
     // A remembered device (see verifyMfa) skips the second factor for 30 days, unless "Sign In Again" asked for the
     // code (FF-39-R009: reporting a device lost needs a sign-in that used it).
     track(EVENTS.LOGIN_STARTED);
