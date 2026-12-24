@@ -431,3 +431,21 @@ test('a breed change that met a newer version keeps its note with what was typed
   expect(screen.getByTestId('identity-breed')).toHaveValue('Lusitano');
   expect(screen.getByTestId('identity-note')).toHaveValue('Registry paper');
 });
+
+test('a date of birth that met a newer version reads as the history writes it, beside the range that was typed',async()=>{
+  api.post.mockRejectedValueOnce({response:{status:409,data:{detail:{code:'horse_changed',message:CHANGED,changed_fields:['date_of_birth'],current:{date_of_birth:'2016-05-01'}}}}});
+  render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.click(await screen.findByTestId('identity-birth-range'));
+  fireEvent.change(screen.getByTestId('identity-birth-low'),{target:{value:'18'}});
+  fireEvent.change(screen.getByTestId('identity-birth-high'),{target:{value:'20'}});
+  fireEvent.change(screen.getByTestId('identity-note'),{target:{value:'Vet estimate'}});
+  api.get.mockResolvedValue(reading({values:{name:'Comet',breed:'Morgan',age:9,date_of_birth:'2016-05-01'},version:4}));
+  fireEvent.click(screen.getByTestId('identity-save'));
+  const row=await screen.findByTestId('identity-conflict-date_of_birth');
+  expect(row).toHaveTextContent('Date of birth');
+  expect(row).toHaveTextContent('Now: 2016-05-01');
+  expect(row).toHaveTextContent('Yours: 18 to 20 years');
+  await waitFor(()=>expect(api.get).toHaveBeenCalledTimes(2));
+  expect(screen.getByTestId('identity-birth-low')).toHaveValue('18');
+  expect(screen.getByTestId('identity-birth-high')).toHaveValue('20');
+});
