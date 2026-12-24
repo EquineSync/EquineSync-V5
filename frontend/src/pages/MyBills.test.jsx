@@ -239,7 +239,7 @@ test("an explicit unknown-age owner receives review guidance, without self-confi
     : { my_bills: false, trainer_agreements: false, historical_bills: false } }));
   render(view());
   expect(await screen.findByText("Billing eligibility needs review")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Confirm billing eligibility" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Confirm Billing Eligibility" })).not.toBeInTheDocument();
   expect(api.get.mock.calls.map(([path]) => path)).toEqual(expect.arrayContaining(["/billing/age-eligibility", "/billing/capabilities"]));
   expect(api.get.mock.calls.some(([path]) => /my-invoices|my-provider-invoices|my-package-purchases|trainer-invoices|my-history/.test(path))).toBe(false);
 });
@@ -286,7 +286,7 @@ test("successful billing confirmation announces its scope after refreshing billi
   api.post.mockImplementation(() => { confirmed = true; return Promise.resolve({ data: { state: "completed", request_id: requestId, eligibility: eligible } }); });
   render(view());
   fireEvent.change(await screen.findByLabelText("Your date of birth"), { target: { value: "1990-01-02" } });
-  fireEvent.click(screen.getByRole("checkbox")); fireEvent.click(screen.getByRole("button", { name: "Confirm billing eligibility" }));
+  fireEvent.click(screen.getByRole("checkbox")); fireEvent.click(screen.getByRole("button", { name: "Confirm Billing Eligibility" }));
   await waitFor(() => expect(mockRefresh).toHaveBeenCalledTimes(1));
   expect(await screen.findByText("Your age declaration is confirmed for billing. Other billing permissions still apply.")).toBeInTheDocument();
   expect(mockUser.minor_status).toBeUndefined();
