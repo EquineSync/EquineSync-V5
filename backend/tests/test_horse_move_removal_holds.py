@@ -158,9 +158,12 @@ def test_the_bound_counts_the_rows_that_would_go(world, monkeypatch):
         token = te.CURRENT.set("req-hmh-1")
         try:
             return await hm.delete_retained(m, MANAGER, MOVE)
+        except HTTPException as refused:
+            return {"refused": refused.status_code}
         finally:
             te.CURRENT.reset(token)
     row = _run(world, as_editor)                                    # med-1's two logs, one held: one goes with log-3
+    assert "refused" not in row, row
     assert row["retained_deleted_counts"]["medication_logs"] == 2 and row["retained_kept_back"] == 1
     assert _left(world)[0] == {"medication_logs": ["log-1"]}
 
