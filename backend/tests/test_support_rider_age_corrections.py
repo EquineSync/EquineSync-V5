@@ -1129,8 +1129,10 @@ def test_with_adulthood_on_a_guardian_is_told_when_the_wait_ends(monkeypatch, au
         monkeypatch.setenv("IDENTITY_FEATURES", "adulthood_transition")
         await adulthood.sweep(db)
         assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
-        notes = await db.notifications.find({"user_id": "par-1"}, {"_id": 0}).to_list(10)
-        assert any("no longer copy you" in n.get("summary", "") for n in notes), notes
+        notes = await db.notifications.find({"user_id": "par-1", "event_type": "adulthood_wait_ended"},
+                                            {"_id": 0}).to_list(10)
+        assert [n["summary"] for n in notes] == ["Sam Rider is now recorded as 18 or over, so messages to them no longer "
+                                                 "copy you. Your guardian access doesn't end at 18."], notes
     run_db(check)
 
 
