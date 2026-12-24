@@ -144,7 +144,7 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
   const noteHorse = ids.length === 1 ? ids[0] : null;  // the staff-note link needs one horse
   const textField = (label, value, setValue) => <div className="mt-3"><label className="block text-sm">{label}<textarea className="block w-full rounded-lg border p-2 mt-1" value={value} maxLength={1500} required disabled={frozen} onChange={event => setValue(event.target.value)} /></label><OwnerReadsHint horseId={noteHorse} /></div>;
   return <form onSubmit={save} className="mt-3 border rounded-xl p-4" aria-label={isException ? "Record turnout exception" : "Record actual turnout move"}>
-    <h3 className="font-medium">{isException ? "Record what happened" : "Confirm the actual move"}</h3>
+    <h3 className="font-medium">{isException ? "Record What Happened" : "Confirm Turnout Move"}</h3>
     {recoveryOnly && <p role="status" className="text-sm mt-2">Review your retained input for this exact occurrence. Private restoration does not record a move or change the plan.</p>}
     <p className="text-sm mt-1">This record applies to this occurrence. Standing turnout instructions stay in place.</p>
     {!isException && <>

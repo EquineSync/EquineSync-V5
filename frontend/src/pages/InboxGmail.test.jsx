@@ -412,15 +412,15 @@ test.each(["receipt_review_required", "receipt_budget_exhausted"])("a newly impo
     throw new Error("Unexpected downstream call");
   });
   fireEvent.click(await screen.findByRole("button", { name: "Import invoice.pdf (Invoice 1)" }));
-  fireEvent.click(await screen.findByText("Review receipt destination"));
+  fireEvent.click(await screen.findByText("Review Receipt Destination"));
   expect(await screen.findByText(/identical content/)).toBeVisible();
   expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Confirm receipt destination" }));
+  fireEvent.click(screen.getByRole("button", { name: "Confirm Receipt Destination" }));
   expect(await screen.findByRole("button", { name: /Create AI draft/ })).toBeEnabled();
   expect(api.post.mock.calls.map(([url]) => url)).toEqual(["/inbox/gmail/search", "/inbox/gmail/import", path + "/confirm"]);
   api.post.mockRejectedValueOnce({ response: { data: { detail: { code: errorCode } } } });
   fireEvent.click(screen.getByRole("button", { name: /Create AI draft/ }));
-  expect(await screen.findByText("Review receipt destination")).toBeVisible();
+  expect(await screen.findByText("Review Receipt Destination")).toBeVisible();
   expect(api.post).toHaveBeenLastCalledWith("/ai/draft-jobs", expect.objectContaining({ receipt_review_version: choice.version }));
   expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
 });
@@ -477,8 +477,8 @@ test.each([
     fireEvent.click(screen.getByRole("button", { name: "Search Gmail" }));
     fireEvent.click(await screen.findByRole("button", { name: /Create AI draft/ }));
     if (version) {
-      fireEvent.click(await screen.findByText("Review receipt destination"));
-      fireEvent.click(await screen.findByText("Confirm receipt destination"));
+      fireEvent.click(await screen.findByText("Review Receipt Destination"));
+      fireEvent.click(await screen.findByText("Confirm Receipt Destination"));
       fireEvent.click(await screen.findByRole("button", { name: /Create AI draft/ }));
     }
     return page;

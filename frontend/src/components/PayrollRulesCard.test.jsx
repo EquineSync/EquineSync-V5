@@ -27,7 +27,7 @@ test("management saves rounding, paid breaks and a weekly overtime threshold", a
   fireEvent.change(screen.getByLabelText("Breaks"), { target: { value: "paid" } });
   fireEvent.change(screen.getByLabelText("Rounding"), { target: { value: "15" } });
   fireEvent.change(screen.getByLabelText("Overtime after (hours a week)"), { target: { value: "40" } });
-  fireEvent.click(screen.getByText("Save pay rules"));
+  fireEvent.click(screen.getByText("Save Pay Rules"));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/payroll-rules", { version: 2, breaks: "paid", rounding_minutes: 15,
     overtime_weekly_hours: 40, workweek_starts: "monday", effective_from: "2026-11-02" }));
 });
@@ -40,8 +40,8 @@ test("shows regular and overtime hours per person per week", async () => {
       entries_open: 1, entries_needing_review: 0 }], entries_unattributed: 0, basis_note: "Computed under this barn's pay settings." } });
   render(<PayrollRulesCard />);
   expect(await screen.findByLabelText("Breaks")).toBeDisabled();
-  expect(screen.queryByText("Save pay rules")).toBeNull();
-  fireEvent.click(screen.getByText("Compute hours"));
+  expect(screen.queryByText("Save Pay Rules")).toBeNull();
+  fireEvent.click(screen.getByText("Compute Hours"));
   expect(await screen.findByTestId("payroll-week-g1-2026-10-05")).toHaveTextContent("40.00");
   expect(screen.getByTestId("payroll-week-g1-2026-10-05")).toHaveTextContent("1.25");
   expect(screen.getByTestId("payroll-week-g1-2026-10-05")).toHaveTextContent("1 open, 0 need review");
@@ -52,7 +52,7 @@ test("shows regular and overtime hours per person per week", async () => {
 test("saving needs the date the rules apply from", async () => {
   api.get.mockImplementation(caps());
   render(<PayrollRulesCard />);
-  fireEvent.click(await screen.findByText("Save pay rules"));
+  fireEvent.click(await screen.findByText("Save Pay Rules"));
   expect(api.put).not.toHaveBeenCalled();
 });
 
@@ -72,7 +72,7 @@ test("changing the date keeps edits, and a refused save keeps the form", async (
   fireEvent.change(screen.getByLabelText("Rounding"), { target: { value: "15" } });
   fireEvent.change(screen.getByLabelText("From (start of a workweek)"), { target: { value: "2026-11-09" } });
   expect(screen.getByLabelText("Rounding")).toHaveValue("15");
-  fireEvent.click(screen.getByText("Save pay rules"));
+  fireEvent.click(screen.getByText("Save Pay Rules"));
   await waitFor(() => expect(api.put).toHaveBeenCalled());
   expect(screen.getByLabelText("Rounding")).toHaveValue("15");
   expect(screen.getByLabelText("From (start of a workweek)")).toHaveValue("2026-11-09");

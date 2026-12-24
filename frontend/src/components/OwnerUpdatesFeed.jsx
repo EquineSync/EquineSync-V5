@@ -3,6 +3,7 @@ import { api, fmtDate } from "../lib/api";
 import { Card } from "./Primitives";
 import { Megaphone } from "lucide-react";
 import { Logo } from "./Logo";
+import { useLook } from "../lib/looks";
 
 /**
  * Phase 7C-1 — owner-facing "Updates from your barn" feed.
@@ -33,6 +34,7 @@ const groupByDay = (items) => {
 };
 
 export default function OwnerUpdatesFeed({ horses = [] }) {
+  const look = useLook();
   const [items, setItems] = useState(null);
 
   useEffect(() => {
@@ -66,7 +68,7 @@ export default function OwnerUpdatesFeed({ horses = [] }) {
 
       {items !== null && items.length === 0 && (
         <div className="py-10 text-center" data-testid="owner-updates-empty">
-          <div className="opacity-60 flex justify-center mb-2"><Logo variant="icon" size={80} /></div>
+          <div className="opacity-60 flex justify-center mb-2"><Logo variant="icon" size={80} circuits={look} /></div>
           <div className="text-[15px] text-equine-ink">No new updates from the barn just yet.</div>
           <div className="text-sm text-equine-inkMuted mt-1">
             When your team shares a note about your horse, it will appear here.

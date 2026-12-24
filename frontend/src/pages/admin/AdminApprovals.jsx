@@ -88,11 +88,11 @@ export default function AdminApprovals() {
   return (
     <div className="max-w-6xl mx-auto" data-testid="admin-approvals-page">
       <div className="mb-6">
-        <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           Admin Portal · Approvals
         </div>
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Pending approvals</h1>
-        <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
+        <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
           Marketplace signups waiting for platform-admin review. All
           decisions are audit-logged with the actor, target, before/after
           status, and whether a reviewer note was provided.
@@ -100,7 +100,7 @@ export default function AdminApprovals() {
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-approvals-error">
           {err}
         </div>
@@ -113,15 +113,15 @@ export default function AdminApprovals() {
           </div>
         )}
         {!loading && items && items.length === 0 && (
-          <div className="p-10 text-center text-[13px] text-equinesync-graphite/55" data-testid="admin-approvals-empty">
+          <div className="p-10 text-center text-[14px] text-equinesync-graphite/70" data-testid="admin-approvals-empty">
             Inbox zero — no users currently awaiting review.
           </div>
         )}
         {items && items.length > 0 && (
           <AdminTableScroll label="Approvals table">
-          <table className="w-full text-[13px]" data-testid="admin-approvals-table">
+          <table className="w-full text-[14px]" data-testid="admin-approvals-table">
             <thead className="bg-equinesync-frost border-b border-equinesync-graphite/10">
-              <tr className="text-left text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">
+              <tr className="text-left text-[14px] tracking-[0.18em] uppercase text-equinesync-graphite/70">
                 <th className="px-4 py-3 font-medium">Applicant</th>
                 <th className="px-4 py-3 font-medium">Role</th>
                 <th className="px-4 py-3 font-medium hidden md:table-cell">Signed up</th>
@@ -139,11 +139,11 @@ export default function AdminApprovals() {
                   <td className="px-4 py-3">
                     <AdminRowOpen record={u.id} onOpen={() => setOpenUserId(u.id)}>
                       <span className="block text-equinesync-graphite font-medium">{u.full_name || "—"}</span>{" "}
-                      <span className="block text-equinesync-graphite/55 text-[11.5px]">{u.email}</span>
+                      <span className="block text-equinesync-graphite/70 text-[14px]">{u.email}</span>
                     </AdminRowOpen>
                   </td>
                   <td className="px-4 py-3 text-equinesync-graphite/75">{u.role || "—"}</td>
-                  <td className="px-4 py-3 text-equinesync-graphite/65 hidden md:table-cell">
+                  <td className="px-4 py-3 text-equinesync-graphite/70 hidden md:table-cell">
                     {formatTs(u.created_at)}
                   </td>
                   <td className="px-4 py-3">

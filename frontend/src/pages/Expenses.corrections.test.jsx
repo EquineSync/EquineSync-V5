@@ -62,7 +62,7 @@ test("a correction sends only what changed, the reason and the version it was op
   expect(api.patch.mock.calls[0][1]).toEqual({ data: { amount: 30 }, reason: "Receipt says 30", seen_updated_at: SEEN });   // a number, as Add stores it
   expect(toast.success).toHaveBeenCalledWith("Correction saved");
   await waitFor(() => expect(screen.queryByTestId("expense-correct-sheet")).not.toBeInTheDocument());
-  expect(api.get).toHaveBeenCalledTimes(2);              // the list reloads to show the correction and "Not reviewed yet"
+  expect(api.get).toHaveBeenCalledTimes(2);              // the list reloads to show the correction and "Not Reviewed Yet"
 });
 
 test.each(["25", "25.00", " 25 "])("an amount typed as the stored number (%p) is no change", async (typed) => {

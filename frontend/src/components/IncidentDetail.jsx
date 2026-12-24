@@ -143,6 +143,14 @@ export default function IncidentDetail({ incidentId, onChanged }) {
               {s.note && <div className="text-equine-inkMuted">{s.note}</div>}
             </div>
           ))}
+        {/* FF-41-R003 PR 2: who on the owner side was told, and when (told, never whether they read it). */}
+        {Array.isArray(data.owners_told) && <div className="mt-3 text-sm" data-testid="incident-owners-told">
+          <div className="label-eyebrow mb-1">Owners told</div>
+          {data.owners_told.length === 0 ? <div className="text-equine-inkMuted">No owner has been told.</div>
+            : data.owners_told.map((t) => <div key={`${t.why}-${t.user_id}`} className="py-1 hairline">
+              {t.name || "An owner"}, told {when(t.told_at)}{" "}
+              {t.why === "escalated" ? "when it was escalated to the owner" : "when it was reported"}</div>)}
+        </div>}
         {!resolved && canEscalate && (
           <div className="mt-2 space-y-2">
             <select disabled={editor.busy || editor.pending || editor.locked} value={level} onChange={(e) => setLevel(e.target.value)} data-testid="incident-escalate-level" className={input}>
@@ -157,6 +165,9 @@ export default function IncidentDetail({ incidentId, onChanged }) {
         ) : canResolve && (
           <div className="mt-3 space-y-2">
             <input disabled={editor.busy || editor.pending || editor.locked} value={resolution} onChange={(e) => setResolution(e.target.value)} placeholder="How it was resolved" data-testid="incident-resolve-text" className={input} />
+            {/* FF-41-R003 PR 1: the owner side reads the resolution (backend/core/incident_reading.py). */}
+            {data.horse_id && <p className="text-sm text-equine-inkMuted" data-testid="incident-resolve-owner-note">
+              This horse's owner can read this.</p>}
             <button type="button" disabled={!resolution.trim() || busy === "resolve" || editor.disabled} onClick={() => act("resolve", () => editor.execute("resolve", { resolution: resolution.trim() }), "Incident resolved")} data-testid="incident-resolve-submit" className="btn-secondary text-sm !py-2 w-full disabled:opacity-40">Mark resolved</button>
           </div>
         )}

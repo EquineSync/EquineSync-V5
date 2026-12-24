@@ -151,7 +151,7 @@ test("a change sends only what changed, with the version read", async () => {
   const item = await screen.findByTestId("lesson-opening-lop_1");
   await userEvent.click(within(item).getByRole("button", { name: "Change" }));
   const form = within(item).getByRole("form", { name: "Change opening lop_1" });
-  const save = within(form).getByRole("button", { name: "Save changes" });
+  const save = within(form).getByRole("button", { name: "Save Changes" });
   expect(save).toBeDisabled(); // nothing changed yet: the server would refuse it
   fireEvent.change(within(form).getByLabelText("Stop offering a time this many hours before"), { target: { value: "48" } });
   fireEvent.change(within(form).getByLabelText("Last day (optional)"), { target: { value: "2027-03-30" } });
@@ -172,7 +172,7 @@ test("clearing the last day sends null, and the riders already named aren't rese
   await userEvent.click(within(item).getByRole("button", { name: "Change" }));
   const form = within(item).getByRole("form", { name: "Change opening lop_1" });
   fireEvent.change(within(form).getByLabelText("Last day (optional)"), { target: { value: "" } });
-  await userEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+  await userEvent.click(within(form).getByRole("button", { name: "Save Changes" }));
   await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1));
   expect(api.patch.mock.calls[0][1]).toEqual({ request_id: expect.any(String), version: 4, valid_to: null });
 });
@@ -245,7 +245,7 @@ test("after a change gets no clear answer it is frozen and resent the same; canc
   await userEvent.click(within(item).getByRole("button", { name: "Change" }));
   let form = within(item).getByRole("form", { name: "Change opening lop_1" });
   fireEvent.change(within(form).getByLabelText("Stop offering a time this many hours before"), { target: { value: "48" } });
-  await userEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+  await userEvent.click(within(form).getByRole("button", { name: "Save Changes" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Send it again");
   expect(within(form).getByLabelText("Stop offering a time this many hours before")).toBeDisabled();
   await userEvent.click(within(form).getByRole("button", { name: "Send again" }));
@@ -255,7 +255,7 @@ test("after a change gets no clear answer it is frozen and resent the same; canc
   await userEvent.click(within(item).getByRole("button", { name: "Change" }));
   form = within(item).getByRole("form", { name: "Change opening lop_1" });
   fireEvent.change(within(form).getByLabelText("Stop offering a time this many hours before"), { target: { value: "72" } });
-  await userEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+  await userEvent.click(within(form).getByRole("button", { name: "Save Changes" }));
   await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(3));
   expect(api.patch.mock.calls[2][1]).toMatchObject({ version: 4, notice_hours: 72 });
   expect(api.patch.mock.calls[2][1].request_id).not.toBe(api.patch.mock.calls[0][1].request_id);
@@ -274,8 +274,8 @@ test("a form opened before someone else's change keeps the version it read and s
   expect(await within(item).findByText("This opening has changed since you opened it. Cancel and open it again.")).toBeInTheDocument();
   const form = within(item).getByRole("form", { name: "Change opening lop_1" });
   fireEvent.change(within(form).getByLabelText("Offer each time up to this many days ahead"), { target: { value: "21" } });
-  await waitFor(() => expect(within(form).getByRole("button", { name: "Save changes" })).toBeEnabled());
-  await userEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+  await waitFor(() => expect(within(form).getByRole("button", { name: "Save Changes" })).toBeEnabled());
+  await userEvent.click(within(form).getByRole("button", { name: "Save Changes" }));
   await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1));
   expect(api.patch.mock.calls[0][1]).toEqual({ request_id: expect.any(String), version: 4, horizon_days: 21 });
 });
@@ -313,7 +313,7 @@ test("Cancel waits while a change is being sent", async () => {
   await userEvent.click(within(item).getByRole("button", { name: "Change" }));
   const form = within(item).getByRole("form", { name: "Change opening lop_1" });
   fireEvent.change(within(form).getByLabelText("Stop offering a time this many hours before"), { target: { value: "48" } });
-  await userEvent.click(within(form).getByRole("button", { name: "Save changes" }));
+  await userEvent.click(within(form).getByRole("button", { name: "Save Changes" }));
   expect(within(form).getByRole("button", { name: "Cancel" })).toBeDisabled();
   answer({ data: {} });
   expect(await screen.findByRole("status")).toHaveTextContent("Saved.");
@@ -327,7 +327,7 @@ test("named riders in another order are no change", async () => {
   const form = within(item).getByRole("form", { name: "Change opening lop_1" });
   await userEvent.click(within(form).getByLabelText("Ada"));
   await userEvent.click(within(form).getByLabelText("Ada")); // now listed after Ben
-  expect(within(form).getByRole("button", { name: "Save changes" })).toBeDisabled();
+  expect(within(form).getByRole("button", { name: "Save Changes" })).toBeDisabled();
 });
 
 test("a day off already listed can't be added again", async () => {
