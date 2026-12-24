@@ -283,6 +283,45 @@ def test_member_sharing_reads_and_changes_for_the_adult_rider_through_the_kept_l
     assert world.horses.find_one({"id": "h_g18"})["member_sharing"]["care"] is False
 
 
+# --- until the rider takes over the billing (the lead on #2233, 8028332064) ------------------------------------------
+
+TAKEN_OVER = {"id": "br-rider", "barn_id": BARN, "status": "active", "payer_user_id": "rider_g18",
+              "student_profile_id": "sp_g18", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01"}
+
+
+def test_once_the_rider_takes_over_the_billing_the_parent_no_longer_counts(client, world, lists_on):
+    """rider_billing.guardian_stops: the rider has accepted paying for themselves and the parent pays nothing."""
+    world.billing_responsibilities.insert_one(dict(TAKEN_OVER))
+
+    async def check(m):
+        comet = await _horse(m, "h_g18")
+        assert await cii.owner_side_basis(m, PARENT, comet, BARN) is None
+        assert await grants.may_write_as_owner(m, PARENT, comet) is False
+        assert await grants.owner_standing(m, PARENT, comet) == (False, False)
+        assert await cii.guardian_horse_ids(m, PARENT, BARN) == ["h_kid18"]
+        assert await owner_update_readers.guardian_minors(m, PARENT) == {"kid_g18": "kid_g18"}
+        assert await grants.may_write_as_owner(m, RIDER, comet) is True          # the rider acts for themselves
+        pip = await _horse(m, "h_kid18")
+        assert await cii.owner_side_basis(m, PARENT, pip, BARN) == cii.OWNER_SIDE_GUARDIAN   # a minor: unchanged
+    _motor(world, check)
+    assert client.get(TACK, params=FOR_RIDER, headers=h("parent_g18")).status_code == 403
+    assert client.get(f"{TACK}/capabilities", headers=h("parent_g18")).json()["managed_minors"] == [
+        {"user_id": "kid_g18", "name": "kid_g18"}]
+
+
+def test_a_parent_who_still_pays_part_still_counts(client, world, lists_on):
+    world.billing_responsibilities.insert_many([dict(TAKEN_OVER),
+                                                {**TAKEN_OVER, "id": "br-parent", "payer_user_id": "parent_g18"}])
+
+    async def check(m):
+        comet = await _horse(m, "h_g18")
+        assert await cii.owner_side_basis(m, PARENT, comet, BARN) == cii.OWNER_SIDE_GUARDIAN
+        assert await grants.may_write_as_owner(m, PARENT, comet) is True
+        assert await owner_update_readers.guardian_minors(m, PARENT) == {"kid_g18": "kid_g18", "rider_g18": "rider_g18"}
+    _motor(world, check)
+    assert client.get(TACK, params=FOR_RIDER, headers=h("parent_g18")).status_code == 200
+
+
 # --- owner updates ---------------------------------------------------------------------------------------------------
 
 def test_owner_updates_still_reach_the_parent_for_the_adult_rider(world):
