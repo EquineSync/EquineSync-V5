@@ -16,7 +16,8 @@ to a staff note (T5) never reaches the owner side and leaves no placeholder (fou
 or skip's reason is kept on the completion, where neither the release nor the barn's review reads it, so it is staff
 only. A task on several horses has one note for all of them, so an owner who may not read every one of them
 (core.task_event_scope.in_part) is told that there is a note, never what it says; the task's title and a feed's line
-of supplements are held from them too, and the medicine, dose and route are shown. Barn staff read every note and
+of supplements are held from them too, and so are the medicine, dose, unit and route, which were typed once for all
+of them and can name another horse's treatment: the row reads "Medication". Barn staff read every note and
 reason. The medication and dose come from the task as it stood when the dose was recorded (the event's snapshot), for
 every outcome: the founder asked for them (the timeline names only given doses).
 
@@ -253,9 +254,11 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, reader: Opt
                         "with_feed": meal.lower() if meal else None})
         else:
             row["kind"] = "medication"
-            for key, name in DOSE_KEYS:
-                row[name] = _fact(payload.get(key))
-            if row["medication"] is None and not in_part:
+            for key, name in DOSE_KEYS:   # typed once for every horse on a shared task, so held there, as a feed's
+                row[name] = None if in_part else _fact(payload.get(key))
+            if in_part:
+                row["medication"] = "Medication"
+            elif row["medication"] is None:
                 row["medication"] = _text((event.get("payload_snapshot") or {}).get("title"))
         row["outcome"] = completion.get("outcome")
         if row["kind"] == "medication":

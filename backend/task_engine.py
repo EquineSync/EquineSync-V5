@@ -1840,8 +1840,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         may = await scope.may_read(db, user["id"], barn_id, items, horse_field="subject_horse_ids",
                                    own=await barn_scope.own_horse_ids(db, user, barn_id))
         # Ordered after the owner's view, so a time typed on an event owners never saw does not reach them (T4).
-        views = [owner_timeline_view(e, show_notes=notes and wide,
-                                     in_part=scope.in_part(e, may, horse_field="subject_horse_ids")) for e in items]
+        views = []
+        for e in items:
+            part = scope.in_part(e, may, horse_field="subject_horse_ids")
+            seen = owner_timeline_view(e, show_notes=notes and wide, in_part=part)
+            if part:   # the other family's horses go unnamed, by id too (core/task_event_scope)
+                seen["subject_horse_ids"] = scope.readable_ids(e, may, horse_field="subject_horse_ids")
+            views.append(seen)
         out = _page(timeline_order([*views, *joined]), span, cap, unread)
         out["barn_timezone"] = zone.key   # days and times read on the barn's clock, as the dates are filtered (C82)
         if wide and care_note_release.enabled():

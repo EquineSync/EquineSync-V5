@@ -180,8 +180,20 @@ async def may_read(db, user_id: Optional[str], barn_id: Optional[str], items: Li
 
 def in_part(item: Dict[str, Any], may: Set[str], *, horse_field: str) -> bool:
     """The item names a horse outside ``may``, so what was typed once for all of it (its title, a note, a reason) is
-    not this reader's: the text can be about the other horse, its owner or its vet."""
-    return not set(_ids(item.get(horse_field))) <= may
+    not this reader's: the text can be about the other horse, its owner or its vet. A list holding anything that is
+    not a horse id, or a horse field that is not a list, counts as naming another horse: the safe side."""
+    named = item.get(horse_field)
+    if named is None:
+        return False
+    if not isinstance(named, (list, tuple)) or any(not (isinstance(h, str) and h) for h in named):
+        return True
+    return not set(named) <= may
+
+
+def readable_ids(item: Dict[str, Any], may: Set[str], *, horse_field: str) -> List[str]:
+    """The item's horses this reader may read, in its order: the list an owner-side reader is given, so no other
+    family's horse is named to them, by id either."""
+    return [h for h in _ids(item.get(horse_field)) if h in may]
 
 
 async def strip_unreadable(db, user_id: str, barn_id: Optional[str], items: List[Dict[str, Any]], *,
