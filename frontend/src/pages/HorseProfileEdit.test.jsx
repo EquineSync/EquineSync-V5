@@ -254,3 +254,9 @@ test("Back goes to the owner page for the owner side, else to the horse page, wh
     unmount();
   }
 });
+
+test("the page reads Edit Profile, with the horse's name under it", async () => {
+  mount();
+  expect(await screen.findByRole("heading", { level: 1 })).toHaveTextContent(/^Edit Profile$/);
+  expect(screen.getByTestId("horse-profile-edit-name")).not.toBeEmptyDOMElement();
+});
