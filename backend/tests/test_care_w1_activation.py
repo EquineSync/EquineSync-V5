@@ -374,7 +374,7 @@ def test_the_owner_side_is_told_once_what_the_hay_is_and_what_it_was(_require_mo
         assert notice["summary"] == (
             f"Juniper's morning hay: before, no hay instruction. Now 2 lb Timothy at 7:00 AM, {first:%b} {first.day} to "
             f"{last:%b} {last.day}. Set by Lee Lead on {now:%b} {now.day}.")
-        assert notice["link"] == "/owner/horses/horse-1" and notice["category"] == "care"
+        assert (notice["link"], notice["link_label"], notice["category"]) == ("/owner/horses/horse-1", "Open Juniper", "care")
         [row] = (await call(LEAD, "GET", f"/api/care/w1/horses/{HORSE}/instructions")).json()["meals"]
         assert next(iter(row["current"] and [row["current"]] or row["scheduled"]))["owner_side"]["state"] == "told"
     _run(scenario)

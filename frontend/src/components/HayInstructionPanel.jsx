@@ -15,7 +15,7 @@ const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg
 const savedVersion = (result) => typeof result?.version_id === "string" && Number.isInteger(result?.created);
 
 // Told only once every notice is written; never whether anyone read it (core/care_hay_notices).
-const OWNER_SIDE = { told: "Owner side told", owed: "Owner side not told yet" };
+const OWNER_SIDE = { told: "The horse's owners have been told", owed: "The horse's owners have not been told yet" };
 const versionLine = (v, zone) => `${v.hay} at ${clockText(v.local_time)}, ${instructionDay(v.effective_from, v.zone || zone)} to ${instructionDay(v.effective_until, v.zone || zone, { last: true })}`
   + (v.set_by?.name ? `. Set by ${v.set_by.name}` : "")
   + (v.owner_side?.state === "told" && !v.owner_side.people ? "" : OWNER_SIDE[v.owner_side?.state] ? `. ${OWNER_SIDE[v.owner_side.state]}` : "");
@@ -105,7 +105,7 @@ function HayInstructionForm({ horseId, mealId, zone, zoneChosen, onClose, onSave
       {review && !review.problems.length && review.instruction && <section aria-label="Review" className="space-y-1" data-testid="hay-review">
         <p className="text-equine-ivory">{review.instruction.hay} at {clockText(review.instruction.local_time)}, {review.feedings.length} {review.feedings.length === 1 ? "feeding" : "feedings"}:</p>
         <ul className="list-disc pl-5">{review.feedings.map((f) => <li key={f.scheduled_at}>{instructionDay(f.scheduled_at, zone)}</li>)}</ul>
-        <p className="text-equine-inkMuted">Each feeding can be recorded from {review.instruction.window_minutes_before} minutes before to {review.instruction.window_minutes_after} minutes after its time. Saving it sends a notice to the horse's owner side, and this page shows once they have been told.</p>
+        <p className="text-equine-inkMuted">Each feeding can be recorded from {review.instruction.window_minutes_before} minutes before to {review.instruction.window_minutes_after} minutes after its time. Saving it sends a notice to the horse's owners, and this page shows once they have been told.</p>
         {!review.can_start && review.reason && <p role="status">{review.reason.message}</p>}
       </section>}
       <div className="flex flex-wrap gap-2">

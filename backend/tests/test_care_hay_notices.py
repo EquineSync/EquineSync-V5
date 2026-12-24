@@ -14,14 +14,13 @@ if str(BACKEND) not in sys.path:
 from core import care_hay_notices as notices  # noqa: E402
 from core import care_item_instructions as ci  # noqa: E402
 from core import minor_communication  # noqa: E402
-from core import turnout_approvals  # noqa: E402
 from tests.test_care_hay_view import BARN, LEAD, _at, _fake, _instruction, _read  # noqa: E402
 
 VERSION = "bind-1-v1"
 
 
 class _Rows:
-    """The owner records read with ``async for``, as core/turnout_approvals reads them; the shared fake's cursor cannot."""
+    """Owner records read with ``async for``, as core/turnout_approvals reads them; the shared fake's cursor can't."""
     def __init__(self, rows):
         self.rows = list(rows)
 
@@ -51,11 +50,12 @@ def _setup(monkeypatch, *, owners=("owner-1",), minors=None, speaks=None, fail=(
 
     async def notify(db_, user_ids, **notice):
         written = [u for u in user_ids if u not in fail]
-        sent.extend((u, notice["event_id"], notice["link"], notice["title"], notice["summary"]) for u in written)
+        sent.extend((u, notice["event_id"], (notice["link"], notice["link_label"]), notice["title"], notice["summary"])
+                    for u in written)
         return written
     monkeypatch.setattr(minor_communication, "resolve_minor_recipients", resolve)
     monkeypatch.setattr(ci, "speaks_for_horse", speaks_for)
-    monkeypatch.setattr(turnout_approvals, "_notify", notify)
+    monkeypatch.setattr(notices, "_notify", notify)
     return db, sent
 
 
@@ -70,7 +70,9 @@ def test_each_reader_is_told_once_what_it_is_and_was_who_set_it_and_when(monkeyp
     row = _owe(db)
     assert row["state"] == "written" and row["told"] == ["owner-1", "trainer-owner"]
     links = {who: link for who, _v, link, _t, _s in sent}
-    assert links == {"owner-1": "/owner/horses/horse-1", "trainer-owner": "/horses/horse-1?tab=feed"}
+    # The owner's own horse page shows no feed yet, so its label names the horse and promises no feed view.
+    assert links == {"owner-1": ("/owner/horses/horse-1", "Open Comet"),
+                     "trainer-owner": ("/horses/horse-1?tab=feed", "Open Feed")}
     (_, version, _, title, summary) = sent[0]
     assert (version, title) == (VERSION, "Hay Instruction Set")
     assert summary == ("Comet's morning hay: before, no hay instruction. Now 3.5 lb Orchard at 6:30 AM, Dec 22 to "
@@ -93,7 +95,7 @@ def test_a_notice_not_written_stays_owed_and_the_next_read_writes_it(monkeypatch
     assert row["state"] == "owed" and row["told"] == ["owner-1"]
     told = _read(db)["meals"][0]["scheduled"][0]["owner_side"]
     assert told["state"] == "owed"   # the screen never says "told" before every notice is written
-    monkeypatch.setattr(turnout_approvals, "_notify", _writes_all(sent))
+    monkeypatch.setattr(notices, "_notify", _writes_all(sent))
     assert _read(db)["meals"][0]["scheduled"][0]["owner_side"] == {
         "state": "told", "people": 2, "at": db[notices.OWED].rows[0]["written_at"]}
     assert [who for who, *_ in sent] == ["owner-1", "owner-2"]   # the one told before is not told again
@@ -101,7 +103,8 @@ def test_a_notice_not_written_stays_owed_and_the_next_read_writes_it(monkeypatch
 
 def _writes_all(sent):
     async def notify(db_, user_ids, **notice):
-        sent.extend((u, notice["event_id"], notice["link"], notice["title"], notice["summary"]) for u in user_ids)
+        sent.extend((u, notice["event_id"], (notice["link"], notice["link_label"]), notice["title"], notice["summary"])
+                    for u in user_ids)
         return list(user_ids)
     return notify
 

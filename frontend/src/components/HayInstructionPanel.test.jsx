@@ -72,8 +72,8 @@ test("what is in force, what comes next and what came before, each with who set 
 });
 
 test.each([
-  [{ state: "told", people: 2 }, "Set by Manager One. Owner side told"],
-  [{ state: "owed", people: 1 }, "Set by Manager One. Owner side not told yet"],
+  [{ state: "told", people: 2 }, "Set by Manager One. The horse's owners have been told"],
+  [{ state: "owed", people: 1 }, "Set by Manager One. The horse's owners have not been told yet"],
   [{ state: "told", people: 0 }, "Set by Manager One"],
   [null, "Set by Manager One"],
 ])("the owner side is said to be told only once every notice is written: %j", (ownerSide, ending) => {
@@ -110,7 +110,7 @@ test("the review lists each feeding, then the save sends the command it re-check
     params: { start: "2026-12-22", end: "2026-12-23", time: "07:00", before: "30", after: "120" } }));
   expect(review).toHaveTextContent("2 lb Timothy at 7:00 AM, 2 feedings:");
   expect(within(review).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Tue, Dec 22", "Wed, Dec 23"]);
-  expect(review).toHaveTextContent("Saving it sends a notice to the horse's owner side, and this page shows once they have been told.");
+  expect(review).toHaveTextContent("Saving it sends a notice to the horse's owners, and this page shows once they have been told.");
   fireEvent.click(screen.getByTestId("hay-save"));
   await waitFor(() => expect(editor.execute).toHaveBeenCalledWith("assign", { as_of: "later" }));
   expect(editor.execute).toHaveBeenCalledTimes(1);

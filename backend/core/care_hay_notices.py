@@ -32,15 +32,39 @@ async def readers(db, barn_id: str, horse: Mapping[str, Any], actor_id: Optional
     return out
 
 
-async def _by_page(db, people: List[str], horse_id: str) -> Dict[str, List[str]]:
-    """Each reader's link: the horse's Feed tab for someone who opens the horse pages, else their own horse page."""
+async def _by_page(db, people: List[str], horse: Mapping[str, Any]) -> Dict[tuple, List[str]]:
+    """Each reader's (link, label): the horse's Feed tab for someone who works at the barn, else the owner's own horse
+    page, whose label names the horse and promises no feed view (it shows none yet)."""
     roles = {u["id"]: u.get("role") for u in await db.users.find(
         {"id": {"$in": people}}, {"_id": 0, "id": 1, "role": 1}).to_list(None)} if people else {}
-    pages: Dict[str, List[str]] = {}
+    pages: Dict[tuple, List[str]] = {}
     for uid in people:
-        page = f"/horses/{horse_id}?tab=feed" if roles.get(uid) in STAFF_ROLES else f"/owner/horses/{horse_id}"
+        page = ((f"/horses/{horse['id']}?tab=feed", "Open Feed") if roles.get(uid) in STAFF_ROLES
+                else (f"/owner/horses/{horse['id']}", f"Open {horse.get('name') or 'Horse'}"[:40]))
         pages.setdefault(page, []).append(uid)
     return pages
+
+
+async def _notify(db, user_ids: List[str], *, barn_id: str, event_id: str, title: str, summary: str, link: str,
+                  link_label: str) -> List[str]:
+    """Each person's notice, once (its id is the version's and the person's), through the one in-app notice writer, so a
+    minor's guardians get it as any notice. Returns those whose notice is written; a failure is left owed, not
+    raised."""
+    from core import in_app_notices
+
+    written: List[str] = []
+    stamp = w1.stamp(datetime.now(timezone.utc))
+    for uid in user_ids:
+        nid = f"{EVENT_TYPE}:{event_id}:{uid}"
+        try:
+            await in_app_notices.update_one(db, {"_id": nid}, {"$setOnInsert": {
+                "id": nid, "user_id": uid, "event_id": event_id, "event_type": EVENT_TYPE, "category": "care",
+                "barn_id": barn_id, "title": title, "summary": summary[:200], "link": link, "link_label": link_label,
+                "occurred_at": stamp, "read_at": None, "created_at": stamp}}, upsert=True)
+            written.append(uid)
+        except Exception:
+            pass
+    return written
 
 
 async def owe(db, *, barn_id: str, version_id: str, horse_id: str, actor: Mapping[str, Any]) -> None:
@@ -73,8 +97,6 @@ def _summary(horse, version, says, actor_name, at) -> str:
 
 async def settle(db, *, barn_id: str, version_id: str) -> Optional[Dict[str, Any]]:
     """Write what this version still owes. Returns the owed row as it now stands, or None when it owes nothing."""
-    from core.turnout_approvals import _notify
-
     row = await db[OWED].find_one({"_id": version_id, "barn_id": barn_id})
     if not row or row.get("state") == "written":
         return row
@@ -82,11 +104,12 @@ async def settle(db, *, barn_id: str, version_id: str) -> Optional[Dict[str, Any
     says = w1.version_says(version, (version or {}).get(w1.MARKER))
     horse = await db.horses.find_one({"id": row["horse_id"], "barn_id": barn_id}, {"_id": 0})
     people = await readers(db, barn_id, horse, row.get("actor_id")) if horse else []
-    summary = _summary(horse or {}, version, says, row.get("actor_name"), version.get("created_at") or row["created_at"])
+    summary = _summary(horse or {}, version, says, row.get("actor_name"),
+                       version.get("created_at") or row["created_at"])
     written = set(row.get("told") or [])
-    for link, group in (await _by_page(db, [p for p in people if p not in written], row["horse_id"])).items():
-        written.update(await _notify(db, group, barn_id=barn_id, event_id=version_id, event_type=EVENT_TYPE,
-                                     category="care", link=link, title="Hay Instruction Set", summary=summary))
+    for (link, label), group in (await _by_page(db, [p for p in people if p not in written], horse or {})).items():
+        written.update(await _notify(db, group, barn_id=barn_id, event_id=version_id, link=link, link_label=label,
+                                     title="Hay Instruction Set", summary=summary))
     done = set(people) <= written
     update = {"told": sorted(written & set(people)), "state": "written" if done else "owed",
               **({"written_at": w1.stamp(datetime.now(timezone.utc))} if done else {})}
@@ -108,6 +131,8 @@ async def told(db, *, barn_id: str, version_ids: List[str]) -> Dict[str, Dict[st
     """Per version: whether its owner-side notice is written ("told"), still owed ("owed"), or not kept (absent: a
     version saved before notices were kept). How many were told, never whether they read it."""
     rows = await db[OWED].find({"barn_id": barn_id, "id": {"$in": version_ids}},
-                               {"_id": 0, "id": 1, "state": 1, "told": 1, "written_at": 1}).to_list(None) if version_ids else []
+                               {"_id": 0, "id": 1, "state": 1, "told": 1, "written_at": 1}).to_list(None)
+    if not version_ids:
+        rows = []
     return {r["id"]: {"state": "told" if r.get("state") == "written" else "owed", "people": len(r.get("told") or []),
                       "at": r.get("written_at")} for r in rows}
