@@ -11,12 +11,14 @@ Provider:
   PUT  /service-provider/directory/listing/draft      write the draft: fields with per-field public flags
   POST /service-provider/directory/listing/submit     send the draft for review
   POST /service-provider/directory/listing/withdraw   leave search at once (revocable opt-in)
+  POST /service-provider/directory/listing/appeal     the one written appeal of the restriction in force
 
 Signed-in users:
   GET  /directory/providers                           search: category, state; one explained ordering
   POST /directory/providers/{listing_id}/reviews      leave a review (held until an admin publishes it)
   GET  /directory/providers/{listing_id}/reviews      a shown listing's published reviews (no name, no horse)
   GET  /directory/reviews/mine
+  POST /directory/reviews/{review_id}/appeal          the one written appeal of a review that wasn't published
 
 Platform reviewers (super_admin, platform_admin, support_admin; privileged session):
   GET  /admin/provider-directory/queue
@@ -24,6 +26,8 @@ Platform reviewers (super_admin, platform_admin, support_admin; privileged sessi
   POST /admin/provider-directory/listings/{listing_id}/restrict   reason and notice
   POST /admin/provider-directory/listings/{listing_id}/lift
   GET  /admin/provider-directory/listings/{listing_id}/reviews
+  POST /admin/provider-directory/reviews/{review_id}/decision     publish or reject a held review, with a reason
+  POST /admin/provider-directory/appeals/{appeal_id}/decision     uphold or overturn an appeal, with a reason
 """
 from __future__ import annotations
 
@@ -52,6 +56,15 @@ class RestrictIn(BaseModel):
 
 
 class LiftIn(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=1000)
+
+
+class AppealIn(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2000)
+
+
+class AppealDecisionIn(BaseModel):
+    outcome: str = Field(..., max_length=20)
     reason: str = Field(..., min_length=1, max_length=1000)
 
 
@@ -108,6 +121,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("withdrawn", user, request, "provider_listing", out["listing"]["id"])
         return out
 
+    @router.post("/service-provider/directory/listing/appeal", status_code=201, dependencies=gated)
+    async def appeal_restriction(body: AppealIn, request: Request, user=Depends(get_current_user)):
+        row = await pd.appeal_restriction(db, user, text=body.text)
+        await _audit("restriction_appealed", user, request, "provider_directory_appeal", row["id"])
+        return row
+
     @router.get("/directory/providers", dependencies=gated)
     async def search(category: Optional[str] = Query(None, max_length=20),
                      state: Optional[str] = Query(None, max_length=4),
@@ -129,12 +148,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def mine(user=Depends(get_current_user)):
         return {"items": await pd.my_reviews(db, user)}
 
+    @router.post("/directory/reviews/{review_id}/appeal", status_code=201, dependencies=reviews_gated)
+    async def appeal_review(review_id: str, body: AppealIn, request: Request, user=Depends(get_current_user)):
+        row = await pd.appeal_review(db, user, review_id, text=body.text)
+        await _audit("review_appealed", user, request, "provider_directory_appeal", row["id"], review_id=review_id)
+        return row
+
     @router.get("/admin/provider-directory/queue", dependencies=gated)
     async def review_queue(user=Depends(get_current_user)):
         _reviewer(user, step_up=False)
         out = {"items": await pd.queue(db)}
         if pd.reviews_enabled():   # FF-27-R005: held reviews come with the queue while reviews are switched on
             out["held_reviews"] = await pd.held_reviews(db, user)
+        out["appeals"] = await pd.waiting_appeals(db, user)   # FF-27-R011: review appeals only while reviews are on
         return out
 
     @router.post("/admin/provider-directory/versions/{version_id}/decision", dependencies=gated)
@@ -170,6 +196,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await pd.decide_review(db, user, review_id, decision=body.decision, reason=body.reason)
         await _audit(f"review_{row['status']}", user, request, "provider_listing_review", review_id,
                      listing_id=row.get("listing_id"))
+        return row
+
+    @router.post("/admin/provider-directory/appeals/{appeal_id}/decision", dependencies=gated)
+    async def appeal_decision(appeal_id: str, body: AppealDecisionIn, request: Request,
+                              user=Depends(get_current_user)):
+        _reviewer(user, step_up=True)
+        row = await pd.decide_appeal(db, user, appeal_id, outcome=body.outcome, reason=body.reason)
+        await _audit(f"appeal_{row['status']}", user, request, "provider_directory_appeal", appeal_id,
+                     listing_id=row.get("listing_id"), kind=row.get("kind"))
         return row
 
     return router

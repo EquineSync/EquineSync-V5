@@ -369,6 +369,7 @@ UNMATRIXED = frozenset({
     "POST /api/admin/provider-directory/listings/{listing_id}/restrict",
     "POST /api/admin/provider-directory/versions/{version_id}/decision",
     "POST /api/admin/provider-directory/reviews/{review_id}/decision",
+    "POST /api/admin/provider-directory/appeals/{appeal_id}/decision",
     "POST /api/admin/provider-dormancy/run", "POST /api/admin/provider-successions/run", "POST /api/admin/referrals/run",
     "GET /api/admin/retention/recovery/proposals", "POST /api/admin/retention/recovery/backups",
     "POST /api/admin/retention/recovery/proposals", "POST /api/admin/retention/recovery/proposals/{proposal_id}/revalidate",
@@ -392,7 +393,7 @@ def test_every_platform_route_the_app_serves_has_one_matrix_row_or_is_in_the_kno
     assert len(keys) == len(set(keys)), sorted({k for k in keys if keys.count(k) > 1})  # one row each
     served = {f"{m} {route.path}" for route in app.routes for m in (getattr(route, "methods", None) or ())
               if m not in ("HEAD", "OPTIONS") and _platform_route(route.path)}
-    assert len(UNMATRIXED) == 36
+    assert len(UNMATRIXED) == 37
     assert not (UNMATRIXED & set(rows)), sorted(UNMATRIXED & set(rows))  # a route with a row leaves the backlog
     assert UNMATRIXED <= served, sorted(UNMATRIXED - served)  # a route that's gone leaves it too
     without = served - set(rows) - UNMATRIXED

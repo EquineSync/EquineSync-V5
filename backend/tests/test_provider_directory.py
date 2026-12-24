@@ -388,7 +388,10 @@ def test_reviews_have_their_own_switch(client, isolated_app_database, enabled, s
     r = client.post("/api/admin/provider-directory/reviews/plr_any/decision", headers=h(ADMIN),
                     json={"decision": "publish", "reason": "x"})
     assert (r.status_code, r.json()["detail"]) == (404, "Not found")   # the switch's answer, not "Review not found."
-    assert "held_reviews" not in client.get("/api/admin/provider-directory/queue", headers=h(ADMIN)).json()
+    r = client.post("/api/directory/reviews/plr_any/appeal", headers=h(OWNER), json={"text": "Please look again"})
+    assert (r.status_code, r.json()["detail"]) == (404, "Not found")   # FF-27-R011: the review appeal waits on it too
+    queue = client.get("/api/admin/provider-directory/queue", headers=h(ADMIN)).json()
+    assert "held_reviews" not in queue and queue["appeals"] == []
 
 
 def test_paging_survives_a_pipe_and_breaks_ties_by_id(client, isolated_app_database, enabled, step_ups):
@@ -500,14 +503,16 @@ def test_the_admin_routes_are_named_outside_p01e_and_step_up_before_any_read():
                          ("POST", base + "/listings/{listing_id}/restrict"),
                          ("POST", base + "/listings/{listing_id}/lift"),
                          ("GET", base + "/listings/{listing_id}/reviews"),
-                         ("POST", base + "/reviews/{review_id}/decision")):
+                         ("POST", base + "/reviews/{review_id}/decision"),
+                         ("POST", base + "/appeals/{appeal_id}/decision")):
         assert audit_policy.classify(method, path) == "outside_p01e", (method, path)
     src = inspect.getsource(routes.build_router)
     helper = src[src.index("def _reviewer("):src.index("async def _audit(")]
     assert "privileged_session.enforce_step_up(user)" in helper
     for start, end in (("async def decision(", "async def restrict("), ("async def restrict(", "async def lift("),
                        ("async def lift(", "async def held_reviews("),
-                       ("async def review_decision(", "return router")):
+                       ("async def review_decision(", "async def appeal_decision("),
+                       ("async def appeal_decision(", "return router")):
         body = src[src.index(start):src.index(end)]
         assert body.index("_reviewer(user, step_up=True)") < body.index("await "), start
 

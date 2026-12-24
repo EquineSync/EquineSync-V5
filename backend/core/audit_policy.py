@@ -369,6 +369,8 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     # FF-27-R005: publishing or rejecting a held review changes what search shows of a provider; it steps up in
     # its handler, like the decisions above, and awaits the same Founder classification.
     ("POST", "/api/admin/provider-directory/reviews/{review_id}/decision"),
+    # FF-27-R011: deciding an appeal can lift a restriction or publish a review; it steps up in its handler too.
+    ("POST", "/api/admin/provider-directory/appeals/{appeal_id}/decision"),
     # routes/pilot_close_scorecard.py (FF-45-R006), behind PROVIDER_FEATURES=pilot_scorecard.
     # A read-only scorecard for super_admin and platform_admin over the FD-2026-09-20-19
     # close-of-pilot criteria; it lists open support tickets (admin_ref, scrubbed subject,
