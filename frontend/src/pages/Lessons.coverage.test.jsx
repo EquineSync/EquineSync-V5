@@ -181,3 +181,92 @@ test('shows the returned fraction and original agreement version on the trainer 
   expect(await screen.findByRole('list', {name: 'Agreement allowance history'}))
     .toHaveTextContent('Late cancellation · 0.5 units returned · Agreement agreement-1, version 1');
 });
+
+const lateUse=changes=>({id:'use-1',lesson_id:base.id,agreement_id:'agreement-1',version:1,kind:'late_cancel',unit_quarters:2,state:'used',...changes});
+const lateRows=changes=>[{...base,cancelled:true,status:'cancelled',cancel_late:true,allowance_state:'used',allowance_uses:[lateUse(changes)]}];
+const returnName='Return Unit for Riley';
+
+test('FF-14-R002 a trainer returns a late-cancelled unit once, and the lesson then says returned',async()=>{
+ rows=lateRows();mount();
+ await userEvent.click(await screen.findByRole('button',{name:returnName}));
+ expect(screen.getByText(/used 0.5 units/)).toBeVisible();
+ expect(api.post).not.toHaveBeenCalled();
+ await userEvent.type(screen.getByLabelText('Reason (optional)'),'  Family emergency ');
+ api.post.mockImplementation(async()=>{rows=lateRows({state:'returned'});return{data:{id:base.id,allowance_state:'returned'}};});
+ await userEvent.click(screen.getByRole('button',{name:'Return Unit'}));
+ await waitFor(()=>expect(screen.getByRole('list',{name:'Agreement allowance history'})).toHaveTextContent('0.5 units returned'));
+ expect(api.post).toHaveBeenCalledTimes(1);
+ const [path,body]=api.post.mock.calls[0];
+ expect(path).toBe('/lessons/l1/allowance-return');
+ expect(body).toEqual({request_id:expect.stringMatching(/^.{8,128}$/),reason:'Family emergency'});
+ expect(toast.success).toHaveBeenCalledWith('Unit returned');
+ expect(screen.queryByRole('button',{name:/Return Unit/})).toBeNull();
+});
+
+test.each([
+ ['a completed lesson',{kind:'completed'},'trainer'],
+ ['a unit already returned',{state:'returned'},'trainer'],
+ ['a manager',{},'barn_manager'],
+])('FF-14-R002 %s offers no return',async(_name,changes,role)=>{
+ useAuth.mockReturnValue({user:{id:'t1',role,barn_id:'b1'}});rows=lateRows(changes);mount();
+ expect(await screen.findByTestId('lesson-l1')).toBeVisible();
+ expect(screen.queryByRole('button',{name:/Return Unit/})).toBeNull();
+});
+
+test('FF-14-R002 a lost answer is checked with the same request, never sent as a second return',async()=>{
+ rows=lateRows();mount();
+ await userEvent.click(await screen.findByRole('button',{name:returnName}));
+ await userEvent.type(screen.getByLabelText('Reason (optional)'),'Snow day');
+ api.post.mockRejectedValueOnce(new Error('Network Error'));
+ await userEvent.click(screen.getByRole('button',{name:'Return Unit'}));
+ expect(await screen.findByRole('alert')).toHaveTextContent('We couldn’t confirm this return. Check again. It won’t be returned twice.');
+ expect(screen.getByLabelText('Reason (optional)')).toBeDisabled();
+ expect(screen.queryByRole('button',{name:'Close'})).toBeNull();
+ api.post.mockImplementation(async()=>{rows=lateRows({state:'returned'});return{data:{id:base.id,allowance_state:'returned'}};});
+ await userEvent.click(screen.getByRole('button',{name:'Check Again'}));
+ await waitFor(()=>expect(screen.getByRole('list',{name:'Agreement allowance history'})).toHaveTextContent('returned'));
+ expect(api.post).toHaveBeenCalledTimes(2);
+ expect(api.post.mock.calls[1]).toEqual(api.post.mock.calls[0]);
+});
+
+test.each([[500],[503],[429],[408]])('FF-14-R002 status %s is an unconfirmed return, not a refusal',async status=>{
+ rows=lateRows();mount();
+ await userEvent.click(await screen.findByRole('button',{name:returnName}));
+ api.post.mockRejectedValueOnce({response:{status,data:{detail:'Server words'}}});
+ await userEvent.click(screen.getByRole('button',{name:'Return Unit'}));
+ expect(await screen.findByRole('alert')).toHaveTextContent('We couldn’t confirm this return');
+ expect(screen.getByRole('button',{name:'Check Again'})).toBeEnabled();
+});
+
+test('FF-14-R002 an answer that does not say returned is not reported as one',async()=>{
+ rows=lateRows();mount();
+ await userEvent.click(await screen.findByRole('button',{name:returnName}));
+ api.post.mockResolvedValueOnce({data:{}});
+ await userEvent.click(screen.getByRole('button',{name:'Return Unit'}));
+ expect(await screen.findByRole('alert')).toHaveTextContent('We couldn’t confirm this return');
+ expect(toast.success).not.toHaveBeenCalled();
+});
+
+test('FF-14-R002 a refusal shows the server’s words, reads the lesson again and can be tried afresh',async()=>{
+ rows=lateRows();mount();
+ await userEvent.click(await screen.findByRole('button',{name:returnName}));
+ const reads=()=>api.get.mock.calls.filter(([url])=>url==='/lessons').length;const before=reads();
+ api.post.mockRejectedValueOnce({response:{status:409,data:{detail:{code:'lesson_allowance_not_returnable',effect:'not_recorded',message:'Nothing to return.'}}}});
+ await userEvent.click(screen.getByRole('button',{name:'Return Unit'}));
+ expect(await screen.findByRole('alert')).toHaveTextContent('Nothing to return.');
+ await waitFor(()=>expect(reads()).toBe(before+1));
+ api.post.mockResolvedValueOnce({data:{allowance_state:'returned'}});
+ await userEvent.click(screen.getByRole('button',{name:'Return Unit'}));
+ await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
+ expect(api.post.mock.calls[1][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
+ expect(api.post.mock.calls[1][1].reason).toBeNull();
+});
+
+test('FF-14-R002 closing the return sends nothing',async()=>{
+ rows=lateRows();mount();
+ await userEvent.click(await screen.findByRole('button',{name:returnName}));
+ await userEvent.click(screen.getByRole('button',{name:'Close'}));
+ expect(screen.queryByLabelText('Reason (optional)')).toBeNull();
+ expect(screen.getByRole('button',{name:returnName})).toHaveFocus();
+ expect(api.post).not.toHaveBeenCalled();
+});
