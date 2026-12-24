@@ -409,7 +409,7 @@ def test_a_merge_moves_todays_day_off_until_the_barns_day_ends(client, isolated_
     assert moves == {"work": 1}, moves
     assert run["state"] == "completed" and run["left"] == 0, run
     assert _horse_of(mdb, today) == "h_main"
-    kept = ok(client.get("/api/horses/h_main/training-week?week_of=2030-06-02&days_off=shown",
+    kept = ok(client.get("/api/horses/h_main/training-week?week_of=2030-05-27&days_off=shown",   # 2 Jun is that week's Sunday
                          headers=_headers("c81r_owner", "horse_owner")))
     assert [d["day_off"]["id"] for d in kept["days"] if d["day_off"]] == [today]
 
