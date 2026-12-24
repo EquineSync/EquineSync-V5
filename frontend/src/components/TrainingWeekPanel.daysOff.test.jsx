@@ -152,10 +152,14 @@ test("a change whose answer was lost goes again with the same request id; an ans
 
 test("barn management's week shows other trainers' sessions as such, with days off and no session actions", async () => {
   const masked = { kind: "other_trainer_session", counts_toward_review: true };
-  serve(weekWith({ "2026-11-23": { sessions: [masked] }, "2026-11-26": { sessions: [masked], may_plan_day_off: true } }));
+  // Its own program work outside its enrollment comes with no id: it reads as its own and opens nothing.
+  const ownWork = { kind: "program_work", slot: 1, planned: "ride", state: "open", counts_toward_review: true };
+  serve(weekWith({ "2026-11-23": { sessions: [masked] }, "2026-11-24": { sessions: [ownWork] },
+    "2026-11-26": { sessions: [masked], may_plan_day_off: true } }));
   api.post.mockResolvedValue({ data: { date: "2026-11-26", day_off: { ...byOwner, recorded_as: "barn" } } });
   mount({ role: "barn_manager", id: "manager1" }, false);
   expect(await screen.findAllByText("Another trainer’s session")).toHaveLength(2);
+  expect(screen.getByText("Planned ride · slot 1")).toBeVisible();
   expect(screen.queryByRole("button", { name: /work record/ })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Plan Day Off" }));
   expect(await screen.findByText("Day off planned for 2026-11-26.")).toBeVisible();

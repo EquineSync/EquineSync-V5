@@ -178,10 +178,20 @@ def test_barn_management_reads_its_own_session_as_its_own(client, db):
     lesson = {"barn_id": BARN, "rider_id": "r1", "horse_id": "h1", "start_time": "2026-11-07T15:00:00Z", "duration_min": 30}
     db.lessons.insert_many([{**lesson, "id": "l_mgr", "trainer_id": "manager_wk", "trainer_name": "M"},
                             {**lesson, "id": "l_sat", "trainer_id": "trainer_wk", "trainer_name": "T"}])
+    # Its own program work left on a day after its enrollment ended early (ending leaves later work) reads as its own,
+    # with no id, so the week opens no work record for it.
+    db.training_enrollments.insert_one({
+        "id": "enrollment-h1-manager_wk", "barn_id": BARN, "horse_id": "h1", "trainer_user_id": "manager_wk",
+        "program_id": "program-manager_wk", "create_request_id": "enrollment-h1-manager_wk", "live_key": "closed",
+        "state": "ended", "ended_from_state": "accepted", "effective_from": MON, "effective_to": "2026-11-04"})
+    db.training_program_work.insert_one({"id": "w_mgr_sat", "barn_id": BARN, "horse_id": "h1", "date": SAT, "slot": 1,
+                                         "planned_category": "ride", "state": "open", "trainer_user_id": "manager_wk"})
     saturday = day(week(client, user="manager_wk"), SAT)["sessions"]
-    assert sorted(s["kind"] for s in saturday) == ["lesson", "other_trainer_session"]
+    assert sorted(s["kind"] for s in saturday) == ["lesson", "other_trainer_session", "program_work"]
     assert next(s for s in saturday if s["kind"] == "lesson")["id"] == "l_mgr"
-    assert "l_sat" not in json.dumps(saturday)
+    assert next(s for s in saturday if s["kind"] == "program_work") == {
+        "kind": "program_work", "slot": 1, "planned": "ride", "state": "open", "counts_toward_review": True}
+    assert "l_sat" not in json.dumps(saturday) and "w_mgr_sat" not in json.dumps(saturday)
 
 
 def test_a_manager_who_is_the_program_trainer_plans_as_the_trainer_on_their_days(client, db):
@@ -200,15 +210,27 @@ def test_a_manager_who_is_the_program_trainer_plans_as_the_trainer_on_their_days
 
 def test_a_delegation_or_another_barn_makes_nobody_management(client, db):
     now = datetime.now(timezone.utc)
-    db.delegations.insert_one({
-        "id": "dlg_manager_groom", "barn_id": BARN, "status": "active", "from_user_id": "manager_wk",
-        "from_role": "barn_manager", "to_user_id": "groom_wk", "to_role": "groom",
-        "capabilities": ["training:write", "staff:read"], "reason": "Away at a show",
-        "starts_at": (now - timedelta(hours=1)).isoformat(), "ends_at": (now + timedelta(hours=24)).isoformat(),
-        "created_at": now.isoformat()})
-    for user in ("groom_wk", "other_bm"):
-        assert client.get(f"/api/horses/h1/training-week?week_of={MON}&days_off=shown", headers=h(user)).status_code == 404
-        assert plan(client, THU, user=user).status_code == 404
+    delegated = {"barn_id": BARN, "status": "active", "from_user_id": "manager_wk", "from_role": "barn_manager",
+                 "to_user_id": "groom_wk", "to_role": "groom", "capabilities": ["training:write", "staff:read"],
+                 "reason": "Away at a show", "created_at": (now - timedelta(days=3)).isoformat()}
+    db.users.insert_one({"id": "other_admin", "email": "other_admin@example.test", "full_name": "other_admin", "role": "admin",
+                         "barn_id": "barn_wk_other", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    readers = {"groom_wk": h("groom_wk"), "other_bm": h("other_bm"),
+               "other_admin": {"Authorization": f"Bearer {create_token('other_admin', 'admin', 'barn_wk_other')}"}}
+
+    def all_refused():
+        for name, headers in readers.items():
+            read = client.get(f"/api/horses/h1/training-week?week_of={MON}&days_off=shown", headers=headers)
+            assert read.status_code == 404, name
+            assert plan(client, THU, headers=headers).status_code == 404, name
+
+    db.delegations.insert_one({**delegated, "id": "dlg_lapsed", "starts_at": (now - timedelta(days=3)).isoformat(),
+                               "ends_at": (now - timedelta(days=1)).isoformat()})
+    all_refused()                                                      # a lapsed delegate
+    db.delegations.insert_one({**delegated, "id": "dlg_live", "starts_at": (now - timedelta(hours=1)).isoformat(),
+                               "ends_at": (now + timedelta(hours=24)).isoformat()})
+    all_refused()                                                      # and a live one
     assert db[days_off.COLLECTION].count_documents({}) == 0
 
 

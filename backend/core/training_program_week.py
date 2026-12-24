@@ -209,6 +209,10 @@ def _session(kind, row, horse_id, zone, visible_days, assigned_days, owner, deta
     if trainer_detail:
         if kind == "lesson":
             entry["attendance"] = row.get("attendance")
+        elif kind == "program_work" and not assigned:
+            # C3: barn management's own program work on a day outside its enrollment (ending one early leaves its later
+            # work) reads as its own, with no id, so it opens no work record: management has no session actions here.
+            del entry["id"]
     elif owner and owner_shared:
         # These are scalar summary fields. Never serialize nested source data through a legacy value.
         entry = {key: value if isinstance(value, (str, int, float)) else None for key, value in entry.items()}

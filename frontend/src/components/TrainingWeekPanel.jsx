@@ -47,7 +47,7 @@ function Session({ item, date, canOpenWork, onSelect }) {
       return <>
         <span>Planned {words(item.planned)} · slot {item.slot}</span>{" "}
         <StatusPill tone="neutral">{words(item.state)}</StatusPill>{" "}
-        {canOpenWork && <button type="button" className="underline min-h-[44px]" onClick={onSelect}
+        {canOpenWork && typeof item.id === "string" && item.id && <button type="button" className="underline min-h-[44px]" onClick={onSelect}
           aria-label={`View work record for ${date}, slot ${item.slot}`}>View work record</button>}
       </>;
     case "lesson":
