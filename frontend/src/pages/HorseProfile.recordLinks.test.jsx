@@ -1,7 +1,8 @@
 // FF-06-R003 (Q8): the horse page's history opens each entry where this page shows its record to this reader: its
-// kind's tab, the life events above the tabs while they show, and the Identity tab for barn management only.
+// kind's tab, the life events above the tabs while they show, and the Identity tab for barn management only. No link
+// it offers lands on "That part of this horse's page isn't available to you.".
 import React from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import HorseProfile from "./HorseProfile";
 import { api } from "../lib/api";
@@ -11,7 +12,12 @@ let mockLifeShows = true;
 const mockSamples = [{ id: "vet", category: "vet", event_type: "task.completed" },
   { id: "life", category: "identity", event_type: "life_fact.birth" },
   { id: "identity", category: "identity", event_type: "horse.correction_applied" },
-  { id: "turnout", category: "turnout_out", event_type: "task.completed" }];
+  { id: "turnout", category: "turnout_out", event_type: "task.completed" },
+  { id: "dose", category: "medication", event_type: "task.completed" },
+  { id: "feed", category: "feed", event_type: "task.partial_recorded" },
+  { id: "passport", category: "identity", event_type: "horse.passport_recorded" },
+  { id: "merge", category: "identity", event_type: "horse.merge_completed" },
+  { id: "transfer", category: "identity", event_type: "horse.transfer_completed" }];
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../lib/api", () => ({
   api: { get: jest.fn(), post: jest.fn(), patch: jest.fn() },
@@ -48,9 +54,11 @@ jest.mock("../components/LifeEventsPanel", () => {
 });
 
 const HORSE = { id: "h-1", name: "Bella", discipline: "Hunter", status: "active", breed: "TB", age: 9, color: "bay", height_hands: 16 };
-const mount = () => {
-  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/horses/h-1" ? HORSE : url.endsWith("/identity/authority") ? {} : [] }));
-  return render(<MemoryRouter initialEntries={["/horses/h-1?tab=timeline"]}><Routes>
+const mount = (at = "/horses/h-1?tab=timeline", { asks = true } = {}) => {
+  api.get.mockImplementation((url) => (url.endsWith("/identity/authority") && !asks
+    ? Promise.reject({ response: { status: 403 } })   // the server doesn't offer this trainer the Identity tab
+    : Promise.resolve({ data: url === "/horses/h-1" ? HORSE : url.endsWith("/identity/authority") ? {} : [] })));
+  return render(<MemoryRouter initialEntries={[at]}><Routes>
     <Route path="/horses/:id" element={<HorseProfile />} /></Routes></MemoryRouter>);
 };
 const opens = (id) => screen.getByTestId(`opens-${id}`).textContent;
@@ -84,3 +92,33 @@ test("life events open nothing while their panel is hidden, and the panel is the
   await screen.findByTestId("stub-life-events");
   expect(within(container.querySelector("#life-events")).getByTestId("stub-life-events")).toBeInTheDocument();
 });
+
+// Everyone the horse page admits (App.js, BN17D_DIRECT_ROUTE_ROLES.horseDirectory); a trainer either way the server
+// answers whether they may ask (identity_authority).
+const READERS = [["admin", true], ["barn_owner", true], ["barn_manager", true], ["trainer", true], ["trainer", false],
+  ["groom", true], ["working_student", true]];
+const settle = () => act(() => new Promise((done) => setTimeout(done, 0)));   // every read the page made has answered
+
+test.each(READERS)("every entry %s's history opens (asks: %s) lands on a part of the page that's theirs, never the refusal",
+  async (role, asks) => {
+    mockUser = { id: `${role}-1`, role, barn_id: "barn-a" };
+    const history = mount(undefined, { asks });
+    await screen.findByTestId("stub-timeline");
+    await waitFor(() => expect(opens("life")).not.toBe("null"));   // once the life events panel has said it shows
+    const links = mockSamples.map((ev) => opens(ev.id)).filter((link) => link !== "null");
+    expect(links.length).toBeGreaterThan(2);
+    history.unmount();
+    for (const link of links) {
+      const { unmount, container } = mount(link, { asks });
+      await screen.findByTestId("horse-tab-strip");
+      await settle();
+      const tab = new URLSearchParams(link.split("?")[1].split("#")[0]).get("tab");
+      expect(screen.getByTestId(`tab-${tab}`)).toBeInTheDocument();   // a tab this reader has
+      if (link.endsWith("#life-events")) {
+        await screen.findByTestId("stub-life-events");
+        expect(container.querySelector("#life-events")).not.toBeNull();
+      }
+      expect(screen.queryByTestId("horse-tab-unavailable")).not.toBeInTheDocument();
+      unmount();
+    }
+  });
