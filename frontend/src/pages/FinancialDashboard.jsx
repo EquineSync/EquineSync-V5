@@ -39,7 +39,7 @@ const validReport = (report) => report && ["ready", "review_required", "not_auth
   && validWithheld(report)
   && (report.status === "not_authorized" || (Array.isArray(report.invoice_rows) && Array.isArray(report.expense_rows)));
 // A held row with a payment attempt pending: what remains after confirmed payments only, never a made-up amount.
-const attemptPending = invoice => invoice.payment_attempt === "pending" && Number.isSafeInteger(invoice.confirmed_remaining_service_amount_cents)
+const attemptPending = invoice => Boolean(invoice.collection_hold) && invoice.payment_attempt === "pending" && Number.isSafeInteger(invoice.confirmed_remaining_service_amount_cents)
   && invoice.confirmed_remaining_service_amount_cents >= 0 && reportMoney(invoice.confirmed_remaining_service_amount_cents, invoice.currency) !== "Unavailable";
 
 export default function FinancialDashboard() {

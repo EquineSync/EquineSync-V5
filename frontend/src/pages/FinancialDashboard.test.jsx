@@ -146,8 +146,10 @@ test("the held row reads what remains after confirmed payments, that an attempt 
 });
 
 test("only a pending row with a whole remaining figure is labelled; any other reads Needs review, never a made-up amount", async () => {
- data = ac009({ invoice_rows: [pendingRow, { ...pendingRow, id: "text", confirmed_remaining_service_amount_cents: "6000" }, { ...pendingRow, id: "negative", confirmed_remaining_service_amount_cents: -1 }] });
+ data = ac009({ invoice_rows: [pendingRow, { ...pendingRow, id: "text", confirmed_remaining_service_amount_cents: "6000" }, { ...pendingRow, id: "negative", confirmed_remaining_service_amount_cents: -1 },
+  { ...pendingRow, id: "not-held", collection_hold: null, remaining_service_amount_cents: 6000 }] });
  show(); await settled();
+ expect(screen.getByTestId("finance-invoice-not-held")).toHaveTextContent("Remaining service balance: $60.00");
  expect(screen.getByTestId("finance-invoice-inv-ac009")).toHaveTextContent(PENDING_TEXT);
  expect(screen.getByTestId("finance-invoice-text")).toHaveTextContent("Remaining service balance: Needs review");
  expect(screen.getByTestId("finance-invoice-negative")).toHaveTextContent("Remaining service balance: Needs review");
