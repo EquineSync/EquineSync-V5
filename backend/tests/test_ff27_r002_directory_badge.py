@@ -98,3 +98,71 @@ def test_no_badge_shows_while_credentials_are_off(client, isolated_app_database,
     decide(client, claim(client), "verify", 0, expires_at=EXPIRES, **VERIFY)
     monkeypatch.setenv("PROVIDER_FEATURES", "directory")
     assert badges(client) == []
+
+
+def test_a_verified_label_changes_only_by_a_new_claim_that_waits_for_review(
+        client, isolated_app_database, on, step_ups, monkeypatch):
+    """The badge reads "Reviewed: <label>", so its label must be words a reviewer saw: set at the claim and never edited
+    after. Every write a verified credential takes leaves the label as reviewed. New words come only with a new claim
+    of the number, which waits for review as the first did, and shows only once it is verified."""
+    db = isolated_app_database
+    seed(db)
+    publish(client)
+    cid = claim(client)
+    decide(client, cid, "verify", 0, expires_at=EXPIRES, **VERIFY)
+    new_words = {"credential_label": "Equine practice licence"}
+    again = client.post("/api/service-provider/credentials", headers=h(VET), json={**CLAIM, **new_words})
+    assert again.status_code == 409, again.text                      # one record per number
+    answered = client.post(f"/api/service-provider/credentials/{cid}/answer", headers=h(VET),
+                           json={"evidence": "A new board letter", **new_words})
+    assert answered.status_code == 409, answered.text                # only a declined claim is answered
+    decide(client, cid, "restrict", 1, restrictions=["No controlled substances"], reason="Board order", **new_words)
+    assert db[pc.COLLECTION].find_one({"id": cid})["credential_label"] == "Veterinary licence"
+    assert [b["label"] for b in badges(client)] == ["Veterinary licence"]
+    assert "Equine practice licence" not in json.dumps(search(client).json())
+    # Expired, the number is claimed again with new words: a new row, waiting for review, with no badge until verified.
+    later = datetime.now(timezone.utc) + timedelta(days=400)
+    monkeypatch.setattr(pc, "now_utc", lambda: later)
+    renewal = claim(client, **new_words)
+    assert db[pc.COLLECTION].find_one({"id": renewal})["status"] == pc.PENDING_REVIEW and badges(client) == []
+    decide(client, renewal, "verify", 0, expires_at=(later + timedelta(days=365)).isoformat(), **VERIFY)
+    assert [b["label"] for b in badges(client)] == ["Equine practice licence"]
+
+
+def test_only_a_new_claim_writes_a_credential_label():
+    """The same rule in the server's code: a credential's label is written only into the row a claim inserts, which
+    starts as pending_review (core/provider_credentials.new_credential, called once by the claim route). No other dict
+    names it except as a projection, no other call passes it, and nothing assigns or sets it into a row, so a later edit path
+    can't put unreviewed words after "Reviewed:"."""
+    import ast
+    from pathlib import Path
+
+    backend = Path(__file__).resolve().parents[1]
+    found = []
+    for path in sorted(backend.rglob("*.py")):
+        if "tests" in path.relative_to(backend).parts:
+            continue
+        where = path.relative_to(backend).as_posix()
+        for node in ast.walk(ast.parse(path.read_text(), filename=where)):
+            if isinstance(node, ast.Dict):
+                keys = {k.value: v for k, v in zip(node.keys, node.values) if isinstance(k, ast.Constant)}
+                if "credential_label" in keys:
+                    value, status = keys["credential_label"], keys.get("status")
+                    projection = isinstance(value, ast.Constant) and value.value in (0, 1, True, False)
+                    waits = status is not None and ast.unparse(status).endswith("PENDING_REVIEW")
+                    found.append(("dict", where, projection or waits))
+            elif isinstance(node, ast.Call):
+                if any(kw.arg == "credential_label" for kw in node.keywords):
+                    found.append(("call", where, ast.unparse(node.func).endswith("new_credential")))
+                if (isinstance(node.func, ast.Attribute) and node.func.attr in ("setdefault", "__setitem__") and node.args
+                        and isinstance(node.args[0], ast.Constant) and node.args[0].value == "credential_label"):
+                    found.append(("set", where, False))
+            elif isinstance(node, (ast.Assign, ast.AugAssign, ast.AnnAssign)):
+                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                for target in targets:
+                    if (isinstance(target, ast.Subscript) and isinstance(target.slice, ast.Constant)
+                            and target.slice.value == "credential_label"):
+                        found.append(("assign", where, False))
+    assert [f for f in found if not f[2]] == []
+    # The scan sees the one real write, so it can't pass by finding nothing.
+    assert ("dict", "core/provider_credentials.py", True) in found and ("call", "routes/provider_credentials.py", True) in found
