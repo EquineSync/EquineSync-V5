@@ -107,6 +107,8 @@ jobs:
           echo "The kit is not valid; the run summary lists why."
           exit 1
 
+# No dependency cache in clean or faults: both jobs run the kit's own checked-out code, and a cache saved
+# from a workflow_dispatch run (default-branch scope) could then be read by main's runs. Installs are slower.
   clean:
     name: Clean run and controls
     needs: plan
@@ -136,10 +138,6 @@ jobs:
         if: needs.plan.outputs.clean_python == 'true'
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/requirements-dev.txt
 
       - name: Install backend dependencies
         if: needs.plan.outputs.clean_python == 'true'
@@ -153,8 +151,6 @@ jobs:
         if: needs.plan.outputs.clean_node == 'true'
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
 
       - name: Install frontend dependencies
         if: needs.plan.outputs.clean_node == 'true'
@@ -205,10 +201,6 @@ jobs:
         if: matrix.runner == 'pytest'
         with:
           python-version: ${{ env.PYTHON_VERSION }}
-          cache: pip
-          cache-dependency-path: |
-            backend/requirements.txt
-            backend/requirements-dev.txt
 
       - name: Install backend dependencies
         if: matrix.runner == 'pytest'
@@ -222,8 +214,6 @@ jobs:
         if: matrix.runner == 'jest'
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
 
       - name: Install frontend dependencies
         if: matrix.runner == 'jest'
