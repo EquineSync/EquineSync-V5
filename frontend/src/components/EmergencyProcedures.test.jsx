@@ -48,7 +48,8 @@ test("a save sends every item while they are offered, and none otherwise", () =>
   expect(sent).toEqual(expect.objectContaining({ authorized: true, ...ITEMS }));
   const off = withProcedures(form, false);
   expect(PROCEDURE_KEYS.filter((k) => k in off)).toEqual([]);
-  expect(off.authorized).toBe(true);
+  // Nothing of the form's items gets out, whichever list names them: only the authorization's own fields are left.
+  expect(off).toEqual({ authorized: true, max_amount: "2500" });
 });
 
 test("the form starts from the stored items, and from empty values when there are none", () => {
