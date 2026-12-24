@@ -261,7 +261,7 @@ export default function ProviderSuccessionPanel() {
   if (!ready) return null;
   return (
     <section data-testid="provider-succession" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-10">
-      <div className="label-eyebrow mb-2">Your handover</div>
+      <div className="label-eyebrow mb-2">Your Handover</div>
       {canStart && <StartForm capture={capture} requestConfig={requestConfig} onStarted={load} />}
       {items.some((item) => item.status !== "cancelled") && <p className="text-sm text-equine-inkMuted mb-3">Each horse's owner decides on their own horse's page. Nothing passes to anyone until an owner agrees.</p>}
       {failed && (

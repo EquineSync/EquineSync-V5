@@ -177,7 +177,7 @@ export default function ProviderRecommendationsPanel({ horseId, side, className 
   if (!items?.length) return null;
   return (
     <section id={`provider-recommendations-${side}`} data-testid={`provider-recommendations-${side}`} className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20 ${className}`}>
-      <div className="label-eyebrow mb-2">Recommendations from providers</div>
+      <div className="label-eyebrow mb-2">Recommendations From Providers</div>
       {failed && (
         <p className="mb-2 text-sm text-equine-clay" data-testid="provider-recommendations-stale">
           This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try Again</button>

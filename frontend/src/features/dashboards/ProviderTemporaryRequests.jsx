@@ -6,7 +6,7 @@ import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { api } from "../../lib/api";
 import { readFailure } from "../../lib/readFailure";
 
-const heading = "Approved temporary requests";
+const heading = "Approved Temporary Requests";
 const phases = { upcoming: "Upcoming", in_effect: "In effect", ended: "Ended" };
 
 export default function ProviderTemporaryRequests() {
