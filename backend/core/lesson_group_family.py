@@ -136,8 +136,8 @@ async def participants(db, user, opening_id, day, rider_id):
             if shown:
                 others = [rid for rid in enrolled if rid != rider_id]
                 labels = await roster._rider_labels(db, session, opening["barn_id"], others)
-            # The horses are shown whether rider names are or not (Rian, 21 Dec: owners must know which horses are
-            # together). Only names in name order and a count, never paired with a rider or in booking order.
+            # The horses are shown whether rider names are or not: a horse's owners can always see which horses were
+            # together. Only names in name order and a count, never paired with a rider or in booking order.
             names = await _horse_names(db, session, opening["barn_id"], {h for h in horses if h})
         # Re-check in a new snapshot; a cancelled or substituted-out child no longer grants access.
         async with await db.client.start_session(snapshot=True) as session:

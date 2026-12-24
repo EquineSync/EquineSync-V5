@@ -296,7 +296,7 @@ def test_occurrence_has_one_unambiguous_enrollment_in_fall_back_hour():
     assert _start(row, {**opening, "valid_to": True}, zone, now) is None
 
 
-# Horses in a group lesson (Rian, 21 Dec: the owners of each horse need to know; it can't be hidden from them).
+# Horses in a group lesson: each horse's owners can see which horses were together, and it is never hidden from them.
 
 def horse(db, horse_id, name, **fields):
     db.horses.insert_one({"id": horse_id, "barn_id": gt.BARN, "name": name, "status": "active", **fields})
