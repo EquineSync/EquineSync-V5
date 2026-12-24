@@ -1576,10 +1576,24 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         out = await db.tasks.find_one({"id": doc["id"]}, {"_id": 0})
         return {"task": out}
 
+    async def _unknown_if_fenced(task_id: str, user: Dict[str, Any], unknown: str = "Task not found") -> None:
+        """FD-27 (#2282): a task naming a horse whose owner removed this reader is answered on each single-task route
+        the way that route answers a task id that isn't here (``unknown``, always a 404), so none confirms the task
+        exists. It runs before the request reads anything else, so a queued resend gets no stored result back either.
+        The fence is the one Today's read applies; everyone else is unchanged."""
+        from core.care_task_outcomes import fenced_from_task
+        if await fenced_from_task(db, barn_id=resolve_barn_id(user), task_id=task_id, user=user):
+            raise HTTPException(404, unknown)
+
+    def _unknown_completion(body) -> str:
+        # An unknown id sent with a turnout source version goes to turnout recording, which answers this.
+        return "Turnout task unavailable" if body.turnout_source_version is not None else "Task not found"
+
     @router.patch("/tasks/{task_id}")
     async def patch_task(task_id: str, body: TaskPatch, user=Depends(get_current_user),
                          _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
+        await _unknown_if_fenced(task_id, user)
         scope = {"id": task_id, "tenant_id": DEFAULT_TENANT_ID, "barn_id": resolve_barn_id(user)}
         existing = await db.tasks.find_one(scope, {"_id": 0})
         if not existing:
@@ -1655,6 +1669,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         from core import care_task_outcomes
         if care_task_outcomes.enabled():  # FF-09-R003: never default to done
             care_task_outcomes.require_explicit_outcome(body.model_fields_set)
+        await _unknown_if_fenced(task_id, user, _unknown_completion(body))
         await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)
         return await engine.complete_task(task_id, body, user)
 
@@ -1669,6 +1684,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             try:
                 if explicit:
                     care_task_outcomes.require_explicit_outcome(item.model_fields_set)
+                await _unknown_if_fenced(item.task_id, user)   # a row's CompleteBody carries no turnout version
                 await _voice_feed_review(request, item.task_id, item.client_completion_id,
                                          item.voice_review_binding, user)
                 comp = CompleteBody(
@@ -1695,6 +1711,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     async def skip(task_id: str, body: SkipBody, request: Request, user=Depends(get_current_user),
                    _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
+        await _unknown_if_fenced(task_id, user, _unknown_completion(body))
         await _voice_feed_review(request, task_id, body.client_completion_id, body.voice_review_binding, user)
         return await engine.skip_task(task_id, body, user)
 
@@ -1702,6 +1719,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     async def void(task_id: str, body: Dict[str, Any] = None, user=Depends(get_current_user),
                    _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
+        await _unknown_if_fenced(task_id, user, "No active completion to void")   # what an unknown id gets here
         reason = (body or {}).get("reason") if isinstance(body, dict) else None
         return await engine.void_completion(task_id, reason, user, client_void_id=(body or {}).get("client_void_id"), expected_completion_id=(body or {}).get("expected_completion_id"))
 
@@ -1709,6 +1727,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
     async def reassign(task_id: str, body: ReassignBody, user=Depends(get_current_user),
                        _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_lead(user)  # audit batch 3: management or a trainer
+        await _unknown_if_fenced(task_id, user)
         scope = {"id": task_id, "tenant_id": DEFAULT_TENANT_ID, "barn_id": resolve_barn_id(user)}
         from core import care_task_reassignment
         if care_task_reassignment.enabled():

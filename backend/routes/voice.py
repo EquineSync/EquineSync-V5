@@ -24,10 +24,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         completion must carry (feed tasks are refused without it)."""
         barn_scope.require_barn_staff(user)
         from task_engine import DEFAULT_TENANT_ID
+        from core.care_task_outcomes import fenced_from_task
         task = await db.tasks.find_one({"id": task_id, "tenant_id": DEFAULT_TENANT_ID,
                                         "barn_id": resolve_barn_id(user)}, {"_id": 0})
-        if not task:
-            raise HTTPException(404, "Task not found")
+        if not task or await fenced_from_task(db, barn_id=resolve_barn_id(user), task_id=task_id, user=user):
+            raise HTTPException(404, "Task not found")   # FD-27 (#2282): as an unknown id, never the feed plan
         barn_id = resolve_barn_id(user)
         horses = await db.horses.find({"barn_id": barn_id, "id": {"$in": task.get("linked_horse_ids") or []}},
                                       {"_id": 0, "id": 1, "name": 1, "barn_name": 1}).to_list(50)
