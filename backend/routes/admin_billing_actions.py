@@ -2108,62 +2108,102 @@ def build_router(*, db, get_current_user) -> APIRouter:
         privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the other resyncs
         if not finance_features.enabled(finance_features.CONNECT_RESYNC):
             raise HTTPException(404, "Not found")
-        target = await _load_kyc_target(kind, account_id)
-        row = target["row"]
-        acct = row.get("stripe_connect_account_id")
-        if not acct:
-            raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to read.")
-        seen = row.get("stripe_connect_updated_at")
-        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
-        try:
-            account = await asyncio.to_thread(client.v1.accounts.retrieve, acct)
-        except stripe.InvalidRequestError as exc:
-            logger.warning("connect resync: Stripe has no such account (%s)", type(exc).__name__)
-            raise HTTPException(409, "Stripe has no account with this id for the platform key; nothing was changed.")
-        except stripe.StripeError as exc:
-            logger.warning("connect resync refused by Stripe: %s", type(exc).__name__)
-            raise HTTPException(502, "Stripe could not be read; nothing was changed. Try again.")
-        snapshot = account.to_dict()
-        if snapshot.get("id") != acct:
-            raise HTTPException(502, "Stripe answered with another account; nothing was changed.")
-        owner = await kyc.resolve_account_target(db, snapshot)
-        if not owner or owner[0]["collection"] != target["collection"] or owner[1].get("id") != row.get("id"):
-            raise HTTPException(409, "Another record carries this Connected Account; nothing was changed.")
-        now_dt = datetime.now(timezone.utc)
-        # The status as it stands now, after Stripe answered (an admin hold may have moved meanwhile).
-        standing = owner[1].get("payout_eligibility") or {}
-        before = kyc.effective_status(standing, now_dt)
-        try:
-            # Written only while the row still carries what it had before Stripe was read, and the admin action
-            # read just now: a webhook since Stripe was read, or a hold, lift or review the account names since this
-            # read, wins.
-            elig = await kyc.apply_account_update(db, snapshot, now=now_dt, request=request, source="stripe.resync",
-                                                  expected_updated_at=seen,
-                                                  expected_admin_action_id=standing.get("last_admin_action_id"))
-        except kyc.StaleSnapshot:
-            raise HTTPException(409, "This account changed while Stripe was being read (a Stripe update, or a hold, "
-                                     "lift or review); nothing was changed. Open it again to see the latest.") from None
-        if elig is None:
-            raise HTTPException(409, "Another record carries this Connected Account; nothing was changed.")
-        after = kyc.effective_status(elig, now_dt)
-        entry = {
-            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
-            "action": "kyc.resync", "tier": "platform",
-            **target["ledger"],
-            "previous_status": before, "new_status": after, "stripe_status": elig.get("stripe_status"),
-            "reason": body.reason,
-            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
-            "created_at": kyc.iso(now_dt),
-        }
-        await db.billing_actions.insert_one(dict(entry))  # #1734: a copy, so the row answered has no ObjectId _id
-        await audit.record(
-            action="admin.billing.kyc.resync", user=user, request=request,
-            resource_type="stripe_connect_account", resource_id=acct, outcome="success", status_code=200,
-            metadata={**target["audit_ident"], "kind": kind, "previous_status": before, "new_status": after,
-                      "stripe_status": elig.get("stripe_status"), "reason": body.reason},
-        )
-        return {"ok": True, "previous_status": before, "status": after, "changed": before != after, "action": entry,
-                "eligibility": target["eligibility_view"]({**row, "payout_eligibility": elig}, now=now_dt)}
+        _require_kind(kind)  # an unknown kind is refused before the runner holds a key for it
+        # D-08a, decision 3 of the 17 Dec 2026 plan: a financial reconciliation, fail-closed, under a durable
+        # identity (core/admin_action_claims.py). It reads Stripe and writes the account through the webhook's own
+        # handler, which may tell the payee and audit a status move, so no one record proves it: once that write
+        # has begun, a failure leaves the action held, and a finished resync answers from its saved result.
+        async def prepare() -> Dict[str, Any]:
+            target = await _load_kyc_target(kind, account_id)
+            if not target["row"].get("stripe_connect_account_id"):
+                raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to read.")
+            return {"intent": {**target["audit_ident"], "kind": kind, "reason": body.reason,
+                               "stripe_account_id": target["row"]["stripe_connect_account_id"]}, "now": _now_iso()}
+
+        async def effect(attempt) -> Any:
+            target = await _load_kyc_target(kind, account_id)
+            row = target["row"]
+            acct = row.get("stripe_connect_account_id")
+            if not acct:
+                raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to read.")
+            if acct != attempt.plan["intent"]["stripe_account_id"]:  # the intent names the account to be read
+                raise HTTPException(409, "This account's Connected Account changed after the action was recorded; "
+                                         "nothing was changed. Send it again as a new action.")
+            seen = row.get("stripe_connect_updated_at")
+            client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+            try:
+                account = await asyncio.to_thread(client.v1.accounts.retrieve, acct)
+            except stripe.InvalidRequestError as exc:
+                logger.warning("connect resync: Stripe has no such account (%s)", type(exc).__name__)
+                raise HTTPException(409, "Stripe has no account with this id for the platform key; nothing was changed.")
+            except stripe.StripeError as exc:
+                logger.warning("connect resync refused by Stripe: %s", type(exc).__name__)
+                raise HTTPException(502, "Stripe could not be read; nothing was changed. Try again.")
+            snapshot = account.to_dict()
+            if snapshot.get("id") != acct:
+                raise HTTPException(502, "Stripe answered with another account; nothing was changed.")
+            owner = await kyc.resolve_account_target(db, snapshot)
+            gone = ("No record carries this Connected Account any more; nothing was changed. "
+                    "Open the account again to see the latest.")
+            if not owner:
+                raise HTTPException(409, gone)
+            if owner[0]["collection"] != target["collection"] or owner[1].get("id") != row.get("id"):
+                raise HTTPException(409, "Another record carries this Connected Account; nothing was changed.")
+            now_dt = datetime.now(timezone.utc)
+            # The status as it stands now, after Stripe answered (an admin hold may have moved meanwhile).
+            standing = owner[1].get("payout_eligibility") or {}
+            before = kyc.effective_status(standing, now_dt)
+            await attempt.begin()
+            try:
+                # Written only while the row still carries what it had before Stripe was read, and the admin action
+                # read just now: a webhook since Stripe was read, or a hold, lift or review the account names since
+                # this read, wins.
+                elig = await kyc.apply_account_update(db, snapshot, now=now_dt, request=request, source="stripe.resync",
+                                                      expected_updated_at=seen,
+                                                      expected_admin_action_id=standing.get("last_admin_action_id"))
+            except kyc.StaleSnapshot:  # its one compare-and-set was acknowledged and matched nothing
+                attempt.unapplied = ("This account changed while Stripe was being read (a Stripe update, or a hold, lift "
+                                     "or review); nothing was changed. Open it again to see the latest.")
+                return False
+            if elig is None:  # it found no record with this Connected Account, so it wrote nothing
+                attempt.unapplied = gone
+                return False
+            return {"previous_status": before, "status": kyc.effective_status(elig, now_dt),
+                    "stripe_status": elig.get("stripe_status"), "stripe_account_id": acct, "ledger": target["ledger"],
+                    "eligibility": target["eligibility_view"]({**row, "payout_eligibility": elig}, now=now_dt)}
+
+        async def receipt(attempt) -> Dict[str, Any]:
+            result = attempt.result
+            entry = {
+                "id": attempt.entry_id("billing_action"), "action": "kyc.resync", "tier": "platform",
+                **result["ledger"],
+                "previous_status": result["previous_status"], "new_status": result["status"],
+                "stripe_status": result["stripe_status"], "reason": body.reason,
+                "performed_by": attempt.actor.get("id"),
+                "performed_by_platform_role": attempt.actor.get("platform_role"),
+                "created_at": attempt.plan["now"], "audit_action_id": attempt.action_id,
+            }
+            return {"ok": True, "previous_status": result["previous_status"], "status": result["status"],
+                    "changed": result["previous_status"] != result["status"], "action": entry,
+                    "eligibility": result["eligibility"]}
+
+        async def complete(attempt) -> Dict[str, Any]:
+            answer = await receipt(attempt)
+            entry = answer["action"]
+            await claims.insert_once(db.billing_actions, {**entry, "_id": entry["id"]})
+            attempt.note(**attempt.plan["intent"], previous_status=entry["previous_status"],  # reason, account
+                         new_status=entry["new_status"], stripe_status=entry["stripe_status"],
+                         billing_action_id=entry["id"])
+            return answer
+
+        return await claims.run(
+            db, request=request, user=user, action="admin.billing.kyc.resync",
+            resource_type=f"{kind}_payout_account", resource_id=account_id, payload=body.model_dump(),
+            prepare=prepare, effect=effect, complete=complete, receipt=receipt, landed=None,
+            words=claims.Words(
+                blocked="The account's status wasn't refreshed from Stripe, because we couldn't record the action. "
+                        "Nothing was changed.",
+                done="The account's status was refreshed from Stripe."))
 
     @router.post("/admin/billing/invoices/{invoice_id}/checkout-lookup")
     async def look_up_lost_invoice_checkout(invoice_id: str, body: CheckoutLookupBody, request: Request,

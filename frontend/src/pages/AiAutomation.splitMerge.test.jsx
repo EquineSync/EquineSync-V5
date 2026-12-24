@@ -73,6 +73,30 @@ test("a split kept in private recovery comes back after a reload", async () => {
   expect(names()).toHaveLength(4);
 });
 
+// #1704: an undone split came back after a reload. The page tells the kept copy what an empty review is, so the copy
+// follows the review back to how it opened, and a copy restored over the page replaces what the page held.
+test("an undone split leaves a review copy with nothing to bring back", async () => {
+  await open();
+  expect(mockReview.isEmptyCopy(mockReview.value)).toBe(true);
+  fireEvent.click(screen.getByTestId("ai-draft-inventory-split-observed-0"));
+  expect(mockReview.isEmptyCopy(mockReview.value)).toBe(false);
+  fireEvent.click(screen.getByTestId("ai-draft-inventory-unsplit-observed-0"));
+  expect(mockReview.value).toEqual({ reviewNote: "", candidateEdits: {}, candidateDisposition: {}, pendingSave: null });
+  expect(mockReview.isEmptyCopy(mockReview.value)).toBe(true);
+  expect(mockReview.isEmptyCopy({ ...mockReview.value, reviewNote: "Checked the shelf" })).toBe(false);
+});
+
+test("a kept copy without the split replaces the split on screen instead of joining it", async () => {
+  await open();
+  fireEvent.click(screen.getByTestId("ai-draft-inventory-split-observed-0"));
+  expect(screen.getByTestId("ai-draft-inventory-candidate-observed-3")).toBeInTheDocument();
+  act(() => mockReview.onRestore({ reviewNote: "", candidateEdits: {}, candidateDisposition: {}, pendingSave: null }));
+  expect(screen.queryByTestId("ai-draft-inventory-candidate-observed-3")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("ai-draft-inventory-unsplit-observed-0")).not.toBeInTheDocument();
+  await submit();
+  expect(names()).toHaveLength(3);
+});
+
 test("split parts carry earlier edits under their own names, and two parts with one name are not saved", async () => {
   await open();
   fireEvent.change(screen.getByTestId("ai-draft-inventory-edit-category-observed-0"), { target: { value: "tack" } });
