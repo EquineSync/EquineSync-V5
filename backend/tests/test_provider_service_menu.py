@@ -811,13 +811,15 @@ def test_without_a_current_grant_that_shows_the_owner_the_provider_is_not_told_w
         if case != "never":
             grant(db, VET, horse, **{"hidden": HIDES_OWNER, "ended": {"status": "revoked", **HIDES_OWNER},
                                      "old_barn": {"barn_id": "psm-elsewhere"}}.get(case, {}))
-    sent = [ask(client, custom_title="Teeth").json(), ask_for_kid(client, custom_title="Teeth").json()]
+    # With the horse gone, only the owner's own request: a guardian's ends when the horse is gone (_still_theirs), and
+    # one on the minor's horse, still standing, would rightly name the guardian in the same list.
+    sent = [ask(client, custom_title="Teeth").json()]
+    if case != "horse_gone":
+        sent.append(ask_for_kid(client, custom_title="Teeth").json())
     if case == "owner_removed":
         db.horses.update_many({}, {"$set": {"removed_custodian_user_ids": [VET]}})
     if case == "horse_gone":
-        # The owner's own request only: a guardian's ends when the horse is gone (_still_theirs).
         db.horses.delete_one({"id": "psm-h1"})
-        sent = sent[:1]
     rows = []
     for request in sent:
         row, text = seen_by_provider(client, request["id"])

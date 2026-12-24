@@ -435,7 +435,10 @@ def _owns(user, horse: Dict[str, Any]) -> bool:
     return is_owner_of(user, clean)
 
 
-_NEVER_SHOWN = ("_id", "operation_id", "requested_through", "on_behalf_of_user_ids", "closed_reason", "closed_at")
+# requester_named is what the owner's form said when they asked. Serving it would tell a provider "hidden then" from
+# "named", which for_provider keeps to one answer.
+_NEVER_SHOWN = ("_id", "operation_id", "requested_through", "on_behalf_of_user_ids", "closed_reason", "closed_at",
+                "requester_named")
 
 
 def _served_status(row: Dict[str, Any]) -> Any:
