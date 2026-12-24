@@ -425,3 +425,28 @@ def test_ac009_on_a_real_database_shows_eur_withholds_usd_and_writes_nothing(rea
   assert {name:len(docs) for name,docs in after.items()}==counts
   assert after==before
  real_db(scenario)
+
+@pytest.mark.parametrize('status,settled',[('paid','processing'),('paid','awaiting_authorization'),('refunded','processing')])
+def test_a_closed_bill_with_a_settlement_still_pending_gets_no_label_and_is_still_withheld(status,settled):
+ data=dashboard(ac009(status=status,settlement_status=settled))
+ assert set(shown(data))=={'EUR'}
+ assert withheld(data)['USD']['reason']=='USD totals are withheld: 1 invoice needs review.'
+ assert 'payment_attempt_summary' not in row(data)
+
+def test_two_withheld_currencies_are_each_named_and_a_third_still_shows():
+ eur=invoice('eur',currency='EUR',total=20,financial_ledger={'version':'invoice-allocation-ledger-v1','currency':'EUR','issued_cents':2000,'entries':[]})
+ data=dashboard(ac009(**with_stripe()),eur,expenses=[expense('gbp',12,'GBP'),EUR10])
+ assert [g['currency'] for g in data['groups']]==['GBP'] and data['groups'][0]['expense_amount_cents']==1200
+ assert [(g['currency'],g['reason']) for g in data.get('withheld_groups') or []]==[
+  ('EUR','EUR totals are withheld: 1 invoice needs review.'),
+  ('USD','USD totals are withheld: 1 invoice has a payment attempt pending, not received.')]
+
+def test_a_held_row_whose_bill_was_not_loaded_withholds_every_group():
+ # The summary reads currency evidence only from the bills it was given. A held row with none can't be checked.
+ from routes.backlog import _financial_report_summary
+ held={'id':'inv-ac009','status':'open','currency':'USD','collection_hold':'Payment confirmation is pending; do not pay again.','projection_state':'pending_settlement','issued_service_amount_cents':18000}
+ eur={'id':'exp-eur','currency':'EUR','amount_cents':1000,'collection_hold':None}
+ data=_financial_report_summary([held],[eur])
+ assert data['groups']==[] and data.get('withheld_groups')==[]
+ assert 'another currency' in (data.get('all_withheld_reason') or '')
+ assert 'payment_attempt_summary' not in data['invoice_rows'][0]
