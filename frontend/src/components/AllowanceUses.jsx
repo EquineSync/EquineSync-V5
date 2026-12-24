@@ -27,7 +27,7 @@ export default function AllowanceUses({ row, zone }) {
               {use.kind === "late_cancel" ? "Late cancel" : "Lesson"}
               {use.lesson?.group ? " · Group lesson" : ""}
               {use.lesson?.trainer_name ? ` · Trainer: ${use.lesson.group ? groupName(use.lesson.trainer_name, "Trainer") : use.lesson.trainer_name}` : ""}
-              {" · "}{agreement ? `${use.quarters / 4} ${row.unit || "lessons"}` : `${use.credits} credit`}
+              {" · "}{agreement ? `Counts as ${use.quarters / 4}` : `Counts as ${use.credits} ${use.credits === 1 ? "credit" : "credits"}`}
               {agreement && use.version ? ` · Agreement version ${use.version}` : ""}
             </p>
             <p>{use.returned ? "Given back" : "Used"}</p>
