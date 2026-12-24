@@ -35,7 +35,7 @@ const listingDoc = (over = {}) => ({
   id: "pls_1", provider_user_id: "p1", category: "vet", state: "restricted", published_version_id: "plv_1", public_fields: { display_name: "Avery Equine Vet" },
   sort_key: "avery equine vet", withdrawn: false, revision: 7,
   restrictions: [{ state: "active", reason: "License number did not match.", notice: "Your listing names a license we could not match.", by: "admin-1",
-    at: "2026-12-06T10:00:00+00:00", prior_state: "listed", appeal: "rules pending the founder's decision" }],
+    at: "2026-12-06T10:00:00+00:00", prior_state: "listed" }],
   ...over,
 });
 const held = (over = {}) => ({ id: "plr_1", listing_id: "pls_1", author_user_id: "u9", rating: 4, text: "Careful with a nervous mare.", status: "held",
@@ -330,7 +330,7 @@ test("restricting sends the reason and the notice, and shows the listing's state
   expect(screen.getByLabelText("Listing id")).toHaveValue("pls_1");
   fireEvent.click(screen.getByTestId("admin-directory-tool-restrict"));
   const form = screen.getByTestId("admin-directory-restrict-form");
-  expect(form).toHaveTextContent("The provider sees your notice on their listing card, not your reason. Nobody is notified, and there is no appeal step.");
+  expect(form).toHaveTextContent("The provider sees your notice on their listing card, not your reason. Nobody is notified. The provider can appeal once, in writing, and another platform admin decides the appeal.");
   const save = screen.getByTestId("admin-directory-tool-save");
   fill("Reason (the provider doesn't see this)", "License number did not match.");
   expect(save).toBeDisabled();   // the notice is required too

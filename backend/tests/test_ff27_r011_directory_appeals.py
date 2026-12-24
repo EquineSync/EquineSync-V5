@@ -102,8 +102,8 @@ def test_a_provider_appeals_a_restriction_once_and_another_admin_upholds_it(clie
     assert "first" not in shown["appeal"] and "reason" not in shown              # the internal reason stays inside
     assert appeals(client, ADMIN) == []                                          # the first decider never sees it
     [row] = appeals(client)
-    assert (row["kind"], row["listing_id"], row["appellant_name"], row["listing_name"]) == (
-        "restriction", lid, "Pd-Vet", "Bluegrass Equine Vet")
+    assert (row["kind"], row["listing_id"], row["appellant_user_id"], row["appellant_name"], row["listing_name"]) == (
+        "restriction", lid, VET, "Pd-Vet", "Bluegrass Equine Vet")
     assert row["first"]["reason"] == "Licence lapsed on record"
     assert row["first"]["notice"] == "Hidden while we check your licence" and "by" not in row["first"]
     same = decide(client, row["id"], uid=ADMIN)
@@ -254,7 +254,8 @@ def test_the_writer_appeals_a_review_that_was_not_published_once(client, isolate
     assert (after["appealable"], after["appeal"]["status"]) == (False, "waiting")
     assert appeals(client, ADMIN) == []                                          # the admin who rejected it
     [row] = appeals(client)
-    assert (row["kind"], row["appellant_name"], row["first"]["reason"]) == ("review", "Pd-Owner", "Names a person")
+    assert (row["kind"], row["appellant_user_id"], row["appellant_name"], row["first"]["reason"]) == (
+        "review", OWNER, "Pd-Owner", "Names a person")
     assert row["review"] == {"rating": 2, "text": "Late twice", "month": after["created_at"][:7]}
     assert decide(client, row["id"], reason="It still names a person").status_code == 200
     [upheld] = client.get(MINE, headers=h(OWNER)).json()["items"]

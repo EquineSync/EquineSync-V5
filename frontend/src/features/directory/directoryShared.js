@@ -33,6 +33,33 @@ export const REVIEW_STATUS = {
   published: ["success", "Published"],
   rejected: ["critical", "Not published"],
 };
+// FF-27-R011: an appeal as its sender sees it (core _appellant_view: waiting | upheld | overturned, and closed for a
+// restriction lifted another way before its appeal was decided). Upheld keeps the first decision; overturned changes it.
+export const APPEAL_STATUS = {
+  waiting: ["warning", "Waiting for a decision"],
+  upheld: ["neutral", "First decision kept"],
+  overturned: ["success", "First decision changed"],
+  closed: ["neutral", "Closed"],
+};
+export const APPEAL_WORDS = {
+  restriction: {
+    waiting: "A platform admin who didn't restrict your listing decides your appeal. Their decision and its reason show here.",
+    upheld: "Your listing stays restricted.",
+    overturned: "The restriction was lifted.",
+    closed: "The restriction was lifted before your appeal was decided, so there was nothing left to decide.",
+  },
+  review: {
+    waiting: "A platform admin who didn't make the first decision decides your appeal. Their decision and its reason show here.",
+    upheld: "Your review stays unpublished.",
+    overturned: "Your review is published on the listing.",
+  },
+};
+export const APPEAL_RULES = {
+  restriction: "You can appeal this restriction once, in writing. A platform admin who didn't restrict your listing decides it. A version that wasn't published isn't appealed: change your draft and send it again.",
+  review: "You can appeal this decision once, in writing. A platform admin who didn't make it decides your appeal.",
+};
+export const APPEALS_OF = (reviewId) => `/directory/reviews/${encodeURIComponent(reviewId)}/appeal`;
+
 // Why the server let a review be sent (core review_basis), for the admins who decide it.
 export const REVIEW_BASIS = { completed_visit: "after a completed visit", paid_invoice: "after a paid invoice" };
 

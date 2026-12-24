@@ -5,7 +5,8 @@ import { api, fmtDate } from "../../lib/api";
 import { Card, StatusPill } from "../../components/Primitives";
 import { ProviderPlanLink } from "../../components/ProviderPlanOffer";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
-import { CATEGORY_LABEL, FIELDS, LISTING_STATE, OWN_LISTING, VERSION_STATUS, labelOf, refusal, switchedOff, valueWords } from "./directoryShared";
+import { APPEAL_RULES, CATEGORY_LABEL, FIELDS, LISTING_STATE, OWN_LISTING, VERSION_STATUS, labelOf, refusal, switchedOff, valueWords } from "./directoryShared";
+import { AppealForm, AppealStatus, appealShape } from "./AppealParts";
 
 // FF-27-R001, R003, R011: a provider's own directory listing. The private draft, the version waiting for review,
 // the reviewer's feedback and the published version are shown apart, and a refused save never touches what is
@@ -123,6 +124,9 @@ export default function ProviderDirectoryListingCard() {
   const [working, setWorking] = useState(null);
   const [confirmWithdraw, setConfirmWithdraw] = useState(false);
   const [notice, setNotice] = useState(null);
+  const [appealing, setAppealing] = useState(false);   // FF-27-R011: the appeal form of the restriction in force
+  const [appealText, setAppealText] = useState("");
+  const [appealNotice, setAppealNotice] = useState(null);
   const loaded = useRef(false);   // the card shows only after the server has answered once
   // One request at a time, even between two taps in the same frame: a save, a send, a withdrawal (each with the read
   // that follows it) or Try again's read. Every read after the first is sent inside that turn, and the first is alone
@@ -194,6 +198,36 @@ export default function ProviderDirectoryListingCard() {
     busy.current = true; setWorking("read");
     try {
       await load(false);
+    } finally {
+      if (current()) { busy.current = false; setWorking(null); }
+    }
+  };
+
+  // FF-27-R011: the one written appeal of the restriction in force. It takes the same turn a write takes, and the read
+  // after it keeps the draft form as typed. A 409 (appealed already, or lifted meanwhile) reads the listing again.
+  const sendAppeal = async (event) => {
+    event.preventDefault();
+    if (busy.current || !appealText.trim()) return;
+    const current = capture();
+    busy.current = true; setWorking("appeal"); setAppealNotice(null);
+    try {
+      await api.post(`${OWN_LISTING}/appeal`, { text: appealText.trim() }, requestConfig);
+      if (!current()) return;
+      setAppealing(false); setAppealText("");
+      toast.success("Appeal sent. A platform admin who didn't restrict your listing decides it.");
+      await load(false);
+    } catch (error) {
+      if (!current()) return;
+      if (switchedOff(error)) { loaded.current = false; setAvailable(false); return; }
+      const words = refusal(error, "The appeal could not be sent. Try again.");
+      if (error?.response?.status === 409) {
+        const read = await load(false);
+        if (read === undefined) return;
+        setAppealing(false);
+        setAppealNotice(`${words} ${read ? READ_AGAIN : NOT_READ_AGAIN}`);
+        return;
+      }
+      setAppealNotice(words);
     } finally {
       if (current()) { busy.current = false; setWorking(null); }
     }
@@ -279,9 +313,25 @@ export default function ProviderDirectoryListingCard() {
                 </div>
                 {row.notice && <p className={`${SMALL} mt-1 break-words`}>Notice from the reviewer: {row.notice}</p>}
                 {row.state !== "active" && row.lifted_at && <p className={`${SMALL} mt-1`}>Lifted {fmtDate(row.lifted_at)}</p>}
+                {appealShape(row.appeal) && <AppealStatus appeal={row.appeal} kind="restriction" testid={`provider-directory-appeal-${index}`} />}
+                {/* Only a server that sends `appeal` (null until one is sent) takes an appeal. */}
+                {row.state === "active" && row.appeal === null && listing?.state === "restricted" && !appealing && (
+                  <button type="button" className="text-sm underline text-equine-inkMuted mt-2" disabled={Boolean(working)}
+                    onClick={() => { setAppealing(true); setAppealNotice(null); }} data-testid="provider-directory-appeal-open">
+                    Appeal Restriction
+                  </button>
+                )}
+                {row.state === "active" && row.appeal === null && appealing && (
+                  <AppealForm rules={APPEAL_RULES.restriction} text={appealText} onText={setAppealText} onSend={sendAppeal}
+                    onCancel={() => { setAppealing(false); setAppealNotice(null); }} working={Boolean(working)} sending={working === "appeal"}
+                    notice={appealNotice} testid="provider-directory-appeal-form" />
+                )}
               </li>
             ))}
           </ul>
+        )}
+        {appealNotice && !appealing && (
+          <p className="text-sm text-equine-clay mt-2" role="status" data-testid="provider-directory-appeal-notice">{appealNotice}</p>
         )}
       </section>
 

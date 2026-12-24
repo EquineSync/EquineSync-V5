@@ -223,7 +223,7 @@ test("when the card is sealed by a person, barn or role change, it goes", async 
   expect(screen.queryByTestId("provider-directory-listing")).toBeNull();
 });
 
-// --- R011: a restriction shows its notice to the provider, in words; nothing offers an appeal.
+// --- R011: a restriction shows its notice to the provider, in words. A server that sends no `appeal` offers none (appeals: ProviderDirectoryListingCard.appeals.test.jsx).
 test("a restriction shows the reviewer's notice and whether it is in force or lifted", async () => {
   api.get.mockResolvedValue(own({ state: "restricted", withdrawn: true, published_version_id: "plv_1", public_fields: { display_name: "Avery Equine Vet" }, restrictions: [
     { state: "lifted", notice: "Your website was unreachable.", at: "2026-11-01T10:00:00+00:00", lifted_at: "2026-11-03T10:00:00+00:00" },

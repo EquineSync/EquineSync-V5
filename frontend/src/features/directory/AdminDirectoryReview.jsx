@@ -9,7 +9,9 @@
  * `directory`, and the section stays away until the queue has answered; reviews show only once a reviews route has
  * answered (they also need `directory_reviews`). Held reviews come with the queue while reviews are on (FF-27-R005):
  * only these admins see who wrote one, and a decider publishes or rejects each with a reason, never on their own
- * listing or their own review. No route notifies anyone.
+ * listing or their own review. Appeals come with the queue too (FF-27-R011): one written appeal per restriction and per
+ * review that wasn't published, decided with a reason by an admin other than the one who decided first, never on their
+ * own listing or their own appeal; the server leaves those out of the reader's list. No route notifies anyone.
  */
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -17,7 +19,7 @@ import { activeBarn, api, fmtDate } from "../../lib/api";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
-import { ADMIN, CATEGORY_LABEL, FIELDS, LISTING_STATE, MY_REVIEWS, REVIEW_BASIS, REVIEW_STATUS, VERSION_STATUS, identityKey, labelOf, refusal, switchedOff, valueWords } from "./directoryShared";
+import { ADMIN, CATEGORY_LABEL, FIELDS, LISTING_STATE, MY_REVIEWS, REVIEW_BASIS, REVIEW_STATUS, VERSION_STATUS, identityKey, labelOf, monthWords, refusal, switchedOff, valueWords } from "./directoryShared";
 
 // core/provider_directory.py DECIDER_ROLES (founder Q24-1, 15 Nov 2026: "platform only").
 const DECIDER_ROLES = ["super_admin", "platform_admin"];
@@ -27,6 +29,24 @@ const NOTE = "text-sm text-equinesync-graphite/75";
 const BUTTON = "px-4 py-2 rounded-lg text-sm bg-equinesync-graphite text-equinesync-frost disabled:opacity-50";
 const STEP_UP = (verb) => `Enter your authenticator code in the box that opened, then press ${verb} again. Nothing was saved yet.`;
 const EMPTY_DECISION = { decision: null, reason: "" };
+const EMPTY_APPEAL = { outcome: null, reason: "" };
+// FF-27-R011: what deciding an appeal does, by what was appealed (core decide_appeal: uphold keeps the first decision,
+// overturn lifts the restriction or publishes the review in the same step).
+const APPEAL_OUTCOMES = {
+  restriction: [["uphold", "Keep Restriction"], ["overturn", "Lift Restriction"]],
+  review: [["uphold", "Keep Unpublished"], ["overturn", "Publish Review"]],
+};
+const APPEAL_DONE = {
+  restriction: {
+    uphold: "Kept: the listing stays restricted. Nobody is notified; the provider sees your reason on their listing card.",
+    overturn: "Lifted: the listing is back to its state before the restriction. Nobody is notified; the provider sees your reason on their listing card.",
+  },
+  review: {
+    uphold: "Kept: the review stays unpublished. Nobody is notified; the writer sees your reason with their review.",
+    overturn: "Published: the listing shows this review's rating, words and month. Nobody is notified; the writer sees your reason with their review.",
+  },
+};
+const appealRow = (row) => Boolean(row) && typeof row === "object" && typeof row.id === "string" && Boolean(APPEAL_OUTCOMES[row.kind]);
 const EMPTY_TOOL = { action: null, reason: "", notice: "" };
 const DIRECTORY_OFF = "The provider directory is switched off in this environment.";
 // After a 409 the queue is read again, and the notice ends with how the queue's read went. It is said from `failed`
@@ -82,13 +102,17 @@ function DirectoryReview() {
   const [heldOpen, setHeldOpen] = useState(null);
   const [heldDecision, setHeldDecision] = useState(EMPTY_DECISION);
   const [heldNotice, setHeldNotice] = useState(null);
+  const [appeals, setAppeals] = useState(null);   // waiting appeals from the queue's answer; null from a server without them
+  const [appealOpen, setAppealOpen] = useState(null);
+  const [appealDecision, setAppealDecision] = useState(EMPTY_APPEAL);
+  const [appealNotice, setAppealNotice] = useState(null);
   const [working, setWorking] = useState(null);
   const loaded = useRef(false);   // the section shows only after the queue has answered once
   const busy = useRef(false);     // one write at a time, even between two taps in the same frame
   const reads = useRef(0);        // the queue's reads, counted as they are sent: only the latest one sent is heard
   const { capture, requestConfig } = useOperationalContext(() => {
     setItems(null); setAvailable(false); setOff(null); setReviewsOn(false); loaded.current = false; busy.current = false; setWorking(null);
-    setHeld(null);
+    setHeld(null); setAppeals(null);
   });
 
   // Once the section has shown, a switch turned off is said in words, not left as a section that vanished.
@@ -109,6 +133,7 @@ function DirectoryReview() {
       loaded.current = true;
       setItems(data.items); setAvailable(true); setFailed(false);
       setHeld(Array.isArray(data.held_reviews) ? data.held_reviews.filter((row) => row && typeof row === "object" && row.id) : null);
+      setAppeals(Array.isArray(data.appeals) ? data.appeals.filter(appealRow) : null);
       return "ok";
     } catch (error) {
       if (!latest()) return null;
@@ -226,6 +251,50 @@ function DirectoryReview() {
     }
   };
 
+  const chooseAppeal = (row) => {
+    if (busy.current) return;
+    setAppealOpen(appealOpen === row.id ? null : row.id); setAppealDecision(EMPTY_APPEAL); setAppealNotice(null);
+  };
+
+  const decideAppeal = async (event, row) => {
+    event.preventDefault();
+    if (busy.current || !appealDecision.outcome || !appealDecision.reason.trim()) return;
+    const current = capture();
+    const { outcome } = appealDecision;
+    busy.current = true; setWorking("appeal"); setAppealNotice(null);
+    try {
+      await api.post(`${ADMIN}/appeals/${encodeURIComponent(row.id)}/decision`, { outcome, reason: appealDecision.reason.trim() }, requestConfig);
+      if (!current()) return;
+      toast.success(APPEAL_DONE[row.kind][outcome]);
+      setAppealDecision(EMPTY_APPEAL); setAppealOpen(null);
+      await load();
+    } catch (error) {
+      if (!current()) return;
+      const status = error?.response?.status;
+      if (privilegedSessionCode(error) === "step_up_required") {
+        setAppealNotice(STEP_UP("Save"));
+      } else if (switchedOff(error)) {
+        // Either switch answers this way: the queue says which. With the directory on, only reviews are off, and the
+        // queue's answer then carries no review appeals, so this one goes and the words show in a toast.
+        if (await load() !== "off" && current()) {
+          setReviewsOn(false); setAppealOpen(null);
+          toast.error("Reviews aren't switched on in this environment. Nothing was saved.");
+        }
+      } else if (status === 409 || status === 404) {
+        // Decided already, lifted meanwhile, or gone: the queue is read again, and what was typed stays while the appeal
+        // is still listed.
+        const words = refusal(error, "This appeal changed.");
+        await load();
+        if (!current()) return;
+        setAppealNotice({ words, reread: "decision" });
+      } else {
+        setAppealNotice(refusal(error, "The decision could not be saved."));
+      }
+    } finally {
+      if (current()) { busy.current = false; setWorking(null); }
+    }
+  };
+
   const target = listingId.trim();
   const pickTool = (action) => { if (busy.current) return; setTool({ ...EMPTY_TOOL, action }); setToolNotice(null); };
 
@@ -316,7 +385,7 @@ function DirectoryReview() {
         </p>
         {!decides && (
           <p className={`${NOTE} mt-2`} data-testid="admin-directory-read-only">
-            You can read the queue{reviewsOn ? " and reviews" : ""}. Only a platform admin or a super admin publishes, rejects, restricts or lifts, and never on their own listing{reviewsOn ? " or their own review" : ""}.
+            You can read the queue{reviewsOn ? " and reviews" : ""}{appeals ? " and appeals" : ""}. Only a platform admin or a super admin {appeals ? "publishes, rejects, restricts, lifts or decides an appeal" : "publishes, rejects, restricts or lifts"}, and never on their own listing{reviewsOn ? " or their own review" : ""}.
           </p>
         )}
       </div>
@@ -442,6 +511,77 @@ function DirectoryReview() {
         </div>
       )}
 
+      {appeals && (
+        <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 space-y-3 mb-6" data-testid="admin-directory-appeals">
+          <h3 className="text-[15px] text-equinesync-graphite font-medium">Appeals</h3>
+          <p className={NOTE}>
+            Appeals waiting for a decision, oldest first. Each restriction, and each review that wasn't published, is appealed
+            once, in writing. An appeal is decided by an admin other than the one who decided first, so you don't see appeals
+            of your own decisions, your own listing or your own appeal. Lifting a restriction or publishing a review on appeal
+            happens with your decision, and the first decision is kept as it was. The provider or the writer sees your decision
+            and your reason. Nobody is notified.
+          </p>
+          {appeals.length === 0 && <p className={NOTE} data-testid="admin-directory-appeals-empty">No appeal is waiting for a decision.</p>}
+          {appeals.map((row) => {
+            const first = row.first && typeof row.first === "object" ? row.first : {};
+            return (
+              <div key={row.id} className="rounded-lg border border-equinesync-graphite/15" data-testid={`admin-directory-appeal-${row.id}`}>
+                <button type="button" onClick={() => chooseAppeal(row)} aria-expanded={appealOpen === row.id} data-testid={`admin-directory-appeal-row-${row.id}`}
+                  className="w-full text-left p-3 hover:bg-equinesync-frost">
+                  <span className="block text-sm text-equinesync-graphite font-medium break-words">
+                    {valueWords(row.listing_name)} · {row.kind === "restriction" ? "appeal of a restriction" : "appeal of a review that wasn't published"}{row.sent_at ? ` · sent ${fmtDate(row.sent_at)}` : ""}
+                  </span>
+                  <span className="block text-sm text-equinesync-graphite/75 break-all">
+                    Sent by {valueWords(row.appellant_name)} (account {valueWords(row.appellant_user_id)}) · listing {row.listing_id}
+                  </span>
+                </button>
+                {appealOpen === row.id && (
+                  <div className="p-3 bg-equinesync-frost space-y-3" data-testid={`admin-directory-appeal-detail-${row.id}`}>
+                    {row.kind === "restriction" ? (
+                      <div className={NOTE} data-testid={`admin-directory-appeal-first-${row.id}`}>
+                        <p>Restricted{first.at ? ` ${fmtDate(first.at)}` : ""}. Reason: {valueWords(first.reason)}</p>
+                        <p>Notice the provider saw: {valueWords(first.notice)}</p>
+                      </div>
+                    ) : (
+                      <div className={NOTE} data-testid={`admin-directory-appeal-first-${row.id}`}>
+                        <p>The review: rating {row.review?.rating ?? "unknown"} of 5{monthWords(row.review?.month) ? ` · ${monthWords(row.review.month)}` : ""}</p>
+                        <p className="text-equinesync-graphite break-words whitespace-pre-wrap">{row.review?.text || "No written comment."}</p>
+                        <p>Not published{first.at ? ` ${fmtDate(first.at)}` : ""}. Reason: {valueWords(first.reason)}</p>
+                      </div>
+                    )}
+                    <div>
+                      <p className={NOTE}>The appeal:</p>
+                      <p className="text-sm text-equinesync-graphite break-words whitespace-pre-wrap">{valueWords(row.text)}</p>
+                    </div>
+                    {decides && (
+                      <form onSubmit={(event) => decideAppeal(event, row)} className="space-y-3 max-w-xl" data-testid={`admin-directory-appeal-form-${row.id}`}>
+                        <div className="flex gap-2 flex-wrap">
+                          {APPEAL_OUTCOMES[row.kind].map(([value, label]) => (
+                            <button key={value} type="button" data-testid={`admin-directory-appeal-${value}`} disabled={Boolean(working)}
+                              onClick={() => setAppealDecision((before) => ({ ...before, outcome: value }))}
+                              className={`px-3 py-1.5 rounded-lg text-sm border ${appealDecision.outcome === value ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-equine-surface text-equinesync-graphite border-equinesync-graphite/20"}`}>
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                        <label className={LABEL}>Reason (kept with the decision; the {row.kind === "restriction" ? "provider" : "writer"} sees it)
+                          <textarea className={FIELD} rows={2} maxLength={1000} value={appealDecision.reason} disabled={Boolean(working)}
+                            onChange={(event) => setAppealDecision((before) => ({ ...before, reason: event.target.value }))} />
+                        </label>
+                        <button type="submit" className={BUTTON} disabled={!appealDecision.outcome || !appealDecision.reason.trim() || Boolean(working)} data-testid="admin-directory-appeal-save">
+                          {working === "appeal" ? "Saving..." : "Save"}
+                        </button>
+                      </form>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          {appealNotice && <p className="text-sm text-equinesync-graphite" role="status" data-testid="admin-directory-appeal-notice">{noticeWords(appealNotice, failed)}</p>}
+        </div>
+      )}
+
       <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 space-y-3" data-testid="admin-directory-listing-tools">
         <h3 className="text-[15px] text-equinesync-graphite font-medium">A listing</h3>
         <p className={NOTE} data-testid="admin-directory-where-ids">
@@ -471,8 +611,8 @@ function DirectoryReview() {
           <form onSubmit={sendTool} className="space-y-3 max-w-xl" data-testid={`admin-directory-${tool.action}-form`}>
             <p className={NOTE}>
               {tool.action === "restrict"
-                ? "Restricting takes the listing out of search at once. The provider sees your notice on their listing card, not your reason. Nobody is notified, and there is no appeal step."
-                : "Lifting puts the listing back to its state before the restriction. It returns to search only if it has a published version and the provider has not withdrawn it. The provider doesn't see this reason."}
+                ? "Restricting takes the listing out of search at once. The provider sees your notice on their listing card, not your reason. Nobody is notified. The provider can appeal once, in writing, and another platform admin decides the appeal."
+                : "Lifting puts the listing back to its state before the restriction. It returns to search only if it has a published version and the provider has not withdrawn it. The provider doesn't see this reason. An appeal of the restriction that is still waiting has nothing left to decide."}
             </p>
             <label className={LABEL}>{tool.action === "restrict" ? "Reason (the provider doesn't see this)" : "Why the restriction is lifted (the provider doesn't see this)"}
               <textarea className={FIELD} rows={2} maxLength={1000} value={tool.reason} disabled={Boolean(working)}

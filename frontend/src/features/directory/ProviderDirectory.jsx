@@ -4,7 +4,8 @@ import { activeBarn, api, fmtDate } from "../../lib/api";
 import { Card, PageHeader, StatusPill } from "../../components/Primitives";
 import { useAuth } from "../../context/AuthContext";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
-import { CATEGORIES, CATEGORY_LABEL, FIELDS, MY_REVIEWS, REVIEW_STATUS, SEARCH, identityKey, labelOf, monthWords, refusal, sharedWords, switchedOff, valueWords } from "./directoryShared";
+import { APPEALS_OF, APPEAL_RULES, CATEGORIES, CATEGORY_LABEL, FIELDS, MY_REVIEWS, REVIEW_STATUS, SEARCH, identityKey, labelOf, monthWords, refusal, sharedWords, switchedOff, valueWords } from "./directoryShared";
+import { AppealForm, AppealStatus, appealShape } from "./AppealParts";
 
 // FF-27-R004, R005: search the provider directory, read a listing's published reviews and leave one. GET
 // /directory/providers answers 404 while PROVIDER_FEATURES omits `directory`, so the page shows nothing until it
@@ -86,14 +87,20 @@ function DirectorySearch() {
   const [reviewWorking, setReviewWorking] = useState(false);
   const [reviewNotice, setReviewNotice] = useState(null);
   const [shown, setShown] = useState({});   // each listing's published reviews, read when asked: loading | ok | failed | gone
+  const [appealing, setAppealing] = useState(null);   // FF-27-R011: the review whose appeal form is open
+  const [appealText, setAppealText] = useState("");
+  const [appealWorking, setAppealWorking] = useState(false);
+  const [appealNotice, setAppealNotice] = useState(null);
   const loaded = useRef(false);          // the page shows only after the search has answered once
   const reviewsLoaded = useRef(false);   // the review parts show only after the author's list has answered once
   const latest = useRef(0);              // only the newest search may fill the list
   const tried = useRef({ wanted: NO_FILTERS, after: null });   // what "Try again" asks for: the search that failed
   const reviewBusy = useRef(false);
+  const appealBusy = useRef(false);
   const { capture, requestConfig } = useOperationalContext(() => {
     setAnswer(null); setAvailable(false); loaded.current = false; reviewsLoaded.current = false; setReviewsOn(false);
     setMine(null); reviewBusy.current = false; setReviewWorking(false); setShown({});
+    appealBusy.current = false; setAppealWorking(false); setAppealing(null);
   });
 
   const search = useCallback(async (wanted, after = null) => {
@@ -132,19 +139,22 @@ function DirectorySearch() {
   }, [capture, requestConfig]);
   useEffect(() => { search(NO_FILTERS); }, [search]);
 
+  // Answers true when the writer's list was read and false when it wasn't (nothing once the page has gone).
   const loadMine = useCallback(async () => {
     const current = capture();
     try {
       const { data } = await api.get(MY_REVIEWS, requestConfig);
-      if (!current()) return;
-      if (!Array.isArray(data?.items)) { if (reviewsLoaded.current) setMineFailed(true); return; }
+      if (!current()) return undefined;
+      if (!Array.isArray(data?.items)) { if (reviewsLoaded.current) setMineFailed(true); return false; }
       reviewsLoaded.current = true;
       setReviewsOn(true); setMine(data.items); setMineFailed(false);
+      return true;
     } catch (error) {
-      if (!current()) return;
-      if (!reviewsLoaded.current) return;   // reviews switched off, or no answer: no review part
-      if (switchedOff(error)) { reviewsLoaded.current = false; setReviewsOn(false); setReviewing(null); return; }
+      if (!current()) return undefined;
+      if (!reviewsLoaded.current) return false;   // reviews switched off, or no answer: no review part
+      if (switchedOff(error)) { reviewsLoaded.current = false; setReviewsOn(false); setReviewing(null); return false; }
       setMineFailed(true);
+      return false;
     }
   }, [capture, requestConfig]);
   useEffect(() => { if (available) loadMine(); }, [available, loadMine]);
@@ -190,6 +200,38 @@ function DirectorySearch() {
       setReviewNotice(refusal(error, "The review could not be saved. Try again."));
     } finally {
       if (current()) { reviewBusy.current = false; setReviewWorking(false); }
+    }
+  };
+
+  // FF-27-R011: the writer's one written appeal of a review that wasn't published. A 409 or 404 (appealed already, or
+  // the review changed) reads the writer's list again, which shows where it stands.
+  const openAppeal = (id) => { if (appealBusy.current) return; setAppealing(id); setAppealText(""); setAppealNotice(null); };
+  const sendAppeal = async (event, id) => {
+    event.preventDefault();
+    if (appealBusy.current || !appealText.trim()) return;
+    const current = capture();
+    appealBusy.current = true; setAppealWorking(true); setAppealNotice(null);
+    try {
+      await api.post(APPEALS_OF(id), { text: appealText.trim() }, requestConfig);
+      if (!current()) return;
+      setAppealing(null); setAppealText("");
+      toast.success("Appeal sent. A platform admin who didn't make the first decision decides it.");
+      await loadMine();
+    } catch (error) {
+      if (!current()) return;
+      if (switchedOff(error)) { reviewsLoaded.current = false; setReviewsOn(false); setAppealing(null); return; }
+      const status = error?.response?.status;
+      const words = refusal(error, "The appeal could not be sent. Try again.");
+      if (status === 409 || status === 404) {
+        setAppealing(null);
+        const read = await loadMine();
+        if (read === undefined) return;
+        setAppealNotice({ id, words: `${words} ${read ? "Your reviews were read again." : "Your reviews could not be read again, so what is shown may be out of date."}` });
+        return;
+      }
+      setAppealNotice({ id, words });
+    } finally {
+      if (current()) { appealBusy.current = false; setAppealWorking(false); }
     }
   };
 
@@ -324,7 +366,7 @@ function DirectorySearch() {
           <h2 className="font-display text-2xl text-equine-ink">Your Reviews</h2>
           <p className={`${SMALL} mt-1 mb-4`}>
             No ratings or averages are shown in search. Each review is held until a platform admin publishes it. If one
-            isn't published, the reason shows here.
+            isn't published, the reason shows here, and you can appeal that decision once.
           </p>
           {mineFailed && (
             <p className="text-sm text-equine-clay mb-3" data-testid="directory-my-reviews-failed">
@@ -347,6 +389,22 @@ function DirectorySearch() {
                     <p className={`${SMALL} mt-1 break-words`} data-testid={`directory-my-review-reason-${row.id}`}>Why it wasn't published: {row.decision.reason}</p>
                   )}
                   {row.superseded_by && <p className={`${SMALL} mt-1`}>Superseded by your later review of this listing.</p>}
+                  {appealShape(row.appeal) && <AppealStatus appeal={row.appeal} kind="review" testid={`directory-my-review-appeal-${row.id}`} />}
+                  {row.appealable === true && appealing !== row.id && (
+                    <button type="button" className="text-sm underline text-equine-inkMuted mt-2" disabled={appealWorking}
+                      onClick={() => openAppeal(row.id)} data-testid={`directory-my-review-appeal-open-${row.id}`}>
+                      Appeal Decision
+                    </button>
+                  )}
+                  {row.appealable === true && appealing === row.id && (
+                    <AppealForm rules={APPEAL_RULES.review} text={appealText} onText={setAppealText}
+                      onSend={(event) => sendAppeal(event, row.id)} onCancel={() => { setAppealing(null); setAppealNotice(null); }}
+                      working={appealWorking} sending={appealWorking}
+                      notice={appealNotice?.id === row.id ? appealNotice.words : null} testid={`directory-my-review-appeal-form-${row.id}`} />
+                  )}
+                  {appealNotice?.id === row.id && appealing !== row.id && (
+                    <p className="text-sm text-equine-clay mt-2" role="status" data-testid={`directory-my-review-appeal-notice-${row.id}`}>{appealNotice.words}</p>
+                  )}
                 </li>
               );
             })}

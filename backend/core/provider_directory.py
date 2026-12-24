@@ -823,7 +823,7 @@ async def waiting_appeals(db, reviewer) -> List[Dict[str, Any]]:
         if (not listing or listing.get("provider_user_id") == me or row.get("appellant_user_id") == me
                 or first.get("by") == me):
             continue
-        item = {k: row.get(k) for k in ("id", "kind", "listing_id", "text", "sent_at", "status")}
+        item = {k: row.get(k) for k in ("id", "kind", "listing_id", "appellant_user_id", "text", "sent_at", "status")}
         item.update(listing_name=(listing.get("public_fields") or {}).get("display_name"),
                     appellant_name=names.get(row.get("appellant_user_id")),
                     first={k: first.get(k) for k in ("at", "reason", "notice") if k in first})
