@@ -235,7 +235,7 @@ test("the lesson packages page explains shared lesson credits once in its subtit
 
 // FF-14-R007 (a): a family reads, on each of its purchases, the lesson each credit was used on and any credit given back.
 test("each purchase opens its credit history on the barn's clock", async () => {
-  const uses = [{ lesson_id: "l1", lesson_start: "2026-12-02T16:00:00+00:00", used_at: "2026-12-02T17:30:00+00:00", returned: false, returned_at: null }];
+  const uses = [{ lesson_id: "l1", kind: "lesson", lesson_start: "2026-12-02T16:00:00+00:00", used_at: "2026-12-02T17:30:00+00:00", returned: false, returned_at: null, returned_to: null }];
   api.get.mockImplementation((url) => {
     if (url === "/trainer-packages") return Promise.resolve({ data: [pkg] });
     if (url === "/trainer-package-purchases") return Promise.resolve({ data: [

@@ -404,8 +404,8 @@ describe("expired credits held for the trainer's confirmation", () => {
 
 // FF-14-R007 (a): the trainer reads, on each purchase, the lesson each credit was used on and any credit given back.
 test("each purchase opens its credit history on the purchase's barn clock", async () => {
-  const uses = [{ lesson_id: "l1", lesson_start: "2026-12-02T16:00:00+00:00", used_at: "2026-12-02T17:30:00+00:00", returned: false, returned_at: null },
-    { lesson_id: "l2", lesson_start: "2026-12-09T16:00:00+00:00", used_at: "2026-12-09T17:30:00+00:00", returned: true, returned_at: "2026-12-10T09:00:00+00:00" }];
+  const uses = [{ lesson_id: "l1", kind: "lesson", lesson_start: "2026-12-02T16:00:00+00:00", used_at: "2026-12-02T17:30:00+00:00", returned: false, returned_at: null, returned_to: null },
+    { lesson_id: "l2", kind: "lesson", lesson_start: "2026-12-09T16:00:00+00:00", used_at: "2026-12-09T17:30:00+00:00", returned: true, returned_at: "2026-12-10T09:00:00+00:00", returned_to: "balance" }];
   api.get.mockImplementation((url) => {
     if (url.startsWith("/editor-sources/")) return Promise.resolve({data:{source_version:"source-v1"}});
     if (url === "/trainer/packages") return Promise.resolve({ data: [legacyPkg] });

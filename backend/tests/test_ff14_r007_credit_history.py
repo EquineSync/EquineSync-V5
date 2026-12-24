@@ -42,11 +42,12 @@ def _db(*purchases):
 
 
 USES = [
-    {"lesson_id": "l-1", "lesson_start": "2026-12-02T16:00:00+00:00", "used_at": "2026-12-02T17:30:00+00:00",
-     "returned": False, "returned_at": None},
-    {"lesson_id": "l-2", "lesson_start": "2026-12-09T16:00:00+00:00", "used_at": "2026-12-09T17:30:00+00:00",
-     "returned": True, "returned_at": "2026-12-10T09:00:00+00:00"},
-    {"lesson_id": "l-3", "lesson_start": None, "used_at": "2026-12-16T17:30:00+00:00", "returned": False, "returned_at": None},
+    {"lesson_id": "l-1", "kind": "lesson", "lesson_start": "2026-12-02T16:00:00+00:00", "used_at": "2026-12-02T17:30:00+00:00",
+     "returned": False, "returned_at": None, "returned_to": None},
+    {"lesson_id": "l-2", "kind": "lesson", "lesson_start": "2026-12-09T16:00:00+00:00", "used_at": "2026-12-09T17:30:00+00:00",
+     "returned": True, "returned_at": "2026-12-10T09:00:00+00:00", "returned_to": "balance"},
+    {"lesson_id": "l-3", "kind": "lesson", "lesson_start": None, "used_at": "2026-12-16T17:30:00+00:00", "returned": False, "returned_at": None,
+     "returned_to": None},
 ]
 
 
@@ -115,3 +116,33 @@ def test_a_failed_read_of_the_lessons_answers_no_list(monkeypatch):
     monkeypatch.setattr(db.lessons, "find", broken)
     with pytest.raises(ConnectionError):
         _client(_owner(), db)[0].get(FAMILY)
+
+
+@pytest.mark.parametrize("field,where", [("credit_forfeits", "forfeited"), ("refund_due", "refund_due")])
+def test_a_lesson_reopened_after_the_credits_expired_is_never_shown_as_a_credit_returned(monkeypatch, field, where):
+    """After expiry was applied, reopening a lesson sends its credit to credit_forfeits or refund_due
+    (trainer_package_expiry.returned_credit), keyed by the lesson and the reopen time, while the event still reads
+    restored. Here l-2 was reopened once before expiry (back to the balance), delivered again, and reopened after."""
+    monkeypatch.setenv("TRAINING_FEATURES", "packages")
+    after = "2027-02-01T09:00:00+00:00"
+    events = [*_purchase()["lesson_credit_events"][:3],
+              {"id": "l-2:e4", "lesson_id": "l-2", "completed_at": "2026-12-11T17:30:00+00:00", "restored": True,
+               "restored_at": after}]
+    held = [{"id": "x-1", "lesson_id": "l-1", "at": after, "credits": 1},  # another lesson at the same moment
+            {"id": "x-2", "lesson_id": "l-2", "at": after, "credits": 1}]
+    rows = _client(_owner(), _db(_purchase(lesson_credit_events=events, **{field: held})))[0].get(FAMILY).json()
+    uses = {(use["lesson_id"], use["used_at"]): use["returned_to"] for use in rows[0]["credit_uses"]}
+    assert uses == {("l-1", "2026-12-02T17:30:00+00:00"): None, ("l-2", "2026-12-09T17:30:00+00:00"): "balance",
+                    ("l-2", "2026-12-11T17:30:00+00:00"): where, ("l-3", "2026-12-16T17:30:00+00:00"): None}
+
+
+def test_a_late_cancels_credit_says_what_used_it(monkeypatch):
+    """FF-14-R007 part b writes kind "late_cancel" on the credit a late cancel used; anything else reads as a lesson."""
+    monkeypatch.setenv("TRAINING_FEATURES", "packages")
+    events = [{"id": "l-1:late", "lesson_id": "l-1", "kind": "late_cancel", "cancelled_at": "2026-12-02T15:00:00+00:00",
+               "completed_at": "2026-12-02T15:00:00+00:00", "restored": False},
+              {"id": "l-2:e", "lesson_id": "l-2", "kind": "something new", "completed_at": "2026-12-09T17:30:00+00:00",
+               "restored": False}]
+    rows = _client(_owner(), _db(_purchase(lesson_credit_events=events)))[0].get(FAMILY).json()
+    assert [(use["lesson_id"], use["kind"], use["used_at"]) for use in rows[0]["credit_uses"]] == [
+        ("l-1", "late_cancel", "2026-12-02T15:00:00+00:00"), ("l-2", "lesson", "2026-12-09T17:30:00+00:00")]

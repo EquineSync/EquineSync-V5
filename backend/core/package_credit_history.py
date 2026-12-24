@@ -6,6 +6,14 @@ purchase's ``lesson_credit_events``, and reopening that lesson marks the entry `
 lesson's own start time, read only from the purchase's barn, because ``completed_at`` is when the lesson was marked
 delivered, which a trainer may have corrected or recorded later.
 
+A reopened lesson gives its credit back to the balance only before the purchase's expiry was applied. After that,
+``trainer_package_expiry.returned_credit`` sends it to ``credit_forfeits`` or ``refund_due`` instead, in an entry with
+the lesson's id whose ``at`` is the event's ``restored_at``. Each use says which (``returned_to``), so a credit that
+was forfeited or is owed as a refund is never shown as returned.
+
+Each use says what used the credit (``kind``), read before anything else: ``late_cancel`` for a family's late cancel
+(FF-14-R007 part b), whose ``completed_at`` is the cancel's time and which only the trainer gives back, else ``lesson``.
+
 Each purchase also lists ``credit_removals``: credits its trainer removed, with the reason the buyer reads
 (FF-14-R007 b, core/package_credit_removal).
 
@@ -20,6 +28,18 @@ from typing import Any, Dict, List, Optional, Tuple
 def on() -> bool:
     from core import training_features as tf
     return tf.enabled(tf.PACKAGES)
+
+
+def _returned_to(row: Dict[str, Any], entry: Dict[str, Any]) -> Optional[str]:
+    if entry.get("restored") is not True:
+        return None
+    at, lesson_id = entry.get("restored_at"), entry["lesson_id"]
+    for field, where in (("credit_forfeits", "forfeited"), ("refund_due", "refund_due")):
+        held = row.get(field)
+        if at and isinstance(held, list) and any(isinstance(e, dict) and e.get("lesson_id") == lesson_id and e.get("at") == at
+                                                 for e in held):
+            return where
+    return "balance"
 
 
 def _entries(row: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -49,9 +69,11 @@ async def with_credit_uses(db, rows: List[Dict[str, Any]], *, zones: bool = Fals
             names[barn_id] = getattr(await barn_clock.barn_zone(db, barn_id), "key", None)
     out = []
     for row in rows:
-        uses = [{"lesson_id": e["lesson_id"], "lesson_start": starts.get((row.get("barn_id"), e["lesson_id"])),
+        uses = [{"lesson_id": e["lesson_id"], "kind": "late_cancel" if e.get("kind") == "late_cancel" else "lesson",
+                 "lesson_start": starts.get((row.get("barn_id"), e["lesson_id"])),
                  "used_at": e.get("completed_at"), "returned": e.get("restored") is True,
-                 "returned_at": e.get("restored_at") if e.get("restored") is True else None} for e in _entries(row)]
+                 "returned_at": e.get("restored_at") if e.get("restored") is True else None,
+                 "returned_to": _returned_to(row, e)} for e in _entries(row)]
         uses.sort(key=lambda use: str(use["used_at"] or ""))
         out.append({**row, "credit_uses": uses, "credit_removals": package_credit_removal.removals(row), **({"barn_timezone": names[row.get("barn_id")]} if zones else {})})
     return out
