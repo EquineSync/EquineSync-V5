@@ -2,22 +2,31 @@
 // wizard describes the barn's meals; this panel puts the horse on them.
 // Switching a meal on gives the horse a daily feed task at that meal's time;
 // off takes it away. Management and trainers switch; everyone else reads.
+// FF-08-R001/R003: a meal a versioned hay instruction holds says in words when it starts or ended, and the people who
+// set instructions see each meal's instruction and, where one can start, set it (HayInstructionPanel).
 import React, { useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { UtensilsCrossed } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
+import HayInstructionPanel from "./HayInstructionPanel";
+import { heldMealStatus } from "../lib/hayInstruction";
 
 export default function HorseFeedPanel({ horseId, canManage = false, className = "" }) {
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(null);
 
-  const load = useCallback(
-    () => api.get(`/horses/${horseId}/feed`).then((r) => { setData(r.data); setFailed(false); }).catch(() => setFailed(true)),
-    [horseId],
-  );
+  // The instructions read exists only where versioned hay instructions are switched on, and only for barn leads.
+  const [instructions, setInstructions] = useState(null);
+  const [query] = useSearchParams();
+  const draftMeal = query.get("careDraft") === "hay_instruction" ? query.get("record") : null;
+  const load = useCallback(() => Promise.all([
+    api.get(`/horses/${horseId}/feed`).then((r) => { setData(r.data); setFailed(false); }).catch(() => setFailed(true)),
+    canManage ? api.get(`/care/w1/horses/${encodeURIComponent(horseId)}/instructions`)
+      .then((r) => setInstructions(r.data?.horse_id === horseId ? r.data : null)).catch(() => setInstructions(null)) : null,
+  ]), [horseId, canManage]);
   useEffect(() => { load(); }, [load]);
 
   const toggle = async (meal) => {
@@ -37,6 +46,7 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
   if (!data) return null;
   const meals = data.meals || [];
   const onCount = meals.filter((m) => m.on_schedule).length;
+  const versioned = Object.fromEntries((instructions?.meals || []).map((row) => [row.meal_id, row]));
 
   return (
     <Card className={className} data-testid="horse-feed-panel">
@@ -63,7 +73,7 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
       ) : (
         <ul className="mt-4 divide-y divide-equine-graphite/40" data-testid="horse-feed-meals">
           {meals.map((m) => (
-            <li key={m.feed_template_id} className="py-3 flex items-center justify-between gap-3" data-testid={`horse-feed-meal-${m.feed_template_id}`}>
+            <li key={m.feed_template_id} className="py-3 flex flex-wrap items-center justify-between gap-3" data-testid={`horse-feed-meal-${m.feed_template_id}`}>
               <div className="min-w-0">
                 <div className="text-equine-ivory text-[15px]">{label(m.meal)}{m.time ? <span className="text-equine-silver/60"> · {m.time}</span> : null}</div>
                 {m.ration && <div className="text-sm text-equine-silver/80">{m.ration}</div>}
@@ -74,7 +84,9 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
                   </div>
                 )}
               </div>
-              {canManage ? (
+              {heldMealStatus(m) ? (
+                <StatusPill tone={heldMealStatus(m).tone} data-testid={`horse-feed-held-status-${m.feed_template_id}`}>{heldMealStatus(m).text}</StatusPill>
+              ) : canManage ? (
                 <button
                   type="button"
                   onClick={() => toggle(m)}
@@ -89,6 +101,10 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
               ) : (
                 <StatusPill tone={m.on_schedule ? "success" : "neutral"}>{m.on_schedule ? "On" : "Off"}</StatusPill>
               )}
+              {versioned[m.feed_template_id] && <div className="basis-full">
+                <HayInstructionPanel horseId={horseId} row={versioned[m.feed_template_id]} zone={instructions.zone}
+                  zoneChosen={instructions.zone_chosen} onSaved={load} openOnLoad={draftMeal === m.feed_template_id} />
+              </div>}
             </li>
           ))}
         </ul>
