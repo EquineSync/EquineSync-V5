@@ -59,6 +59,8 @@ test.each([
   ["no states, as from an older server", undefined],
   ["states that aren't a list", { agreement: "done" }],
   ["one state short", states(["agreement", "done"], ["guardian", "done"])],
+  // The steps' own states first, then one for a step that isn't stored: only the length check refuses it.
+  ["one state too many", states(["agreement", "done"], ["guardian", "done"], ["payer", "done"], ["insurance", "done"])],
   ["the steps in another order", states(["guardian", "done"], ["agreement", "done"], ["payer", "done"])],
   ["a state not known here", states(["agreement", "signed"], ["guardian", "done"], ["payer", "done"])],
   ["confirm on a step other than the agreement", states(["agreement", "done"], ["guardian", "done"], ["payer", "confirm"])],
