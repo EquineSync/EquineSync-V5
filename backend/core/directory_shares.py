@@ -35,6 +35,9 @@ CARD = "shared_listing"
 UNAVAILABLE = "Sharing a directory listing isn't available."
 NOT_SHOWN = "That listing isn't in the directory now, so it can't be shared."
 HIDDEN = "This listing is no longer in the directory."
+# A provider's plain send (POST /service-provider/messages) carries no request id; a share needs one, so a retry
+# can't send it twice. The provider's screen sends through its keyed editor command.
+NEEDS_REQUEST_ID = "A shared listing needs a request id so it is sent only once. Nothing was sent."
 _LISTING_ID = re.compile(r"^pls_[a-f0-9]{24}$")   # provider_directory: f"pls_{uuid4().hex[:24]}"
 
 
@@ -58,13 +61,18 @@ def take(payload: Dict[str, Any]) -> None:
 
 async def may_share(db, user: Dict[str, Any]) -> bool:
     """Whether the directory offers Share: sharing is on and this person can start a message, as barn staff from
-    Messages or as an adult owner from their new-conversation box (core/owner_conversations). Whoever they then write
-    to is checked as for any message."""
+    Messages, as an adult owner from their new-conversation box (core/owner_conversations), or as a provider whose plan
+    includes messaging, from their dashboard. Whoever they then write to is checked as for any message."""
     if not enabled():
         return False
     from core import barn_scope  # call time: harnesses stub core modules
     if barn_scope.is_barn_staff(user):
         return True
+    from core.provider_access import is_provider_user
+    if is_provider_user(user):
+        from core import provider_entitlements as entitlements
+        from core.provider_messaging import CAPABILITY
+        return entitlements.capability_granted(await entitlements.resolve_provider_entitlements(db, user), CAPABILITY)
     from core import owner_conversations
     if user.get("role") != owner_conversations.OWNER_ROLE:
         return False

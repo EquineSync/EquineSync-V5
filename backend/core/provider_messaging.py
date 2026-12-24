@@ -877,7 +877,7 @@ async def recipients_for_horse(db, user: Dict[str, Any], horse_id: str) -> Dict[
 
 
 async def send_provider_message(db, user: Dict[str, Any], *, horse_id: str, to_user_id: str, subject: str, body: str,
-                                request: Optional[Request], new_id) -> Dict[str, Any]:
+                                request: Optional[Request], new_id, shared_listing_id: Optional[str] = None) -> Dict[str, Any]:
     subject = (subject or "").strip()[:MAX_SUBJECT]
     body = (body or "").strip()[:MAX_BODY]
     if not subject or not body:
@@ -891,6 +891,14 @@ async def send_provider_message(db, user: Dict[str, Any], *, horse_id: str, to_u
         "horse_id": scope["horse"]["id"], "horse_name": scope["horse"]["name"],
         "provider_user_id": user["id"], "provider_message": True,
     }
+    if shared_listing_id is not None:
+        # FF-27 D5 (switched): a listing shared from the provider's keyed send (provider_editor_commands); an empty
+        # field is dropped. compose_message checks the directory shows it before anything is stored.
+        from core import directory_shares
+        shared = {directory_shares.FIELD: shared_listing_id}
+        directory_shares.take(shared)
+        if shared.get(directory_shares.FIELD):
+            doc[directory_shares.FIELD] = shared[directory_shares.FIELD]
     return await compose_message(db, user, doc, request, new_id=new_id, barn_id=scope["horse"]["barn_id"])
 
 

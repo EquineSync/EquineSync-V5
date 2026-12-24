@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { CATEGORY_LABEL } from "./directoryShared";
+import { DASHBOARD_PATHS, SERVICE_PROVIDER_ROLES } from "../../lib/roleLanding";
 
 // FF-27 D5: a directory listing shared in a message (core/directory_shares.py, PROVIDER_FEATURES=directory_shares).
 // The message stores the listing's id only. Each reader gets it looked up again: `shown` is what the directory shows
@@ -9,12 +10,14 @@ import { CATEGORY_LABEL } from "./directoryShared";
 export const LISTING_ID = /^pls_[a-f0-9]{24}$/;   // core: f"pls_{uuid4().hex[:24]}"
 export const SHARE_PARAM = "share";
 export const HIDDEN_WORDS = "This listing is no longer in the directory.";
-export const shareHref = (id) => `/messaging?${new URLSearchParams({ [SHARE_PARAM]: id }).toString()}`;
+// Where Share opens the writer's own message box: Messages, or a provider's dashboard, where their box is.
+export const shareHref = (id, role) => `${SERVICE_PROVIDER_ROLES.includes(role) ? DASHBOARD_PATHS.serviceProvider : "/messaging"}?${
+  new URLSearchParams({ [SHARE_PARAM]: id }).toString()}`;
 // The public fields a card shows, in the directory's order; one the provider didn't make public is left out.
 const DETAILS = [["services", "Services"], ["service_area_states", "Service area (states)"], ["phone", "Phone"],
   ["email", "Email"], ["website", "Website"]];
 
-// The listing a Share link carried (/messaging?share=<id>). Followed in this tab, the router state also holds what the
+// The listing a Share link carried (?share=<id>). Followed in this tab, the router state also holds what the
 // directory showed when Share was chosen, so the composer can name it; after a reload the id is all there is.
 export function sharedFromLink(search, state) {
   const values = new URLSearchParams(search).getAll(SHARE_PARAM);

@@ -24,7 +24,7 @@ const SHOWN = FIELDS.filter((field) => field.name !== "display_name");
 // A person, barn or role change remounts the page, so it reads afresh (useOperationalContext seals it otherwise).
 export default function ProviderDirectory() {
   const { user } = useAuth() || {};
-  return <DirectorySearch key={identityKey(user, activeBarn?.get?.())} />;
+  return <DirectorySearch key={identityKey(user, activeBarn?.get?.())} role={user?.role} />;
 }
 
 function Website({ value }) {
@@ -32,7 +32,7 @@ function Website({ value }) {
   return <a href={value} target="_blank" rel="noopener noreferrer" className="underline break-all">{value}</a>;
 }
 
-function DirectorySearch() {
+function DirectorySearch({ role }) {
   const [answer, setAnswer] = useState(null);
   const [available, setAvailable] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -218,7 +218,7 @@ function DirectorySearch() {
                   </div>
                 </dl>
                 {answer.canShare && (
-                  <Link to={shareHref(item.listing_id)} state={{ sharedListing: item }} data-testid={`directory-share-${item.listing_id}`}
+                  <Link to={shareHref(item.listing_id, role)} state={{ sharedListing: item }} data-testid={`directory-share-${item.listing_id}`}
                     aria-label={`Share ${valueWords(item.display_name)} in a message`}
                     className="inline-flex items-center min-h-[44px] mt-2 mr-4 text-sm underline text-equine-ink">Share</Link>
                 )}

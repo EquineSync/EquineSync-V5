@@ -11,10 +11,14 @@ The ruling these tests hold it to: a share is an ordinary message through ``comp
 4. Repeats use the existing request ids and send receipts.
 5. Old app copies: an empty field is dropped before the request-id fingerprint.
 6. A minor recipient goes through the guardian gates; a blocked sender is refused; no code or credit anywhere.
+7. A provider shares through their own keyed send (a request id); their plain send, which has none, refuses a share
+   and is otherwise unchanged.
 
 Real MongoDB and the real message routes. Listings are published through the directory's own draft, submit and
 decide steps, so only states the app can reach are read.
 """
+import uuid
+
 import pytest
 
 from test_message_corrections import ABOUT_TEEN, BARN, on_mongo  # noqa: F401
@@ -282,6 +286,115 @@ def test_a_sender_the_recipient_has_blocked_is_refused(on, monkeypatch):
         r = await send(as_("trainer-1"), request_id="share-0006", to_user_id="owner-1", shared_listing_id=lid)
         assert (r.status_code, r.json()["detail"]) == (422, dict(NO_ELIGIBLE_RECIPIENT)), r.text
         assert await stored(db) == []
+    on(scenario)
+
+
+# --- a provider shares from their own keyed send ------------------------------------------------------------------------
+# The Care and Safety lead's ruling: a provider's share goes through the provider's own send path and must carry a
+# request id (the dashboard's keyed editor command); the plain POST /service-provider/messages, which carries none,
+# refuses a share with a sentence and stores nothing, and its plain sends are unchanged.
+
+PROVIDER_WORDS = {"horse_id": "h-1", "subject": "A farrier for Halo", "body": "This is who I would suggest."}
+
+
+async def provider_desk(db, api):
+    """vet-1 holds the Provider plan and a grant for Halo; their routes are added to the test app as vet-1."""
+    await db.horse_provider_assignments.insert_one({"id": "grant-1", "horse_id": "h-1", "barn_id": BARN,
+                                                    "provider_user_id": "vet-1", "category": "vet", "status": "active"})
+    await db.subscriptions.insert_one({"owner_user_id": "vet-1", "barn_id": BARN,
+                                       "plan_tier_code": "service_provider_premium", "status": "active"})
+    vet = await db.users.find_one({"id": "vet-1"}, {"_id": 0})
+    from routes import provider_messaging
+    api._transport.app.include_router(provider_messaging.build_router(
+        db=db, get_current_user=lambda: dict(vet), new_id=lambda: uuid.uuid4().hex), prefix="/api")
+    return vet
+
+
+async def keyed(api, request_id, **data):
+    """The provider dashboard's send: its editor command, with a request id."""
+    source = await api.get("/api/editor-sources/provider_message_editor", params={"subject_id": "provider-dashboard"})
+    assert source.status_code == 200, source.text
+    return await api.post("/api/editor-commands/provider_message_editor/send", json={
+        "request_id": request_id, "base_version": source.json()["source_version"],
+        "context": {"subject_id": "provider-dashboard", "source_version": "everyday-editor:v1"},
+        "data": {**PROVIDER_WORDS, "to_user_id": "trainer-1", **data}})
+
+
+async def receipts(db, request_id):
+    return await db.registered_editor_command_receipts.count_documents({"request_id": request_id})
+
+
+def test_a_provider_shares_with_a_request_id_and_one_id_twice_stores_once(on):
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        lid = await published(db)
+        api = as_("trainer-1")
+        vet = await provider_desk(db, api)
+        from core import directory_shares
+        assert await directory_shares.may_share(db, vet)   # the directory offers Share to a provider with messaging
+        first = await keyed(api, "pshare-0001", shared_listing_id=lid)
+        assert first.status_code == 200 and first.json()["state"] == "completed", first.text
+        again = await keyed(api, "pshare-0001", shared_listing_id=lid)
+        assert again.status_code == 200 and again.json()["result"]["id"] == first.json()["result"]["id"], again.text
+        [row] = await stored(db)
+        assert row["provider_message"] is True and row["shared_listing_id"] == lid
+        assert (row["subject"], row["body"]) == (PROVIDER_WORDS["subject"], PROVIDER_WORDS["body"])
+        # Each side reads the listing as the directory shows it now: the horse's trainer in Messages, the provider
+        # in their own list.
+        assert (await staff_row(as_("trainer-1"), row["id"]))["shared_listing"] == shown(lid)
+        from core.provider_messaging import list_provider_messages
+        [mine] = await list_provider_messages(db, vet)
+        assert mine["shared_listing"] == shown(lid) and "shared_listing_id" not in mine
+        assert lid not in str(audits) and NAME not in str(audits)   # the audit row names the horse and recipient only
+        # Without the plan, the directory offers no Share.
+        await db.subscriptions.update_many({}, {"$set": {"status": "cancelled"}})
+        assert not await directory_shares.may_share(db, vet)
+    on(scenario)
+
+
+def test_a_provider_share_without_a_request_id_is_refused_and_a_plain_send_still_goes(on):
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        lid = await published(db)
+        api = as_("trainer-1")
+        await provider_desk(db, api)
+        plain = {**PROVIDER_WORDS, "to_user_id": "trainer-1"}
+        refused = await api.post("/api/service-provider/messages", json={**plain, "shared_listing_id": lid})
+        assert refused.status_code == 422, refused.text
+        assert refused.json()["detail"] == "A shared listing needs a request id so it is sent only once. Nothing was sent."
+        assert await stored(db) == []
+        sent = await api.post("/api/service-provider/messages", json=plain)
+        assert sent.status_code == 201, sent.text
+        empty = await api.post("/api/service-provider/messages", json={**plain, "shared_listing_id": ""})
+        assert empty.status_code == 201, empty.text
+        rows = await stored(db)
+        assert len(rows) == 2 and not any("shared_listing_id" in r for r in rows)
+    on(scenario)
+
+
+def test_a_provider_share_to_someone_they_cannot_message_is_refused_as_a_plain_send_is(on, monkeypatch):
+    async def scenario(db, as_, seed, audits):
+        await adults(db)
+        lid = await published(db)
+        api = as_("trainer-1")
+        await provider_desk(db, api)
+        # owner-2 owns Mercury, not Halo: not someone this provider may write to about Halo.
+        plain = await keyed(api, "pplain-0001", to_user_id="owner-2")
+        shared = await keyed(api, "pshare-0002", to_user_id="owner-2", shared_listing_id=lid)
+        assert plain.status_code == shared.status_code == 403, (plain.text, shared.text)
+        assert plain.json() == shared.json()
+        # A listing the directory no longer shows, and sharing switched off: refused before the send is claimed.
+        from core import provider_directory as pd
+        await pd.withdraw(db, await db.users.find_one({"id": "vet-1"}, {"_id": 0}))
+        hidden = await keyed(api, "pshare-0003", shared_listing_id=lid)
+        assert hidden.status_code == 422, hidden.text
+        assert hidden.json()["detail"]["message"] == "That listing isn't in the directory now, so it can't be shared."
+        monkeypatch.setenv("PROVIDER_FEATURES", "directory")
+        off = await keyed(api, "pshare-0004", shared_listing_id=lid)
+        assert off.status_code == 422 and off.json()["detail"]["message"] == "Sharing a directory listing isn't available.", off.text
+        assert await stored(db) == []
+        for request_id in ("pplain-0001", "pshare-0002", "pshare-0003", "pshare-0004"):
+            assert await receipts(db, request_id) == 0, request_id
     on(scenario)
 
 

@@ -9,7 +9,8 @@ import { api } from "../../lib/api";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => "barn-a" }, fmtDate: (d) => `date:${d}` }));
-jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "u1", role: "barn_manager", barn_id: "barn-a" } }) }));
+let mockUser = { id: "u1", role: "barn_manager", barn_id: "barn-a" };
+jest.mock("../../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 const mockContext = { capture: () => () => true, requestConfig: {} };
 jest.mock("../../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
 
@@ -25,7 +26,7 @@ function Landed() {
 const showDirectory = () => render(<MemoryRouter initialEntries={["/providers"]}><Routes>
   <Route path="/providers" element={<ProviderDirectory />} /><Route path="/messaging" element={<Landed />} /></Routes></MemoryRouter>);
 
-beforeEach(() => { jest.clearAllMocks(); });
+beforeEach(() => { jest.clearAllMocks(); mockUser = { id: "u1", role: "barn_manager", barn_id: "barn-a" }; });
 
 test("told it can share, each result offers Share, which opens Messages with the listing", async () => {
   api.get.mockImplementation((url) => url === "/directory/providers" ? Promise.resolve(search({ can_share: true }))
@@ -40,6 +41,14 @@ test("told it can share, each result offers Share, which opens Messages with the
   expect(landed).toEqual({ at: `/messaging?share=${LID}`, state: { sharedListing: item } });
 });
 
+test.each(["veterinarian", "farrier", "service_provider"])("for a provider (%s), Share opens their dashboard's message box", async (role) => {
+  mockUser = { id: "p1", role };
+  api.get.mockImplementation((url) => url === "/directory/providers" ? Promise.resolve(search({ can_share: true }))
+    : Promise.reject({ response: { status: 404, data: { detail: "Not found" } } }));
+  showDirectory();
+  expect(await screen.findByTestId(`directory-share-${LID}`)).toHaveAttribute("href", `/dashboard/service-provider?share=${LID}`);
+});
+
 test.each([[{}], [{ can_share: false }], [{ can_share: "yes" }]])("not told it can share (%j), no result offers Share", async (over) => {
   api.get.mockImplementation((url) => url === "/directory/providers" ? Promise.resolve(search(over))
     : Promise.reject({ response: { status: 404, data: { detail: "Not found" } } }));
@@ -50,6 +59,8 @@ test.each([[{}], [{ can_share: false }], [{ can_share: "yes" }]])("not told it c
 
 test("a Share link names one listing id, and its router state only when it is the same listing", () => {
   expect(shareHref(LID)).toBe(`/messaging?share=${LID}`);
+  expect(shareHref(LID, "horse_owner")).toBe(`/messaging?share=${LID}`);
+  expect(shareHref(LID, "farrier")).toBe(`/dashboard/service-provider?share=${LID}`);
   expect(sharedFromLink(`?share=${LID}`, { sharedListing: item })).toEqual({ listing_id: LID, listing: item });
   expect(sharedFromLink(`?share=${LID}`, { sharedListing: { ...item, listing_id: "pls_ffffffffffffffffffffffff" } })).toEqual({ listing_id: LID, listing: null });
   expect(sharedFromLink(`?share=${LID}`, null)).toEqual({ listing_id: LID, listing: null });
