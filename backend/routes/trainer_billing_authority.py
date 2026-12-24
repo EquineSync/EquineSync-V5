@@ -135,7 +135,13 @@ def build_router(*, db, get_current_user):
     async def respond(agreement_id: str, body: RespondIn, user=Depends(get_current_user)):
         if not body.confirmed:
             raise HTTPException(422, 'Review this exact version and explicitly confirm your response')
-        return await tba.respond(db, user, agreement_id, body.version, body.accept)
+        answer = await tba.respond(db, user, agreement_id, body.version, body.accept)
+        if body.accept and answer.get('status') == 'accepted':
+            # Turning 18 PR 3 (#1672): the rider's own acceptance may end a guardian link (IDENTITY_FEATURES=
+            # billing_takeover_ends_link); the acceptance stands whatever that finds.
+            from core import billing_takeover
+            await billing_takeover.after_acceptance(db, barn_id=resolve_barn_id(user), payer_user_id=user['id'])
+        return answer
 
     @router.post('/agreements/{agreement_id}/withdraw')
     async def withdraw(agreement_id: str, body: WithdrawIn, user=Depends(get_current_user)):

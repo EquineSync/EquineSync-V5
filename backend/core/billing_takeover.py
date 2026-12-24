@@ -1,12 +1,170 @@
 """Turning 18 PR 3 (#1672): a guardian link ends once the adult rider takes over their own billing.
 
 The product decisions of 21 and 24 December 2026, and the Care and Safety lead's 7904482934 and 8019522190: turning 18
-ends no guardian link. What ends one is the adult rider taking over the billing (core.rider_billing.guardian_stops).
+ends no guardian link. What ends one is the adult rider taking over the billing, as core.rider_billing.guardian_stops
+(#2204) says: their own login has accepted, and still holds, a billing responsibility or a trainer agreement for them,
+and this guardian pays nothing for them (no accepted, current record of their own, and not the account the barn bills).
+``riders.account_user_id`` alone never ends a link: staff set it, and the rider accepts nothing.
 
-Behind IDENTITY_FEATURES=billing_takeover_ends_link. Names only, for the tests written first.
+``settle`` ends each such link of an adult rider's profile, as the adulthood transition did before PR 1 (#2225):
+- the link is revoked (``revoked_reason``: ``rider_took_over_billing``), with the guardian's granted consents for that
+  rider at that barn, and the guardian comes off the horses the rider owns there;
+- the guardian is told, unless a protected report withholds them from this rider's notices, and so is the rider;
+- each ended link is audited.
+Each guardian is asked once, before anything is written. A read that fails raises, so nothing ends: the answer is not
+known, never a yes. Only an adult rider's links end; a minor's, or one whose age isn't known, are never asked about.
+
+It runs where the rider's own acceptance is recorded (``after_acceptance``: a billing responsibility, a trainer
+agreement), and in a bounded sweep (``sweep``) for acceptances made before it and reads that failed. Behind
+IDENTITY_FEATURES=billing_takeover_ends_link: off, nothing here runs.
 """
 from __future__ import annotations
+
+import logging
+import os
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+logger = logging.getLogger(__name__)
 
 ENV_VAR = "IDENTITY_FEATURES"
 FEATURE = "billing_takeover_ends_link"
 REASON = "rider_took_over_billing"
+CHECKS = "billing_takeover_checks"     # one row per rider profile: when the sweep last asked about it
+SWEEP_LIMIT = 200
+AUDIT_ACTION = "identity.guardian_link.ended_billing_takeover"
+GUARDIAN_EVENT = "billing_takeover_guardian_ended"
+RIDER_EVENT = "billing_takeover_rider_told"
+
+
+def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
+    return FEATURE in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _adult(profile: Dict[str, Any]) -> bool:
+    from core.minor_safety import requires_guardian
+    return not requires_guardian(profile.get("minor_status"))   # an unknown age needs a guardian: never asked about
+
+
+def _name(person: Optional[Dict[str, Any]], fallback: str) -> str:
+    return ((person or {}).get("display_name") or (person or {}).get("full_name") or fallback).strip() or fallback
+
+
+async def settle(db, profile: Dict[str, Any], *, barn_id: Optional[str] = None) -> Dict[str, List[str]]:
+    """End each active guardian link of this adult rider whose guardian ``guardian_stops`` says stops. ``barn_id``
+    limits it to that barn's links (an acceptance there); each link is asked about its own barn's billing."""
+    from core import adulthood, audit, rider_billing
+    from core.minor_safety import (CONSENT_GRANTED, GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION,
+                                   GUARDIAN_LINK_REVOKED, GUARDIAN_WORKFLOW_CONSENT_COLLECTION)
+    out: Dict[str, List[str]] = {"ended": [], "kept": []}
+    if not _adult(profile):
+        return out
+    query: Dict[str, Any] = {"student_profile_id": profile["id"], "status": GUARDIAN_LINK_ACTIVE}
+    if barn_id:
+        query["barn_id"] = barn_id
+    links = await db[GUARDIAN_LINK_COLLECTION].find(query, {"_id": 0}).to_list(100)
+    # Asked once for each guardian at each barn, before anything is written: a read that raises ends nothing.
+    stops: Dict[Tuple[Any, Any], bool] = {}
+    for link in links:
+        key = (link.get("barn_id"), link.get("guardian_user_id"))
+        if key[1] and key not in stops:
+            stops[key] = bool(await rider_billing.guardian_stops(db, key[0], profile, key[1]))
+    ending = [link for link in links if stops.get((link.get("barn_id"), link.get("guardian_user_id")))]
+    out["kept"] = [link["id"] for link in links if link not in ending]
+    if not ending:
+        return out
+    withheld = await adulthood._withheld_for(db, profile)     # read before any write, so a failure ends nothing
+    riders = await adulthood.rider_user_ids(db, profile)
+    guardians = {row["id"]: row for row in await db.users.find(
+        {"id": {"$in": sorted({link["guardian_user_id"] for link in ending})}},
+        {"_id": 0, "id": 1, "full_name": 1, "display_name": 1}).to_list(100)}
+    rider_name = _name(profile, "The rider")
+    for link in ending:
+        now = _now()
+        guardian, link_barn = link["guardian_user_id"], link.get("barn_id")
+        ended = await db[GUARDIAN_LINK_COLLECTION].update_one(
+            {"id": link["id"], "status": GUARDIAN_LINK_ACTIVE},
+            {"$set": {"status": GUARDIAN_LINK_REVOKED, "revoked_at": now, "revoked_reason": REASON, "updated_at": now},
+             "$inc": {"version": 1}})
+        if ended.modified_count != 1:
+            continue     # changed meanwhile (a manager ended it, or another run did): nothing more here
+        await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].update_many(
+            {"student_profile_id": profile["id"], "barn_id": link_barn, "guardian_user_id": guardian,
+             "status": CONSENT_GRANTED},
+            {"$set": {"status": "revoked", "revoked_at": now, "updated_at": now}, "$inc": {"version": 1}})
+        if riders:
+            from core.leasee_grants import OWNER_FIELDS
+            owned = {"barn_id": link_barn, "$or": [{field: {"$in": riders}} for field in OWNER_FIELDS]}
+            await db.horses.update_many({**owned, "guardian_user_ids": guardian},
+                                        {"$pull": {"guardian_user_ids": guardian}})
+            await db.horses.update_many({**owned, "guardian_user_id": guardian}, {"$set": {"guardian_user_id": None}})
+        if guardian not in withheld:
+            await adulthood._notify(db, guardian, case_id=link["id"], event_type=GUARDIAN_EVENT, barn_id=link_barn,
+                                    title=f"{rider_name}'s guardian access has ended",
+                                    summary=f"{rider_name} has taken over their own billing, so your guardian access "
+                                            "has ended.")
+        guardian_name = _name(guardians.get(guardian), "A guardian")
+        for rider in riders:
+            await adulthood._notify(db, rider, case_id=link["id"], event_type=RIDER_EVENT, barn_id=link_barn,
+                                    title="A guardian's access has ended",
+                                    summary=f"You've taken over your own billing, so {guardian_name}'s guardian "
+                                            "access has ended.")
+        await audit.record(action=AUDIT_ACTION, actor_email="(system)", actor_role="(system)", barn_id=link_barn,
+                           resource_type="guardian_link", resource_id=link["id"],
+                           metadata={"reason": REASON, "student_profile_id": profile["id"]}, _db=db)
+        out["ended"].append(link["id"])
+    return out
+
+
+async def _profiles_of(db, user_id: str) -> List[Dict[str, Any]]:
+    """The rider profiles this login is (adulthood.rider_user_ids, read the other way)."""
+    user = await db.users.find_one({"id": user_id}, {"_id": 0, "student_profile_id": 1}) or {}
+    ids = {user.get("student_profile_id")} if user.get("student_profile_id") else set()
+    found = await db.student_profiles.find(
+        {"$or": [{"linked_user_id": user_id}, {"id": {"$in": sorted(ids)}}]}, {"_id": 0}).to_list(20)
+    return found
+
+
+async def after_acceptance(db, *, barn_id: Optional[str], payer_user_id: Optional[str]) -> None:
+    """The rider's own acceptance has been recorded at ``barn_id``: settle each rider profile this login is, there.
+    A parent accepting is no login of the rider's, so nothing is asked. The acceptance stands whatever happens here:
+    a read that fails ends nothing and is logged, and the sweep asks again."""
+    if not enabled() or not payer_user_id:
+        return
+    try:
+        for profile in await _profiles_of(db, payer_user_id):
+            await settle(db, profile, barn_id=barn_id)
+    except Exception:
+        logger.exception("Billing takeover: the guardian links for %s weren't settled; the sweep asks again",
+                         payer_user_id)
+
+
+async def sweep(db, *, limit: int = SWEEP_LIMIT) -> Dict[str, int]:
+    """Up to ``limit`` adult riders with an active guardian link, those asked about longest ago first (never asked
+    first), so each pass moves on and every rider comes round. A read that fails is counted as unknown and not marked
+    asked, so the next pass comes back to it first."""
+    if not enabled():
+        return {}
+    from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
+    counts = {"checked": 0, "ended": 0, "unknown": 0}
+    ids = sorted(i for i in await db[GUARDIAN_LINK_COLLECTION].distinct(
+        "student_profile_id", {"status": GUARDIAN_LINK_ACTIVE}) if i)
+    asked = {row["id"]: row.get("checked_at") or "" for row in await db[CHECKS].find(
+        {"id": {"$in": ids}}, {"_id": 0, "id": 1, "checked_at": 1}).to_list(None)}
+    for pid in sorted(ids, key=lambda i: (asked.get(i, ""), i))[:max(limit, 0)]:
+        counts["checked"] += 1
+        profile = await db.student_profiles.find_one({"id": pid}, {"_id": 0})
+        try:
+            if profile:
+                counts["ended"] += len((await settle(db, profile))["ended"])
+        except Exception:
+            counts["unknown"] += 1
+            logger.exception("Billing takeover sweep: profile %s not settled; asked again next pass", pid)
+            continue
+        await db[CHECKS].update_one({"id": pid}, {"$set": {"id": pid, "checked_at": _now()}}, upsert=True)
+    return counts
