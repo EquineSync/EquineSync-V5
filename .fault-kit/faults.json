@@ -1,0 +1,54 @@
+{
+ "head": "072542c49e07271112889e50b7376110dd5fd7c7",
+ "tests": {
+  "t1": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_a_parent_whose_link_was_kept_stands_on_the_owner_side_of_the_adult_riders_horse"
+  },
+  "t_partpay": {
+   "runner": "pytest",
+   "file": "backend/tests/test_guardian_reach_past_18.py",
+   "name": "test_a_parent_who_still_pays_part_still_counts"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_guardian_reach_past_18.py"
+ ],
+ "controls": [
+  {
+   "id": "S1",
+   "test": "t1",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "    # An ended account has no say.\n",
+   "new": "    # (self-test) An ended account has no say.\n",
+   "expect": "passed"
+  },
+  {
+   "id": "S2",
+   "test": "t1",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "OWNER_SIDE_OWNER, OWNER_SIDE_RECORD, OWNER_SIDE_GUARDIAN = \"owner\", \"record\", \"guardian\"",
+   "new": "OWNER_SIDE_OWNER, OWNER_SIDE_RECORD, OWNER_SIDE_GUARDIAN = ((\"owner\", \"record\", \"guardian\"",
+   "expect": "not run"
+  },
+  {
+   "id": "S3",
+   "test": "t1",
+   "file": "backend/core/care_item_instructions.py",
+   "old": "    if adults:\n",
+   "new": "    if False:\n",
+   "expect": "caught"
+  }
+ ],
+ "faults": [
+  {
+   "id": "N26",
+   "test": "t_partpay",
+   "file": "backend/core/minor_communication.py",
+   "old": "                                     if not await rider_billing.guardian_stops(db, student_barn, student, g)]",
+   "new": "                                     if False]"
+  }
+ ]
+}
