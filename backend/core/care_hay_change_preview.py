@@ -32,6 +32,7 @@ BLOCKS = {
     "none_to_change": "This meal has no versioned instruction to change.",
     "already_ended": "This instruction has already ended.",
     "unreadable": "This instruction cannot be read, so it cannot be changed.",
+    "changed_just_now": "This instruction, or one of its feedings, changed just now. Check it again.",
     "owner_approval_needed": paths.REQUEST_REFUSAL,
 }
 
@@ -48,7 +49,7 @@ def _hay_asked(hay_type: str, hay_lbs: str):
     elif len(kind) > change.HAY_TYPE_MAX:
         problems.append(view._problem("hay_type", "hay_type_too_long",
                                       f"Keep the hay type to {change.HAY_TYPE_MAX} characters."))
-    pounds = float(hay_lbs) if _POUNDS.fullmatch(hay_lbs.strip()) else 0
+    pounds = float(hay_lbs) if _POUNDS.fullmatch(hay_lbs.strip()) else 0.0
     if pounds <= 0:
         problems.append(view._problem("hay_lbs", "hay_lbs_missing", "Enter the hay in pounds, more than 0."))
     # A whole amount goes back as a browser sends it (2, not 2.0): the save's fingerprint covers what the form sends.
@@ -152,8 +153,9 @@ async def preview(db, *, user: Mapping[str, Any], horse: Mapping[str, Any], meal
                                                     "feedings_digest": "0" * 64}), previewing=True)
     except change.HayChangeRefused as error:
         return {**answer, "problems": error.problems}
-    except w1.CareAssignmentHeld:   # it changed between these two reads, or a record it needs cannot be read
-        return {**answer, "reason": _block("unreadable")}
+    except w1.CareAssignmentHeld as error:   # it changed between these two reads, or a record it needs is unreadable
+        found = "changed_just_now" if isinstance(error, change.HayChanged) else "unreadable"
+        return {**answer, "reason": answer["reason"] or _block(found)}
     answer["feedings"] = _feedings(plan, planned_from, zone)
     # What the chosen day would have had, which is not today's when a later version was already scheduled.
     replaced = change.taken_over(planned_from["selection"]["intervals"], w1.utc(plan["effective_from"]))
