@@ -123,11 +123,12 @@ def test_the_step_is_bounded_per_run(monkeypatch):
     _quiet_audit(monkeypatch)
 
     async def check(db):
+        # Stored last-first, so the first by id are not the first stored.
         await db[corrections.COLLECTION].insert_many(
-            [_record(f"cr_{n}", "expense", "expense", f"exp_gone_{n}") for n in range(3)])
+            [_record(f"cr_{n}", "expense", "expense", f"exp_gone_{n}") for n in (2, 1, 0)])
         first = await retention.run_retention_job(db, apply=True, trigger="admin", actor=SUPPORT, limit=2)
         assert first["phases"][PHASE]["collections"]["expenses"]["purged"] == 2
-        assert len(await _ids(db)) == 1
+        assert await _ids(db) == ["cr_2"]   # the first two by id went
         second = await retention.run_retention_job(db, apply=True, trigger="admin", actor=SUPPORT, limit=2)
         assert second["phases"][PHASE]["collections"]["expenses"]["purged"] == 1
         assert await _ids(db) == []
@@ -193,4 +194,18 @@ def test_the_step_adds_nothing_to_the_runs_totals(monkeypatch):
         run = await retention.run_retention_job(db, apply=True, trigger="admin", actor=SUPPORT)
         assert run["phases"][PHASE]["collections"]["expenses"]["purged"] == 1
         assert run["totals"] == {"candidates": 0, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 0}
+    run_db(check)
+
+
+def test_forget_left_behind_removes_only_unheld_records_of_its_own_type():
+    """Whatever ids it is given: a record a hold names, or one of another type, stays."""
+    async def check(db):
+        await db[corrections.COLLECTION].insert_many([
+            _record("cr_free", "expense", "expense", "exp_gone"), _record("cr_held", "expense", "expense", "exp_gone"),
+            _record("cr_log", "dose", "medication_log", "log_gone")])
+        removed = await corrections.forget_left_behind(db, "expenses", ["cr_free", "cr_held", "cr_log"],
+                                                       keep=[{"id": "cr_held"}])
+        assert removed == 1 and await _ids(db) == ["cr_held", "cr_log"]
+        assert await corrections.forget_left_behind(db, "messages", ["cr_held"]) == 0   # no pass removes messages
+        assert await _ids(db) == ["cr_held", "cr_log"]
     run_db(check)
