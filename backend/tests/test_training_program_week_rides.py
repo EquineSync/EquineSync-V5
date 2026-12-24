@@ -151,4 +151,7 @@ def test_an_older_app_gets_the_week_as_before_and_the_switch_hides_rides(client,
     monkeypatch.setenv("AI_FEATURES", "")
     off = ok(week(client))
     assert all(not found for found in rides_by_day(off).values())
-    assert off["limits"] == program_week.LIMITS and "Owner rides are not recorded" in off["limits"][1]
+    assert off["limits"][1] == program_week.LIMITS[1] and "Owner rides are not recorded" in off["limits"][1]
+    # FF-13-R002 C3: this read asks for no days off, so it is told they are not shown here (not that none are recorded).
+    assert off["limits"][2] == program_week.DAYS_OFF_NOT_IN_THIS_APP
+    assert [off["limits"][0], off["limits"][3]] == [program_week.LIMITS[0], program_week.LIMITS[3]]
