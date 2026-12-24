@@ -232,7 +232,7 @@ def test_a_shared_feed_holds_its_supplements_line_even_when_given(doses_on):
 
 
 def test_a_shared_feed_not_given_reads_supplements_as_for_one_horse(doses_on):
-    """Only a given feed names its supplements, on one horse or several."""
+    """On one horse or several, a feed that was not given reads "Supplements"."""
     db = dose_world()
     _shared_dose(db, "c1", category="feed", outcome="refused", payload={"supplements": "MSM", "meal": "AM"})
     assert _items(db, OWNER)["c1"]["medication"] == "Supplements"
@@ -288,14 +288,18 @@ def test_one_horse_an_owner_of_every_horse_and_staff_read_the_medicine_and_suppl
     _dose(db, "one-feed", category="feed", payload={"supplements": "MSM", "meal": "AM"})
     _shared_dose(db, "shared-dose", payload=dict(SHARED_DOSE))
     _shared_dose(db, "shared-feed", category="feed", payload={"supplements": PER_HORSE_SUPPLEMENTS, "meal": "AM"})
+    _shared_dose(db, "shared-untyped", payload={"dose": 1}, title="Bute for both")   # no medicine typed: the title
     mine = _items(db, OWNER)
     assert (mine["one-dose"]["medication"], mine["one-feed"]["medication"]) == ("Bute", "MSM")
+    assert mine["shared-untyped"]["medication"] == "Medication"
     staff = _items(db, MANAGER)
     typed = (PER_HORSE_MEDICINE, PER_HORSE_SUPPLEMENTS)
     assert (staff["shared-dose"]["medication"], staff["shared-feed"]["medication"]) == typed
+    assert staff["shared-untyped"]["medication"] == "Bute for both"
     next(h for h in db.horses.rows if h["id"] == "h-willow")["primary_owner_id"] = OWNER["id"]   # both horses hers
     both = _items(db, OWNER)
     assert (both["shared-dose"]["medication"], both["shared-feed"]["medication"]) == typed
+    assert both["shared-untyped"]["medication"] == "Bute for both"
 
 
 def test_a_dose_on_her_horse_alone_still_shows_its_note_and_title(doses_on):
