@@ -25,6 +25,7 @@ import storage
 from core import attachment_scan
 from core import attachment_scan_evidence as evidence
 from ff31_scan_store import PDF, VersionedStore, record_bound_clean
+from test_ff31_r002_withheld_placeholder import PLACEHOLDER
 from test_ff31_r002_read_recheck import RECHECK, _switches
 from test_ff31_r002_scan_gate import ADMIN, GROOM, _download, _listed, _uploaded
 from test_message_attachment_confirm_bind import _headers, _seed
@@ -343,7 +344,7 @@ def test_an_infected_verdict_closes_a_clean_file(client, isolated_app_database, 
     row = _row(db, att)
     assert row["scan_state"] == "infected" and attachment_scan.withheld(row)
     assert row["scan_verdicts"][-1]["state"] == "infected"
-    assert _listed(client, GROOM, msg) == [{"id": att, "withheld": True}]
+    assert _listed(client, GROOM, msg) == [{"id": att, **PLACEHOLDER}]
     assert _download(client, GROOM, msg, att).status_code == 404
 
 
