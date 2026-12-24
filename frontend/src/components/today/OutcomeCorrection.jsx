@@ -1,14 +1,33 @@
 // FF-21-R005 PR 2 / FF-09-R007: correct a recorded outcome from Today. Whether this person may is the server's answer
 // (task.recorded.can_correct, from the rule its correction route applies); the screen never works it out from roles.
 // recorded.corrected_by names how the record is put right: "correction" here; "own_record" for a turnout, vet or
-// farrier task, which keeps its own record; "medications" for a dose (C58/C59). For those two the server's
-// recorded.corrected_where says where it is corrected, or that it isn't corrected here, and the card shows that line.
-// With the switch off Today's read carries no block, so nothing here shows.
+// farrier task, which keeps its own record, with recorded.corrected_where saying where it is corrected, or that it
+// isn't corrected here; and "dose" (C58/C59, #2268), corrected here to one of recorded.correct_to, the outcomes the
+// route accepts for this record from this person (empty where they may not, and then nothing shows), in the C58 words
+// of recorded.words while dose outcomes are on. With the switch off Today's read carries no block, so nothing shows.
 import React, { useRef, useState } from "react";
 import { toast } from "sonner";
 import TaskOutcomeForm, { emptyChoice } from "./TaskOutcomeForm";
-import { labelOf, outcomesFor } from "../../lib/taskOutcomes";
+import { OTHER_OUTCOMES, labelOf, outcomesFor } from "../../lib/taskOutcomes";
 import { newCorrectionId, readCorrections, refusalWords, sendCorrection } from "../../lib/outcomeCorrections";
+
+const KNOWN = new Set(["done", ...OTHER_OUTCOMES.map((c) => c.outcome)]);
+const titleCase = (words) => words.trim().split(/\s+/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+
+// The outcomes a dose may be corrected to, as the server listed them: only outcomes this screen knows, never the one
+// already recorded, each once.
+const doseTargets = (recorded) => (Array.isArray(recorded.correct_to)
+  ? [...new Set(recorded.correct_to.filter((o) => KNOWN.has(o) && o !== recorded.outcome))] : []);
+
+// What an outcome is called on this record: a dose's C58 word where the server sent one, else the usual label.
+const namer = (recorded) => {
+  const words = recorded.corrected_by === "dose" && recorded.words && typeof recorded.words === "object"
+    ? recorded.words : null;
+  return (outcome) => {
+    const word = words && Object.prototype.hasOwnProperty.call(words, outcome) ? words[outcome] : null;
+    return typeof word === "string" && word.trim() ? titleCase(word) : labelOf(outcome);
+  };
+};
 
 export default function OutcomeCorrection({ task, onCorrected }) {
   const recorded = task.recorded;
@@ -19,11 +38,16 @@ export default function OutcomeCorrection({ task, onCorrected }) {
   const attempt = useRef(null);
 
   if (!recorded) return null;
+  const dose = recorded.corrected_by === "dose";
   const where = typeof recorded.corrected_where === "string" ? recorded.corrected_where.trim() : "";
-  if (recorded.corrected_by !== "correction" && where) {
+  if (!dose && recorded.corrected_by !== "correction" && where) {
     return <div className="mt-1 ml-[54px] text-sm text-equine-inkMuted" data-testid={`task-corrected-where-${task.id}`}>{where}</div>;
   }
-  if (recorded.can_correct !== true) return null;
+  const targets = dose ? doseTargets(recorded) : [];
+  if (dose ? targets.length === 0 : recorded.can_correct !== true) return null;
+  const nameOf = namer(recorded);
+  const choices = dose ? targets.map((outcome) => ({ outcome, label: nameOf(outcome) }))
+    : outcomesFor(task).filter((c) => c.outcome !== recorded.outcome);
 
   const open = () => {
     attempt.current = newCorrectionId();
@@ -33,13 +57,13 @@ export default function OutcomeCorrection({ task, onCorrected }) {
   };
   const close = () => { setChoice(null); attempt.current = null; };
   const save = async () => {
-    if (busy || !choice?.outcome || !choice.reason.trim()) return;
+    if (busy || !choices.some((c) => c.outcome === choice?.outcome) || !choice.reason.trim()) return;
     setBusy(true);
     setProblem("");
     try {
       await sendCorrection(task.id, { client_correction_id: attempt.current, completion_id: recorded.completion_id,
         outcome: choice.outcome, reason: choice.reason.trim() });
-      toast.success(`${task.title || "Task"}: corrected to ${labelOf(choice.outcome)}`);
+      toast.success(`${task.title || "Task"}: corrected to ${nameOf(choice.outcome)}`);
       close();
       onCorrected?.();
     } catch (error) {
@@ -59,7 +83,7 @@ export default function OutcomeCorrection({ task, onCorrected }) {
       )}
       {choice && (
         <>
-          <TaskOutcomeForm task={task} choices={outcomesFor(task).filter((c) => c.outcome !== recorded.outcome)}
+          <TaskOutcomeForm task={task} choices={choices}
             value={choice} onChange={setChoice} onRecord={save} onCancel={close} disabled={busy} reasonAlways
             recordLabel="Save Correction" testPrefix="task-correct" className="mt-1" />
           {problem && <div role="alert" className="mt-1 text-sm text-equine-clay" data-testid={`task-correct-problem-${task.id}`}>{problem}</div>}
@@ -67,7 +91,7 @@ export default function OutcomeCorrection({ task, onCorrected }) {
             <ul className="mt-2 space-y-0.5 text-sm text-equine-inkMuted" data-testid={`task-corrections-${task.id}`}>
               {history.map((item) => (
                 <li key={item.id}>
-                  {`${labelOf(item.before?.outcome) || "Recorded"} to ${labelOf(item.after?.outcome) || "corrected"}: ${item.reason}`}
+                  {`${nameOf(item.before?.outcome) || "Recorded"} to ${nameOf(item.after?.outcome) || "corrected"}: ${item.reason}`}
                   {item.corrected_by_name ? ` (${item.corrected_by_name})` : ""}
                 </li>
               ))}
