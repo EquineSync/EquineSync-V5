@@ -19,6 +19,7 @@ from pymongo.errors import DuplicateKeyError
 from typing import Any, Dict, List, Optional
 
 from core import audit
+from core import payout_failure_notice as failure_notice
 from core import provider_kyc as kyc
 
 COLLECTION = "provider_payouts"
@@ -54,13 +55,18 @@ def payout_view(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def record_payout_event(db, event: Dict[str, Any], *, request=None,
-                              now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+                              now: Optional[datetime] = None, tell: bool = True) -> Optional[Dict[str, Any]]:
     """Upsert the payout row for one ``payout.*`` event and audit it.
 
     Returns the stored row, or None when the event carries no payout object.
     A terminal status (paid, failed, canceled) is never overwritten by an
     earlier-stage event that arrives late, so out-of-order delivery cannot
     turn a paid payout back into pending.
+
+    With FINANCE_FEATURES=payout_failure_notice, a ``payout.failed`` event
+    also tells the payee in the app (core/payout_failure_notice.py), once for
+    each payout and person. ``tell=False`` (the operator backfill) records
+    quietly.
     """
     event_type = event.get("type") or ""
     obj = (event.get("data") or {}).get("object") or {}
@@ -70,11 +76,21 @@ async def record_payout_event(db, event: Dict[str, Any], *, request=None,
     current = now or _now()
     account_id = event.get("account") or obj.get("account") or None
     owner_kind = owner_id = None
+    resolved = None
     if account_id:
         resolved = await kyc.resolve_account_target(db, {"id": account_id})
         if resolved:
             target, row, _recipients = resolved
             owner_kind, owner_id = target["kind"], row.get("id")
+
+    async def told(stored: Dict[str, Any]) -> Dict[str, Any]:
+        """The payee's notice, for a failed payout (FF-33-R007 PR 2). Safe to repeat: each person is told once."""
+        if tell and resolved and event_type == "payout.failed" and stored.get("status") == "failed" \
+                and failure_notice.switched_on():
+            target, owner, recipients = resolved
+            await failure_notice.tell(db, payout=stored, destination=obj.get("destination"), target=target,
+                                      owner=owner, recipients=recipients, now=current, request=request)
+        return stored
     destination = obj.get("destination")
     destination_label = None
     if isinstance(destination, dict):
@@ -85,8 +101,9 @@ async def record_payout_event(db, event: Dict[str, Any], *, request=None,
     if existing and event.get("id") and existing.get("last_event_id") == event.get("id"):
         # F-27-7 (2 Oct 2026): every Connect router records payouts now, and
         # Stripe sends a connected account's payout event to each subscribed
-        # endpoint. The same event twice writes nothing and audits nothing.
-        return existing
+        # endpoint. The same event twice writes nothing and audits nothing. A
+        # notice the first delivery did not finish is finished here.
+        return await told(existing)
     status = incoming_status
     if existing and existing.get("status") in _TERMINAL and incoming_status not in _TERMINAL:
         status = existing["status"]
@@ -124,7 +141,7 @@ async def record_payout_event(db, event: Dict[str, Any], *, request=None,
             # subscribed endpoint). The unique index on `id` lets one insert
             # win; the others write the same fields onto that row.
             await db[COLLECTION].update_one({"id": payout_id}, {"$set": doc})
-            return {**stored}
+            return await told({**stored})
     await audit.record(
         action=f"provider.payout.{event_type.split('.', 1)[1]}", request=request,
         actor_email="stripe-webhook", actor_role="system",
@@ -133,7 +150,7 @@ async def record_payout_event(db, event: Dict[str, Any], *, request=None,
                   "status": status, "amount_cents": obj.get("amount"), "currency": obj.get("currency"),
                   "failure_code": obj.get("failure_code"), "automatic": doc["automatic"]},
     )
-    return stored
+    return await told(stored)
 
 
 async def list_payouts(db, account_id: Optional[str], *, limit: int = 100) -> List[Dict[str, Any]]:
@@ -171,7 +188,7 @@ def payouts_from_listing(listing: Any) -> List[Dict[str, Any]]:
 async def record_listed_payouts(db, account_id: str, payout_objects: List[Dict[str, Any]], *, request=None) -> List[Dict[str, Any]]:
     """Record payouts read from Stripe (the operator backfill, F-25-10) through
     the webhook's own recorder. The synthetic event id makes a second run a
-    no-op."""
+    no-op. Nobody is told of a failure read back this way."""
     recorded = []
     for obj in payout_objects:
         status = obj.get("status") or "updated"
@@ -179,7 +196,7 @@ async def record_listed_payouts(db, account_id: str, payout_objects: List[Dict[s
         row = await record_payout_event(db, {
             "id": f"backfill:{obj.get('id')}:{status}", "type": event_type, "account": account_id,
             "data": {"object": obj},
-        }, request=request)
+        }, request=request, tell=False)   # old payouts read back: nobody is told (FF-33-R007 PR 2)
         if row:
             recorded.append({"id": row.get("id"), "status": row.get("status"), "amount_cents": row.get("amount_cents"),
                              "arrival_date": row.get("arrival_date")})

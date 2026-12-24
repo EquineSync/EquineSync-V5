@@ -39,6 +39,8 @@ const ALERT_LABEL = {
   // says the same of the page's sentence): a plan set to end with no further charge is not listed at all.
   barn_plan_buyer_deleted: "A barn's plan is still billing a card entered by a person whose account has been deleted. Nothing is cancelled automatically. In order: ask one of the barn's managers to open Manage in Stripe on the My Membership page of the website and replace the card there, if Stripe's portal offers that (whether it does is a Stripe setting not yet confirmed, item 21x; if it does not, the card cannot be replaced from the app); then change the barn customer's email at Stripe if it is the departed person's. The plan's buyer on record stays the departed person. Critical means the barn has no manager left",
   gmail_held_revoke_failed: "Gmail access not ended (deleted account under a legal hold)",
+  // FF-33-R007 PR 2 (backend/core/payout_failure_notice.py): listed until a later payout to that payee is paid.
+  provider_payout_failed: "A payout to a provider, practice or barn failed, and no later payout has been paid. The payee was told in the app to check their payout details",
 };
 
 const formatTs = (iso) => {
