@@ -269,6 +269,18 @@ def test_with_c47_a_guardian_copy_sent_on_an_earlier_pass_keeps_the_row_sent_whe
     world(check, c47=True)
 
 
+def test_with_c47_the_latest_copy_handed_over_on_a_pass_names_the_row(world):
+    """Unchanged from main (Q9: keep the latest): a guard. The guardian's copy goes first, the minor's own last."""
+    async def check(db):
+        sid = await _subscription(db, "teen")
+        recorder = _Recorder("sent")
+        await _pass(db, recorder, T1)
+        row = await _row(db, sid)
+        assert recorder.to == ["mom@example.com", "teen@example.com"]
+        assert (row["status"], row["message_id"], row["sent_at"]) == ("sent", "msg-2", T1.isoformat())
+    world(check, c47=True)
+
+
 def test_with_c47_an_error_beside_a_copy_that_reached_nobody_still_retries(world):
     """Unchanged from main: a guard. A guardian's ``error`` keeps the email retrying even when the other guardian's
     copy reached nobody."""
