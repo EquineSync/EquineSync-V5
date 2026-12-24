@@ -338,8 +338,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       {/* FF-06-R010 (a): the owner side edits the profile details on their own page. A manager's preview isn't the owner
           side (they edit from the horse's page). A person the server won't let save is told so there. */}
       {!purpose && OWNER_SIDE.includes(user?.role)
-        && <Link to={`/horses/${encodeURIComponent(horseId)}/details`} data-testid="owner-profile-edit-link"
-          className="block underline underline-offset-4 min-h-[44px] py-2">Edit Details</Link>}
+        && <Link to={`/horses/${encodeURIComponent(horseId)}/edit`} data-testid="owner-profile-edit-link"
+          className="block underline underline-offset-4 min-h-[44px] py-2">Edit Profile</Link>}
       {!purpose && <HorseHelp horseId={horseId} />}
       </header>
 

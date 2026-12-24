@@ -1,4 +1,4 @@
-"""FF-06-R010 (a): the Edit Details page offers only fields PATCH /horses/{id} lets that person change. Its fields are
+"""FF-06-R010 (a): the Edit Profile page offers only fields PATCH /horses/{id} lets that person change. Its fields are
 within _HORSE_EDIT_FIELDS, and the ones only barn management sends within _HORSE_MANAGER_FIELDS. Identity details
 (the identity page), stall and turnout (their plans), feed (the feed plan), the photo (its own control) and the
 trainer and rider assignment are left out. Read from the page's source, so a field added there that the server would

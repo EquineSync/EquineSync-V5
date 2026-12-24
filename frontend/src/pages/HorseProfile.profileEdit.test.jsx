@@ -1,4 +1,4 @@
-// FF-06-R010 (a): the horse page offers Edit Details to whoever the server lets save the profile, and the link opens
+// FF-06-R010 (a): the horse page offers Edit Profile to whoever the server lets save the profile, and the link opens
 // the editor's own page. The server's own answer (the photo block's can_edit) wins over the role where the horse carries
 // it; a merged profile offers nothing.
 import React from "react";
@@ -43,7 +43,7 @@ const mount = (horse = HORSE) => {
     <MemoryRouter initialEntries={["/horses/h-1"]}>
       <Routes>
         <Route path="/horses/:id" element={<HorseProfile />} />
-        <Route path="/horses/:id/details" element={<div data-testid="editor-page" />} />
+        <Route path="/horses/:id/edit" element={<div data-testid="editor-page" />} />
       </Routes>
     </MemoryRouter>,
   );
@@ -51,13 +51,13 @@ const mount = (horse = HORSE) => {
 
 beforeEach(() => { api.get.mockReset(); });
 
-test.each(["trainer", "barn_manager", "barn_owner", "admin"])("%s is offered Edit Details, and it opens the editor's page", async (role) => {
+test.each(["trainer", "barn_manager", "barn_owner", "admin"])("%s is offered Edit Profile, and it opens the editor's page", async (role) => {
   mockUser = { id: "u-1", role, barn_id: "barn-a" };
   mount();
   await screen.findByText("Bella");
   const link = screen.getByTestId("horse-profile-edit-link");
-  expect(link).toHaveTextContent(/^Edit Details$/);
-  expect(link).toHaveAttribute("href", "/horses/h-1/details");
+  expect(link).toHaveTextContent(/^Edit Profile$/);
+  expect(link).toHaveAttribute("href", "/horses/h-1/edit");
   fireEvent.click(link);
   expect(await screen.findByTestId("editor-page")).toBeInTheDocument();
 });

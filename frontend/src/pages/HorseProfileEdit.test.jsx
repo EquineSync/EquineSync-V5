@@ -20,8 +20,8 @@ const lost = () => Promise.reject(new Error("Network Error"));
 const answer = (status, detail) => Promise.reject({ response: { status, data: { detail } } });
 
 const mount = () => render(
-  <MemoryRouter initialEntries={["/horses/h-1/details"]}>
-    <Routes><Route path="/horses/:id/details" element={<HorseProfileEdit />} /></Routes>
+  <MemoryRouter initialEntries={["/horses/h-1/edit"]}>
+    <Routes><Route path="/horses/:id/edit" element={<HorseProfileEdit />} /></Routes>
   </MemoryRouter>,
 );
 const field = (label) => screen.getByLabelText(label);

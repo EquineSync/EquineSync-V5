@@ -207,8 +207,8 @@ function HorseProfileBody({id,user}) {
             <div className="mt-3"><ArrivalEntryLink horseId={horse.id || id} /></div>
             {/* FF-06-R010 (a): the profile details are edited on their own page, offered by the server's own answer. */}
             {offersProfileEdit(user, horse) && <div className="mt-2">
-              <Link to={`/horses/${encodeURIComponent(horse.id || id)}/details`} data-testid="horse-profile-edit-link"
-                className="text-equine-deepIce underline underline-offset-4 text-sm">Edit Details</Link>
+              <Link to={`/horses/${encodeURIComponent(horse.id || id)}/edit`} data-testid="horse-profile-edit-link"
+                className="text-equine-deepIce underline underline-offset-4 text-sm">Edit Profile</Link>
             </div>}
           </div>
         </Card>

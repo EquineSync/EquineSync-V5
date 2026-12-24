@@ -462,7 +462,7 @@ function App() {
               <Route path="/horses/:id" element={permit(<HorseProfile />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
               {/* FF-06-R010 (a): the roles PATCH /horses/{id} lets save (core/horse_profile_writes.require_profile_edit:
                   barn management and trainers by role, the owner side as owner, co-owner or a minor owner's guardian). */}
-              <Route path="/horses/:id/details" element={permit(<HorseProfileEdit />, ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "parent", "rider"])} />
+              <Route path="/horses/:id/edit" element={permit(<HorseProfileEdit />, ["admin", "barn_owner", "barn_manager", "trainer", "horse_owner", "parent", "rider"])} />
               <Route path="/my-horses" element={permit(<OwnerHorses />, OWNER_HORSE_LIST_ROLES)} />
               <Route path="/my-horses/care" element={permit(<OwnerHorses care />, OWNER_HORSE_ROLES)} />
               {/* A guardian's link can sit on anyone's account: the page shows each person only what's theirs. */}

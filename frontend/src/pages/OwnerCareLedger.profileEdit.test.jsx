@@ -1,4 +1,4 @@
-// FF-06-R010 (a): the owner side is offered Edit Details on its horse's page, and the link opens the editor's own page.
+// FF-06-R010 (a): the owner side is offered Edit Profile on its horse's page, and the link opens the editor's own page.
 // A manager's preview of the page isn't (they edit from the horse's page), nor is a purpose page.
 import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
@@ -24,7 +24,7 @@ const ledger = { horse_id: "Juniper", care_status: "all_clear", summary_cards: [
 const show = (entry = "/owner/horses/Juniper", purpose = null) => render(<MemoryRouter initialEntries={[entry]}><Routes>
   <Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} />
   <Route path="/my-horses/health/:horseId" element={<OwnerCareLedger purpose={purpose} />} />
-  <Route path="/horses/:id/details" element={<div data-testid="editor-page" />} />
+  <Route path="/horses/:id/edit" element={<div data-testid="editor-page" />} />
 </Routes></MemoryRouter>);
 
 beforeEach(() => {
@@ -32,12 +32,12 @@ beforeEach(() => {
   api.get.mockImplementation(() => Promise.resolve({ data: ledger }));
 });
 
-test.each(["horse_owner", "parent", "rider"])("%s is offered Edit Details, and it opens the editor's page", async (role) => {
+test.each(["horse_owner", "parent", "rider"])("%s is offered Edit Profile, and it opens the editor's page", async (role) => {
   mockActor = { id: "alex", role, barn_id: "barn-a", workspace: "barn" };
   show();
   const link = await screen.findByTestId("owner-profile-edit-link");
-  expect(link).toHaveTextContent(/^Edit Details$/);
-  expect(link).toHaveAttribute("href", "/horses/Juniper/details");
+  expect(link).toHaveTextContent(/^Edit Profile$/);
+  expect(link).toHaveAttribute("href", "/horses/Juniper/edit");
   fireEvent.click(link);
   expect(await screen.findByTestId("editor-page")).toBeInTheDocument();
 });

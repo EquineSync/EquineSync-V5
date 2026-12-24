@@ -162,7 +162,7 @@ export default function HorseProfileEdit() {
       <BackLink fallback={fallback} />
       <section className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-4">
         <div>
-          <h1 className="font-display text-3xl">Edit Details</h1>
+          <h1 className="font-display text-3xl">Edit Profile</h1>
           <p className="text-equine-inkMuted" data-testid="horse-profile-edit-name">{horse.name}</p>
         </div>
         {blocked ? <p role="status" data-testid="horse-profile-edit-blocked">{blocked}</p> : (
