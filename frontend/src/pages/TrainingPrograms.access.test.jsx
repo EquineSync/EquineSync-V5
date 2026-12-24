@@ -54,6 +54,28 @@ describe("the /training/programs route", () => {
     expect(await screen.findByRole("heading", { name: "Training Programs" })).toBeInTheDocument();
     await waitFor(() => expect(programReads()).toBe(1));
   });
+
+  // A delegate's way in is their delegation row in Settings, which hides the link once the delegation lapses. Opening
+  // the address after that is refused, whichever is read first: the server (the session still holds the capability)
+  // or the session (read again without it).
+  test("a delegate whose delegation lapsed, opening the page by address, reads the refusal and not an empty list", async () => {
+    signIn(person("groom", { delegated_capabilities: ["training:write"] }));
+    api.get.mockImplementation((url) => (url === "/training-programs" ? Promise.reject(refused(403)) : Promise.reject(new Error("offline"))));
+    window.history.pushState({}, "", "/training/programs");
+    render(<App />);
+    expect(await screen.findByText("You do not have access to training programs.")).toBeInTheDocument();
+    expect(screen.queryByText("No programs yet.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "New Program" })).not.toBeInTheDocument();
+    expect(programReads()).toBe(1);
+  });
+
+  test("once the session is read again without the delegation, the route itself refuses and nothing is read", async () => {
+    signIn(person("groom", { delegated_capabilities: [] }));
+    window.history.pushState({}, "", "/training/programs");
+    render(<App />);
+    expect(await screen.findByTestId("forbidden-page")).toBeInTheDocument();
+    expect(programReads()).toBe(0);
+  });
 });
 
 describe("the Programs link", () => {
