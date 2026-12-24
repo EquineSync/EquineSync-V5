@@ -17,6 +17,7 @@ const CANDIDATES = "/billing/responsibility-candidates";
 const APPLY = "/invoices/inv-1/apply-barn-credit";
 const TRANSFER = "/invoices/inv-1/barn-credit-transfers";
 const OVERPAY = "/invoices/inv-1/overpayment";
+const APPROVALS = "/invoices/inv-1/barn-credit-refund-approvals";
 const CONSENT = "Guardian or consent setup is required before";
 
 const invoice = (remaining = 4000, overrides = {}) => ({
@@ -31,17 +32,18 @@ const invoice = (remaining = 4000, overrides = {}) => ({
   ...overrides,
 });
 const credit = (fields = {}) => ({ payer_user_id: "payer-1", balance_cents: 2500, entries: [], can_record_overpayment: true,
-  can_propose_transfer: true, ...fields });
+  can_propose_transfer: true, can_refund: true, ...fields });
 const people = [
   { id: "payer-1", full_name: "Pat Payer", role: "horse_owner" },
   { id: "manager-1", full_name: "Mia Manager", role: "barn_manager" },
   { id: "rider-2", full_name: "Sam Rider", role: "rider" },
 ];
 
-function serve({ read = credit(), readError, candidates = people, candidatesError } = {}) {
+function serve({ read = credit(), readError, candidates = people, candidatesError, approvals = [], approvalsError } = {}) {
   api.get.mockImplementation((url) => {
     if (url === READ) return readError ? Promise.reject(readError) : Promise.resolve({ data: read });
     if (url === CANDIDATES) return candidatesError ? Promise.reject(candidatesError) : Promise.resolve({ data: candidates });
+    if (url === APPROVALS) return approvalsError ? Promise.reject(approvalsError) : Promise.resolve({ data: approvals });
     return Promise.reject(new Error(`unexpected read ${url}`));
   });
 }
@@ -450,4 +452,115 @@ test("the guard's own refusal after the panel opened shows in its words", async 
   const form = await openOverpayment();
   await userEvent.click(within(form).getByRole("button", { name: "Confirm Payment" }));
   expect(await within(form).findByRole("alert")).toHaveTextContent("Guardian or consent setup is required before this action can be completed.");
+});
+
+
+// FF-34-R004 PR 3: a refund above the threshold waits for a second person with the barn's billing authority
+// (GET /invoices/{id}/barn-credit-refund-approvals; POST .../{approval_id}/{approve|close}). Deciding adds the payment
+// guard for refunds, so its controls need the read's can_refund.
+const approval = (fields = {}) => ({ id: "ap-1", invoice_id: "inv-1", surplus_entry_id: "lot-1", amount_cents: 60000,
+  payment_method: "check", reason: "Refund the extra check", state: "pending", requested_by: "manager-2", decided_by: null,
+  created_at: "2026-12-20T10:00:00Z", decided_at: null, ...fields });
+
+test("a refund waiting for a second approval says how much and how it goes back, with Approve and Decline for others", async () => {
+  serve({ approvals: [approval()] });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-approval-ap-1");
+  expect(row).toHaveTextContent("A refund of $600.00 is waiting for a second approval. It goes back by the original payment method (Check).");
+  expect(row).toHaveTextContent("Reason: Refund the extra check");
+  expect(within(row).getByRole("button", { name: "Approve" })).toBeInTheDocument();
+  expect(within(row).getByRole("button", { name: "Decline" })).toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "Withdraw" })).not.toBeInTheDocument();
+});
+
+test.each([
+  ["Approve", "approve", "Approving records this refund of $600.00 by the original payment method. It can't be undone here.", "The refund was approved and recorded."],
+  ["Decline", "close", "Declining closes this request. Nothing is refunded.", "The refund request was declined."],
+])("%s asks once more, then sends the decision, reads again and tells the page", async (label, decision, words, done) => {
+  serve({ approvals: [approval()] });
+  const onChanged = jest.fn();
+  render(<InvoiceBarnCredit invoice={invoice()} onChanged={onChanged} />);
+  const row = await screen.findByTestId("invoice-barn-credit-approval-ap-1");
+  await userEvent.click(within(row).getByRole("button", { name: label }));
+  expect(row).toHaveTextContent(words);
+  expect(api.post).not.toHaveBeenCalled();
+  await userEvent.click(within(row).getByRole("button", { name: `Confirm ${label}` }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${APPROVALS}/ap-1/${decision}`, {}, expect.anything()));
+  await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === APPROVALS)).toHaveLength(2));
+  expect(await screen.findByRole("status")).toHaveTextContent(done);
+});
+
+test("the person who asked sees only Withdraw on their own request", async () => {
+  serve({ approvals: [approval({ requested_by: "manager-1" })] });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-approval-ap-1");
+  expect(within(row).queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "Decline" })).not.toBeInTheDocument();
+  await userEvent.click(within(row).getByRole("button", { name: "Withdraw" }));
+  expect(row).toHaveTextContent("Withdrawing closes your request. Nothing is refunded.");
+  await userEvent.click(within(row).getByRole("button", { name: "Confirm Withdraw" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${APPROVALS}/ap-1/close`, {}, expect.anything()));
+  expect(await screen.findByRole("status")).toHaveTextContent("Your refund request was withdrawn.");
+});
+
+test("the invoice's payer is never offered Approve on a refund of their own credit", async () => {
+  serve({ read: credit({ payer_user_id: "manager-1" }), approvals: [approval()] });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-approval-ap-1");
+  expect(within(row).queryByRole("button", { name: "Approve" })).not.toBeInTheDocument();
+  expect(within(row).getByRole("button", { name: "Decline" })).toBeInTheDocument();
+});
+
+test("where the guard refuses refunds, no decision is offered and one line says why", async () => {
+  serve({ read: credit({ can_refund: false }), approvals: [approval()] });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-approval-ap-1");
+  for (const name of ["Approve", "Decline", "Withdraw"]) expect(within(row).queryByRole("button", { name })).not.toBeInTheDocument();
+  expect(screen.getByTestId("invoice-barn-credit-consent")).toHaveTextContent(
+    "Guardian or consent setup is required before a refund can be recorded or decided on this invoice.");
+});
+
+test("decided requests show what happened, with no controls", async () => {
+  serve({ approvals: [
+    approval({ id: "ap-a", state: "approved", decided_by: "manager-1" }), approval({ id: "ap-d", state: "declined" }),
+    approval({ id: "ap-w", state: "withdrawn" }), approval({ id: "ap-e", state: "expired" }),
+  ] });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  expect(await screen.findByTestId("invoice-barn-credit-approval-ap-a")).toHaveTextContent("A refund of $600.00: approved and recorded.");
+  expect(screen.getByTestId("invoice-barn-credit-approval-ap-d")).toHaveTextContent("A refund of $600.00: declined.");
+  expect(screen.getByTestId("invoice-barn-credit-approval-ap-w")).toHaveTextContent("A refund of $600.00: withdrawn.");
+  expect(screen.getByTestId("invoice-barn-credit-approval-ap-e")).toHaveTextContent("A refund of $600.00: expired.");
+  expect(within(screen.getByTestId("invoice-barn-credit-approvals")).queryAllByRole("button")).toHaveLength(0);
+});
+
+test.each([
+  ["no longer waiting (409)", status(409, "This refund is no longer waiting for approval")],
+  ["no answer came back", { message: "Network Error" }],
+])("a decision that fails (%s) shows why and reads the list again", async (_why, failure) => {
+  serve({ approvals: [approval()] });
+  api.post.mockRejectedValueOnce(failure);
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-approval-ap-1");
+  await userEvent.click(within(row).getByRole("button", { name: "Approve" }));
+  await userEvent.click(within(row).getByRole("button", { name: "Confirm Approve" }));
+  expect(await within(row).findByRole("alert")).toHaveTextContent(
+    failure.response ? "This refund is no longer waiting for approval" : "The decision could not be confirmed. The list was read again; check it before deciding again.");
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === APPROVALS)).toHaveLength(2));
+});
+
+test("with no requests, or the list refused, the panel shows no approvals section", async () => {
+  serve({ approvalsError: status(404) });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  await screen.findByTestId("invoice-barn-credit");
+  await settle();
+  expect(screen.queryByTestId("invoice-barn-credit-approvals")).not.toBeInTheDocument();
+});
+
+test("with no guard answer for refunds, no decision is offered and nothing is said about consent", async () => {
+  serve({ read: (({ can_refund, ...rest }) => rest)(credit()), approvals: [approval()] });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-approval-ap-1");
+  expect(within(row).queryAllByRole("button")).toHaveLength(0);
+  expect(screen.queryByTestId("invoice-barn-credit-consent")).not.toBeInTheDocument();
 });

@@ -12,6 +12,9 @@
  * - POST /invoices/{id}/apply-barn-credit: pays this invoice down from that credit.
  * - POST /invoices/{id}/overpayment: cash, a check or other money received above what this invoice owes; what it owes
  *   pays it, and the rest becomes the payer's credit.
+ * - GET /invoices/{id}/barn-credit-refund-approvals and POST .../{approval_id}/{approve|close} (PR 3): a refund above
+ *   the threshold waits for a second person with the barn's billing authority. Someone else approves or declines it;
+ *   the person who asked withdraws it. Deciding adds the payment guard for refunds, so its controls need can_refund.
  * - POST /invoices/{id}/barn-credit-transfers: asks the payer to move some of their credit to another adult at the
  *   barn, chosen from GET /billing/responsibility-candidates. Nothing moves unless the payer accepts, on My Bills.
  * Amounts are typed in dollars and sent as exact cents through the invoice editor's own parse (usdCents). Each write
@@ -55,6 +58,10 @@ const AMOUNT_WORDS = {
 // The overpayment route's methods (OverpaymentIn), in InvoiceFinancialReview's words.
 const METHODS = { cash: "Cash", check: "Check", external: "Externally received payment" };
 
+// What became of a refund that waited for a second approval (core/refund_approval states).
+const APPROVAL_STATES = { approved: "approved and recorded", declined: "declined", withdrawn: "withdrawn", expired: "expired",
+  executing: "being recorded", outcome_pending: "being recorded" };
+
 const isCents = (value) => Number.isInteger(value);
 const isId = (value) => typeof value === "string" && value.length > 0;
 const isAnswer = (value) => value === undefined || typeof value === "boolean";
@@ -62,7 +69,7 @@ const isAnswer = (value) => value === undefined || typeof value === "boolean";
 function validCredit(data) {
   return Boolean(data) && (data.payer_user_id === null || isId(data.payer_user_id)) && isCents(data.balance_cents)
     && Array.isArray(data.entries) && data.entries.every((entry) => entry && isId(entry.id) && isCents(entry.amount_cents))
-    && isAnswer(data.can_record_overpayment) && isAnswer(data.can_propose_transfer);
+    && isAnswer(data.can_record_overpayment) && isAnswer(data.can_propose_transfer) && isAnswer(data.can_refund);
 }
 
 // The barn's adults who may be asked to receive credit: never the payer (it is already theirs) or the person signed
@@ -209,11 +216,88 @@ const AMOUNT = { name: "amount", label: "Amount ($)", decimal: true };
 const REASON = { name: "reason", label: "Reason" };
 
 // The one line that says why a control the payment guard refused is missing (the guard's own words, made specific).
-function consentLine(overpayment, transfer) {
-  if (!overpayment && !transfer) return "";
-  const what = overpayment && transfer ? "an overpayment can be recorded or a transfer proposed"
-    : overpayment ? "an overpayment can be recorded" : "a transfer can be proposed";
+function consentLine(overpayment, transfer, refund) {
+  const parts = [];
+  if (overpayment) parts.push("an overpayment can be recorded");
+  if (transfer) parts.push(parts.length ? "a transfer proposed" : "a transfer can be proposed");
+  if (refund) parts.push(parts.length ? "a refund recorded or decided" : "a refund can be recorded or decided");
+  if (!parts.length) return "";
+  const what = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} or ${parts[parts.length - 1]}`;
   return `Guardian or consent setup is required before ${what} on this invoice.`;
+}
+
+const validApproval = (row) => Boolean(row) && isId(row.id) && isCents(row.amount_cents) && typeof row.state === "string";
+
+const DECISIONS = {
+  approve: { label: "Approve", route: "approve", done: "The refund was approved and recorded." },
+  decline: { label: "Decline", route: "close", done: "The refund request was declined." },
+  withdraw: { label: "Withdraw", route: "close", done: "Your refund request was withdrawn." },
+};
+
+// One refund that waits, or waited, for a second approval. While it waits: someone else may approve or decline it, the
+// person who asked may withdraw it, and nobody approves a refund of their own credit (the server refuses all three
+// otherwise). Each decision asks once more. A failed one says why and the list is read again, since the server's state
+// decides: a decision sent again after it was made is refused, never made twice.
+function ApprovalRow({ row, me, payer, canDecide, base, requestConfig, capture, locked, onDecided, onFailed }) {
+  const [asking, setAsking] = useState(null);   // a key of DECISIONS while waiting for the second click
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const gate = useRef(false);
+  const amount = invoiceMoney(row.amount_cents);
+  const waiting = row.state === "pending";
+  const choices = !waiting || !canDecide ? [] : row.requested_by === me ? ["withdraw"]
+    : [...(payer === me ? [] : ["approve"]), "decline"];
+  const words = {
+    approve: `Approving records this refund of ${amount} by the original payment method. It can't be undone here.`,
+    decline: "Declining closes this request. Nothing is refunded.",
+    withdraw: "Withdrawing closes your request. Nothing is refunded.",
+  };
+  const decide = async () => {
+    if (gate.current || locked || !asking) return;
+    gate.current = true;
+    const current = capture();
+    const decision = DECISIONS[asking];
+    setBusy(true); setError("");
+    try {
+      await api.post(`${base}/barn-credit-refund-approvals/${row.id}/${decision.route}`, {}, requestConfig);
+      if (!current()) return;
+      setAsking(null);
+      onDecided(decision.done);
+    } catch (err) {
+      if (!current()) return;
+      setError(refusalText(err, "The decision could not be confirmed. The list was read again; check it before deciding again."));
+      setAsking(null);
+      onFailed();
+    } finally {
+      if (current()) setBusy(false);
+      gate.current = false;
+    }
+  };
+  return (
+    <li className="py-2 hairline text-sm" data-testid={`invoice-barn-credit-approval-${row.id}`}>
+      {waiting ? (
+        <p>A refund of {amount} is waiting for a second approval. It goes back by the original payment method
+          ({METHODS[row.payment_method] || "not recorded"}).</p>
+      ) : <p>A refund of {amount}: {APPROVAL_STATES[row.state] || row.state}.</p>}
+      {row.reason && <p>Reason: {row.reason}</p>}
+      {asking ? (
+        <div className="mt-1">
+          <p>{words[asking]}</p>
+          <button type="button" className="btn-primary mt-1 mr-2" disabled={busy || locked} onClick={decide}>Confirm {DECISIONS[asking].label}</button>
+          <button type="button" className="btn-secondary mt-1" disabled={busy} onClick={() => setAsking(null)}>Cancel</button>
+        </div>
+      ) : choices.length > 0 && (
+        <div className="mt-1">
+          {choices.map((key) => (
+            <button key={key} type="button" className="btn-secondary mr-2" disabled={locked} onClick={() => { setError(""); setAsking(key); }}>
+              {DECISIONS[key].label}
+            </button>
+          ))}
+        </div>
+      )}
+      {error && <p role="alert" className="mt-1">{error}</p>}
+    </li>
+  );
 }
 
 export default function InvoiceBarnCredit({ invoice, onChanged }) {
@@ -239,10 +323,17 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
         if (!validCredit(data)) throw new Error("Barn credit unavailable");
         // Propose Transfer needs this read too, so it is made only when a transfer could be offered; refused, the panel
         // stays and the button does not show.
-        const people = data.payer_user_id && data.balance_cents > 0 && data.can_propose_transfer === true
-          ? await api.get(CANDIDATES, requestConfig).then(({ data: rows }) => (Array.isArray(rows) ? rows : []), () => [])
-          : [];
-        if (current()) setState({ status: "on", credit: data, people });
+        const [people, approvals] = await Promise.all([
+          data.payer_user_id && data.balance_cents > 0 && data.can_propose_transfer === true
+            ? api.get(CANDIDATES, requestConfig).then(({ data: rows }) => (Array.isArray(rows) ? rows : []), () => [])
+            : [],
+          // Refunds waiting for (or decided after) a second approval; refused or switched off, the section is absent.
+          data.payer_user_id
+            ? api.get(`${base}/barn-credit-refund-approvals`, requestConfig)
+              .then(({ data: rows }) => (Array.isArray(rows) ? rows.filter(validApproval) : []), () => [])
+            : [],
+        ]);
+        if (current()) setState({ status: "on", credit: data, people, approvals });
       })
       .catch((err) => {
         if (!current()) return;
@@ -271,8 +362,10 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
   const overpaymentFits = owed > 0;
   const canOverpay = overpaymentFits && credit.can_record_overpayment === true;
   const canTransfer = balance > 0 && people.length > 0 && credit.can_propose_transfer === true;
+  const approvals = state.approvals || [];
   const consent = consentLine(overpaymentFits && credit.can_record_overpayment === false,
-    balance > 0 && credit.can_propose_transfer === false);
+    balance > 0 && credit.can_propose_transfer === false,
+    approvals.some((row) => row.state === "pending") && credit.can_refund === false);
   // A form whose request may still be done stays open, so the same request can finish it, whatever the panel now shows.
   const shows = (which, allowed) => open === which && (allowed || pending);
   const heldRefusal = (cents) => (cents > balance ? `The payer's credit with this barn is ${invoiceMoney(balance)}, less than that.` : "");
@@ -297,6 +390,18 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
         </>
       )}
       {consent && <p className="mt-2 text-sm" data-testid="invoice-barn-credit-consent">{consent}</p>}
+      {approvals.length > 0 && (
+        <div className="mt-3" data-testid="invoice-barn-credit-approvals">
+          <h4 className="label-eyebrow mb-1">Refund Approvals</h4>
+          <ul>
+            {approvals.map((row) => (
+              <ApprovalRow key={row.id} row={row} me={user?.id} payer={credit.payer_user_id} canDecide={credit.can_refund === true}
+                           base={base} requestConfig={requestConfig} capture={capture} locked={locked}
+                           onDecided={(words) => { setMessage(words); reload(); onChanged?.(); }} onFailed={reload} />
+            ))}
+          </ul>
+        </div>
+      )}
       {!open && (canApply || canTransfer || canOverpay) && (
         <div className="mt-3">
           {canApply && <button type="button" className="btn-secondary mr-2" disabled={locked} onClick={start("apply")}>Apply Credit</button>}
