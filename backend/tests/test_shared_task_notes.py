@@ -213,12 +213,22 @@ def test_the_given_list_never_falls_back_to_a_shared_tasks_title(doses_on):
     assert _items(db, MANAGER)["c1"]["medication"].startswith("PRIVATE")
 
 
-def test_a_shared_feeds_supplements_are_not_named(doses_on):
-    """One line typed for the whole feed: "PRIVATE Willow: Regumate, Bella: MSM"."""
+def test_a_shared_feed_shows_the_supplements_the_readers_horse_got(doses_on):
+    """A given feed's supplements stand on a shared task, as the medicine does (the lead's Q1 ruling, 24 Dec: the
+    supplements line follows M1). The note is only said to be there, and the task's title is held."""
     db = dose_world()
-    _shared_dose(db, "c1", category="feed", payload={"supplements": "PRIVATE Willow: Regumate", "meal": "AM"})
+    _shared_dose(db, "c1", category="feed", notes=NOTE, payload={"supplements": "MSM", "meal": "AM"})
     row = _items(db, OWNER)["c1"]
-    assert row["medication"] == "Supplements" and row["with_feed"] == "am" and "PRIVATE" not in str(row)
+    assert (row["medication"], row["with_feed"]) == ("MSM", "am")
+    assert "notes" not in row and row["notes_state"] == SHARED and "PRIVATE" not in str(row)
+    assert _items(db, MANAGER)["c1"]["medication"] == "MSM"
+
+
+def test_a_shared_feed_not_given_reads_supplements_as_for_one_horse(doses_on):
+    """Only a given feed names its supplements, on one horse or several."""
+    db = dose_world()
+    _shared_dose(db, "c1", category="feed", outcome="refused", payload={"supplements": "MSM", "meal": "AM"})
+    assert _items(db, OWNER)["c1"]["medication"] == "Supplements"
 
 
 def test_a_refused_shared_dose_waits_for_the_release_then_says_there_is_a_note(monkeypatch, doses_on):

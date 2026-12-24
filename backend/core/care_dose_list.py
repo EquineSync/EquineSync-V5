@@ -15,12 +15,12 @@ notes release lets it through (core.care_note_release), "under review" while the
 to a staff note (T5) never reaches the owner side and leaves no placeholder (founder, 1 Nov 2026 05:14Z). A refusal's
 or skip's reason is kept on the completion, where neither the release nor the barn's review reads it, so it is staff
 only. A task on several horses has one note for all of them, so an owner who may not read every one of them
-(core.task_event_scope.in_part) is told that there is a note, never what it says; the task's title and a feed's line
-of supplements are held from them too. The medicine, dose, unit and route stand: they say what the reader's own horse
-was given (the shared-horses rule, part B, approved 24 Dec 2026), and a dose with no medicine typed reads "Medication"
-rather than the shared task's title. Barn staff read every note and reason. The medication and dose come from the
-task as it stood when the dose was recorded (the event's snapshot), for every outcome: the founder asked for them (the
-timeline names only given doses).
+(core.task_event_scope.in_part) is told that there is a note, never what it says; the task's title is held from
+them too. The medicine, dose, unit and route, and a given feed's supplements, stand: they say what the reader's own
+horse was given (the shared-horses rule, part B, approved 24 Dec 2026; the supplements line follows it, the lead's
+ruling of 24 Dec), and a dose with no medicine typed reads "Medication" rather than the shared task's title. Barn
+staff read every note and reason. The medication and dose come from the task as it stood when the dose was recorded
+(the event's snapshot), for every outcome: the founder asked for them (the timeline names only given doses).
 
 The giver is the person who gave the dose: on a community-help report, the member who reported it, not the staff
 member who approved it, read from the approved report row that names this completion (routes/community_help writes
@@ -39,8 +39,9 @@ completion records the whole feed, not each supplement. So each completion of a 
 one row: those supplements "given with the <meal> feed", with who and when from that completion, and for any other
 outcome the feed's own (the morning feed not given, partly given, refused): the record says what happened to the
 feed, never to each supplement. A partial record and the completion that closes the feed are two rows, as the task
-path keeps them. The owner side reads the supplements' text only on a given feed, as the owner timeline shows it;
-for any other outcome it reads "Supplements". Only what a person recorded: a feed with no supplements on its task is
+path keeps them. The owner side reads the supplements' text only on a given feed, as the owner timeline shows it
+for a feed on their horse alone, and on a given feed shared with other horses too (above); for any other outcome it
+reads "Supplements". Only what a person recorded: a feed with no supplements on its task is
 not listed. The text is the task's as the server recorded the completion: a task edited before a device that
 recorded offline syncs shows the edited text (the completion does not keep what the device showed), as for
 medication.
@@ -248,8 +249,8 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, reader: Opt
         in_part = not staff and scope.in_part(event, may, horse_field="subject_horse_ids")
         row: Dict[str, Any] = {"id": completion_id, "task_id": event.get("task_id")}
         if event.get("category") == "feed":
-            if in_part or (not staff and event.get("event_type") != "task.completed"):
-                supplements = "Supplements"   # their text only where the owner timeline shows it: a given feed
+            if not staff and event.get("event_type") != "task.completed":
+                supplements = "Supplements"   # their text only on a given feed, shared with other horses or not
             meal = _text(payload.get("meal"))
             row.update({"kind": "supplement", "medication": supplements, "dose": None, "unit": None, "route": None,
                         "with_feed": meal.lower() if meal else None})
