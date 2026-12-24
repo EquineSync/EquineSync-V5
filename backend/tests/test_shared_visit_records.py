@@ -693,6 +693,18 @@ def test_staff_the_owner_removed_from_the_other_horse_read_no_shared_visit_under
     assert "vr-shared" not in [r["id"] for r in _get(_care(db, TRAINER), "/api/vet-records")]
 
 
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_an_owner_once_removed_from_the_other_horse_still_reads_the_visit_held_under_her_own(first):
+    """FD-27 fences barn staff, as core/horse_scope.care_read_filter does: the owner side reads only its own horses,
+    and the visit is held for it. So Willow's owner removing Olive from Willow leaves the visit under Bella, held."""
+    db = _removed_from_willow(_world(first), OWNER["id"])
+    _held(_one(_get(_care(db, OWNER), "/api/vet-records", horse_id="h-bella"), "vr-shared"))
+    ledger = _get(ledger_client(db, OWNER), "/api/horse-ledger/h-bella")["health"]["vet_records_recent"]
+    _held(_one(ledger, "vr-shared"))
+    summary = _get(ledger_client(db, OWNER), "/api/horse-ledger/h-bella/owner-summary")
+    _held(_one(summary["visible_sections"]["health"]["vet_records_recent"], "vr-shared"))
+
+
 def test_staff_not_removed_still_read_the_shared_visit_in_full_under_either_horse():
     db = _removed_from_willow(_world("h-willow"), "someone-else")
     row = _one(_get(_care(db, TRAINER), "/api/vet-records", horse_id="h-bella"), "vr-shared")

@@ -242,10 +242,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                  horse_id: Optional[str] = None) -> List[Dict[str, Any]]:
         """G-071 (core/shared_visit_records): a vet or farrier visit for several horses lists under each horse on it.
         Barn staff read it in full; anyone else reads it under each of their own horses on it, held where another
-        family's horse is on it too. FD-27: a visit naming a horse whose owner removed the reader is closed to them
-        under every horse on it, as core/health_module_fence closes one."""
+        family's horse is on it too. FD-27 fences barn staff, as care_read_filter does: a visit naming a horse whose
+        owner removed them is closed to them under every horse on it, as core/health_module_fence closes one."""
         listed = shared_visit_records.listing_every_horse(query)
-        fence = await fence_clause(db, user, "horse_ids")
+        fence = await fence_clause(db, user, "horse_ids") if barn_scope.is_barn_staff(user) else {}
         rows = await list_collection(collection, {"$and": [listed, fence]} if fence else listed, sort_field="date")
         if barn_scope.is_barn_staff(user):
             return rows

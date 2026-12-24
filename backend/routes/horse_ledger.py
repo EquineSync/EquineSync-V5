@@ -665,9 +665,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         med_logs = await _medication_logs(user, horse)
         # G-071 (core/shared_visit_records): a visit for several horses lists under this horse even when another horse
         # is first on it. Staff read it in full; the owner side reads it held where another family's horse is on it.
-        # FD-27: one naming a horse whose owner removed the reader is closed to them here too.
+        # FD-27 fences barn staff (as care_read_filter does): one naming a horse whose owner removed them is closed.
         from core import shared_visit_records
-        listed, fence = shared_visit_records.listing_every_horse(here), await fence_clause(db, user, "horse_ids")
+        listed = shared_visit_records.listing_every_horse(here)
+        fence = await fence_clause(db, user, "horse_ids") if barn_scope.is_barn_staff(user) else {}
         vet_records = without_author([
             v async for v in db.vet_records.find(
                 {"$and": [listed, fence]} if fence else listed, {"_id": 0},
@@ -3299,10 +3300,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # G-071 (core/shared_visit_records): as on the owner side of the ledger. A manager's preview of this page reads
         # a visit for several horses as the horse's owner side does, held fields included: with co-owners, a horse on it
         # counts as theirs only if it is every owner's, so the preview never shows more than one of them reads. An owner
-        # id may be an owner record, read as the people it names. FD-27: a visit naming a horse whose owner removed the
-        # reader is closed to them here as everywhere, though the owner reads it.
+        # id may be an owner record, read as the people it names. FD-27 fences barn staff: a visit naming a horse whose
+        # owner removed the manager is closed to them here as everywhere, though the owner reads it.
         from core import shared_visit_records
-        listed, fence = shared_visit_records.listing_every_horse(here), await fence_clause(db, user, "horse_ids")
+        listed = shared_visit_records.listing_every_horse(here)
+        fence = await fence_clause(db, user, "horse_ids") if barn_scope.is_barn_staff(user) else {}
         vet_records = await db.vet_records.find({"$and": [listed, fence]} if fence else listed,
                                                 {"_id": 0}).sort("date", -1).to_list(20)
         if barn_scope.is_barn_staff(user):
