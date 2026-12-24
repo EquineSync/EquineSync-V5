@@ -311,7 +311,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
                 <button className="btn-primary mt-3" type="submit"
                   disabled={busy || (!unsure[`change:${row.id}`] && (!ready(editing[row.id].form)
                     || Object.keys(changes(editing[row.id].base, editing[row.id].form)).length === 0))}>
-                  {unsure[`change:${row.id}`] ? "Send again" : "Save changes"}</button>
+                  {unsure[`change:${row.id}`] ? "Send again" : "Save Changes"}</button>
                 <button className="btn-secondary mt-3 ml-2" type="button" disabled={busy} onClick={() => stopEditing(row.id)}>Cancel</button>
               </form>
                 : <div className="mt-3">

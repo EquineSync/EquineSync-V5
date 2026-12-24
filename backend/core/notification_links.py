@@ -72,7 +72,12 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         return _horse_page(notification, role)
     if et.startswith("task."):
         return ("/today", "Open Today's Tasks") if role in STAFF_ROLES else _horse_page(notification, role)
-    if et.startswith("incident."):
+    if et.startswith("incident."):   # /incidents admits staff only; the owner side reads its horse's Incidents part
+        if role in OWNER_ROLES:
+            horse = _one_horse(notification)
+            if horse:
+                return f"/owner/horses/{horse}#incidents", "Open incidents"
+            return "/owner-portal", "Open owner portal"
         return "/incidents", "Open incidents"
     if et.startswith("document."):
         return ("/owner-documents", "Open documents") if role in OWNER_ROLES else ("/documents", "Open documents")

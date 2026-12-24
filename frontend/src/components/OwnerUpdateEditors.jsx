@@ -4,6 +4,10 @@ import useCommunicationDraft from "../hooks/useCommunicationDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 
 const EMPTY = { kind: "routine", visibility: "owner_facing", body: "", sensitive: false };
+// The copy a card opened was finished already (the journal found only its completion), with no other copy, held action
+// or check in progress: nothing of it is left to confirm.
+const finishedCopyReviewed = (draft) => Boolean(draft.recovery.ready && draft.recovery.completionReviewed
+  && !draft.recovery.retainedCopies && !draft.pending && !draft.busy);
 export function CommunicationDraftStatus({ draft }) {
   return <><RecoveryStatus recovery={draft.recovery} />{draft.error && <p role="alert" className="text-sm text-equine-clay mt-2">{draft.error}</p>}{draft.pending && <p role="status" className="text-sm mt-2">Checking the receipt will confirm the original action without sending it again.</p>}</>;
 }
@@ -20,6 +24,7 @@ export function OwnerUpdateEditor({ horseId, update, onSuccess, openInitially = 
     command: (request_id, requestContext) => update ? api.patch(`/owner-updates/${update.id}`, { ...form, request_id, source_version: update.updated_at }, requestContext) : api.post("/owner-updates", { ...form, horse_id: horseId, request_id }, requestContext),
     receiptPath: id => `/owner-updates/command-receipts/${action}/${id}`,
     onSuccess: result => { setOpen(false); onOpenChange?.(false); onSuccess?.(result); },
+    reviewCompletion: Boolean(update?.recoveryOnly),
   });
   // T3: text the trainer chose from an owner update draft joins the body; they still edit and save it.
   // Never while a save is held (its input must stay exactly as sent), never replacing what is already
@@ -37,9 +42,14 @@ export function OwnerUpdateEditor({ horseId, update, onSuccess, openInitially = 
   useEffect(() => {
     if (!draft.pending && !draft.busy) setSeedNotice("");  // the held save finished: the notice no longer applies
   }, [draft.pending, draft.busy]);
+  // An unfinished-confirmation card leaves once its copy is finished: here, or (FF-11-R005) earlier, when the journal finds
+  // only the completed copy of an edit already saved and nothing else is held or typed.
+  const cardDone = useRef(false);
+  const finishedCopy = finishedCopyReviewed(draft) && JSON.stringify(form) === JSON.stringify(initial);
   useEffect(() => {
-    if (update?.recoveryOnly && draft.recovery.status === "completed") onSuccess?.();
-  }, [update?.recoveryOnly, draft.recovery.status, onSuccess]);
+    if (!update?.recoveryOnly || cardDone.current || (draft.recovery.status !== "completed" && !finishedCopy)) return;
+    cardDone.current = true; onSuccess?.();
+  }, [update?.recoveryOnly, draft.recovery.status, finishedCopy, onSuccess]);
   const id = suffix => update ? `edit-${suffix}-${update.id}` : `composer-${suffix}`;
   const toggle = next => { setOpen(next); onOpenChange?.(next); };
   if (update && !open) return <button data-testid={`update-edit-${update.id}`} onClick={() => toggle(true)} className="btn-secondary !py-1.5 !px-3">Edit</button>;
@@ -67,10 +77,17 @@ export function ReviewNoteEditor({ update, open, onOpen, onClose, onSuccess }) {
     form, setForm: value => { setForm(value); onOpen(); }, emptyForm: { review_note: "" }, label: "Review note",
     command: (request_id, requestContext) => api.post(`/owner-updates/${update.id}/request-changes`, { ...form, request_id, source_version: update.updated_at }, requestContext),
     receiptPath: id => `/owner-updates/command-receipts/review/${id}`, onSuccess: () => { onClose(); onSuccess(); },
+    reviewCompletion: Boolean(update.recoveryOnly),
   });
+  // FF-11-R005: a send-back already recorded leaves only its completed copy, which the account still lists. The card
+  // for it leaves once the journal confirms that copy is finished and nothing else is held or typed, as it does when
+  // the send-back is confirmed here.
+  const cardDone = useRef(false);
+  const finishedCopy = finishedCopyReviewed(draft) && !form.review_note;
   useEffect(() => {
-    if (update.recoveryOnly && draft.recovery.status === "completed") { onClose(); onSuccess(); }
-  }, [update.recoveryOnly, draft.recovery.status, onClose, onSuccess]);
+    if (!update.recoveryOnly || cardDone.current || (draft.recovery.status !== "completed" && !finishedCopy)) return;
+    cardDone.current = true; onClose(); onSuccess();
+  }, [update.recoveryOnly, draft.recovery.status, finishedCopy, onClose, onSuccess]);
   if (!open) return <button data-testid={`review-request-changes-${update.id}`} onClick={onOpen} className="btn-secondary !py-1.5 !px-3">Request changes</button>;
   return <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 px-4" data-testid="review-note-modal"><div className="w-full max-w-md bg-white rounded-2xl p-6">
     <h3 className="font-display text-xl">Request changes</h3><p className="text-sm mb-3">Add an optional note for the author. The update returns to draft.</p>

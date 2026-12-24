@@ -114,7 +114,7 @@ export default function AdminSidebar({ user }) {
       >
         {/* Brand block */}
         <div className="px-6 pt-7 pb-5 border-b border-white/5">
-          <div className="text-[10px] tracking-[0.32em] text-equinesync-lilac">
+          <div className="text-[14px] tracking-[0.32em] text-equinesync-lilac">
             EquineSync
           </div>
           <div className="font-display text-xl tracking-tight text-equinesync-frost mt-1">
@@ -131,7 +131,7 @@ export default function AdminSidebar({ user }) {
               data-testid={`admin-nav-${key}`}
               onClick={() => setOpen(false)}
               className={({ isActive }) =>
-                `flex items-center gap-3 px-3 py-2.5 rounded-lg text-[13.5px] tracking-wide transition-colors ${
+                `flex items-center gap-3 px-3 py-2.5 rounded-lg text-[14px] tracking-wide transition-colors ${
                   isActive
                     ? "bg-equinesync-slate text-equinesync-frost"
                     : "text-equinesync-frost/65 hover:text-equinesync-frost hover:bg-equinesync-slate/60"
@@ -141,7 +141,7 @@ export default function AdminSidebar({ user }) {
               <Icon className="w-4 h-4 flex-shrink-0" strokeWidth={1.6} />
               <span>{label}</span>
               {key === "emergency_access" && overdue > 0 && (
-                <span className="ml-auto rounded-full bg-equinesync-lilac text-equinesync-graphite px-2 py-0.5 text-[11px] font-medium" data-testid="admin-nav-emergency-overdue"
+                <span className="ml-auto rounded-full bg-equinesync-lilac text-equinesync-graphite px-2 py-0.5 text-[14px] font-medium" data-testid="admin-nav-emergency-overdue"
                   aria-label={`${overdue} overdue ${overdue === 1 ? "review" : "reviews"}`}>{overdue}</span>
               )}
             </NavLink>
@@ -154,14 +154,14 @@ export default function AdminSidebar({ user }) {
             to="/dashboard"
             onClick={() => chooseBarnBeforeLeaving(user)}
             data-testid="admin-back-to-app"
-            className="flex items-center gap-2 text-[11.5px] tracking-wide text-equinesync-lilac hover:text-equinesync-frost px-3 py-2 rounded-lg hover:bg-equinesync-slate/40"
+            className="flex items-center gap-2 text-[14px] tracking-wide text-equinesync-lilac hover:text-equinesync-frost px-3 py-2 rounded-lg hover:bg-equinesync-slate/40"
           >
             <ArrowLeftRight className="w-3.5 h-3.5" />
             <span>Back to EquineSync</span>
           </Link>
           <div
             data-testid="admin-platform-role-pill"
-            className="px-3 py-2 rounded-lg bg-equinesync-slate/60 text-[11px] tracking-[0.18em] uppercase text-equinesync-lilac"
+            className="px-3 py-2 rounded-lg bg-equinesync-slate/60 text-[14px] tracking-[0.18em] uppercase text-equinesync-lilac"
           >
             {ROLE_LABEL[platformRole] || platformRole || "—"}
           </div>

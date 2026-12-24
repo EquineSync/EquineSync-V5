@@ -22,7 +22,7 @@ from tests.test_financial_allocation_and_disclosure import invoice
 from tests.test_trainer_billing_authority import scenario
 
 READ = "/api/invoices/invoice/barn-credit"
-FLAGS = {"can_record_overpayment", "can_propose_transfer"}
+FLAGS = {"can_record_overpayment", "can_propose_transfer", "can_refund"}
 BEFORE = {"payer_user_id", "balance_cents", "entries"}   # the read's keys before this change
 GUARD_KEYS = {"guardian_guard_scope_reference", "guardian_guard_state_token"}
 
@@ -48,7 +48,7 @@ def test_an_invoice_the_guard_allows_reads_true_and_the_guards_keys_go_nowhere(m
         assert read.status_code == 200, read.text
         body = read.json()
         assert set(body) == BEFORE | FLAGS
-        assert (body["can_record_overpayment"], body["can_propose_transfer"]) == (True, True)
+        assert (body["can_record_overpayment"], body["can_propose_transfer"], body["can_refund"]) == (True, True, True)
         assert not GUARD_KEYS & set(body)
         # The guard wrote its keys onto the copy it was given, never onto the stored invoice.
         assert await db.invoices.find_one({"id": "invoice"}, {"_id": 0}) == stored
@@ -74,7 +74,7 @@ def test_the_guard_is_given_a_copy_of_the_invoice_each_time(monkeypatch):
         holder["actor"] = actors["facility"]
         read = await c.get(READ)
         assert read.status_code == 200, read.text
-        assert len(copied) == 2 and copied[0] is not copied[1]   # one fresh copy per control
+        assert len(copied) == 3 and len({id(c) for c in copied}) == 3   # one fresh copy per guarded control
         assert GUARD_KEYS <= set(copied[0])   # the guard wrote onto the copy it was given
     asyncio.run(scenario(run, monkeypatch))
 
@@ -89,7 +89,7 @@ def test_a_minors_invoice_without_consent_reads_false_and_no_denial_is_audited(m
         read = await c.get(READ)
         assert read.status_code == 200, read.text
         body = read.json()
-        assert (body["can_record_overpayment"], body["can_propose_transfer"]) == (False, False)
+        assert (body["can_record_overpayment"], body["can_propose_transfer"], body["can_refund"]) == (False, False, False)
         assert not _denials(billing_routes.audit.record)   # a read refuses nothing, so records no denial
         assert await db.invoices.find_one({"id": "invoice"}, {"_id": 0}) == stored
         # The route keeps its own guard: recording the overpayment anyway is refused in the guard's words, and audited.
@@ -143,4 +143,44 @@ def test_switched_off_the_read_is_absent(monkeypatch):
         await _student_invoice(db, "adult", "adult", "1998-06-01")
         holder["actor"] = actors["facility"]
         assert (await c.get(READ)).status_code == 404
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_refunds_returns_and_releases_have_their_own_guard_answer(monkeypatch):
+    """FF-34-R004 PR 3: refunding credit, deciding a refund approval, recording that a surplus payment came back and
+    releasing its hold each add payment_guard(action='invoice.refund') (_credit_refund_authority). The read answers it
+    as can_refund, from that action, so a guard that refuses only refunds reads false for refunds alone."""
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        await _student_invoice(db, "adult", "adult", "1998-06-01")
+        import routes.billing as billing_routes
+        real = billing_routes.guardian_minor_workflow_gate
+        seen = []
+
+        def only_refunds_refused(**kwargs):
+            seen.append(kwargs.get("action"))
+            if kwargs.get("action") == "invoice.refund":
+                raise HTTPException(403, {"code": "guardian_minor_workflow_blocked", "message": "refused"})
+            return real(**kwargs)
+        monkeypatch.setattr(billing_routes, "guardian_minor_workflow_gate", only_refunds_refused)
+        holder["actor"] = actors["facility"]
+        body = (await c.get(READ)).json()
+        assert (body["can_record_overpayment"], body["can_propose_transfer"], body["can_refund"]) == (True, True, False)
+        assert sorted(seen) == ["barn_credit.transfer", "invoice.external_payment", "invoice.refund"]
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_each_entry_names_the_payment_whose_excess_made_it(monkeypatch):
+    """FF-34-R004 PR 3 (the plan's one backend key, 7899255280): a surplus entry carries the journal entry id of the
+    payment that created it, so the panel offers "the payment came back" only on payments the server accepts."""
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        await db.invoices.insert_one(invoice(total=100))
+        holder["actor"] = actors["facility"]
+        done = await c.post("/api/invoices/invoice/overpayment", json=_overpay())
+        assert done.status_code == 200, done.text
+        entries = (await c.get(READ)).json()["entries"]
+        surplus = next(e for e in entries if e["kind"] == "surplus")
+        assert surplus["payment_entry_id"] == done.json()["entry_id"]
+        assert done.json()["credit"]["payment_entry_id"] == done.json()["entry_id"]
     asyncio.run(scenario(run, monkeypatch))

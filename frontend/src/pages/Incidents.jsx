@@ -152,7 +152,13 @@ export default function Incidents() {
         queueMeta={{ label: "Incident report" }}
         initialValues={{ occurred_at: defaultOccurredAt(), severity: "moderate" }}
         transform={transform}
-        renderTop={(form, { fill }) => <IncidentDraft horseId={form.horse_id} fill={fill} />}
+        renderTop={(form, { fill }) => <>
+          {/* FF-41-R003 PR 1: the horse's owner side reads the report, its follow-up and how it was resolved. */}
+          {form.horse_id && form.horse_id !== "__none__" && <p className="text-sm text-equine-ivory mb-3"
+            data-testid="incidents-add-owner-note">
+            {`${horses.find((h) => h.id === form.horse_id)?.name || "This horse"}'s owner can read this report.`}</p>}
+          <IncidentDraft horseId={form.horse_id} fill={fill} />
+        </>}
         submitLabel="Save report"
         testidPrefix="incidents-add"
         onCreated={load}
