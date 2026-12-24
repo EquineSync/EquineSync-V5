@@ -1,12 +1,12 @@
 {
   "responses": {
     "apply": {
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
       "draft_by_user_id": null,
       "draft_terms": null,
       "earlier_terms": [
         {
-          "replaced_at": "2026-12-24T10:05:00+00:00",
+          "replaced_at": "2026-12-24T11:40:07.858768+00:00",
           "terms": {
             "commitment": {
               "days": [
@@ -23,7 +23,7 @@
           "terms_version": 1
         },
         {
-          "replaced_at": "2026-12-24T10:05:00+00:00",
+          "replaced_at": "2026-12-24T11:40:08.172636+00:00",
           "terms": {
             "commitment": {
               "days": [
@@ -41,7 +41,7 @@
           "terms_version": 2
         }
       ],
-      "id": "tpg_contract_one",
+      "id": "tpg_cad612285bf9454fb4358fc2",
       "status": "active",
       "terms": {
         "commitment": {
@@ -58,16 +58,16 @@
       },
       "terms_version": 3,
       "trainer_user_id": "trainer_tp",
-      "updated_at": "2026-12-24T10:05:00+00:00",
+      "updated_at": "2026-12-24T11:40:08.172702+00:00",
       "version": 4
     },
     "archive": {
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
       "draft_by_user_id": null,
       "draft_terms": null,
       "earlier_terms": [
         {
-          "replaced_at": "2026-12-24T10:05:00+00:00",
+          "replaced_at": "2026-12-24T11:40:07.858768+00:00",
           "terms": {
             "commitment": {
               "days": [
@@ -84,7 +84,7 @@
           "terms_version": 1
         },
         {
-          "replaced_at": "2026-12-24T10:05:00+00:00",
+          "replaced_at": "2026-12-24T11:40:08.172636+00:00",
           "terms": {
             "commitment": {
               "days": [
@@ -102,7 +102,7 @@
           "terms_version": 2
         }
       ],
-      "id": "tpg_contract_one",
+      "id": "tpg_cad612285bf9454fb4358fc2",
       "status": "archived",
       "terms": {
         "commitment": {
@@ -119,7 +119,7 @@
       },
       "terms_version": 3,
       "trainer_user_id": "trainer_tp",
-      "updated_at": "2026-12-24T10:05:00+00:00",
+      "updated_at": "2026-12-24T11:40:08.599198+00:00",
       "version": 7
     },
     "archived_edit": {
@@ -134,11 +134,11 @@
       "status": 422
     },
     "create": {
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
       "draft_by_user_id": null,
       "draft_terms": null,
       "earlier_terms": [],
-      "id": "tpg_contract_one",
+      "id": "tpg_cad612285bf9454fb4358fc2",
       "status": "active",
       "terms": {
         "commitment": {
@@ -155,15 +155,15 @@
       },
       "terms_version": 1,
       "trainer_user_id": "trainer_tp",
-      "updated_at": "2026-12-24T10:05:00+00:00",
+      "updated_at": "2026-12-24T11:40:07.787154+00:00",
       "version": 1
     },
     "delegate_create": {
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T11:40:08.401530+00:00",
       "draft_by_user_id": null,
       "draft_terms": null,
       "earlier_terms": [],
-      "id": "tpg_contract_two",
+      "id": "tpg_e15c397f74b245429d09a01f",
       "status": "draft",
       "terms": {
         "commitment": {
@@ -177,13 +177,13 @@
       },
       "terms_version": 1,
       "trainer_user_id": "trainer_tp",
-      "updated_at": "2026-12-24T10:05:00+00:00",
+      "updated_at": "2026-12-24T11:40:08.401530+00:00",
       "version": 1
     },
     "delegate_list": {
       "items": [
         {
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T11:40:07.787154+00:00",
           "draft_by_user_id": "groom_tp",
           "draft_terms": {
             "commitment": {
@@ -200,7 +200,7 @@
           },
           "earlier_terms": [
             {
-              "replaced_at": "2026-12-24T10:05:00+00:00",
+              "replaced_at": "2026-12-24T11:40:07.858768+00:00",
               "terms": {
                 "commitment": {
                   "days": [
@@ -217,7 +217,7 @@
               "terms_version": 1
             }
           ],
-          "id": "tpg_contract_one",
+          "id": "tpg_cad612285bf9454fb4358fc2",
           "status": "active",
           "terms": {
             "commitment": {
@@ -235,7 +235,7 @@
           },
           "terms_version": 2,
           "trainer_user_id": "trainer_tp",
-          "updated_at": "2026-12-24T10:05:00+00:00",
+          "updated_at": "2026-12-24T11:40:08.038566+00:00",
           "version": 3
         }
       ]
@@ -245,7 +245,7 @@
       "status": 403
     },
     "delegate_terms": {
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
       "draft_by_user_id": "groom_tp",
       "draft_terms": {
         "commitment": {
@@ -262,7 +262,7 @@
       },
       "earlier_terms": [
         {
-          "replaced_at": "2026-12-24T10:05:00+00:00",
+          "replaced_at": "2026-12-24T11:40:07.858768+00:00",
           "terms": {
             "commitment": {
               "days": [
@@ -279,7 +279,7 @@
           "terms_version": 1
         }
       ],
-      "id": "tpg_contract_one",
+      "id": "tpg_cad612285bf9454fb4358fc2",
       "status": "active",
       "terms": {
         "commitment": {
@@ -297,11 +297,11 @@
       },
       "terms_version": 2,
       "trainer_user_id": "trainer_tp",
-      "updated_at": "2026-12-24T10:05:00+00:00",
+      "updated_at": "2026-12-24T11:40:08.038566+00:00",
       "version": 3
     },
     "delegate_terms_again": {
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
       "draft_by_user_id": "groom_tp",
       "draft_terms": {
         "commitment": {
@@ -318,7 +318,7 @@
       },
       "earlier_terms": [
         {
-          "replaced_at": "2026-12-24T10:05:00+00:00",
+          "replaced_at": "2026-12-24T11:40:07.858768+00:00",
           "terms": {
             "commitment": {
               "days": [
@@ -335,7 +335,7 @@
           "terms_version": 1
         },
         {
-          "replaced_at": "2026-12-24T10:05:00+00:00",
+          "replaced_at": "2026-12-24T11:40:08.172636+00:00",
           "terms": {
             "commitment": {
               "days": [
@@ -353,7 +353,7 @@
           "terms_version": 2
         }
       ],
-      "id": "tpg_contract_one",
+      "id": "tpg_cad612285bf9454fb4358fc2",
       "status": "active",
       "terms": {
         "commitment": {
@@ -370,7 +370,7 @@
       },
       "terms_version": 3,
       "trainer_user_id": "trainer_tp",
-      "updated_at": "2026-12-24T10:05:00+00:00",
+      "updated_at": "2026-12-24T11:40:08.259788+00:00",
       "version": 5
     },
     "delegations": {
@@ -379,7 +379,18 @@
       ],
       "can_delegate": false,
       "delegable_capabilities": [
-        "training:write"
+        "operations:write",
+        "training:write",
+        "health:write",
+        "incident:resolve",
+        "safety_stop:lift",
+        "care:acknowledge_miss",
+        "stall_rest:manage",
+        "service_request:approve",
+        "service_request:decline",
+        "owner_update:publish",
+        "ai_draft:review",
+        "staff:read"
       ],
       "delegations": [
         {
@@ -438,12 +449,12 @@
       ]
     },
     "discard": {
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
       "draft_by_user_id": null,
       "draft_terms": null,
       "earlier_terms": [
         {
-          "replaced_at": "2026-12-24T10:05:00+00:00",
+          "replaced_at": "2026-12-24T11:40:07.858768+00:00",
           "terms": {
             "commitment": {
               "days": [
@@ -460,7 +471,7 @@
           "terms_version": 1
         },
         {
-          "replaced_at": "2026-12-24T10:05:00+00:00",
+          "replaced_at": "2026-12-24T11:40:08.172636+00:00",
           "terms": {
             "commitment": {
               "days": [
@@ -478,7 +489,7 @@
           "terms_version": 2
         }
       ],
-      "id": "tpg_contract_one",
+      "id": "tpg_cad612285bf9454fb4358fc2",
       "status": "active",
       "terms": {
         "commitment": {
@@ -495,18 +506,18 @@
       },
       "terms_version": 3,
       "trainer_user_id": "trainer_tp",
-      "updated_at": "2026-12-24T10:05:00+00:00",
+      "updated_at": "2026-12-24T11:40:08.329291+00:00",
       "version": 6
     },
     "list": {
       "items": [
         {
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T11:40:07.787154+00:00",
           "draft_by_user_id": null,
           "draft_terms": null,
           "earlier_terms": [
             {
-              "replaced_at": "2026-12-24T10:05:00+00:00",
+              "replaced_at": "2026-12-24T11:40:07.858768+00:00",
               "terms": {
                 "commitment": {
                   "days": [
@@ -523,7 +534,7 @@
               "terms_version": 1
             },
             {
-              "replaced_at": "2026-12-24T10:05:00+00:00",
+              "replaced_at": "2026-12-24T11:40:08.172636+00:00",
               "terms": {
                 "commitment": {
                   "days": [
@@ -541,7 +552,7 @@
               "terms_version": 2
             }
           ],
-          "id": "tpg_contract_one",
+          "id": "tpg_cad612285bf9454fb4358fc2",
           "status": "archived",
           "terms": {
             "commitment": {
@@ -558,15 +569,15 @@
           },
           "terms_version": 3,
           "trainer_user_id": "trainer_tp",
-          "updated_at": "2026-12-24T10:05:00+00:00",
+          "updated_at": "2026-12-24T11:40:08.599198+00:00",
           "version": 7
         },
         {
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T11:40:08.401530+00:00",
           "draft_by_user_id": null,
           "draft_terms": null,
           "earlier_terms": [],
-          "id": "tpg_contract_two",
+          "id": "tpg_e15c397f74b245429d09a01f",
           "status": "active",
           "terms": {
             "commitment": {
@@ -580,15 +591,15 @@
           },
           "terms_version": 1,
           "trainer_user_id": "trainer_tp",
-          "updated_at": "2026-12-24T10:05:00+00:00",
+          "updated_at": "2026-12-24T11:40:08.472871+00:00",
           "version": 2
         },
         {
-          "created_at": "2026-12-24T10:00:00+00:00",
+          "created_at": "2026-12-24T11:40:08.519792+00:00",
           "draft_by_user_id": null,
           "draft_terms": null,
           "earlier_terms": [],
-          "id": "tpg_contract_three",
+          "id": "tpg_a2236985a91d4ac9a6da2f2e",
           "status": "active",
           "terms": {
             "commitment": {
@@ -605,7 +616,7 @@
           },
           "terms_version": 1,
           "trainer_user_id": "trainer_2",
-          "updated_at": "2026-12-24T10:05:00+00:00",
+          "updated_at": "2026-12-24T11:40:08.519792+00:00",
           "version": 1
         }
       ]
@@ -614,11 +625,11 @@
       "items": []
     },
     "manager_create": {
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T11:40:08.519792+00:00",
       "draft_by_user_id": null,
       "draft_terms": null,
       "earlier_terms": [],
-      "id": "tpg_contract_three",
+      "id": "tpg_a2236985a91d4ac9a6da2f2e",
       "status": "active",
       "terms": {
         "commitment": {
@@ -635,7 +646,7 @@
       },
       "terms_version": 1,
       "trainer_user_id": "trainer_2",
-      "updated_at": "2026-12-24T10:05:00+00:00",
+      "updated_at": "2026-12-24T11:40:08.519792+00:00",
       "version": 1
     },
     "off": {
@@ -643,11 +654,11 @@
       "status": 404
     },
     "publish": {
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T11:40:08.401530+00:00",
       "draft_by_user_id": null,
       "draft_terms": null,
       "earlier_terms": [],
-      "id": "tpg_contract_two",
+      "id": "tpg_e15c397f74b245429d09a01f",
       "status": "active",
       "terms": {
         "commitment": {
@@ -661,11 +672,11 @@
       },
       "terms_version": 1,
       "trainer_user_id": "trainer_tp",
-      "updated_at": "2026-12-24T10:05:00+00:00",
+      "updated_at": "2026-12-24T11:40:08.472871+00:00",
       "version": 2
     },
     "refused": {
-      "detail": "Only barn management or the program's trainer manage training programs.",
+      "detail": "Insufficient permissions",
       "status": 403
     },
     "stale": {
@@ -676,12 +687,12 @@
       "status": 409
     },
     "terms": {
-      "created_at": "2026-12-24T10:00:00+00:00",
+      "created_at": "2026-12-24T11:40:07.787154+00:00",
       "draft_by_user_id": null,
       "draft_terms": null,
       "earlier_terms": [
         {
-          "replaced_at": "2026-12-24T10:05:00+00:00",
+          "replaced_at": "2026-12-24T11:40:07.858768+00:00",
           "terms": {
             "commitment": {
               "days": [
@@ -698,7 +709,7 @@
           "terms_version": 1
         }
       ],
-      "id": "tpg_contract_one",
+      "id": "tpg_cad612285bf9454fb4358fc2",
       "status": "active",
       "terms": {
         "commitment": {
@@ -716,7 +727,7 @@
       },
       "terms_version": 2,
       "trainer_user_id": "trainer_tp",
-      "updated_at": "2026-12-24T10:05:00+00:00",
+      "updated_at": "2026-12-24T11:40:07.858805+00:00",
       "version": 2
     }
   },
