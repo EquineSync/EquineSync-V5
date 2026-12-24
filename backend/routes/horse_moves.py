@@ -30,14 +30,14 @@ class DeclineIn(BaseModel):
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["horse-moves"])
 
-    async def _audit(action: str, user, request: Request, row, status_code: int = 200) -> None:
+    async def _audit(action: str, user, request: Request, row, status_code: int = 200, extra=None) -> None:
+        metadata = {"kind": row.get("kind"), "horse_id": row.get("horse_id"), "status": row.get("status"),
+                    "source_barn_id": row.get("source_barn_id"), "destination_barn_id": row.get("destination_barn_id"),
+                    "owner_account_outcome": row.get("owner_account_outcome"),
+                    "carried_counts": row.get("carried_counts"),
+                    "retained_deleted_counts": row.get("retained_deleted_counts"), **(extra or {})}
         await audit.record(action=action, user=user, request=request, resource_type="horse_move", resource_id=row["id"],
-                           outcome="success", status_code=status_code,
-                           metadata={"kind": row.get("kind"), "horse_id": row.get("horse_id"), "status": row.get("status"),
-                                     "source_barn_id": row.get("source_barn_id"), "destination_barn_id": row.get("destination_barn_id"),
-                                     "owner_account_outcome": row.get("owner_account_outcome"),
-                                     "carried_counts": row.get("carried_counts"),
-                                     "retained_deleted_counts": row.get("retained_deleted_counts")}, _db=db)
+                           outcome="success", status_code=status_code, metadata=metadata, _db=db)
 
     @router.get("/horse-moves")
     async def list_moves(user=Depends(get_current_user)):
@@ -83,8 +83,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/horse-moves/{move_id}/delete-retained")
     async def delete_retained_records(move_id: str, request: Request, user=Depends(get_current_user)):
-        row = await hm.delete_retained(db, user, move_id)
-        await _audit("horse_move.retained_records_deleted", user, request, row)
+        # What a legal hold kept back, and which hold, goes to the audit row only (the lead on #1672, 8023155691).
+        report: dict = {}
+        row = await hm.delete_retained(db, user, move_id, report=report)
+        await _audit("horse_move.retained_records_deleted", user, request, row, extra=report)
         return row
 
     @router.post("/horse-moves/{move_id}/delete-my-training")

@@ -128,13 +128,13 @@ test("a reply that arrives after the picker closes, or after a newer read, is se
   api.get.mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
   show();
   await open();
-  await userEvent.click(screen.getByRole("button", { name: "Keep it as it is" }));
+  await userEvent.click(screen.getByRole("button", { name: "Keep as Is" }));
   await act(async () => { replies[0]({ data: { lesson_id: "lesson-1", replacements: TIMES } }); });
   expect(screen.queryByRole("radio")).toBeNull();
   expect(screen.getByRole("button", { name: "Ask to move it" })).toBeInTheDocument();
   // An older read answering after a newer one: open, close, open again, then the replies arrive newest first.
   await open();
-  await userEvent.click(screen.getByRole("button", { name: "Keep it as it is" }));
+  await userEvent.click(screen.getByRole("button", { name: "Keep as Is" }));
   await open();
   await act(async () => { replies[2]({ data: { lesson_id: "lesson-1", replacements: [TIMES[1]] } }); });
   expect(screen.getAllByRole("radio")).toHaveLength(1);

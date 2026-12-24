@@ -48,14 +48,14 @@ export default function StepUpDialog({ onClose, onVerified, requestConfig }) {
           <AdminDialogTitle className="font-display text-xl">Confirm your authenticator code</AdminDialogTitle>
         </div>
         {verified ? (
-          <div className="mt-4 text-[13.5px]" data-testid="admin-step-up-verified" role="status">
+          <div className="mt-4 text-[14px]" data-testid="admin-step-up-verified" role="status">
             Verified. Sensitive actions are allowed on this session until {new Date(verified.valid_until).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}.
             Repeat the action you were doing.
             {verified.recovery_code_used && <div className="mt-2 text-equinesync-graphite/70">A recovery code was used; it is now spent.</div>}
           </div>
         ) : (
           <form onSubmit={submit} className="mt-4 space-y-3" data-testid="admin-step-up-form">
-            <p className="text-[13.5px] text-equinesync-graphite/80">
+            <p className="text-[14px] text-equinesync-graphite/80">
               This action is sensitive. Enter the current code from your authenticator app, or a recovery code; the
               verification is good for ten minutes on this session only.
             </p>
@@ -70,12 +70,12 @@ export default function StepUpDialog({ onClose, onVerified, requestConfig }) {
               onChange={(e) => setCode(e.target.value)}
               placeholder="123456"
             />
-            {error && <div role="alert" data-testid="admin-step-up-error" className="text-[13px] font-medium text-equinesync-graphite">{error}</div>}
+            {error && <div role="alert" data-testid="admin-step-up-error" className="text-[14px] font-medium text-equinesync-graphite">{error}</div>}
             <div className="flex items-center justify-end gap-2 pt-1">
               <button type="button" onClick={onClose} data-testid="admin-step-up-cancel"
-                      className="rounded-full px-4 py-2 text-[13px] text-equinesync-graphite/70 hover:text-equinesync-graphite">Not now</button>
+                      className="rounded-full px-4 py-2 text-[14px] text-equinesync-graphite/70 hover:text-equinesync-graphite">Not now</button>
               <button type="submit" disabled={!code.trim() || busy} data-testid="admin-step-up-submit"
-                      className="rounded-full bg-equinesync-slate px-5 py-2 text-[13px] text-equinesync-frost disabled:opacity-50">
+                      className="rounded-full bg-equinesync-slate px-5 py-2 text-[14px] text-equinesync-frost disabled:opacity-50">
                 {busy ? "Verifying…" : "Verify"}
               </button>
             </div>
@@ -84,7 +84,7 @@ export default function StepUpDialog({ onClose, onVerified, requestConfig }) {
         {verified && (
           <div className="mt-4 flex justify-end">
             <button type="button" onClick={onClose} data-testid="admin-step-up-done"
-                    className="rounded-full bg-equinesync-slate px-5 py-2 text-[13px] text-equinesync-frost">Done</button>
+                    className="rounded-full bg-equinesync-slate px-5 py-2 text-[14px] text-equinesync-frost">Done</button>
           </div>
         )}
     </AdminDialog>

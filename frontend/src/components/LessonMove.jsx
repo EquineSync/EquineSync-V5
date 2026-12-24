@@ -121,7 +121,7 @@ export default function LessonMove({ lesson, riderId, zone, requestConfig, onCha
     <div className="mt-2 flex flex-wrap gap-2">
       {Array.isArray(times) && times.length > 0 && <button type="button" className="btn-secondary" disabled={busy || chosen === null} onClick={send}>
         {busy ? "Sending…" : "Send the request"}</button>}
-      <button type="button" className="btn-secondary" disabled={busy} onClick={keep}>Keep it as it is</button>
+      <button type="button" className="btn-secondary" disabled={busy} onClick={keep}>Keep as Is</button>
     </div>
   </div>;
 }
