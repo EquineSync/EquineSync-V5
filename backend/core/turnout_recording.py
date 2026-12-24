@@ -83,6 +83,8 @@ async def record(engine, task_id, body, user, tenant_id, *, review=None):
     if review and not is_review: raise HTTPException(409, 'Community review command does not match this task')
     completion = engine._build_completion_doc(task_id, body, user, tenant_id, barn_id)
     completion.update(turnout_record_version=rt.SOURCE_VERSION, turnout_source_version=expected_source, turnout_command_hash=command_hash(body))
+    from core import care_instruction_versions_seen  # FF-09-R003 / C3: the versions in force, never compared or refused on
+    completion[care_instruction_versions_seen.FIELD] = await care_instruction_versions_seen.read(db, source, barn_id)
     event_id, duplicate_event_id, timestamp = str(uuid4()), str(uuid4()), completion['server_received_at']
     completion['turnout_event_id'] = event_id
     prior = await db.task_completions.find_one({'task_id': task_id, 'tenant_id': tenant_id, 'barn_id': barn_id, 'client_completion_id': body.client_completion_id}, {'_id': 0, 'id': 1})

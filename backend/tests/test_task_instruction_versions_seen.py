@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -30,8 +31,11 @@ def _change(horse_id, version, *, barn_id=BARN, created_at="2026-12-01T08:00:00Z
 def _db():
     db = _seeded_db()
     db.seed("tasks", [_task("task-two", "custom", ["horse-1", "horse-2", "horse-far"])])
+    # Another barn's horse with the same id as a horse linked here, and its own change: never read for this barn.
+    db.seed("horses", [{"id": "horse-far", "barn_id": "barn-2", "name": "Far"}])
     db.seed("care_instruction_changes", [_change("horse-1", 1), _change("horse-1", 3), _change("horse-1", 2),
-                                         _change("horse-1", 9, barn_id="barn-2")])
+                                         _change("horse-1", 9, barn_id="barn-2"),
+                                         _change("horse-far", 7, barn_id="barn-2")])
     return db
 
 
@@ -47,7 +51,8 @@ def test_a_record_keeps_each_linked_horses_instruction_version_as_it_is_written(
     db = _db()
     done = _record(db, "task-two", "groom-two-1")["completion"]
     kept = _stored(db, done["id"])[FIELD]
-    # horse-1's newest change here is 3 (another barn's 9 is never read); horse-2 has none; horse-far is not here.
+    # horse-1's newest change here is 3 (another barn's 9 is never read); horse-2 has none; horse-far is another
+    # barn's horse, so its change there is never read.
     assert kept["horses"] == {"horse-1": 3, "horse-2": None, "horse-far": None}
     assert isinstance(kept["read_at"], str) and kept["read_at"]
     assert "hay" not in kept   # not a feed task
@@ -121,3 +126,35 @@ def test_each_row_recorded_in_bulk_keeps_its_versions_too():
     kept = {c["task_id"]: c[FIELD]["horses"] for c in db.task_completions.rows}
     assert kept == {"task-two": {"horse-1": 3, "horse-2": None, "horse-far": None},
                     "task-custom-plain": {"horse-1": 3}}
+
+
+def test_a_skip_or_a_refusal_keeps_them_too():
+    # The skip route records through complete_task, so a Not Done or Refused record keeps them like any other.
+    db = _db()
+    client = _client(db)
+    for task_id, refused in (("task-two", False), ("task-custom-plain", True)):
+        r = client.post(f"/api/tasks/{task_id}/skip",
+                        json={"client_completion_id": f"skip-{task_id}", "refused": refused, "reason": "Farrier came"})
+        assert r.status_code == 200, r.text[:300]
+    kept = {c["task_id"]: (c["outcome"], c[FIELD]["horses"]["horse-1"]) for c in db.task_completions.rows}
+    assert kept == {"task-two": ("skipped", 3), "task-custom-plain": ("refused", 3)}
+
+
+@pytest.mark.requires_mongo
+def test_a_turnout_record_keeps_its_horses_versions_too(_require_mongo):
+    # Turnout writes its own record (core/turnout_recording.py), in a transaction: real MongoDB.
+    from .test_turnout_held_exceptions import MOVED, client_for, command, fixture
+    from .test_turnout_truth import run
+
+    async def check(db):
+        _, task, app = await fixture(db, horses=("juniper", "willow"))
+        await db.care_instruction_changes.insert_many([_change("juniper", 1, barn_id="barn"),
+                                                       _change("juniper", 2, barn_id="barn")])
+        juniper = {**MOVED, "horse_id": "juniper"}
+        async with client_for(app) as client:
+            r = await client.post("/api/tasks/turnout/complete",
+                                  json=command(task, [juniper, MOVED], "done", explained=False))
+            assert r.status_code == 200, r.text
+        kept = (await db.task_completions.find_one({"task_id": "turnout"}))[FIELD]
+        assert kept["horses"] == {"juniper": 2, "willow": None} and "hay" not in kept
+    run(check)
