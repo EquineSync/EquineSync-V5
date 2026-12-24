@@ -3,7 +3,9 @@
  * reopened. Both purchase lists send `credit_uses` while TRAINING_FEATURES names packages
  * (core/package_credit_history.py). Without it, or with an answer this screen can't read, nothing is shown, so a
  * partial history is never taken for the whole of it. A lesson reopened after the credits expired doesn't give its
- * credit back: it is forfeited or set aside for a refund (`returned_to`), and it says so.
+ * credit back: it is forfeited or set aside for a refund (`returned_to`), and it says so. A purchase older than the
+ * per-lesson record spent some credits with no use listed: the server counts them (`unlisted_credits`), and they are
+ * counted here too, so the history adds up to what the purchase spent.
  * FF-14-R007 (b): `credit_removals` lists credits the trainer removed, each with the reason the buyer reads. An older
  * server sends none; a list this screen can't read hides the whole history, as above.
  */
@@ -17,6 +19,9 @@ const isUse = (use) => Boolean(use) && typeof use === "object" && text(use.lesso
   && textOrNull(use.lesson_start)
   && textOrNull(use.used_at) && typeof use.returned === "boolean"
   && (use.returned ? textOrNull(use.returned_at) && WHERE.includes(use.returned_to) : use.returned_at === null && use.returned_to === null);
+
+// Sent only when some were spent with no use listed, so anything but a whole number above 0 is an answer this can't read.
+const validUnlisted = (count) => count === undefined || (Number.isInteger(count) && count > 0);
 
 export function validCreditUses(uses) {
   return Array.isArray(uses) && uses.every(isUse);
@@ -62,12 +67,14 @@ export default function PackageCreditHistory({ purchase, testId, className = "" 
   const listId = useId();
   const uses = purchase?.credit_uses;
   const removals = purchase?.credit_removals === undefined ? [] : purchase.credit_removals;
-  if (!validCreditUses(uses) || !Array.isArray(removals) || !removals.every(isRemoval)) return null;
+  if (!validCreditUses(uses) || !validUnlisted(purchase.unlisted_credits) || !Array.isArray(removals)
+    || !removals.every(isRemoval)) return null;
   if (uses.length === 0 && removals.length === 0) return null;
+  const unlisted = purchase.unlisted_credits || 0;
   const returned = uses.filter((use) => use.returned_to === "balance").length;
   const forfeited = uses.filter((use) => use.returned_to === "forfeited").length;
   const refund = uses.filter((use) => use.returned_to === "refund_due").length;
-  const spent = uses.length - returned - forfeited - refund;
+  const spent = uses.length - returned - forfeited - refund + unlisted;
   const removed = removals.reduce((sum, r) => sum + r.credits, 0);
   // One list in time order: a use by when its lesson was marked delivered, a removal by when it was made.
   const lines = [...uses.map((use, i) => ({ at: use.used_at || "", key: `use-${use.lesson_id}-${i}`, text: creditLine(use, purchase.barn_timezone) })),
@@ -80,6 +87,7 @@ export default function PackageCreditHistory({ purchase, testId, className = "" 
       <span className="text-equine-inkMuted"> · {spent} credit{spent === 1 ? "" : "s"} used{returned ? `, ${returned} returned` : ""}{forfeited ? `, ${forfeited} forfeited` : ""}{refund ? `, ${refund} set aside for a refund` : ""}{removed ? `, ${removed} removed` : ""}</span>
       {open && (
         <ul id={listId} className="mt-1 space-y-0.5 text-equine-inkMuted">
+          {unlisted > 0 && <li>{unlisted} credit{unlisted === 1 ? "" : "s"} used before uses were listed.</li>}
           {lines.map((line) => <li key={line.key}>{line.text}</li>)}
         </ul>
       )}

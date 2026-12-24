@@ -19,7 +19,7 @@ const RESOLVER_ROLES = new Set(["admin", "barn_owner", "barn_manager"]);  // bar
 // Its rows, each a record with its own id, or a failed read (never a row the card cannot show).
 const pick = listWhere((c) => isText(c.kind) && isText(c.item_label) && isTextList(c.differences) && isText(c.queued_at));
 
-export default function SyncConflictsCard({ horseId = null, title = "Held for review", timezone }) {
+export default function SyncConflictsCard({ horseId = null, title = "Held for Review", timezone }) {
   const { user } = useAuth();
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);   // a decision that could not be saved

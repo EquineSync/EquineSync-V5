@@ -34,7 +34,7 @@ test("manual Refresh status updates pending balance and status together using GE
   api.get.mockResolvedValueOnce(response([row])).mockResolvedValueOnce(response([paid]));
   render(view(false)); await flush();
   expect(screen.getByText("Remaining service amount: 100.00")).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Refresh status" })); await flush();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh Status" })); await flush();
   expect(screen.getByText(/USD 100.00 · paid/)).toBeInTheDocument();
   expect(screen.getByText("Remaining service amount: 0.00")).toBeInTheDocument();
   expect(reads()).toHaveLength(2); expect(api.post).not.toHaveBeenCalled();
@@ -62,7 +62,7 @@ test("six automatic checks have a hard ceiling; manual refresh does not reset it
   for (let i = 0; i < 9; i += 1) await advance();
   expect(reads()).toHaveLength(7); expect(screen.getByText(/Automatic checks have stopped/)).toBeInTheDocument();
   expect(screen.getByText(/USD 100.00 · open/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Refresh status" })); await flush(); await advance();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh Status" })); await flush(); await advance();
   expect(reads()).toHaveLength(8); expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -90,7 +90,7 @@ test("failed recheck stops automatically and never infers paid; explicit refresh
   expect(screen.getByRole("alert")).toHaveTextContent("Check again before making another payment");
   expect(screen.queryByText(/USD 100.00 · paid/)).not.toBeInTheDocument();
   await advance(); expect(reads()).toHaveLength(2);
-  fireEvent.click(screen.getByRole("button", { name: "Refresh status" })); await flush();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh Status" })); await flush();
   expect(screen.getByText(/USD 100.00 · paid/)).toBeInTheDocument(); expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -122,20 +122,20 @@ test("forced identity expiry fences in-flight output and stops timer", async () 
 
 test("manual and automatic status reads cannot overlap", async () => {
   const next = deferred(); api.get.mockResolvedValueOnce(response([row])).mockImplementationOnce(() => next.promise);
-  render(view()); await flush(); const button = screen.getByRole("button", { name: "Refresh status" });
+  render(view()); await flush(); const button = screen.getByRole("button", { name: "Refresh Status" });
   fireEvent.click(button); fireEvent.click(button); await advance(); expect(reads()).toHaveLength(2);
-  expect(button).toBeDisabled(); expect(screen.getByRole("button", { name: "Review payment" })).toBeDisabled();
+  expect(button).toBeDisabled(); expect(screen.getByRole("button", { name: "Review Payment" })).toBeDisabled();
   await act(async () => next.resolve(response([paid]))); await advance(); expect(reads()).toHaveLength(2); expect(api.post).not.toHaveBeenCalled();
 });
 
 test("payment preview in flight pauses polling; refreshed invoice discards old payable preview", async () => {
   const next = deferred(); let listReads = 0;
   api.get.mockImplementation(path => path === list ? Promise.resolve(response(++listReads === 1 ? [row] : [paid])) : next.promise);
-  render(view()); await flush(); fireEvent.click(screen.getByRole("button", { name: "Review payment" }));
-  expect(screen.getByRole("button", { name: "Refresh status" })).toBeDisabled(); await advance(); expect(reads()).toHaveLength(1);
+  render(view()); await flush(); fireEvent.click(screen.getByRole("button", { name: "Review Payment" }));
+  expect(screen.getByRole("button", { name: "Refresh Status" })).toBeDisabled(); await advance(); expect(reads()).toHaveLength(1);
   await act(async () => next.resolve(response({ collectable: true, payment_options: { rails: [{ rail: "card", label: "Card" }] }, financial_projection: { quote: { buyer_price_cents: 10700 } } })));
-  expect(screen.getByRole("button", { name: "Continue to secure payment" })).toBeInTheDocument();
-  await advance(); expect(screen.queryByRole("button", { name: "Continue to secure payment" })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Continue to Secure Payment" })).toBeInTheDocument();
+  await advance(); expect(screen.queryByRole("button", { name: "Continue to Secure Payment" })).not.toBeInTheDocument();
   expect(screen.getByText(/USD 100.00 · paid/)).toBeInTheDocument(); expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -149,10 +149,10 @@ test("changing return mode fences an old list response rather than reviving its 
 test("an old account's payment preview cannot reappear after the scope changes", async () => {
   const old = deferred();
   api.get.mockImplementation(path => path === list ? Promise.resolve(response(mockUser.id === "payer" ? [row] : [])) : old.promise);
-  const { rerender } = render(view()); await flush(); fireEvent.click(screen.getByRole("button", { name: "Review payment" }));
+  const { rerender } = render(view()); await flush(); fireEvent.click(screen.getByRole("button", { name: "Review Payment" }));
   mockUser = { ...mockUser, id: "other" }; rerender(view()); await flush();
   await act(async () => old.resolve(response({ collectable: true, financial_projection: { quote: { buyer_price_cents: 10700 } } })));
-  await advance(); expect(screen.queryByRole("button", { name: "Continue to secure payment" })).not.toBeInTheDocument();
+  await advance(); expect(screen.queryByRole("button", { name: "Continue to Secure Payment" })).not.toBeInTheDocument();
   expect(screen.queryByText("Invoice November")).not.toBeInTheDocument(); expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -168,10 +168,10 @@ test("refresh never repeats an explicitly submitted checkout or interrupts its p
   api.get.mockImplementation(path => Promise.resolve(response(path === list ? [row] : {
     collectable: true, payment_options: { rails: [{ rail: "card", label: "Card" }] }, financial_projection: { quote: { buyer_price_cents: 10700 } },
   })));
-  render(view()); await flush(); fireEvent.click(screen.getByRole("button", { name: "Review payment" })); await flush();
-  fireEvent.click(screen.getByRole("button", { name: "Continue to secure payment" }));
+  render(view()); await flush(); fireEvent.click(screen.getByRole("button", { name: "Review Payment" })); await flush();
+  fireEvent.click(screen.getByRole("button", { name: "Continue to Secure Payment" }));
   await advance(); await advance(); expect(reads()).toHaveLength(1);
-  expect(screen.getByRole("button", { name: "Refresh status" })).toBeDisabled(); expect(api.post).toHaveBeenCalledTimes(1);
+  expect(screen.getByRole("button", { name: "Refresh Status" })).toBeDisabled(); expect(api.post).toHaveBeenCalledTimes(1);
   await act(async () => checkout.resolve(response({})));
   for (let i = 0; i < 7; i += 1) await advance();
   expect(api.post).toHaveBeenCalledTimes(1); expect(reads()).toHaveLength(7);

@@ -63,7 +63,7 @@ function Section({ title, testid, state, reload, empty, more, children, level = 
       {state.failed && <div className="space-y-2">
         <p className="text-sm" role="status">{title} could not be loaded. They are not shown, not missing.</p>
         <button type="button" className="btn-secondary" onClick={reload} disabled={state.retrying}>
-          {state.retrying ? "Loading…" : `Try loading ${title.toLowerCase()} again`}</button>
+          {state.retrying ? "Loading…" : `Try loading ${title} again`}</button>
       </div>}
       {state.rows && state.rows.length === 0 && <p className="text-sm text-equine-inkMuted" role="status">{empty}</p>}
       {state.rows && state.rows.length > 0 && <ul className="text-sm divide-y divide-equine-hairline">{children}</ul>}
@@ -137,7 +137,7 @@ function AlertRow({ a, showNotes }) {
 
 // The given list alone, for a lessee's home (founder answer 11, 9 Nov 2026: an active lessee sees the medication given
 // list; LeasedHorseMedications). The same rows and rules as on the owner's care page; the server decides who reads it.
-export function MedicationsGiven({ horseId, title = "Medication and supplements given" }) {
+export function MedicationsGiven({ horseId, title = "Doses Given" }) {
   const clears = useRef([]);
   const read = useCareRead(() => clears.current.forEach((clear) => clear()), horseId);
   const [doses, reloadDoses, clearDoses] = useList(read, horseId, "medications-given", { days: 30, limit: 50 });
@@ -172,12 +172,12 @@ export default function OwnerCareRecords({ horseId }) {
                   data-testid="owner-show-notes">{showNotes ? "Hide notes" : "Show notes"}</button>
         </div>
       )}
-      <Section title="Medication and supplements given" testid="owner-medications-given" state={doses} reload={reloadDoses}
+      <Section title="Doses Given" testid="owner-medications-given" state={doses} reload={reloadDoses}
         empty="No medication or supplements are recorded for this horse in the last 30 days."
         more="Not every dose from the last 30 days is shown here: these are the latest.">
         {(doses.rows || []).map((d) => <DoseRow key={d.id} d={d} />)}
       </Section>
-      <Section title="Daily checks" testid="owner-daily-checks" state={checks} reload={reloadChecks}
+      <Section title="Daily Checks" testid="owner-daily-checks" state={checks} reload={reloadChecks}
         empty="No daily checks are recorded for this horse yet.">
         {(checks.rows || []).map((c) => (
           <li key={c.id} className="py-2 flex flex-wrap gap-x-3" data-testid={`owner-daily-check-${c.id}`}>
@@ -188,11 +188,11 @@ export default function OwnerCareRecords({ horseId }) {
           </li>
         ))}
       </Section>
-      <Section title="Open alerts" testid="owner-open-alerts" state={open} reload={reloadOpen}
+      <Section title="Open Alerts" testid="owner-open-alerts" state={open} reload={reloadOpen}
         empty="No open alerts for this horse.">
         {(open.rows || []).map((a) => <AlertRow key={a.id} a={a} showNotes={showNotes} />)}
       </Section>
-      <Section title="Closed alerts" testid="owner-closed-alerts" state={closed} reload={reloadClosed}
+      <Section title="Closed Alerts" testid="owner-closed-alerts" state={closed} reload={reloadClosed}
         empty="No closed alerts are recorded for this horse.">
         {(closed.rows || []).map((a) => <AlertRow key={a.id} a={a} showNotes={showNotes} />)}
       </Section>

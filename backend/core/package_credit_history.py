@@ -14,6 +14,11 @@ was forfeited or is owed as a refund is never shown as returned.
 Each use says what used the credit (``kind``), read before anything else: ``late_cancel`` for a family's late cancel
 (FF-14-R007 part b), whose ``completed_at`` is the cancel's time and which only the trainer gives back, else ``lesson``.
 
+A purchase older than that record spent some credits with no use listed. Those are sent as one number,
+``unlisted_credits``, so the history adds up to what the purchase spent. When the counts can't be read, or more uses
+are listed than the purchase spent, ``credit_uses`` is null instead: no screen shows a history that disagrees with
+the purchase.
+
 Each purchase also lists ``credit_removals``: credits its trainer removed, with the reason the buyer reads
 (FF-14-R007 b, core/package_credit_removal).
 
@@ -40,6 +45,29 @@ def _returned_to(row: Dict[str, Any], entry: Dict[str, Any]) -> Optional[str]:
                                                  for e in held):
             return where
     return "balance"
+
+
+# A purchase in one of these states was paid for and given its credits (as billing_projection reads them). One that is
+# pending, or whose payment failed before it was given them, used none.
+ISSUED = frozenset({"active", "depleted", "refunded"})
+# What is not spent: the credits left, read as stored (a purchase without that count can't say what it spent), and
+# those taken out: refunded, or at expiry (forfeited, or owed as a refund). Those were added later, so a purchase
+# without one never had any.
+LEFT = "lesson_credits_remaining"
+TAKEN_OUT = ("refunded_credits", "forfeited_credits", "refund_due_credits")
+
+
+def unlisted_credits(row: Dict[str, Any], uses: List[Dict[str, Any]]) -> Optional[int]:
+    """The credits the purchase spent with no use listed, given its listed ``uses`` (each with ``returned``); 0 for
+    one never given its credits. None when a count can't be read or more uses are listed than it spent. Every list
+    that shows a purchase's uses counts them with this."""
+    if row.get("status") not in ISSUED:
+        return 0
+    total, left, out = row.get("lesson_credits_total"), row.get(LEFT), [row.get(field) or 0 for field in TAKEN_OUT]
+    if not all(type(n) is int for n in (total, left, *out)):
+        return None
+    unlisted = total - left - sum(out) - sum(1 for use in uses if not use["returned"])
+    return unlisted if unlisted >= 0 else None
 
 
 def _entries(row: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -75,5 +103,9 @@ async def with_credit_uses(db, rows: List[Dict[str, Any]], *, zones: bool = Fals
                  "returned_at": e.get("restored_at") if e.get("restored") is True else None,
                  "returned_to": _returned_to(row, e)} for e in _entries(row)]
         uses.sort(key=lambda use: str(use["used_at"] or ""))
-        out.append({**row, "credit_uses": uses, "credit_removals": package_credit_removal.removals(row), **({"barn_timezone": names[row.get("barn_id")]} if zones else {})})
+        unlisted = unlisted_credits(row, uses)
+        out.append({**row, "credit_uses": uses if unlisted is not None else None,
+                    "credit_removals": package_credit_removal.removals(row),
+                    **({"unlisted_credits": unlisted} if unlisted else {}),
+                    **({"barn_timezone": names[row.get("barn_id")]} if zones else {})})
     return out

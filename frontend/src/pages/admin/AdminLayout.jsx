@@ -11,6 +11,7 @@ import AdminForbidden from "./AdminForbidden";
 import StepUpDialog from "./StepUpDialog";
 import { SIGN_IN_AGAIN_CODES, privilegedSessionCode, signInAgainText } from "../../lib/privilegedSession";
 import MfaCard from "../../components/MfaCard";
+import PageBoundary from "../../components/PageBoundary";
 
 /**
  * Admin-1 — outer shell for the /admin/* namespace.
@@ -78,10 +79,10 @@ function SignInAgainButton({ onSignInAgain, busy, error, testId, children }) {
   return (
     <>
       <button type="button" onClick={onSignInAgain} disabled={busy} data-testid={testId}
-              className="mt-6 inline-block rounded-full bg-equinesync-slate px-5 py-2.5 text-[13px] text-equinesync-frost disabled:opacity-60">
+              className="mt-6 inline-block rounded-full bg-equinesync-slate px-5 py-2.5 text-[14px] text-equinesync-frost disabled:opacity-60">
         {busy ? "Ending this sign-in…" : children}
       </button>
-      {error && <div role="alert" data-testid={`${testId}-error`} className="mt-3 text-[13px] font-medium text-equinesync-graphite">{error}</div>}
+      {error && <div role="alert" data-testid={`${testId}-error`} className="mt-3 text-[14px] font-medium text-equinesync-graphite">{error}</div>}
     </>
   );
 }
@@ -175,7 +176,7 @@ export function AuditDegradedBanner({ audit, observedAt = null, readFailedAt = n
   if (!audit && readFailedAt) {
     return (
       <div role="status" data-testid="admin-audit-health-unknown"
-           className="border-b border-equinesync-graphite/15 bg-equinesync-frost px-6 py-2 text-[12.5px] text-equinesync-graphite/80">
+           className="border-b border-equinesync-graphite/15 bg-equinesync-frost px-6 py-2 text-[14px] text-equinesync-graphite/80">
         Audit health unknown: the health read failed at {clock(readFailedAt)}. This says nothing about the audit
         store itself; each fail-closed operation checks its own audit write when it runs.
       </div>
@@ -189,7 +190,7 @@ export function AuditDegradedBanner({ audit, observedAt = null, readFailedAt = n
     if (!readFailedAt) return null;
     return (
       <div role="status" data-testid="admin-audit-health-stale"
-           className="border-b border-equinesync-graphite/15 bg-equinesync-frost px-6 py-2 text-[12.5px] text-equinesync-graphite/80">
+           className="border-b border-equinesync-graphite/15 bg-equinesync-frost px-6 py-2 text-[14px] text-equinesync-graphite/80">
         Audit health stale: no recent audit failures were observed in this API process as of {clock(observedAt)}, but the
         health read has failed since {clock(readFailedAt)}.
       </div>
@@ -201,7 +202,7 @@ export function AuditDegradedBanner({ audit, observedAt = null, readFailedAt = n
     <div
       role="alert"
       data-testid="admin-audit-degraded"
-      className="border-b border-equinesync-slate bg-equinesync-slate text-equinesync-frost px-6 py-2 text-[12.5px]"
+      className="border-b border-equinesync-slate bg-equinesync-slate text-equinesync-frost px-6 py-2 text-[14px]"
     >
       <span className="font-medium">Audit failures observed:</span> in this API process,{" "}
       <span data-testid="admin-audit-degraded-count">{n}</span> audit write{n === 1 ? "" : "s"} failed in the last {mins} min
@@ -276,7 +277,7 @@ function AdminPortalLayout() {
         <AdminTopbar user={user} />
         <AuditDegradedBanner audit={health.audit} observedAt={health.observedAt} readFailedAt={health.readFailedAt} />
         <main className="flex-1 overflow-y-auto p-6 md:p-8" data-testid="admin-content">
-          <Outlet />
+          <PageBoundary><Outlet /></PageBoundary>
         </main>
       </div>
     </div>

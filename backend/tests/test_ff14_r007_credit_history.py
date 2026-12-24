@@ -146,3 +146,76 @@ def test_a_late_cancels_credit_says_what_used_it(monkeypatch):
     rows = _client(_owner(), _db(_purchase(lesson_credit_events=events)))[0].get(FAMILY).json()
     assert [(use["lesson_id"], use["kind"], use["used_at"]) for use in rows[0]["credit_uses"]] == [
         ("l-1", "late_cancel", "2026-12-02T15:00:00+00:00"), ("l-2", "lesson", "2026-12-09T17:30:00+00:00")]
+
+
+def _spent(row):
+    return row["lesson_credits_total"] - sum(row.get(field) or 0 for field in (
+        "lesson_credits_remaining", "refunded_credits", "forfeited_credits", "refund_due_credits"))
+
+
+@pytest.mark.parametrize("user,path", [(_trainer(), TRAINER), (_owner(), FAMILY)])
+@pytest.mark.parametrize("counts,unlisted", [
+    ({"lesson_credits_remaining": 4, "refunded_credits": 1}, 3),
+    # Credits taken out at expiry were neither used nor listed: forfeited, or owed as a refund.
+    ({"lesson_credits_remaining": 0, "forfeited_credits": 3, "refund_due_credits": 1}, 4),
+])
+def test_an_older_purchase_counts_the_credits_used_before_uses_were_listed(monkeypatch, user, path, counts, unlisted):
+    """A purchase older than the per-lesson record spent some credits with no use listed. Those are one number, so
+    the history adds up to what the purchase spent."""
+    monkeypatch.setenv("TRAINING_FEATURES", "packages")
+    row = _client(user, _db(_purchase(**counts)))[0].get(path).json()[0]
+    assert row["credit_uses"] == USES and row.get("unlisted_credits") == unlisted  # .get: a missing count fails here
+    assert unlisted + sum(1 for use in row["credit_uses"] if not use["returned"]) == _spent(row)
+
+
+@pytest.mark.parametrize("counts", [
+    {"lesson_credits_remaining": 9},  # two uses listed, one credit spent
+    {"lesson_credits_remaining": "8"},
+    {"lesson_credits_remaining": None},  # read as stored: never as none left, which would count every credit as used
+    {"refunded_credits": None, "lesson_credits_total": 10.0},
+])
+def test_a_history_that_doesnt_add_up_is_not_sent(monkeypatch, counts):
+    """More uses listed than credits spent, or a count this can't read: no list, never one that disagrees with the
+    purchase."""
+    monkeypatch.setenv("TRAINING_FEATURES", "packages")
+    row = _client(_owner(), _db(_purchase(**counts)))[0].get(FAMILY).json()[0]
+    assert row["credit_uses"] is None and "unlisted_credits" not in row
+
+
+@pytest.mark.parametrize("user,path", [(_trainer(), TRAINER), (_owner(), FAMILY)])
+def test_an_issued_purchase_without_its_credits_left_sends_no_list(monkeypatch, user, path):
+    """Its count left is what says what it spent. Without it the purchase would read as having spent every credit
+    ("10 credits used before uses were listed"), so it sends no list. The counts added later mean none when missing."""
+    monkeypatch.setenv("TRAINING_FEATURES", "packages")
+    stored = _purchase()
+    del stored["lesson_credits_remaining"]
+    row = _client(user, _db(stored))[0].get(path).json()[0]
+    assert row["credit_uses"] is None and "unlisted_credits" not in row
+
+
+def test_a_purchase_whose_credits_match_its_uses_sends_no_unlisted_count(monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "packages")
+    row = _client(_owner(), _db())[0].get(FAMILY).json()[0]
+    assert row["credit_uses"] == USES and "unlisted_credits" not in row
+
+
+@pytest.mark.parametrize("status", ["pending", "failed"])
+def test_a_purchase_never_given_its_credits_counts_none_as_used(monkeypatch, status):
+    """A purchase not paid for, or whose payment failed, never had its credits: nothing was used."""
+    monkeypatch.setenv("TRAINING_FEATURES", "packages")
+    bare = _purchase(status=status, lesson_credits_remaining=0)
+    bare.pop("lesson_credit_events")
+    row = _client(_owner(), _db(bare))[0].get(FAMILY).json()[0]
+    assert row["credit_uses"] == [] and "unlisted_credits" not in row
+
+
+def test_the_helper_is_the_one_the_lists_use(monkeypatch):
+    """One rule for the count, for every list that shows a purchase's uses."""
+    from core import package_credit_history as history
+    uses = [{"returned": False}, {"returned": True}]
+    assert history.unlisted_credits({"status": "active", "lesson_credits_total": 5, "lesson_credits_remaining": 1}, uses) == 3
+    assert history.unlisted_credits({"status": "depleted", "lesson_credits_total": 1, "lesson_credits_remaining": 0}, uses) == 0
+    assert history.unlisted_credits({"status": "refunded", "lesson_credits_total": 1, "lesson_credits_remaining": 0,
+                                     "refunded_credits": 1}, uses) is None
+    assert history.unlisted_credits({"status": "pending", "lesson_credits_total": 5}, []) == 0
+    assert history.unlisted_credits({"status": "active", "lesson_credits_total": True}, []) is None
