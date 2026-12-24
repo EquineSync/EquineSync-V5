@@ -154,7 +154,7 @@ test("the replacement payer follows My Bills to their withdrawn proposal without
     <Route path="/my-bills" element={<MyBills />} />
     <Route path="/billing/trainer-agreements" element={<TrainerBillingAgreements />} />
   </Routes></MemoryRouter>);
-  fireEvent.click(await screen.findByRole("link", {name: "Trainer agreements"}));
+  fireEvent.click(await screen.findByRole("link", {name: "Trainer Agreements"}));
   await screen.findByText("Family agreement proposed private terms.");
   expect(article(row.id)).toHaveTextContent(/Version 2: withdrawn/i);
   expect(screen.queryByText("Family agreement original private terms.")).toBeNull();

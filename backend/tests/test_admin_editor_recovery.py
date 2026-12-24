@@ -19,8 +19,7 @@ def cmd(subject,data,version,key='admin-command'):
 
 @pytest.mark.requires_mongo
 def test_facility_profile_receipt_scope_stale_source_and_barn_admin_denial(_require_mongo,monkeypatch):
-    async def noop(**kwargs):pass
-    monkeypatch.setattr(audit,'record',noop)
+    fake_audit_store(monkeypatch)  # G5: the edit is a fail-closed action, so its intent row must be stored
     async def check(db):
         user={'id':'operator','barn_id':'own','role':'admin','platform_role':'super_admin','_privileged_session':proven_verdict()}
         await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before','status':'active','stripe_customer_id':'private-provider-reference'})
@@ -56,8 +55,7 @@ def test_support_note_is_single_effect_and_never_enters_receipt_or_audit(_requir
 
 @pytest.mark.requires_mongo
 def test_actual_admin_write_rejects_racing_new_field(_require_mongo,monkeypatch):
-    async def noop(**kwargs):pass
-    monkeypatch.setattr(audit,'record',noop)
+    fake_audit_store(monkeypatch)  # G5: the edit is a fail-closed action, so its intent row must be stored
     async def check(db):
         user={'id':'operator','barn_id':'own','platform_role':'super_admin','_privileged_session':proven_verdict()};await db.users.insert_one(dict(user));await db.barns.insert_one({'id':'target','name':'Before'})
         class Collection:
@@ -70,9 +68,12 @@ def test_actual_admin_write_rejects_racing_new_field(_require_mongo,monkeypatch)
             def __getattr__(self,k):return self[k]
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=await app_for(Wrapped(),user)),base_url='http://test') as c:
             b=cmd('target',{'name':'Would overwrite'},await src(c,'admin_facility_editor','target'))
-            r=await c.post('/editor-commands/admin_facility_editor/edit',json=b);assert r.status_code==409,r.text
+            # G5: the command runs under its receipt's action; its write was refused before anything was
+            # saved, so the receipt is closed as not applied and the person can send it again.
+            r=await c.post('/editor-commands/admin_facility_editor/edit',json=b);assert r.status_code==200,r.text
+            assert (r.json()['state'],r.json()['rejection_code'])==('rejected','command_not_applied'),r.text
             row=await db.barns.find_one({'id':'target'});assert row['name']=='Before' and row['concurrent_added']=='preserve'
-            assert (await c.get('/editor-commands/admin_facility_editor/edit/admin-command')).json()['state']=='pending'
+            assert (await c.get('/editor-commands/admin_facility_editor/edit/admin-command')).json()['state']=='rejected'
     run_db(check)
 
 @pytest.mark.requires_mongo
@@ -149,7 +150,10 @@ def test_admin_noop_has_exact_proof_even_if_final_receipt_is_lost(_require_mongo
             def __getattr__(self,k):return self[k]
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=await app_for(Wrapped(),user),raise_app_exceptions=False),base_url='http://test') as c:
             b=cmd('target',{},await src(c,'admin_user_action_editor','target'));b['context']['record_id']='reactivate'
-            assert (await c.post('/editor-commands/admin_user_action_editor/reactivate',json=b)).status_code==500
+            # G6: the reactivate runs under its receipt (as the support notes above): the receipt's lost write is
+            # read back unfinished and held; its claim ended with nothing to change, which no seal takes
+            held=await c.post('/editor-commands/admin_user_action_editor/reactivate',json=b)
+            assert held.status_code==409 and held.json()['detail']['code']=='editor_receipt_pending',held.text
             r=await c.get('/editor-commands/admin_user_action_editor/reactivate/admin-command');assert r.json()['state']=='completed'
             from core.helpers import _user_safe
             assert '_editor_command_proofs' not in _user_safe(await db.users.find_one({'id':'target'}))

@@ -16,7 +16,8 @@ import { api, parseDate } from "../../lib/api";
 import { adminReadError } from "../../lib/adminErrorText";
 import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
-import useAdminPanelFocus from "./useAdminPanelFocus";
+import useAdminPanelFocus, { focusRecordOpener } from "./useAdminPanelFocus";
+import AdminDialog, { AdminDialogTitle, CLOSE_TARGET } from "./AdminDialog";
 import { isStoreManaged, sourceLabel, storeManagedAdminNote } from "../../lib/subscriptionSource";
 
 const formatTs = (iso) => {
@@ -46,7 +47,7 @@ const Tile = ({ label, value, testid }) => (
 );
 
 export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
-  const panelTitle = useAdminPanelFocus(adminRef);
+  const panelTitle = useAdminPanelFocus(adminRef, { returnFocus: false });
   // Parent passes `key={adminRef}` so this drawer remounts per
   // subscription. Initial state already represents "loading, no data,
   // no err" — the effect just kicks off the fetch and writes state
@@ -72,22 +73,25 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
   const entitlements = sub?.entitlements_snapshot || {};
 
   return (
-    <div className="fixed inset-0 z-50 flex" data-testid="admin-subscription-drawer">
-      <div className="flex-1 bg-equinesync-graphite/40" onClick={onClose} />
-      <aside className="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto">
+    <AdminDialog testId="admin-subscription-drawer" className="fixed inset-0 z-50 flex" onClose={onClose}
+      backdropClassName="flex-1 bg-equinesync-graphite/40"
+      panelAs="aside" panelClassName="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto"
+      initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(adminRef)}>
         <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               Subscription detail · read-only
             </div>
-            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
-              {facility?.name || sub?.barn_id || adminRef}
-            </div>
+            <AdminDialogTitle asChild>
+              <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate">
+                {facility?.name || sub?.barn_id || adminRef}
+              </div>
+            </AdminDialogTitle>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="text-equinesync-graphite/40 hover:text-equinesync-graphite"
+            className={`${CLOSE_TARGET} text-equinesync-graphite/40 hover:text-equinesync-graphite`}
             data-testid="admin-subscription-drawer-close"
             aria-label="Close"
           >
@@ -203,7 +207,6 @@ export default function AdminSubscriptionDrawer({ adminRef, open, onClose }) {
             </>
           )}
         </div>
-      </aside>
-    </div>
+    </AdminDialog>
   );
 }

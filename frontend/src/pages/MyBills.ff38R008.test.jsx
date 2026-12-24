@@ -96,6 +96,9 @@ test("the payer can review the issued amount and unconfirmed attempt from their 
     // The payer's own dispute list (FF-27-R008, useDisputes), read by the provider-bills card. None here.
     ["/disputes", { items: [] }],
     ["/billing/my-package-purchases", []],
+    // The payer's barn credit (FF-34-R004 PR 1, BarnCreditCard): nothing held and nothing waiting, so the card is empty.
+    ["/billing/my-barn-credit", { barn_id: payer.barn_id, balance_cents: 0, entries: [], other_barns: [] }],
+    ["/billing/barn-credit-transfers", { transfers: [] }],
   ]);
   api.get.mockImplementation(async (path) => {
     if (!responses.has(path)) throw new Error("Unexpected payer read: " + path);
@@ -107,7 +110,7 @@ test("the payer can review the issued amount and unconfirmed attempt from their 
   // ?invoice_id opens the row; its summary carries the reference, the issued amount and the status.
   const summary = within(row).getByRole("button", { expanded: true });
   expect(summary).toHaveTextContent("Invoice QA-24");
-  expect(within(summary).getByText("$24 issued")).toBeInTheDocument();
+  expect(within(summary).getByText("$24.00 issued")).toBeInTheDocument();
   expect(within(summary).getByText("Confirmation pending")).toBeInTheDocument();
   expect(within(row).getByTestId("owner-invoice-hold-qa-24")).toHaveTextContent(claimHold);
   expect(within(row).queryByTestId("owner-invoice-pay-qa-24")).toBeNull();

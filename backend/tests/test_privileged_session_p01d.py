@@ -849,6 +849,8 @@ _INVENTORY_REQUESTS = {
     "/api/admin/billing/free-periods": (None, {"plan_tier_code": "starter_barn", "barn_id": "barn_p01d", "ends_at": "2027-03-01T17:00:00Z", "reason": "p01d free period reason"}),
     "/api/admin/billing/free-periods/{subscription_id}/end-date": ("comp_p01d", {"ends_at": "2027-03-01T17:00:00Z", "reason": "p01d end date reason"}),
     "/api/admin/billing/free-periods/{subscription_id}/end": ("comp_p01d", {"reason": "p01d end reason"}),
+    "/api/admin/billing/free-periods/set-up": (None, {"full_name": "P01D Facility", "email": "p01d@example.com", "kind": "facility", "plan_tier_code": "starter_barn", "ends_at": "2027-03-01T17:00:00Z", "reason": "p01d set-up reason"}),
+    "/api/admin/billing/free-periods/{subscription_id}/set-up-link": ("comp_p01d", {}),
     "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override": ("provider/TARGET", {"action": "hold", "reason": "p01d hold"}),
     "/api/admin/billing/resync": (None, {"kind": "subscription", "stripe_id": "sub_p01d"}),
     "/api/admin/billing/subscriptions/{subscription_id}/resync": ("sub_p01d", {}),
@@ -896,7 +898,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     monkeypatch.setenv("FINANCE_FEATURES", "free_period")  # so are the free-period routes: they check it first
     import notifications as notifications_module
 
-    async def _no_drain(_db):  # the fresh pass must not dispatch anything from this database
+    async def _no_drain(_db, _mailer=None):  # the fresh pass must not dispatch anything from this database
         return 0
     monkeypatch.setattr(notifications_module, "drain_once", _no_drain)
     email, secret, codes, sess = _platform_account(client, db, role="super_admin")
@@ -952,7 +954,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     assert r.status_code == 200, r.text
     assert db.users.find_one({"id": target})["account_status"] == "active"
     # The whole inventory is what the packet says it is.
-    assert len(ps.STEP_UP_ACTIONS) == 55 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
+    assert len(ps.STEP_UP_ACTIONS) == 57 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
 
 
 # ---------------------------------------------------------------------------
@@ -1017,6 +1019,13 @@ def test_pd20_the_notifications_platform_branch_needs_the_verdict_and_no_provide
 # Codex R-465-M01: the notification entry points outside /api/admin need the
 # step-up, whichever path reaches the handler, with zero effects on refusal.
 
+def _the_apps_own_dispatcher() -> bool:
+    """True inside the session app's background dispatcher (the supervisor task core/lifespan.py starts), whose passes
+    run every POLL_INTERVAL_SECONDS whatever a test is doing. A stub of drain_once uses it to leave those passes out."""
+    task = asyncio.current_task()
+    return task is not None and "_notification_dispatcher_supervisor" in task.get_coro().__qualname__
+
+
 class _StubSms:
     calls = 0
 
@@ -1050,7 +1059,9 @@ def test_pd27_sms_proof_drain_and_the_sms_editor_alias_need_a_fresh_step_up(clie
         monkeypatch.setenv(key, "p01d-" + key.lower())
     drained = []
 
-    async def _drain(_db):
+    async def _drain(_db, _mailer=None):
+        if _the_apps_own_dispatcher():   # only the route's passes count here
+            return 0
         drained.append(1)
         return 0
     monkeypatch.setattr(notifications_module, "drain_once", _drain)
@@ -1093,6 +1104,54 @@ def test_pd27_sms_proof_drain_and_the_sms_editor_alias_need_a_fresh_step_up(clie
     # The verdict-only push proof to the caller's own device is still verdict-only (R-465-02 exception kept).
     assert ("POST", "/api/notifications/push-proof/send-me") in ps.VERDICT_ONLY_PLATFORM_BRANCHES
     assert not ps.requires_step_up("POST", "/api/notifications/push-proof/send-me")
+
+
+@pytest.mark.parametrize("switch,emails", [(None, True), ("0", True), ("true", False), ("Yes", False)])
+def test_the_manual_drain_emails_with_the_dispatchers_mail_handle_unless_notifications_are_off(
+        client, isolated_app_database, monkeypatch, switch, emails):
+    """POST /api/notifications/drain claims queued events as the background dispatcher does, and each event is
+    dispatched once. So the pass carries the dispatcher's mail handle: without it, every email it claims is recorded as
+    not configured and never sent. DISABLE_NOTIFICATIONS, read as core/lifespan.py reads it to start the dispatcher,
+    keeps email off on a service where it is set: the pass has no mail handle, and in-app delivery runs as before."""
+    import mailer as mailer_module
+    import notifications as notifications_module
+    if switch is None:
+        monkeypatch.delenv("DISABLE_NOTIFICATIONS", raising=False)
+    else:
+        monkeypatch.setenv("DISABLE_NOTIFICATIONS", switch)
+    db = isolated_app_database
+    tag = uuid.uuid4().hex[:8]
+    db.users.insert_one({"id": f"mgr_{tag}", "barn_id": f"barn_{tag}", "role": "barn_manager",
+                         "email": f"mgr_{tag}@example.test", "full_name": "Manager"})
+    handed = []
+
+    async def _email(_db, uid, ev, mailer, to_email=None):
+        handed.append((uid, ev["id"], mailer))
+        return notifications_module.EMAIL_ACCEPTED
+    monkeypatch.setattr(notifications_module, "_deliver_email", _email)
+    drain = notifications_module.drain_once
+
+    # The app's own background pass waits, so the route's pass takes the event. Both stubs go in before the event does.
+    async def _route_only(db_, mailer=None):
+        return 0 if _the_apps_own_dispatcher() else await drain(db_, mailer)
+    monkeypatch.setattr(notifications_module, "drain_once", _route_only)
+    event = {"id": f"ev_{tag}", "tenant_id": "default", "barn_id": f"barn_{tag}", "event_type": "task.skipped",
+             "category": "medication", "occurred_at": _iso(_now()),
+             "payload_snapshot": {"title": "Evening bute", "priority": "critical"}}
+    db.task_events.insert_one(dict(event))
+    email, secret, codes, sess = _platform_account(client, db, role="super_admin")
+    db.privileged_sessions.update_one({"sid": _sid(sess["token"])}, {"$set": {"step_up_at": _iso(_now())}})
+    r = client.post("/api/notifications/drain", headers=_bearer(sess["token"]), json={})
+    assert r.status_code == 200 and r.json()["drained"] >= 1, r.text
+    mine = [(uid, mailer) for uid, ev_id, mailer in handed if ev_id == event["id"]]
+    assert [uid for uid, _ in mine] == [f"mgr_{tag}"]
+    mailer = mine[0][1]
+    if emails:
+        assert mailer is not None and mailer["send"] is mailer_module.send and mailer["render"] is mailer_module.render
+    else:
+        assert mailer is None
+    stored = db.task_events.find_one({"id": event["id"]})
+    assert stored["dispatched_at"] and "inbox" in stored["dispatched_channels"]   # in-app delivery as before
 
 
 # ---------------------------------------------------------------------------

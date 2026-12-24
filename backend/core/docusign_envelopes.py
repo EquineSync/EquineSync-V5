@@ -283,9 +283,10 @@ def _plain_printed(text: str) -> str:
     return "".join(ch for ch in folded if unicodedata.category(ch) != "Cf").lower()
 
 
-def _marker_refusal(cover: Optional[List[str]]) -> "SendRefused":
-    where = ("The agreement text, its title, a signer's name or the cover page" if cover
-             else "The agreement text, its title or a signer's name")
+def _marker_refusal(cover: Optional[List[str]], horse: Optional[List[str]] = None) -> "SendRefused":
+    parts = (["The agreement text", "its title", "a signer's name"] + (["the cover page"] if cover else [])
+             + (["the horse's name"] if horse else []))
+    where = ", ".join(parts[:-1]) + " or " + parts[-1]
     return SendRefused(409, "reserved_marker_in_text", f"{where} contains '{ANCHOR_PREFIX}', which signing reserves.")
 
 
@@ -412,7 +413,7 @@ def _glyphs_in_context(sources: List[tuple], style: str):
 
 
 def check_printed(pdf: bytes, *, signers: List[Dict[str, Any]], cover: Optional[List[str]] = None,
-                  sources: Optional[List[tuple]] = None, style: str = "") -> None:
+                  sources: Optional[List[tuple]] = None, style: str = "", horse: Optional[List[str]] = None) -> None:
     """What prints, not only what was typed (the lead's reviews of #2009 and #2012): the signing marker appears only in
     the signature blocks, twice for each signer; no glyph reaches past the margin, where it would be cut off; and no
     character is lost for want of a font. Text read back from the page isn't compared with what was typed: for Hindi,
@@ -424,7 +425,7 @@ def check_printed(pdf: bytes, *, signers: List[Dict[str, Any]], cover: Optional[
     with pymupdf.open(stream=pdf, filetype="pdf") as printed_doc:
         printed = _plain_printed("".join(page.get_text() for page in printed_doc))
         if printed.count(ANCHOR_PREFIX) != 2 * len(signers):
-            raise _marker_refusal(cover)
+            raise _marker_refusal(cover, horse)
         lost, cut_off = 0, False
         for _unicode, glyph, reach in _printed_chars(printed_doc):
             cut_off = cut_off or reach > _CLIP_SLACK
@@ -447,12 +448,16 @@ def check_printed(pdf: bytes, *, signers: List[Dict[str, Any]], cover: Optional[
 
 
 def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: List[Dict[str, Any]],
-               boarding_term: Optional[dict] = None, cover: Optional[List[str]] = None) -> bytes:
+               boarding_term: Optional[dict] = None, cover: Optional[List[str]] = None,
+               horse_name: Optional[str] = None) -> bytes:
     """The stored agreement text, as written, with one signature block per
     signer. DocuSign places its tabs on the hidden anchors in each block, and
     on every other match, so text or a name carrying the anchor prefix is
     refused rather than signed in the wrong place. What doesn't print is
-    refused too, never sent missing (check_printed)."""
+    refused too, never sent missing (check_printed).
+
+    ``horse_name`` (the emergency veterinary care authorization, #1588): one line naming the horse the form is for,
+    after the agreement's own text, checked as every other printed source is (core/emergency_vet_form.send_binding)."""
     if len(text.encode("utf-8", "surrogatepass")) > MAX_TEXT_BYTES:
         raise SendRefused(409, "agreement_text_too_large", "This agreement text is too large to send.")
     # A form feed (in text copied from a PDF, say) prints as a line break; stored text keeps it (the lead's review of
@@ -464,9 +469,10 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
     if boarding_term is not None:
         from core.boarding_agreement_terms import term_lines
         terms = list(term_lines(boarding_term))
+    horse = [f"Horse: {horse_name}"] if horse_name else []
     sources = [("The agreement text", [text]), ("The agreement's title", [title]),
                ("A signer's name", [s["name"] for s in signers]), ("The cover page", list(cover or [])),
-               ("The fixed term", terms)]
+               ("The fixed term", terms), ("The horse's name", horse)]
     # Refused as typed, since it can't print (the lead's review of #2012).
     for where, values in sources:
         controls = [ch for value in values for ch in value if _not_printable_as_typed(ch)]
@@ -475,9 +481,9 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
     # Folded as the printed check reads it, so a marker hidden behind a soft hyphen is refused before rendering, never
     # left to make up the printed count (CodeRabbit on #2012).
     if any(ANCHOR_PREFIX in _plain_printed(value) for _, values in sources for value in values):
-        raise _marker_refusal(cover)
+        raise _marker_refusal(cover, horse)
     arguments = dict(title=title, text=text, reference=reference, signers=signers, terms=terms,
-                     boarding=boarding_term is not None, cover=cover, sources=sources)
+                     boarding=boarding_term is not None, cover=cover, sources=sources, horse=horse)
     try:
         return _rendered(**arguments, wrap=False)
     except SendRefused as refused:
@@ -488,7 +494,7 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
     return _rendered(**arguments, wrap=True)
 
 
-def _rendered(*, title, text, reference, signers, terms, boarding, cover, sources, wrap) -> bytes:
+def _rendered(*, title, text, reference, signers, terms, boarding, cover, sources, wrap, horse=()) -> bytes:
     import pymupdf
     fit = _breakable if wrap else (lambda value: value)
     blocks = "".join(
@@ -499,10 +505,11 @@ def _rendered(*, title, text, reference, signers, terms, boarding, cover, source
     term_block = ""
     if boarding:
         term_block = "<p>" + "<br/>".join(html.escape(line) for line in terms) + "</p>"
+    horse_block = "".join(f"<p>{html.escape(fit(line))}</p>" for line in horse)
     content = (f'<html><body><h1>{html.escape(fit(title))}</h1>'
                f'<p class="ref">Agreement text version {html.escape(str(reference["version"]))} · '
                f'sha256 {html.escape(reference["sha256"])}</p>'
-               f'<div class="text">{html.escape(fit(text))}</div>{term_block}{blocks}</body></html>')
+               f'<div class="text">{html.escape(fit(text))}</div>{term_block}{horse_block}{blocks}</body></html>')
     style = '''body { font-family: sans-serif; font-size: 10.5pt; line-height: 1.4; color: #182824; }
       h1 { font-size: 18pt; margin: 4pt 0 8pt; } .ref { font-size: 8pt; color: #555; }
       .text { white-space: pre-wrap; margin: 10pt 0 18pt; }
@@ -544,7 +551,7 @@ def _rendered(*, title, text, reference, signers, terms, boarding, cover, source
         writer.close()
     pdf = output.getvalue()
     # Every envelope, the agreement's own text included.
-    check_printed(pdf, signers=signers, cover=cover, sources=sources, style=style)
+    check_printed(pdf, signers=signers, cover=cover, sources=sources, style=style, horse=horse)
     return pdf
 
 
@@ -888,7 +895,7 @@ def envelope_body(*, title: str, pdf: bytes, signers: List[Dict[str, Any]], requ
 
 # ------------------------------------------------------------------- send
 
-def _prepare_envelope(doc, title, text_row, signers, send_mode, e, sandbox_inbox, attempt_id):
+def _prepare_envelope(doc, title, text_row, signers, send_mode, e, sandbox_inbox, attempt_id, horse_name=None):
     from core import agreement_texts as texts
     from core import boarding_agreement_terms as boarding
 
@@ -905,12 +912,14 @@ def _prepare_envelope(doc, title, text_row, signers, send_mode, e, sandbox_inbox
                                                            "be printed. Void it and propose the change again.")
     reference = texts.reference(text_row)
     pdf = render_pdf(title=title, text=text_row["text"], reference=reference, signers=signers, boarding_term=term,
-                     cover=amendment_cover(amendment))
+                     cover=amendment_cover(amendment), horse_name=horse_name)
     body = envelope_body(title=title, pdf=pdf, signers=signers, request_id=doc["id"], attempt_id=attempt_id,
                          sandbox_inbox=sandbox_inbox)
     contents = {"text": reference, "pdf_sha256": hashlib.sha256(pdf).hexdigest(),
                 "signers": [{k: s[k] for k in ("role", "user_id", "routing_order")} for s in signers],
                 "mode": send_mode, "account_id": (e.get("DOCUSIGN_ACCOUNT_ID") or "").strip() or None}
+    if horse_name:
+        contents["horse_name"] = horse_name   # the emergency veterinary care authorization's horse, as printed
     if term is not None:
         wording = " ".join((text_row["text"], *boarding.term_lines(term)))
         appearance = boarding.document_appearance(pdf, offered_wording=wording)
@@ -929,7 +938,7 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
                send_mode: str, extra_update: Dict[str, Any], prepare_boarding_issue=None, boarding_recovery_only=False,
                env: Optional[Mapping[str, str]] = None,
                new_envelope_refused: Optional["SendRefused"] = None,
-               refused: Optional["SendRefused"] = None) -> Dict[str, Any]:
+               refused: Optional["SendRefused"] = None, horse_name: Optional[str] = None) -> Dict[str, Any]:
     """Claim the request, find or create its one envelope, and record it.
     Returns the fields written. Raises SendRefused.
 
@@ -948,7 +957,10 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
     draft made before its cover page, text that won't print) is refused only once no earlier attempt's envelope is
     found (the lead's review of #2012, point 1): with an attempt in ``uncertain``, it is looked up first and recorded
     if found. When none is found, those attempts are settled as absent, as a refused or failed send settles them, so
-    the request is never held by an attempt that can't be sent, recovered or voided."""
+    the request is never held by an attempt that can't be sent, recovered or voided.
+
+    ``horse_name``: the horse an emergency veterinary care authorization is for, printed on its envelope; the caller
+    reads it from the request (a guardian's copy names no horse of its own; core/emergency_vet_form.send_binding)."""
     import asyncio
     from core import agreement_text_receipts as receipts
     from core import boarding_agreement_terms as boarding
@@ -967,7 +979,7 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title=None, text_row
         if refused is None:
             try:
                 contents, body = await asyncio.to_thread(_prepare_envelope, doc, title, text_row, signers,
-                                                         send_mode, e, sandbox_inbox, attempt_id)
+                                                         send_mode, e, sandbox_inbox, attempt_id, horse_name)
             except SendRefused as refusal:
                 refused = refusal
         if refused is not None and not (doc.get(SEND_FIELD) or {}).get("uncertain"):

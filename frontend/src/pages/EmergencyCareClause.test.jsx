@@ -9,7 +9,7 @@ import { api } from "../lib/api";
 import EmergencyCareClause from "./EmergencyCareClause";
 import EmergencyCareClausePrompt from "../components/EmergencyCareClausePrompt";
 import EmergencyCareClauseApprovals, { APPROVE_BOX, CLAUSE_CHANGED } from "../components/EmergencyCareClauseApprovals";
-import { APPROVAL_UNCONFIRMED, CLAUSE_CHOICES, SAVE_UNCONFIRMED, blanksFrom, emptyForm } from "../lib/emergencyCareClause";
+import { APPROVAL_UNCONFIRMED, CLAUSE_CHOICES, SAVE_UNCONFIRMED, blanksFrom, choicesFor, emptyForm, formFrom } from "../lib/emergencyCareClause";
 
 const BLANKS = { default_approval_limit: 1500, reimbursement_days: 30, alternate_contact: true, exclude_listed_providers: false,
   include_euthanasia: false, gross_negligence_exception: true, default_after_sale: true, printed_copy: false,
@@ -19,6 +19,7 @@ const CURRENT = { id: "v1", party: "barn", party_id: "b1", party_name: "Meadow B
   template_version: "2026-12-17",
   sha256: "a".repeat(64), created_at: "2026-12-17", created_by_name: "Morgan Manager" };
 const MINE = (over = {}) => ({ party: "barn", party_id: "b1", template_version: "2026-12-17", current: null, approvals: [], ...over });
+const withoutBasedOn = ({ based_on: _basedOn, ...blanks }) => blanks;     // as the server stores a save's blanks
 const refused = (status, detail) => Object.assign(new Error("refused"), { response: { status, data: { detail } } });
 
 beforeEach(() => { api.get.mockReset(); api.post.mockReset(); toast.success.mockReset(); toast.error.mockReset(); });
@@ -53,7 +54,7 @@ test("the blanks are complete only when every one is answered with a valid value
 test("a barn fills in every blank, reads the server's words, and saves the first version", async () => {
   api.get.mockResolvedValue({ data: MINE() });
   api.post.mockImplementation(async (url, body) => (url.endsWith("/preview") ? { data: PREVIEW }
-    : { data: MINE({ current: { ...CURRENT, blanks: body } }) }));
+    : { data: MINE({ current: { ...CURRENT, blanks: withoutBasedOn(body) } }) }));
   render(<EmergencyCareClause />);
   expect(await screen.findByTestId("emergency-care-clause-incomplete")).toBeInTheDocument();
   expect(screen.getByTestId("emergency-care-clause-save")).toBeDisabled();
@@ -61,7 +62,8 @@ test("a barn fills in every blank, reads the server's words, and saves the first
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause/preview", BLANKS));
   expect(await screen.findByTestId("emergency-care-clause-preview")).toHaveTextContent("1. Owner's instructions.");
   fireEvent.click(screen.getByTestId("emergency-care-clause-save"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause", BLANKS));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause",
+    { ...BLANKS, based_on: { party: "barn", party_id: "b1", version: 0 } }));
   expect(await screen.findByTestId("emergency-care-clause-current")).toHaveTextContent("Version 1");
   expect(screen.getByTestId("emergency-care-clause-approvals-none")).toBeInTheDocument();
   expect(toast.success).toHaveBeenCalledWith("Saved as version 1. Your clients are asked to approve it.");
@@ -254,6 +256,7 @@ test("an approval with no answer says it couldn't be confirmed and that trying a
   fireEvent.click(screen.getByTestId("emergency-care-clause-approve"));
   expect(await screen.findByTestId("emergency-care-clause-error")).toHaveTextContent(APPROVAL_UNCONFIRMED);
   expect(screen.getByTestId("emergency-care-clause-dialog")).toBeInTheDocument();
+  expect(toast.error).not.toHaveBeenCalled();                     // said in the dialog that is still open, not twice
 });
 
 test("a save with no answer says it couldn't be confirmed and that trying again is safe", async () => {
@@ -321,6 +324,54 @@ test("\"not listed as excluded\" isn't offered, and is sent as left out", async 
   await screen.findByTestId("emergency-care-clause-incomplete");
   expect(screen.queryByTestId("clause-choice-exclude_listed_providers")).toBeNull();
   expect(CLAUSE_CHOICES.map((c) => c.key)).not.toContain("exclude_listed_providers");
+  const form = { ...formFrom(BLANKS), exclude_listed_providers: true };
+  expect(blanksFrom(form, "barn").exclude_listed_providers).toBe(false);      // not offered: always left out
+  expect(screen.queryByTestId("emergency-care-clause-exclude-dropped")).toBeNull();
+});
+
+// #1588: while CARE_EMERGENCY_VET_LISTS_ENABLED is on (/mine says exclude_choice_offered), paragraph 3's choice is offered,
+// a blank like the others: nothing chosen until the barn or trainer chooses.
+test("with the vet lists on, \"not listed as excluded\" is offered, must be answered, and is sent as chosen", async () => {
+  api.get.mockResolvedValue({ data: MINE({ exclude_choice_offered: true }) });
+  api.post.mockImplementation(async (url, body) => (url.endsWith("/preview") ? { data: PREVIEW }
+    : { data: MINE({ exclude_choice_offered: true, current: { ...CURRENT, blanks: withoutBasedOn(body) } }) }));
+  render(<EmergencyCareClause />);
+  await screen.findByTestId("emergency-care-clause-incomplete");
+  expect(screen.getByTestId("clause-choice-exclude_listed_providers")).toHaveTextContent("paragraph 3");
+  expect(screen.getByTestId("clause-choice-exclude_listed_providers-include")).not.toBeChecked();
+  expect(screen.getByTestId("clause-choice-exclude_listed_providers-leave-out")).not.toBeChecked();
+  fillEveryBlank();
+  await new Promise((r) => setTimeout(r, 500));
+  expect(api.post).not.toHaveBeenCalled();                                     // paragraph 3 is not answered yet
+  expect(screen.getByTestId("emergency-care-clause-incomplete")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("clause-choice-exclude_listed_providers-include"));
+  const chosen = { ...BLANKS, exclude_listed_providers: true };
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause/preview", chosen));
+  await screen.findByTestId("emergency-care-clause-preview");
+  fireEvent.click(screen.getByTestId("emergency-care-clause-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause",
+    { ...chosen, based_on: { party: "barn", party_id: "b1", version: 0 } }));
+  const form = { ...formFrom(BLANKS), exclude_listed_providers: null };
+  expect(blanksFrom(form, "barn", true)).toBeNull();
+  expect(blanksFrom({ ...form, exclude_listed_providers: false }, "barn", true)).toEqual(BLANKS);
+  expect(choicesFor(true).map((c) => c.key)).toEqual(["alternate_contact", "exclude_listed_providers", ...CLAUSE_CHOICES.slice(1).map((c) => c.key)]);
+  expect(choicesFor(false)).toBe(CLAUSE_CHOICES);
+});
+
+test("a version saved with \"not listed as excluded\" while the lists were on says what saving again would change", async () => {
+  const kept = { ...CURRENT, blanks: { ...BLANKS, exclude_listed_providers: true } };
+  api.get.mockResolvedValue({ data: MINE({ current: kept }) });
+  api.post.mockResolvedValue({ data: PREVIEW });
+  render(<EmergencyCareClause />);
+  expect(await screen.findByTestId("emergency-care-clause-exclude-dropped")).toHaveTextContent(
+    "Your current version says another vet may be called only if not listed as excluded. Saving a new version leaves that out");
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause/preview", BLANKS));
+  cleanup();
+  api.get.mockResolvedValue({ data: MINE({ exclude_choice_offered: true, current: kept }) });
+  render(<EmergencyCareClause />);
+  await screen.findByTestId("emergency-care-clause-current");
+  expect(screen.getByTestId("clause-choice-exclude_listed_providers-include")).toBeChecked();
+  expect(screen.queryByTestId("emergency-care-clause-exclude-dropped")).toBeNull();
 });
 
 test.each([["nothing waiting", { data: { to_approve: [] } }], ["switched off", null]])("the card shows nothing with %s", async (_name, answer) => {
@@ -329,4 +380,175 @@ test.each([["nothing waiting", { data: { to_approve: [] } }], ["switched off", n
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/emergency-care-clause/to-approve"));
   await new Promise((r) => setTimeout(r, 0));
   expect(container).toBeEmptyDOMElement();
+});
+
+
+// ------------------------------------------------------------------ before the switch goes on
+
+const deferred = () => { let resolve, reject; const promise = new Promise((y, n) => { resolve = y; reject = n; }); return { promise, resolve, reject }; };
+
+test("a save names the version the page was opened on", async () => {
+  api.get.mockResolvedValue({ data: MINE({ current: CURRENT }) });
+  api.post.mockImplementation(async (url, body) => (url.endsWith("/preview") ? { data: PREVIEW }
+    : { data: MINE({ current: { ...CURRENT, id: "v2", version: 2, blanks: withoutBasedOn(body) } }) }));
+  render(<EmergencyCareClause />);
+  await screen.findByTestId("emergency-care-clause-preview");
+  fireEvent.change(screen.getByTestId("clause-reimbursement-days"), { target: { value: "14" } });
+  await waitFor(() => expect(screen.getByTestId("emergency-care-clause-save")).toBeEnabled());
+  fireEvent.click(screen.getByTestId("emergency-care-clause-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause",
+    { ...BLANKS, reimbursement_days: 14, based_on: { party: "barn", party_id: "b1", version: 1 } }));
+});
+
+test.each([["clause_saved_since", "Load the current version"], ["clause_party_changed", "Reload"]])(
+  "a save refused as %s says so, saves nothing more until the clause is loaded again, then shows what is current", async (code, button) => {
+    const newer = { ...CURRENT, id: "v2", version: 2, blanks: { ...BLANKS, reimbursement_days: 7 }, created_by_name: "Bea Owner" };
+    api.get.mockResolvedValueOnce({ data: MINE() }).mockResolvedValueOnce({ data: MINE({ current: newer }) });
+    api.post.mockImplementation(async (url) => { if (url.endsWith("/preview")) return { data: PREVIEW };
+      throw refused(409, { code, message: `Refused: ${code}` }); });
+    render(<EmergencyCareClause />);
+    await screen.findByTestId("emergency-care-clause-incomplete");
+    fillEveryBlank();
+    await screen.findByTestId("emergency-care-clause-preview");
+    fireEvent.click(screen.getByTestId("emergency-care-clause-save"));
+    const stale = await screen.findByTestId("emergency-care-clause-stale");
+    expect(stale).toHaveTextContent(`Refused: ${code}`);
+    expect(screen.getByTestId("emergency-care-clause-save")).toBeDisabled();
+    fireEvent.click(within(stale).getByText(button));
+    expect(await screen.findByTestId("emergency-care-clause-current")).toHaveTextContent("Version 2");
+    expect(screen.getByTestId("clause-reimbursement-days")).toHaveValue("7");
+    expect(screen.queryByTestId("emergency-care-clause-stale")).toBeNull();
+  });
+
+test("a preview that failed can be asked for again", async () => {
+  api.get.mockResolvedValue({ data: MINE() });
+  api.post.mockRejectedValueOnce(Object.assign(new Error("offline"), { request: {} })).mockResolvedValue({ data: PREVIEW });
+  render(<EmergencyCareClause />);
+  await screen.findByTestId("emergency-care-clause-incomplete");
+  fillEveryBlank();
+  const failed = await screen.findByTestId("emergency-care-clause-preview-error");
+  fireEvent.click(within(failed.parentElement).getByTestId("emergency-care-clause-preview-retry"));
+  expect(await screen.findByTestId("emergency-care-clause-preview")).toHaveTextContent("1. Owner's instructions.");
+  expect(api.post.mock.calls.filter(([url]) => url.endsWith("/preview"))).toHaveLength(2);
+});
+
+test("the answers can't change while a save is on its way", async () => {
+  const saving = deferred();
+  api.get.mockResolvedValue({ data: MINE() });
+  api.post.mockImplementation((url) => (url.endsWith("/preview") ? Promise.resolve({ data: PREVIEW }) : saving.promise));
+  render(<EmergencyCareClause />);
+  await screen.findByTestId("emergency-care-clause-incomplete");
+  fillEveryBlank();
+  await screen.findByTestId("emergency-care-clause-preview");
+  fireEvent.click(screen.getByTestId("emergency-care-clause-save"));
+  await waitFor(() => expect(screen.getByTestId("clause-reimbursement-days")).toBeDisabled());
+  for (const id of ["clause-default-approval-limit", "clause-approver-owner", "clause-choice-printed_copy-include"]) {
+    expect(screen.getByTestId(id)).toBeDisabled();
+  }
+  saving.resolve({ data: MINE({ current: { ...CURRENT } }) });
+  await waitFor(() => expect(screen.getByTestId("clause-reimbursement-days")).toBeEnabled());
+});
+
+const TRAINER_V = WAITING[1];
+const switchDialogsWhileApproving = async () => {
+  const first = deferred();
+  api.get.mockResolvedValue({ data: { to_approve: WAITING } });
+  api.post.mockImplementation((url) => (url.includes("/v1/") ? first.promise : new Promise(() => {})));
+  render(<EmergencyCareClauseApprovals />);
+  fireEvent.click(await screen.findByTestId("emergency-care-clause-read-v1"));
+  fireEvent.click(await screen.findByTestId("emergency-care-clause-box"));
+  fireEvent.click(screen.getByTestId("emergency-care-clause-approve"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause/v1/approve", expect.anything()));
+  fireEvent.click(screen.getByTestId("emergency-care-clause-close"));
+  fireEvent.click(screen.getByTestId(`emergency-care-clause-read-${TRAINER_V.id}`));
+  await waitFor(() => expect(screen.getByTestId("emergency-care-clause-text")).toHaveTextContent("1. Trainer words."));
+  return first;
+};
+
+test("an approval that answers after its dialog was closed leaves the dialog opened since as it is", async () => {
+  const first = await switchDialogsWhileApproving();
+  expect(screen.getByTestId("emergency-care-clause-approve")).toHaveTextContent("Approve");
+  fireEvent.click(screen.getByTestId("emergency-care-clause-box"));
+  first.resolve({ data: { to_approve: [TRAINER_V] } });
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("You approved Meadow Barn's emergency care clause."));
+  expect(screen.getByTestId("emergency-care-clause-text")).toHaveTextContent("1. Trainer words.");
+  expect(screen.getByTestId("emergency-care-clause-box")).toBeChecked();
+  expect(screen.queryByTestId("emergency-care-clause-waiting-v1")).toBeNull();
+});
+
+test.each([["changed", refused(409, { code: "clause_changed", message: "changed" }), CLAUSE_CHANGED],
+  ["unconfirmed", Object.assign(new Error("offline"), { request: {} }), APPROVAL_UNCONFIRMED],
+  ["refused", refused(403, "You can't approve this clause."), "You can't approve this clause."]])(
+  "an approval refused as %s after its dialog was closed says so in a toast, and doesn't touch the dialog opened since",
+  async (_name, failure, words) => {
+    const first = await switchDialogsWhileApproving();
+    first.reject(failure);
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(`Meadow Barn's emergency care clause: ${words}`));
+    await waitFor(() => expect(screen.getByTestId("emergency-care-clause-approve")).toHaveTextContent("Approve"));
+    expect(screen.getByTestId("emergency-care-clause-text")).toHaveTextContent("1. Trainer words.");
+    expect(screen.queryByTestId("emergency-care-clause-error")).toBeNull();
+  });
+
+test("a refusal for an approval whose dialog was closed is a toast that names the child", async () => {
+  const first = deferred();
+  api.get.mockResolvedValue({ data: { to_approve: FOR_KIDS } });
+  api.post.mockImplementation(() => first.promise);
+  render(<EmergencyCareClauseApprovals />);
+  fireEvent.click(await screen.findByTestId("emergency-care-clause-read-v1-for-k2"));
+  fireEvent.click(await screen.findByTestId("emergency-care-clause-box"));
+  fireEvent.click(screen.getByTestId("emergency-care-clause-approve"));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  fireEvent.click(screen.getByTestId("emergency-care-clause-close"));
+  first.reject(refused(404, "There is no emergency care clause here for you to approve"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
+    "Meadow Barn's emergency care clause for Kit Two: There is no emergency care clause here for you to approve"));
+  expect(screen.queryByTestId("emergency-care-clause-dialog")).toBeNull();
+});
+
+
+// ------------------------------------------------------------------ a guardian approves for each child
+
+const FOR_KIDS = [{ ...CURRENT, for_user_id: "k1", for_self: false, for_name: "Kit One" },
+  { ...CURRENT, for_user_id: "k2", for_self: false, for_name: "Kit Two" }];
+
+test("a guardian is asked once for each child, and approves for the child named", async () => {
+  api.get.mockResolvedValue({ data: { to_approve: FOR_KIDS } });
+  api.post.mockResolvedValue({ data: { to_approve: [FOR_KIDS[0]] } });
+  render(<EmergencyCareClauseApprovals />);
+  expect(await screen.findByTestId("emergency-care-clause-waiting-v1-for-k1")).toHaveTextContent("Meadow Barn, version 1, for Kit One");
+  expect(screen.getByTestId("emergency-care-clause-waiting-v1-for-k2")).toHaveTextContent("Meadow Barn, version 1, for Kit Two");
+  fireEvent.click(screen.getByTestId("emergency-care-clause-read-v1-for-k2"));
+  expect(await screen.findByTestId("emergency-care-clause-for")).toHaveTextContent("You are approving this for Kit Two.");
+  fireEvent.click(screen.getByTestId("emergency-care-clause-box"));
+  fireEvent.click(screen.getByTestId("emergency-care-clause-approve"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/emergency-care-clause/v1/approve",
+    { sha256: CURRENT.sha256, agreed: true, for_user_id: "k2" }));
+  await waitFor(() => expect(screen.queryByTestId("emergency-care-clause-dialog")).toBeNull());
+  expect(toast.success).toHaveBeenCalledWith("You approved Meadow Barn's emergency care clause for Kit Two.");
+  expect(screen.queryByTestId("emergency-care-clause-waiting-v1-for-k2")).toBeNull();
+  expect(screen.getByTestId("emergency-care-clause-waiting-v1-for-k1")).toBeInTheDocument();
+});
+
+test("a clause changed while a guardian approved for one child is opened again for that child", async () => {
+  const changed = { ...FOR_KIDS[1], id: "v2", version: 2, paragraphs: ["1. The new words."], sha256: "c".repeat(64) };
+  api.get.mockResolvedValueOnce({ data: { to_approve: FOR_KIDS } })
+    .mockResolvedValueOnce({ data: { to_approve: [{ ...changed, for_user_id: "k1", for_name: "Kit One" }, changed] } });
+  api.post.mockRejectedValue(refused(409, { code: "clause_changed", message: "changed" }));
+  render(<EmergencyCareClauseApprovals />);
+  fireEvent.click(await screen.findByTestId("emergency-care-clause-read-v1-for-k2"));
+  fireEvent.click(await screen.findByTestId("emergency-care-clause-box"));
+  fireEvent.click(screen.getByTestId("emergency-care-clause-approve"));
+  await waitFor(() => expect(screen.getByTestId("emergency-care-clause-text")).toHaveTextContent("1. The new words."));
+  expect(screen.getByTestId("emergency-care-clause-for")).toHaveTextContent("You are approving this for Kit Two.");
+});
+
+test("the barn sees who approved for a child", async () => {
+  api.get.mockResolvedValue({ data: MINE({ current: CURRENT, approvals: [
+    { user_id: "k1", user_name: "Kit One", approved_by_name: "Gina Guardian", on_behalf: true, approved_at: "2026-12-18" },
+    { user_id: "u1", user_name: "Olive Owner", approved_by_name: "Olive Owner", on_behalf: false, approved_at: "2026-12-19" }] }) });
+  api.post.mockResolvedValue({ data: PREVIEW });
+  render(<EmergencyCareClause />);
+  const list = await screen.findByTestId("emergency-care-clause-approvals");
+  expect([...list.querySelectorAll("li")].map((li) => li.textContent)).toEqual([
+    "Gina Guardian approved it for Kit One 2026-12-18", "Olive Owner approved it 2026-12-19"]);
 });

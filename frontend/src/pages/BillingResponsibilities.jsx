@@ -42,7 +42,7 @@ function ResponsibilitiesWorkspace() {
       .then(([rows, candidates, horses, riders]) => {
         if (![rows, candidates, horses, riders].every((r) => Array.isArray(r.data))) throw new Error("Invalid response");
         if (current()) setData({ context, rows: rows.data, candidates: candidates.data, horses: horses.data, riders: riders.data });
-      }).catch((err) => { if (current()) setError(errorText(err, "Billing responsibility setup is unavailable.")); });
+      }).catch((err) => { if (current()) setError(errorText(err, "Who Pays is unavailable.")); });
     return () => { mounted = false; };
   }, [context, attempt,capture,requestConfig,revokeEditor.locked]);
   const current = data?.context === context ? data : null;
@@ -98,16 +98,16 @@ function ResponsibilitiesWorkspace() {
   const input = "block w-full border rounded px-3 py-2 mt-1";
   if (revokeEditor.locked) return <p>Protected billing inputs are locked. Reopen after signing in.</p>;
   return <main className="max-w-4xl mx-auto p-6">
-    <h1 className="font-display text-3xl"><FeatureHomeTitle>Billing responsibilities</FeatureHomeTitle></h1>
+    <h1 className="font-display text-3xl"><FeatureHomeTitle>Who Pays</FeatureHomeTitle></h1>
     <Link to="/billing" className="inline-block my-3">Back to invoice management</Link>
-    <p>Record a reviewed facility agreement, then the designated adult accepts it in My bills before it can be used. These responsibilities cover services billed by this facility.</p>
+    <p>Record a reviewed facility agreement, then the designated adult accepts it in My Bills before it can be used. These responsibilities cover services billed by this facility.</p>
     {error && <div role="alert" className="my-4"><p>{error}</p>{!current && <button className="btn-secondary" onClick={() => setAttempt((v) => v + 1)}>Try again</button>}</div>}
-    {!current && !error && <p role="status">Loading responsibility setup…</p>}
+    {!current && !error && <p role="status">Loading Who Pays…</p>}
     {current && <>
       <RecoveryStatus recovery={recovery} />
       <form onSubmit={submit} className="grid gap-4 border rounded-xl p-5 my-6">
         <fieldset disabled={busy || Boolean(pendingCommand) || !recovery.ready} className="grid gap-4">
-        <h2 className="font-display text-2xl">New responsibility</h2>
+        <h2 className="font-display text-2xl">New Responsibility</h2>
         <label>Adult payer<select className={input} value={form.payer_user_id} onChange={set("payer_user_id")} required><option value="">Choose a verified adult…</option>{current.candidates.map((p) => <option key={p.id} value={p.id}>{p.full_name || p.id} · {p.role}</option>)}</select></label>
         <label>Services for<select className={input} value={form.subject} onChange={set("subject")}><option value="">The payer&apos;s own services</option>{current.horses.map((h) => <option key={`horse:${h.id}`} value={`horse:${h.id}`}>Horse: {h.name || h.id}</option>)}{current.riders.map((r) => <option key={`rider:${r.id}`} value={`rider:${r.id}`}>Rider: {r.full_name || r.name || r.id}</option>)}</select></label>
         <label>Source agreement or evidence reference<input className={input} value={form.source_reference} onChange={set("source_reference")} required minLength={3} maxLength={500} /></label>
@@ -120,7 +120,7 @@ function ResponsibilitiesWorkspace() {
         <button className="btn-primary" disabled={busy||!recovery.ready}>{busy ? "Saving…" : pendingCommand ? "Check the saved request" : "Record for payer review"}</button>
       </form>
       <BillingPayerChange rows={current.rows} context={context} />
-      <h2 className="font-display text-2xl">Recorded responsibilities</h2>
+      <h2 className="font-display text-2xl">Recorded Responsibilities</h2>
       <FinanceRecovery editor={revokeEditor} />
       {current.rows.length === 0 && <p className="my-3">No recorded responsibilities.</p>}
       {current.rows.map((row) => <article key={row.id} className="border rounded-xl p-4 mt-3"><h3>{current.candidates.find((p) => p.id === row.payer_user_id)?.full_name || row.payer_user_id} · {row.status}</h3><p className="whitespace-pre-wrap my-2">{row.reviewed_terms}</p><p>{row.effective_from}{row.effective_through ? ` to ${row.effective_through}` : " onward"} · Agreement {row.source_reference} ({row.source_version})</p>{["pending", "active"].includes(row.status) && <div className="mt-3"><label>Reason for ending responsibility<input className={input} value={revokeReasons[row.id] || ""} disabled={busy||revokeEditor.disabled} onChange={(e) => setRevokeReasons((v) => ({ ...v, [row.id]: e.target.value }))} /></label><button className="btn-secondary mt-3" disabled={busy || revokeEditor.disabled || (revokeReasons[row.id] || "").trim().length < 3} onClick={() => revoke(row)}>End responsibility</button></div>}</article>)}

@@ -550,7 +550,7 @@ def test_each_source_says_when_it_was_read_and_where_it_lives(client, db):
         assert isinstance(entry["more"], bool) and entry["label"], entry
     assert source(view, "missed_care")["link"] == "/today"
     assert source(view, "care_alerts")["link"] is None and source(view, "owner_requests")["link"] is None
-    assert [s["label"] for s in view["sources"]] == ["Missed care", "Care alerts", "Owner requests", "Need help"]
+    assert [s["label"] for s in view["sources"]] == ["Missed Care", "Care Alerts", "Owner Requests", "Need Help"]
 
 
 def test_reading_the_pulse_changes_no_record(client, db):

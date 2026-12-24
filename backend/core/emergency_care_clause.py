@@ -10,15 +10,17 @@ The blanks:
   barn chooses among its owner, manager and trainers; a trainer's version names the trainer);
 - paragraphs 2 and 3: whether an alternate contact is named;
 - paragraph 3: whether a vet the owner has listed as excluded is never called. The approved table says this applies
-  once the lists of approved and excluded vets (#1588) exist: until then it isn't offered, is stored as left out, and
-  `validate` refuses it;
+  once the lists of approved and excluded vets (#1588) exist: it is offered while CARE_EMERGENCY_VET_LISTS_ENABLED is on
+  (core/emergency_vet_lists), and left out it is stored as false. With the switch off it isn't offered and `validate`
+  refuses it; a version already stored with it stands, since the switch gates choosing it, not a clause in force;
 - paragraph 4: whether the humane-euthanasia paragraph is included;
 - paragraph 5: the reimbursement period, in days;
 - paragraph 7: whether the gross-negligence and willful-misconduct exception is included;
 - paragraph 8: whether the paragraph 1 default applies until a new owner records Instructions;
 - paragraph 9: whether a printed copy counts.
-Paragraph 10 has no blank: where a barn and a trainer both have a version for a horse, the owner names in the
-Instructions which applies, and otherwise the trainer's does.
+Paragraph 10 has no blank: where a barn and a trainer both have a version for a horse, the owner chooses for the
+horse in EquineSync (its emergency veterinary authorization) which applies, and otherwise the trainer's does. Until
+2026-12-20 the owner named it in the Instructions' free text, which nothing read for staff in an emergency.
 
 `render` turns a party and its blanks into the clause's paragraphs. The text's hash is what a client's approval names,
 so an approval counts only for the exact words approved.
@@ -31,7 +33,10 @@ from typing import Any, Dict, List, Tuple
 
 from fastapi import HTTPException
 
-TEMPLATE_VERSION = "2026-12-18"     # 2026-12-18: paragraph 10, which version applies where both have one
+from core.emergency_vet_lists import enabled as vet_lists_enabled
+
+TEMPLATE_VERSION = "2026-12-20"     # 2026-12-20: paragraph 10's choice is made for the horse in EquineSync
+                                    # 2026-12-18: paragraph 10, which version applies where both have one
 TITLE = "Emergency Veterinary Care; Pre-Authorization"
 BARN = "barn"
 TRAINER = "trainer"
@@ -63,9 +68,12 @@ def validate(party: str, body: Dict[str, Any]) -> Dict[str, Any]:
     extra = sorted(set(body) - set(FIELDS))
     if extra:
         raise HTTPException(422, f"Unknown blank: {extra[0]}")
-    if body.get("exclude_listed_providers") is True:
-        raise HTTPException(422, "\"Not listed as excluded\" applies once owners can list approved and excluded vets")
-    body = {**body, "exclude_listed_providers": False}
+    if not vet_lists_enabled():
+        if body.get("exclude_listed_providers") is True:
+            raise HTTPException(422, "\"Not listed as excluded\" applies once owners can list approved and excluded vets")
+        body = {**body, "exclude_listed_providers": False}
+    elif "exclude_listed_providers" not in body:       # a page from before the choice was offered leaves it out
+        body = {**body, "exclude_listed_providers": False}
     missing = [f for f in FIELDS if f not in body and not (f == "default_approvers" and party == TRAINER)]
     if missing:
         raise HTTPException(422, f"Fill in every blank (missing: {missing[0]})")
@@ -147,14 +155,15 @@ def render(party: str, blanks: Dict[str, Any]) -> Tuple[str, List[str]]:
         "provide veterinary care, contact a veterinarian or authorize treatment, and is not a party to this Agreement. "
         f"If EquineSync is unavailable, {p} will act on the most recent Instructions {holds}"
         f"{', including a printed copy,' if b['printed_copy'] else ''} and this Section.",
-        # Paragraph 10 (#1597): a horse a barn and a trainer both care for. The owner names in the Instructions which
-        # version applies; where they name neither, the trainer's, since the trainer makes the care decisions and the
-        # barn carries them out.
+        # Paragraph 10 (#1597): a horse a barn and a trainer both care for. The owner chooses for the horse which
+        # version applies (core/safeguarding: the horse's emergency veterinary authorization, clause_applies, which
+        # staff read on the incident); where they choose neither, the trainer's, since the trainer makes the care
+        # decisions and the barn carries them out.
         ("10. Barn and trainer. If Owner has also approved a trainer's version of this Section for a Horse, the version "
-         "Owner names in the Instructions applies to that Horse. If Owner names neither, the trainer's version applies, "
-         "and Barn will carry out the emergency care decisions the trainer makes under it.") if party == BARN else
+         "Owner chooses for that Horse in EquineSync applies to it. If Owner chooses neither, the trainer's version "
+         "applies, and Barn will carry out the emergency care decisions the trainer makes under it.") if party == BARN else
         ("10. Trainer and barn. If Owner has also approved a barn's version of this Section for a Horse, the version "
-         "Owner names in the Instructions applies to that Horse. If Owner names neither, this version applies."),
+         "Owner chooses for that Horse in EquineSync applies to it. If Owner chooses neither, this version applies."),
     ]
     return TITLE, paragraphs
 

@@ -373,32 +373,6 @@ function App() {
             <Route path="/monitoring-proof" element={<MonitoringProof />} />
             {/* FF-45-R005: the guardian's bell notice (core/testimonial_consents.py) links here; the consents are on Settings. */}
             <Route path="/me/testimonial-consents" element={<Navigate to="/settings#testimonial-consents" replace />} />
-            <Route
-              path="/owner/horses/:horseId"
-              element={
-                <Protected>
-                  <PaymentGate>{permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])}</PaymentGate>
-                </Protected>
-              }
-            />
-            <Route
-              path="/horses/:horseId/ledger-view"
-              element={
-                <Protected>
-                  {/* FF-07-R009: whoever holds a ledger share, or previews one; the server decides what each sees. */}
-                  <PaymentGate>{permit(<GrantedLedgerView />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}</PaymentGate>
-                </Protected>
-              }
-            />
-            <Route
-              path="/horse-transfers"
-              element={
-                <Protected>
-                  {/* A guardian's link can sit on anyone's account: the page shows each person only what's theirs. */}
-                  <PaymentGate>{permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}</PaymentGate>
-                </Protected>
-              }
-            />
 
             {/* Admin Portal (Admin-1) — own shell + platform_role gate.
                 Namespace is /admin/portal/* (NOT /admin/*) so it never
@@ -486,12 +460,19 @@ function App() {
               <Route path="/horses/:id" element={permit(<HorseProfile />, BN17D_DIRECT_ROUTE_ROLES.horseDirectory)} />
               <Route path="/my-horses" element={permit(<OwnerHorses />, OWNER_HORSE_LIST_ROLES)} />
               <Route path="/my-horses/care" element={permit(<OwnerHorses care />, OWNER_HORSE_ROLES)} />
+              {/* A guardian's link can sit on anyone's account: the page shows each person only what's theirs. */}
+              <Route path="/horse-transfers" element={permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])} />
               <Route path="/my-horses/training" element={permit(<OwnerHorses purpose="training" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/training/:horseId" element={permit(<OwnerCareLedger purpose="training" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/health" element={permit(<OwnerHorses purpose="health" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/health/:horseId" element={permit(<OwnerCareLedger purpose="health" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/requests" element={permit(<OwnerHorses purpose="requests" />, OWNER_HORSE_ROLES)} />
               <Route path="/my-horses/requests/:horseId" element={permit(<OwnerCareLedger purpose="requests" />, OWNER_HORSE_ROLES)} />
+              {/* FF-01-R006: the owner's horse page and a shared ledger sit in the shell, as the /my-horses pages do, so whoever
+                  opens one has the app's header and their own role's menu around it. */}
+              <Route path="/owner/horses/:horseId" element={permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])} />
+              {/* FF-07-R009: whoever holds a ledger share, or previews one; the server decides what each sees. */}
+              <Route path="/horses/:horseId/ledger-view" element={permit(<GrantedLedgerView />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])} />
               <Route path="/my-lessons" element={permit(<MyLessons />, ["parent", "rider", "horse_owner"])} />
               {/* FF-16-R008: the server decides who reads which assessment view; staff who are family read as family. */}
               <Route path="/my-assessments/:riderId" element={permit(<MyAssessments />, BN17D_DIRECT_ROUTE_ROLES.checkoutReturn)} />

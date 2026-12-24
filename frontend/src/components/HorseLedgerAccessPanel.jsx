@@ -35,6 +35,10 @@ const OVERSIGHT_ROLES = new Set(["owner", "admin", "barn_manager"]);
 const endOfDayIso = (dateValue) => (dateValue ? new Date(`${dateValue}T23:59:59`).toISOString() : null);
 const nice = (s) => (s || "").replace(/_/g, " ");
 const EMPTY_GRANT = { category: "provider", target: "", redactions: [], ends_at: "", note: "", purpose: "" };
+// The editor's whole form when nothing is typed, keys in the order the panel builds it below: once a share is recorded
+// the editor opens on this, and it is what "nothing to keep" is measured against.
+const EMPTY_EDITOR_FORM = { grant: EMPTY_GRANT, revokeFor: null, revokeReason: "", extendFor: null, extendTo: "",
+  removal: { target_user_id: "", reason: "", successor_user_id: "" }, approveFor: null, successor: "", listing: "" };
 const detailText = (detail, fallback) => (typeof detail === "string" ? detail : detail?.message || fallback);
 const SECTION_LABEL = {
   medications: "Medications", vet_records: "Vet records", injuries: "Injuries", wellness: "Wellness",
@@ -144,6 +148,12 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   const editor = useCareEditor({ name: "access_ledger", subjectId: horseId, enabled: data?.people_shown === true,
     form: { grant: form, revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing },
     setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setExtendFor(saved.extendFor || null); setExtendTo(saved.extendTo || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
+    emptyForm: EMPTY_EDITOR_FORM,
+    // FF-07-R009 (h): a share that was recorded is not kept as a draft, so nothing refills the form and no kept copy can
+    // send it again. The panel keeps one copy for its grant, revoke, extend, removal and listing forms, so a recorded
+    // share also clears anything not yet sent in the others. Every other action's own send keeps the copy, as every care
+    // editor does.
+    retainOnSuccess: (result, action) => action !== "create",
     label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
   const read = editor.read;
   // FF-07-R009: a re-read that failed leaves the list on screen as it was, but whether this person may still share is
@@ -576,7 +586,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       {startShare && !canShare && <p className="text-sm text-equine-inkMuted mb-2" data-testid="horse-ledger-share-unavailable">Sharing this horse isn&apos;t available to you.</p>}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
         <div>
-          <div className="label-eyebrow">Ledger access</div>
+          <div className="label-eyebrow">Ledger Access</div>
           <div className={`text-sm ${muted}`}>
             Who may read this horse&apos;s ledger. {isOwner ? "You see everything about this horse and decide who else does." : "The owner sees everything and may end any access at any time."}
           </div>
@@ -690,7 +700,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
 
       <div className="mt-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-2">
         <div>
-          <div className="label-eyebrow">Transfer of care</div>
+          <div className="label-eyebrow">Transfer of Care</div>
           <div className={`text-sm ${muted}`}>
             Removing a barn owner, barn manager, or trainer needs a stated reason and is final only when the owner approves the new authorized party. Nothing the removed party already holds is taken away.
           </div>
@@ -811,7 +821,7 @@ export function MyLedgerAccessCard({ className = "", askForTime = false }) {
   if (!items || items.length === 0 || (askForTime && asking !== true)) return null;
   return (
     <div className={className} data-testid="my-ledger-access-card">
-      <div className="label-eyebrow mb-2">Ledger access</div>
+      <div className="label-eyebrow mb-2">Ledger Access</div>
       <div className="text-sm text-equine-inkMuted mb-3">
         Horses whose ledger you may read. The owner may end this access at any time.
       </div>

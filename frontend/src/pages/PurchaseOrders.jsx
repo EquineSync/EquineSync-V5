@@ -30,7 +30,7 @@ export default function PurchaseOrders() {
   }, [reload]);
   return (
     <div data-testid="purchase-orders-page">
-      <PageHeader eyebrow="Operations" title="Purchase orders" subtitle="Approve the barn's orders and settle what arrived wrong. The barn's management records deliveries." />
+      <PageHeader eyebrow="Operations" title="Purchase Orders" subtitle="Approve the barn's orders and settle what arrived wrong. The barn's management records deliveries." />
       {caps === undefined ? <p role="status" className="text-sm">Loading orders…</p>
         : caps === null ? <p role="alert" className="text-sm" data-testid="purchase-orders-failed">Orders couldn't be loaded. Reload the page to try again.</p>
         : !caps.can_purchase ? <p className="text-sm" data-testid="purchase-orders-not-yours">You aren't a purchaser at this barn.</p>

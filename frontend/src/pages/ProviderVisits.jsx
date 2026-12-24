@@ -274,12 +274,13 @@ export default function ProviderVisits() {
   const cancelVisit = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/cancel`, body, requestConfig), "Visit cancelled.");
   const recordResult = (visit, body) => answer(visit, () => api.post(`${VISITS}/${visit.id}/results`, body, requestConfig), "Result saved.");
 
+  // FF-07-R009: a way back, not a new visit, so Home offers no Back to this page.
   const back = (
-    <Link to="/dashboard/service-provider" className="inline-flex items-center gap-1.5 text-sm text-equine-inkMuted mb-4" data-testid="provider-visits-back">
+    <Link to="/dashboard/service-provider" state={{ appBack: true }} className="inline-flex items-center gap-1.5 text-sm text-equine-inkMuted mb-4" data-testid="provider-visits-back">
       <ArrowLeft className="w-3.5 h-3.5" /> Home
     </Link>
   );
-  const header = <PageHeader eyebrow="Service Provider" title="Visits and requests" subtitle="Answer requests from your clients and follow the visits you've planned." />;
+  const header = <PageHeader eyebrow="Service Provider" title="Visits and Requests" subtitle="Answer requests from your clients and follow the visits you've planned." />;
   if (sealed) return <div data-testid="provider-visits-page">{back}{header}<p className="text-sm text-equine-ink" role="status" data-testid="provider-visits-sealed">Sign in again to see your visits and requests.</p></div>;
   if (!state) return <div data-testid="provider-visits-page">{back}{header}<div className="py-10 text-center text-equine-inkMuted text-sm">Loading visits...</div></div>;
 
@@ -301,7 +302,7 @@ export default function ProviderVisits() {
         </Card>
       )}
       {notice && !beside && <div className="mb-4"><FormNotice>{notice.text}</FormNotice></div>}
-      {offOrEmpty && !failed && <Card hover={false} data-testid="provider-visits-off"><p className="text-sm text-equine-ink">Visits and requests aren't available on your account yet.</p></Card>}
+      {offOrEmpty && !failed && <Card hover={false} data-testid="provider-visits-off"><p className="text-sm text-equine-ink">Visits and Requests aren't available on your account yet.</p></Card>}
       {requests !== null && (
         <Card hover={false} className="mb-6" data-testid="provider-visit-requests">
           <h2 className="font-display text-2xl text-equine-ink mb-3">Requests</h2>
@@ -317,7 +318,7 @@ export default function ProviderVisits() {
       {visits !== null && (
         <Card hover={false} className="mb-6" data-testid="provider-visits">
           <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
-            <h2 className="font-display text-2xl text-equine-ink">Your visits</h2>
+            <h2 className="font-display text-2xl text-equine-ink">Your Visits</h2>
             {!planning && horses.length > 0 && <button type="button" className="btn-secondary" onClick={() => setPlanning(true)} data-testid="plan-visit-open">Plan a visit</button>}
           </div>
           {planning && <PlanVisitForm horses={horses} category={OWN_CATEGORY[user?.role] || "other"} modes={Boolean(state?.modes)} busy={acting !== null} saving={acting === "new-visit"} notice={notice?.id === "new-visit" ? notice.text : null} onPlan={planVisit} onClose={() => { setPlanning(false); clearNotice(); }} />}

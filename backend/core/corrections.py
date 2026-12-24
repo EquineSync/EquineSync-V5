@@ -3,7 +3,7 @@
 One append-only row per correction in ``correction_records``, whatever was corrected: the kind, the record, the fields
 that changed, their values before and after where the kind already keeps them, the reason, the signed-in operator and
 exactly what allowed it. Each kind keeps its own history for its own screens; this record is what can be read across
-kinds. Nothing calls it yet: PR 3 moves each kind onto it. A kind writes here only when both its own switch,
+kinds. PR 3 moves each kind onto it, a message first (PR 3b). A kind writes here only when both its own switch,
 ``IDENTITY_FEATURES=correction_record_<kind>``, and ``audit_context`` are on (the owner, 20 Dec, #1672). With either
 off, :func:`record` and :func:`write` read, check and write nothing. A caller can :func:`build` a record first, name it
 in its audit row (:func:`audit_reference`), then :func:`write` it, inside its own transaction where it has one.
@@ -15,6 +15,15 @@ What a record holds, by kind:
   {version: n + 1}``), never the text: one copy of a message keeps every message rule in one place.
 - ``birthdate`` and ``barn_age`` keep field names only (``before`` and ``after`` are null), so a minor's date of birth
   is stored once. Their values stay in the audit rows' metadata.
+
+One act is recorded under one kind, but two kinds may name one type of record: a medication task's completion
+(``task_completion``) can carry an outcome correction (``care_task_outcome``, core/care_task_outcomes.py) and its void
+(``dose``, dose C). A reader of what corrected a completion goes by the target, not the kind (the lead, #2165).
+
+``audit_action_id`` names the audit row of the correction: for a kind with one audit row, that row's own id (a
+message, a care-task outcome; an expense or a dose in the backlog's routes, its ``backlog_audit_events`` row); for a
+kind written under ``core.audit.required_action`` (a barn age, a date of birth), the action id its intent and outcome
+rows both carry (``metadata.action_id``).
 
 A reason is required, except for a message, whose author may leave it out today. The operator comes from the
 signed-in user, and the authority and the person acted for are checked as an audit context is (core.audit,
@@ -29,11 +38,17 @@ never outlive their source. Each kind corrects only its own types of record (``K
 rows of a type (``FOLLOWS``), it removes their records with :func:`forget`, before the rows, so a failure leaves the
 rows for the next try: the retention job's purges (core/retention.py: soft-deleted rows, expenses after seven years,
 archived dose records on the clinical schedule) and the deletion of a moved horse's medication logs at its old barn
-(core/horse_moves.delete_retained). A legal hold that names a record, the person who made it or its barn keeps it in
-the retention job, as a hold keeps every record it names. No pass in the app removes rows of the other types
+(core/horse_moves.delete_retained). A legal hold that names a record, the person who made it or its barn keeps it in the
+retention job, as a hold keeps every record it names. No pass in the app removes rows of the other types
 (``KEPT_WITH``), so their records are kept with them (tests/test_correction_record_retention.py). The one other remover
-is the sample-barn teardown script (scripts/sample_barn/teardown.py), which takes a whole sample barn and does not yet
-take its records; nothing writes a record yet.
+is the sample-barn teardown script (scripts/sample_barn/teardown.py), which takes a whole sample barn, and with its
+messages and task completions their records (by ``target.barn_id``; ``CORRECTED_TYPES`` there, widened as each kind
+moves), and with its tagged riders and accounts theirs (by ``target.id``; ``TAGGED_TARGETS``, PR 3e). A message
+correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b), and so do a care-task outcome's
+(core/care_task_outcomes.py, PR 3c), a rider's barn age, on the barn's route and support's rider route
+(core/barn_age_corrections.py, PR 3d), an account's date of birth (core/birthdate_corrections.py, PR 3e), and an
+expense's correction and a Health Care Logs dose record's correction or archive (routes/backlog.py, PR 3f); no other
+kind does yet.
 """
 from __future__ import annotations
 
@@ -43,6 +58,7 @@ import math
 import os
 import re
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
@@ -79,7 +95,7 @@ KIND_TARGETS = {
 # Collection -> the type of record its rows are. A pass removes rows of these, and their records go with them.
 FOLLOWS = {"expenses": "expense", "medication_administration_logs": "medication_administration_log",
            "medication_logs": "medication_log"}
-# No pass in the app removes rows of these, so their records are kept (the sample-barn teardown script aside).
+# No pass in the app removes rows of these, so their records are kept (the sample-barn teardown takes a sample barn's).
 KEPT_WITH = {"messages": "message", "task_completions": "task_completion", "users": "user", "riders": "rider"}
 # MongoDB's largest document: a record over it is refused before anything is written.
 MAX_RECORD_BYTES = 16 * 1024 * 1024
@@ -262,7 +278,7 @@ class CorrectionRecordInvalid(HTTPException):
     def __init__(self, why: str):
         super().__init__(status_code=503, detail={
             "code": "correction_record_invalid", "why": why,
-            "message": "The record of this correction was incomplete, so it was not stored."})
+            "message": "The record of this correction was incomplete, so the correction wasn't saved."})
         self.why = why
 
 
@@ -289,12 +305,13 @@ def build(*, kind: str, target: Dict[str, Any], fields: List[str], before: Any, 
           reason: Optional[Dict[str, str]], user: Dict[str, Any], authority: Dict[str, str],
           on_behalf_of: Optional[Dict[str, str]] = None, retry_key: Optional[str] = None,
           audit_action_id: Optional[str] = None) -> Dict[str, Any]:
-    """The row :func:`record` writes (pure). Raises :class:`CorrectionRecordInvalid` for one that doesn't validate. The
-    row keeps its own copies of what it is given."""
+    """The row :func:`record` writes (pure, but for its log). Raises :class:`CorrectionRecordInvalid` for one that
+    doesn't validate, logged naming the part, never a value. The row keeps its own copies of what it is given."""
     why = problem(kind=kind, target=target, fields=fields, before=before, after=after, reason=reason, user=user,
                   authority=authority, on_behalf_of=on_behalf_of, retry_key=retry_key,
                   audit_action_id=audit_action_id)
     if why:
+        logger.error("correction record refused (%s)", why)
         raise CorrectionRecordInvalid(why)
     return _row(kind, target, fields, copy.deepcopy(before), copy.deepcopy(after), reason,
                 _operator(user, on_behalf_of), authority, retry_key, audit_action_id, row_id=uuid.uuid4().hex,
@@ -360,13 +377,8 @@ async def record(db, *, kind: str, target: Dict[str, Any], fields: List[str], be
     :data:`KINDS` is refused, so a mistyped kind never drops its record."""
     if not enabled() or _switched_off(kind):
         return None
-    try:
-        row = build(kind=kind, target=target, fields=fields, before=before, after=after, reason=reason, user=user,
-                    authority=authority, on_behalf_of=on_behalf_of, retry_key=retry_key,
-                    audit_action_id=audit_action_id)
-    except CorrectionRecordInvalid as refused:
-        logger.error("correction record refused (%s)", refused.why)
-        raise
+    row = build(kind=kind, target=target, fields=fields, before=before, after=after, reason=reason, user=user,
+                authority=authority, on_behalf_of=on_behalf_of, retry_key=retry_key, audit_action_id=audit_action_id)
     return await _insert(db, row, session)
 
 
@@ -429,9 +441,9 @@ async def write(db, row: Any, *, session: Any = None) -> Optional[Dict[str, Any]
     correction (the same ``retry_key``, kind and record, and the same content) writes nothing and returns the first
     row; the key reused for another correction raises :class:`CorrectionRetryKeyReused`.
 
-    With ``session`` inside a transaction, the row is written in it, and any error of the store's is raised unchanged:
-    with_transaction retries by the error's labels, and for a repeated retry key the server has already ended the
-    transaction, so the caller settles it. A session with no transaction open is treated as none."""
+    With ``session`` inside a transaction, the row is written in it, and any error of the store's is raised unchanged
+    for the caller's transaction to settle (core/message_corrections.py tries a write conflict again; for a repeated
+    retry key the server has already ended the transaction). A session with no transaction open is treated as none."""
     if not enabled() or _switched_off(row.get("kind") if isinstance(row, dict) else None):
         return None
     why = _row_problem(row) if isinstance(row, dict) else "the row is not a record"
@@ -487,3 +499,57 @@ async def ensure_indexes(db) -> None:
                             name="correction_retry_key", partialFilterExpression={"retry_key": {"$type": "string"}})
     # The records a removed row takes with it (forget).
     await rows.create_index([("target.resource_type", 1), ("target.id", 1)], name="correction_target")
+
+
+# --- A correction and its record that a transaction didn't store (a kind under core.audit.required_action) ----------
+# Used by a barn age (PR 3d) and a date of birth (PR 3e), each with its own words.
+
+class NotStored(Exception):
+    """A correction and its record the store didn't take: raised out of the required_action block once its outcome row
+    is written, then answered 503 with ``detail`` (answered_if_not_stored)."""
+
+    def __init__(self, detail: Dict[str, str]):
+        super().__init__(detail["code"])
+        self.detail = detail
+
+
+def not_stored(act, error: Exception, *, not_saved: Dict[str, str], unconfirmed: Dict[str, str], what: str,
+               log: logging.Logger) -> NotStored:
+    """A store error from a correction's transaction. Unless its commit's answer was lost (the driver's
+    UnknownTransactionCommitResult), the transaction ended unapplied: nothing was stored, so the outcome row says
+    ``failed`` and the answer is ``not_saved``. A lost answer may have been applied: ``uncertain``, and the answer is
+    ``unconfirmed``. Logged to the kind's own ``log`` as ``what``, with the error's class and code, never its
+    message."""
+    name = f"{type(error).__name__} code={getattr(error, 'code', None)}"
+    if _answer_lost(error):
+        log.error("%s not confirmed (%s)", what, name)
+        return NotStored(unconfirmed)
+    act.no_effect()
+    log.error("%s not saved (%s)", what, name)
+    return NotStored(not_saved)
+
+
+def _answer_lost(error: Exception) -> bool:
+    return bool(getattr(error, "has_error_label", lambda _label: False)("UnknownTransactionCommitResult"))
+
+
+def unsaved_answer(error: Exception, *, not_saved: Dict[str, str], unconfirmed: Dict[str, str], what: str,
+                   log: logging.Logger) -> HTTPException:
+    """not_stored's answer for a correction written outside a required_action (an expense, a dose in the backlog's
+    routes, PR 3f): 503 ``not_saved`` when the transaction ended unapplied, or ``unconfirmed`` when its commit's answer
+    was lost. Logged to the kind's own ``log`` as ``what``, with the error's class and code, never its message."""
+    name = f"{type(error).__name__} code={getattr(error, 'code', None)}"
+    if _answer_lost(error):
+        log.error("%s not confirmed (%s)", what, name)
+        return HTTPException(503, unconfirmed)
+    log.error("%s not saved (%s)", what, name)
+    return HTTPException(503, not_saved)
+
+
+@asynccontextmanager
+async def answered_if_not_stored():
+    """Around a correction's required_action block: NotStored, raised out of it, is answered 503."""
+    try:
+        yield
+    except NotStored as failure:
+        raise HTTPException(503, failure.detail) from None

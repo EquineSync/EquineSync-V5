@@ -208,8 +208,9 @@ function Workspace({ user, barnId }) {
   if (locked) return <p>Protected agreement details are locked. Reopen this page after signing in again.</p>;
   const input = "block w-full border rounded px-3 py-2 mt-1";
   return <main className="max-w-4xl mx-auto p-5">
-    <h1 className="font-display text-3xl"><FeatureHomeTitle>Trainer agreements</FeatureHomeTitle></h1>
-    <Link to={resolveDashboardPath(user)} className="inline-block my-3">Back to Home</Link>
+    <h1 className="font-display text-3xl"><FeatureHomeTitle>Trainer Agreements</FeatureHomeTitle></h1>
+    {/* FF-07-R009: a way back, not a new visit, so Home offers no Back to this page. */}
+    <Link to={resolveDashboardPath(user)} state={{ appBack: true }} className="inline-block my-3">Back to Home</Link>
     <p>Review the program, services, adult payer and exact agreement version. These records are separate from the host facility&apos;s billing.</p>
     <p className="my-3" role="note">Recording or accepting terms does not issue an invoice, collect payment, activate scheduled billing or grant access to earlier invoices. Program financial actions below require their own review and confirmation.</p>
     {error && <p role="alert" className="my-3">{error}</p>}
@@ -218,7 +219,7 @@ function Workspace({ user, barnId }) {
     {canReview && data && <>
       <RecoveryStatus recovery={recovery} />
       <form onSubmit={submit} className="border rounded-xl p-4 my-4">
-        <h2 className="font-display text-xl mb-3">Record reviewed agreement</h2>
+        <h2 className="font-display text-xl mb-3">Record Reviewed Agreement</h2>
         <fieldset disabled={busy || Boolean(pendingCreate)} className="grid gap-3">
           <label>Program<select className={input} value={form.program_id} onChange={(e) => { const p = data.programs.find((r) => r.id === e.target.value); setForm((f) => ({ ...f, program_id: e.target.value, program_name: p?.name || "", agreement_id: "" })); setConfirmed(false); }}><option value="">Create my program</option>{data.programs.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select></label>
           <label>Program name<input className={input} value={form.program_name} onChange={change("program_name")} minLength={2} maxLength={150} required readOnly={Boolean(form.program_id)} /></label>
@@ -254,7 +255,7 @@ function Workspace({ user, barnId }) {
     </>}
     {data?.can_operate && <TrainerFinancialOperations workspace={data} />}
     {data && <section>
-      <h2 className="font-display text-2xl mt-5">Recorded agreements</h2>
+      <h2 className="font-display text-2xl mt-5">Recorded Agreements</h2>
       {!data.agreements.length && <p>No agreements are available in this context.</p>}
       {data.agreements.map((row) => <article key={row.id} className="border rounded-xl p-4 my-3">
         <h3>{row.program_name} · {row.status}</h3>
@@ -314,7 +315,7 @@ function AgreementTerms({ v, isPayer }) {
   };
   return <>
     <p>Agreement {v.source_reference} ({v.source_version})</p>
-    <p>Service amount {v.price_cents / 100} {v.currency} per {v.cadence.replaceAll('_', ' ')} · {v.allowance_count} {v.allowance_unit} ({v.allowance_period.replaceAll('_', ' ')})</p>
+    <p>Service amount {(v.price_cents / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} {v.currency} per {v.cadence.replaceAll('_', ' ')} · {v.allowance_count} {v.allowance_unit} ({v.allowance_period.replaceAll('_', ' ')})</p>
     {v.allowance_count > 0 && <>
       {showAcceptedGroupRate && groupFraction
         ? <p>Each covered group lesson uses one {groupFraction} of a lesson unit.</p>

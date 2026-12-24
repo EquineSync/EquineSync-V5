@@ -8,7 +8,7 @@ contract; a retry must not repeat an effect (FOUNDER_DECISIONS_APPROVED.md,
 changing its request body. A route is under it once core.audit_policy lists it
 in ``_D08A_ACTION_SUBTYPE``. An editor alias is to reach it through the
 canonical handler and pass its own receipt id as the identity; the support ticket
-aliases do (core/admin_editor_commands.ALIAS_MAP), the other admin aliases not yet.
+and facility aliases do (core/admin_editor_commands.ALIAS_MAP), the user aliases not yet.
 
 Identity (R-487-D08)
     ``Idempotency-Key`` (6 to 128 of A-Z a-z 0-9 ``_`` ``-``) names the action and
@@ -123,8 +123,9 @@ Closing an alias's receipt (issue 1953)
     - superseded: the order on the record already stops the write for good.
     A live lease, a write that started without an answer, and anything unread stay
     as they are. Direct requests are never sealed: their key can be sent again.
-    ``NoEffect`` releases a claim that looks refused although the command succeeded,
-    so a command that can raise it needs its own state before it becomes an alias.
+    ``NoEffect`` releases a direct request's claim, which would look refused although
+    the command succeeded. So an alias's ``NoEffect`` ends its claim in ``NO_CHANGE``
+    instead (G6): its write never started, and it is never sealed.
 
 Stored data (N-487-D01)
     The claim keeps the fingerprint, the initiating actor's id and platform
@@ -174,7 +175,11 @@ RUNNING, OPEN, UNCERTAIN, COMPLETED = "running", "open", "uncertain", "completed
 SEALED = "sealed_no_effect"
 # G2: a later action on the record landed first, so this one can never apply. Only an alias's moves on, to SEALED.
 SUPERSEDED = "superseded"
-STATES = frozenset({RUNNING, OPEN, UNCERTAIN, COMPLETED, SEALED, SUPERSEDED})
+# G6: terminal, an alias's claims only: the record already held what the action asks for (``NoEffect``), so it
+# answered with nothing written and its write never started. It keeps the status it read (``no_change_status``) and
+# no other field of the record. No seal takes it, and an alias that asks again is answered the same.
+NO_CHANGE = "completed_no_change"
+STATES = frozenset({RUNNING, OPEN, UNCERTAIN, COMPLETED, SEALED, SUPERSEDED, NO_CHANGE})
 NOT_APPLIED_SCHEMA = "admin_action_not_applied/v1"
 NOT_APPLIED_REASON = "intent_refused"
 # Why a claim is sealed; its receipt repeats it (core.editor_commands holds the same list).
@@ -234,11 +239,14 @@ def witness_of(claim: Dict[str, Any]) -> Dict[str, Any]:
 
 class NoEffect(Exception):
     """Raised by ``prepare`` when the target already holds the desired state.
-    Nothing is applied and no audit row is written (unchanged behaviour)."""
+    Nothing is applied and no audit row is written (unchanged behaviour).
+    ``status``: the target's state as ``prepare`` read it; an alias's claim keeps it
+    (``NO_CHANGE``), so a replay says what the action found, not what holds now."""
 
-    def __init__(self, receipt: Dict[str, Any]):
+    def __init__(self, receipt: Dict[str, Any], *, status: Optional[str] = None):
         super().__init__("no effect")
         self.receipt = receipt
+        self.status = status
 
 
 class Superseded(Exception):
@@ -500,6 +508,9 @@ class Attempt:
         self.plan: Dict[str, Any] = dict(claim.get("plan") or {})
         self.evidence: Dict[str, Any] = dict(claim.get("evidence") or {})
         self.result: Optional[Dict[str, Any]] = claim.get("result")  # a re-derivation's saved result
+        # G6: an alias's claim that ended with nothing to change, and the status its read found.
+        self.no_change: bool = claim.get("state") == NO_CHANGE
+        self.no_change_status: Optional[str] = claim.get("no_change_status")
         self.begun = False
         self._renew: Optional[Callable[[], Awaitable[bool]]] = None
         # An alias names the action by its receipt id and already stamps
@@ -907,6 +918,8 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
             raise _unresolved(claim, key)
         if claim.get("state") == COMPLETED:
             return await _replay(ctx, claim)
+        if claim.get("state") == NO_CHANGE:
+            return await _replay_no_change(ctx, claim)
         claim = await _take(store, claim, key, now)
     attempt = Attempt(claim, key, same_input=True)
     prior_started = bool(claim.get("effect_started_at"))
@@ -944,6 +957,14 @@ async def run(db: Any, *, request: Optional[Request], user: Optional[Dict[str, A
             # its proof is absent: it may still land. Held, never a success.
             await _release(store, claim, UNCERTAIN)
             raise _unresolved(claim, key)
+        if bound is not None:
+            # G6: an alias's claim released OPEN with no marker would be sealed as refused; it ends in
+            # NO_CHANGE, under the lease. Fenced out (another holder moved it on): held, never a success.
+            if not await _cas(store, claim, {"state": NO_CHANGE, "lease": None, "lease_until": None,
+                                             "effect_started_at": None, "unresolved": None,
+                                             "no_change_status": done.status, "no_change_at": _iso(_now())}):
+                raise _in_progress(claim, key)
+            return {**done.receipt, "idempotency_key": key}
         await _release(store, claim, OPEN, no_effect=True)
         return {**done.receipt, "idempotency_key": key}
     except HTTPException:
@@ -1190,6 +1211,13 @@ async def _replay(ctx: Dict[str, Any], claim: Dict[str, Any]) -> Dict[str, Any]:
     return {**result, "audit_action_id": attempt.action_id, "audit_intent_recorded": True,
             "audit_outcome": claim.get("outcome"), "audit_outcome_recorded": recorded, "replayed": True,
             "idempotency_key": ctx["key"]}
+
+
+async def _replay_no_change(ctx: Dict[str, Any], claim: Dict[str, Any]) -> Dict[str, Any]:
+    """G6: an alias's action that found nothing to change, answered again read-only. The route's
+    ``receipt`` reads ``attempt.no_change`` and ``attempt.no_change_status``; nothing is written."""
+    attempt = Attempt(claim, ctx["key"], same_input=True)
+    return {**await ctx["receipt"](attempt), "replayed": True, "idempotency_key": ctx["key"]}
 
 
 async def _settle_siblings(ctx: Dict[str, Any], target: str, own_id: str) -> None:

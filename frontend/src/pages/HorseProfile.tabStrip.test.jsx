@@ -39,7 +39,7 @@ jest.mock("../components/LifeEventsPanel", () => stub("life-events"));
 
 const HORSE = { id: "h-1", name: "Bella", discipline: "Hunter", status: "active", breed: "TB", age: 9, color: "bay", height_hands: 16 };
 const BASE = ["Overview", "Care Ledger", "Timeline", "Feed", "Training", "Health", "Injuries", "Medications", "Wellness", "Billing", "Owner"];
-const MANAGER = [...BASE, "Identity", "Updates", "Leasee access", "Ledger access", "Relationships"];
+const MANAGER = [...BASE, "Identity", "Updates", "Leasee Access", "Ledger Access", "Relationships"];
 
 const mount = (address = "/horses/h-1") => render(
   <MemoryRouter initialEntries={[address]}>

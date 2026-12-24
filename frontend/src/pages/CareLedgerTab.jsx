@@ -27,7 +27,9 @@ import CareEditorStatus from "../components/CareEditorStatus";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { api, fmtDate, fmtDateTime } from "../lib/api";
-import { enqueue as enqueueWrite, subscribe as subscribeWriteQueue } from "../lib/writeQueue";
+import { enqueue as enqueueWrite, subscribe as subscribeWriteQueue, retired as queueRetired, SUBMISSION_RETIRED }
+  from "../lib/writeQueue";
+import { toast } from "sonner";
 import PendingWrites from "../components/PendingWrites";
 import SyncConflictsCard from "../components/SyncConflictsCard";
 import HorseDocumentsSection from "../components/HorseDocumentsSection";
@@ -673,7 +675,7 @@ export default function CareLedgerTab({ horseId }) {
       </SectionShell>
 
       {/* Service providers — staff and, under FD-2026-09-09-28, the owner see the same list */}
-      <SectionShell id="service_providers" title="Service providers"
+      <SectionShell id="service_providers" title="Service Providers"
                     canEdit={canEdit && !isOwner}
                     onEdit={() => openDrawer("provider_new")}>
         {Array.isArray(data.service_providers) && data.service_providers.length === 0 ? (
@@ -817,7 +819,7 @@ function ManagerPulse() {
     >
       <div className="flex items-center justify-between gap-3 mb-3">
         <div>
-          <div className="label-eyebrow">Manager pulse</div>
+          <div className="label-eyebrow">Manager Pulse</div>
           <div className="text-sm text-equine-inkMuted mt-1">
             Active care items by horse, sorted by severity and recency.
           </div>
@@ -1166,7 +1168,7 @@ function ProviderDrawer({ horseId, onClose, onSaved }) {
     } finally { setSaving(false); }
   };
   return (
-    <Drawer open={true} title="Add service provider" eyebrow="Providers · Care Ledger"
+    <Drawer open={true} title="Add Service Provider" eyebrow="Providers · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
       <Select label="Category" name="category" value={form.category} onChange={setField}
@@ -1316,7 +1318,7 @@ function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
   };
 
   return (
-    <Drawer open={true} title="Owner visibility policy"
+    <Drawer open={true} title="Owner Visibility Policy"
             eyebrow="Privacy · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
@@ -1421,7 +1423,7 @@ export function VisibilityTemplateDrawer({ onClose }) {
   };
 
   return (
-    <Drawer open={true} title="Barn visibility template"
+    <Drawer open={true} title="Barn Visibility Template"
             eyebrow="Privacy · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={saveTemplate}
             saving={saving || editor.disabled} error={error}
@@ -1528,7 +1530,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
       className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
     >
       <div className="flex items-center justify-between mb-3">
-        <div className="label-eyebrow">Daily checks</div>
+        <div className="label-eyebrow">Daily Checks</div>
         <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted" data-testid="owner-reads-section">
           The owner can read these
         </span>
@@ -1638,6 +1640,24 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
 // Drawer: create / amend a daily check.
 // On amend, only `status` / `notes` / `payload` go through.
 // ---------------------------------------------------------------------
+// The held check's words (#1700, the lead's word 7883259487), as #1888's held-save exit words its three answers.
+const heldCheckSentAlready = (button) => `This check was already sent or dismissed on this device, so ${button} `
+  + "can't send it again. Check whether it is on the ledger.";
+const HELD_CHECK_USE_EXIT = "Use Check Recorded Check to see whether this check is on the ledger.";
+const HELD_CHECK_ANSWERS = {
+  saved: "Saved: this check is on the ledger. Clearing the held check keeps it.",
+  not_saved: "Not saved: this check is not on the ledger. Clearing the held check discards it; you can record it "
+    + "again.",
+  not_confirmed: "Not confirmed: this check went to staff review as a possible duplicate, or its outcome isn't "
+    + "known. Check the ledger before recording it again. Clearing the held check leaves the ledger as it is.",
+};
+const HELD_CHECK_CLEARED = {
+  saved: "Held check cleared. The check stays on the ledger.",
+  not_saved: "Held check cleared. That check was not recorded; you can record it again.",
+  not_confirmed: "Held check cleared. Check the ledger before you record it again.",
+};
+const HELD_CHECK_UNANSWERED = "The held check could not be checked. Try again.";
+
 export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, onSaved }) {
   const { user } = useAuth();
   const isAmend = mode === "amend";
@@ -1648,7 +1668,8 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
   const [checkType] = useState(seedType);
   const [status,  setStatus]  = useState(seedStatus);
   const [notes,   setNotes]   = useState(seedNotes);
-  const [payload, setPayload] = useState(() => {
+  // The form's payload as it opens: an amendment's from the check it amends.
+  const seedPayload = () => {
     const seed = isAmend ? (check?.payload || {}) : {};
     return {
       hay_net:    seed.hay_net    || {},
@@ -1658,18 +1679,51 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
       bedding:    seed.bedding    || {},
       general:    seed.general    || {},
     };
-  });
+  };
+  const [payload, setPayload] = useState(seedPayload);
   const [saving, setSaving] = useState(false);
   const [error,  setError]  = useState(null);
   const [submissionId, setSubmissionId] = useState(null);
   const [submission, setSubmission] = useState(null);
-  const recovery = useProtectedDraft({ adapter: "care_daily_check", subjectId: horseId,
-    recordId: isAmend ? check?.id : null, sourceVersion: isAmend ? (check?.amended_at || "original") : `check_type:${seedType}`,
+  // The held check (#1700, the lead's word 7883259487): a restored command this device's queue already sent or
+  // dismissed can't be sent again, so the drawer asks the server what is known of it and clears it (#1888's exit).
+  const [sentAlready, setSentAlready] = useState(false);
+  const [heldAnswer, setHeldAnswer] = useState(null);
+  const [heldFailure, setHeldFailure] = useState(null);
+  const [heldWorking, setHeldWorking] = useState(false);
+  const [recoveryEpoch, setRecoveryEpoch] = useState(0);
+  const draftContext = { adapter: "care_daily_check", subject_id: horseId, record_id: isAmend ? check?.id : null,
+    source_version: isAmend ? (check?.amended_at || "original") : `check_type:${seedType}` };
+  const resetForm = () => {
+    setStatus(seedStatus); setNotes(seedNotes); setPayload(seedPayload());
+    setSubmission(null); setSubmissionId(null);
+  };
+  const recovery = useProtectedDraft({ adapter: draftContext.adapter, subjectId: horseId,
+    recordId: draftContext.record_id, sourceVersion: draftContext.source_version, resetToken: recoveryEpoch,
     value: { check_type: checkType, status, notes, payload, submission_id: submissionId, submission },
     onLock: () => { setNotes(""); setPayload({ hay_net: {}, hay_access: {}, water: {}, feed: {}, bedding: {}, general: {} }); onClose(); },
-    label: "Daily care check", onSubmit: () => save(),
-    onRestore: (draft) => { setStatus(draft.status || seedStatus); setNotes(draft.notes || ""); if (draft.payload) setPayload(draft.payload); setSubmissionId(draft.submission_id || null); setSubmission(draft.submission || null); },
-    onDiscard: () => { setStatus(seedStatus); setNotes(seedNotes); setPayload({ hay_net: {}, hay_access: {}, water: {}, feed: {}, bedding: {}, general: {} }); setSubmission(null); setSubmissionId(null); } });
+    label: "Daily care check", onSubmit: () => save(), canSubmit: !sentAlready,
+    onRestore: (draft) => {
+      setStatus(draft.status || seedStatus); setNotes(draft.notes || ""); if (draft.payload) setPayload(draft.payload);
+      setSubmissionId(draft.submission_id || null); setSubmission(draft.submission || null);
+      setSentAlready(Boolean(draft.submission?.id) && queueRetired(draft.submission.id));
+    },
+    onDiscard: resetForm });
+  const askHeld = async (clear) => {
+    setHeldWorking(true); setHeldFailure(null);
+    try {
+      const { data } = await api.post("/recovery-drafts/held-save", { ...draftContext, clear });
+      if (!HELD_CHECK_ANSWERS[data?.change] || typeof data?.cleared !== "boolean") throw new Error("unanswered");
+      if (!data.cleared) { setHeldAnswer(data.change); return; }
+      // Cleared on the server: the draft reopens empty, and so does the form.
+      setRecoveryEpoch((n) => n + 1); resetForm(); setSentAlready(false); setHeldAnswer(null); setError(null);
+      toast.success(HELD_CHECK_CLEARED[data.change]);
+      if (data.change === "saved") onSaved();
+    } catch (failure) {
+      const detail = failure?.response?.data?.detail;
+      setHeldFailure((typeof detail === "string" && detail) || detail?.message || HELD_CHECK_UNANSWERED);
+    } finally { setHeldWorking(false); }
+  };
 
   const setPL = (section, key, value) =>
     setPayload((p) => ({ ...p, [section]: { ...p[section], [key]: value } }));
@@ -1789,6 +1843,8 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
   // its client id, and a same-window duplicate is held for review rather
   // than written twice. A 4xx stays visible with its reason.
   const save = async () => {
+    // A command this device already sent or dismissed can't be sent again; the Held check region is the way on.
+    if (sentAlready) { setError(HELD_CHECK_USE_EXIT); return false; }
     setError(null); setSaving(true);
     try {
       let command = submission;
@@ -1812,6 +1868,7 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
       onSaved();
       return true;
     } catch (e) {
+      if (e?.code && e.code === SUBMISSION_RETIRED) setSentAlready(true);
       setError(e?.message || "Could not queue the daily check.");
       return false;
     } finally { setSaving(false); }
@@ -1826,7 +1883,31 @@ export function DailyCheckDrawer({ horseId, mode, initialType, check, onClose, o
       saveLabel={isAmend ? "Save amendment" : "Record check"}
     >
       <RecoveryStatus recovery={recovery} />
-      {submission && <p role="status">This check is awaiting a durable queue handoff. Retry uses the same recorded details.</p>}
+      {submission && !sentAlready && (
+        <p role="status">This check is awaiting a durable queue handoff. Retry uses the same recorded details.</p>
+      )}
+      {submission && sentAlready && (
+        <div role="region" aria-labelledby="daily-check-held-title" data-testid="daily-check-held"
+          className="rounded-lg border border-equine-hairline p-3 mb-3 text-sm">
+          <div id="daily-check-held-title" className="label-eyebrow mb-1">Held Check</div>
+          <p className="text-equine-ink">{heldCheckSentAlready(isAmend ? "Save amendment" : "Record check")}</p>
+          {/* Always there and empty until an answer, so a screen reader announces the answer written into it. */}
+          <p role="status" className={heldAnswer ? "text-equine-ink mt-2" : undefined}>
+            {heldAnswer ? HELD_CHECK_ANSWERS[heldAnswer] : ""}
+          </p>
+          {heldFailure && <p role="alert" className="text-equine-ink mt-2">{heldFailure}</p>}
+          <div className="flex gap-2 mt-2">
+            <button type="button" className="btn-secondary" disabled={heldWorking} onClick={() => askHeld(false)}>
+              Check Recorded Check
+            </button>
+            {heldAnswer && (
+              <button type="button" className="btn-secondary" disabled={heldWorking} onClick={() => askHeld(true)}>
+                Clear Held Check
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <fieldset disabled={saving || Boolean(submission)}>
       <Select label="Status" name="status" value={status} onChange={(_, v) => setStatus(v)}
               options={["ok", "needs_attention", "missed", "not_applicable"]}
@@ -2190,7 +2271,7 @@ function OwnerRequestsSection({ horseId }) {
       className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
     >
       <div className="flex items-center justify-between mb-3">
-        <div className="label-eyebrow">Owner requests</div>
+        <div className="label-eyebrow">Owner Requests</div>
         <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted">
           Manager + admin
         </span>
@@ -2274,7 +2355,7 @@ export function CareOwnerRequestsSection({ horseId }) {
   return (
     <section data-testid="horse-ledger-section-care_owner_requests" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-        <div className="label-eyebrow">Owner care requests</div>
+        <div className="label-eyebrow">Owner Care Requests</div>
         <span className="text-sm uppercase tracking-[0.06em] text-equine-inkMuted">Barn management + the horse's trainer</span>
       </div>
       {list.state === "failed" ? (

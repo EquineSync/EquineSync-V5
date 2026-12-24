@@ -82,7 +82,7 @@ test("on (the list answers 200): Request a change shows, the two overlapping old
   // Two labelled lists: the old one still lists what was sent with Ask the barn.
   expect(screen.getByText("Old ask-the-barn question")).toBeInTheDocument();
   expect(await within(screen.getByTestId("owner-recent-requests")).findByRole("heading", { name: "Sent with Ask the barn" })).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Change requests" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Change Requests" })).toBeInTheDocument();
   fireEvent.click(screen.getByTestId("owner-request-ask-button"));
   await screen.findByTestId("owner-request-drawer");
   expect(typeOptions()).toEqual(["question", "other"]);
@@ -354,12 +354,12 @@ test("a catalogue service shows at its listed price and a custom one as not quot
     price: { state: "not_quoted", note: "Not quoted. The barn replies with any price." } });
   serve(on([offered, custom]));
   render(page()); await settled();
-  expect(await screen.findByTestId("care-request-price-cor_1")).toHaveTextContent("Listed price: $85. The barn's listed price, not a quote or a charge.");
+  expect(await screen.findByTestId("care-request-price-cor_1")).toHaveTextContent("Listed price: $85.00. The barn's listed price, not a quote or a charge.");
   expect(screen.getByTestId("care-request-price-cor_custom")).toHaveTextContent("Not quoted.");
   expect(screen.getByTestId("care-request-price-cor_custom")).not.toHaveTextContent("$");
   fireEvent.change(await openForm(), { target: { value: "Before the show" } });
   fireEvent.click(screen.getByRole("radio", { name: "A service" }));
-  expect(screen.getByRole("option", { name: "Body clip, listed price $85" })).toBeInTheDocument();
+  expect(screen.getByRole("option", { name: "Body clip, listed price $85.00" })).toBeInTheDocument();
   fireEvent.change(screen.getByRole("combobox", { name: "Service" }), { target: { value: "svc-clip" } });
   api.post.mockResolvedValueOnce({ data: { replayed: false, request: offered } });
   fireEvent.click(screen.getByRole("button", { name: "Send request" }));

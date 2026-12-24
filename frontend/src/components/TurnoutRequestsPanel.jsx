@@ -135,7 +135,7 @@ export default function TurnoutRequestsPanel({ horseId }) {
   return (
     <Card className="mb-6" data-testid="turnout-requests-panel">
       <div className="flex items-start justify-between gap-3 mb-3">
-        <h3 className="font-display text-2xl text-equine-ivory">Turnout changes</h3>
+        <h3 className="font-display text-2xl text-equine-ivory">Turnout Changes</h3>
         {ROLE_GROUPS.turnoutRequests.includes(user?.role) &&
           <Link to="/turnout-requests" className="text-equine-deepIce text-sm" data-testid="turnout-requests-inbox-link">All turnout requests</Link>}
       </div>

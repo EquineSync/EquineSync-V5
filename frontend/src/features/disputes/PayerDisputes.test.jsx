@@ -224,6 +224,93 @@ test("Save as draft sends draft: true and says only the author sees it", async (
   expect(screen.getByTestId("payer-dispute-dsp-draft")).toHaveTextContent("Draft, not sent");
 });
 
+// What came of a raise is said only while it is so (as on a visit, VisitComplaints.test.jsx).
+test("a draft saved here is not still said to be the reader's alone once it is sent from Disputes below", async () => {
+  api.post.mockResolvedValueOnce({ data: caseRow({ id: "dsp-draft", status: "draft", protective_hold: false }) });
+  await openIntake();
+  fireEvent.click(id("kind-contractual_dispute"));
+  summary("Board was agreed at $500");
+  fireEvent.click(id("draft"));
+  expect(await screen.findByTestId("owner-provider-invoice-dispute-done-pinv-1")).toHaveTextContent("Saved as a draft. Only you see it");
+  fireEvent.click(screen.getByTestId("payer-dispute-toggle-dsp-draft"));
+  api.post.mockResolvedValueOnce({ data: caseRow({ id: "dsp-draft", status: "submitted", version: 3, protective_hold: false }) });
+  fireEvent.click(screen.getByTestId("dispute-submit-dsp-draft"));
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/disputes/dsp-draft/submit", undefined, mockConfig));
+  expect(await screen.findByTestId("dispute-notice-dsp-draft")).toHaveTextContent("Sent. The provider sees it when they open their disputes.");
+  expect(screen.queryByTestId("owner-provider-invoice-dispute-done-pinv-1")).toBeNull();
+});
+
+test("a dispute sent here and then withdrawn below is not still said to be with the provider", async () => {
+  api.post.mockResolvedValueOnce({ data: SENT("service_complaint") });
+  await openIntake();
+  fireEvent.click(id("kind-service_complaint"));
+  summary("The farrier left early");
+  fireEvent.click(id("send"));
+  expect(await screen.findByTestId("owner-provider-invoice-dispute-done-pinv-1")).toHaveTextContent("Sent.");
+  fireEvent.click(screen.getByTestId("payer-dispute-toggle-dsp-new"));
+  fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-new"));
+  api.post.mockResolvedValueOnce({ data: caseRow({ id: "dsp-new", kind: "service_complaint", status: "withdrawn", version: 3,
+    closed_at: "2026-12-03T10:00:00Z", protective_hold: false }) });
+  fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-new-confirm"));
+  await waitFor(() => expect(screen.getByTestId("payer-dispute-dsp-new")).toHaveTextContent("Withdrawn"));
+  expect(screen.queryByTestId("owner-provider-invoice-dispute-done-pinv-1")).toBeNull();
+});
+
+test("a dispute sent here is still said to be with the provider once evidence is added below: a newer version, still sent", async () => {
+  api.post.mockResolvedValueOnce({ data: SENT("service_complaint") });
+  await openIntake();
+  fireEvent.click(id("kind-service_complaint"));
+  summary("The farrier left early");
+  fireEvent.click(id("send"));
+  expect(await screen.findByTestId("owner-provider-invoice-dispute-done-pinv-1")).toHaveTextContent("Sent.");
+  fireEvent.click(screen.getByTestId("payer-dispute-toggle-dsp-new"));
+  fireEvent.click(screen.getByTestId("dispute-evidence-open-dsp-new"));
+  fireEvent.change(screen.getByTestId("dispute-evidence-dsp-new-note"), { target: { value: "Photo of the gate" } });
+  api.post.mockResolvedValueOnce({ data: caseRow({ id: "dsp-new", kind: "service_complaint", status: "submitted", version: 3 }) });
+  fireEvent.click(screen.getByTestId("dispute-evidence-dsp-new-send"));
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/disputes/dsp-new/evidence",
+    { note: "Photo of the gate", links: [], request_id: expect.any(String) }, mockConfig));
+  await waitFor(() => expect(screen.getByTestId("dispute-evidence-open-dsp-new")).toBeInTheDocument());
+  await act(async () => {});
+  expect(screen.getByTestId("owner-provider-invoice-dispute-done-pinv-1")).toHaveTextContent("Sent. The provider sees it when they open their disputes.");
+});
+
+test("a draft whose answer was lost, withdrawn below, is not said to be sent when the form is sent again", async () => {
+  await openIntake();
+  fireEvent.click(id("kind-service_complaint"));
+  summary("The farrier left early");
+  const draft = caseRow({ id: "dsp-new", kind: "service_complaint", status: "draft", lines: [], disputed_amount: 0, protective_hold: false });
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  disputesAnswer = () => Promise.resolve({ data: { items: [draft], kinds: KINDS } });
+  fireEvent.click(id("draft"));
+  fireEvent.click(await screen.findByTestId("payer-dispute-toggle-dsp-new"));
+  const gone = { ...draft, status: "withdrawn", version: 3, closed_at: "2026-12-03T10:00:00Z" };
+  fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-new"));
+  api.post.mockResolvedValueOnce({ data: gone });
+  fireEvent.click(screen.getByTestId("dispute-withdraw-dsp-new-confirm"));
+  await waitFor(() => expect(screen.getByTestId("payer-dispute-dsp-new")).toHaveTextContent("Withdrawn"));
+  // the server answers the same attempt with the case it made, as it stands now (core _replay_if_party)
+  api.post.mockResolvedValueOnce({ data: gone });
+  await waitFor(() => expect(id("send")).toBeEnabled());
+  fireEvent.click(id("send"));
+  const said = await screen.findByTestId("owner-provider-invoice-dispute-done-pinv-1");
+  expect(said).toHaveTextContent("This dispute was already withdrawn, so nothing changed. Raise another if you still need to.");
+  expect(said).not.toHaveTextContent("The provider sees it");
+});
+
+test("Remove on a linked record leaves focus in the form: on the row before it, then on Link a record", async () => {
+  await openIntake();
+  fireEvent.click(id("kind-unauthorized_payment_report"));
+  press(screen.getByTestId("dispute-intake-links-pinv-1-add"));
+  press(screen.getByTestId("dispute-intake-links-pinv-1-add"));
+  const removes = () => within(screen.getByTestId("dispute-intake-links-pinv-1")).getAllByRole("button", { name: "Remove" });
+  press(removes()[1]);
+  expect(screen.getByTestId("dispute-intake-links-pinv-1-type-0")).toHaveFocus();
+  press(removes()[0]);
+  expect(screen.queryByTestId("dispute-intake-links-pinv-1-type-0")).toBeNull();
+  expect(screen.getByTestId("dispute-intake-links-pinv-1-add")).toHaveFocus();
+});
+
 test("operation_id: the same attempt keeps its key across retries; a changed form gets a new one", async () => {
   api.post.mockRejectedValueOnce(new Error("Network Error")).mockRejectedValueOnce(new Error("Network Error"))
     .mockRejectedValueOnce(new Error("Network Error"));
@@ -275,7 +362,7 @@ test.each([
   [refused(403, "Someone else pays this invoice; they raise a dispute about it."), "Someone else pays this invoice; they raise a dispute about it."],
   [refused(409, "This invoice was voided; nothing on it is owed."), "This invoice was voided; nothing on it is owed."],
   [refused(422, "This invoice has no other party to answer a dispute."), "This invoice has no other party to answer a dispute."],
-  [refused(403, "A minor's dispute is raised by a guardian, which is not built yet."), "A minor's dispute is raised by a guardian, which is not built yet."],
+  [refused(403, "A dispute can't be raised from an account for someone under 18. Ask your guardian or the barn."), "A dispute can't be raised from an account for someone under 18. Ask your guardian or the barn."],
   [refused(422, [{ type: "string_too_long", loc: ["body", "summary"], msg: "String should have at most 2000 characters", input: "x", ctx: { max_length: 2000 } }]),
     "summary: String should have at most 2000 characters"],
   [refused(402, { code: "payment_required", message: "Add a payment method to start using EquineSync." }), "Add a payment method to start using EquineSync."],

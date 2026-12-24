@@ -109,8 +109,8 @@ function NewEventForm({ templates, onCreated }) {
   };
 
   return (
-    <form onSubmit={submit} className="space-y-2 border rounded p-3" aria-label="New event">
-      <h3 className="font-semibold">New event</h3>
+    <form onSubmit={submit} className="space-y-2 border rounded p-3" aria-label="New Event">
+      <h3 className="font-semibold">New Event</h3>
       <label className="block">Title<input value={form.title} onChange={set("title")} maxLength={200} required /></label>
       <label className="block">Start from
         <select value={form.template} onChange={set("template")}>
@@ -166,7 +166,7 @@ export function TrainingEventsList() {
 
   return (
     <div className="space-y-4">
-      <FeatureHomeTitle title="Training events" />
+      <FeatureHomeTitle title="Training Events" />
       {!available ? <Unavailable available={available} /> : (
         <>
           {staff && <NewEventForm templates={templates} onCreated={(event) => navigate(`${HOME}/${event.id}`)} />}
@@ -252,8 +252,8 @@ function RequestEntryForm({ event, onChanged, reload, userId }) {
     finally { setBusy(false); }
   };
   return (
-    <form onSubmit={submit} aria-label="Ask to enter" className="space-y-2 border rounded p-3">
-      <h3 className="font-semibold">Ask to enter</h3>
+    <form onSubmit={submit} aria-label="Ask to Enter" className="space-y-2 border rounded p-3">
+      <h3 className="font-semibold">Ask to Enter</h3>
       <p className="text-sm">A request holds no place. A rider under 18 needs their guardian's approval, and the trainer decides.</p>
       <label className="block">Rider<select value={form.rider_id} onChange={set("rider_id")} required>
         <option value="">Choose a rider</option>{riders.map((r) => <option key={r.id} value={r.id}>{r.full_name || r.name}</option>)}
@@ -322,7 +322,7 @@ function AddEntryForm({ event, onChanged, reload }) {
   };
   return (
     <form onSubmit={submit} aria-label="Add entry" className="space-y-2 border rounded p-3">
-      <h3 className="font-semibold">Add a rider</h3>
+      <h3 className="font-semibold">Add a Rider</h3>
       <label className="block">Rider<select value={form.rider_id} onChange={set("rider_id")} required>
         <option value="">Choose a rider</option>{riders.map((r) => <option key={r.id} value={r.id}>{r.full_name || r.name}</option>)}
       </select></label>
@@ -406,7 +406,7 @@ function EventDetailWorkspace({ barn }) {
   if (!available) return <Unavailable available={available} />;
   return (
     <div className="space-y-4">
-      <Link to={HOME}><ArrowLeft size={16} /> Training events</Link>
+      <Link to={HOME}><ArrowLeft size={16} /> Training Events</Link>
       {!event && loadState === "loading" && <p role="status" data-testid="event-loading">Loading…</p>}
       {!event && loadState === "missing" && <p role="alert" data-testid="event-unavailable">This event is not available. It may have been removed, or you may not have access to it.</p>}
       {error && <p role="alert">{error}</p>}
@@ -451,7 +451,7 @@ function EventDetailWorkspace({ barn }) {
           ) : (
             <>
               {event.status === "open" && (event.divisions || []).length > 0 && <RequestEntryForm event={event} onChanged={changed} reload={load} userId={user?.id} />}
-              <h3 className="font-semibold">Your entries</h3>
+              <h3 className="font-semibold">Your Entries</h3>
               {(event.my_entries || []).length === 0 ? <p>None of your riders are on this event.</p> : (
                 <ul>{event.my_entries.map((entry) => (
                   <MyEntryRow key={`${entry.id}:${entry.version}`} event={event} entry={entry} canReview={GUARDIAN_ROLES.includes(user?.role)}
@@ -460,7 +460,7 @@ function EventDetailWorkspace({ barn }) {
               )}
               <ReadinessPanel event={event} staff={false} onChanged={load} />
               {event.roster ? (
-                <><h3 className="font-semibold">Entered riders</h3>
+                <><h3 className="font-semibold">Entered Riders</h3>
                   <ul>{event.roster.map((row, i) => <li key={i}>{row.rider_name}{row.horse_name ? ` on ${row.horse_name}` : ""}</li>)}</ul></>
               ) : <p className="text-sm">The trainer has not released the names of other riders.</p>}
             </>

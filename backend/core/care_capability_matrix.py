@@ -265,7 +265,7 @@ ACTIONS: Tuple[Action, ...] = (
     Action("staff_need_help", "FF-09", ("FF-09-R006",),
            "Ask for help with a care task, or record a direct contact", HELD,
            reason="Off here. Record the exception on the task and contact your manager directly. Where it is "
-                  "on, each barn still keeps Need help off until a barn manager turns it on.",
+                  "on, each barn still keeps Need Help off until a barn manager turns it on.",
            prerequisites=("environment_switch",), switch="core.care_help",
            switched_routes=_r("GET /api/care-help/settings", "PUT /api/care-help/settings",
                               "POST /api/care-help/requests", "GET /api/care-help/requests",
@@ -278,7 +278,7 @@ ACTIONS: Tuple[Action, ...] = (
                               "only; close: the person who asked, the person who took it, or "
                               "barn_scope.is_barn_management; providers refused",
            switched_writers=("care_help_settings", "care_help_requests", "care_direct_contacts", "notifications"),
-           on_note="Each barn keeps Need help off until a barn manager turns it on and names its recipients. "
+           on_note="Each barn keeps Need Help off until a barn manager turns it on and names its recipients. "
                    "Delivery attempts, acknowledgment, responsibility and closure are kept as separate facts "
                    "(FF-41-R003); an urgent request nobody has taken lists who to call."),
     Action("legacy_detailed_checklists", "FF-09", ("FF-09-R011",),
@@ -417,7 +417,7 @@ ACTIONS: Tuple[Action, ...] = (
                    "version accepted; it never changes the document's status, and decline and revoke work as before. "
                    "Accepting means the document was received and its dates are recorded, not a clinical conclusion. "
                    "Documents uploaded before the switch read \"not reviewed\" and are not queued."),
-    Action("emergency_authorization", "FF-10", ("FF-10-R008",), "Save the owner's emergency vet authorization",
+    Action("emergency_authorization", "FF-10", ("FF-10-R008",), "Save the owner's Authorization Record",
            CURRENT,
            _r("POST /api/editor-commands/care_editor_emergency/save"),
            "safeguarding: the horse's owner only", ("horses",)),

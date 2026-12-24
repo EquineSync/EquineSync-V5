@@ -2,12 +2,15 @@
 // The words shown are the server's (POST /emergency-care-clause/preview), so what is saved is what was read. Every
 // blank must be answered before anything is saved; nothing is chosen for them. A save that changes a blank is a new
 // version, which every client is asked to approve again. Who has approved the current version is listed below it.
+// A save names the version the page was opened on; one refused because another was saved since, or because the person
+// now works in another barn, saves nothing until the page loads the clause again. The answers can't change while a
+// save is on its way, and a preview that failed can be asked for again.
 import React, { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Card, PageHeader } from "../components/Primitives";
 import {
-  APPROVER_CHOICES, CLAUSE_CHOICES, SAVE_UNCONFIRMED, blanksFrom, formFrom, noAnswer, notHere, previewClause, readMine, refusalOf,
-  sameBlanks, saveClause,
+  APPROVER_CHOICES, SAVE_UNCONFIRMED, basedOnOf, blanksFrom, choicesFor, formFrom, noAnswer, notHere, previewClause, readMine,
+  refusalOf, sameBlanks, saveClause, savedElsewhere,
 } from "../lib/emergencyCareClause";
 import { fmtDate } from "../lib/api";
 
@@ -30,14 +33,20 @@ export default function EmergencyCareClause() {
   const [preview, setPreview] = useState(null);
   const [previewError, setPreviewError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [previewTry, setPreviewTry] = useState(0);
+  const [stale, setStale] = useState(null);         // a save refused as made from what is no longer current: {code, message}
 
   const load = () => readMine()
-    .then((data) => { setMine(data); setForm(formFrom(data?.current?.blanks)); setState("ready"); })
+    .then((data) => { setMine(data); setForm(formFrom(data?.current?.blanks)); setStale(null); setState("ready"); })
     .catch((err) => setState(notHere(err) ? "unavailable" : "failed"));
   useEffect(() => { load(); }, []);
 
   const party = mine?.party;
-  const blanks = useMemo(() => (party ? blanksFrom(form, party) : null), [form, party]);
+  // #1588: paragraph 3's choice, while owners can list approved and excluded vets. A version saved with it stands when
+  // the lists are switched off; saving a new one then leaves it out, and the page says so.
+  const excludeOffered = mine?.exclude_choice_offered === true;
+  const excludeDropped = !excludeOffered && mine?.current?.blanks?.exclude_listed_providers === true;
+  const blanks = useMemo(() => (party ? blanksFrom(form, party, excludeOffered) : null), [form, party, excludeOffered]);
   // The same blanks on the same wording: nothing to save. New approved wording makes a new version from the same blanks.
   const unchanged = Boolean(mine?.current) && sameBlanks(blanks, mine.current.blanks)
     && mine.current.template_version === mine.template_version;
@@ -51,17 +60,18 @@ export default function EmergencyCareClause() {
         .catch((err) => { if (live) setPreviewError(refusalOf(err, "The clause could not be shown. Check your connection and try again.")); });
     }, PREVIEW_WAIT_MS);
     return () => { live = false; clearTimeout(wait); };
-  }, [blanks]);
+  }, [blanks, previewTry]);
 
   const save = async () => {
-    if (!blanks || unchanged || saving) return;
+    if (!blanks || unchanged || saving || stale) return;
     setSaving(true);
     try {
-      const data = await saveClause(blanks);
+      const data = await saveClause(blanks, basedOnOf(mine));
       setMine(data); setForm(formFrom(data?.current?.blanks));
       toast.success(`Saved as version ${data?.current?.version}. Your clients are asked to approve it.`);
     } catch (err) {
-      toast.error(noAnswer(err) ? SAVE_UNCONFIRMED : refusalOf(err, "The clause was not saved."));
+      if (savedElsewhere(err)) setStale({ code: err.response.data.detail.code, message: refusalOf(err, "The clause was not saved.") });
+      else toast.error(noAnswer(err) ? SAVE_UNCONFIRMED : refusalOf(err, "The clause was not saved."));
     } finally {
       setSaving(false);
     }
@@ -71,7 +81,7 @@ export default function EmergencyCareClause() {
   const toggleApprover = (key) => setForm((f) => ({ ...f, default_approvers: f.default_approvers.includes(key)
     ? f.default_approvers.filter((k) => k !== key) : [...f.default_approvers, key] }));
 
-  const header = <PageHeader eyebrow="Agreements" title="Emergency care clause"
+  const header = <PageHeader eyebrow="Agreements" title="Emergency Care Clause"
     subtitle="The emergency veterinary care clause your clients approve. Fill in every blank; your clients see the finished words." />;
   if (state === "loading") return <div className="max-w-4xl mx-auto">{header}<p className="text-equine-inkMuted">Loading…</p></div>;
   if (state === "unavailable") return (
@@ -99,14 +109,29 @@ export default function EmergencyCareClause() {
             <p className="text-[15px] text-equine-inkMuted" data-testid="emergency-care-clause-approvals-none">No client has approved this version yet.</p>
           ) : (
             <ul className="text-[15px] text-equine-ivory space-y-0.5" data-testid="emergency-care-clause-approvals">
-              {mine.approvals.map((a) => <li key={a.user_id}>{a.user_name || "A client"} approved it {fmtDate(a.approved_at)}</li>)}
+              {mine.approvals.map((a) => (
+                <li key={a.user_id}>
+                  {a.on_behalf ? `${a.approved_by_name || "A guardian"} approved it for ${a.user_name || "their child"}`
+                    : `${a.user_name || "A client"} approved it`} {fmtDate(a.approved_at)}
+                </li>
+              ))}
             </ul>
           )}
         </Card>
       )}
 
+      {stale && (
+        <Card className="mb-6" data-testid="emergency-care-clause-stale">
+          <p role="alert" className="text-[15px] text-equine-clay">{stale.message}</p>
+          <button type="button" className="btn-secondary text-sm !py-2 !px-3 mt-3" onClick={load}>
+            {stale.code === "clause_party_changed" ? "Reload" : "Load the current version"}
+          </button>
+        </Card>
+      )}
+
       <Card className="mb-6">
-        <h3 className="font-display text-2xl text-equine-ivory mb-3">The blanks</h3>
+        <fieldset disabled={saving} className="min-w-0">
+        <h3 className="font-display text-2xl text-equine-ivory mb-3">The Blanks</h3>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <label className="block">
             <div className="label-eyebrow mb-1.5">Default approval limit (USD), paragraph 1</div>
@@ -134,7 +159,7 @@ export default function EmergencyCareClause() {
           </fieldset>
         )}
         <div className="mt-4 space-y-3">
-          {CLAUSE_CHOICES.map((c) => (
+          {choicesFor(excludeOffered).map((c) => (
             <fieldset key={c.key} data-testid={`clause-choice-${c.key}`}>
               <legend className="text-[15px] text-equine-ivory">{c.label} <span className="text-equine-inkMuted text-sm">({c.where})</span></legend>
               <div className="flex gap-4 mt-1">
@@ -148,14 +173,25 @@ export default function EmergencyCareClause() {
             </fieldset>
           ))}
         </div>
+        {excludeDropped && (
+          <p className="text-sm text-equine-inkMuted mt-3" data-testid="emergency-care-clause-exclude-dropped">
+            Your current version says another vet may be called only if not listed as excluded. Saving a new version leaves
+            that out, because owners can't list approved and excluded vets right now.
+          </p>
+        )}
+        </fieldset>
       </Card>
 
       <Card className="mb-6" data-testid="emergency-care-clause-preview-card">
-        <h3 className="font-display text-2xl text-equine-ivory mb-3">What your clients will read</h3>
+        <h3 className="font-display text-2xl text-equine-ivory mb-3">What Clients Read</h3>
         {!blanks ? (
           <p className="text-[15px] text-equine-inkMuted" data-testid="emergency-care-clause-incomplete">Answer every blank to see the finished clause.</p>
         ) : previewError ? (
-          <p role="alert" className="text-[15px] text-equine-clay" data-testid="emergency-care-clause-preview-error">{previewError}</p>
+          <div>
+            <p role="alert" className="text-[15px] text-equine-clay" data-testid="emergency-care-clause-preview-error">{previewError}</p>
+            <button type="button" className="btn-secondary text-sm !py-2 !px-3 mt-3" onClick={() => setPreviewTry((n) => n + 1)}
+              data-testid="emergency-care-clause-preview-retry">Try again</button>
+          </div>
         ) : preview ? (
           <Paragraphs title={preview.title} paragraphs={preview.paragraphs} testid="emergency-care-clause-preview" />
         ) : (
@@ -163,7 +199,7 @@ export default function EmergencyCareClause() {
         )}
         <div className="flex justify-end mt-4">
           <button type="button" className="btn-primary disabled:opacity-50" onClick={save}
-            disabled={!blanks || !preview || unchanged || saving} data-testid="emergency-care-clause-save">
+            disabled={!blanks || !preview || unchanged || saving || Boolean(stale)} data-testid="emergency-care-clause-save">
             {saving ? "Saving…" : unchanged ? "Saved" : current ? "Save as a new version" : "Save"}
           </button>
         </div>

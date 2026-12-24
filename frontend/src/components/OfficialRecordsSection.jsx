@@ -55,7 +55,7 @@ export default function OfficialRecordsSection({ refreshKey }) {
 
   return (
     <div className="mt-10" data-testid="ai-official-records">
-      <div className="label-eyebrow mb-3">Official records · saved after human review</div>
+      <div className="label-eyebrow mb-3">Official Records</div>
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {LANES.map(({ lane, title, icon: Icon, empty }) => {
           const rows = byLane[lane] || [];

@@ -108,7 +108,7 @@ function HeldTellExit({ editor, onEnded, planOnly = false }) {
   };
   return (
     <div role="region" aria-labelledby={titleId} className="rounded-lg border border-equine-hairline p-3 mb-3 text-sm" data-testid="care-plan-held-save">
-      <div id={titleId} className="label-eyebrow mb-1">Held save: tells the owner</div>
+      <div id={titleId} className="label-eyebrow mb-1">Held Save</div>
       <p className="text-equine-ink">{planOnly
         ? "The care plan holds a save of yours that tells the owner, and you can no longer tell the owner. Check whether your change was saved, then clear the held save. The plan changes you may make are under Edit on the Care Ledger."
         : "This form holds a save that tells the owner, and you can no longer tell the owner, so the form can't open with it. Check whether your change was saved, then clear the held save to record a plain change."}</p>
@@ -279,7 +279,7 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, planOnl
     : null;
   return (
     <Card id="care-plan-changes" className={className} data-testid="care-plan-changes">
-      <div className="label-eyebrow mb-1">Care plan</div>
+      <div className="label-eyebrow mb-1">Care Plan</div>
       <h3 ref={headingRef} tabIndex={-1} data-testid="care-plan-changes-heading" className="font-display text-2xl text-equine-ivory flex items-center gap-2 focus:outline-none"><ClipboardList className="w-5 h-5 text-equine-lilac" /> Care-plan changes</h3>
       <p className="text-sm text-equine-inkMuted mt-1 mb-3">{ownerView ? "Changes the barn made to this horse's routine, with the reason and the date they took effect." : "A change with its reason and effective date; what it replaced stays on the record, and the owner can be told."}</p>
       <CareEditorStatus editor={editor} />

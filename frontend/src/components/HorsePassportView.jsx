@@ -9,6 +9,9 @@ import { Card, StatusPill } from "./Primitives";
 // FF-06-R009: a read that failed says so and can be tried again, so a failure
 // never reads as "no passport". onShown(bool) tells the page whether there is
 // a passport section on screen, so a link to it is never offered for nothing.
+// A change of `reread` reads again in place: the passport on screen stays until
+// the new answer, so the section, its link and a #passport landing hold. A new
+// horse, purpose or Try again starts empty.
 const REFUSED = new Set([403, 404, 422]);
 
 const LABELS = {
@@ -21,21 +24,27 @@ const LIFE_LABEL = { alive: "Alive", retired: "Retired", missing: "Missing", dec
 const usable = (data) => Boolean(data?.fields && typeof data.fields === "object" && !Array.isArray(data.fields));
 const show = (value) => (Array.isArray(value) ? value.join(", ") : typeof value === "object" ? JSON.stringify(value) : String(value));
 
-export default function HorsePassportView({ horseId, purpose = "owner_view", onShown }) {
+export default function HorsePassportView({ horseId, purpose = "owner_view", onShown, reread = 0 }) {
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const shown = useRef(onShown);
   shown.current = onShown;
+  const readFor = useRef(null);
   useEffect(() => {
     let active = true;
-    setData(null);
-    setFailed(false);
-    shown.current?.(false);   // nothing is on screen until this read answers
+    const subject = `${horseId}\n${purpose}\n${attempt}`;
+    if (readFor.current !== subject) {
+      readFor.current = subject;
+      setData(null);
+      setFailed(false);
+      shown.current?.(false);   // nothing is on screen until this read answers
+    }
     api.get(`/horses/${horseId}/passport`, { params: { purpose } })
       .then((r) => {
         if (!active) return;
         setData(r.data);
+        setFailed(false);   // a re-read in place may follow a failed read
         shown.current?.(usable(r.data));
       })
       .catch((err) => {
@@ -46,7 +55,7 @@ export default function HorsePassportView({ horseId, purpose = "owner_view", onS
         shown.current?.(!refused);
       });
     return () => { active = false; };
-  }, [horseId, purpose, attempt]);
+  }, [horseId, purpose, attempt, reread]);
   if (failed) return (
     <Card hover={false} data-testid="horse-passport-failed">
       <div className="label-eyebrow mb-2">Passport</div>

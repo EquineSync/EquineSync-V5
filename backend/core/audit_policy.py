@@ -193,6 +193,9 @@ _CRITICAL = {
     ("POST", "/api/admin/billing/free-periods"),
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end-date"),
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end"),
+    # an account set up with a free period, and its set-password link sent again (free-period slice 2)
+    ("POST", "/api/admin/billing/free-periods/set-up"),
+    ("POST", "/api/admin/billing/free-periods/{subscription_id}/set-up-link"),
 }
 _P01E_FAIL_CLOSED_ACTIONS = frozenset(_MONEY | _MESSAGING | _CRITICAL)
 _P01E_ACTION_CLASS = {**{p: "money" for p in _MONEY}, **{p: "messaging" for p in _MESSAGING},
@@ -220,6 +223,19 @@ _D08A_ACTION_SUBTYPE = {
     ("POST", "/api/editor-commands/admin_support_editor/status"): "administrative_mutation",
     ("POST", "/api/editor-commands/admin_support_editor/assign"): "administrative_mutation",
     ("POST", "/api/editor-commands/admin_support_editor/notes"): "administrative_mutation",
+    # G5: the facility edit and re-enable and their editor commands, which run the same handlers.
+    # The disable and its command were already critical actions (above) and keep that class.
+    ("PATCH", "/api/admin/portal/facilities/{barn_id}"): "administrative_mutation",
+    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"): "access_change",
+    ("POST", "/api/editor-commands/admin_facility_editor/edit"): "administrative_mutation",
+    ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"): "access_change",
+    # G6: the reactivate and its editor command, which runs the same handler. The suspend and its
+    # command were already critical actions (above) and keep that class.
+    ("POST", "/api/admin/portal/users/{user_id}/reactivate"): "access_change",
+    ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"): "access_change",
+    # G7: the private-recovery key rewrap, an apply run only (a dry run changes nothing and writes no
+    # intent). Its class is the approved table's (docs/admin_portal/APG-01_PERMISSION_MATRIX_D02_D05.csv:123).
+    ("POST", "/api/admin/retention/recovery/rewrap"): "cryptographic_custody",
 }
 FAIL_CLOSED_ACTIONS = _P01E_FAIL_CLOSED_ACTIONS | frozenset(_D08A_ACTION_SUBTYPE)
 ACTION_CLASS = {**_P01E_ACTION_CLASS, **_D08A_ACTION_SUBTYPE}
@@ -248,9 +264,6 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/portal/users/{user_id}/approve"),
     ("POST", "/api/admin/portal/users/{user_id}/reject"),
     ("POST", "/api/admin/portal/users/{user_id}/request-info"),
-    ("POST", "/api/admin/portal/users/{user_id}/reactivate"),
-    ("PATCH", "/api/admin/portal/facilities/{barn_id}"),
-    ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"),
     # outside the portal: reads F-06-5 names, and mutations that are neither money, messaging nor critical
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
     # FF-33-R001: barn invoices (PR 1, FINANCE_FEATURES=checkout_lookup) and provider invoices (PR 3, its own switch,
@@ -274,19 +287,13 @@ UNRESOLVED = frozenset({
     ("POST", "/api/admin/billing/provider-invoices/{invoice_id}/checkout-release"),
     ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit
     # (A free period's two reads are G1e fail-closed reads, above, as the subscription reads beside them are.)
-    # added by #406 (merged 15 Oct, outside P01-E): private-recovery key rewrap (its inventory
-    # read is a fail-closed read now, G1c); rewrap is a critical-action candidate for the Founder to classify
-    ("POST", "/api/admin/retention/recovery/rewrap"),
     # #406 editor-command adapters on the portal router (R-420-04). The four source
     # reads (G1b) and the 11 receipts (G1d) are fail-closed reads now, above; the
     # command aliases below call the same portal handlers, which are themselves
     # unresolved (not money, messaging or critical).
-    ("POST", "/api/editor-commands/admin_facility_editor/edit"),
-    ("POST", "/api/editor-commands/admin_facility_status_editor/reenable"),
     ("POST", "/api/editor-commands/admin_user_action_editor/approve"),
     ("POST", "/api/editor-commands/admin_user_action_editor/reject"),
     ("POST", "/api/editor-commands/admin_user_action_editor/request-info"),
-    ("POST", "/api/editor-commands/admin_user_action_editor/reactivate"),
 })
 
 # Privileged routes on routers P01-E does not touch (their routers are not

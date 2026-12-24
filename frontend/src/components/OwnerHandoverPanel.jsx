@@ -45,7 +45,7 @@ function Terms({ item }) {
         <ul className="list-disc pl-5">{item.successor_does_not_get.map((line) => <li key={line}>{line}</li>)}</ul>
       </div>
       <div>{item.grant_terms?.hidden?.length > 0 ? `This access hides: ${item.grant_terms.hidden.join(", ")}. Access they already hold isn't changed.` : "This access hides nothing extra."}</div>
-      <div>This access has no end date. Whoever accepts can end it later under Ledger access on this page.</div>
+      <div>This access has no end date. Whoever accepts can end it later under Ledger Access on this page.</div>
       {item.access_ends_on && <div>{item.predecessor_name || "The provider"}'s own access is set to end on {dayLabel(item.access_ends_on)}, whether or not this is accepted.</div>}
       <div className="text-sm text-equine-inkMuted">One decision stands for every owner, and the others who can decide are told. If nobody decides by {closesAt(item.expires_at)}, it expires and the handover gives {successor} nothing.</div>
     </div>
@@ -124,7 +124,7 @@ function NamingRow({ item, busy, saving, notice, onName, onLater, onClear, reque
           <div>They don't get:</div>
           <ul className="list-disc pl-5">{item.successor_does_not_get.map((line) => <li key={line}>{line}</li>)}</ul>
           <p>{found.grant_terms?.hidden?.length > 0 ? `This access hides: ${found.grant_terms.hidden.join(", ")}. Access they already hold isn't changed.` : "This access hides nothing extra."}</p>
-          <p>This access has no end date. Whoever names them can end it later under Ledger access on this page.</p>
+          <p>This access has no end date. Whoever names them can end it later under Ledger Access on this page.</p>
           <p className="text-sm text-equine-inkMuted">One decision stands for every owner, and the others who can decide are told.</p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onName(item, found)) close(); }} data-testid={`owner-handover-name-yes-${item.id}`}>
@@ -177,7 +177,7 @@ function HandoverRow({ item, busy, saving, notice, onDecide, onClear }) {
           <p className="text-sm text-equine-ivory">
             {asking === "accept"
               ? `${successor} gets this access to ${item.horse_name || "this horse"} now, on the terms above.`
-              : `${successor} won't get access through this handover.${item.can_accept ? " You can still grant them access yourself under Ledger access." : ""}`}
+              : `${successor} won't get access through this handover.${item.can_accept ? " You can still grant them access yourself under Ledger Access." : ""}`}
           </p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={() => answer(asking)} data-testid={`owner-handover-yes-${item.id}`}>

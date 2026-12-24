@@ -42,7 +42,7 @@ export default function HorseFeedPanel({ horseId, canManage = false, className =
     <Card className={className} data-testid="horse-feed-panel">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <div className="label-eyebrow mb-1">Feed schedule</div>
+          <div className="label-eyebrow mb-1">Feed Schedule</div>
           <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2">
             <UtensilsCrossed className="w-5 h-5 text-equine-lilac" /> Meals
           </h3>

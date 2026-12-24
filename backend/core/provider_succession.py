@@ -110,7 +110,7 @@ NOT_YOURSELF = "You can't name yourself. Name a different provider."   # as SUCC
 NAMING_OFF = "Naming a provider isn't available right now."
 NOT_RIGHT_NOW = "Naming a provider for this horse isn't available right now."
 NOTHING_TO_HAND_OVER = ("The departing provider no longer has access to this horse, so there's nothing to hand over. "
-                        "You can give a provider access under Ledger access.")
+                        "You can give a provider access under Ledger Access.")
 NO_PROVIDER = "No provider with a current account uses that email."   # the same for no account (lead, 8 Nov)
 LOOKUP_LIMIT = "30/hour"   # email lookups per person (lead, 8 Nov 2026)
 LOOKUP_REFUSAL = "Too many lookups. Try again later."
@@ -322,7 +322,7 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
                                              "barn_id": horse.get("barn_id")},
                               f"{leaving} is leaving",
                               f"{leaving} is leaving on {on} and won't hand {horse_name} to {handed}. "
-                              f"You can give a provider access under Ledger access.",
+                              f"You can give a provider access under Ledger Access.",
                               event=OWNED_NOTICE, link=f"/owner/horses/{horse_id}", link_label="Open horse")
             continue
         owner = await hlg.horse_owner_user(db, horse)

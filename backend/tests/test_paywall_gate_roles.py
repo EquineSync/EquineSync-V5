@@ -87,6 +87,16 @@ _WHO = [
     ("trainer_in_a_barn", BOTH, _trainer(barn_id="barn-that-invited-them"), False),
     ("trainer_invited", BOTH, _trainer(signup_source="invite"), False),
     ("barn_owner_legacy", BOTH, _barn_owner(signup_source=None), False),
+    # An account a platform administrator set up with a free period (free-period slice 2) is read as a sign-up is, no
+    # wider: covered for the same roles under the same setting (the lead on #1928, 7648678475, open point 1).
+    ("barn_owner_set_up", BOTH, _barn_owner(signup_source="admin_setup"), True),
+    ("trainer_set_up", BOTH, _trainer(signup_source="admin_setup"), True),
+    ("barn_owner_set_up_role_not_named", "trainer", _barn_owner(signup_source="admin_setup"), False),
+    ("trainer_set_up_role_not_named", "barn_owner", _trainer(signup_source="admin_setup"), False),
+    ("trainer_set_up_setting_unset", None, _trainer(signup_source="admin_setup"), False),
+    ("barn_owner_set_up_in_their_barn", BOTH,
+     _barn_owner(signup_source="admin_setup", barn_id="barn-they-created"), False),
+    ("trainer_source_misspelt", BOTH, _trainer(signup_source="admin-setup"), False),
     ("trainer_no_workspace", BOTH, _trainer(workspace=None), False),
     ("barn_owner_platform_staff", BOTH, _barn_owner(platform_role="billing_admin"), False),
     ("trainer_unknown_platform_role", BOTH, _trainer(platform_role="hacker"), True),       # no exemption
@@ -358,6 +368,16 @@ _COULD_BE_REFUSED = [
     ("no_barn", BOTH, _in_a_barn(barn_id=None), False),
     ("nobody", BOTH, None, False),
 ]
+
+
+@pytest.mark.parametrize("source,role,covered", [
+    ("marketplace", "barn_owner", True), ("admin_setup", "barn_owner", True), ("admin_setup", "horse_owner", True),
+    ("admin_setup", "trainer", False), ("invite", "barn_owner", False), (None, "barn_owner", False),
+    ("admin-setup", "barn_owner", False)])
+def test_a_barn_its_creator_was_set_up_for_is_covered_as_a_sign_ups_is(source, role, covered):
+    """The barn rule's creator: a public sign-up, or an account a platform administrator set up (free-period slice 2),
+    who made it as a barn owner or a horse owner."""
+    assert gate._covered_creator({"signup_source": source, "created_barn_as_role": role}) is covered
 
 
 @pytest.mark.parametrize("switch,user,could", [row[1:] for row in _COULD_BE_REFUSED],

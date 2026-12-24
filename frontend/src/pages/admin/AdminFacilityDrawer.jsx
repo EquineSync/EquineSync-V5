@@ -21,7 +21,7 @@ import CareEditorStatus from "../../components/CareEditorStatus";
  * Color discipline: disabled state uses the approved EquineSync lilac
  * (`equinesync-lilac`); no red / orange / yellow drift.
  */
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   X, Building2, CreditCard, History, Heart, Pencil, Power, RotateCcw,
 } from "lucide-react";
@@ -30,7 +30,8 @@ import { adminErrorText, adminReadError } from "../../lib/adminErrorText";
 import { requestRecoveryLeave } from "../../lib/recoveryLifecycle";
 import AuditOutcomePill from "./AuditOutcomePill";
 import UserStatusBadge from "./UserStatusBadge";
-import useAdminPanelFocus from "./useAdminPanelFocus";
+import useAdminPanelFocus, { focusRecordOpener } from "./useAdminPanelFocus";
+import AdminDialog, { AdminDialogTitle, AdminLiveName, CLOSE_TARGET } from "./AdminDialog";
 
 const REASON_CATEGORIES = [
   { value: "billing_dispute",  label: "Billing dispute" },
@@ -182,6 +183,8 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
 function ConfirmDisable({ barnId, onCancel, onDone }) {
   const [category, setCategory] = useState("");
   const [details, setDetails] = useState("");
+  const reasonBox = useRef(null);
+  const disableCancel = useRef(null);
   const editor=useWorkspaceEditor({adapter:"admin_facility_status_editor",subjectId:barnId,recordId:"disable",form:{category,details},setForm:v=>{setCategory(v.category||"");setDetails(v.details||"");},label:"Facility disable reason",onSuccess:onDone});
   const busy=editor.busy;
   const [localErr, setLocalErr] = useState(null);
@@ -202,14 +205,19 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-equinesync-graphite/50 flex items-center justify-center p-6"
-         data-testid="facility-disable-dialog">
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 w-full max-w-md p-5">
+    // Escape and the backdrop are Cancel, and do nothing while Cancel can't be pressed.
+    <AdminDialog testId="facility-disable-dialog" onClose={()=>editor.guardLeave(onCancel)} closeDisabled={busy || editor.disabled}
+      className="fixed inset-0 z-50 flex items-center justify-center p-6"
+      backdropClassName="absolute inset-0 bg-equinesync-graphite/50"
+      panelClassName="relative bg-white rounded-xl border border-equinesync-graphite/10 w-full max-w-md p-5"
+      describedBy="facility-disable-description" initialFocus={() => [reasonBox.current, disableCancel.current]}>
         <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">Confirm soft-disable</div>
-        <h3 className="font-display text-xl text-equinesync-graphite font-medium mt-1.5">
-          Disable this facility?
-        </h3>
-        <p className="mt-2 text-[12.5px] text-equinesync-graphite/70">
+        <AdminDialogTitle asChild>
+          <h3 className="font-display text-xl text-equinesync-graphite font-medium mt-1.5">
+            Disable this facility?
+          </h3>
+        </AdminDialogTitle>
+        <p id="facility-disable-description" className="mt-2 text-[12.5px] text-equinesync-graphite/70">
           Members of this facility will lose access to product routes immediately.
           Subscription, billing, and invoice records are not deleted; this is
           a reversible soft-disable.
@@ -217,10 +225,10 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
         <CareEditorStatus editor={editor} />
         <div className="mt-4 space-y-3">
           <div>
-            <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">
+            <label htmlFor="facility-disable-reason-category" className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">
               Reason category
             </label>
-            <select disabled={editor.disabled}
+            <select id="facility-disable-reason-category" ref={reasonBox} disabled={editor.disabled}
               data-testid="facility-disable-reason-category"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
@@ -233,10 +241,10 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
             </select>
           </div>
           <div>
-            <label className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">
+            <label htmlFor="facility-disable-reason-details" className="block text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55 mb-1">
               Details <span className="text-equinesync-graphite/40">(optional, internal-only, max 200)</span>
             </label>
-            <textarea disabled={editor.disabled}
+            <textarea id="facility-disable-reason-details" disabled={editor.disabled}
               data-testid="facility-disable-reason-details"
               rows={2}
               maxLength={200}
@@ -251,7 +259,7 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
                data-testid="facility-disable-error">{localErr}</div>
         )}
         <div className="mt-5 flex gap-2 justify-end">
-          <button type="button"
+          <button type="button" ref={disableCancel}
                   data-testid="facility-disable-cancel-btn"
                   disabled={busy || editor.disabled}
                   onClick={()=>editor.guardLeave(onCancel)}
@@ -266,13 +274,13 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
             {busy ? "Disabling…" : "Disable facility"}
           </button>
         </div>
-      </div>
-    </div>
+    </AdminDialog>
   );
 }
 
 function ConfirmReenable({ barnId, onCancel, onDone }) {
   const [form,setForm]=useState({});
+  const reenableCancel = useRef(null);
   const editor=useWorkspaceEditor({adapter:"admin_facility_status_editor",subjectId:barnId,recordId:"reenable",form,setForm,label:"Facility action",onSuccess:onDone});
   const busy=editor.busy;
   const [localErr, setLocalErr] = useState(null);
@@ -288,14 +296,19 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-equinesync-graphite/50 flex items-center justify-center p-6"
-         data-testid="facility-reenable-dialog">
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 w-full max-w-md p-5">
+    // Escape and the backdrop are Cancel, and do nothing while Cancel can't be pressed.
+    <AdminDialog testId="facility-reenable-dialog" onClose={()=>editor.guardLeave(onCancel)} closeDisabled={busy || editor.disabled}
+      className="fixed inset-0 z-50 flex items-center justify-center p-6"
+      backdropClassName="absolute inset-0 bg-equinesync-graphite/50"
+      panelClassName="relative bg-white rounded-xl border border-equinesync-graphite/10 w-full max-w-md p-5"
+      describedBy="facility-reenable-description" initialFocus={() => reenableCancel.current}>
         <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">Confirm re-enable</div>
-        <h3 className="font-display text-xl text-equinesync-graphite font-medium mt-1.5">
-          Re-enable this facility?
-        </h3>
-        <p className="mt-2 text-[12.5px] text-equinesync-graphite/70">
+        <AdminDialogTitle asChild>
+          <h3 className="font-display text-xl text-equinesync-graphite font-medium mt-1.5">
+            Re-enable this facility?
+          </h3>
+        </AdminDialogTitle>
+        <p id="facility-reenable-description" className="mt-2 text-[12.5px] text-equinesync-graphite/70">
           Members will regain access to all product routes immediately.
           Historical disabled-at / disabled-by records are preserved for audit.
         </p>
@@ -305,7 +318,7 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
                data-testid="facility-reenable-error">{localErr}</div>
         )}
         <div className="mt-5 flex gap-2 justify-end">
-          <button type="button"
+          <button type="button" ref={reenableCancel}
                   data-testid="facility-reenable-cancel-btn"
                   disabled={busy || editor.disabled}
                   onClick={()=>editor.guardLeave(onCancel)}
@@ -320,15 +333,14 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
             {busy ? "Re-enabling…" : "Re-enable facility"}
           </button>
         </div>
-      </div>
-    </div>
+    </AdminDialog>
   );
 }
 
 
 export default function AdminFacilityDrawer(props) { return props.open ? <AdminFacilityBody key={props.barnId} {...props}/> : null; }
 function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
-  const panelTitle = useAdminPanelFocus(barnId);
+  const panelTitle = useAdminPanelFocus(barnId, { returnFocus: false });
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState(null);
@@ -384,23 +396,43 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex" data-testid="admin-facility-drawer">
-      <div className="flex-1 bg-equinesync-graphite/40" onClick={()=>requestRecoveryLeave(onClose)} />
-      <aside className="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto">
+    <AdminDialog testId="admin-facility-drawer" className="fixed inset-0 z-50 flex" onClose={()=>requestRecoveryLeave(onClose)}
+      backdropClassName="flex-1 bg-equinesync-graphite/40"
+      panelAs="aside" panelClassName="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto"
+      initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(barnId)}
+      after={<>
+        {showDisable && (
+          <ConfirmDisable key={barnId}
+            barnId={b?.id}
+            onCancel={() => setShowDisable(false)}
+            onDone={() => afterMutation()}
+          />
+        )}
+        {showReenable && (
+          <ConfirmReenable key={barnId}
+            barnId={b?.id}
+            onCancel={() => setShowReenable(false)}
+            onDone={() => afterMutation()}
+          />
+        )}
+      </>}>
+        <AdminLiveName kind="Facility" name={b?.name} />
         <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
             <div className="text-[10.5px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
               Facility detail
             </div>
-            <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate flex items-center gap-2">
-              {b?.name || barnId}
-              {isDisabled && <DisabledBadge />}
-            </div>
+            <AdminDialogTitle asChild>
+              <div ref={panelTitle} tabIndex={-1} className="mt-0.5 font-display text-lg text-equinesync-graphite font-medium truncate flex items-center gap-2">
+                {b?.name || barnId}
+                {isDisabled && <DisabledBadge />}
+              </div>
+            </AdminDialogTitle>
           </div>
           <button
             type="button"
             onClick={()=>requestRecoveryLeave(onClose)}
-            className="text-equinesync-graphite/40 hover:text-equinesync-graphite"
+            className={`${CLOSE_TARGET} text-equinesync-graphite/40 hover:text-equinesync-graphite`}
             data-testid="admin-facility-drawer-close"
             aria-label="Close"
           >
@@ -547,22 +579,6 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
             </>
           )}
         </div>
-      </aside>
-
-      {showDisable && (
-        <ConfirmDisable key={barnId}
-          barnId={b?.id}
-          onCancel={() => setShowDisable(false)}
-          onDone={() => afterMutation()}
-        />
-      )}
-      {showReenable && (
-        <ConfirmReenable key={barnId}
-          barnId={b?.id}
-          onCancel={() => setShowReenable(false)}
-          onDone={() => afterMutation()}
-        />
-      )}
-    </div>
+    </AdminDialog>
   );
 }

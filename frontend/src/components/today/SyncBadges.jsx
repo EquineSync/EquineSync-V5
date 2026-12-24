@@ -108,7 +108,8 @@ export const SyncHeaderBadge = () => {
           )}
         </div>
         {open && (
-          <div id="sync-header-items" className="absolute right-0 z-50 mt-2 w-[380px] max-w-[92vw] bg-equine-card border border-equine-hairline rounded-2xl shadow-2xl p-2">
+          // z-30: above the page's own sticky toolbar, under the shell's header (z-40) and its search and bell panels.
+          <div id="sync-header-items" className="absolute right-0 z-30 mt-2 w-[380px] max-w-[92vw] bg-equine-card border border-equine-hairline rounded-2xl shadow-2xl p-2">
             <PendingWriteList items={q} testid="sync-header-items-list" />
           </div>
         )}

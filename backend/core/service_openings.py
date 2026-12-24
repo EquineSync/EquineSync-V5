@@ -158,6 +158,11 @@ def interest_view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[s
                                    "rider_id", "desired_start", "desired_end", "needs", "priority", "offer",
                                    "acceptance", "created_at", "history")}
     out["state"] = interest_state(row, now)
+    # How long a live offer has left on this server's clock, so a screen counts it down from the read rather than from
+    # its own clock: a device set ahead would read an offer that is still live here as lapsed. None with no deadline.
+    deadline = (row.get("offer") or {}).get("deadline") if out["state"] == "offered" else None
+    out["offer_seconds_left"] = (
+        max(0.0, (datetime.fromisoformat(deadline) - (now or _now())).total_seconds()) if deadline else None)
     return out
 
 

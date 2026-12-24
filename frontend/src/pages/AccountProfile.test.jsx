@@ -29,7 +29,7 @@ test("Account reuses security and the authorized subscription route", () => {
   expect(screen.getByTestId("mfa-card")).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "Manage EquineSync subscription" })).toHaveAttribute("href", "/billing/subscription");
 });
-// 13 Nov 2026: a role that can hold a plan of its own reaches its own Membership page; the server shows only that plan.
+// 13 Nov 2026: a role that can hold a plan of its own reaches its own My Membership page; the server shows only that plan.
 test.each(["trainer", "service_provider", "veterinarian", "farrier"])("Account links %s to their own subscription", (role) => {
   show(<Account />, { ...person, role });
   expect(screen.getByRole("link", { name: "Manage EquineSync subscription" })).toHaveAttribute("href", "/billing/subscription");
