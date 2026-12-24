@@ -1056,7 +1056,7 @@ class TaskEngine:
                               tenant_id: str = DEFAULT_TENANT_ID, *, client_void_id=None, expected_completion_id=None) -> dict:
         barn_id = resolve_barn_id(user)
         category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {
-            "category": 1, "id": 1, "barn_id": 1, "care_instruction_binding_id": 1, "status": 1})
+            "category": 1, "id": 1, "barn_id": 1, "care_instruction_binding_id": 1})
         if (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import void
             return await void(self, task_id, reason or "voided", user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
@@ -1070,33 +1070,14 @@ class TaskEngine:
         )
         from core import care_hay_fed   # FF-08-R003: what a record off the plan stood down is work again without it
         hay = care_hay_fed.change.follows(category_row or {})
-
-        async def _tell(of, completion_id, why, who):
-            # A hay feeding's withdrawal can be finished by another request than the one that began it, or by both at
-            # once: the event's id is the record's, so there is one.
-            try:
-                await self.emit_event(
-                    tenant_id=tenant_id,
-                    event_type="task.voided",
-                    task=of,
-                    actor_user_id=who,
-                    extra={"reason": why, "voided_completion_id": completion_id},
-                    event_id=f"evt_voided_{completion_id}" if hay else None,
-                )
-            except DuplicateKeyError:
-                if not hay:
-                    raise
         if not canonical:
             # Nothing closed the task; a partial recorded by mistake can still be voided.
             canonical = await self.db.task_completions.find_one(
                 {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0},
             )
-            # Unless a first try withdrew what closed a hay feeding, and stopped there: it is finished here.
-            gone = await care_hay_fed.finish_withdrawal(self.db, category_row or {}, actor_id=user["id"])
+            # Unless a first try withdrew a hay feeding's record and stopped there: that one is finished here.
+            gone = await care_hay_fed.finish_withdrawal(self, category_row or {}, actor_id=user["id"])
             if gone:
-                await _tell(await self.db.tasks.find_one(
-                    {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0}),
-                    gone["id"], gone["voided_reason"], gone["voided_by_user_id"])
                 return {"ok": True, "voided_completion_id": gone["id"]}
         if not canonical:
             raise HTTPException(404, "No active completion to void")
@@ -1134,12 +1115,22 @@ class TaskEngine:
                 new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
             from core.care_hay_change import as_read, settled   # FF-08-R003: one taken off the plan is off it again
             new_status = settled(task, new_status)
+            if hay:   # before its status: until that says so too, the next withdrawal finishes this one
+                await care_hay_fed.tell_withdrawn(self, task, {**canonical, "voided_reason": reason,
+                                                               "voided_by_user_id": user["id"]})
             await self.db.tasks.update_one(
                 {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id, **as_read(task)},
                 {"$set": {"status": new_status, "updated_at": iso(now_utc())}},
             )
             task["status"] = new_status
-            await _tell(task, canonical["id"], reason, user["id"])
+            if not hay:
+                await self.emit_event(
+                    tenant_id=tenant_id,
+                    event_type="task.voided",
+                    task=task,
+                    actor_user_id=user["id"],
+                    extra={"reason": reason, "voided_completion_id": canonical["id"]},
+                )
             await care_hay_fed.settle(self.db, task, actor_id=user["id"])
         return {"ok": True, "voided_completion_id": canonical["id"]}
 

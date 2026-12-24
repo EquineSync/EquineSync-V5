@@ -41,6 +41,7 @@ from typing import Any, Dict, List, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 from pymongo import WriteConcern
+from pymongo.errors import DuplicateKeyError
 from pymongo.read_concern import ReadConcern
 
 from core import care_hay_change as change
@@ -172,24 +173,35 @@ async def settle(db, task: Mapping[str, Any], *, actor_id: Optional[str]) -> boo
         raise
 
 
-async def finish_withdrawal(db, task: Mapping[str, Any], *, actor_id: Optional[str]) -> Optional[Dict[str, Any]]:
-    """For a withdrawal that finds nothing closing ``task`` (as it was read): the record a first try withdrew before it
-    stopped, now that the feeding's day is put right. None when there was nothing to finish. A part that still stands
-    is what is asked for, unless the feeding still says something closed it and nothing was recorded or corrected since
-    the last one withdrawn."""
+async def tell_withdrawn(engine, task: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
+    """Write the event of a feeding's withdrawn record, which the owners' counts leave it out by, and say whether that
+    was still to do. Its id is the record's: one request can begin a withdrawal and another finish it, or both can."""
+    try:
+        await engine.emit_event(tenant_id=w1.TENANT, event_type="task.voided", task=task,
+                                actor_user_id=record["voided_by_user_id"], event_id=f"evt_voided_{record['id']}",
+                                extra={"reason": record["voided_reason"], "voided_completion_id": record["id"]})
+        return True
+    except DuplicateKeyError:
+        return False
+
+
+async def finish_withdrawal(engine, task: Mapping[str, Any], *, actor_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    """For a withdrawal that finds nothing closing ``task``: the record a first try withdrew before it stopped, now that
+    the feeding's day is put right and its event written. None when there was nothing to finish, or when something was
+    recorded or corrected since the last one withdrawn: a part that still stands is what is asked for then."""
     if not change.follows(task):
         return None
-    records = await db.task_completions.find(
+    records = await engine.db.task_completions.find(
         {"barn_id": task["barn_id"], "task_id": task["id"]}, {"_id": 0}).to_list(None)
-    standing = [r for r in records if not r.get("voided")]
-    if standing and task["status"] not in {"completed", "skipped"}:
-        return None
-    changed = await settle(db, task, actor_id=actor_id)
+    changed = await settle(engine.db, task, actor_id=actor_id)
     # A second person's record, kept as a double, was never withdrawn: it has no such time.
     last = max((r for r in records if r.get("voided_at")), key=lambda r: w1.utc(r["voided_at"]), default=None)
     since = last and any(w1.utc(r.get("corrected_at") or r["server_received_at"]) > w1.utc(last["voided_at"])
-                         for r in standing)
-    return last if changed and not since else None
+                         for r in records if not r.get("voided"))
+    if not last or since:
+        return None
+    whole = await engine.db.tasks.find_one({"barn_id": task["barn_id"], "id": task["id"]}, {"_id": 0})
+    return last if await tell_withdrawn(engine, whole or task, last) or changed else None
 
 
 async def _settle_once(db, scope: Dict[str, Any], task_id: str, actor_id: Optional[str], session) -> bool:

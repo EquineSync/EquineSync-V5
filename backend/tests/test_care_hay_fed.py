@@ -457,7 +457,7 @@ def _withdrawn_and_no_more(client, morning, monkeypatch, task_id):
     def stops(*args):
         raise RuntimeError("the server stopped here")
     with monkeypatch.context() as patched:
-        patched.setattr(change, "settled", stops)
+        patched.setattr(change, "as_read", stops)
         with pytest.raises(RuntimeError):
             morning.withdraw(client, task_id)
 
@@ -493,7 +493,6 @@ def test_a_withdrawal_that_stopped_half_way_is_finished_by_the_next(client, morn
     _withdrawn_and_no_more(client, morning, monkeypatch, task_id)
     assert morning.task(task_id)["status"] == "completed"
     assert morning.db.task_completions.count_documents({"task_id": task_id, "voided": True}) == 2
-    assert morning.voided() == []
     assert morning.withdraw(client, task_id)["voided_completion_id"] == recorded
     assert morning.stands() == [REPLACED, TO_DO] and set(morning.today(client)) == {morning.eight}
     morning.withdraw(client, task_id, expect=404)
@@ -552,6 +551,43 @@ def test_a_withdrawal_sent_again_never_takes_the_part_recorded_before(client, mo
     assert morning.stands()[1][0] in fed.WAITING
 
 
+@pytest.mark.parametrize("outcome", ["refused", "partial"])
+def test_a_withdrawal_whose_event_failed_writes_it_when_sent_again(client, morning, monkeypatch, outcome):
+    """7:00 gave no hay off the plan, so its withdrawal changes nothing else that day; a part never changed its status."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    recorded = morning.record(client, morning.seven, outcome)["completion"]["id"]
+
+    async def stops(*args, **more):
+        raise RuntimeError("the server stopped here")
+    with monkeypatch.context() as patched:
+        patched.setattr(task_engine.TaskEngine, "emit_event", stops)
+        with pytest.raises(RuntimeError):
+            morning.withdraw(client, morning.seven)
+    assert morning.voided() == []
+    assert morning.withdraw(client, morning.seven)["voided_completion_id"] == recorded
+    assert morning.voided() == [(recorded, "wrong horse")] and morning.stands() == [REPLACED, TO_DO]
+    morning.withdraw(client, morning.seven, expect=404)
+
+
+def test_a_withdrawal_that_stopped_before_the_day_was_looked_at_is_the_one_finished(client, morning, monkeypatch):
+    """A part of 7:00, then the rest. The rest's withdrawal says so on 7:00 and stops, with 8:00 still stood down."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    part = morning.record(client, morning.seven, "partial", key="a-part-of-it")["completion"]["id"]
+    given = morning.record(client, morning.seven)["completion"]["id"]
+    assert morning.stands() == [GIVEN, FED]
+
+    async def stops(*args):
+        raise RuntimeError("the server stopped here")
+    with monkeypatch.context() as patched:
+        patched.setattr(fed, "_settle_once", stops)
+        with pytest.raises(RuntimeError):
+            morning.withdraw(client, morning.seven)
+    assert morning.stands() == [REPLACED, FED]
+    assert morning.withdraw(client, morning.seven)["voided_completion_id"] == given
+    assert morning.stands() == [REPLACED, TO_DO] and morning.voided() == [(given, "wrong horse")]
+    assert [c["id"] for c in morning.db.task_completions.find({"voided": {"$ne": True}})] == [part]
+
+
 def test_a_withdrawal_sent_again_names_the_last_one_withdrawn(client, morning, monkeypatch):
     """A part, then the rest, both by mistake: the rest is withdrawn, and the part's withdrawal stops half way."""
     monkeypatch.setenv(outcomes.ENV, "true")
@@ -566,19 +602,27 @@ def test_a_withdrawal_sent_again_names_the_last_one_withdrawn(client, morning, m
     assert morning.withdraw(client, morning.eight)["voided_completion_id"] == kept[0]
 
 
-def test_a_withdrawal_after_a_half_finished_correction_takes_the_record_that_stands(client, morning, monkeypatch):
-    """8:00 is refused and that is withdrawn. It is recorded done, and corrected to a part by a server that stops before
-    the feeding says so: it still reads as done, and the withdrawal finished long ago is not what is asked for."""
+@pytest.mark.parametrize("since", ["recorded", "corrected"])
+def test_a_withdrawal_after_a_half_finished_correction_takes_the_record_that_stands(client, morning, monkeypatch, since):
+    """8:00 is refused and that is withdrawn. It is recorded done since, or a part recorded before is corrected to done,
+    and that is corrected to a part by a server that stops before the feeding says so: it still reads as done, and the
+    withdrawal finished long ago is not what is asked for."""
     monkeypatch.setenv(outcomes.ENV, "true")
+    if since == "corrected":
+        recorded = morning.record(client, morning.eight, "partial", key="a-part-of-it")["completion"]["id"]
+    monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN + timedelta(minutes=1))
     morning.record(client, morning.eight, "refused", key="by-mistake")
     morning.withdraw(client, morning.eight)
-    monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN + timedelta(minutes=1))
-    recorded = morning.record(client, morning.eight)["completion"]["id"]
+    monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN + timedelta(minutes=2))
+    if since == "corrected":
+        client.portal.call(_correcting(morning.eight, recorded, "done", 2), *_connection(morning))
+    else:
+        recorded = morning.record(client, morning.eight)["completion"]["id"]
 
     def stops(*args):
         raise RuntimeError("the server stopped here")
     with monkeypatch.context() as patched:
-        patched.setattr(change, "settled", stops)
+        patched.setattr(change, "as_read", stops)
         with pytest.raises(RuntimeError):
             client.portal.call(_correcting(morning.eight, recorded, "partial"), *_connection(morning))
     assert morning.stands()[1] == ("completed", None)
