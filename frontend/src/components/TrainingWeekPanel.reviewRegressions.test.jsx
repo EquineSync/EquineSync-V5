@@ -115,7 +115,7 @@ test.each(["trainer", "barn_manager"])("R002 a co-owning %s needs the independen
   render(panel({ user }));
   expect(await screen.findByText(/Lesson · Actual horse recorded · Shared coach/)).toBeVisible();
   expect(screen.queryByText(/no show|late cancel|attended/i)).not.toBeInTheDocument();
-  expect(api.get.mock.calls).toEqual([[weekPath, { ...scope.requestConfig, params: { rides: "shown" } }]]);
+  expect(api.get.mock.calls).toEqual([[weekPath, { ...scope.requestConfig, params: { rides: "shown", days_off: "shown" } }]]);
   await openWork();
   if (role === "trainer") {
     expect(await screen.findByText("No work record available for this session.")).toBeVisible();
@@ -183,15 +183,15 @@ test("R008 a confirmed exception refreshes the displayed Monday after the barn w
   await openWork();
   await screen.findByRole("button", { name: "Record exception" });
   startSave();
-  expect(allWeekGets()).toEqual([[weekPath, { ...scope.requestConfig, params: { rides: "shown" } }]]);
+  expect(allWeekGets()).toEqual([[weekPath, { ...scope.requestConfig, params: { rides: "shown", days_off: "shown" } }]]);
 
   await act(async () => {
     committed = true;
     finish({ data: savedRow });
   });
   expect(allWeekGets()).toEqual([
-    [weekPath, { ...scope.requestConfig, params: { rides: "shown" } }],
-    [weekPath, { ...scope.requestConfig, params: { week_of: monday, rides: "shown" } }],
+    [weekPath, { ...scope.requestConfig, params: { rides: "shown", days_off: "shown" } }],
+    [weekPath, { ...scope.requestConfig, params: { week_of: monday, rides: "shown", days_off: "shown" } }],
   ]);
   expect(screen.queryByText(`Week of ${monday} · America/Chicago`)).toBeVisible();
   expect(screen.queryByText("exception")).toBeVisible();
@@ -256,9 +256,9 @@ test.each([["null", null], ["non-object", "unexpected session"]])(
     click("Try again");
     expect(await screen.findByText(/Recovered coach/)).toBeVisible();
     expect(allWeekGets()).toEqual([
-      [weekPath, { ...scope.requestConfig, params: { rides: "shown" } }],
-      [weekPath, { ...scope.requestConfig, params: { week_of: nextMonday, rides: "shown" } }],
-      [weekPath, { ...scope.requestConfig, params: { week_of: nextMonday, rides: "shown" } }],
+      [weekPath, { ...scope.requestConfig, params: { rides: "shown", days_off: "shown" } }],
+      [weekPath, { ...scope.requestConfig, params: { week_of: nextMonday, rides: "shown", days_off: "shown" } }],
+      [weekPath, { ...scope.requestConfig, params: { week_of: nextMonday, rides: "shown", days_off: "shown" } }],
     ]);
     expect(api.post).not.toHaveBeenCalled();
   },

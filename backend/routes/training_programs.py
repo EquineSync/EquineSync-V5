@@ -9,6 +9,7 @@ from typing import Any, Dict, Literal, Optional
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 
 from core import audit, handover_notices, training_features
+from core import training_days_off as days_off
 from core import training_program_work as work
 from core import training_program_updates as updates
 from core import training_program_week as program_week
@@ -244,10 +245,32 @@ def build_router(*, db, get_current_user) -> APIRouter:
     # FF-13-R002: a horse's week side by side, with no workload verdict.
     @router.get("/horses/{horse_id}/training-week")
     async def horse_week(horse_id: str, week_of: str | None = None, user=Depends(get_current_user),
-                         rides: Optional[Literal["shown"]] = None):
+                         rides: Optional[Literal["shown"]] = None, days_off: Optional[Literal["shown"]] = None):
         _on()
-        # FF-13-R002 C2: rides=shown is sent by an app that shows rider-added rides; an older app's week has none
-        return await program_week.week(db, user, horse_id, week_of, rides_shown=rides == "shown")
+        # FF-13-R002 C2: rides=shown is sent by an app that shows rider-added rides; an older app's week has none.
+        # C3: days_off=shown likewise, by an app that shows planned days off.
+        return await program_week.week(db, user, horse_id, week_of, rides_shown=rides == "shown",
+                                       days_off_shown=days_off == "shown")
+
+    # FF-13-R002 C3: a planned day off on the horse's week. Nobody is notified (founder, 24 Dec 2026).
+    @router.post("/horses/{horse_id}/training-week/days-off", status_code=201)
+    async def plan_day_off(horse_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        out = await days_off.plan(db, user, horse_id, body)
+        if not out.pop("replayed"):   # a request sent again is answered as the first was, with no second audit row
+            await _audit("training_day_off.planned", user, request, "training_day_off", out["day_off"]["id"],
+                         {"horse_id": horse_id, "date": out["date"], "recorded_as": out["day_off"]["recorded_as"]})
+        return out
+
+    @router.post("/horses/{horse_id}/training-week/days-off/{day_off_id}/remove")
+    async def remove_day_off(horse_id: str, day_off_id: str, request: Request, body: Optional[Dict[str, Any]] = Body(None),
+                             user=Depends(get_current_user)):
+        _on()
+        out = await days_off.remove(db, user, horse_id, day_off_id, body)
+        if not out.pop("replayed"):
+            await _audit("training_day_off.removed", user, request, "training_day_off", day_off_id,
+                         {"horse_id": horse_id, "date": out["date"]})
+        return out
 
     # Training plan PR B: a temporary specialty or clinic trainer on a horse. 404 unless ``secondary_trainers`` is on too.
     def _secondary_on() -> None:

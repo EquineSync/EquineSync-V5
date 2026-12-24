@@ -239,6 +239,8 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
     ahead = registry.MOVE_SCOPES.get(collection, {}).get("ahead")
     if ahead:
         zone = await preview.barn_zone_or_none(db, run["barn_id"])
+        if reads is not None:   # its start is read again below, inside the move (FF-13-R002 C3: a planned day off)
+            reads[ahead] = 1
     keyed = registry.KEYED_BY_HORSE.get(collection)
     if collection in NAMED_COPY and reads is not None:
         reads[NAMED_COPY[collection]] = 1
@@ -253,10 +255,10 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
         if ahead:   # read again here: a session that has started since the pass chose it is evidence now (C93)
             if zone is None:
                 raise _Stays("the barn's time zone couldn't be read")
-            start = preview.starts_at(row.get(ahead), zone)
-            if start is None:
+            until = preview.ahead_until(collection, row.get(ahead), zone)   # a day off: until its day ends
+            if until is None:
                 raise _Stays("its date couldn't be read")
-            if start <= _now():
+            if until <= _now():
                 return
         # Before any pairing: a template left for a hay instruction is never ended as a double either.
         if collection == "task_templates" and await same_work.care_bound_meal(db, row_id, target, session):

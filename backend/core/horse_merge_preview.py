@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from core import hlc_features
@@ -103,20 +103,37 @@ def starts_at(value: Any, zone: Any) -> Optional[datetime]:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)
 
 
+def ahead_until(collection: str, value: Any, zone: Any) -> Optional[datetime]:
+    """Until when a row of ``collection`` counts as still to come. A session counts until it starts (``starts_at``, the
+    lead's 11 Nov 2026 rule). A planned day off ("whole_day" in its move scope) is a plan in force for the whole of its
+    day, so it counts until its day ends in the barn's zone: a bare date only (lead, 24 Dec 2026, FF-13-R002 C3). None
+    when it can't be read."""
+    if not registry.MOVE_SCOPES.get(collection, {}).get("whole_day"):
+        return starts_at(value, zone)
+    if not isinstance(value, str) or len(value) != 10:
+        return None
+    try:
+        day = date.fromisoformat(value)
+    except ValueError:
+        return None
+    return datetime.combine(day + timedelta(days=1), time(0), tzinfo=zone)
+
+
 async def ahead(db, collection: str, barn_id: str, query: Dict[str, Any], field: str, now: datetime,
                 limit: Optional[int] = None) -> Tuple[List[Any], List[Any]]:
-    """The rows of ``query`` starting after ``now`` (their ``_id``s), and those whose start can't be read. With the barn's
-    time zone unreadable, every row is unreadable: none is judged in a zone the barn didn't set."""
+    """The rows of ``query`` still to come after ``now`` (their ``_id``s, judged by ``ahead_until``), and those whose date
+    can't be read. With the barn's time zone unreadable, every row is unreadable: none is judged in a zone the barn didn't
+    set."""
     zone = await barn_zone_or_none(db, barn_id)
     later, unreadable = [], []
     for row in await db[collection].find(query, {"_id": 1, field: 1}).to_list(limit):
         if zone is None:
             unreadable.append(row["_id"])
             continue
-        start = starts_at(row.get(field), zone)
-        if start is None:
+        until = ahead_until(collection, row.get(field), zone)
+        if until is None:
             unreadable.append(row["_id"])
-        elif start > now:
+        elif until > now:
             later.append(row["_id"])
     return later, unreadable
 
