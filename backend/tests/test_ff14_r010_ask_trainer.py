@@ -1,0 +1,295 @@
+"""FF-14-R010 (b): Ask Trainer about one use of a lesson credit on My Lessons, and the trainer's answer.
+
+The question goes only to the lesson's trainer while they teach it and are a trainer here, through the one send path,
+so every minor and guardian rule applies. An adult rider writes directly and no guardian is copied (at 18 a guardian is
+no longer party to the rider's messages with the trainer). A guardian asks about a minor's lesson naming the minor; a
+minor, or anyone whose age is unknown, never asks. The answer is a second message to the asker, linked to the question.
+
+Uses the allowance counting tests' app, logins and records (test_ff14_r002_allowance_counting) and the usage detail
+tests' helpers (test_ff14_r010_usage_detail). Real MongoDB and the real routes."""
+from __future__ import annotations
+
+import asyncio
+import os
+from uuid import uuid4
+
+import pytest
+
+from test_ff14_r002_allowance_counting import ON, ctx, ok  # noqa: F401  (ctx is that file's fixture)
+from test_ff14_r010_usage_detail import login, workspace
+
+ASK = "/my-lessons/questions"
+TRAINER = "/trainer/lesson-questions"
+BODY = "Was this the 45-minute lesson?"
+SUBJECT = "Question about the lesson on Mon 02 Mar, 10:00"
+REFUSED = "This question can't be sent here. Your draft is kept."
+ANSWER_REFUSED = "This answer can't be sent here. Your draft is kept."
+
+
+@pytest.fixture
+def on(ctx, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",packages")
+    monkeypatch.setenv("COMMS_FEATURES", "lesson_questions")
+    return ctx
+
+
+def used(c, rider=None, buyer=None, start="2026-03-02T10:00:00-06:00"):
+    """A package of four credits and one completed lesson that spent one of them."""
+    purchase = c.package(credits=4) if rider is None else bought(c, rider, buyer)
+    lesson = c.lesson(start) if rider is None else c.lesson(start, rider_id=rider)
+    ok(c.complete(lesson))
+    return purchase, lesson
+
+
+def bought(c, rider, buyer, credits=4):
+    """The allowance tests' package record, for another rider and buyer."""
+    purchase = c.key + "-purchase-" + uuid4().hex[:6]
+    c.db.trainer_package_purchases.insert_one({
+        "id": purchase, "barn_id": c.barn, "rider_id": rider, "trainer_user_id": c.trainer, "purchased_by_user_id": buyer,
+        "package_name": "Synthetic settled-status fixture only", "status": "active", "settlement_status": "settled",
+        "activated_at": "2026-01-01T00:00:00+00:00", "lesson_credits_total": credits, "lesson_credits_remaining": credits,
+        "lesson_credit_events": [], "refunded_credits": 0, "financial_effect": None, "amount_cents": 20000})
+    return purchase
+
+
+def ask(c, lesson, purchase, body=BODY, role="rider", request_id=None):
+    return c.call("POST", ASK, {"request_id": request_id or "ask-" + uuid4().hex[:12], "allowance_id": "package:" + purchase,
+                                "lesson_id": lesson, "body": body}, role=role)
+
+
+def asked(c, lesson, purchase, body=BODY, role="rider"):
+    response = ask(c, lesson, purchase, body=body, role=role)
+    assert response.status_code == 200, response.text
+    return response.json()["id"]
+
+
+def answer(c, question, body="Yes, the full 45 minutes.", role="trainer", request_id=None):
+    payload = {"request_id": request_id or "answer-" + uuid4().hex[:12], "body": body}
+    return c.call("POST", f"{TRAINER}/{question}/answer", payload, role=role)
+
+
+def uses(c, purchase, role="rider"):
+    page = ok(c.call("GET", "/my-lessons", role=role))
+    rows = [row for row in page["allowances"] if row["id"] == "package:" + purchase]
+    assert len(rows) == 1, page["allowances"]
+    return rows[0]["uses"]
+
+
+def state(c, purchase, role="rider"):
+    """Each use's question state and whether it may be asked about now, oldest lesson first."""
+    return [(use.get("question"), use.get("can_ask")) for use in uses(c, purchase, role)]
+
+
+def questions(c):
+    return list(c.db.messages.find({"lesson_question": {"$exists": True}}, {"_id": 0}))
+
+
+def answers(c):
+    return list(c.db.messages.find({"lesson_question_answer": {"$exists": True}}, {"_id": 0}))
+
+
+def open_for(c, role="trainer"):
+    return [(q["id"], q["lesson_id"], q["body"], q["rider_name"]) for q in ok(c.call("GET", TRAINER, role=role))["questions"]]
+
+
+def minor(c, guardian, status="minor_13_to_17", own=None):
+    """A rider under 18 (or of unknown age) with a verified guardian, and the lesson-ready consent a booking needs."""
+    from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
+    profile, rider = c.key + "-young-profile", c.key + "-young"
+    c.db.student_profiles.insert_one({"id": profile, "barn_id": c.barn, "minor_status": status, "status": "active",
+                                      **({"linked_user_id": own} if own else {})})
+    c.db.riders.insert_one({"id": rider, "barn_id": c.barn, "full_name": "Synthetic young rider", "student_profile_id": profile,
+                            "minor_status": status, "trainer_id": c.trainer, "status": "active"})
+    c.db.guardian_links.insert_one({"id": c.key + "-link", "barn_id": c.barn, "guardian_user_id": guardian,
+                                    "student_profile_id": profile, "status": "active", "consent_status": "granted",
+                                    "authority_scopes": ["LESSON_PARTICIPATION"]})
+    c.db.guardian_workflow_consents.insert_one({
+        "id": c.key + "-consent", "barn_id": c.barn, "student_profile_id": profile, "guardian_user_id": guardian,
+        "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope(profile, WORKFLOW_LESSON_READY),
+        "policy_version": "lesson-ready-v1", "status": "granted", "version": 1})
+    return profile, rider
+
+
+def test_off_every_route_answers_404_and_my_lessons_adds_nothing(ctx, monkeypatch):
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",packages")
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    purchase, lesson = used(c)
+    assert ask(c, lesson, purchase).status_code == 404
+    assert c.call("GET", TRAINER).status_code == 404
+    assert answer(c, "any-question").status_code == 404
+    assert [sorted({"question", "can_ask"} & set(use)) for use in uses(c, purchase)] == [[]]
+    assert questions(c) == []
+
+
+def test_an_adult_rider_asks_the_lessons_trainer_and_nobody_else_is_copied(on):
+    c = on
+    purchase, lesson = used(c)
+    assert state(c, purchase) == [(None, True)]
+    response = ask(c, lesson, purchase, request_id="ask-first-0001")
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store, private"
+    found = questions(c)
+    assert len(found) == 1, found
+    stored = found[0]
+    assert (stored["id"], stored["from_user_id"], stored["to_user_id"], stored["subject"], stored["body"]) == (
+        response.json()["id"], c.payer, c.trainer, SUBJECT, BODY)
+    assert (sorted(stored["participant_user_ids"]), stored.get("guardian_user_ids") or []) == (sorted([c.payer, c.trainer]), [])
+    assert stored["lesson_question"] == {"lesson_id": lesson, "allowance_id": "package:" + purchase, "use_kind": "lesson",
+                                         "relation": "rider"}
+    assert state(c, purchase) == [("open", None)]  # one open question at a time
+    assert open_for(c) == [(stored["id"], lesson, BODY, "Synthetic adult")]
+    # The same request sent again is the same question, stored once; the same id with other words is refused.
+    again = ask(c, lesson, purchase, request_id="ask-first-0001")
+    assert (again.status_code, again.json().get("id"), len(questions(c))) == (200, stored["id"], 1)
+    assert ask(c, lesson, purchase, body="Other words", request_id="ask-first-0001").status_code == 409
+    assert len(questions(c)) == 1
+
+
+def test_the_trainers_answer_reaches_the_asker_and_only_it_marks_the_question_answered(on):
+    c = on
+    purchase, lesson = used(c)
+    question = asked(c, lesson, purchase)
+    # A message from the trainer that isn't the answer leaves the question open, even one carrying the answer's key.
+    other = c.call("POST", "/messages", {"subject": "Arena", "body": "The arena is closed on Friday.", "to_user_id": c.payer,
+                                         "lesson_question_answer": {"question_id": question, "lesson_id": lesson}})
+    assert other.status_code == 200, other.text
+    assert (answers(c), state(c, purchase)) == ([], [("open", None)])
+
+    response = answer(c, question)
+    assert response.status_code == 200, response.text
+    found = answers(c)
+    assert len(found) == 1, found
+    reply = found[0]
+    assert (reply["from_user_id"], reply["to_user_id"], reply["subject"], reply["body"]) == (
+        c.trainer, c.payer, "Answer: " + SUBJECT, "Yes, the full 45 minutes.")
+    assert reply["lesson_question_answer"] == {"question_id": question, "lesson_id": lesson}
+    assert sorted(reply["participant_user_ids"]) == sorted([c.payer, c.trainer])
+    assert state(c, purchase) == [("answered", True)]  # and the family may ask again
+    assert open_for(c) == []
+    # A later answer is an ordinary message: the question stays answered.
+    assert answer(c, question, body="One more thing.").status_code == 200
+    assert state(c, purchase) == [("answered", True)]
+
+
+def test_only_the_trainer_asked_answers_and_only_while_they_teach_the_lesson(on):
+    c = on
+    purchase, lesson = used(c)
+    question = asked(c, lesson, purchase)
+    second = login(c, "second", "trainer")
+    assert answer(c, question, role="second").status_code == 404  # not addressed to them
+    family = answer(c, question, role="rider")
+    assert (family.status_code, family.json().get("detail")) == (403, ANSWER_REFUSED)
+    assert c.call("GET", TRAINER, role="rider").status_code == 404
+
+    covered = c.call("POST", f"/lessons/{lesson}/substitute", {"substitute_trainer_id": second, "reason": "Synthetic cover"})
+    assert covered.status_code == 200, covered.text
+    late = answer(c, question)
+    assert (late.status_code, late.json().get("detail")) == (403, ANSWER_REFUSED)
+    assert answers(c) == []
+    assert (open_for(c), open_for(c, "second")) == ([], [])
+    # The family reads it as not answered and may ask the trainer who teaches the lesson now.
+    assert state(c, purchase) == [("not_answered", True)]
+    again = asked(c, lesson, purchase, body="Who taught it?")
+    assert c.db.messages.find_one({"id": again})["to_user_id"] == second
+    assert open_for(c, "second") == [(again, lesson, "Who taught it?", "Synthetic adult")]
+    assert state(c, purchase) == [("open", None)]
+
+
+def test_a_trainer_whose_membership_ended_can_neither_answer_nor_be_asked(on):
+    c = on
+    purchase, lesson = used(c)
+    question = asked(c, lesson, purchase)
+    c.db.account_memberships.update_one({"id": c.trainer + "-membership"}, {"$set": {"membership_status": "ended"}})
+    late = answer(c, question)
+    assert (late.status_code, late.json().get("detail")) == (403, ANSWER_REFUSED)
+    assert answers(c) == []
+    refused = ask(c, lesson, purchase, body="Anyone there?")
+    assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
+    assert len(questions(c)) == 1
+
+
+def test_a_question_about_a_use_not_on_their_page_is_refused_and_stores_nothing(on):
+    c = on
+    purchase, lesson = used(c)
+    other = c.lesson("2026-03-03T10:00:00-06:00")  # booked, never completed: no credit was used
+    login(c, "stranger", "rider")
+    for response in (ask(c, other, purchase), ask(c, lesson, purchase + "-elsewhere"), ask(c, lesson, purchase, role="stranger")):
+        assert (response.status_code, response.json().get("detail")) == (403, REFUSED)
+    assert ask(c, lesson, purchase, body="   ").status_code == 422
+    assert questions(c) == []
+
+
+def test_a_guardian_asks_about_a_minors_lesson_naming_the_minor_and_reads_the_answer(on):
+    c = on
+    guardian = login(c, "guardian", "parent")
+    profile, young = minor(c, guardian)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    assert state(c, purchase, "guardian") == [(None, True)]
+    question = asked(c, lesson, purchase, role="guardian")
+    stored = c.db.messages.find_one({"id": question}, {"_id": 0})
+    assert (stored["from_user_id"], stored["to_user_id"], stored["student_profile_id"]) == (guardian, c.trainer, profile)
+    assert stored["lesson_question"]["relation"] == "guardian"
+    assert guardian in stored["participant_user_ids"] and c.trainer in stored["participant_user_ids"]
+    assert open_for(c) == [(question, lesson, BODY, "Synthetic young rider")]
+
+    assert answer(c, question).status_code == 200
+    found = answers(c)
+    assert len(found) == 1, found
+    assert (found[0]["to_user_id"], found[0]["student_profile_id"]) == (guardian, profile)
+    assert state(c, purchase, "guardian") == [("answered", True)]
+
+
+@pytest.mark.parametrize("status", ["minor_13_to_17", "unknown"])
+def test_a_minor_or_a_rider_of_unknown_age_never_asks_for_themselves(on, status):
+    c = on
+    guardian = login(c, "guardian", "parent")
+    young_login = login(c, "young", "rider")
+    profile, young = minor(c, guardian, status=status, own=young_login)
+    c.db.users.update_one({"id": young_login}, {"$set": {"minor_status": status, "student_profile_id": profile}})
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    refused = ask(c, lesson, purchase, role="young")
+    assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
+    assert questions(c) == []
+
+
+def test_an_adult_riders_question_reaches_no_guardian_still_linked_from_before_18(on):
+    c = on
+    rider_login = login(c, "grown", "rider")
+    parent = login(c, "parent", "parent")
+    profile, grown = minor(c, parent, status="adult", own=rider_login)  # turning 18 ends no guardian link
+    c.db.users.update_one({"id": rider_login}, {"$set": {"student_profile_id": profile}})
+    c.db.riders.update_one({"id": grown}, {"$set": {"age": 19}})
+    purchase, lesson = used(c, rider=grown, buyer=rider_login)
+    question = asked(c, lesson, purchase, role="grown")
+    stored = c.db.messages.find_one({"id": question}, {"_id": 0})
+    assert parent not in [*stored["participant_user_ids"], *(stored.get("guardian_user_ids") or [])]
+    assert stored["lesson_question"]["relation"] == "rider"
+    assert question in str(ok(c.call("GET", "/messages/inbox", role="grown")))
+    assert question not in str(ok(c.call("GET", "/messages/inbox", role="parent")))
+    assert answer(c, question).status_code == 200
+    assert question not in str(ok(c.call("GET", "/messages/inbox", role="parent")))
+
+
+def test_a_payer_asks_only_while_they_pay(on):
+    """My Lessons shows a rider's lessons only to the rider's own login, their adult account and a minor's guardian, so
+    the payer rule is read here directly: an adult rider's payer, about what they pay for, and only while they do."""
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import lesson_questions
+    c = on
+    payer = login(c, "parent", "parent")
+    guardian = login(c, "guardian", "parent")
+    _, young = minor(c, guardian)
+    adult = c.db.riders.find_one({"id": c.rider}, {"_id": 0})
+    under = c.db.riders.find_one({"id": young}, {"_id": 0})
+    person = c.db.users.find_one({"id": payer}, {"_id": 0})
+
+    async def read():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            db = client[c.db.name]
+            return [await lesson_questions.asker(db, person, rider, source) for rider, source in (
+                (adult, {"can_open": True}), (adult, {"can_open": False}), (under, {"can_open": True}))]
+        finally:
+            client.close()
+    assert asyncio.run(read()) == [{"relation": "payer", "student_profile_id": None}, None, None]
