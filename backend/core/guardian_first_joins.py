@@ -28,6 +28,10 @@ The Care and Safety lead's rulings (24 Dec 2026):
   decides for themselves: the wait lapses and their invitation stays open for their own accept. A decline is checked
   the same way, so a guardian never closes an adult's invitation. When a check fails nothing is granted, and the
   guardian is told in a sentence.
+- When a wait lapses, the rider is told once, in the app: one no longer a minor that they can accept for themselves,
+  anyone else that it didn't go ahead. Not when a new link is already theirs, nor when their own accept closed it.
+  A wait whose rider is no longer a minor lapses wherever it is read (the barn's list, the link's page, a guardian's
+  list), so the link opens on the rider's own accept, which joins at once and closes the wait.
 
 What a guardian is asked names the child and the barn, and nobody else; it carries no link.
 """
@@ -56,6 +60,9 @@ ANSWER_LEASE_SECONDS = 60         # one answer at a time per wait; a stopped pro
 ASK_LIMIT = 100                   # waits read per guardian per list
 ASK_TEMPLATE = "guardian_join_ask"
 ASK_EVENT = "guardian_join_ask"   # the in-app ask's event_type: cleared when its wait closes
+NO_LONGER_MINOR = "no_longer_minor"
+# Lapses the rider isn't told of: no account to tell, a new link already theirs, or their own accept closed it.
+NOT_TOLD = frozenset({"account_gone", "link_changed", "own_accept"})
 
 UNREADABLE = "We couldn't check your account just now. Try again in a few minutes."
 NOT_LISTED = "This request isn't on your list any more. Reload the page to see the current list."
@@ -93,6 +100,29 @@ def own_decision_sentence(first_name: str, barn_name: str) -> str:
     """To the guardian when the rider is no longer a minor: the invitation waits for the rider's own accept."""
     return (f"{first_name} no longer needs a parent or guardian to agree, so nothing was changed. They can accept "
             f"{barn_name}'s invitation themselves.")
+
+
+def _sentence_start(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def own_accept_title(barn_name: str) -> str:
+    return f"Your invitation to {barn_name}"
+
+
+def own_accept_summary(barn_name: str) -> str:
+    """To a rider no longer a minor, whose wait lapsed: the invitation is theirs to accept."""
+    return f"You can now accept {barn_name}'s invitation yourself. Open it to join."
+
+
+def lapsed_title(barn_name: str) -> str:
+    return f"Your request to join {barn_name}"
+
+
+def lapsed_summary(barn_name: str) -> str:
+    """To the rider when their wait lapsed any other way: no reason given."""
+    return (f"Your request to join {barn_name} didn't go ahead. {_sentence_start(barn_name)} can send you a new "
+            f"invitation.")
 
 
 def declined_title(barn_name: str) -> str:
@@ -208,9 +238,11 @@ async def hold(db, *, kind: str, invitation: Dict[str, Any], barn_id: str, user:
     if not enabled():
         return
     if await _already_member(db, user, barn_id):
+        await _close_for_own_accept(db, kind, invitation)
         return
     try:
-        if not await is_minor(db, user):
+        if not await is_minor(db, user):   # their own accept: it goes ahead, and closes a wait left open
+            await _close_for_own_accept(db, kind, invitation)
             return
     except terms_prompt.LinkedAgeUnreadable:
         raise Held(503, "age_unreadable", UNREADABLE)
@@ -218,13 +250,20 @@ async def hold(db, *, kind: str, invitation: Dict[str, Any], barn_id: str, user:
     guardians = await guardians_who_count(db, user)
     if not guardians:
         raise Held(403, "no_guardian", no_guardian_sentence(name))
-    wait = await _open_wait(db, kind=kind, invitation=invitation, barn_id=barn_id, user=user, role=role)
+    wait = await _open_wait(db, kind=kind, invitation=invitation, barn_id=barn_id, user=user, role=role, name=name)
     await _ask(db, wait, guardians, user, name)
     raise Held(409, "awaiting_guardian", waiting_sentence(name))
 
 
+async def _close_for_own_accept(db, kind: str, invitation: Mapping[str, Any]) -> None:
+    row = await db[COLLECTION].find_one({"kind": kind, "invitation_id": invitation.get("id"), "status": WAITING},
+                                        {"_id": 0})
+    if row:
+        await _lapse(db, row, "own_accept")
+
+
 async def _open_wait(db, *, kind: str, invitation: Mapping[str, Any], barn_id: str, user: Mapping[str, Any],
-                     role: Optional[str]) -> Dict[str, Any]:
+                     role: Optional[str], name: str) -> Dict[str, Any]:
     key = {"kind": kind, "invitation_id": invitation["id"], "status": WAITING}
     row = await db[COLLECTION].find_one(key, {"_id": 0})
     if row and _same_link(row, invitation) and row.get("minor_user_id") == user.get("id"):
@@ -236,7 +275,8 @@ async def _open_wait(db, *, kind: str, invitation: Mapping[str, Any], barn_id: s
         await _clear_asks(db, row["id"])
     doc = {"id": f"gjw_{uuid.uuid4().hex}", "kind": kind, "invitation_id": invitation["id"],
            "expires_at": invitation.get("expires_at"), "barn_id": barn_id, "minor_user_id": user.get("id"),
-           "role": role, "status": WAITING, "asked": [], "created_at": now}
+           "role": role, "status": WAITING, "asked": [], "created_at": now,
+           "barn_name": name}   # the rider's notice still names a barn gone since
     try:
         await db[COLLECTION].insert_one(dict(doc))
     except DuplicateKeyError:   # a second press opened it meanwhile
@@ -324,10 +364,56 @@ async def _clear_asks(db, wait_id: str, *, guardian: Optional[str] = None) -> No
 
 
 async def _lapse(db, row: Mapping[str, Any], reason: str) -> None:
-    await db[COLLECTION].update_one({"id": row["id"], "status": WAITING},
-                                    {"$set": {"status": LAPSED, "lapsed_at": _now().isoformat(),
-                                              "lapsed_reason": reason}})
+    done = await db[COLLECTION].update_one({"id": row["id"], "status": WAITING},
+                                           {"$set": {"status": LAPSED, "lapsed_at": _now().isoformat(),
+                                                     "lapsed_reason": reason}})
     await _clear_asks(db, row["id"])
+    if getattr(done, "modified_count", 0) and reason not in NOT_TOLD:   # once: only the write that lapsed it tells
+        await _tell_minor_lapsed(db, row, reason)
+
+
+async def _wait_barn_name(db, row: Mapping[str, Any]) -> str:
+    name = await barn_name(db, row.get("barn_id"))
+    if name == "the barn":   # the barn is gone: the name it had when the wait opened
+        return str(row.get("barn_name") or "").strip() or name
+    return name
+
+
+async def _tell_minor_lapsed(db, row: Mapping[str, Any], reason: str) -> None:
+    minor = await db.users.find_one({"id": row.get("minor_user_id"), "account_status": {"$ne": "deleted"}},
+                                    {"_id": 0, "id": 1})
+    if not minor:
+        return
+    name, now = await _wait_barn_name(db, row), _now().isoformat()
+    adult = reason == NO_LONGER_MINOR
+    try:
+        from core import in_app_notices  # the rider's own rules route it (13 to 17: a guardian copy too)
+        await in_app_notices.insert_one(db, {
+            "id": f"{row['id']}:lapsed", "user_id": minor["id"], "event_id": row["id"],
+            "event_type": "guardian_join_lapsed", "category": "account",
+            "title": own_accept_title(name) if adult else lapsed_title(name),
+            "summary": own_accept_summary(name) if adult else lapsed_summary(name),
+            "task_id": None, "occurred_at": now, "read_at": None, "created_at": now,
+        })
+    except Exception:  # noqa: BLE001 - the lapse stands
+        logger.exception("guardian join: telling the rider of the lapse of wait %s failed", row.get("id"))
+
+
+async def _minor_still_waits(db, row: Mapping[str, Any], minor: Optional[Dict[str, Any]] = None) -> bool:
+    """False, once the wait has lapsed, when its rider is no longer a minor: the link is theirs to accept. An age that
+    can't be read keeps the wait, as an account no longer there does (_live lapses it)."""
+    if minor is None:
+        minor = await db.users.find_one({"id": row.get("minor_user_id"), "account_status": {"$ne": "deleted"}},
+                                        {"_id": 0})
+    if not minor:
+        return True
+    try:
+        if await is_minor(db, dict(minor)):
+            return True
+    except terms_prompt.LinkedAgeUnreadable:
+        return True
+    await _lapse(db, row, NO_LONGER_MINOR)
+    return False
 
 
 async def _live(db, row: Mapping[str, Any]):
@@ -354,7 +440,7 @@ async def asks_for(db, guardian: Mapping[str, Any]) -> List[Dict[str, Any]]:
     items = []
     for row in rows:
         live = await _live(db, row)
-        if not live:
+        if not live or not await _minor_still_waits(db, row, live[1]):
             continue
         if gid not in await guardians_who_count(db, live[1]):   # their link ended: their ask goes, the others' stay
             await _clear_asks(db, row["id"], guardian=gid)
@@ -368,7 +454,8 @@ async def asks_for(db, guardian: Mapping[str, Any]) -> List[Dict[str, Any]]:
 
 async def awaiting_ids(db, kind: str, invitations: List[Mapping[str, Any]]) -> set:
     """The invitations among these that a minor's accept is waiting on now, on the link each still has. What the barn
-    reads: never the guardian, the minor's age or an answer. Nothing while the switch is off: a wait then holds
+    reads: never the guardian, the minor's age or an answer. The rider's age is read only so a wait whose rider is no
+    longer a minor lapses, and the link opens on their own accept. Nothing while the switch is off: a wait then holds
     nothing, and the minor's next accept goes ahead."""
     if not enabled():
         return set()
@@ -376,9 +463,12 @@ async def awaiting_ids(db, kind: str, invitations: List[Mapping[str, Any]]) -> s
     if not by_id:
         return set()
     rows = await db[COLLECTION].find({"kind": kind, "invitation_id": {"$in": sorted(by_id)}, "status": WAITING},
-                                     {"_id": 0, "kind": 1, "invitation_id": 1, "expires_at": 1}).to_list(len(by_id))
-    now = _now()
-    return {row["invitation_id"] for row in rows if _open(row, by_id.get(row["invitation_id"]), now)}
+                                     {"_id": 0}).to_list(len(by_id))
+    now, out = _now(), set()
+    for row in rows:
+        if _open(row, by_id.get(row["invitation_id"]), now) and await _minor_still_waits(db, row):
+            out.add(row["invitation_id"])
+    return out
 
 
 async def _take_lease(db, row: Mapping[str, Any], guardian: str) -> str:
@@ -440,7 +530,7 @@ async def _still_theirs_to_answer(db, row: Mapping[str, Any], gid: str, *, agree
     except terms_prompt.LinkedAgeUnreadable:
         raise Refused(503, UNREADABLE)   # nothing written: the wait stands
     if not still_minor:   # theirs to decide now, by their own accept: the invitation stays open
-        raise Refused(409, own_decision_sentence(first_name(minor), name), lapse="no_longer_minor")
+        raise Refused(409, own_decision_sentence(first_name(minor), name), lapse=NO_LONGER_MINOR)
     if agree and not principal_is_current(minor):
         raise Refused(409, cant_join_sentence(first_name(minor), name), lapse="account_not_current")
     return minor

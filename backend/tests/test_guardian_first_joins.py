@@ -170,6 +170,11 @@ def _asked_in_app(db):
     return list(db[NOTICES].find({"event_type": "guardian_join_ask"}, {"_id": 0}))
 
 
+def _rider_told_of_lapse(db):
+    return [(n["title"], n["summary"]) for n in db[NOTICES].find(
+        {"user_id": RIDER, "event_type": "guardian_join_lapsed"}, {"_id": 0})]
+
+
 # ---------------------------------------------------------------- the switch
 
 def test_with_the_switch_off_a_minor_joins_as_before(client, isolated_app_database, sent):
@@ -445,6 +450,8 @@ def test_an_invitation_that_closes_takes_its_request_with_it(client, isolated_ap
     r = _answer(client, headers["pat_parent"], wait["id"], "agree")
     assert (r.status_code, r.json()["detail"]) == (410, joins.LAPSED_WORDS)
     assert _waits(db)[0]["status"] == "lapsed" and _joined(db) == 0
+    # Robin is told once that it didn't go ahead, with no reason.
+    assert _rider_told_of_lapse(db) == [(joins.lapsed_title(BARN_NAME), joins.lapsed_summary(BARN_NAME))]
 
 
 def test_a_link_sent_again_starts_a_new_wait(client, isolated_app_database, monkeypatch, sent):
@@ -595,6 +602,8 @@ def test_an_agreement_runs_the_minors_own_checks_again_and_grants_nothing_when_o
     assert wait["lapsed_reason"] == {"account_not_current": "account_not_current", "barn_gone": "barn_gone"}.get(
         case, "account_changed")
     assert _asked_in_app(db) == []
+    # Robin is told it didn't go ahead, by the barn's name even once the barn is gone.
+    assert _rider_told_of_lapse(db) == [(joins.lapsed_title(BARN_NAME), joins.lapsed_summary(BARN_NAME))]
 
 
 @pytest.mark.parametrize("answer", ["agree", "decline"])
@@ -610,7 +619,7 @@ def test_a_rider_no_longer_a_minor_decides_for_themselves(client, isolated_app_d
     assert (r.status_code, r.json()["detail"]) == (409, joins.own_decision_sentence("Robin", BARN_NAME)), r.text
     assert db.invites.find_one({"id": iid})["status"] == "pending" and _joined(db) == 0   # neither granted nor closed
     assert _waits(db)[0]["status"] == "lapsed" and _waits(db)[0]["lapsed_reason"] == "no_longer_minor"
-    assert list(db[NOTICES].find({"user_id": RIDER}, {"_id": 0})) == []                    # no "didn't go ahead"
+    assert _rider_told_of_lapse(db) == [(joins.own_accept_title(BARN_NAME), joins.own_accept_summary(BARN_NAME))]
     mine = _accept(client, token)                                                          # Robin's own accept
     assert mine.status_code == 200, mine.text
     assert _joined(db) == 1
@@ -674,4 +683,34 @@ def test_an_owner_records_agreement_checks_the_address_again(client, isolated_ap
     assert r.json()["detail"].startswith(f"{joins.first_name(pat)} can't join ") and "nothing was changed" in r.json()["detail"]
     assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
     assert _waits(db)[0]["lapsed_reason"] == "account_changed"
+
+
+@pytest.mark.parametrize("via", ["own_accept", "link_page", "guardian_list"])
+def test_a_rider_who_turns_18_while_waiting_joins_by_their_own_accept(
+        client, isolated_app_database, monkeypatch, sent, via):
+    _on(monkeypatch)
+    db = isolated_app_database
+    iid, token, headers = _world(db)
+    _accept(client, token)
+    assert len(_asked_in_app(db)) == 1
+    db.users.update_one({"id": RIDER}, {"$set": {"birthdate": ADULT}})
+    db.student_profiles.update_one({"id": "sp_robin"}, {"$set": {"birthdate": ADULT}})
+    if via == "link_page":   # the link opens on the normal accept, not the wait
+        page = client.get("/api/invites/verify", params={"token": token})
+        assert page.status_code == 200 and page.json()["awaiting_guardian"] is False, page.text
+    elif via == "guardian_list":
+        assert _asks(client, headers["pat_parent"]) == []
+    if via != "own_accept":   # read there, the wait lapsed, and Robin is told once that it's theirs to accept
+        [wait] = _waits(db)
+        assert (wait["status"], wait["lapsed_reason"]) == ("lapsed", joins.NO_LONGER_MINOR)
+        assert _rider_told_of_lapse(db) == [(joins.own_accept_title(BARN_NAME), joins.own_accept_summary(BARN_NAME))]
+    mine = _accept(client, token)
+    assert mine.status_code == 200, mine.text
+    assert _joined(db) == 1 and db.invites.find_one({"id": iid})["status"] == "accepted"
+    [wait] = _waits(db)                                                       # closed, with no wait opened again
+    assert wait["status"] == "lapsed" and wait["lapsed_reason"] == (
+        "own_accept" if via == "own_accept" else joins.NO_LONGER_MINOR)
+    assert _asked_in_app(db) == []
+    if via == "own_accept":   # they joined: nothing to tell them
+        assert _rider_told_of_lapse(db) == []
 
