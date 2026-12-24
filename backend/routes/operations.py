@@ -56,7 +56,7 @@ from core.horse_scope import fence_clause, fenced_horse_ids, horse_read_filter
 from core.leasee_grants import asks_from_an_owner_record, is_owner_of, lease_stood
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
-from core import audit, barn_grants, barn_scope, lesson_reach, service_request_fence
+from core import audit, barn_grants, barn_scope, incident_reading, lesson_reach, service_request_fence
 from core import minor_block_notice as block_notice
 from core import provider_messaging as pm
 from core.provider_messaging import compose_message
@@ -3218,8 +3218,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     # ---------------- Incidents ----------------
 
     @router.get("/incidents")
-    async def list_incidents(user=Depends(get_current_user)):
-        return await list_collection("incidents", barn_filter(user, await _incident_reader_clause(user)), sort_field="occurred_at")
+    async def list_incidents(horse_id: Optional[str] = None, user=Depends(get_current_user)):
+        """Staff read the whole rows. Anyone else reads each through the allowed fields of ``core.incident_reading``
+        (FF-41-R003 PR 1). ``horse_id`` narrows the list to one horse, for the Incidents part of the owner's page."""
+        clause = await _incident_reader_clause(user)
+        if horse_id:
+            clause = {"$and": [clause, {"horse_id": horse_id}]}  # the clause carries its own horse_id fence
+        rows = await list_collection("incidents", barn_filter(user, clause), sort_field="occurred_at")
+        if barn_scope.is_barn_staff(user):
+            return rows
+        own = await barn_scope.own_horse_ids(db, user, resolve_barn_id(user))
+        return [incident_reading.view_for(row, own) for row in rows]
 
     # ---- G1 WS-E incidents and welfare (ES-FEAT-INCIDENT-004, -005, -011, -012, -013) ----
 
@@ -3279,15 +3288,19 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     @router.get("/incidents/{incident_id}")
     async def read_incident(incident_id: str, user=Depends(get_current_user)):
         row = await _incident_or_404(incident_id, user)
+        if not barn_scope.is_barn_staff(user):  # FF-41-R003 PR 1: the allowed fields, and the care it stopped
+            own = await barn_scope.own_horse_ids(db, user, resolve_barn_id(user))
+            return {**incident_reading.view_for(row, own),
+                    "care_exceptions": await _care_exceptions_for_reader(row, user)}
         # Evidence statements and the barn's emergency contacts (other
         # families' names and phones) are the staff's working file.
-        staff = barn_scope.is_barn_staff(user)
-        evidence = await db.incident_evidence.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0}).sort("recorded_at", 1).to_list(500) if staff else []
+        evidence = await db.incident_evidence.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0}).sort(
+            "recorded_at", 1).to_list(500)
         return {
             **clean(row),
             "care_exceptions": await _care_exceptions_for_reader(row, user),
             "evidence": evidence,
-            "emergency_contacts": await _emergency_contacts_for(user, row.get("horse_name")) if staff else [],
+            "emergency_contacts": await _emergency_contacts_for(user, row.get("horse_name")),
             "escalation_levels": list(INCIDENT_ESCALATION_LEVELS),
             "safety_stops": await _lesson_stops(user, row),
         }
@@ -3499,11 +3512,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         repeat = await _fr.find_repeat(db, "incidents", barn_id, body.client_write_id)
         if repeat:
             _fr.require_replay_author(repeat, "reported_by_user_id", user)
-            if repeat.get("horse_id") and repeat["horse_id"] in await fenced_horse_ids(db, user):
+            fenced = bool(repeat.get("horse_id")) and repeat["horse_id"] in await fenced_horse_ids(db, user)
+            if fenced or not barn_scope.is_barn_staff(user):
                 # FD-27: the horse's owner removed the reporter since, so the replay is their own receipt (what they
-                # sent), never what others have added to the incident.
+                # sent), never what others have added to the incident. FF-41-R003 PR 1: so is anyone's who isn't staff,
+                # since escalation notes and other people's names are the staff's.
                 sent = {key: repeat.get(key) for key in IncidentIn.model_fields if key in repeat}
-                return {**sent, "id": repeat["id"], "horse_name": None, "reported_by": repeat.get("reported_by"),
+                return {**sent, "id": repeat["id"], "horse_name": None if fenced else repeat.get("horse_name"),
+                        "reported_by": repeat.get("reported_by"),
                         "reported_by_user_id": repeat.get("reported_by_user_id"),
                         "created_at": repeat.get("created_at"), "duplicate": True}
             return {**clean(repeat), "duplicate": True}
