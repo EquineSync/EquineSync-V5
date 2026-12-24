@@ -164,13 +164,14 @@ def test_an_older_purchase_counts_the_credits_used_before_uses_were_listed(monke
     the history adds up to what the purchase spent."""
     monkeypatch.setenv("TRAINING_FEATURES", "packages")
     row = _client(user, _db(_purchase(**counts)))[0].get(path).json()[0]
-    assert row["credit_uses"] == USES and row["unlisted_credits"] == unlisted
+    assert row["credit_uses"] == USES and row.get("unlisted_credits") == unlisted  # .get: a missing count fails here
     assert unlisted + sum(1 for use in row["credit_uses"] if not use["returned"]) == _spent(row)
 
 
 @pytest.mark.parametrize("counts", [
     {"lesson_credits_remaining": 9},  # two uses listed, one credit spent
     {"lesson_credits_remaining": "8"},
+    {"lesson_credits_remaining": None},  # read as stored: never as none left, which would count every credit as used
     {"refunded_credits": None, "lesson_credits_total": 10.0},
 ])
 def test_a_history_that_doesnt_add_up_is_not_sent(monkeypatch, counts):
@@ -178,6 +179,17 @@ def test_a_history_that_doesnt_add_up_is_not_sent(monkeypatch, counts):
     purchase."""
     monkeypatch.setenv("TRAINING_FEATURES", "packages")
     row = _client(_owner(), _db(_purchase(**counts)))[0].get(FAMILY).json()[0]
+    assert row["credit_uses"] is None and "unlisted_credits" not in row
+
+
+@pytest.mark.parametrize("user,path", [(_trainer(), TRAINER), (_owner(), FAMILY)])
+def test_an_issued_purchase_without_its_credits_left_sends_no_list(monkeypatch, user, path):
+    """Its count left is what says what it spent. Without it the purchase would read as having spent every credit
+    ("10 credits used before uses were listed"), so it sends no list. The counts added later mean none when missing."""
+    monkeypatch.setenv("TRAINING_FEATURES", "packages")
+    stored = _purchase()
+    del stored["lesson_credits_remaining"]
+    row = _client(user, _db(stored))[0].get(path).json()[0]
     assert row["credit_uses"] is None and "unlisted_credits" not in row
 
 

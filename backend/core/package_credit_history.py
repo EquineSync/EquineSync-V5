@@ -47,8 +47,11 @@ def _returned_to(row: Dict[str, Any], entry: Dict[str, Any]) -> Optional[str]:
 # A purchase in one of these states was paid for and given its credits (as billing_projection reads them). One that is
 # pending, or whose payment failed before it was given them, used none.
 ISSUED = frozenset({"active", "depleted", "refunded"})
-# What is not spent: left, refunded, or taken out at expiry (forfeited, or owed as a refund).
-NOT_SPENT = ("lesson_credits_remaining", "refunded_credits", "forfeited_credits", "refund_due_credits")
+# What is not spent: the credits left, read as stored (a purchase without that count can't say what it spent), and
+# those taken out: refunded, or at expiry (forfeited, or owed as a refund). Those were added later, so a purchase
+# without one never had any.
+LEFT = "lesson_credits_remaining"
+TAKEN_OUT = ("refunded_credits", "forfeited_credits", "refund_due_credits")
 
 
 def unlisted_credits(row: Dict[str, Any], uses: List[Dict[str, Any]]) -> Optional[int]:
@@ -57,10 +60,10 @@ def unlisted_credits(row: Dict[str, Any], uses: List[Dict[str, Any]]) -> Optiona
     that shows a purchase's uses counts them with this."""
     if row.get("status") not in ISSUED:
         return 0
-    total, *out = [row.get("lesson_credits_total"), *(row.get(field) or 0 for field in NOT_SPENT)]
-    if not all(type(n) is int for n in (total, *out)):
+    total, left, out = row.get("lesson_credits_total"), row.get(LEFT), [row.get(field) or 0 for field in TAKEN_OUT]
+    if not all(type(n) is int for n in (total, left, *out)):
         return None
-    unlisted = total - sum(out) - sum(1 for use in uses if not use["returned"])
+    unlisted = total - left - sum(out) - sum(1 for use in uses if not use["returned"])
     return unlisted if unlisted >= 0 else None
 
 
