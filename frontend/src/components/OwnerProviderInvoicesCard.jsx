@@ -12,6 +12,7 @@ import { Card, StatusPill } from "./Primitives";
 import PaymentRailChooser from "./PaymentRailChooser";
 import useDisputes from "../features/disputes/useDisputes";
 import { InvoiceDisputeControl, PayerDisputesSection } from "../features/disputes/PayerDisputes";
+import { refusalText } from "../lib/recordWrites";
 
 const TONE = { open: "warning", paid: "success", refunded: "neutral", void: "neutral", draft: "neutral" };
 
@@ -47,7 +48,8 @@ function Row({ inv, rails, disputes }) {
       if (data?.url) { window.location.assign(data.url); return; }
       setNotice("The payment result is unconfirmed. Refresh this invoice before another attempt.");
     } catch (err) {
-      setNotice(err?.response?.data?.detail || "The payment result is unconfirmed. Refresh the invoice before trying another payment.");
+      // An object detail (503 payment_not_recorded) is shown by its words (refusalText), never as an object.
+      setNotice(refusalText(err, "The payment result is unconfirmed. Refresh the invoice before trying another payment."));
     } finally {
       setBusy(false);
     }
@@ -104,7 +106,7 @@ export default function OwnerProviderInvoicesCard({ className = "", endpoint = "
           <Stethoscope strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
         </div>
         <div>
-          <h2 className="font-display text-2xl text-equine-ink">Provider invoices</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Provider Invoices</h2>
           <div className="text-sm text-equine-inkMuted">From your vets, farriers and other providers. The price you pay includes the platform service fee.</div>
         </div>
       </div>

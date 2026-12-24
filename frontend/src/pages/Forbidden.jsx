@@ -9,7 +9,10 @@ export default function Forbidden() {
   const { user } = useAuth() || {};
   return (
     <div data-testid="forbidden-page">
+      {/* Shown at the refused page's own address (App.js RoleProtected, and MessagingEntry at /messaging), so its feature
+          home is the refused feature. */}
       <PageHeader
+        homeLinks={false}
         eyebrow="Access"
         title="Permission needed"
         subtitle="This workspace is limited to roles with the right barn permissions."

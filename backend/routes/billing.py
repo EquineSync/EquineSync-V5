@@ -651,11 +651,11 @@ async def notify_owner_barn_invoice(db, invoice: Dict[str, Any], *, actor: Dict[
         fee = f"${Decimal(pricing['platform_service_fee_cents']) / 100:,.2f}"
         summary = (f"{buyer} due {invoice.get('due_date')} "
                    f"(regular price including {fee} platform service fee). "
-                   "Open My bills to review current payment options.")
+                   "Open My Bills to review current payment options.")
     elif not projected.get("collection_hold") and projected.get("remaining_service_amount_cents") == 0:
-        summary = "No remaining service balance. Open My bills to view this invoice."
+        summary = "No remaining service balance. Open My Bills to view this invoice."
     else:
-        summary = "Payment amount requires issuer review. Open My bills to view this invoice."
+        summary = "Payment amount requires issuer review. Open My Bills to view this invoice."
     attempt, fresh = await invoice_notices.begin(db, invoice, actor, request_id or f"recurring:{invoice['id']}")
     if not fresh:
         return attempt.get('original_delivery') or invoice_notices.projection(attempt)
@@ -2208,7 +2208,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             session_params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
         # Re-read responsibility immediately before the provider effect.
         await br.require_personal(db, user, existing, action="pay_assigned", expected_version=body.payer_assignment_version if body else None)
-        command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="checkout", details={
+        # Before Stripe is called, a record that can't be saved releases its own hold (the lead on #1670, 7799748398).
+        command = await financial_commands.claim(db, existing, actor_id=user["id"], actor=user, kind="checkout",
+                                                 release_on_failure=True, details={
             "payer_id": user["id"], "payer_assignment_id": existing.get("payer_assignment_id"),
             "payer_assignment_version": existing.get("payer_assignment_version"),
             "destination_account_id": connect_account_id, "amount_cents": amount_cents,

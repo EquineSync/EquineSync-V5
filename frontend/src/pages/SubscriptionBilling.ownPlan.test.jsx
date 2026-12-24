@@ -88,7 +88,7 @@ test.each([
   expect(screen.queryByTestId("subscription-usage-grid")).not.toBeInTheDocument();
   expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
   expect(screen.queryByTestId("addon-catalog")).not.toBeInTheDocument();
-  expect(screen.queryByText("Why this matters")).not.toBeInTheDocument();
+  expect(screen.queryByText("Why This Matters")).not.toBeInTheDocument();
   expect(screen.queryByTestId("subscription-own-plan-card")).not.toBeInTheDocument();
   await act(async () => { fireEvent.click(screen.getByTestId("subscription-manage-stripe-btn")); });
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -227,7 +227,7 @@ test.each(["trainer", "service_provider", "rider"])("when a %s's own account can
     "subscription-manage-stripe-btn"]) {
     expect(screen.queryByTestId(absent)).not.toBeInTheDocument();
   }
-  expect(screen.queryByText("Why this matters")).not.toBeInTheDocument();
+  expect(screen.queryByText("Why This Matters")).not.toBeInTheDocument();
 });
 
 // Inside the app a plan bought in the store may not have reached the server yet: restore stays reachable there.
@@ -731,7 +731,7 @@ describe("a paid Stripe plan in force", () => {
     expect(screen.queryByTestId("subscription-plan-grid")).not.toBeInTheDocument();
     expect(screen.queryByTestId("plan-cta-trainer_no_lesson")).not.toBeInTheDocument();
     expect(screen.getByTestId("subscription-plan-in-force-note").textContent).toBe(
-      "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the Subscription page. "
+      "This account already has a plan, so a second one cannot be started here. To cancel it, use Manage in Stripe on the My Membership page. "
       + "If that button is not shown, or to change to a different plan, contact support@equine-sync.com.");
   });
 

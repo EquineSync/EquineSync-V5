@@ -33,7 +33,7 @@ test("it names the barn it lists, and each block says who, when, and in words wh
   api.get.mockResolvedValue(listed([block(), block({ id: "cb_2", name: "Tess Trainer", in_effect: false })]));
   await show();
   expect(api.get).toHaveBeenCalledWith(LIST);
-  expect(screen.getByRole("heading", { name: "People you've blocked in Synthetic barn" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Blocked in Synthetic barn" })).toBeInTheDocument();
   const pat = row("Pat Peer");
   expect(within(pat).getByText("Blocked on Dec 7, 2026")).toBeInTheDocument();
   expect(within(pat).getByText("In effect")).toBeInTheDocument();

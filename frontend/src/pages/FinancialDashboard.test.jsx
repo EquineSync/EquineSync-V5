@@ -87,7 +87,7 @@ test("server financial refusal without row arrays withholds instead of rendering
  data={status:"not_authorized",groups:[],profit_loss_available:false};show();
  expect(await screen.findByText(/unavailable in this account/)).toBeInTheDocument();
  expect(screen.queryByTestId("finance-currency-USD")).not.toBeInTheDocument();
- expect(screen.queryByText(/Recent invoices/)).not.toBeInTheDocument();
+ expect(screen.queryByText(/Recent Invoices/)).not.toBeInTheDocument();
 });
 
 

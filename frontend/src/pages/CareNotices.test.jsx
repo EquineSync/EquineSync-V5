@@ -18,15 +18,15 @@ import CareNotices from './CareNotices';
 
 const DUE={id:'task_due_reminder',kind:'due_reminder',label:'Care task due reminder',trigger:'A care task reaches its due time',
   recipient:'Nobody: no due reminder is sent',channels:[],enabled:false,automatic:null,
-  controlled_by:'Not available. Today lists what is due; no reminder cadence is defined.',quiet_hours:'Not applicable',
+  controlled_by:'Not available. Today\'s Tasks lists what is due; no reminder cadence is defined.',quiet_hours:'Not applicable',
   acknowledgement:'Not applicable',accountable_owner:'Care',missing_configuration:[]};
-const NEED_HELP={id:'staff_need_help',kind:'help_request',label:'Staff Need help',
+const NEED_HELP={id:'staff_need_help',kind:'help_request',label:'Staff Need Help',
   trigger:'A staff member asks for help with a care task or exception',
   recipient:'The current admins, managers or trainers a barn manager names',channels:['inbox'],enabled:false,automatic:null,
   controlled_by:'Off until a barn manager turns it on and names recipients (and CARE_NEED_HELP_ENABLED for the environment). Direct phone or in-person contact can be recorded either way.',
   quiet_hours:'Inbox notices are never held; quiet hours do not apply.',
   acknowledgement:'Tracked: a request stays unacknowledged until a recipient acknowledges it; sending is not a response',
-  accountable_owner:'Care',missing_configuration:['Turned on for the barn, but Need help is not enabled in this environment']};
+  accountable_owner:'Care',missing_configuration:['Turned on for the barn, but Need Help is not enabled in this environment']};
 const STATUS_NOTICES={id:'task_status_notices',kind:'status_notice',label:'Care task status notices',
   trigger:'A care task is created, reassigned, completed, skipped or voided',
   recipient:'The barn admin and managers (never the person acting), and horse owners for medication, farrier, vet, rehab and feed tasks, each by their own notice preferences',
@@ -55,7 +55,7 @@ test('a lead sees exactly the rows the response contains, in its order',async()=
   const rows=within(screen.getByTestId('care-notices-rows')).getAllByRole('listitem').filter(li=>li.dataset.testid?.startsWith('care-notice-'));
   expect(rows.map(li=>li.dataset.testid)).toEqual(['care-notice-task_due_reminder','care-notice-staff_need_help',
     'care-notice-task_status_notices','care-notice-missed_care']);
-  expect(screen.getAllByRole('heading',{level:2}).map(h=>h.textContent)).toEqual(['Care task due reminder','Staff Need help',
+  expect(screen.getAllByRole('heading',{level:2}).map(h=>h.textContent)).toEqual(['Care task due reminder','Staff Need Help',
     'Care task status notices','Missed care']);
   expect(api.get).toHaveBeenCalledWith('/care/notice-configuration',{_expectedUser:'lead',_expectedBarn:'barn'});
 });
@@ -90,7 +90,7 @@ test('the need-help row follows the response: off, with its channel not in use a
   await show();
   expect(line('staff_need_help','status')).toHaveTextContent('Status: Off. The server reports it cannot run for this barn now.');
   expect(line('staff_need_help','channels')).toHaveTextContent('Channels set up: Inbox. Not in use while this is off.');
-  expect(line('staff_need_help','missing')).toHaveTextContent('Turned on for the barn, but Need help is not enabled in this environment');
+  expect(line('staff_need_help','missing')).toHaveTextContent('Turned on for the barn, but Need Help is not enabled in this environment');
 });
 
 test('a disabled channel is not described as delivering or in use',async()=>{

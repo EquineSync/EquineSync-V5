@@ -169,8 +169,8 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
   };
   // After the newest read failed, "off" is what the last answer said; it may have changed since.
   const offNow = barnOn === false ? (management
-    ? "Need help is off for this barn. Turn it on in Need help settings below."
-    : "Need help is off for this barn; barn management turns it on. Contact your manager directly, then record that contact below.")
+    ? "Need Help is off for this barn. Turn it on in Need Help Settings below."
+    : "Need Help is off for this barn; barn management turns it on. Contact your manager directly, then record that contact below.")
     : null;
   const off = offNow ? (barn.failed ? `${offNow} This may be out of date: the setting could not be read again.` : offNow)
     : lead ? null : refusedOff;
@@ -178,7 +178,7 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
     return (
       <section className="space-y-3" data-testid="care-help-ask">
         <h2 className="text-xl font-serif text-equine-silver">Ask for help</h2>
-        <p className="text-sm text-equine-inkMuted">Checking whether Need help is on for this barn…</p>
+        <p className="text-sm text-equine-inkMuted">Checking whether Need Help is on for this barn…</p>
       </section>
     );
   }
@@ -196,7 +196,7 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
       <h2 className="text-xl font-serif text-equine-silver">Ask for help</h2>
       {!reads ? (
         <p className="text-sm text-equine-inkMuted" data-testid="care-help-ask-note">
-          Barn management decides whether Need help is on for this barn. If it is off, your request is refused: contact your manager directly, then record that contact below.
+          Barn management decides whether Need Help is on for this barn. If it is off, your request is refused: contact your manager directly, then record that contact below.
         </p>
       ) : null}
       <form onSubmit={submit} className={`${card} grid gap-3`}>
@@ -215,7 +215,7 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
         </label>
         {error || offRefusal ? (
           <p role="alert" className="text-equine-inkMuted text-sm" data-testid="care-help-ask-error">
-            {error || (offStill ? offRefusal.text : "Your last request was not sent. Need help is on now: send it again.")}
+            {error || (offStill ? offRefusal.text : "Your last request was not sent. Need Help is on now: send it again.")}
           </p>
         ) : null}
         <div><button type="submit" className={button} disabled={busy || !form.horse_id || !form.message.trim()}
@@ -408,7 +408,7 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
         failedAt.current = Math.max(failedAt.current, mine);
         onFailed();
         setState((s) => (s.data ? { ...s, stale: true }
-          : { loading: false, data: null, error: errorText(e, "Need help settings could not be loaded."), stale: false }));
+          : { loading: false, data: null, error: errorText(e, "Need Help settings could not be loaded."), stale: false }));
       });
   }, [show, onFailed, latest]);
   useEffect(() => { load(); }, [load, reloadKey]);
@@ -466,12 +466,12 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
   };
   return (
     <section className="space-y-3" data-testid="care-help-settings">
-      <h2 className="text-xl font-serif text-equine-silver">Need help settings</h2>
+      <h2 className="text-xl font-serif text-equine-silver">Need Help Settings</h2>
       <div className={`${card} grid gap-2 text-sm text-equine-inkMuted`}>
         {state.stale ? (
           <p role="alert" data-testid="care-help-settings-stale">These settings could not be read again, so they may be out of date. Reload the page.</p>
         ) : null}
-        <div data-testid="care-help-settings-state">{data.need_help_enabled ? "Need help is on." : "Need help is off. Staff can still record a call or conversation."}</div>
+        <div data-testid="care-help-settings-state">{data.need_help_enabled ? "Need Help is on." : "Need Help is off. Staff can still record a call or conversation."}</div>
         <div>Who receives requests: {names(data.recipients) || "nobody"}</div>
         {numberOffered ? <div>Barn emergency number: {data.emergency_phone?.display || "none saved"}</div> : null}
         {(data.missing_configuration || []).map((m) => (
@@ -483,7 +483,7 @@ function HelpSettings({ management, seq, onLoaded, onFailed, onGone, reloadKey }
           <label className="flex items-center gap-2">
             <input type="checkbox" checked={form.on} onChange={(e) => setForm({ ...form, on: e.target.checked })}
               data-testid="care-help-settings-on" />
-            Need help is on for this barn
+            Need Help is on for this barn
           </label>
           <fieldset className="grid gap-1">
             <legend>Who receives requests (admins, managers and trainers; up to {MAX_RECIPIENTS})</legend>
@@ -550,18 +550,18 @@ export default function CareNeedHelp() {
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-8" data-testid="care-help-page">
       <header className="space-y-2">
         <div className="label-eyebrow">Care</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver">Need help</h1>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver">Need Help</h1>
       </header>
       {available === null ? <p className="text-equine-inkMuted">Loading…</p>
         : !available ? (probe.absent
-          ? <p className="text-equine-inkMuted" data-testid="care-help-unavailable">Need help is not available here.</p>
+          ? <p className="text-equine-inkMuted" data-testid="care-help-unavailable">Need Help is not available here.</p>
           : probe.refusal ? (
             <p role="alert" className="text-equine-inkMuted" data-testid="care-help-refused">
               {`${probe.refusal.replace(/\.$/, "")}. Contact your manager directly.`}
             </p>
           ) : (
             <div className="space-y-2" data-testid="care-help-unreachable">
-              <p role="alert" className="text-equine-inkMuted">Need help could not be reached. Try again, or contact your manager directly.</p>
+              <p role="alert" className="text-equine-inkMuted">Need Help could not be reached. Try again, or contact your manager directly.</p>
               <button type="button" className={button} onClick={askAgain}>Try again</button>
             </div>
           ))

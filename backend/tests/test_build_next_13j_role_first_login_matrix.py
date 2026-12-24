@@ -153,7 +153,7 @@ def test_role_navigation_keeps_sensitive_surfaces_out_of_client_roles():
             name == "barn_owner" and item in {'"/onboarding"', '"/reports"'})]
         for needle in scoped_forbidden:
             assert needle not in section, f"{needle} leaked into {name} navigation"
-    assert 'item("/reports", "Reports", "reports")' in sections["barn_owner"]
+    assert 'item("/reports", "Reports & Downloads", "reports")' in sections["barn_owner"]
     assert '<Route path="/reports" element={permit(<Reports />, ROLE_GROUPS.admin)} />' in _read(FRONTEND / "App.js")
 
 

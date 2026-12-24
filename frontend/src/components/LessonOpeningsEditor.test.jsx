@@ -23,8 +23,8 @@ beforeEach(() => {
 
 async function show(user = trainer) {
   render(<LessonOpeningsEditor riders={riders} staff={staff} user={user} />);
-  await screen.findByRole("heading", { name: "Lesson openings" });
-  return screen.getByRole("form", { name: "Publish an opening" });
+  await screen.findByRole("heading", { name: "Lesson Openings" });
+  return screen.getByRole("form", { name: "Publish an Opening" });
 }
 
 const fill = async (form, { day = "Thursdays", start = "17:30", from = "2026-11-12" } = {}) => {
@@ -268,7 +268,7 @@ test("a form opened before someone else's change keeps the version it read and s
   await userEvent.click(within(item).getByRole("button", { name: "Change" }));
   listed = [{ ...opening, version: 5, notice_hours: 48 }]; // another person's edit, brought in by the next reload
   api.post.mockResolvedValue({ data: {} });
-  const publish = screen.getByRole("form", { name: "Publish an opening" });
+  const publish = screen.getByRole("form", { name: "Publish an Opening" });
   await fill(publish);
   await userEvent.click(within(publish).getByRole("button", { name: "Publish" }));
   expect(await within(item).findByText("This opening has changed since you opened it. Cancel and open it again.")).toBeInTheDocument();
@@ -346,7 +346,7 @@ test("archiving says its days off stop applying", async () => {
 
 test("management with no trainers listed is told so and can't publish", async () => {
   render(<LessonOpeningsEditor riders={riders} staff={[staff[1]]} user={manager} />);
-  const form = await screen.findByRole("form", { name: "Publish an opening" });
+  const form = await screen.findByRole("form", { name: "Publish an Opening" });
   expect(within(form).getByText("No trainers are listed for this barn yet.")).toBeInTheDocument();
   await fill(form);
   expect(within(form).getByRole("button", { name: "Publish" })).toBeDisabled();

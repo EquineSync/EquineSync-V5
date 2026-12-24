@@ -143,7 +143,7 @@ function Unavailable({ message }) {
   return (
     <div className="max-w-2xl mx-auto px-4 py-10 space-y-3" data-testid="horse-stays-unavailable">
       <p className="text-equine-inkMuted">{message}</p>
-      <Link to={HOME} className="text-equine-deepIce">Arrivals and departures</Link>
+      <Link to={HOME} className="text-equine-deepIce">Arrivals and Departures</Link>
     </div>
   );
 }
@@ -189,7 +189,7 @@ export function HorseStaysList() {
       <header className="space-y-2">
         <div className="label-eyebrow">Operations</div>
         <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver">
-          <FeatureHomeTitle>Arrivals and departures</FeatureHomeTitle>
+          <FeatureHomeTitle>Arrivals and Departures</FeatureHomeTitle>
         </h1>
       </header>
       <div className="flex flex-wrap gap-2" role="group" aria-label="Filter">
@@ -562,7 +562,7 @@ export function HorseStayDetail() {
         <ArrowLeft className="w-4 h-4" /> Back
       </button>
       <header className="space-y-1">
-        <div className="label-eyebrow"><FeatureHomeTitle>Arrivals and departures</FeatureHomeTitle></div>
+        <div className="label-eyebrow"><FeatureHomeTitle>Arrivals and Departures</FeatureHomeTitle></div>
         <h1 className="text-3xl font-serif text-equine-silver">{stay.horse_name || stay.horse_id}: {stay.kind === "departure" ? "departure" : "arrival"}</h1>
         <p className="text-sm text-equine-inkMuted">
           You see this as {stay.my_roles.map((r) => ROLE_COPY[r]).join(" and ")}.
@@ -605,7 +605,7 @@ export function HorseStayDetail() {
       ) : null}
       {stay.notices?.length ? (
         <section className="space-y-1 text-sm text-equine-inkMuted" data-testid="horse-stay-notices">
-          <h2 className="label-eyebrow">Notices sent in the app</h2>
+          <h2 className="label-eyebrow">App Notices</h2>
           {stay.notices.map((n) => (
             <p key={n.event_key}>{fmtDate(n.at)} · {n.title} · {NOTICE_COPY[n.outcome] || n.outcome}
               {n.recipients ? ` · read by ${n.read} of ${n.recipients}` : ""}</p>

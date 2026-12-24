@@ -161,6 +161,9 @@ _STEP_UP_FINANCIAL_POLICY = {
     ("POST", "/api/admin/billing/free-periods"),
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end-date"),
     ("POST", "/api/admin/billing/free-periods/{subscription_id}/end"),
+    # An account set up with a free period, and its set-password link sent again (free-period slice 2).
+    ("POST", "/api/admin/billing/free-periods/set-up"),
+    ("POST", "/api/admin/billing/free-periods/{subscription_id}/set-up-link"),
 }
 _STEP_UP_FINANCIAL_REPAIR = {
     ("POST", "/api/admin/billing/resync"),

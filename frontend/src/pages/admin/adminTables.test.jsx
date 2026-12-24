@@ -133,7 +133,7 @@ it("one account's payouts scroll inside their card too", async () => {
 it("the Billing tabs go onto a second line instead of off the screen", async () => {
   await open(<AdminBilling />);
   const tabs = screen.getByTestId("admin-billing-tabs");
-  expect(tabs).toContainElement(screen.getByText("KYC & payouts"));
+  expect(tabs).toContainElement(screen.getByText("KYC & Payouts"));
   expect(tabs).toHaveClass("flex-wrap");
 });
 

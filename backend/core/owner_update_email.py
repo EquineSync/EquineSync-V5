@@ -188,7 +188,7 @@ async def care_update_audience(db, doc: Dict[str, Any]) -> List[str]:
     barn = doc.get("barn_id") or "primary"
     # A horse owner of this barn: by home barn (a legacy user with none reads
     # the primary barn) or by an active owner membership there, under the same
-    # rule the app uses to offer a second barn (core/active_barn._other_memberships).
+    # rule the app uses to offer a second barn (core/active_barn.other_memberships).
     rows = await db.account_memberships.find(
         {"user_id": {"$in": named}, "membership_status": "active", "account_type": "facility", "role": "horse_owner"},
         {"_id": 0, "user_id": 1, "barn_id": 1, "account_id": 1, "source": 1}).to_list(len(named) * 10)

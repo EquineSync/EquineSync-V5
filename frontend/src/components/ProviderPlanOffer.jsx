@@ -1,5 +1,5 @@
 // #1618 (lead's ruling, 9 Dec 2026): a provider on their own account with no paid plan can choose the Provider plan on
-// Membership. The locked cards on the provider dashboard and the Invoices page link here. One Provider plan
+// My Membership. The locked cards on the provider dashboard and the Invoices page link here. One Provider plan
 // (FD-2026-09-28-38): the catalog's service_provider_premium, bought through the same Checkout sign-up uses
 // (POST /subscriptions/checkout). The server keeps every billing rule, the trial included: an invited provider has
 // none, and the page is not told which applies, so nothing here promises a trial or a charge today. Stripe's
@@ -17,7 +17,7 @@ import { storeBillingAvailable } from "../native/storeBilling";
 import { checkoutableCycles, formatCents, priceCentsForCycle, CYCLE_SENTENCE, CYCLE_SUFFIX } from "../lib/subscriptionBilling";
 
 export const PROVIDER_PLAN = "service_provider_premium";
-// Where a provider chooses the Provider plan (the sidebar's "Membership").
+// Where a provider chooses the Provider plan (the sidebar's "My Membership").
 export const PROVIDER_PLAN_PATH = "/billing/subscription";
 
 // Lead's ruling of 9 Dec 2026: no screen offers a web plan purchase that POST /subscriptions/checkout would refuse
@@ -28,7 +28,7 @@ export const checkoutOpen = (me) => me?.checkout_open === true;
 
 const CheckoutScope = createContext(null);
 
-// Whether Membership has something for a provider's locked card to lead to: the Provider plan's offer (the same rule
+// Whether My Membership has something for a provider's locked card to lead to: the Provider plan's offer (the same rule
 // that page uses) or the payment of a plan chosen at sign-up, which that page shows on its own card.
 export const membershipOffersPlan = (user, me) =>
   Boolean(me?.account?.plan_awaiting_payment) || providerPlanOffered({ user, me, ownOnly: true });
@@ -49,7 +49,7 @@ export function ProviderCheckoutScope({ children }) {
       .catch(() => {});   // unread: it stays closed
   }, [wanted, native, capture, requestConfig]);
   const want = useCallback(() => setWanted(true), []);
-  // Inside the app Membership sells through the store's own sheet, and only in a build that has a store key; a build
+  // Inside the app My Membership sells through the store's own sheet, and only in a build that has a store key; a build
   // without one shows that in-app subscriptions are not available, so no card sends anyone there.
   const open = native ? storeBillingAvailable() : (checkoutOpen(me) && membershipOffersPlan(user, me));
   const value = useMemo(() => ({ open, want }), [open, want]);
@@ -70,7 +70,7 @@ export function ProviderPlanLink({ testid, lead }) {
       {lead ? <span data-testid={`${testid}-lead`}> {lead}</span> : null}
       <div>
         <Link to={PROVIDER_PLAN_PATH} data-testid={testid} className="mt-2 inline-block underline underline-offset-4 text-equine-ink">
-          Choose the Provider plan on Membership
+          Choose the Provider plan on My Membership
         </Link>
       </div>
     </>

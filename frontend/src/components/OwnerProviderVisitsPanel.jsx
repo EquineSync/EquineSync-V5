@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "../lib/api";
@@ -89,6 +89,28 @@ export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
   const [failed, setFailed] = useState(false);
   const attempts = useRef({});
   const panel = useRef(null);
+  const title = useRef(null);
+  // Each Try again sits in the line that says what could not be read, which goes once its read answers that it can be
+  // read (or that it is not shown), and the browser then drops focus to the page. Focus goes to the panel's title
+  // instead, unless it has gone somewhere else. A press is followed until the first render after its read answers: a
+  // button still there then means the read failed again, and a later read that clears the line is not this press's.
+  const retried = useRef(null);
+  const retry = (read) => async (event) => {
+    const press = { button: event.currentTarget, answered: false };
+    retried.current = press;
+    try { await read(); } finally { press.answered = true; }
+  };
+  useLayoutEffect(() => {
+    const press = retried.current;
+    if (!press) return;
+    if (press.button.isConnected) {
+      if (press.answered) retried.current = null;
+      return;
+    }
+    retried.current = null;
+    const active = document.activeElement;
+    if (!active || active === document.body) title.current?.focus();
+  });
   const { hash, key } = useLocation();
   const landing = hash === "#provider-visits" ? key : null;   // each arrival, even from this same page, as the bell's is
   const { capture, requestConfig } = useOperationalContext(() => { setItems(null); setNotice(null); });
@@ -162,22 +184,22 @@ export default function OwnerProviderVisitsPanel({ horseId, onProviders }) {
     return (
       <section id="provider-visits" data-testid="owner-provider-visits-failed" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
         <p className="text-sm text-equine-ivory">Provider visits could not be loaded.</p>
-        <button type="button" className="btn-secondary mt-2" onClick={() => load()}>Try again</button>
+        <button type="button" className="btn-secondary mt-2" onClick={retry(load)}>Try again</button>
       </section>
     );
   }
   if (!ready) return null;
   return (
     <section ref={panel} id="provider-visits" data-testid="owner-provider-visits" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
-      <div className="label-eyebrow mb-2">Provider visits</div>
+      <div ref={title} tabIndex={-1} className="label-eyebrow mb-2">Provider Visits</div>
       {failed && (
         <p className="mb-2 text-sm text-equine-clay" data-testid="owner-visits-stale">
-          This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try again</button>
+          This may be out of date. <button type="button" className="underline" onClick={retry(load)}>Try again</button>
         </p>
       )}
       {disputes.failed && (
         <p className="mb-2 text-sm text-equine-clay" data-testid="owner-visits-complaints-failed">
-          Your complaints about these visits could not be loaded{disputes.available ? " again" : ""}. <button type="button" className="underline" onClick={disputes.load}>Try again</button>
+          Your complaints about these visits could not be loaded{disputes.available ? " again" : ""}. <button type="button" className="underline" onClick={retry(disputes.load)}>Try again</button>
         </p>
       )}
       <ul className="space-y-3">

@@ -28,6 +28,8 @@ test("a failed daily-check queue handoff keeps input and never clears recovery",
   expect(screen.getByTestId("daily-check-drawer-notes")).toHaveValue("Turnout done with substitute blanket");
   expect(recovery.complete).not.toHaveBeenCalled(); expect(saved).not.toHaveBeenCalled();
   expect(useProtectedDraft).toHaveBeenLastCalledWith(expect.objectContaining({ adapter: "care_daily_check", subjectId: "horse", sourceVersion: "check_type:general" }));
+  // A plain storage failure is not a command the queue already finished with: no held-check exit (#1700).
+  expect(screen.queryByTestId("daily-check-held")).toBeNull();
 });
 test("a known care queue acknowledgment clears private recovery and closes once", async () => {
   enqueue.mockReturnValue("durable-submission-id"); const saved = jest.fn();

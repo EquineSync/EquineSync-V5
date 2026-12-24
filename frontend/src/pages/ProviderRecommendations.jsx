@@ -76,8 +76,9 @@ export default function ProviderRecommendations() {
 
   return (
     <div className="max-w-3xl mx-auto px-4 py-6 space-y-5" data-testid="provider-recommendations">
-      <Link to="/dashboard/service-provider" className="text-sm text-equine-inkMuted" data-testid="recommendations-back">
-        Back to the Service Provider Center
+      {/* FF-07-R009: a way back, not a new visit, so Home offers no Back to this page. */}
+      <Link to="/dashboard/service-provider" state={{ appBack: true }} className="text-sm text-equine-inkMuted" data-testid="recommendations-back">
+        Back to Home
       </Link>
       <PageHeader title="Recommendations" subtitle="Recommend a change to a horse's care. Nothing changes until it's accepted." />
       {state.loading && <p className="text-sm text-equine-inkMuted">Loading...</p>}

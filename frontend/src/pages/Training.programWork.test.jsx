@@ -1,4 +1,4 @@
-// FF-13-R003–R005 through the Training Log, with the server's day and role-scoped reads.
+// FF-13-R003–R005 through Training Sessions, with the server's day and role-scoped reads.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -61,12 +61,12 @@ test("R003 staff enter the queue from Training and read the barn day and earlier
   setup(() => ok({ ...empty, open: [openRow, { ...openRow, id: "w2", date: day, carried_from_earlier_day: false }],
     outside_enrollment: [{ ...openRow, id: "w3" }], truncated: true }));
   await openQueue();
-  const past = await screen.findByRole("region", { name: "Earlier open work" });
+  const past = await screen.findByRole("region", { name: "Earlier Open Work" });
   expect(past).toHaveTextContent(earlier);
   expect(past).toHaveTextContent("Comet");
   expect(within(past).getByText("Open")).toBeInTheDocument();
-  expect(screen.getByRole("region", { name: "Open work for this day" })).toHaveTextContent(day);
-  expect(screen.getByRole("region", { name: "Outside the enrollment period" })).not.toHaveTextContent("Record completion");
+  expect(screen.getByRole("region", { name: "Open This Day" })).toHaveTextContent(day);
+  expect(screen.getByRole("region", { name: "Outside Enrollment" })).not.toHaveTextContent("Record completion");
   expect(screen.getByText(/queue is limited/i)).toBeVisible();
   expect(api.get).toHaveBeenCalledWith("/training-work/queue", { ...bound, params: { date: day } });
   expect(screen.queryByText(/^missed$/i)).toBeNull();
@@ -85,7 +85,7 @@ test("R003 the dated queue distinguishes same-named horses and opens the selecte
     : defaultRead(url, config));
 
   await openQueue();
-  const queue = within(await screen.findByRole("region", { name: "Open work for this day" }));
+  const queue = within(await screen.findByRole("region", { name: "Open This Day" }));
   expect(screen.getByLabelText("Review day")).toHaveValue(day);
   expect(queue.getByText("Juniper", { exact: true })).toBeVisible();
   expect(queue.getByRole("button", { name: `Record completion for Juniper, ${day}, slot 2`, exact: true })).toBeVisible();
@@ -121,7 +121,7 @@ test("R003 concurrent programs for the same horse have distinct dated choices an
     : ordinaryRead(url, config));
 
   await openQueue();
-  const queue = () => within(screen.getByRole("region", { name: "Open work for this day" }));
+  const queue = () => within(screen.getByRole("region", { name: "Open This Day" }));
   expect(screen.getByLabelText("Review day")).toHaveValue(day);
   expect(queue().getByRole("button", { name: `Record completion for Comet, ${day}, slot 3`, exact: true })).toBeVisible();
   const contextualRows = queue().getAllByRole("listitem").filter(row =>
@@ -147,7 +147,7 @@ test("R003 concurrent programs for the same horse have distinct dated choices an
   expect(api.get.mock.calls.slice(readsBeforeSelection)).toEqual([[selectedPath, bound]]);
 
   fireEvent.click(session.getByRole("button", { name: "Return to queue" }));
-  await waitFor(() => expect(screen.getByRole("heading", { name: "Training work" })).toHaveFocus());
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Training Work" })).toHaveFocus());
   expect(screen.getByLabelText("Review day")).toHaveValue(day);
   expect(queue().getByRole("button", { name: action(flatwork) })).toBeVisible();
   expect(groundworkChoice()).toBeVisible();
@@ -174,8 +174,8 @@ test.each([
     undefined, coach, undefined, [{ id: "h1", name: "Comet" }, ...otherHorses]);
 
   await openQueue();
-  const current = within(screen.getByRole("region", { name: "Open work for this day" }));
-  const finished = within(screen.getByRole("region", { name: "Settled for this day" }));
+  const current = within(screen.getByRole("region", { name: "Open This Day" }));
+  const finished = within(screen.getByRole("region", { name: "Settled This Day" }));
   const horse = /Comet.*\bh1\b/;
   expect(current.queryByText(horse)).toBeVisible();
   expect(finished.getByText(horse)).toBeVisible();
@@ -210,7 +210,7 @@ test("R003 a limited queue identifies the returned enrollment when its sibling i
 
   await openQueue();
   expect(screen.getByText(/queue is limited/i)).toBeVisible();
-  const queue = within(screen.getByRole("region", { name: "Open work for this day" }));
+  const queue = within(screen.getByRole("region", { name: "Open This Day" }));
   const enrollment = new RegExp(returned.enrollment_id);
   expect(queue.queryByText(enrollment)).toBeVisible();
   const actionName = new RegExp(`Record completion.*Comet.*${day}.*slot 2.*${returned.enrollment_id}`, "i");
@@ -474,7 +474,7 @@ test("R003 an invalid or out-of-order queue never replaces the day being reviewe
 test("R003 a truncated queue cannot certify an empty day", async () => {
   setup(() => ok({ ...empty, truncated: true, open: [openRow] }));
   await openQueue();
-  const region = await screen.findByRole("region", { name: "Open work for this day" });
+  const region = await screen.findByRole("region", { name: "Open This Day" });
   expect(region).toHaveTextContent("No items shown in this part of the limited queue.");
   expect(region).not.toHaveTextContent("No open work for this day.");
 });
@@ -547,7 +547,7 @@ test("keyboard focus follows the selected session and returns to the refreshed q
   expect(screen.getByRole("heading", { name: "Comet" })).toHaveFocus();
   click("Return to queue");
   await screen.findByRole("button", { name: /Record completion/ });
-  expect(screen.getByRole("heading", { name: "Training work" })).toHaveFocus();
+  expect(screen.getByRole("heading", { name: "Training Work" })).toHaveFocus();
 });
 
 // A rejected malformed receipt must leave the old session mounted. A boundary

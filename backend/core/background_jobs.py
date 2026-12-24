@@ -88,7 +88,8 @@ JOBS: Tuple[JobSpec, ...] = (
             "Trainer invoice schedules; separate default-off opt-in.", "Finance owner",
             (PAYMENT, OUTBOUND_MESSAGE, DATA_WRITE), "daily after a 35 min warm-up"),
     JobSpec("subscription_email_dispatcher", "_subscription_email_loop", "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER", True,
-            "Sends subscription emails queued by billing webhooks.", "Finance owner", (OUTBOUND_MESSAGE, DATA_WRITE),
+            "Sends subscription emails queued by billing webhooks, and the notice before a free period ends.",
+            "Finance owner", (OUTBOUND_MESSAGE, DATA_WRITE),
             "every SUBSCRIPTION_EMAIL_INTERVAL_SECONDS (default 900)",
             failure_signal="audit.job_pass row per pass; logger.exception on a failed iteration"),
     JobSpec("dunning_tick", "_dunning_loop", "DISABLE_DUNNING_TICK", True,
@@ -231,6 +232,7 @@ PROVIDER_CREDENTIALS: Tuple[Tuple[str, str], ...] = (
     ("TWILIO_API_KEY_SECRET", OUTBOUND_MESSAGE),
     ("FCM_SERVICE_ACCOUNT_FILE", OUTBOUND_MESSAGE),
     ("OPENAI_API_KEY", PROVIDER_CALL),
+    ("ANTHROPIC_API_KEY", PROVIDER_CALL),   # the in-app AI assistant (core/assistant/provider), with AI_FEATURES
     ("GOOGLE_INBOX_CLIENT_SECRET", PROVIDER_CALL),
     ("ATTIO_API_KEY", PROVIDER_CALL),
 )

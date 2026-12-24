@@ -14,7 +14,7 @@ import pytest
 from _signup_fixtures import signup_fields
 from test_care_editor_recovery import run_db
 from core import account_lifecycle as al
-from core import background_jobs, barn_grants, retention, terms_prompt, trainer_billing_authority
+from core import background_jobs, barn_grants, corrections, retention, terms_prompt, trainer_billing_authority
 from core.account_lifecycle import DELETION_PREVIEW
 from core.signup_requirements import PRIVACY_VERSION, TERMS_VERSION
 
@@ -47,6 +47,27 @@ BARN_RECORDS = {
     "training_plans": {"trainer_name": "Pat Preview"},
     "digital_forms": {"signed_by_name": "Pat Preview"},
 }
+
+
+def _correction_rows(uid):
+    """FF-43-R004 PR 2 (core/corrections.py): a dose Pat corrected, a message Pat corrected, and Pat's date of birth as
+    support corrected it. Nothing writes the store yet (PR 3 does); these say what deletion does with its rows."""
+    common = {"at": "2026-12-19T00:00:00Z", "correlation_id": None, "retry_key": None, "audit_action_id": None}
+    as_pat = {"user_id": uid, "role": "horse_owner", "platform_role": None}
+    return [
+        {"id": "cr_dose", "kind": "dose", "target": {"resource_type": "medication_administration_log", "id": "dose_1",
+                                                     "barn_id": "barn_other"},
+         "fields": ["dose_amount"], "before": {"dose_amount": "5 ml"}, "after": {"dose_amount": "2.5 ml"},
+         "reason": {"text": "Wrong syringe"}, "operator": as_pat,
+         "authority": {"kind": "barn_role", "ref": "horse_owner"}, **common},
+        {"id": "cr_message", "kind": "message", "target": {"resource_type": "message", "id": "msg_1", "barn_id": None},
+         "fields": ["body"], "before": {"version": 1}, "after": {"version": 2}, "reason": None, "operator": as_pat,
+         "authority": {"kind": "self", "ref": uid}, **common},
+        {"id": "cr_birthdate", "kind": "birthdate", "target": {"resource_type": "user", "id": uid, "barn_id": None},
+         "fields": ["birthdate"], "before": None, "after": None, "reason": {"text": "Passport checked"},
+         "operator": {"user_id": "support_1", "role": "admin", "platform_role": "support"},
+         "authority": {"kind": "platform_role", "ref": "support"}, **common},
+    ]
 
 
 @pytest.fixture
@@ -107,6 +128,7 @@ def deleted(client, isolated_app_database, monkeypatch):
     db.incidents.insert_one({"id": "inc_1", "barn_id": barn, "reported_by_user_id": uid, "reported_by": "Pat Preview"})
     db.audit_log.insert_one({"id": "a_1", "actor_user_id": uid, "actor_email": email, "action": "horse.updated",
                              "barn_id": barn})
+    db[corrections.COLLECTION].insert_many(_correction_rows(uid))
     for name, data in BARN_RECORDS.items():
         record = {"id": f"rec_{name}", "barn_id": "barn_other", "data": dict(data)}
         db[name].insert_one(dict(record))
@@ -194,10 +216,13 @@ def test_kept_is_what_deletion_leaves(deleted):
     # joined by an invitation has none.
     # #1587 PR 4 (the lead's words, #2102): the same line covers an agreement a guardian gave for a child, which deletion
     # keeps too (core/guardian_terms.py). It shows whatever the switch: it starts with "if", and records outlive it.
+    # #1588 (the lead's words, #2088): a deleted account keeps its agreements to the emergency vet Authorization
+    # Record's disclaimer too, internet address included, as it keeps these, and the same line says so.
     assert _line("kept", "If you agreed to the Terms of Service") == (
         "If you agreed to the Terms of Service and the Privacy Policy, for yourself or for a child, or a parent or "
-        "guardian agreed for you, the record of it: which versions, the dates, and the internet address it was agreed "
-        "from. It is the evidence of the agreement: kept for at least seven years.")
+        "guardian agreed for you, or you agreed to the emergency vet Authorization Record's disclaimer, the record of "
+        "it: which versions, the dates, and the internet address it was agreed from. It is the evidence of the "
+        "agreement: kept for at least seven years.")
     agreed = row["signup_consent"]
     assert (agreed["terms_version"], agreed["privacy_version"]) == (TERMS_VERSION, PRIVACY_VERSION)
     assert agreed["terms_accepted_at"] and agreed["privacy_accepted_at"] and agreed["ip"]
@@ -218,6 +243,15 @@ def test_kept_is_what_deletion_leaves(deleted):
         "internet address and browser you used; billing set-up records; and your rider health consent choices: kept "
         "for at least seven years.")
     assert db.audit_log.find_one({"id": "a_1"})["actor_email"] == email
+    # FF-43-R004 PR 2 (the lead, #1672): deletion keeps a correction record as it keeps that kind's own history, and
+    # the kept line that says so for the kind says so for its record. A dose's is a horse's history, a message's goes
+    # with the message, and one about the person's own date of birth with the audit trail, where that kind's audit rows
+    # are. Pat's id stays where Pat made a correction, as on the audit rows.
+    kept_by = {"dose": "Horse records, including care you logged", "message": "Messages you sent and reports you filed",
+               "birthdate": "The record of who did what and when"}
+    for row in _correction_rows(uid):
+        _line("kept", kept_by[row["kind"]])
+        assert db[corrections.COLLECTION].find_one({"id": row["id"]}, {"_id": 0}) == row, row["id"]
     own = db.audit_log.find_one({"actor_user_id": uid, "action": "account.deletion_completed"})
     assert own["actor_email"] == email and own["ip"] and own["user_agent"]
     # The barn's own records, and the log routes/backlog.py keeps of changes to them.
@@ -451,6 +485,36 @@ def test_the_later_clean_up_of_a_deleted_account_keeps_the_agreement(monkeypatch
                                           actor={"id": "support-1", "role": "super_admin", "full_name": "Support"})
         row = await db.users.find_one({"id": "dp-agreed"})
         assert row["retention_purged_at"] and {name: row.get(name) for name in records} == records
+    run_db(check)
+
+
+def test_the_later_clean_up_of_a_deleted_account_keeps_the_vet_disclaimer_agreements(monkeypatch):
+    """#1588: the latest agreement of each kind to the emergency vet Authorization Record's disclaimer, internet
+    address included, is on the account row; deletion and the 90-day clean-up leave both, as they leave the Terms."""
+    from core import vet_authorization_disclaimer as disclaimer
+
+    async def quiet(**kwargs):
+        return None
+    monkeypatch.setattr("core.audit.record", quiet)
+
+    async def no_purge(db_, user_id, *, at):
+        return {}
+    monkeypatch.setattr("core.rider_health.purge_for_account", no_purge)
+    past = (datetime.now(timezone.utc) - timedelta(days=retention.DELETED_ACCOUNT_PURGE_DAYS + 1)).isoformat()
+    records = {disclaimer.FIELDS[kind]: disclaimer.agreement_record(kind, agreed_at=past, ip=f"203.0.113.{n}")
+               for n, kind in enumerate((disclaimer.FULL, disclaimer.SHORT), start=20)}
+    assert set(records) == {"emergency_vet_disclaimer_full", "emergency_vet_disclaimer_short"}
+
+    async def check(db):
+        user = await _deleted_person(db, "dp-disclaimer")
+        await db.users.update_one({"id": "dp-disclaimer"}, {"$set": records})
+        await al.anonymize_and_deactivate_user(db, user, performed_by=user)
+        await db.users.update_one({"id": "dp-disclaimer"}, {"$set": {"deleted_at": past}})
+        await retention.run_retention_job(db, apply=True, trigger="admin",
+                                          actor={"id": "support-1", "role": "super_admin", "full_name": "Support"})
+        row = await db.users.find_one({"id": "dp-disclaimer"})
+        assert row["retention_purged_at"] and {name: row.get(name) for name in records} == records
+        assert all(row[name]["ip"] for name in records)
     run_db(check)
 
 

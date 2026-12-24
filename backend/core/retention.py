@@ -1,7 +1,7 @@
 """core/retention.py — the retention and deletion job (FD-2026-09-09-20).
 
 The retention table in ``docs/SERVICE_PROVIDER_REGISTER.md`` section 2 is the
-specification; this module is the job it specifies. Four passes, each
+specification; this module is the job it specifies. Five passes, each
 bounded and idempotent:
 
 1. **Soft-delete recovery expired.** Feature-module records archived through
@@ -22,6 +22,9 @@ bounded and idempotent:
 4. **Clinical records expired.** Archived dose records (C59: the original and
    its corrections are kept) stay out of pass 1 and are removed seven years
    after archive (FD-2026-09-20-01 D-V6).
+5. **AI assistant counts expired.** The in-app AI assistant's daily question
+   counts (``assistant_daily_counts``, a person's and a barn's: numbers only)
+   are removed 90 days after the day they count (FD-2026-12-18-01 step 1c).
 
 A **legal hold** (``legal_holds`` collection, placed and lifted through
 ``routes/retention.py``) blocks every pass for the records it names: by
@@ -37,7 +40,8 @@ change: loop on in dry run at cutover, apply after the founder's review.
 
 Every applied removal is recorded in the audit log by record id and count,
 never by content, so the trail shows what left and when without keeping
-what the retention table says must go.
+what the retention table says must go. The AI assistant's counts are recorded
+by count alone: their ids name a person and a day.
 """
 from __future__ import annotations
 
@@ -47,7 +51,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from core import audit
+from core import audit, corrections
 
 RETENTION_POLICY_VERSION = "FD-2026-09-09-20"
 
@@ -58,6 +62,10 @@ LEGAL_RECORD_RETENTION_DAYS = 7 * 365 + 2  # seven years, leap days included
 # (FD-2026-09-20-01 D-V6). Counted from archive, so a record archived long after it
 # was made keeps the longer period. The founder may set a longer override.
 CLINICAL_RECORD_RETENTION_DAYS = 7 * 365 + 2
+# The in-app AI assistant's daily question counts (FD-2026-12-18-01 step 1c): kept 90 days after the day they count, then
+# removed. Collection -> its ``day`` field, the UTC date (YYYY-MM-DD) the row counts, compared as a date string.
+ASSISTANT_COUNT_RETENTION_DAYS = 90
+ASSISTANT_COUNT_COLLECTIONS: Dict[str, str] = {"assistant_daily_counts": "day"}   # core.assistant.counters.COLLECTION
 
 LEGAL_HOLDS_COLLECTION = "legal_holds"
 RUNS_COLLECTION = "retention_runs"
@@ -209,7 +217,9 @@ DELETED_ACCOUNT_COLLECTIONS: tuple = (
 _USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id", "subject_user_id",
                 # FF-31-R011: who filed a provider document, who uploaded a message attachment,
                 # and who archived a row, so a hold on that person covers them too.
-                "provider_user_id", "uploader_user_id", "archived_by")
+                "provider_user_id", "uploader_user_id", "archived_by",
+                # FF-28-R008: who made a contact block and who it names, so a hold on either covers the block.
+                "blocker_user_id", "blocked_user_id")
 
 # Audit rows name their person differently: ``actor_user_id`` is who acted,
 # and a ``resource_type`` of "user" with ``resource_id`` is who was acted on.
@@ -280,6 +290,8 @@ def policy() -> Dict[str, Any]:
         "soft_delete_collections": list(SOFT_DELETE_COLLECTIONS),
         "legal_record_collections": dict(LEGAL_RECORD_COLLECTIONS),
         "clinical_record_collections": {name: field for name, (field, _) in CLINICAL_RECORD_COLLECTIONS.items()},
+        "assistant_count_retention_days": ASSISTANT_COUNT_RETENTION_DAYS,
+        "assistant_count_collections": dict(ASSISTANT_COUNT_COLLECTIONS),
         "deleted_account_collections": list(DELETED_ACCOUNT_COLLECTIONS),
         "rider_health_person_collections": dict(RIDER_HEALTH_PERSON_COLLECTIONS),
         "automation_enabled": automation_enabled(),
@@ -498,6 +510,26 @@ def hold_clauses(collection: str, holds: Iterable[Dict[str, Any]]) -> List[Dict[
     return clauses
 
 
+def correction_record_holds(holds: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Query clauses for the correction records (core.corrections) the active ``holds`` name: by the record's id, the
+    person who made it (``operator.user_id``) or the barn of the record it corrects (``target.barn_id``), under the same
+    rule as ``hold_clauses``. A hold scoped to another collection names none."""
+    clauses: List[Dict[str, Any]] = []
+    for hold in holds:
+        if hold.get("status") != HOLD_ACTIVE:
+            continue
+        scope = hold.get("scope") or {}
+        if scope.get("collection") and scope["collection"] != corrections.COLLECTION:
+            continue
+        if scope.get("record_id"):
+            clauses.append({"id": scope["record_id"]})
+        elif scope.get("user_id"):
+            clauses.append({"operator.user_id": scope["user_id"]})
+        elif scope.get("barn_id"):
+            clauses.append({"target.barn_id": scope["barn_id"]})
+    return clauses
+
+
 def _split_by_holds(query: Dict[str, Any], clauses: List[Dict[str, Any]]) -> tuple:
     """(query for rows no hold covers, query for held rows or None)."""
     if not clauses:
@@ -610,11 +642,14 @@ async def _delete_object(key: str) -> bool:
 async def _purge_collection(
     db, collection: str, query: Dict[str, Any], *, holds: List[Dict[str, Any]],
     apply: bool, limit: int, run_id: str, actor: Optional[Dict[str, Any]],
-    trace: Optional[Dict[str, Any]] = None, phase: str = "",
+    trace: Optional[Dict[str, Any]] = None, phase: str = "", list_ids: bool = True,
 ) -> Dict[str, Any]:
     # Held rows are left out of the batch, so a hold over more rows than the
     # batch size never stops the rest of the collection from purging. They
     # are counted, not listed.
+    # ``list_ids`` False: the audit row gives the count and no record ids, for a collection whose ids name a person
+    # and a day (the AI assistant's counts: ``person:<user_id>:<day>``). Listing them would keep, in a record kept for
+    # years, what the row's own window says must go, and after the person's account is deleted.
     open_query, held_query = _split_by_holds(query, hold_clauses(collection, holds))
     rows = await db[collection].find(open_query, _CANDIDATE_PROJECTION).to_list(limit)
     held = await db[collection].count_documents(held_query) if held_query else 0
@@ -625,40 +660,51 @@ async def _purge_collection(
         "objects_deleted": 0, "object_failures": 0,
     }
     purged_refs: List[str] = []
+    forgotten = 0
     store_usable = object_store_usable()
-    for row in rows:
-        if hold_for(row, collection, holds):
-            # Second check: the query and hold_for state one rule, so this
-            # should never fire; if it does the row is still kept.
-            stats["held"] += 1
-            continue
-        if not apply:
-            # Report what apply would do: with no real store to ask, the row is kept.
-            if row.get("storage_key") and not store_usable:
-                stats["object_failures"] += 1
+    # The correction records a legal hold names stay even as the row they correct goes (FF-43-R004 PR 3a).
+    held_records = correction_record_holds(holds) if collection in corrections.FOLLOWS else []
+    # The rows, and the correction records, removed before a failure are still audited.
+    try:
+        for row in rows:
+            if hold_for(row, collection, holds):
+                # Second check: the query and hold_for state one rule, so this
+                # should never fire; if it does the row is still kept.
+                stats["held"] += 1
                 continue
-            stats["purged"] += 1
+            if not apply:
+                # Report what apply would do: with no real store to ask, the row is kept.
+                if row.get("storage_key") and not store_usable:
+                    stats["object_failures"] += 1
+                    continue
+                stats["purged"] += 1
+                if row.get("storage_key"):
+                    stats["objects_deleted"] += 1
+                continue
             if row.get("storage_key"):
+                if not await _delete_object(row["storage_key"]):
+                    stats["object_failures"] += 1
+                    continue
                 stats["objects_deleted"] += 1
-            continue
-        if row.get("storage_key"):
-            if not await _delete_object(row["storage_key"]):
-                stats["object_failures"] += 1
-                continue
-            stats["objects_deleted"] += 1
-        await db[collection].delete_many(_row_filter(row))
-        stats["purged"] += 1
-        purged_refs.append(_row_ref(row))
-    if apply and purged_refs:
-        await audit.record(
-            action="retention.purged", user=actor, actor_role=None if actor else "system",
-            resource_type="collection", resource_id=collection,
-            metadata={
-                "run_id": run_id, "policy_version": RETENTION_POLICY_VERSION,
-                "count": len(purged_refs), "record_ids": purged_refs,
-                "objects_deleted": stats["objects_deleted"],
-            },
-        )
+            # FF-43-R004 (the owner, 20 Dec, #1672): a correction record goes when the record it corrects goes. Its
+            # records go first, so if that fails the row stays a candidate and the next run removes both.
+            if collection in corrections.FOLLOWS and row.get("id"):
+                forgotten += await corrections.forget(db, collection, [row["id"]], keep=held_records)
+            await db[collection].delete_many(_row_filter(row))
+            stats["purged"] += 1
+            purged_refs.append(_row_ref(row))
+    finally:
+        if apply and (purged_refs or forgotten):
+            await audit.record(
+                action="retention.purged", user=actor, actor_role=None if actor else "system",
+                resource_type="collection", resource_id=collection,
+                metadata={
+                    "run_id": run_id, "policy_version": RETENTION_POLICY_VERSION,
+                    "count": len(purged_refs), **({"record_ids": purged_refs} if list_ids else {}),
+                    "objects_deleted": stats["objects_deleted"],
+                    **({"correction_records": forgotten} if forgotten else {}),
+                },
+            )
     return stats
 
 
@@ -895,7 +941,7 @@ async def run_retention_job(
     trigger: str = "admin", actor: Optional[Dict[str, Any]] = None,
     limit: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """One bounded pass over the four retention windows.
+    """One bounded pass over the retention windows.
 
     ``apply=False`` (the default) reports and writes nothing except the run
     record. ``apply=True`` removes what the report names. Shared by the
@@ -915,6 +961,8 @@ async def run_retention_job(
     account_cutoff = iso(current - timedelta(days=DELETED_ACCOUNT_PURGE_DAYS))
     legal_cutoff = iso(current - timedelta(days=LEGAL_RECORD_RETENTION_DAYS))
     clinical_cutoff = iso(current - timedelta(days=CLINICAL_RECORD_RETENTION_DAYS))
+    # A count of day D goes once the run's UTC date is D + 90 days or later.
+    assistant_cutoff = (current - timedelta(days=ASSISTANT_COUNT_RETENTION_DAYS)).astimezone(timezone.utc).date().isoformat()
 
     soft: Dict[str, Any] = {"cutoff": soft_cutoff, "collections": {}}
     for name in SOFT_DELETE_COLLECTIONS:
@@ -955,6 +1003,14 @@ async def run_retention_job(
             trace=trace, phase="clinical_records_expired",
         )
 
+    assistant: Dict[str, Any] = {"cutoff": assistant_cutoff, "collections": {}}
+    for name, field in ASSISTANT_COUNT_COLLECTIONS.items():
+        assistant["collections"][name] = await _purge_collection(
+            db, name, {field: {"$lte": assistant_cutoff}},
+            holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
+            trace=trace, phase="assistant_counts_expired", list_ids=False,
+        )
+
     # Abandoned uploads (RETENTION_UPLOAD_SWEEP): deleted only when this run applies and RETENTION_JOB_APPLY is on,
     # whoever started the run; otherwise counted as a dry run would.
     upload_cutoff = iso(current - timedelta(days=ABANDONED_UPLOAD_DAYS))
@@ -975,7 +1031,7 @@ async def run_retention_job(
             )
 
     totals = {"candidates": 0, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 0}
-    for block in (soft, legal, clinical) + (() if uploads["counted_only"] else (uploads,)):
+    for block in (soft, legal, clinical, assistant) + (() if uploads["counted_only"] else (uploads,)):
         for stats in block["collections"].values():
             for key in totals:
                 totals[key] += stats.get(key, 0)
@@ -998,6 +1054,7 @@ async def run_retention_job(
             "rider_health_person_records": rider_health_records,
             "legal_records_expired": legal,
             "clinical_records_expired": clinical,
+            "assistant_counts_expired": assistant,
             "abandoned_uploads": uploads,
         },
         "totals": totals,

@@ -27,8 +27,8 @@ export function withArrivals(sections, available) {
 
 // FF-10: group provider visits, shown only where the server says they are switched on: management organises them
 // (under Operations), the owner side signs its horses up (under My Horse or Guardian).
-export const GROUP_VISITS_ITEM = { to: "/care/group-visits", label: "Group provider visits", icon: "horse" };
-export const OWNER_GROUP_VISITS_ITEM = { to: "/owner/group-visits", label: "Group provider visits", icon: "horse" };
+export const GROUP_VISITS_ITEM = { to: "/care/group-visits", label: "Professional Visits", icon: "horse" };
+export const OWNER_GROUP_VISITS_ITEM = { to: "/owner/group-visits", label: "Professional Visits", icon: "horse" };
 
 export function withGroupVisits(sections, available, role) {
   if (!available || !sections.length) return sections;
@@ -43,7 +43,7 @@ export function withGroupVisits(sections, available, role) {
 }
 
 // FF-08-R005: changed care instructions to review, shown to barn staff only where the server says reviews are on.
-export const INSTRUCTION_REVIEWS_ITEM = { to: "/care/instruction-reviews", label: "Changed instructions", icon: "clipboard" };
+export const INSTRUCTION_REVIEWS_ITEM = { to: "/care/instruction-reviews", label: "Changed Instructions", icon: "clipboard" };
 
 export function withInstructionReviews(sections, available, role) {
   if (!available || !sections.length || !INSTRUCTION_REVIEW_STAFF_ROLES.includes(role)) return sections;
@@ -55,7 +55,7 @@ export function withInstructionReviews(sections, available, role) {
 
 // FF-17: training events, shown only where the server says they are switched on.
 const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent", "rider"];
-export const TRAINING_EVENTS_ITEM = { to: "/training-events", label: "Training events", icon: "training" };
+export const TRAINING_EVENTS_ITEM = { to: "/training-events", label: "Training Events", icon: "training" };
 const TRAINING_EVENT_SECTIONS = ["Trainer", "Program", "Operations", "My Horse", "Guardian", "Rider"];
 
 export function withTrainingEvents(sections, available) {
@@ -65,11 +65,11 @@ export function withTrainingEvents(sections, available) {
   return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, TRAINING_EVENTS_ITEM] } : section));
 }
 
-// FF-16-R008: rider assessments, beside the Training Log, shown only where the
+// FF-16-R008: rider assessments, beside Training Sessions, shown only where the
 // server's rubric answers: the switch is on and the person is the barn's trainers
-// or management. Only their menus hold the Training Log; staff do not see it
+// or management. Only their menus hold Training Sessions; staff do not see it
 // (founder, 1 Nov).
-export const RIDER_ASSESSMENTS_ITEM = { to: "/rider-assessments", label: "Rider assessments", icon: "clipboard" };
+export const RIDER_ASSESSMENTS_ITEM = { to: "/rider-assessments", label: "Rider Assessments", icon: "clipboard" };
 const hasTrainingLog = (section) => section.items.some((item) => item.to === "/training");
 
 export function withRiderAssessments(sections, available) {
@@ -84,10 +84,10 @@ export function withRiderAssessments(sections, available) {
   });
 }
 
-// FF-16-R002/R006: practice lists, beside the Training Log, for the people who keep them (core/practice_assignments
-// _require_author: management and trainers; barn owners read the Training Log but don't keep these).
+// FF-16-R002/R006: practice lists, beside Training Sessions, for the people who keep them (core/practice_assignments
+// _require_author: management and trainers; barn owners read Training Sessions but don't keep these).
 export const RIDER_PRACTICE_ROLES = ["admin", "barn_manager", "trainer"];
-export const RIDER_PRACTICE_ITEM = { to: "/rider-practice", label: "Practice lists", icon: "clipboard" };
+export const RIDER_PRACTICE_ITEM = { to: "/rider-practice", label: "Practice Lists", icon: "clipboard" };
 
 export function withRiderPractice(sections, available) {
   if (!available) return sections;
@@ -115,7 +115,7 @@ export function withMaintenance(sections, available) {
 }
 
 // FF-09-R006: Need help, shown to barn staff only where the server has it (lib/careHelp.js).
-export const CARE_HELP_ITEM = { to: HELP_HOME, label: "Need help", icon: "alert" };   // "support" is the Support page's
+export const CARE_HELP_ITEM = { to: HELP_HOME, label: "Need Help", icon: "alert" };   // "support" is the Support page's
 
 export function withCareHelp(sections, available, role) {
   if (!available || !sections.length || !CARE_HELP_STAFF_ROLES.includes(role)) return sections;
@@ -130,7 +130,7 @@ export function withCareHelp(sections, available, role) {
 // Each menu shows them once, after the item named here. lib/roleNavigation.js must not hold them: the search box reads
 // that list as it stands, so an item in it is offered whether or not the feature is on.
 const SERVICE_OPENINGS_AFTER = { admin: "/inventory", barn_owner: "/inventory", barn_manager: "/inventory", trainer: "/barn-locations" };
-export const SERVICE_OPENINGS_ITEM = { to: "/operations/service-openings", label: "Service openings", icon: "clipboard" };
+export const SERVICE_OPENINGS_ITEM = { to: "/operations/service-openings", label: "Service Openings", icon: "clipboard" };
 
 export function withServiceOpenings(sections, available, role) {
   const beside = (item) => item.to === SERVICE_OPENINGS_AFTER[role];
@@ -143,15 +143,15 @@ export function withServiceOpenings(sections, available, role) {
   });
 }
 
-export const ESTIMATE_REVIEWS_ITEM = { to: "/estimate-reviews", label: "Estimate reviews", end: true };
+export const ESTIMATE_REVIEWS_ITEM = { to: "/estimate-reviews", label: "Estimate Reviews", end: true };
 
 // FF-28-R001 PR 1 (COMMS_FEATURES=messages_navigation): where the server offers Messages' views, the one Messages item
-// becomes All messages and Message drafts, in its place. Each has its own address, as the menu matches on the path.
+// becomes All Messages and Message Drafts, in its place. Each has its own address, as the menu matches on the path.
 const isMessagesItem = (item) => item.to === "/messaging" && item.label === "Messages";
-export const ALL_MESSAGES_ITEM = { to: "/messaging", label: "All messages", icon: "messages", end: true };
-export const MESSAGE_DRAFTS_ITEM = { to: "/messaging/drafts", label: "Message drafts", icon: "documents" };
+export const ALL_MESSAGES_ITEM = { to: "/messaging", label: "All Messages", icon: "messages", end: true };
+export const MESSAGE_DRAFTS_ITEM = { to: "/messaging/drafts", label: "Message Drafts", icon: "documents" };
 // FF-28-R001 Unread: offered where the opened record is kept too (opened_state).
-export const UNREAD_MESSAGES_ITEM = { to: "/messaging/unread", label: "Unread messages", icon: "messages" };
+export const UNREAD_MESSAGES_ITEM = { to: "/messaging/unread", label: "Unread Messages", icon: "messages" };
 
 export function withMessageViews(sections, views) {
   if (!views?.includes("all") || !views.includes("drafts")) return sections;
@@ -159,6 +159,9 @@ export function withMessageViews(sections, views) {
     items: section.items.flatMap((item) => (isMessagesItem(item)
       ? [ALL_MESSAGES_ITEM, ...(views.includes("unread") ? [UNREAD_MESSAGES_ITEM] : []), MESSAGE_DRAFTS_ITEM] : [item])) }));
 }
+
+// Added to the end of the first section where the rider directory is open (below).
+export const RIDER_PROFILES_ITEM = { to: "/rider-profiles", label: "Rider Profiles", icon: "profile" };
 
 export function useSidebarNavigation(user, pathname) {
   const arrivals = useArrivalsAvailable(ARRIVAL_ROLES.includes(user?.role));
@@ -182,7 +185,7 @@ export function useSidebarNavigation(user, pathname) {
     groupVisits, user?.role), instructionReviews, user?.role), riderOwnsHorse), careHelp, user?.role), messageViews), serviceOpenings, user?.role);
   const shownSections = practiceAvailable && directoryAllowed
     ? sections.map((section, index) => index === 0 ? { ...section, items: [...section.items,
-      { to: "/rider-profiles", label: "Rider profiles", icon: "profile" }] } : section)
+      RIDER_PROFILES_ITEM] } : section)
     : sections;
   const estimateReviews = useEstimateReviewLink(user, pathname);
   return { shownSections, estimateReviews };

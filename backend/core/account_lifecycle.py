@@ -405,6 +405,8 @@ _ACCOUNT_CONSENT_EXPORT_FIELDS = (
 )
 # #1587 PR 5a: an agreement given at sign-in also says where the person stood before it.
 _ACCOUNT_TERMS_ACCEPTANCE_EXPORT_FIELDS = _ACCOUNT_CONSENT_EXPORT_FIELDS + ("prior_state",)
+# #1588: an agreement to the emergency vet Authorization Record disclaimer (core/vet_authorization_disclaimer).
+_ACCOUNT_VET_DISCLAIMER_EXPORT_FIELDS = ("version", "agreed_at", "text_sha256", "ip")
 
 
 def _export_account_fields(
@@ -435,6 +437,8 @@ def _account_export_row(user: Dict[str, Any]) -> Dict[str, Any]:
         ("profile", _ACCOUNT_PROFILE_EXPORT_FIELDS, _ACCOUNT_PROFILE_EXPORT_LIST_FIELDS),
         ("signup_consent", _ACCOUNT_CONSENT_EXPORT_FIELDS, ()),
         ("terms_acceptance", _ACCOUNT_TERMS_ACCEPTANCE_EXPORT_FIELDS, ()),
+        ("emergency_vet_disclaimer_full", _ACCOUNT_VET_DISCLAIMER_EXPORT_FIELDS, ()),
+        ("emergency_vet_disclaimer_short", _ACCOUNT_VET_DISCLAIMER_EXPORT_FIELDS, ()),
     ):
         if key not in user:
             continue
@@ -555,6 +559,10 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     # another barn's. These are rows the person wrote. A safeguarding case's notice and later rows are system or staff
     # rows (no actor, or another actor), so they are never here; filtering further would only drop the person's own
     # report (C48 lead review; tests/test_rider_assessment_family.py pins it).
+    # FF-43-R004 PR 2: the common correction record (core/corrections.py, correction_records) has no section. It follows
+    # each kind's own history, and none of those is exported: a dose's, an expense's and a care task's corrections stay
+    # with the horse's and the barn's records, a message's versions with the message, a date of birth's or a barn age's
+    # in the audit rows' metadata.
     from core.audit import PLATFORM_AUDIT_BARN_ID
     audit_query: Dict[str, Any] = {"actor_user_id": uid, "barn_id": {"$in": [barn_id, PLATFORM_AUDIT_BARN_ID]}}
     await section("audit_log_about_me", "audit_log", audit_query, shape=lambda r: _only(r, _AUDIT_FIELDS))
@@ -563,7 +571,9 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
     cut_off["subscription_history"] = any(len(out["subscription_history"].get(k) or []) >= 2000
                                           for k in ("subscriptions", "store_billing_events"))
     cut_off["owner_tack"] = cut_off["recurring_orders"] = cut_off["report_settings"] = False
-    cut_off["provider_credentials"] = False
+    cut_off["provider_credentials"] = cut_off["emergency_care_clause_approvals"] = False
+    cut_off["emergency_care_clause_approvals_about_me"] = False
+    cut_off["assistant_daily_counts"] = False
     if uid:
         # FF-48-R005: present only when the person has rider-health records.
         from core.rider_health import export_for_account
@@ -605,14 +615,46 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
         if checks:
             checks = sorted(checks[:EXPORT_CAP], key=lambda r: (str(r.get("created_at") or ""), str(r.get("id") or "")))
             out["provider_credentials"] = [provider_credentials.export_view(r) for r in checks]
+        # #1597: the approvals of a barn's or trainer's emergency care clause the person gave, wherever the barn is: which
+        # version, the hash of its words, when, the internet address they approved from, and the child's name for one a
+        # guardian gave for a child. A child's own export says only that a parent or guardian approved, which version
+        # and when, as guardian_terms does for the Terms. Each is present only when there is one.
+        def by_time(rows):
+            return sorted(rows[:EXPORT_CAP], key=lambda r: (str(r.get("approved_at") or ""), str(r.get("id") or "")))
+        approvals = await db.emergency_care_clause_approvals.find(
+            {"$or": [{"approved_by_user_id": uid}, {"user_id": uid, "approved_by_user_id": {"$exists": False}}]},
+            {"_id": 0}).to_list(EXPORT_CAP + 1)
+        cut_off["emergency_care_clause_approvals"] = len(approvals) > EXPORT_CAP
+        if approvals:
+            out["emergency_care_clause_approvals"] = [
+                {**_only(r, ("party", "party_id", "version", "sha256", "approved_at", "ip")),
+                 **({"approved_for": r.get("user_name")} if r.get("on_behalf") else {})} for r in by_time(approvals)]
+        about = await db.emergency_care_clause_approvals.find({"user_id": uid, "on_behalf": True}, {"_id": 0}).to_list(
+            EXPORT_CAP + 1)
+        cut_off["emergency_care_clause_approvals_about_me"] = len(about) > EXPORT_CAP
+        if about:
+            from core.guardian_terms import ABOUT_ME
+            out["emergency_care_clause_approvals_about_me"] = [
+                {**_only(r, ("party", "party_id", "version", "approved_at")), "approved_by": ABOUT_ME} for r in by_time(about)]
+        # FD-2026-12-18-01 step 1c: the person's own daily counts of questions to the in-app AI assistant, oldest day
+        # first: how many they asked and what they cost, numbers only (no question or answer is ever stored). Their
+        # barn's counts are the barn's. Present only when they have any; read whether or not the switch is on today.
+        from core.assistant import counters
+        days = await db[counters.COLLECTION].find({"kind": "person", "user_id": uid}, {"_id": 0}).sort("day", 1) \
+            .to_list(EXPORT_CAP + 1)
+        cut_off["assistant_daily_counts"] = len(days) > EXPORT_CAP
+        if days:
+            out["assistant_daily_counts"] = [counters.export_view(r) for r in days[:EXPORT_CAP]]
     # #1587 PR 4: the agreements a guardian gave for a child are named only when the file has their sections.
-    agreements = (", agreements to the Terms you gave for a child or that a guardian gave for you"
-                  if "guardian_terms_agreements_given" in out else "")
+    named = (", agreements to the Terms you gave for a child or that a guardian gave for you"
+             if "guardian_terms_agreements_given" in out else "")
+    # Step 1c: the AI assistant's daily counts are named only when the file has them.
+    named += ", your daily counts of questions to the AI assistant" if "assistant_daily_counts" in out else ""
     out["note"] = (
         "This export holds your account details; the records about you in your current barn: your own rider profile and "
         "records, your guardian links, the incidents you reported, and your own activity log (what you did and when); "
         "and, wherever they are kept, the bills you pay, your subscription history, rider health records, tack, "
-        f"recurring orders, saved report settings{agreements} and, if you are a provider, your licence checks. "
+        f"recurring orders, saved report settings{named} and, if you are a provider, your licence checks. "
         "Records you created about other people are not included, and "
         "neither are messages. Horses are listed by reference only, not exported in full - a horse's record is not "
         "your personal data. A section marked in cut_off reached the limit of 2000 records."
@@ -954,16 +996,23 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
 OWNER_TACK_STEP = "owner_tack"
 RECURRING_ORDERS_STEP = "recurring_orders"
 REPORT_SETTINGS_STEP = "report_settings"
+# FD-2026-12-18-01 step 1c: a person's daily counts of questions to the in-app AI assistant (core/assistant/counters).
+ASSISTANT_COUNTS_STEP = "assistant_daily_counts"
 PROVIDER_BROUGHT_IN_STEP = "provider_brought_in"
 # Board #1708: a provider's licence checks are closed, not removed (core/provider_credentials.close_for_deleted_account)
 # so this step is not one of the lists below; close_credentials_of_deleted_accounts finishes it.
 PROVIDER_CREDENTIALS_STEP = "provider_credentials"
 ROLE_PROFILES_STEP = "role_profiles"
+# FF-28-R008 (the lead, #2071 7788536474): who blocked whom (core/contact_blocks) and the person's own contact gates
+# (core/contact_gates). clear_contact_blocks_of_deleted_accounts finishes it.
+CONTACT_BLOCKS_STEP = "contact_blocks"
 _PERSONAL_LIST_STEPS = {OWNER_TACK_STEP: "owner_tack_items", RECURRING_ORDERS_STEP: "recurring_orders",
                         REPORT_SETTINGS_STEP: "report_settings",
+                        ASSISTANT_COUNTS_STEP: "assistant_daily_counts",   # core.assistant.counters.COLLECTION
                         PROVIDER_BROUGHT_IN_STEP: "provider_brought_in_records"}   # core.provider_brought_in.RECORDS
-# The field each step's rows name the person by; owner_user_id unless listed.
-_PERSONAL_LIST_FIELDS = {PROVIDER_BROUGHT_IN_STEP: "provider_user_id"}
+# The field each step's rows name the person by; owner_user_id unless listed. Only a person's own assistant counts carry
+# a user_id: a barn's carry its barn_id alone, so they stay with the barn.
+_PERSONAL_LIST_FIELDS = {PROVIDER_BROUGHT_IN_STEP: "provider_user_id", ASSISTANT_COUNTS_STEP: "user_id"}
 
 
 def _list_field(step: str) -> str:
@@ -981,13 +1030,15 @@ async def _remove_share_mark(db, uid: str) -> None:
 
 
 async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
-    """Finish the removals a deletion could not complete: the tack list and recurring orders (B7 phases 1 and 4), saved
+    """Finish the removals a deletion could not complete: the person's daily AI assistant counts (FD-2026-12-18-01
+    step 1c), the tack list and recurring orders (B7 phases 1 and 4), saved
     report settings (FF-37-R002), how owners and barns brought a provider in (founder 21m, by provider_user_id, and a
     share's mark on the user row), all
     personal data with no ledger role, and the Gmail connection
     (revoke_gmail_of_deleted_accounts), their interests in a barn's openings (clear_interests_of_deleted_accounts),
-    the requests they made to a provider or a barn (clear_requests_of_deleted_accounts) and their details on their
-    role's profile (clear_profiles_of_deleted_accounts).
+    the requests they made to a provider or a barn (clear_requests_of_deleted_accounts), their details on their
+    role's profile (clear_profiles_of_deleted_accounts) and their contact blocks and gates
+    (clear_contact_blocks_of_deleted_accounts).
     Selected: any deleted account that still owns tack items, recurring orders or
     report settings, whether or not its deletion recorded the step,
     so rows written by a request racing the deletion go too. A success clears the step from
@@ -1060,6 +1111,59 @@ async def finish_removals_of_deleted_accounts(db, *, apply: bool = True) -> Dict
     if profiles["held"]:
         counts["profiles_held"] = profiles["held"]
     counts["failed"] += profiles["failed"]
+    blocks = await clear_contact_blocks_of_deleted_accounts(db, deleted, apply=apply)
+    counts["contact_blocks_open"], counts["contact_blocks_cleared"] = blocks["open"], blocks["cleared"]
+    if blocks["held"]:
+        counts["contact_blocks_held"] = blocks["held"]
+    counts["failed"] += blocks["failed"]
+    return counts
+
+
+async def _remove_contact_blocks(db, uid: str) -> int:
+    """FF-28-R008 (the lead, #2071 7788536474): the blocks a person made and the blocks made of them, in every barn, and
+    their own contact gates. The rows hold ids and dates, not names, but who someone blocked is personal to them. They
+    go directly, not through ``contact_blocks.unblock``: a deleted account sends and receives nothing, so no send is
+    ordered against them. Whatever the switch is now: rows written while it was on go too. Returns the rows removed."""
+    from core import contact_blocks, contact_gates
+    blocks = await db[contact_blocks.BLOCKS].delete_many({"$or": [{"blocker_user_id": uid}, {"blocked_user_id": uid}]})
+    gates = await db[contact_gates.COLLECTION].delete_many({"user_id": uid})
+    return int(getattr(blocks, "deleted_count", 0) or 0) + int(getattr(gates, "deleted_count", 0) or 0)
+
+
+async def clear_contact_blocks_of_deleted_accounts(db, deleted: List[str], *, apply: bool = True) -> Dict[str, int]:
+    """Finish removing a deleted person's contact blocks and gates (FF-28-R008): a deletion whose step failed, and a
+    row written by a request racing the deletion. Selected: any deleted account that still made, or is named by, a
+    block, or still has a gate, or has the step recorded. An account a legal hold covers for these rows waits until the
+    hold is lifted. ``open`` counts the rows still to remove, ``cleared`` the rows this pass removed, ``held`` the
+    accounts left alone; a dry run (``apply=False``) changes nothing."""
+    from core import contact_blocks, contact_gates
+    counts = {"open": 0, "cleared": 0, "held": 0, "failed": 0}
+    due = set()
+    for start in range(0, len(deleted), 500):
+        chunk = deleted[start:start + 500]
+        named = {"$or": [{"blocker_user_id": {"$in": chunk}}, {"blocked_user_id": {"$in": chunk}}]}
+        counts["open"] += await db[contact_blocks.BLOCKS].count_documents(named)
+        for field in ("blocker_user_id", "blocked_user_id"):
+            due.update(set(await db[contact_blocks.BLOCKS].distinct(field, named)) & set(chunk))
+        gates = {"user_id": {"$in": chunk}}
+        counts["open"] += await db[contact_gates.COLLECTION].count_documents(gates)
+        due.update(await db[contact_gates.COLLECTION].distinct("user_id", gates))
+    async for user in db.users.find({"account_status": "deleted", "deletion_cleanup_incomplete": CONTACT_BLOCKS_STEP},
+                                    {"_id": 0, "id": 1}):
+        due.add(user["id"])
+    if not due:
+        return counts
+    held = await held_account_ids(db, due, collections=[contact_blocks.BLOCKS, contact_gates.COLLECTION])
+    counts["held"] = len(held)
+    if not apply:
+        return counts
+    for uid in sorted(due - held):
+        try:
+            counts["cleared"] += await _remove_contact_blocks(db, uid)
+            await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": CONTACT_BLOCKS_STEP}})
+        except Exception:
+            logger.exception("account deletion: %s for %s not finished", CONTACT_BLOCKS_STEP, uid)
+            counts["failed"] += 1
     return counts
 
 
@@ -1288,7 +1392,9 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "emergency contact on it. If you are a parent, also your child's name, birthdate, age range and medical or "
         "allergy notes. A line under Kept says when a rider's or a child's name stays.",
         "Your rider health records, your tack list, your recurring orders and the report settings you saved.",
+        "Your daily counts of questions you asked the AI assistant, if you used it.",
         "Your Gmail connection, if you connected one.",
+        "The people you blocked from messaging you, and any block that names you.",
         "If you are a provider, the record of how owners and barns brought you in.",
         "Once your account is deleted, any of these steps that failed is tried again automatically, and support "
         "finishes it if it keeps failing.",
@@ -1301,6 +1407,11 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         "Guardian links where you are the guardian, and your barn memberships.",
     ]},
     {"kind": "kept", "title": "Kept", "items": [
+        # FF-43-R004 PR 2: deleting an account keeps a correction's common record (core/corrections.py,
+        # correction_records) as it keeps that kind's own history: a dose's or a care task's with the horse's records
+        # (this line), an expense's with the barn's own records, a message's with the message, and a date of birth's or
+        # a barn age's with the audit trail. A record goes when the record it corrects goes (core/corrections.py): the
+        # purges of expenses and archived dose records, and a horse move's deletion of medication logs, take theirs.
         "Horse records, including care you logged: a horse's history stays with the horse, including horses you "
         "owned.",
         "Your account record without the details removed above: your date of birth, location and sign-up profile "
@@ -1309,11 +1420,21 @@ DELETION_PREVIEW: List[Dict[str, Any]] = [
         # signup_consent, given when the account was made (at sign-up or by accepting an invitation), and
         # terms_acceptance, given later (core/terms_prompt.py RECORD_FIELDS). One a guardian gave for a child's login is
         # a row in guardian_terms_agreements (core/guardian_terms.py, #1587 PR 4), which neither deletion nor any
-        # clean-up touches. The 90-day clean-up of deleted accounts (core/retention.py) must leave all of them there.
-        # The line shows whatever IDENTITY_FEATURES says: it starts with "if", and the records outlive the switch.
+        # clean-up touches. #1588: the latest agreement of each kind to the emergency vet Authorization Record's
+        # disclaimer is on the account row too, IP included: emergency_vet_disclaimer_full and _short
+        # (core/vet_authorization_disclaimer.py FIELDS). The 90-day clean-up of deleted accounts (core/retention.py)
+        # must leave all of them there. The line shows whatever IDENTITY_FEATURES says: it starts with "if", and the
+        # records outlive the switch.
         "If you agreed to the Terms of Service and the Privacy Policy, for yourself or for a child, or a parent or "
-        "guardian agreed for you, the record of it: which versions, the dates, and the internet address it was agreed "
-        "from. It is the evidence of the agreement: kept for at least seven years.",
+        "guardian agreed for you, or you agreed to the emergency vet Authorization Record's disclaimer, the record of "
+        "it: which versions, the dates, and the internet address it was agreed from. It is the evidence of the "
+        "agreement: kept for at least seven years.",
+        # #1597: core/emergency_care_clause_records keeps each approval (name and internet address) and each saved version
+        # (the name of who saved it) as written: they are the evidence of what a barn and its client agreed.
+        "If you approved a barn's or a trainer's emergency veterinary care clause, for yourself or for a child, or a "
+        "parent or guardian approved one for you, the record of it: which version, the date, your name and the internet "
+        "address it was approved from. If you filled one in for a barn or as a trainer, your name stays on each version "
+        "you saved.",
         "The rest of the profile you filled in for your role, such as goals and notes.",
         "A name on a rider profile, if a barn has that rider, doesn't have them down as an adult, and doesn't have "
         "that name, written the same way, in its own records. This covers your own rider profile and a child's name "
@@ -1377,9 +1498,9 @@ def deletion_rows() -> Dict[str, tuple]:
     filters name them by. deletion_targets adds what is found through the grants it revokes (their horses, planned
     rides and show approvals) and the grants addressed to the person's email. The rider-health consent revoke events
     the deletion inserts are new rows; the existing events it stamps and the state it rewrites are here."""
-    from core import (barn_grants, care_health_review_grant, care_review_delegation, delegation, inbox_gmail,
-                      leasee_grants, rider_health, rider_ride_entries, service_openings, trainer_authority,
-                      trainer_billing_authority, trainer_clients)
+    from core import (barn_grants, care_health_review_grant, care_review_delegation, contact_blocks, contact_gates,
+                      delegation, inbox_gmail, leasee_grants, rider_health, rider_ride_entries, service_openings,
+                      trainer_authority, trainer_billing_authority, trainer_clients)
     rows = {
         "users": ("id",),
         "guardian_links": ("guardian_user_id",),
@@ -1403,7 +1524,11 @@ def deletion_rows() -> Dict[str, tuple]:
         "owner_tack_items": ("owner_user_id",),
         "recurring_orders": ("owner_user_id",),
         "report_settings": ("owner_user_id",),
+        "assistant_daily_counts": ("user_id",),   # step 1c: core.assistant.counters.COLLECTION, a person's own rows
         "provider_brought_in_records": ("provider_user_id",),   # founder 21m: core.provider_brought_in.RECORDS
+        # FF-28-R008: the blocks the person made and the blocks made of them, in every barn, and their own gates.
+        contact_blocks.BLOCKS: ("blocker_user_id", "blocked_user_id"),
+        contact_gates.COLLECTION: ("user_id",),
         # Board #1708: a provider's licence checks are closed and minimised, and the number's own rows removed
         # (core.provider_credentials COLLECTION and ANSWERS).
         "provider_credentials": ("provider_user_id",),
@@ -1756,6 +1881,12 @@ async def anonymize_and_deactivate_user(
         await db.report_settings.delete_many({"owner_user_id": uid})
     await _step(REPORT_SETTINGS_STEP, _report_settings)  # finish_removals_of_deleted_accounts finishes it
 
+    async def _assistant_counts():
+        # Step 1c: the person's daily counts of questions to the AI assistant are numbers about them with no ledger role:
+        # they go with them. Their barn's counts, which hold no user_id, stay with the barn.
+        await db.assistant_daily_counts.delete_many({"user_id": uid})
+    await _step(ASSISTANT_COUNTS_STEP, _assistant_counts)  # finish_removals_of_deleted_accounts finishes it
+
     async def _role_profiles():
         # Their details on the profile they filled in for their role, whatever role they have now.
         await _clear_profiles(db, uid, {"open": 0, "cleared": 0})
@@ -1775,6 +1906,8 @@ async def anonymize_and_deactivate_user(
         from core import provider_credentials
         await provider_credentials.close_for_deleted_account(db, uid, at=now)
     await _step(PROVIDER_CREDENTIALS_STEP, _provider_credentials)  # close_credentials_of_deleted_accounts finishes it
+    # FF-28-R008: who they blocked, who blocked them, and their contact gates, in every barn.
+    await _step(CONTACT_BLOCKS_STEP, lambda: _remove_contact_blocks(db, uid))  # clear_contact_blocks_of_deleted_accounts
 
     async def _gmail():
         # FF-05-R009: a Gmail grant given for inbox import is revoked at

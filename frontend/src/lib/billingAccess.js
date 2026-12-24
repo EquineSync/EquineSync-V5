@@ -29,7 +29,7 @@ export const isMinorAccount = (user) => {
   return now.getUTCFullYear() - year - Number(birthdayPending) < 18;
 };
 // A rider account with no age of its own on record (mirrors backend routes/adulthood.rider_age_missing). Riders are
-// the one role that reaches Membership and can be a minor, so an unrecorded age is not read as adult there: no link,
+// the one role that reaches My Membership and can be a minor, so an unrecorded age is not read as adult there: no link,
 // no card, and the server refuses first.
 export const riderAgeUnknown = (user) =>
   String(user?.role || "").toLowerCase() === "rider" && !user?.minor_status && !user?.birthdate;

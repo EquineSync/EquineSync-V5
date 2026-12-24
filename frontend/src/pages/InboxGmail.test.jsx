@@ -41,7 +41,7 @@ test("off or unknown: says why, offers the upload path and makes no other reques
   renderAt(<InboxGmail />);
   expect(await screen.findByText(/not switched on/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /connect gmail/i })).not.toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "AI drafts" })).toHaveAttribute("href", "/ai-automation");
+  expect(screen.getByRole("link", { name: "AI Assistant" })).toHaveAttribute("href", "/ai-automation");
   expect(api.get).toHaveBeenCalledTimes(1); expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -182,12 +182,12 @@ test("a refused Google sign-in connects nothing and calls no API", async () => {
 test("the AI page entry appears only where the feature is available to this person", async () => {
   serve({ ...CAPS, connection: null });
   const { unmount } = render(<MemoryRouter><InboxGmailEntry /></MemoryRouter>);
-  expect(await screen.findByRole("link", { name: "Import from Gmail" })).toHaveAttribute("href", "/settings/inbox/gmail");
+  expect(await screen.findByRole("link", { name: "Import From Gmail" })).toHaveAttribute("href", "/settings/inbox/gmail");
   unmount();
   serve({ ...CAPS, can_connect: false });
   render(<MemoryRouter><InboxGmailEntry /></MemoryRouter>);
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
-  expect(screen.queryByRole("link", { name: "Import from Gmail" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Import From Gmail" })).not.toBeInTheDocument();
 });
 
 test("helpers keep attempt ids stable and split sender lists", () => {
@@ -496,7 +496,7 @@ test.each([
   } else if (outcome === "removed") {
     expect(await screen.findByText("The earlier draft output was removed.")).toBeVisible();
     expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();
-    expect(screen.queryByRole("link", { name: /Review it in AI drafts/ })).toBeNull();
+    expect(screen.queryByRole("link", { name: /Review it in AI Assistant/ })).toBeNull();
   } else {
     fireEvent.click(await screen.findByText("Check earlier draft receipt"));
     expect(screen.queryByRole("button", { name: /Create AI draft/ })).toBeNull();

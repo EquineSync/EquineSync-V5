@@ -32,11 +32,16 @@ def build_router(*, db, get_current_user, engine=None) -> APIRouter:
         row = result["correction"]
         if not row.get("audited"):
             # Audited before it is marked, so a failure in between (or two
-            # resends at once) repeats the entry rather than losing it.
+            # resends at once) repeats the entry rather than losing it. With
+            # the correction record on (FF-43-R004 PR 3c), the row names the
+            # record and is stored under the id the record names, so a repeat
+            # stores one row. Either switch off: (None, None), as before.
+            context, row_id = await outcomes.audit_link(db, row)
             await audit.record(action="care.task_outcome.corrected", user=user, barn_id=barn_id, request=request,
                                resource_type="task_completion", resource_id=row["completion_id"],
                                metadata={"task_id": task_id, "correction_id": row["id"],
-                                         "before": row["before"]["outcome"], "after": row["after"]["outcome"]})
+                                         "before": row["before"]["outcome"], "after": row["after"]["outcome"]},
+                               context=context, row_id=row_id)
             await outcomes.mark_audited(db, row["id"])
             row["audited"] = True
         return result

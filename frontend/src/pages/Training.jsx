@@ -126,7 +126,7 @@ function TrainingWorkspace() {
     <div data-testid="training-page">
       <PageHeader
         eyebrow="Development"
-        title="Training Log"
+        title="Training Sessions"
         subtitle="Daily rides, exercises, ratings, and homework — across every horse in work."
         action={
           <button
@@ -218,7 +218,7 @@ function TrainingWorkspace() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Log training session"
+        title="Log Training Session"
         eyebrow="Development"
         fields={fields}
         endpoint="/training"
@@ -307,8 +307,8 @@ const TrainingActionSheet = ({ action, horses, staff, onClose, onSubmit }) => {
         <fieldset disabled={editor.disabled}>
         <div className="flex items-start justify-between gap-3">
           <div>
-            <div className="label-eyebrow mb-1">Training workflow</div>
-            <h2 className="font-display text-2xl text-equine-ivory">{isCancel ? "Cancel session" : "Record substitution"}</h2>
+            <div className="label-eyebrow mb-1">Training Workflow</div>
+            <h2 className="font-display text-2xl text-equine-ivory">{isCancel ? "Cancel Session" : "Record Substitution"}</h2>
           </div>
           <button type="button" onClick={() => editor.guardLeave(onClose)} className="text-equine-inkMuted hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
         </div>

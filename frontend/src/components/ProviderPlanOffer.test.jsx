@@ -1,5 +1,5 @@
 // #1618: the plan links on a provider's locked cards share one read of GET /subscriptions/me. A link shows only while
-// the web Checkout would open (`checkout_open`) and Membership has something to choose: the Provider plan's offer, or
+// the web Checkout would open (`checkout_open`) and My Membership has something to choose: the Provider plan's offer, or
 // the payment of a plan chosen at sign-up. An answer for an earlier person or barn is never used.
 import React from "react";
 import { act, render, screen } from "@testing-library/react";
@@ -28,7 +28,7 @@ const reads = () => api.get.mock.calls.filter(([url]) => url === "/subscriptions
 const show = () => render(
   <MemoryRouter>
     <ProviderCheckoutScope>
-      <ProviderPlanLink testid="a-link" lead="Upgrade on Membership to do the thing." />
+      <ProviderPlanLink testid="a-link" lead="Upgrade on My Membership to do the thing." />
       <ProviderPlanLink testid="b-link" />
     </ProviderCheckoutScope>
   </MemoryRouter>,
@@ -47,7 +47,7 @@ test("open, every link shows with its own sentence, after one shared read", asyn
   api.get.mockResolvedValue({ data: OPEN });
   show();
   expect(await screen.findByTestId("a-link")).toHaveAttribute("href", "/billing/subscription");
-  expect(screen.getByTestId("a-link-lead").textContent).toBe(" Upgrade on Membership to do the thing.");
+  expect(screen.getByTestId("a-link-lead").textContent).toBe(" Upgrade on My Membership to do the thing.");
   expect(screen.getByTestId("b-link")).toBeInTheDocument();
   expect(screen.queryByTestId("b-link-lead")).toBeNull();
   expect(reads()).toBe(1);
@@ -70,7 +70,7 @@ test("a link outside a scope shows nothing and reads nothing", async () => {
   expect(reads()).toBe(0);
 });
 
-describe("where Membership would have nothing to choose, no link leads there", () => {
+describe("where My Membership would have nothing to choose, no link leads there", () => {
   test.each([
     ["a paid Stripe plan in force", { stripe_plan_in_force: true }],
     ["the Provider plan among the tiers in force", { plan_in_force_tiers: ["service_provider_premium"] }],
@@ -102,7 +102,7 @@ describe("where Membership would have nothing to choose, no link leads there", (
   });
 });
 
-test("a plan chosen at sign-up and awaiting payment keeps the link: Membership shows that payment", async () => {
+test("a plan chosen at sign-up and awaiting payment keeps the link: My Membership shows that payment", async () => {
   api.get.mockResolvedValue({ data: { ...OPEN, account: { scope: "own", plan_awaiting_payment: "service_provider_premium" } } });
   show();
   expect(await screen.findByTestId("a-link")).toBeInTheDocument();

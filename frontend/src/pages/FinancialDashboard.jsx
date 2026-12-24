@@ -58,11 +58,11 @@ function ScopedFinancialDashboard() {
   const report = snapshot?.report;
   const withheld = !permitted || locked || report?.status === "not_authorized";
   return <div data-testid="financial-dashboard-page">
-    <PageHeader eyebrow="Financial" title="Financial Dashboard" subtitle="Issued service amounts, remaining balances, recorded adjustments and expenses."
+    <PageHeader eyebrow="Financial" title="Money Summary" subtitle="Issued service amounts, remaining balances, recorded adjustments and expenses."
       action={<button onClick={load} disabled={withheld || loading} className="btn-secondary inline-flex items-center gap-2" data-testid="financial-dashboard-refresh"><RefreshCw className="w-4 h-4" /> Refresh</button>} />
     {withheld ? <Card hover={false}>Financial reports are unavailable in this account or facility context.</Card>
-      : loading ? <Card hover={false}>Loading financial dashboard...</Card>
-      : error ? <Card hover={false}><div role="alert"><AlertTriangle className="w-5 h-5" />Financial dashboard unavailable. {error}</div></Card>
+      : loading ? <Card hover={false}>Loading Money Summary...</Card>
+      : error ? <Card hover={false}><div role="alert"><AlertTriangle className="w-5 h-5" />Money Summary unavailable. {error}</div></Card>
       : report && <>
         {report.status === "review_required" ? <Card hover={false}><div role="alert">Totals need review. {report.review_required_count} unresolved or incomplete report source(s); no combined balance is shown.</div></Card>
           : report.groups.map(group => <Card key={group.currency} hover={false} className="mb-4" data-testid={`finance-currency-${group.currency}`}>
@@ -75,7 +75,7 @@ function ScopedFinancialDashboard() {
           </Card>)}
         <p className="text-sm mb-5">Service balances exclude checkout fees. Recorded payments are not a processor settlement report. Profit or loss is unavailable from these records alone.</p>
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
-          <Card hover={false}><h2 className="font-display text-2xl">Recent invoices</h2>
+          <Card hover={false}><h2 className="font-display text-2xl">Recent Invoices</h2>
             {report.invoice_rows.slice(0, 6).map(invoice => <div key={invoice.id} className="border-b py-3" data-testid={`finance-invoice-${invoice.id}`}>
               <div>{invoice.invoice_number || "Invoice"} · {invoice.owner_name || "Assigned payer"}{invoice.horse_name ? ` · ${invoice.horse_name}` : ""}</div>
               <div>Due {fmtDate(invoice.due_date)} · <StatusPill>{invoice.status === "overdue" ? "open" : invoice.status}</StatusPill></div>
@@ -85,15 +85,15 @@ function ScopedFinancialDashboard() {
             </div>)}
             {!report.invoice_rows.length && <p>No invoices in this report.</p>}
           </Card>
-          <Card hover={false}><h2 className="font-display text-2xl">Recent expenses</h2>
+          <Card hover={false}><h2 className="font-display text-2xl">Recent Expenses</h2>
             {report.expense_rows.slice(0, 6).map(expense => <div key={expense.id} className="border-b py-3" data-testid={`finance-expense-${expense.id}`}><div>{expense.vendor || "Expense"} · {fmtDate(expense.spent_at)}</div><div>{expense.collection_hold ? "Needs review" : reportMoney(expense.amount_cents, expense.currency)}</div>{Number.isSafeInteger(expense.correction_count) && <div className="text-sm text-equine-inkMuted" data-testid={`finance-expense-original-${expense.id}`}>Corrected; {expense.original_basis === "before_first_logged_correction" ? "before the first logged correction" : "first recorded as"} {reportMoney(expense.original_amount_cents, expense.original_currency)}</div>}</div>)}
             {!report.expense_rows.length && <p>No expenses in this report.</p>}
           </Card>
-          <Card hover={false}><h2 className="font-display text-2xl">Recorded payment profiles</h2>
+          <Card hover={false}><h2 className="font-display text-2xl">Recorded Payment Profiles</h2>
             <p>{snapshot.payments.filter(row => row.data?.autopay_status === "enrolled").length} loaded profile(s) marked enrolled. This does not verify a live payment provider.</p>
             {snapshot.payments.slice(0, 6).map(row => <div key={row.id}>{row.data?.owner_name || "Assigned payer"} · {(row.data?.autopay_status || "not_enrolled").replace(/_/g, " ")}</div>)}
           </Card>
-          <Card hover={false}><h2 className="font-display text-2xl">Recurring rules</h2><p>{snapshot.recurring.filter(row => (row.data?.status || "active") === "active").length} loaded active rule(s). Different billing intervals are not combined into monthly revenue.</p></Card>
+          <Card hover={false}><h2 className="font-display text-2xl">Recurring Rules</h2><p>{snapshot.recurring.filter(row => (row.data?.status || "active") === "active").length} loaded active rule(s). Different billing intervals are not combined into monthly revenue.</p></Card>
         </div>
       </>}
   </div>;

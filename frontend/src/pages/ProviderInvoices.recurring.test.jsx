@@ -37,20 +37,20 @@ test("off the plan the section is locked", async () => {
   expect(screen.queryByTestId("provider-recurring-form")).toBeNull();
 });
 
-// #1618: the locked section links to Membership, where the Provider plan is chosen; a capability not yet available
+// #1618: the locked section links to My Membership, where the Provider plan is chosen; a capability not yet available
 // is opened by no plan, so it gets no link.
-test("off the plan the locked section links to Membership", async () => {
+test("off the plan the locked section links to My Membership", async () => {
   mockApi("locked");
   render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
   const locked = await screen.findByTestId("provider-recurring-locked");
   const link = await screen.findByTestId("provider-recurring-plan-link");
-  expect(locked).toHaveTextContent("Upgrade on Membership to bill a client on a schedule");
+  expect(locked).toHaveTextContent("Upgrade on My Membership to bill a client on a schedule");
   expect(locked).not.toHaveTextContent("Billing");
   expect(link).toHaveAttribute("href", "/billing/subscription");
-  expect(link.textContent).toBe("Choose the Provider plan on Membership");
+  expect(link.textContent).toBe("Choose the Provider plan on My Membership");
 });
 
-test("off the plan the branding card links to Membership too", async () => {
+test("off the plan the branding card links to My Membership too", async () => {
   mockApi("locked");
   render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
   const branding = await screen.findByTestId("provider-branding-locked");
@@ -147,4 +147,11 @@ test("a page whose center could not be read keeps the locked words and sends no 
   expect(screen.queryByTestId("provider-recurring-plan-link")).toBeNull();
   expect(screen.queryByTestId("provider-branding-plan-link")).toBeNull();
   expect(api.get).not.toHaveBeenCalledWith("/subscriptions/me", expect.anything());
+});
+
+// The way back names the page it opens, as the provider menu does.
+test("there is a way back to Home", async () => {
+  mockApi("locked");
+  render(<MemoryRouter><ProviderInvoices /></MemoryRouter>);
+  expect(await screen.findByRole("link", { name: "Home" })).toHaveAttribute("href", "/dashboard/service-provider");
 });

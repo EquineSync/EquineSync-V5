@@ -173,7 +173,7 @@ export function ClientTackKeptHere({ className = "mt-4" }) {
   if (!caps?.enabled || !caps?.may_see_barn_list) return null;
   return (
     <Card hover={false} className={className} data-testid="client-tack-kept-here">
-      <div className="label-eyebrow-muted mb-1">Client tack kept here</div>
+      <div className="label-eyebrow-muted mb-1">Client Tack</div>
       <div className="text-sm text-equine-inkMuted mb-3">Owned by your clients and recorded by them. It leaves this list if they leave the barn.</div>
       {rows === undefined && <div className="text-sm text-equine-inkMuted" role="status">Loading client tack…</div>}
       {rows === null && <div className="text-sm text-equine-clay" role="alert">Client tack could not be loaded.</div>}

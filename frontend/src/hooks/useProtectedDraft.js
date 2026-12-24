@@ -13,6 +13,21 @@ const NOT_READY = ["preparing", "unavailable", "error", "conflict", "locked", "c
 // return true only after its own validation/confirmation and known outcome.
 // isEmptyCopy(saved), optional: whether a kept copy holds nothing to bring back. Such a copy is not restored or
 // announced, and the kept copy then follows the form back to empty, so cleared or sent words do not return.
+// A copy that holds a submitted action whose outcome is not known, or one not yet queued to send (a daily check keeps
+// its queued command as `submission`, with no state): it is not deleted, and leaving asks about it even when nothing
+// was typed this visit, so the person checks it first. The server refuses to discard a stored copy holding any of
+// these.
+const holdsUnresolvedAction = (value) => Boolean(value?.pendingApply || value?.pendingSave || value?.pendingCreate
+  || value?.pendingConfirmation || value?.sendAttempt || Object.keys(value?.attempts || {}).length
+  || value?.submission);
+const notYetQueued = (value) => Boolean(value?.submission && !value.submission.state);
+const NOT_YET_QUEUED = "This draft holds an action that is not yet queued to send. Submit it again (the same details "
+  + "are used) or save the draft. It can't be deleted until then.";
+// The same held action where the form says it can't submit it (a daily check its device already sent or dismissed,
+// which its drawer then checks with the server, #1700): Delete draft's refusal doesn't send the person to Submit.
+const NOT_SENDABLE = "This draft holds an action that can't be sent again from here. Stay to review it. It can't be "
+  + "deleted until then.";
+
 export default function useProtectedDraft({ adapter, subjectId = null, recordId = null, sourceVersion = null, draftId, resetToken = 0, enabled = true, reviewCompletion = false, value, onRestore, onSubmit, canSubmit = true, label = "This form", dirty: dirtyOverride, isEmptyCopy, onDiscard, onLock }) {
   const auth = useAuth();
   const user = auth?.user;
@@ -35,6 +50,11 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   const settled = useRef(null);
   const holding = useRef(null);
   const dirty = useRef(false);
+  // The lead on #1700 (19 Dec 2026, 7862055514): a draft restored from the account and left unchanged has nothing to
+  // lose, so leaving is silent. The first form rendered from a restored copy is that copy as the form holds it; the
+  // leave guard counts the form as unsaved only while it differs from it, unless it holds an action whose outcome is
+  // not known (holdsUnresolvedAction), which is still asked about. Writing is unchanged.
+  const restoredCopy = useRef(null), awaitingRestoredForm = useRef(false);
   const [state, setState] = useState({ status: "inactive", error: null, restored: false, ready: false });
   const [conflicts, setConflicts] = useState(null);
   const userId = user?.id || null;
@@ -75,6 +95,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     let alive = true;
     baseline.current = JSON.stringify(callbacks.current.value);
     dirty.current = false; lastWritten.current = null; opened.current = null; participantHandoff.current = null; settled.current = null; holding.current = null;
+    restoredCopy.current = null; awaitingRestoredForm.current = false;
     setConflicts(null);
     if (!enabled) { setState({ status: "inactive", error: null, restored: false, ready: false }); return undefined; }
     if (!adapter || !userId) { setState({ status: "unavailable", error: "Private recovery is not available for this form in the current session.", restored: false, ready: false }); return undefined; }
@@ -106,6 +127,7 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
           current.conflicted = true; current.state("conflict", "New input and an existing private draft both exist. Keep this page open while resolving them."); return;
         }
         opened.current = current;
+        awaitingRestoredForm.current = true;
         callbacks.current.onRestore?.(result.value);
         lastWritten.current = JSON.stringify(result.value);
         dirty.current = true;
@@ -132,6 +154,11 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [identity]);
   useEffect(() => { update(value).catch(() => {}); }, [value, update]);
+  // The restored copy is the form as rendered by the restore's own commit, even when the form took nothing from it.
+  useEffect(() => {
+    if (!awaitingRestoredForm.current) return;
+    awaitingRestoredForm.current = false; restoredCopy.current = JSON.stringify(callbacks.current.value);
+  }, [state.restored]);
   const flush = useCallback(async () => {
     await update(callbacks.current.value);
     if (!session.current || opened.current !== session.current) throw new Error("Private recovery is still preparing or unavailable. Stay here to keep your input.");
@@ -187,7 +214,14 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   }, [adapter]);
   const discard = useCallback(async () => {
     if (session.current && !session.current.conflicted && opened.current !== session.current) throw new Error("Private recovery is still preparing. Stay here until retained copies have been checked.");
-    if (callbacks.current.value?.pendingApply || callbacks.current.value?.pendingSave || callbacks.current.value?.pendingCreate || callbacks.current.value?.pendingConfirmation || callbacks.current.value?.sendAttempt || Object.keys(callbacks.current.value?.attempts || {}).length || callbacks.current.value?.submission?.state === "unknown") throw new Error("A submitted action has an unresolved outcome. Reconcile it before deleting this draft.");
+    if (holdsUnresolvedAction(callbacks.current.value)) {
+      const submittable = typeof callbacks.current.canSubmit === "function" ? callbacks.current.canSubmit() !== false
+        : callbacks.current.canSubmit !== false;
+      throw new Error(!notYetQueued(callbacks.current.value)
+        ? "A submitted action has an unresolved outcome. Reconcile it before deleting this draft."
+        : submittable ? NOT_YET_QUEUED : NOT_SENDABLE);
+    }
+    restoredCopy.current = null;
     if (!session.current?.id) { dirty.current = false; callbacks.current.onDiscard?.(); return true; }
     await session.current.discard(); dirty.current = false; holding.current = null;
     callbacks.current.onDiscard?.(); return true;
@@ -206,7 +240,12 @@ export default function useProtectedDraft({ adapter, subjectId = null, recordId 
   }, [adapter]);
   useEffect(() => {
     if (!register || !enabled) return undefined;
-    return register(registrationId.current, { label, dirty: () => dirty.current,
+    // Unchanged: the form is the restored copy, and so is the last copy written (a reverted change whose save failed
+    // is still held elsewhere). A held action, or a submitted check, is still asked about.
+    const unchangedSinceRestore = () => restoredCopy.current !== null && !holdsUnresolvedAction(callbacks.current.value)
+      && lastWritten.current === restoredCopy.current
+      && JSON.stringify(callbacks.current.value) === restoredCopy.current;
+    return register(registrationId.current, { label, dirty: () => dirty.current && !unchangedSinceRestore(),
       flush, discard, submit: () => callbacks.current.onSubmit?.(),
       canSubmit: () => typeof callbacks.current.canSubmit === "function" ? callbacks.current.canSubmit() !== false : callbacks.current.canSubmit !== false });
   }, [register, enabled, label, flush, discard, canSubmit]);

@@ -129,7 +129,7 @@ function VisitPrep({ horseId, answerable, testid = "horse-visit-prep", className
   if (!lists || lists.length === 0) return null;
   return (
     <section className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 ${className}`} data-testid={testid}>
-      <div className="label-eyebrow">Visit prep</div>
+      <div className="label-eyebrow">Visit Prep</div>
       <p className="text-sm text-equine-inkMuted mt-1">
         What a provider asked to have ready before a visit. It is optional: nothing follows from leaving it unanswered,
         and it never completes a care task or records a dose.

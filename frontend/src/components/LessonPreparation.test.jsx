@@ -78,7 +78,7 @@ test.each([409, 500])("read failure %s remains a truthful unavailable result", a
   render(<LessonPreparation lessonId="lesson" />);
   await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(status === 409 ? "lesson changed" : "could not be loaded");
-  expect(screen.queryByText("Your lesson preparation")).not.toBeInTheDocument();
+  expect(screen.queryByText("Your Lesson Preparation")).not.toBeInTheDocument();
 });
 
 test("cancelled preparation shows no checklist or implied action", async () => {
@@ -86,7 +86,7 @@ test("cancelled preparation shows no checklist or implied action", async () => {
   render(<LessonPreparation lessonId="lesson" />);
   await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
   expect(await screen.findByText(/recorded as cancelled/)).toBeInTheDocument();
-  expect(screen.queryByText("Preparation checklist")).not.toBeInTheDocument();
+  expect(screen.queryByText("Preparation Checklist")).not.toBeInTheDocument();
 });
 
 const shared = {
@@ -162,8 +162,8 @@ test.each(["completed", "practice disabled"])("keeps the schedule-only fallback 
   render(<LessonPreparation lessonId="lesson" />);
   await userEvent.click(screen.getByRole("button", { name: "Prepare for lesson" }));
   expect(await screen.findByText("Riley")).toBeVisible();
-  expect(screen.queryByRole("heading", { name: "Shared practice" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Shared Practice" })).not.toBeInTheDocument();
   expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Copy draft" })).not.toBeInTheDocument();
-  expect(Boolean(screen.queryByText("Preparation checklist"))).toBe(mode !== "completed");
+  expect(Boolean(screen.queryByText("Preparation Checklist"))).toBe(mode !== "completed");
 });

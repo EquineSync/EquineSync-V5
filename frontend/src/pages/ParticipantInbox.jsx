@@ -61,7 +61,7 @@ function InboxWorkspace({ user, barn, view }) {
     return () => { listEpoch.current += 1; window.removeEventListener(SESSION_INVALIDATED_EVENT, invalidate); window.removeEventListener("focus", resume); document.removeEventListener("visibilitychange", resume); };
   }, [load]);
   return <div data-testid="participant-inbox">
-    <PageHeader eyebrow="Communication" title={view === "unread" ? "Unread messages" : "Messages"}
+    <PageHeader eyebrow="Communication" title={view === "unread" ? "Unread Messages" : "Messages"}
       subtitle={view === "unread" ? "Conversations with a message sent to you that you haven't opened." : "Conversations available to your account in this facility."} />
     {target.invalid ? <Card><p role="alert">This conversation link is unavailable. Return to Messages to choose a current conversation.</p><Link className="btn-secondary inline-flex min-h-11 items-center" to={view === "unread" ? "/messaging/unread" : "/messaging"}>Return to Messages</Link></Card> : <div className="grid gap-6 lg:grid-cols-[minmax(220px,1fr)_minmax(0,2fr)]">
       <Card className={target.root ? "hidden lg:block" : ""}>
@@ -73,7 +73,7 @@ function InboxWorkspace({ user, barn, view }) {
           asOf={list.unread_as_of} onMarked={() => load()} focusAfter={listHeading} settled={!["loading", "error"].includes(list.state)} />}
         {list.state === "loading" && <p role="status">Loading Messages…</p>}
         {/* FF-28-R001 Unread: on the page before any answer, so a 404 is announced; no Retry, which can't change it. */}
-        {view === "unread" && <p role="status" className="empty:hidden">{list.state === "unavailable" ? "Unread messages aren't available now. Open All messages from the menu." : ""}</p>}
+        {view === "unread" && <p role="status" className="empty:hidden">{list.state === "unavailable" ? "Unread messages aren't available now. Open All Messages from the menu." : ""}</p>}
         {list.state === "error" && <><p role="alert">{list.error}</p><button className="btn-secondary min-h-11 mt-3" onClick={() => load()}>Retry Messages</button></>}
         {list.state === "context_required" && <p>Choose an authorized facility or program using your profile menu to view its conversations. No private workspace conversations are available here.</p>}
         {list.state === "empty" && !list.items.length && <p>{view === "unread" ? "No unread conversations." : "No authorized conversations in this context yet."}</p>}
@@ -193,8 +193,6 @@ function DiscardStuckReply({ copies, onScreen, saved, request, onDiscarded, onRe
     </>}
   </div>;
 }
-// FF-28-R001 Unread: opened from Unread (`listView`), it goes back to Unread, and `onOpened` reads Unread again once an open
-// is recorded.
 // FF-28-R008 (COMMS_FEATURES=contact_blocks): block the author of a message you received, from the thread. Offered only
 // when the thread says so (capabilities.block: the switch is on and this is an adult's account). The server decides who
 // can be blocked (POST /contact-blocks), and its words say why not.
@@ -244,6 +242,8 @@ function BlockAuthor({ message, root, request, onBlocked, onUnconfirmed }) {
   </div>;
 }
 
+// FF-28-R001 Unread: opened from Unread (`listView`), it goes back to Unread, and `onOpened` reads Unread again once an open
+// is recorded.
 function Conversation({ root, barn, request, listView, onOpened }) {
   const opened = useRef(onOpened);   // the latest, without making the read below depend on it
   opened.current = onOpened;
@@ -335,7 +335,7 @@ function Conversation({ root, barn, request, listView, onOpened }) {
   const allCompletedReviewed = drafts.length > 0 && drafts.every(row => row.completed_reply === true && reviewed.includes(savedIdentity(row)));
   return <Card className="min-w-0" data-testid="participant-conversation">
     <Link to={listView === "unread" ? "/messaging/unread" : "/messaging"} className="inline-flex min-h-11 items-center underline">
-      {listView === "unread" ? "Back to unread messages" : "Back to Messages"}</Link>
+      {listView === "unread" ? "Back to Unread Messages" : "Back to Messages"}</Link>
     {view.phase === "loading" && <p role="status">Checking current conversation…</p>}
     {view.phase === "error" && <><p role="alert">{view.error}</p><button className="btn-secondary min-h-11" onClick={load}>Retry conversation</button></>}
     {current && <>
@@ -351,7 +351,7 @@ function Conversation({ root, barn, request, listView, onOpened }) {
         {m.correction && !m.author.is_self && (dto.capabilities.acknowledge === true || m.correction.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} />}
         {!m.correction && m.acknowledgment?.requested === true && !m.author.is_self && (dto.capabilities.acknowledge === true || m.acknowledgment.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} acknowledged={m.acknowledgment.acknowledged} version={1} words={ASKED_WORDS} />}
         {dto.capabilities.block === true && !m.author.is_self && <BlockAuthor message={m} root={root} request={request} onBlocked={who => blockSaid(`You blocked ${who}.`, true)} onUnconfirmed={words => blockSaid(words, false)} />}
-        {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.filename).join(", ")}. Downloads are not available in this view.</div>}
+        {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.withheld ? "File withheld" : a.filename).join(", ")}. Downloads are not available in this view.</div>}
       </li>)}</ol>
       {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button>{mayDiscard && <DiscardStuckReply key={stuck.map(copy => `${copy.draft_id}:${copy.revision}`).join()} copies={stuck} onScreen={wordsInBox} saved={drafts.length > 0} request={request} onDiscarded={discarded} onRefused={acknowledgmentRefused} />}</>}
       {!binding && drafts.length > 1 && <div><p>Choose the saved reply you want to review. No new reply will be sent.</p>{drafts.map((row, i) => <button key={row.draft_id} className="btn-secondary min-h-11 mr-2 mt-2" onClick={() => setBinding(row)}>Continue saved reply {i + 1}</button>)}</div>}

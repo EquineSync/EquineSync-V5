@@ -12,14 +12,16 @@ beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValu
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), put: jest.fn() }, fmtDate: (s) => s }));
+jest.mock("../lib/vetDisclaimer", () => ({ readDisclaimer: () => Promise.resolve({ due: null, version: "v", paragraphs: [], text_sha256: null }), agreeToDisclaimer: jest.fn(), textChanged: () => false }));   // #1588: agreed (VetDisclaimerGate.test.jsx covers the gate)
 import { api } from "../lib/api";
-import EmergencyVetAuthorizationCard, { authorizationSummary } from "./EmergencyVetAuthorizationCard";
+import { toast } from "sonner";
+import EmergencyVetAuthorizationCard, { VET_CAP, authorizationSummary, effectiveAuthorization, vetLine, withVetLists } from "./EmergencyVetAuthorizationCard";
 
 test("the owner sets an amount and conditions", async () => {
   api.get.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: false } });
   api.put.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: true, authorized: true, max_amount: 2500, currency: "USD", call_owner_first: true, conditions: "Colic", updated_at: "2026-09-23", updated_by_name: "Olive" } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No emergency authorization on file");
+  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No Authorization Record on file");
   fireEvent.click(screen.getByTestId("emergency-authorization-edit"));
   fireEvent.change(screen.getByTestId("emergency-authorization-amount"), { target: { value: "2500" } });
   fireEvent.change(screen.getByTestId("emergency-authorization-conditions"), { target: { value: "Colic" } });
@@ -29,6 +31,9 @@ test("the owner sets an amount and conditions", async () => {
   fireEvent.click(screen.getByTestId("emergency-authorization-save"));
   await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", expect.objectContaining({ authorized: true, max_amount: "2500", conditions: "Colic", call_owner_first: true })));
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 2,500, try the owner first · Colic");
+  // #1588: the record's name is "Authorization Record", in the toast and in the editor's own label.
+  expect(toast.success).toHaveBeenCalledWith("Authorization Record saved");
+  expect(mockOptions.current.label).toBe("Authorization Record");
 });
 
 test("staff see the summary and no edit control; the summary reads the three states", async () => {
@@ -153,7 +158,7 @@ test("with the switch on, a setter no longer named reads as such, and nothing se
   unmount();
   api.get.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: false, state: "not_set", set_as: null } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No emergency authorization on file");
+  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No Authorization Record on file");
   expect(screen.queryByTestId("emergency-authorization-set-by")).toBeNull();
   expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
   expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Set authorization");
@@ -164,7 +169,7 @@ test("with the switch on, a setter no longer named reads as such, and nothing se
 test("a read that failed says so and offers to try again", async () => {
   api.get.mockRejectedValueOnce({ response: { status: 503 } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  expect(await screen.findByTestId("emergency-authorization-unloaded")).toHaveTextContent("could not be loaded, so it may still be on file");
+  expect(await screen.findByTestId("emergency-authorization-unloaded")).toHaveTextContent("Your Authorization Record could not be loaded, so it may still be on file");
   api.get.mockResolvedValueOnce({ data: { ...set } });
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 300");
@@ -203,4 +208,146 @@ test("Try again can't be pressed twice while its read is out", async () => {
   expect(api.get).toHaveBeenCalledTimes(2);   // the first read and one read again
   await act(async () => { answer({ data: { ...set } }); });
   expect(await screen.findByTestId("emergency-authorization-summary")).toBeInTheDocument();
+});
+
+// #1597 paragraph 10: with CARE_EMERGENCY_CLAUSE_ENABLED on (the read says clause_choice_offered), the owner chooses which
+// emergency care clause applies where the horse's barn and trainer both have one, and staff read the choice.
+const offered = { horse_id: "h1", can_edit: true, set: true, authorized: true, max_amount: 100, clause_choice_offered: true, clause_applies: null };
+
+test("the owner chooses which emergency care clause applies, and it is saved with the authorization", async () => {
+  api.get.mockResolvedValue({ data: offered });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-clause")).toHaveTextContent(
+    "Where the barn and the trainer both have an emergency care clause for this horse, the trainer's applies: the owner hasn't chosen.");
+  fireEvent.click(screen.getByTestId("emergency-authorization-edit"));
+  expect(screen.getByTestId("emergency-authorization-clause-barn")).not.toBeChecked();
+  expect(screen.getByTestId("emergency-authorization-clause-trainer")).not.toBeChecked();
+  fireEvent.click(screen.getByTestId("emergency-authorization-clause-barn"));
+  fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
+  fireEvent.click(screen.getByTestId("emergency-authorization-save"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", expect.objectContaining({ clause_applies: "barn" })));
+});
+
+test.each([["barn", "the barn's applies: the owner's choice."], ["trainer", "the trainer's applies: the owner's choice."]])(
+  "staff read the owner's choice of the %s's clause", async (choice, words) => {
+    api.get.mockResolvedValue({ data: { ...offered, can_edit: false, clause_applies: choice } });
+    render(<EmergencyVetAuthorizationCard horseId="h1" />);
+    expect(await screen.findByTestId("emergency-authorization-clause")).toHaveTextContent(words);
+  });
+
+test("with the clause switched off nothing about it is shown or sent", async () => {
+  api.get.mockResolvedValue({ data: onFile });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-summary")).toBeInTheDocument();
+  expect(screen.queryByTestId("emergency-authorization-clause")).toBeNull();          // the read
+  fireEvent.click(screen.getByTestId("emergency-authorization-edit"));
+  expect(screen.queryByTestId("emergency-authorization-clause-barn")).toBeNull();     // the form
+  fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
+  fireEvent.click(screen.getByTestId("emergency-authorization-save"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalled());
+  expect(mockCareExecute.mock.calls[0][1]).not.toHaveProperty("clause_applies");
+});
+
+test("a lapsed authorization still offers the choice to the new owner, without the old one's", () => {
+  expect(effectiveAuthorization({ horse_id: "h1", can_edit: true, state: "lapsed", set: false, clause_choice_offered: true,
+    clause_applies: "barn" })).toEqual(expect.objectContaining({ clause_choice_offered: true }));
+  expect(effectiveAuthorization({ horse_id: "h1", state: "lapsed", clause_choice_offered: true, clause_applies: "barn" }))
+    .not.toHaveProperty("clause_applies");
+});
+
+// #1588: with CARE_EMERGENCY_VET_LISTS_ENABLED on (the read says vet_lists_offered), the owner lists the vets staff may call
+// and the vets staff must never call. A list already stored shows whatever the switch says; staff who see the record read both.
+const ADA = { name: "Dr Ada Hart", practice: "Hart Equine", phone: "555-0100" };
+const BO = { name: "Dr Bo Kerr", practice: null, phone: null };
+const listsOn = { ...onFile, vet_lists_offered: true };
+
+test("the owner lists approved and excluded vets, and they are saved with the authorization; empty rows are left out", async () => {
+  api.get.mockResolvedValue({ data: listsOn });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("emergency-authorization-edit"));
+  expect(screen.getByTestId("emergency-authorization-approved-vets")).toHaveTextContent("Approved Vets");
+  expect(screen.getByTestId("emergency-authorization-excluded-vets")).toHaveTextContent("Excluded Vets");
+  fireEvent.click(screen.getByTestId("emergency-authorization-approved-add"));
+  fireEvent.change(screen.getByTestId("emergency-authorization-approved-vet-0-name"), { target: { value: ADA.name } });
+  fireEvent.change(screen.getByTestId("emergency-authorization-approved-vet-0-practice"), { target: { value: ADA.practice } });
+  fireEvent.change(screen.getByTestId("emergency-authorization-approved-vet-0-phone"), { target: { value: ADA.phone } });
+  fireEvent.click(screen.getByTestId("emergency-authorization-approved-add"));                     // a row left empty
+  fireEvent.click(screen.getByTestId("emergency-authorization-excluded-add"));
+  fireEvent.change(screen.getByTestId("emergency-authorization-excluded-vet-0-name"), { target: { value: BO.name } });
+  fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
+  fireEvent.click(screen.getByTestId("emergency-authorization-save"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalled());
+  const sent = mockCareExecute.mock.calls[0][1];
+  expect(sent.approved_vets).toEqual([ADA]);
+  expect(sent.excluded_vets).toEqual([{ name: BO.name, practice: "", phone: "" }]);
+});
+
+test("Update opens with the stored lists, a row can be removed, and Add Vet stops at ten", async () => {
+  api.get.mockResolvedValue({ data: { ...listsOn, approved_vets: [ADA], excluded_vets: [BO] } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("emergency-authorization-edit"));
+  expect(screen.getByTestId("emergency-authorization-approved-vet-0-name")).toHaveValue(ADA.name);
+  expect(screen.getByTestId("emergency-authorization-approved-vet-0-phone")).toHaveValue(ADA.phone);
+  expect(screen.getByTestId("emergency-authorization-excluded-vet-0-name")).toHaveValue(BO.name);
+  expect(screen.getByTestId("emergency-authorization-excluded-vet-0-phone")).toHaveValue("");
+  fireEvent.click(screen.getByTestId("emergency-authorization-excluded-vet-0-remove"));
+  expect(screen.queryByTestId("emergency-authorization-excluded-vet-0-name")).toBeNull();
+  const add = screen.getByTestId("emergency-authorization-approved-add");
+  for (let i = 1; i < VET_CAP; i += 1) fireEvent.click(add);
+  expect(screen.getByTestId(`emergency-authorization-approved-vet-${VET_CAP - 1}-name`)).toBeInTheDocument();
+  expect(add).toBeDisabled();
+  expect(screen.getByTestId("emergency-authorization-approved-vets")).toHaveTextContent(`Approved Vets holds at most ${VET_CAP} vets.`);
+  fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
+  fireEvent.click(screen.getByTestId("emergency-authorization-save"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalled());
+  expect(mockCareExecute.mock.calls[0][1].approved_vets).toEqual([ADA]);       // nine rows left empty are not sent
+  expect(mockCareExecute.mock.calls[0][1].excluded_vets).toEqual([]);           // the removed vet is gone
+});
+
+test.each([["on", listsOn], ["off", onFile]])("with the switch %s staff read both stored lists", async (_switch, read) => {
+  api.get.mockResolvedValue({ data: { ...read, can_edit: false, approved_vets: [ADA], excluded_vets: [BO] } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-approved-list")).toHaveTextContent("Approved Vets");
+  expect(screen.getByTestId("emergency-authorization-approved-list")).toHaveTextContent("Dr Ada Hart · Hart Equine · 555-0100");
+  expect(screen.getByTestId("emergency-authorization-excluded-list")).toHaveTextContent("Excluded Vets");
+  expect(screen.getByTestId("emergency-authorization-excluded-list")).toHaveTextContent("Dr Bo Kerr");
+});
+
+test("empty lists, or none stored, show no list", async () => {
+  api.get.mockResolvedValue({ data: { ...listsOn, approved_vets: [], excluded_vets: [] } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  await screen.findByTestId("emergency-authorization-summary");
+  expect(screen.queryByTestId("emergency-authorization-approved-list")).toBeNull();
+  expect(screen.queryByTestId("emergency-authorization-excluded-list")).toBeNull();
+});
+
+test("with the switch off the form offers no lists and sends none, so the stored lists stay as they are", async () => {
+  api.get.mockResolvedValue({ data: { ...onFile, approved_vets: [ADA], excluded_vets: [BO] } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("emergency-authorization-edit"));
+  expect(screen.queryByTestId("emergency-authorization-approved-vets")).toBeNull();
+  expect(screen.queryByTestId("emergency-authorization-excluded-vets")).toBeNull();
+  fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
+  fireEvent.click(screen.getByTestId("emergency-authorization-save"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalled());
+  expect(mockCareExecute.mock.calls[0][1]).not.toHaveProperty("approved_vets");
+  expect(mockCareExecute.mock.calls[0][1]).not.toHaveProperty("excluded_vets");
+  expect(withVetLists({ authorized: true, approved_vets: [ADA] }, false)).toEqual({ authorized: true });  // a restored draft's too
+});
+
+test("while the lists are offered a save sends the lists the form holds, without empty rows, and no list it doesn't hold", () => {
+  const blank = { name: " ", practice: "", phone: "" };
+  expect(withVetLists({ authorized: true, approved_vets: [ADA, blank], excluded_vets: [] }, true))
+    .toEqual({ authorized: true, approved_vets: [ADA], excluded_vets: [] });       // an emptied list is sent empty, and clears
+  expect(withVetLists({ authorized: true }, true)).toEqual({ authorized: true });  // a draft from before they were offered
+  expect(withVetLists({ authorized: true, excluded_vets: [BO] }, true)).toEqual({ authorized: true, excluded_vets: [BO] });
+});
+
+test("a lapsed authorization offers the lists to the new owner without the old one's", () => {
+  const lapsed = effectiveAuthorization({ horse_id: "h1", state: "lapsed", vet_lists_offered: true, approved_vets: [ADA], excluded_vets: [BO] });
+  expect(lapsed).toEqual(expect.objectContaining({ vet_lists_offered: true }));
+  expect(lapsed).not.toHaveProperty("approved_vets");
+  expect(lapsed).not.toHaveProperty("excluded_vets");
+  expect(vetLine(ADA)).toBe("Dr Ada Hart · Hart Equine · 555-0100");
+  expect(vetLine(BO)).toBe("Dr Bo Kerr");
 });

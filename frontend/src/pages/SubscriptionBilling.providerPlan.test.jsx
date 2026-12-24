@@ -7,7 +7,7 @@ import { presentStorePaywall } from "../native/storeBilling";
 import { toast } from "sonner";
 
 // #1618 (lead's ruling, 9 Dec 2026): a provider on their own account with no paid plan sees the Provider plan on
-// Membership and a button that starts Checkout through POST /subscriptions/checkout, as sign-up does. One Provider plan
+// My Membership and a button that starts Checkout through POST /subscriptions/checkout, as sign-up does. One Provider plan
 // (FD-2026-09-28-38); the server keeps the trial rule (an invited provider has none), so the page promises no trial.
 let mockUser;
 let mockNative;

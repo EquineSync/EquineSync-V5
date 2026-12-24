@@ -135,7 +135,7 @@ def test_existing_sold_horse_is_sanitized_for_generic_reads_and_editor_reviews()
              "emergency_vet_authorization": {**BODY, "updated_at": "2001-01-01T00:00:00Z", "notes": "Seller only"}}
     assert for_horse_response(horse)["emergency_vet_authorization"] is None
     review = care_editor_review.project({"horse": horse}, {"adapter": "care_editor_emergency"})
-    assert all(item["label"] != "Emergency veterinary authorization" for item in review)
+    assert all(item["label"] != "Authorization Record" for item in review)
 
 
 @pytest.mark.parametrize("change", ["sale", "barn-move"])
@@ -524,3 +524,72 @@ def test_staff_horse_list_survives_a_malformed_legacy_record(client, world, shap
     assert card.json().get("state") == "lapsed" and not card.json()["set"]
     assert not card.json().get("owner_changed_at")
     assert "private legacy text" not in card.text
+
+
+# #1597 paragraph 10: with CARE_EMERGENCY_CLAUSE_ENABLED on, the owner chooses on the horse's emergency vet authorization
+# which emergency care clause applies where its barn and its trainer both have one, and staff read the choice.
+
+@pytest.fixture
+def clause_on(monkeypatch):
+    from core import emergency_care_clause_records as records
+    monkeypatch.setenv(records.SWITCH_ENV, "1")
+
+
+def _set_with(client, world, **extra):
+    return client.put(_url(world), json={**BODY, **extra}, headers=world["owner"])
+
+
+def test_with_the_clause_switch_off_no_choice_is_read_or_stored(client, world):
+    assert _set_with(client, world, clause_applies="barn").status_code == 200
+    assert not {"clause_applies", "clause_choice_offered"} & set(_read(client, world))
+    stored = world["db"].horses.find_one({"id": world["hid"]})["emergency_vet_authorization"]
+    assert "clause_applies" not in stored
+
+
+def test_the_owner_chooses_which_clause_applies_and_staff_read_it(client, world, clause_on):
+    read = _read(client, world)
+    assert (read["clause_choice_offered"], read["clause_applies"]) == (True, None)      # nothing chosen: the trainer's
+    assert _set_with(client, world, clause_applies="barn").json()["clause_applies"] == "barn"
+    assert _read(client, world, world["mgr"])["clause_applies"] == "barn"               # staff, on the incident
+    assert _set_with(client, world, clause_applies="trainer").status_code == 200
+    assert _read(client, world)["clause_applies"] == "trainer"
+    assert _set_with(client, world, clause_applies=None).status_code == 200
+    assert _read(client, world)["clause_applies"] is None
+    rows = list(world["db"].audit_log.find({"action": "horse.emergency_authorization_set"}, {"_id": 0, "metadata": 1}))
+    assert sorted(str(r["metadata"]["clause_applies"]) for r in rows) == ["None", "barn", "trainer"]   # each save logs it
+
+
+@pytest.mark.parametrize("choice", ["both", "Barn", 1, True, ["barn"]], ids=["both", "capitalised", "number", "bool", "list"])
+def test_a_choice_other_than_the_barns_or_the_trainers_is_refused(client, world, clause_on, choice):
+    assert _set_with(client, world, clause_applies="barn").status_code == 200
+    assert _set_with(client, world, clause_applies=choice).status_code == 422
+    assert _read(client, world)["clause_applies"] == "barn"                             # nothing changed
+
+
+def test_a_sale_ends_the_choice_with_the_rest_of_the_instruction(client, world, clause_on):
+    assert _set_with(client, world, clause_applies="barn").status_code == 200
+    _sold(world, "2099-01-01T00:00:00+00:00")
+    read = _read(client, world)
+    assert read["state"] == "lapsed" and read["clause_choice_offered"] is True and "clause_applies" not in read
+
+
+# #1588: the record's name is "Authorization Record" wherever the app names it.
+
+def test_the_owner_only_refusal_names_the_authorization_record(client, world):
+    put = client.put(_url(world), json=BODY, headers=world["mgr"])
+    assert put.status_code == 403, put.text
+    assert put.json()["detail"] == "Only the horse's owner sets the Authorization Record"
+
+
+def test_the_care_editor_review_lists_a_current_record_as_the_authorization_record():
+    from core import care_editor_review
+    horse = {"id": "h", "owner_id": "owner",
+             "emergency_vet_authorization": {**BODY, "updated_at": "2026-12-01T00:00:00Z"}}
+    labels = [item["label"] for item in care_editor_review.project({"horse": horse}, {"adapter": "care_editor_emergency"})]
+    assert "Authorization Record" in labels
+    assert "Emergency veterinary authorization" not in labels
+
+
+def test_the_capability_matrix_names_the_authorization_record():
+    from core import care_capability_matrix as matrix
+    assert matrix.action("emergency_authorization").label == "Save the owner's Authorization Record"

@@ -92,7 +92,7 @@ export function BroadcastsLink() {
     }
     return () => { live = false; };
   }, [role]);
-  const staffLink = handled !== null && (BROADCAST_SENDER_ROLES.includes(role) ? "Send a broadcast" : handled > 0 && "Broadcasts you handle");
+  const staffLink = handled !== null && (BROADCAST_SENDER_ROLES.includes(role) ? "Send a Broadcast" : handled > 0 && "Broadcasts You Handle");
   if (!count && !staffLink) return null;
   return (
     <p className="mb-4 flex flex-wrap gap-x-6">
@@ -192,11 +192,11 @@ function ThreadPage({ threadId }) {
       .catch(err => { if (live) setError(loadFailure(err, "This conversation could not be loaded. Try again later.")); });
     return () => { live = false; };
   }, [threadId]);
-  if (error) return <div><PageHeader eyebrow="Messages" title="Broadcast reply" /><p role="alert">{error}</p></div>;
+  if (error) return <div><PageHeader eyebrow="Messages" title="Broadcast Reply" /><p role="alert">{error}</p></div>;
   if (!thread) return <p>Loading…</p>;
   return (
     <div className="break-words [overflow-wrap:anywhere]">
-      <PageHeader eyebrow="Messages" title={thread.subject || "Broadcast reply"} subtitle="A private reply to a broadcast." />
+      <PageHeader eyebrow="Messages" title={thread.subject || "Broadcast Reply"} subtitle="A private reply to a broadcast." />
       <Messages thread={thread} />
       <ReplyBox label="Reply"
         post={async (body, request_id) => (await api.post(`/broadcast-threads/${threadId}/messages`, { body, request_id })).data}

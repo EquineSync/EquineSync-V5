@@ -1,4 +1,4 @@
-// FF-16-R008: the Rider assessments menu entry sits beside the Training Log for the barn's
+// FF-16-R008: the Rider assessments menu entry sits beside Training Sessions for the barn's
 // trainers and management, and only where the server's rubric answers (switch on).
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -28,12 +28,12 @@ const asked = () => api.get.mock.calls.filter(([url]) => url === "/rider-rubric"
 
 beforeEach(() => { jest.clearAllMocks(); resetRiderAssessmentsAvailable(); window.localStorage.clear(); });
 
-test.each(["admin", "barn_owner", "barn_manager", "trainer"])("%s sees Rider assessments right after the Training Log", async (role) => {
+test.each(["admin", "barn_owner", "barn_manager", "trainer"])("%s sees Rider assessments right after Training Sessions", async (role) => {
   mockActor = { id: `synthetic-${role}`, role, barn_id: "barn" };
   serve(RUBRIC);
   draw();
   openMenu();
-  const entry = await screen.findByRole("link", { name: "Rider assessments" });
+  const entry = await screen.findByRole("link", { name: "Rider Assessments" });
   expect(entry).toHaveAttribute("href", "/rider-assessments");
   const links = screen.getAllByRole("link").map((link) => link.getAttribute("href"));
   expect(links.filter((href) => href === "/rider-assessments")).toHaveLength(1);
@@ -52,8 +52,8 @@ test.each([404, 403])("a %s means no entry, and a remount (the phone drawer) doe
   draw();
   openMenu();
   await settle();
-  await screen.findByRole("link", { name: "Training Log" });
-  expect(screen.queryByRole("link", { name: "Rider assessments" })).not.toBeInTheDocument();
+  await screen.findByRole("link", { name: "Training Sessions" });
+  expect(screen.queryByRole("link", { name: "Rider Assessments" })).not.toBeInTheDocument();
   expect(asked()).toBe(1);
 });
 
@@ -67,7 +67,7 @@ test.each([503, 429])("a %s is asked again on the next mount", async (status) =>
   serve(RUBRIC);
   draw();
   openMenu();
-  expect(await screen.findByRole("link", { name: "Rider assessments" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Rider Assessments" })).toBeInTheDocument();
   expect(asked()).toBe(2);
 });
 
@@ -82,7 +82,7 @@ test("another person signed in on the same page gets their own answer", async ()
   serve(RUBRIC);
   draw();
   openMenu();
-  expect(await screen.findByRole("link", { name: "Rider assessments" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Rider Assessments" })).toBeInTheDocument();
   expect(asked()).toBe(2);
 });
 
@@ -105,7 +105,7 @@ test("an answer without a rubric is not a switch that is on", async () => {
   draw();
   openMenu();
   await waitFor(() => expect(asked()).toBe(1));
-  expect(screen.queryByRole("link", { name: "Rider assessments" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Rider Assessments" })).not.toBeInTheDocument();
 });
 
 test.each(["groom", "working_student", "horse_owner", "parent", "rider", "veterinarian"])("%s never sees it and never asks", async (role) => {
@@ -115,7 +115,7 @@ test.each(["groom", "working_student", "horse_owner", "parent", "rider", "veteri
   openMenu();
   await settle();
   expect(asked()).toBe(0);
-  expect(screen.queryByRole("link", { name: "Rider assessments", hidden: true })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Rider Assessments", hidden: true })).not.toBeInTheDocument();
 });
 
 test("a platform admin outside a barn's menu never asks", async () => {
@@ -124,7 +124,7 @@ test("a platform admin outside a barn's menu never asks", async () => {
   draw();
   await settle();
   expect(asked()).toBe(0);
-  expect(screen.queryByRole("link", { name: "Rider assessments", hidden: true })).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: "Rider Assessments", hidden: true })).not.toBeInTheDocument();
 });
 
 test("a network failure is asked again on the next mount, not remembered", async () => {
@@ -136,21 +136,21 @@ test("a network failure is asked again on the next mount, not remembered", async
   serve(RUBRIC);
   draw();
   openMenu();
-  expect(await screen.findByRole("link", { name: "Rider assessments" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Rider Assessments" })).toBeInTheDocument();
   expect(asked()).toBe(2);
 });
 
-test("the entry goes into the first section with a Training Log, once", () => {
+test("the entry goes into the first section with Training Sessions, once", () => {
   const sections = [
     { label: "Daily", items: [{ to: "/today", label: "Today" }] },
-    { label: "Trainer", items: [{ to: "/lessons", label: "Lessons" }, { to: "/training", label: "Training Log" }, { to: "/riders", label: "Riders" }] },
-    { label: "Program", items: [{ to: "/training", label: "Training Log" }] },
+    { label: "Trainer", items: [{ to: "/lessons", label: "Lessons" }, { to: "/training", label: "Training Sessions" }, { to: "/riders", label: "Riders" }] },
+    { label: "Program", items: [{ to: "/training", label: "Training Sessions" }] },
   ];
   const shown = withRiderAssessments(sections, true);
   expect(shown[1].items.map((item) => item.to)).toEqual(["/lessons", "/training", "/rider-assessments", "/riders"]);
   expect(shown[2]).toBe(sections[2]);
   expect(withRiderAssessments(shown, true)).toBe(shown);  // already there
   expect(withRiderAssessments(sections, false)).toBe(sections);
-  expect(withRiderAssessments([sections[0]], true)).toEqual([sections[0]]);  // no Training Log, no entry
-  expect(RIDER_ASSESSMENTS_ITEM).toEqual({ to: "/rider-assessments", label: "Rider assessments", icon: "clipboard" });
+  expect(withRiderAssessments([sections[0]], true)).toEqual([sections[0]]);  // no Training Sessions, no entry
+  expect(RIDER_ASSESSMENTS_ITEM).toEqual({ to: "/rider-assessments", label: "Rider Assessments", icon: "clipboard" });
 });

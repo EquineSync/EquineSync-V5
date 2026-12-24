@@ -26,6 +26,7 @@ from core import horse_ledger_grants
 from core import identity_duplicates
 from core import agreement_texts
 from core import guardian_terms
+from core import corrections
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
@@ -356,6 +357,12 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                 await guardian_terms.ensure_indexes(db)
             except Exception:
                 logger.exception("guardian_terms indexes failed; a double press can write a second agreement row")
+            # FF-43-R004 PR 2: a retried correction writes one record (core/corrections.py). Its own step, like the one
+            # above: nothing writes the store yet, so a failure here is logged and skips nothing else.
+            try:
+                await corrections.ensure_indexes(db)
+            except Exception:
+                logger.exception("correction_records indexes failed; a retried correction can write a second record")
             # Retained compatibility hook; production no longer creates templates automatically.
             admin_user = await db.users.find_one({"role": "admin"}, {"_id": 0, "id": 1})
             admin_id = admin_user.get("id") if admin_user else None
@@ -491,6 +498,13 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     await _ensure_index_on_keys(coll, keys)
                 except Exception:
                     logger.exception("transfer-history index creation failed; owner reads stay correct, only slower")
+            # #1597: a barn's or trainer's emergency care clause versions and their approvals
+            # (core/emergency_care_clause_records.ensure_indexes).
+            try:
+                from core import emergency_care_clause_records as care_clause
+                await care_clause.ensure_indexes(db)
+            except Exception:
+                logger.exception("emergency care clause index creation failed")
             # Phase 15R-C — provider-neutral subscription/entitlement rows.
             # These collections let app limits be resolved without hardcoding
             # Stripe-specific fields throughout product code. Apple receipt
@@ -1076,8 +1090,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
 
         # FF-43-R002 (the deletion preview promises it): a tack list, recurring orders, saved report settings or a Gmail
         # connection that a deletion could not remove is finished on the next hourly pass, and so is an interest in a
-        # barn's opening linked to the person meanwhile, a request of theirs to a provider or a barn, or their details
-        # on the profile for their role.
+        # barn's opening linked to the person meanwhile, a request of theirs to a provider or a barn, their details
+        # on the profile for their role, or a contact block they made or are named by, or their contact gates.
         async def _deletion_removal_retry_loop():
             await asyncio.sleep(11 * 60)
             while True:
@@ -1086,7 +1100,8 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     removal_counts = await finish_removals_of_deleted_accounts(db)
                     if (removal_counts.get("removed") or removal_counts.get("gmail_revoked")
                             or removal_counts.get("credentials_closed") or removal_counts.get("interests_cleared")
-                            or removal_counts.get("requests_cleared") or removal_counts.get("profiles_cleared")):
+                            or removal_counts.get("requests_cleared") or removal_counts.get("profiles_cleared")
+                            or removal_counts.get("contact_blocks_cleared")):
                         logger.info("Deletion removal retry sweep: %s", removal_counts)
                     if removal_counts.get("failed"):
                         runtime_state.mark_job_failure("deletion_removal_retry")
@@ -1284,6 +1299,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
         # inside the pass keeps a single bad row from halting the loop.
         if os.environ.get("DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER", "").lower() not in ("1", "true", "yes"):
             from services.subscription_email_dispatcher import run_subscription_email_pass
+            from core.free_period_notices import run_free_period_notice_pass
 
             async def _subscription_email_loop():
                 # Slight stagger so it doesn't share boot-time with other loops.
@@ -1299,6 +1315,18 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                             logger.info("Subscription email pass: %s", stats)
                     except Exception:
                         logger.exception("Subscription email loop iteration failed")
+                        runtime_state.mark_job_failure("subscription_email_dispatcher")
+                    try:
+                        # PR F: the notice before a free period ends (core/free_period_notices.py), under this
+                        # loop's switch and behind FINANCE_FEATURES=free_period: off, the pass is not run and leaves
+                        # no job row.
+                        from core import finance_features
+                        if finance_features.enabled(finance_features.FREE_PERIOD):
+                            notices = await audit.job_pass("free_period_notice_pass", run_free_period_notice_pass(db))
+                            if any(notices.get(k) for k in ("sent", "failed", "held")):
+                                logger.info("Free period notice pass: %s", notices)
+                    except Exception:
+                        logger.exception("Free period notice pass failed")
                         runtime_state.mark_job_failure("subscription_email_dispatcher")
                     await asyncio.sleep(max(60, interval_seconds))
 

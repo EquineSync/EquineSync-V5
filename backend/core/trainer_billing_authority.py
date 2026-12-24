@@ -518,26 +518,3 @@ async def require_recovery_authority(db, user, context):
     await require_trainer(db, user)
     if any(context.get(k) is not None for k in ('subject_id', 'record_id', 'source_version')):
         raise HTTPException(422, 'Agreement draft creation does not accept an unreviewed record binding')
-
-
-async def validate_recovery_fields(db, user, payload):
-    await require_trainer(db, user)
-    raw = payload.get('form') or {}
-    if raw.get('program_id'):
-        await require_program_owner(db, user, raw['program_id'])
-    if raw.get('agreement_id'):
-        row = await db[AGREEMENTS].find_one(barn_filter(user, {'id': raw['agreement_id'], 'program_id': raw.get('program_id'), 'status': 'active'}), {'_id': 0, 'id': 1})
-        if not row:
-            raise HTTPException(404, 'Agreement unavailable')
-    if raw.get('payer_user_id'):
-        await br.require_adult(db, user, raw['payer_user_id'])
-    if raw.get('subject'):
-        kind, separator, subject_id = raw['subject'].partition(':')
-        if not separator or kind not in {'horse', 'rider', 'student'} or not subject_id:
-            raise HTTPException(422, 'Invalid service beneficiary')
-        if raw.get('payer_user_id'):
-            await subject(db, user, raw['payer_user_id'], kind, subject_id)
-        else:
-            collection = {'horse': 'horses', 'rider': 'riders', 'student': 'student_profiles'}[kind]
-            if not await db[collection].find_one(barn_filter(user, {'id': subject_id}), {'_id': 0, 'id': 1}):
-                raise HTTPException(404, 'Service beneficiary unavailable')

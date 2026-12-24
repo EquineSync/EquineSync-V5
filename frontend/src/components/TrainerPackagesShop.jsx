@@ -88,7 +88,7 @@ export default function TrainerPackagesShop({ className = "", showDescription = 
     <Card className={className} data-testid="trainer-packages-shop">
       <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
         <div>
-          <h2 className="font-display text-2xl">Lesson packages</h2>
+          <h2 className="font-display text-2xl">Lesson Packages</h2>
           {showDescription && (
             <p className="text-sm text-equine-inkMuted mt-1">{LESSON_PACKAGE_DESCRIPTION}</p>
           )}
@@ -142,7 +142,7 @@ export default function TrainerPackagesShop({ className = "", showDescription = 
 
       {purchases.length > 0 && (
         <div className="mt-6" data-testid="trainer-package-purchases">
-          <div className="label-eyebrow mb-2">Your purchases</div>
+          <div className="label-eyebrow mb-2">Your Purchases</div>
           <div className="space-y-2">
             {purchases.map((s) => (
               <div key={s.id} className="py-2 hairline flex flex-wrap items-center justify-between gap-3 text-sm" data-testid={`shop-purchase-${s.id}`}>
@@ -158,7 +158,7 @@ export default function TrainerPackagesShop({ className = "", showDescription = 
           </div>
         </div>
       )}
-      <CreditWalletList title="Your account credit with trainers" wallets={wallets.wallets} nameKey="trainer_name" fallbackName="Trainer" testId="shop-credit-wallets" />
+      <CreditWalletList title="Your Trainer Credit" wallets={wallets.wallets} nameKey="trainer_name" fallbackName="Trainer" testId="shop-credit-wallets" />
     </Card>
   );
 }

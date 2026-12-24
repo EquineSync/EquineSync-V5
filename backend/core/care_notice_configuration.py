@@ -48,7 +48,7 @@ class Trigger:
 TRIGGERS: Tuple[Trigger, ...] = (
     Trigger("task_due_reminder", DUE_REMINDER, "Care task due reminder",
             "A care task reaches its due time", "Nobody: no due reminder is sent", (),
-            "Not available. Today lists what is due; no reminder cadence is defined.",
+            "Not available. Today's Tasks lists what is due; no reminder cadence is defined.",
             "Not applicable", "Not applicable", "Care"),
     Trigger("provider_care_reminder", DUE_REMINDER, "Provider care reminder",
             "A provider's care schedule comes due",
@@ -57,7 +57,7 @@ TRIGGERS: Tuple[Trigger, ...] = (
             "The provider's own schedule; DISABLE_CARE_REMINDERS for the environment; each owner can mute "
             "a schedule. The barn does not control these.",
             "Not held by quiet hours", "Not required", "Provider"),
-    Trigger("staff_need_help", HELP_REQUEST, "Staff Need help",
+    Trigger("staff_need_help", HELP_REQUEST, "Staff Need Help",
             "A staff member asks for help with a care task or exception",
             "The current admins, managers or trainers a barn manager names", ("inbox",),
             "Off until a barn manager turns it on and names recipients (and CARE_NEED_HELP_ENABLED for the "
@@ -150,7 +150,7 @@ async def configuration(db, *, barn_id: str, env: Optional[Mapping[str, str]] = 
     need_help_on = bool(need_help.get("need_help_enabled")) and care_help.enabled(env)
     need_help_missing = list(need_help["missing_configuration"]) if need_help_on else []
     if need_help.get("need_help_enabled") and not care_help.enabled(env):
-        need_help_missing = ["Turned on for the barn, but Need help is not enabled in this environment"]
+        need_help_missing = ["Turned on for the barn, but Need Help is not enabled in this environment"]
 
     def needs_manager(live: bool) -> List[str]:
         return [NO_MANAGER] if live and not managers else []

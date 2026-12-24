@@ -29,7 +29,7 @@ const MAX_DRAFT_FILES = 20;
 // FF-28-R012 PR 1: the inbox says in words whether it is loading, couldn't load, or has nothing, so a failed read never
 // reads as "no messages".
 const LIST_FAILED = "Messages couldn't be loaded. Nothing has been changed. Try again.";
-const UNREAD_UNAVAILABLE = "Unread messages aren't available now. Open All messages from the menu.";
+const UNREAD_UNAVAILABLE = "Unread messages aren't available now. Open All Messages from the menu.";
 const LIST_STALE = "Messages couldn't be refreshed. What's shown may be out of date. Try again.";
 
 // `view` (FF-28-R001 Unread): "unread" reads the inbox as Unread, only what this reader was sent and hasn't opened.
@@ -75,7 +75,7 @@ function OpenConversation({ requestContext, refresh, sealed, renderMessage, onSh
       <div className="flex items-center justify-between gap-3 mb-2">
         <h2 ref={heading} tabIndex={-1} className="font-display text-2xl focus:outline-none">Conversation</h2>
         <Link to={view === "unread" ? "/messaging/unread" : "/messaging"} className="inline-flex items-center min-h-[44px] text-sm underline" data-testid="message-conversation-close">
-          {view === "unread" ? "Back to unread messages" : "Show all messages"}
+          {view === "unread" ? "Back to Unread Messages" : "Show all messages"}
         </Link>
       </div>
       {state.status === "loading" && <p className="text-sm text-equine-inkMuted" data-testid="message-conversation-loading">Opening the conversation…</p>}
@@ -352,7 +352,10 @@ function MessagingWorkspace({ user, view }) {
         onSaved={() => { setCorrecting(null); reload(); }} onStale={reload} onCancel={() => setCorrecting(null)} />}
       {(m.attachments || []).length > 0 && (
         <div className="mt-2 flex flex-wrap gap-2" data-testid={`${scope}message-attachments-${m.id}`}>
-          {m.attachments.map((a) => <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-sm px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
+          {/* FF-31-R002 PR C: a withheld file is named in words only, with nothing to open. */}
+          {m.attachments.map((a) => a.withheld
+            ? <span key={a.id} data-testid={`${scope}message-attachment-withheld-${a.id}`} className="min-w-0 max-w-full break-words text-sm px-2 py-1 rounded border border-equine-silver/15 text-equine-ink">File withheld</span>
+            : <button key={a.id} type="button" onClick={() => openAttachment(m, a)} data-testid={`${scope}message-attachment-${a.id}`} className="min-w-0 max-w-full break-words text-left text-sm px-2 py-1 rounded border border-equine-silver/15 text-equine-ink underline">{a.filename}</button>)}
         </div>
       )}
       {m.acknowledgment_required === true && (
@@ -377,13 +380,13 @@ function MessagingWorkspace({ user, view }) {
 
   return (
     <div data-testid="messaging-page">
-      <PageHeader eyebrow="Communication" title={view === "unread" ? "Unread messages" : "Messaging"}
+      <PageHeader eyebrow="Communication" title={view === "unread" ? "Unread Messages" : "Messaging"}
         subtitle={view === "unread" ? "Messages sent to you that you haven't opened." : "Internal messages and announcements with role-based visibility."} />
       {inRouter && <OpenConversation requestContext={requestContext} refresh={refresh} sealed={sealed} renderMessage={renderMessage} onShown={recordOpens} generation={generation} view={view} />}
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <Card className="lg:col-span-1 min-w-0">
-          <h2 className="font-display text-2xl mb-4">New message</h2>
+          <h2 className="font-display text-2xl mb-4">New Message</h2>
           <CommunicationDraftStatus draft={statusDraft} />
           {attachments.error && <p role="alert">{attachments.error}</p>}
           <form onSubmit={send} className="space-y-3" data-testid="message-form">

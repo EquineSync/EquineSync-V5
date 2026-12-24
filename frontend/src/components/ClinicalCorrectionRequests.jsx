@@ -53,8 +53,11 @@ function Files({ request }) {
   if (!files.length) return null;
   return (
     <div className="flex flex-wrap gap-2">
-      {files.map((file) => (
-        <button key={file.id} type="button" className="text-equine-navy underline min-h-11 px-1" onClick={() => openFile(request, file)}
+      {files.map((file) => (file.withheld
+        // FF-31-R002 PR C: a withheld file is named in words only, with nothing to open.
+        ? <span key={file.id} className="text-equine-ink min-h-11 px-1 inline-flex items-center"
+          data-testid={`correction-request-file-withheld-${file.id}`}>File withheld</span>
+        : <button key={file.id} type="button" className="text-equine-navy underline min-h-11 px-1" onClick={() => openFile(request, file)}
           data-testid={`correction-request-file-${file.id}`}>{file.filename || "Evidence"}</button>
       ))}
     </div>
@@ -421,7 +424,7 @@ export function ClinicalRequestReceipts({ wanted, onCount }) {
   if (!items?.length) return null;
   return (
     <section className="space-y-2" aria-labelledby="clinical-receipts-title" data-testid="clinical-receipts">
-      <h2 id="clinical-receipts-title" className="font-display text-2xl">Corrections you asked for</h2>
+      <h2 id="clinical-receipts-title" className="font-display text-2xl">Health Record Corrections</h2>
       <ul className="space-y-3">
         {items.map((r) => (
           <li key={r.id} className={`rounded border p-3 text-sm space-y-1 ${r.id === wanted ? "border-equine-navy" : "border-equine-hairline"}`}

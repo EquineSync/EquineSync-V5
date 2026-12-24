@@ -44,7 +44,7 @@ async function enter(text = "An explicit adult reply") { await screen.findByText
 
 test("renders actual current safe conversation and never staff controls, acknowledgement or file actions", async () => {
  mount(); await screen.findByText("Authorized private content"); expect(screen.getByText("Cedar · Trainer, You")).toBeVisible();
- expect(screen.getByLabelText("Your reply")).toBeEnabled(); expect(screen.queryByText("New message")).toBeNull(); expect(screen.queryByText("Acknowledge")).toBeNull();
+ expect(screen.getByLabelText("Your reply")).toBeEnabled(); expect(screen.queryByText("New Message")).toBeNull(); expect(screen.queryByText("Acknowledge")).toBeNull();
  expect(api.post).not.toHaveBeenCalled(); expect(api.get.mock.calls.filter(([u]) => u === "/messages/conversation")[0][1]).toMatchObject({ _expectedUser: "owner", _expectedBarn: "barn", params: { conversation_id: "root" } });
 });
 test.each(["horse_owner", "parent", "rider"])("%s uses only server-advertised reply capability", async role => {
@@ -128,6 +128,10 @@ test("no acknowledgment/read mutation or external control is offered on opening"
  thread = dto("root", { messages: [{ ...dto().messages[0], body: '<script>alert("x")</script>', attachments: [{ id: "f", filename: "private.pdf" }] }] }); mount();
  expect(await screen.findByText('<script>alert("x")</script>')).toBeVisible(); expect(document.querySelector("script")).toBeNull();
  expect(screen.getByText(/private.pdf/)).toBeVisible(); expect(screen.queryByRole("button", { name: /private.pdf/ })).toBeNull(); expect(api.post).not.toHaveBeenCalled();
+});
+test("FF-31-R002 PR C: a withheld file shows in words, with no name", async () => {
+ thread = dto("root", { messages: [{ ...dto().messages[0], attachments: [{ id: "f", filename: "plan.pdf" }, { id: "g", withheld: true }] }] }); mount();
+ expect(await screen.findByText(/plan\.pdf, File withheld\./)).toBeVisible();
 });
 test("bounded saved-reply pagination reaches original-context draft before offering fresh reply", async () => {
  const call = jest.fn(); getDrafts = config => { call(config.params); return Promise.resolve({ data: config.params.after ? { drafts: [{ draft_id: "old", subject_id: "root", record_id: "root", source_version: V }], has_more: false, next_after: null } : { drafts: [], has_more: true, next_after: "page-next" } }); };

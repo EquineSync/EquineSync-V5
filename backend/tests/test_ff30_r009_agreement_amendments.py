@@ -24,12 +24,21 @@ from test_docusign_sending import AGREEMENT, BARN, MANAGER, ds, request_row, use
 ON = "docusign_send,agreement_amendments"
 NEWER = "Boarding agreement\n1. Board is due on the 5th.\n2. Turnout as posted.\n"
 EFFECTS = "Board moves from the 1st to the 5th of each month. Nothing else changes."
-LATER = (date.today() + timedelta(days=10)).isoformat()
+
+
+def today_utc() -> date:
+    """The day amendment dates are read against: the UTC day (core/agreement_lifecycle._today), not this machine's.
+    Worked out here rather than through core's helper, so a change to the server's day fails these tests."""
+    return datetime.now(timezone.utc).date()
+
+
+# Read once at import: it only has to be a day still to come, which it stays if the run crosses a UTC midnight.
+LATER = (today_utc() + timedelta(days=10)).isoformat()
 
 
 def years_ago(years: int) -> str:
     """Today's date that many years back; 28 Feb when today is 29 Feb and that year has none."""
-    today = date.today()
+    today = today_utc()
     try:
         return today.replace(year=today.year - years).isoformat()
     except ValueError:
@@ -191,7 +200,7 @@ def test_only_barn_management_proposes_and_only_the_signer_decides(amend):
 @pytest.mark.parametrize("change, why", [
     ({"effects": "  "}, 422),                 # what changes must be said
     ({"effects": "x" * 2001}, 422),
-    ({"effective_from": (date.today() - timedelta(days=1)).isoformat()}, 422),
+    ({"effective_from": (today_utc() - timedelta(days=1)).isoformat()}, 422),
     ({"text_sha256": "0" * 64}, 409),         # not the text reviewed
     ({"text_version_id": "nope"}, 404),
 ])
@@ -622,7 +631,7 @@ def test_an_amendment_chain_is_amended_through_its_newest_signed_request_and_nam
 def test_both_dates_are_kept_and_the_actual_one_is_the_later_of_the_date_and_the_signature(
         amend, starts_in, signed_in, at, actual_in):
     async def scenario(db, as_):
-        day = lambda n: (date.today() + timedelta(days=n)).isoformat()  # noqa: E731
+        day = lambda n: (today_utc() + timedelta(days=n)).isoformat()  # noqa: E731
         assert (await propose(as_, db, effective_from=day(starts_in))).status_code == 200
         shown = (await (await as_("owner")).get(SIGNER)).json()
         assert shown["effective_from"] == day(starts_in) and shown["effective_from_actual"] is None
@@ -650,7 +659,7 @@ def test_a_signature_with_no_recorded_time_takes_effect_from_the_day_it_is_seen_
         await db["agreement_amendments"].update_one({}, {"$set": {"versions.1.effective_from": "2026-01-05"}})
         await db[REQUESTS].update_one({"id": new_id}, {"$set": {"status": "completed", "local_status": "completed"}})
         rows = (await (await as_("mgr")).get("/api/document-signatures/requests/req-1/amendments")).json()["versions"]
-        assert (rows[1]["effective_from"], rows[1]["effective_from_actual"]) == ("2026-01-05", date.today().isoformat())
+        assert (rows[1]["effective_from"], rows[1]["effective_from_actual"]) == ("2026-01-05", today_utc().isoformat())
     amend(scenario)
 
 
@@ -675,7 +684,7 @@ def test_the_decision_binds_to_both_versions_the_date_and_the_effects_as_stored(
         assert shown["terms_hash"] == version["terms_hash"] == al.terms_hash(version, record["id"])
         # Changing any one of them after it was shown breaks the decision.
         for field, value in (("terms.before_text_sha256", "0" * 64), ("terms.effects", "Nothing changes."),
-                             ("effective_from", (date.today() + timedelta(days=11)).isoformat())):
+                             ("effective_from", (today_utc() + timedelta(days=11)).isoformat())):
             await db["agreement_amendments"].update_one({}, {"$set": {f"versions.1.{field}": value}})
             if field == "terms.before_text_sha256":   # nor is a text read whose hash isn't the one recorded
                 assert (await (await as_("owner")).get(SIGNER)).status_code == 409
@@ -743,7 +752,7 @@ def test_an_untimed_signature_after_a_timed_view_is_never_back_dated(amend):
     # The completion webhook carried no status time: provider_status_changed_at keeps the view's time and only
     # provider_event_at holds the signature's. Effective day 6, viewed day 8, signed day 22: it takes effect on day 22.
     async def scenario(db, as_):
-        day = lambda n: (date.today() + timedelta(days=n)).isoformat()  # noqa: E731
+        day = lambda n: (today_utc() + timedelta(days=n)).isoformat()  # noqa: E731
         assert (await propose(as_, db, effective_from=day(6))).status_code == 200
         new_id = await approve(as_)
         await db[REQUESTS].update_one({"id": new_id}, {"$set": {
@@ -763,7 +772,7 @@ def test_a_proposal_racing_the_amendments_signature_is_refused_as_stale(amend, m
     async def scenario(db, as_):
         # Taking effect today, so a later proposal may follow it once it is signed (the library refuses to replace an
         # agreed change that hasn't taken effect yet).
-        assert (await propose(as_, db, effective_from=date.today().isoformat())).status_code == 200
+        assert (await propose(as_, db, effective_from=today_utc().isoformat())).status_code == 200
         second = await approve(as_)
         real = amendments._settle
 
@@ -1376,7 +1385,7 @@ def test_a_membership_read_that_fails_says_try_again_never_not_a_member(amend, m
 
         async def down(*args, **kwargs):
             raise ServerSelectionTimeoutError("memberships unavailable")
-        monkeypatch.setattr(active_barn, "_other_memberships", down)
+        monkeypatch.setattr(active_barn, "other_memberships", down)
         r = await propose(as_, db)
         assert r.status_code == 503 and r.json()["detail"] == SIGNER_NOT_CHECKED, r.text
         shown = await (await as_("mgr")).get(STAFF)
@@ -1403,7 +1412,7 @@ def test_the_staff_read_says_when_the_signer_can_no_longer_open_a_waiting_change
 
         async def down(*args, **kwargs):
             raise ServerSelectionTimeoutError("memberships unavailable")
-        monkeypatch.setattr(active_barn, "_other_memberships", down)
+        monkeypatch.setattr(active_barn, "other_memberships", down)
         shown = await staff.get(STAFF)
         assert shown.status_code == 200 and shown.json()["pending"]["signer_can_open"] is None, shown.text
     amend(scenario)

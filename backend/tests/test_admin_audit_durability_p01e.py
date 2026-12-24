@@ -86,6 +86,7 @@ for p in (BACKEND, BACKEND / "tests"):
 
 from test_owner_sees_everything import _RichDB  # noqa: E402
 
+from core import admin_action_claims as claims  # noqa: E402
 from core import audit  # noqa: E402
 from core import audit_policy as policy  # noqa: E402
 from core import platform_assist as assist_core  # noqa: E402
@@ -394,22 +395,18 @@ def test_ad13_suspend_and_facility_disable_are_refused_before_the_write(store):
     db = _db()
     c = _app(db, PA, with_outside=False)
     store.fail = True
-    r = c.post("/api/admin/portal/users/u1/suspend")
+    r = c.post("/api/admin/portal/users/u1/suspend", headers={claims.HEADER: "ad13-suspend-key"})
     assert r.status_code == 503, r.text
     assert next(u for u in db.users.rows if u["id"] == "u1")["account_status"] == "active"
-    r = c.post("/api/admin/portal/facilities/b1/disable", json={"reason_category": "abuse", "operation_id": "op-test-00006"})
+    r = c.post("/api/admin/portal/facilities/b1/disable", json={"reason_category": "abuse", "operation_id": "op-test-00006"},
+               headers={claims.HEADER: "ad13-disable-key"})
     assert r.status_code in (503, 422), r.text
     if r.status_code == 422:  # the category list is the surface's own; use one it accepts
         pytest.skip("reason_category list not matched by fixture; covered by the 503 path on suspend")
     assert db.barns.rows[0]["status"] == "active"
-    store.fail = False
-    r = c.post("/api/admin/portal/users/u1/suspend")
-    assert r.status_code == 200 and r.json()["audit_outcome_recorded"] is True
-    assert next(u for u in db.users.rows if u["id"] == "u1")["account_status"] == "suspended"
-    intent, outcome = store.by_action("admin.user.suspend.intent"), store.by_action("admin.user.suspend")
-    assert len(intent) == 1 and len(outcome) == 1
-    assert outcome[0]["metadata"]["before"]["account_status"] == "active"
-    assert outcome[0]["metadata"]["after"]["account_status"] == "suspended"
+    # The suspension that lands once the store is back: since G6 it runs under the action runner, whose
+    # guarded write this file's fake database cannot run. test_admin_user_runner_g6.py proves it on MongoDB:
+    # one intent row, a success outcome with the status before and after, and the same key answers it again.
 
 
 def test_ad14_retention_apply_is_refused_before_the_job_and_dry_run_is_unchanged(store, monkeypatch):
@@ -438,7 +435,7 @@ def test_ad14_retention_apply_is_refused_before_the_job_and_dry_run_is_unchanged
 
 def test_ad15_per_surface_403s_leave_an_awaited_denial_row(store, stripe):
     # AC-06-10a: the auditor may not suspend (users.py _check_user_mutation_allowed)
-    r = _app(_db(), AUD).post("/api/admin/portal/users/u1/suspend")
+    r = _app(_db(), AUD).post("/api/admin/portal/users/u1/suspend", headers={claims.HEADER: "ad15-suspend-key"})
     assert r.status_code == 403
     rows = store.by_action("permission.denied")
     assert len(rows) == 1 and rows[0]["actor_user_id"] == "es-aud"
@@ -815,53 +812,18 @@ def test_ad23_refund_carries_the_key_and_marker_and_not_effected_allows_a_retry(
 # ---------------------------------------------------------------------------
 
 def test_ad24_suspend_and_disable_landed_writes_are_uncertain_not_failed(store, monkeypatch):
-    db = _db()
-    original = db.users.update_one
-
-    async def landed(*a, **k):
-        await original(*a, **k)
-        raise TimeoutError("synthetic acknowledgement lost after the write committed")
-
-    monkeypatch.setattr(db.users, "update_one", landed)
-    r = _app(db, SA, with_outside=False).post("/api/admin/portal/users/u1/suspend")
-    assert r.status_code == 500
-    assert next(u for u in db.users.rows if u["id"] == "u1")["account_status"] == "suspended"
-    out = store.by_action("admin.user.suspend")[0]
-    assert out["outcome"] == "uncertain" and out["metadata"]["external_started_at"]
-    # facility disable, same fault
-    db2 = _db()
-    orig2 = db2.barns.update_one
-
-    async def landed2(*a, **k):
-        await orig2(*a, **k)
-        raise TimeoutError("synthetic acknowledgement lost after the write committed")
-
-    monkeypatch.setattr(db2.barns, "update_one", landed2)
-    r = _app(db2, SA, with_outside=False).post(DISABLE, json={"reason_category": "security", "reason_details": "synthetic", "operation_id": "op-test-00012"})
-    assert r.status_code == 500 and db2.barns.rows[0]["status"] == "disabled"
-    out = store.by_action("admin.facility.disabled")[0]
-    assert out["outcome"] == "uncertain" and out["metadata"]["external_started_at"]
-    # a read-back failure after the write is also uncertain
-    db3 = _db()
-    orig_find = db3.users.find_one
-    seen = {"n": 0}
-
-    async def flaky_find(*a, **k):
-        seen["n"] += 1
-        if seen["n"] == 2:  # the first read is the pre-write fetch; the second is the read-back
-            raise TimeoutError("synthetic read-back failure")
-        return await orig_find(*a, **k)
-
-    monkeypatch.setattr(db3.users, "find_one", flaky_find)
-    r = _app(db3, SA, with_outside=False).post("/api/admin/portal/users/u1/suspend")
-    assert r.status_code == 500
-    assert store.by_action("admin.user.suspend")[-1]["outcome"] == "uncertain"
+    # The suspension and the facility disable, same fault: since G5 and G6 both run under the action
+    # runner, whose guarded write this file's fake database cannot run. test_admin_facility_runner_g5.py
+    # and test_admin_user_runner_g6.py prove it on MongoDB, for a lost write answer and (G6) a lost
+    # read after it: 503 admin_action_uncertain, an uncertain outcome row, and the same key settles it
+    # with no second write.
     # a pre-write refusal is distinct: already disabled → 409 before any intent row
     db4 = _db()
     db4.barns.rows[0]["status"] = "disabled"
     n_before = len(store.rows)
-    r = _app(db4, SA, with_outside=False).post(DISABLE, json={"reason_category": "security", "operation_id": "op-test-00013"})
-    assert r.status_code == 409 and len(store.rows) == n_before
+    r = _app(db4, SA, with_outside=False).post(DISABLE, json={"reason_category": "security", "operation_id": "op-test-00013"},
+                                               headers={claims.HEADER: "ad24-disabled-key"})
+    assert r.status_code == 409 and r.json()["detail"] == "Facility already disabled." and len(store.rows) == n_before
 
 
 def test_ad25_provider_void_and_legal_hold_landed_writes_are_uncertain(store, monkeypatch):
@@ -2192,6 +2154,9 @@ def test_ad43_editor_receipt_read_during_an_unfinished_outcome_write_stays_unkno
                 assert after["result"]["audit_outcome_recorded"] is True and after["result"]["audit_action_id"] == action_id
                 # one domain effect, one proof, nothing repeated
                 target_row = await db.users.find_one({"id": target})
-                assert target_row["account_status"] == "suspended" and len(target_row["_editor_command_proofs"]) == 1
+                # G6: the runner keeps the status order group's mark beside the one proof
+                proofs = {k for k in target_row["_editor_command_proofs"] if not k.startswith("order_")}
+                assert target_row["account_status"] == "suspended" and len(proofs) == 1
+                assert set(target_row["_editor_command_proofs"]) - proofs == {"order_user_account_status"}
                 assert await db[RECEIPTS].count_documents({"request_id": request_id}) == 1
     run_db(check)

@@ -143,7 +143,7 @@ export function Nomination({ eventId, riderId, scope, onChange }) {
 
 function Snapshot({ value, previous }) {
   return <section className="space-y-1">
-    <h4>{previous ? "Superseded estimate" : "Current estimate"} · {eventMoney(value.total_cents)}</h4>
+    <h4>{previous ? "Superseded Estimate" : "Current Estimate"} · {eventMoney(value.total_cents)}</h4>
     <p>Shared <time dateTime={value.shared_at}>{new Date(value.shared_at).toLocaleString()}</time></p>
     <ul>{value.lines.map((line, i) => <li key={i}>{line.label} · {eventMoney(line.cents)}<br />
       {line.method} · Base amount {eventMoney(line.inputs.amount_cents)}</li>)}</ul>
@@ -212,7 +212,7 @@ function MyAssignments() {
   if (scope.locked) return <p role="status">Sign in again to see your assignments.</p>;
   const assignmentCollisions = repeatedLabels(read.rows || [], partyLabel);
   const subjectCollisions = repeatedLabels(subjects.rows || [], partyLabel);
-  return <main className="max-w-3xl space-y-4"><h1 className="font-display text-2xl">Estimate reviews</h1>
+  return <main className="max-w-3xl space-y-4"><h1 className="font-display text-2xl">Estimate Reviews</h1>
     {read.status !== "answered" ? <ReadStatus state={read.status} retry={refresh} /> : <>
       {read.rows.length === 0 && <p>No current estimate review assignments.</p>}
       {read.rows.map(row => {

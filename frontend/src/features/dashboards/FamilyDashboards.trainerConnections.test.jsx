@@ -50,5 +50,5 @@ test.each(DASHBOARDS)("on %s, a failed first read of the connections card stays 
   expect(screen.getByTestId("personal-dashboard-stand-in")).toBeInTheDocument();
   expect(screen.queryByTestId("trainer-connections-card")).toBeNull();
   expect(screen.queryByTestId("trainer-connections-read-failed")).toBeNull();
-  expect(screen.queryByText("Trainer connections")).toBeNull();
+  expect(screen.queryByText("Trainer Connections")).toBeNull();
 });

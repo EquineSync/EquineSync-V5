@@ -18,6 +18,7 @@ open-attempt index the app creates at startup.
 """
 from __future__ import annotations
 
+import asyncio
 import copy
 import sys
 from datetime import datetime, timedelta, timezone
@@ -137,7 +138,9 @@ def world(monkeypatch):
     monkeypatch.setenv("STRIPE_API_KEY", "sk_test_trainer_proof")
     fake = _IdempotentStripe()
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: fake)
-    monkeypatch.setattr(route.asyncio, "sleep", _no_sleep)
+    # The route's own pause only: the shared asyncio stays real, so the app's other sleepers (the notifications
+    # dispatcher's poll) keep their waits.
+    monkeypatch.setattr(route, "asyncio", _OwnAsyncio(_no_sleep))
     audits: List[Dict[str, Any]] = []
 
     async def record(**kwargs):
@@ -155,6 +158,24 @@ def world(monkeypatch):
 
 async def _no_sleep(*_a, **_k):
     return None
+
+
+class _OwnAsyncio:
+    """A stand-in for the route module's ``asyncio``: its own ``sleep``, and the real module for everything else."""
+
+    def __init__(self, sleep):
+        self.sleep = sleep
+
+    def __getattr__(self, name):
+        return getattr(asyncio, name)
+
+
+def test_the_route_is_given_a_pause_of_its_own_and_the_shared_asyncio_is_left_alone(world):
+    """The app this session runs has other sleepers (the notifications dispatcher polls every NOTIFY_POLL_SECONDS, and
+    startup's background loops wait between passes). A no-op sleep on the shared module would make them loop without
+    waiting while these tests run."""
+    assert route.asyncio.sleep is _no_sleep
+    assert asyncio.sleep is not _no_sleep
 
 
 def _buy(db, user=None, rider_id="rider-1", rail="card"):

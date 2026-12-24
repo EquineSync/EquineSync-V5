@@ -50,7 +50,7 @@ test("R006 opens an accepted completion from the horse's Training tab and previe
   expect(preview).not.toHaveBeenCalled();
   fireEvent.click(button);
   expect(await screen.findByText(shown.text)).toBeInTheDocument();
-  expect(screen.getByText("Owners listed in this preview")).toBeInTheDocument();
+  expect(screen.getByText("Who Can Read")).toBeInTheDocument();
   expect(screen.getByText("Chris")).toBeInTheDocument();
   expect(screen.queryByText("Private notes")).toBeNull();
   expect(screen.queryByText("owner-id")).toBeNull();
@@ -77,7 +77,7 @@ test("programs switched off on the server offers no staff date or preview contro
   page();
   await waitFor(() => expect(queue).toHaveBeenCalledTimes(1));
   await act(async () => decline({ response: { status: 404, data: { detail: "Not found" } } }));
-  expect(screen.queryByRole("region", { name: "Owner update previews" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Owner Update Previews" })).toBeNull();
   expect(screen.queryByLabelText("Session date")).toBeNull();
 });
 test.each(["groom", "barn_owner"])("the program actor contract offers a %s no staff work entry", async role => {
@@ -387,7 +387,7 @@ test("R006 a lost result on returning to Training recovers the same approved com
   await screen.findByTestId("horse-feed-panel");
   expect(screen.queryByRole("button", { name: "Retry publication" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Training" }));
-  await screen.findByRole("region", { name: "Owner update previews" });
+  await screen.findByRole("region", { name: "Owner Update Previews" });
   await waitFor(() => expect(screen.queryByRole("button", { name: "Retry publication" })).toBeEnabled());
   const retry = screen.getByRole("button", { name: "Retry publication" });
   expect(api.get.mock.calls.filter(([url]) => url === optionsPath).map(([, config]) => config.params?.date))
@@ -444,7 +444,7 @@ test.each([
   preview.mockImplementation(excludeA);
 
   page();
-  const chooser = await screen.findByRole("region", { name: "Owner update previews" });
+  const chooser = await screen.findByRole("region", { name: "Owner Update Previews" });
   const firstAction = { name: /preview update for session 2.*enr-foundation/i };
   const secondAction = { name: /preview update for session 2.*enr-jumping/i };
   fireEvent.click(await within(chooser).findByRole("button", firstAction));
@@ -590,10 +590,10 @@ test("R006 a staff co-owner publishing a replacement refreshes the mounted famil
   fireEvent.click(await screen.findByRole("button", { name: "Publish update" }));
   expect(await screen.findByText("Update published in EquineSync.")).toHaveFocus();
   await waitFor(() => expect(familyRead).toHaveBeenCalledTimes(2));
-  const awaitingFamily = screen.queryByRole("region", { name: "Training program updates" });
+  const awaitingFamily = screen.queryByRole("region", { name: "Training Program Updates" });
   if (awaitingFamily) expect(within(awaitingFamily).queryByText(updated.text)).toBeNull();
   await act(async () => answerRead(familyAnswer(updated)));
-  const panel = screen.getByRole("region", { name: "Training program updates" });
+  const panel = screen.getByRole("region", { name: "Training Program Updates" });
   expect(within(panel).getByText(updated.text)).toBeVisible();
   expect(within(panel).getByText("Revision 2")).toBeVisible();
   expect(within(panel).queryByText(previous.text)).toBeNull();
@@ -692,7 +692,7 @@ test("R006 a returning Training visit reports an excluded exact retry after its 
   });
   fireEvent.click(screen.getByRole("button", { name: "Training" }));
   await waitFor(() => expect(resolveReturningChoices).toEqual(expect.any(Function)));
-  const chooser = screen.getByRole("region", { name: "Owner update previews" });
+  const chooser = screen.getByRole("region", { name: "Owner Update Previews" });
   const returningOptions = api.get.mock.calls.filter(([url]) => url === optionsPath).at(-1);
   expect(returningOptions).toEqual([optionsPath,
     expect.objectContaining({ params: { date: day }, _expectedUser: "viewer", _expectedBarn: "barn" })]);
@@ -768,7 +768,7 @@ test("R006 the horse profile loads eligible session 1001 and previews only that 
   });
 
   page();
-  const chooser = await screen.findByRole("region", { name: "Owner update previews" });
+  const chooser = await screen.findByRole("region", { name: "Owner Update Previews" });
   const list = within(chooser).getByRole("list");
   expect(within(list).getAllByRole("button")).toHaveLength(1000);
   expect(list).not.toHaveTextContent("Enrollment enr-page-1001");
@@ -900,7 +900,7 @@ test("keyboard paging retains focus on retry, appends the next choice and opens 
   expect(screen.getByRole("button", { name: /Enrollment enr-foundation/ })).toBeVisible();
   expect(appended).toHaveFocus();
   await user.keyboard("{Enter}");
-  expect(await screen.findByRole("heading", { name: "Update preview" })).toHaveFocus();
+  expect(await screen.findByRole("heading", { name: "Update Preview" })).toHaveFocus();
   expect(screen.getByText("Jumping session.")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Close preview" }));
   expect(appended).toHaveFocus();

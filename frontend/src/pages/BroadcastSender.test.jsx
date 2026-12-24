@@ -336,7 +336,7 @@ test("someone else's broadcast names its sender, and a departed handler isn't ca
   wire({ "/broadcasts/sent": { broadcasts: [{ ...row, handler_user_ids: ["mgr", "gone-1"] }] } });
   open();
   expect(await screen.findByTestId("broadcasts-sent")).toHaveTextContent("From Mgr");
-  expect(screen.getByText("Sent or handled by you")).toBeInTheDocument();
+  expect(screen.getByText("Sent or Handled")).toBeInTheDocument();
   await act(async () => { click("Arena closed Saturday"); });
   expect(await screen.findByTestId("broadcast-handlers")).toHaveTextContent("Someone no longer listed");
 });
@@ -372,7 +372,7 @@ test("a handler who isn't management or the sender can read but not change handl
   wire();
   open();
   await screen.findByTestId("broadcasts-sent");
-  expect(screen.getByText("Broadcasts you handle")).toBeInTheDocument();
+  expect(screen.getByText("Broadcasts You Handle")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Review audience" })).toBeNull();
   expect(api.get).not.toHaveBeenCalledWith("/broadcasts/people");
   await act(async () => { click("Arena closed Saturday"); });
@@ -411,7 +411,7 @@ test("the Messages link shows only when the routes answer", async () => {
 
   wire({ "/broadcasts/received": { broadcasts: [] }, "/broadcasts/sent": { broadcasts: [] } });
   render(<MemoryRouter><BroadcastsLink /></MemoryRouter>);
-  expect(await screen.findByRole("link", { name: "Send a broadcast" })).toHaveAttribute("href", "/broadcasts");
+  expect(await screen.findByRole("link", { name: "Send a Broadcast" })).toHaveAttribute("href", "/broadcasts");
 });
 
 test("staff who don't send see a link only once they handle something; clients never ask", async () => {
@@ -424,7 +424,7 @@ test("staff who don't send see a link only once they handle something; clients n
 
   wire({ "/broadcasts/received": { broadcasts: [] } });
   render(<MemoryRouter><BroadcastsLink /></MemoryRouter>);
-  expect(await screen.findByRole("link", { name: "Broadcasts you handle" })).toBeInTheDocument();
+  expect(await screen.findByRole("link", { name: "Broadcasts You Handle" })).toBeInTheDocument();
 
   api.get.mockClear();
   mockUser = { id: "owner-1", role: "horse_owner" };

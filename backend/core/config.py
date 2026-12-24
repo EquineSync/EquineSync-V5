@@ -358,6 +358,17 @@ def password_reset_ttl_hours(env: Optional[Mapping[str, str]] = None) -> int:
         return 1
 
 
+def admin_setup_link_ttl_hours(env: Optional[Mapping[str, str]] = None) -> int:
+    """How long the set-password link of an account a platform administrator set up lasts (free-period slice 2; the
+    lead on #1928, 7648678475, point 3: seven days, and it can be sent again). Only the set-up and its resend pass
+    it; an ordinary reset keeps ``password_reset_ttl_hours``. Between one hour and thirty days (720 hours)."""
+    e = _env(env)
+    try:
+        return min(max(int(e.get("ADMIN_SETUP_LINK_TTL_HOURS") or "168"), 1), 720)
+    except ValueError:
+        return 168
+
+
 # ---------------- brute-force lockout (Phase 2D) ----------------
 
 def login_lockout_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
