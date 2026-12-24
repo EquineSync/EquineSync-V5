@@ -130,7 +130,7 @@ async function openProfileTraining() {
 
 function expectNoWorkAuthority(priorPostCount = 0) {
   expect(screen.queryByRole("button", { name: staffActions })).not.toBeInTheDocument();
-  expect(screen.queryByRole("heading", { name: "Work record" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Work Record" })).not.toBeInTheDocument();
   expect(api.get.mock.calls.map(([path]) => path).filter(path =>
     path === "/training/loggable-horses" || path.startsWith("/training-work/"))).toEqual([]);
   expect(api.post.mock.calls.slice(priorPostCount)).toEqual([]);
@@ -143,7 +143,7 @@ function expectInitialWeekRequest() {
 }
 
 function expectReadOnlyWeek(priorPostCount) {
-  expect(screen.queryByRole("heading", { name: "Training week" })).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "Training Week" })).toBeVisible();
   expect(screen.queryByText(`Week of ${monday} · America/Chicago`)).toBeVisible();
   for (const { date } of ownerWeek.days) expect(screen.queryByRole("heading", { name: date })).toBeVisible();
   expect(screen.queryByText(/Planned ride · slot 1/)).toBeVisible();
@@ -153,7 +153,7 @@ function expectReadOnlyWeek(priorPostCount) {
 }
 
 function expectNoWeek(priorPostCount) {
-  expect(screen.queryByRole("heading", { name: "Training week" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("heading", { name: "Training Week" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /previous week|next week|return to week/i })).not.toBeInTheDocument();
   expect(screen.queryByText(new RegExp(`${weekLog}|${refuseDetail}|No sessions to show`))).not.toBeInTheDocument();
   expectNoWorkAuthority(priorPostCount);

@@ -13,6 +13,8 @@ from core.document_workflows import ACKNOWLEDGEMENT_DOCUMENT_TYPES, build_templa
 from core.mongo import mongo_client_kwargs
 
 NOW = datetime(2026, 10, 25, 12, tzinfo=timezone.utc)
+# An emergency vet authorization names its horse and the horse's ownership period (no transfer stamp yet).
+VET_FORM = {"authorization_horse_id": "horse-1", "owner_period": [None, None]}
 
 
 def template(tid, document_type, version=1, status="active", barn_id="barn", **extra):
@@ -39,6 +41,8 @@ def on_mongo(mongo_url, _require_mongo):
                 await db.users.insert_one({"id": "rider-1", "role": "rider", "barn_id": "barn", "minor_status": "adult"})
                 await db.account_memberships.insert_one({"user_id": "rider-1", "barn_id": "barn", "role": "rider",
                                                          "membership_status": "active"})
+                # The horse rider-1's emergency vet authorization is for: that form covers one horse (#1588).
+                await db.horses.insert_one({"id": "horse-1", "barn_id": "barn", "name": "Comet", "owner_id": "rider-1"})
                 await scenario(db)
             finally:
                 await client.drop_database(db.name)
@@ -136,7 +140,7 @@ def test_expiry_by_template_term_is_a_gap_and_unclear_dates_are_uncertain(on_mon
             # A request's own expires_at has no stated meaning once completed.
             request("r-a", "t-a", "general_liability_waiver", "completed", expires_at="2026-10-01T00:00:00+00:00"),
             request("r-b", "t-b", "media_photo_release", "completed", provider_status_changed_at="2025-09-01T00:00:00Z"),
-            {**request("r-c", "t-c", "emergency_vet_authorization", "completed"), "updated_at": None},
+            {**request("r-c", "t-c", "emergency_vet_authorization", "completed", **VET_FORM), "updated_at": None},
         ])
         items = by_type(await run_review(db))
         assert items["general_liability_waiver"]["finding"] == "match"
@@ -953,7 +957,7 @@ def test_template_versions_decide_supersession_not_template_rows(on_mongo):
         await db.document_requests.insert_many([
             request("r-w", "t-w-a", "general_liability_waiver", "completed"),
             request("r-m", "t-m-2", "media_photo_release", "completed"),
-            request("r-v", "t-gone", "emergency_vet_authorization", "completed"),
+            request("r-v", "t-gone", "emergency_vet_authorization", "completed", **VET_FORM),
         ])
         items = by_type(await run_review(db))
         waiver = items["general_liability_waiver"]

@@ -12,6 +12,7 @@ const messages = {
   refused: "Withdrawal is unavailable.",
   uncertain: "The withdrawal response was lost. Check its status in history.",
   unavailable: "Withdrawal status is unavailable.",
+  renewed: "Your sign-in was renewed and the request was not withdrawn. Select Withdraw request again.",
 };
 
 export default function useOwnerRequestWithdrawal(path, load) {
@@ -57,14 +58,15 @@ export default function useOwnerRequestWithdrawal(path, load) {
     setAction({ id: row.id, state: "sending" });
     try {
       try {
-        // Withdrawing is a single explicit write. A session refresh must not replay it.
+        // Withdrawing is a single explicit write: after a 401 the client renews the session but does not send it again.
         await api.post(`${path}/${encodeURIComponent(row.id)}/withdraw`, null, {
-          ...requestConfig, _expectedSessionVersion: version, _retried: true,
+          ...requestConfig, _expectedSessionVersion: version, _renewOnly: true,
         });
       } catch (error) {
         if (!current() || !sameIssuer()) return;
         const status = error?.response?.status;
-        if (status === 409) await check(row.id, current, true);
+        if (error?.renewed) setAction({ id: row.id, state: "renewed" });   // nothing was written: the same press withdraws it
+        else if (status === 409) await check(row.id, current, true);
         else setAction({ id: row.id, state: [401, 403, 404].includes(status) ? "refused" : "uncertain" });
         return;
       }
@@ -82,5 +84,8 @@ export default function useOwnerRequestWithdrawal(path, load) {
     finally { busy.current = false; }
   }
 
-  return { canWithdraw, withdraw, refresh, needsCheck, message: action && sameIssuer() ? messages[action.state] : null };
+  // A new value each time a withdrawal comes back renewed, so its screen can give the row's button the keyboard again.
+  const renewed = action?.state === "renewed" && sameIssuer() ? action : null;
+  return { canWithdraw, withdraw, refresh, needsCheck, renewed,
+    message: action && sameIssuer() ? messages[action.state] : null };
 }

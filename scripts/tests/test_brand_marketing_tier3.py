@@ -93,12 +93,14 @@ class Tier3FilesTests(unittest.TestCase):
 
     def test_every_logo_is_gated_whole_or_through_a_gate_copy(self):
         gated = {row["file"] for row in json.loads((OUT / "contrast.json").read_text())}
-        whole = {"stand/pull-up-33x80in.svg", "stand/table-cover-front-72x29in.svg", "rail/rail-banner-3x6ft.svg",
+        # The pull-up is gated through a copy without its QR code (the code is checked on its own tile
+        # by test_brand_qr.py).
+        whole = {"stand/table-cover-front-72x29in.svg", "rail/rail-banner-3x6ft.svg",
                  "rail/rail-banner-3x8ft.svg", "rail/sponsored-class-3x8ft.svg", "ads/quarter-page-3.625x4.875in.svg",
                  "stickers/booth-sticker-4x4in.svg", "animation/end-card-1080.svg"}
         copies = {s for s in SVGS if s.startswith("gate/")}
         self.assertEqual(gated, whole | copies)
-        for piece in ("backdrop", "laptop-sticker", "ad-half-page", "ad-full-page-footer", "window-decal-white",
+        for piece in ("pull-up", "backdrop", "laptop-sticker", "ad-half-page", "ad-full-page-footer", "window-decal-white",
                       "window-decal-graphite", "apparel-left-chest-on-light", "apparel-left-chest-on-dark",
                       "apparel-cap-front-wordmark-on-light", "apparel-cap-front-wordmark-on-dark"):
             with self.subTest(piece):

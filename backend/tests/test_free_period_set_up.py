@@ -188,6 +188,23 @@ def test_a_trainer_is_set_up_on_a_trainer_plan_on_their_own_workspace(on_mongo):
     on_mongo(scenario)
 
 
+def test_with_plan_names_on_the_set_up_mail_and_a_link_sent_again_name_the_trainer_plan_by_its_new_name(
+        on_mongo, monkeypatch):
+    """PR G: FINANCE_FEATURES=plan_names renames the three trainer plans wherever the app names one, this mail too."""
+    monkeypatch.setenv("FINANCE_FEATURES", "free_period,plan_names")
+
+    async def scenario(db, api):
+        answer = await api.post(SET_UP, json=TRAINER)
+        assert answer.status_code == 200, answer.text
+        again = await api.post(link_route(answer.json()["free_period"]["id"]))
+        assert again.status_code == 200, again.text
+        assert len(api.mail) == 2
+        for message in api.mail:
+            assert "with a free Trainer Lessons 15 plan until" in message["html"]
+            assert "Lesson Program" not in message["html"]
+    on_mongo(scenario)
+
+
 def test_the_link_lasts_the_set_ups_own_setting_and_an_ordinary_reset_keeps_its_own(on_mongo, monkeypatch):
     from core import config
     assert config.admin_setup_link_ttl_hours({}) == 168

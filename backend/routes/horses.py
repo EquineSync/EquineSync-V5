@@ -264,12 +264,29 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
 
     async def _for_reader(user, rows):
         """FD-2026-10-02-43 item 7: staff and the horse's own people get the
-        record; a fellow barn member gets what its owner chose to share."""
+        record (its emergency veterinary authorization only for that record's
+        own readers); a fellow barn member gets what its owner chose to share."""
         rows = [await _horse_response(row) for row in rows]
-        if barn_scope.is_barn_staff(user):
+        if not barn_scope.is_barn_staff(user):
+            # Shared first: a fellow member's row (member_view) never holds the record, so the record's rule is asked
+            # only about the rows that still carry it.
+            own = await barn_scope.own_horse_ids(db, user, user.get("barn_id"))
+            rows = horse_sharing.apply(rows, full_access=False, own_ids=own)
+        return await _records_for_their_readers(user, rows)
+
+    async def _records_for_their_readers(user, rows):
+        """Every horse answer to a barn reader (GET /horses, GET /horses/{id}, the PATCH answer): a row keeps its
+        emergency veterinary authorization only for a reader the record's own route admits, by that route's rule
+        (core.horse_documents.emergency_record_reader). Anyone else (barn staff without health:read, a rider, a
+        lessee) gets the rest of the row. A provider's rows take provider_horse_view instead."""
+        held = [row for row in rows if row and row.get(emergency_vet_record.RECORD) is not None]
+        if not held:                                  # none, or one that ended: nothing to withhold, so no lookup
             return rows
-        own = await barn_scope.own_horse_ids(db, user, user.get("barn_id"))
-        return horse_sharing.apply(rows, full_access=False, own_ids=own)
+        from core.horse_documents import holds_guardian_link, reads_emergency_record
+        linked = await holds_guardian_link(db, user)  # the same for every row, so asked once
+        refused = {id(row) for row in held if not await reads_emergency_record(db, user, row, linked=linked)}
+        return [{k: v for k, v in row.items() if k != emergency_vet_record.RECORD} if id(row) in refused else row
+                for row in rows]
 
     async def _owner_horse_or_404(user, horse_id: str, *, write: bool):
         horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
@@ -510,7 +527,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         from core import care_ledger_turnout  # C72: a changed stall or group clears its "Care Ledger had" note
         await care_ledger_turnout.horse_record_written(db, horse_id, {**existing, **(base or {})}, updates)
         updated = await db.horses.find_one(scope, {"_id": 0})
-        return await _horse_response(updated)
+        return (await _records_for_their_readers(user, [await _horse_response(updated)]))[0]
 
     async def _passport_values_to_owner(user, horse_id: str, passport: Dict[str, Any], now: str) -> Optional[Dict[str, Any]]:
         """Lead's ruling, 4 Nov: management's passport upload records the document as ever, and an identity value on it

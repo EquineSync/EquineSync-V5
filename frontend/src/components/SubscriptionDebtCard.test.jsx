@@ -235,7 +235,7 @@ describe("a plan of the person's own that ended owing", () => {
     await withAssign(async () => {
       view();
       const own = await screen.findByTestId("subscription-own-debt");
-      expect(within(own).getByTestId("subscription-debt-title")).toHaveTextContent("Balance on your own previous plan");
+      expect(within(own).getByTestId("subscription-debt-title")).toHaveTextContent("Own Plan Balance");
       // The barn owes nothing, so the only balance card is their own.
       expect(screen.getAllByTestId("subscription-debt-card")).toHaveLength(1);
       await userEvent.click(within(own).getByRole("button", { name: "Pay the $50 reinstatement fee" }));

@@ -322,11 +322,24 @@ async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str, *, f
     reads as the owner, whatever their role here, unless the owner side removed them or they are a minor themselves.
     ``for_review`` is opted into by listing, opening and accepting a document only: someone with no health:read reads as
     facility while they may review this horse (FF-10-R007). Export, share and the emergency authorization never opt in."""
+    return await _reader_of(db, user, horse_id, await db.horses.find_one({"id": horse_id}, {"_id": 0}),
+                            for_review=for_review)
+
+
+async def holds_guardian_link(db, user: Dict[str, Any]) -> bool:
+    """Whether this person holds any guardian link: the guardian reading's first question, the same for every horse."""
+    return bool(await db.guardian_links.find_one({"guardian_user_id": user.get("id")}, {"_id": 1}))
+
+
+async def _reader_of(db, user: Dict[str, Any], horse_id: str, horse: Optional[Dict[str, Any]], *,
+                     for_review: bool = False, linked: Optional[bool] = None) -> Tuple[Dict[str, Any], str]:
+    """``resolve_horse_for_reader``'s rule for a horse already read (``horse``: its stored row or a horse answer's row,
+    which keeps every field the rule reads; None for none).
+    ``linked``: whether the person holds any guardian link, when the caller has asked already (a list asks once)."""
     from core.leasee_grants import may_write_as_owner
-    horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
     # The link's existence first: this runs for every reader, and most hold no guardian link.
     if horse and not is_owner_of(user, horse) and user.get("id") not in (horse.get(REMOVED_FIELD) or []) \
-            and await db.guardian_links.find_one({"guardian_user_id": user.get("id")}, {"_id": 1}) \
+            and (linked if linked is not None else await holds_guardian_link(db, user)) \
             and await may_write_as_owner(db, user, horse) and not await _is_minor(db, user, horse):
         return horse, VIEWER_OWNER
     if is_provider_user(user):
@@ -343,6 +356,28 @@ async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str, *, f
         if for_review and care_document_review.enabled() and await care_document_review.may_review(db, user, horse):
             return horse, VIEWER_FACILITY
     raise HTTPException(404, "Horse not found")
+
+
+async def emergency_record_reader(db, user: Dict[str, Any], horse_id: str, *, row: Optional[Dict[str, Any]] = None,
+                                  linked: Optional[bool] = None) -> Tuple[Dict[str, Any], str]:
+    """Who reads a horse's emergency veterinary authorization: the horse and the viewer class, or 404. The one rule
+    for every answer that carries the record: GET /horses/{id}/emergency-authorization admits by it
+    (routes/safeguarding.py), and a horse row keeps the record only for a reader it admits (``reads_emergency_record``).
+    It is ``resolve_horse_for_reader`` without ``for_review``: someone who only reviews the horse's documents never
+    reads it. ``row``: the horse as the caller already read it (read once). ``linked``: as ``_reader_of``."""
+    horse = row if row is not None else await db.horses.find_one({"id": horse_id}, {"_id": 0})
+    return await _reader_of(db, user, horse_id, horse, linked=linked)
+
+
+async def reads_emergency_record(db, user: Dict[str, Any], row: Dict[str, Any], *,
+                                 linked: Optional[bool] = None) -> bool:
+    """Whether ``emergency_record_reader`` admits this reader to the horse in ``row`` (a horse answer about to carry the
+    record, routes/horses.py)."""
+    try:
+        await emergency_record_reader(db, user, row["id"], row=row, linked=linked)
+    except HTTPException:
+        return False
+    return True
 
 
 def is_review_only(user: Dict[str, Any], viewer: str) -> bool:

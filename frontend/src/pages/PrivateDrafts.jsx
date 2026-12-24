@@ -166,7 +166,8 @@ function DraftList({ user, barn }) {
         const params = { expected_revision: row.revision };
         await api.delete(`/recovery-drafts/${row.draft_id}`, { ...config, params });
         if (attempt !== generation.current) return;
-        // No promise of a restore: a draft that names what its person lost can't be restored while it does.
+        // The notice promises nothing more: the page already says discarded drafts can be restored within 30 days,
+        // and each discarded row shows its recovery window.
         setDiscarding(null); setNotice('Draft discarded.'); setNoticeFocus((n) => n + 1);
         setRows((previous) => previous.filter((r) => r.draft_id !== row.draft_id));
       } else {

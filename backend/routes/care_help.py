@@ -37,7 +37,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/care-help/settings")
     async def read_settings(user=Depends(get_current_user)):
-        barn_scope.require_barn_lead(user, "Barn management or a trainer reviews Need Help")
+        # Never change these words, a titles sweep included: an older copy of the app, such as a tab left open across a
+        # release or a phone build, matches them letter for letter to give other barn staff Need Help (lib/careHelp.js).
+        barn_scope.require_barn_lead(user, "Barn management or a trainer reviews Need help")
         return await help_.status(db, resolve_barn_id(user))
 
     @router.put("/care-help/settings")

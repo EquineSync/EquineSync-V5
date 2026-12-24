@@ -36,6 +36,10 @@ EXPENSE_CORRECTIONS = "expense_corrections"  # FF-36-R005: who entered an expens
 # A platform administrator's free period (core/free_periods.py): the five admin routes exist only while it is on. A
 # row that carries an end is read with it whatever this says (the lead's answer on the design, change 1).
 FREE_PERIOD = "free_period"
+# PR G: the three trainer plans' new names ("Trainer", "Trainer Lessons 15", "Trainer Lessons 50"), wherever the app
+# names a plan (core/billing_provisioning.plan_name). Off, every plan is named as before. The Stripe products are
+# renamed by hand before it is switched on; nothing here calls Stripe.
+PLAN_NAMES = "plan_names"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

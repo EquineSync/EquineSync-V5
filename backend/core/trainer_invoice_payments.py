@@ -137,7 +137,8 @@ async def checkout(db, user, row, body, request, *, payment_guard, client=None):
         guarded = {**row, {'horse': 'horse_id', 'rider': 'rider_id', 'student': 'student_profile_id'}[beneficiary['kind']]: beneficiary['id'], 'billing_agreement_id': row['trainer_agreement_id']}
         await payment_guard(user=user, request=request, invoice_doc=guarded, action='invoice.checkout')
         charge = psf.charge_for_rail(projection['quote'], rail)
-        claim = await commands.claim(db, row, actor_id=user['id'], kind='checkout', details={'payer_id':user['id'],
+        # Before Stripe is called, a record that can't be saved releases its own hold (the lead on #1670, 7799748398).
+        claim = await commands.claim(db, row, actor_id=user['id'], kind='checkout', release_on_failure=True, details={'payer_id':user['id'],
             'program_command_id': program_command, 'trainer_program_id': prog['id'], 'agreement_id':row['trainer_agreement_id'], 'agreement_version':row['trainer_agreement_version'],
             'destination_account_id':account,'amount_cents':charge['amount_cents'],'proceeds_cents':projection['remaining_service_amount_cents']})
         base = (os.environ.get('APP_BASE_URL') or 'http://localhost:3000').rstrip('/')

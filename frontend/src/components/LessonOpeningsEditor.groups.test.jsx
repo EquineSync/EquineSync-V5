@@ -38,7 +38,7 @@ beforeEach(() => {
 async function editor(directory = riders) {
   render(<LessonOpeningsEditor user={trainer} riders={directory} staff={[]} />);
   if (groupEnabled) await screen.findByLabelText("Opening type");
-  return screen.findByRole("form", { name: "Publish an opening" });
+  return screen.findByRole("form", { name: "Publish an Opening" });
 }
 
 async function openDate() {
@@ -188,7 +188,7 @@ test("management must distinguish trainers with the same shortened name before a
     { id: "coach-2", role: "trainer", full_name: "Jordan Stone" }];
   render(<LessonOpeningsEditor user={{ id: "manager", role: "barn_manager" }} staff={staff} riders={riders} />);
   await userEvent.selectOptions(await screen.findByLabelText("Opening type"), "group");
-  const form = within(screen.getByRole("form", { name: "Publish an opening" }));
+  const form = within(screen.getByRole("form", { name: "Publish an Opening" }));
   const select = form.getByRole("combobox", { name: "Trainer" });
   form.getAllByRole("option", { name: "Jordan S." }).forEach((option) => expect(option).toBeDisabled());
   const find = form.getByRole("searchbox", { name: "Find a trainer" });

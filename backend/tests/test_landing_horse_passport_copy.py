@@ -98,11 +98,14 @@ def test_landing_states_the_six_pillars():
         assert phrase in text
 
 
-def test_product_captures_say_their_data_is_a_sample():
-    # FF-45-R004: a demonstration says plainly that what it shows is synthetic.
-    assert "Sample barn." in _rendered(LANDING)
-    assert "showing a sample barn. The people and horses are not real." in _rendered(CONTENT)
-    assert "SHOWCASE_NOTE" in SECTIONS.read_text(encoding="utf-8")
+def test_product_captures_carry_no_sample_barn_note():
+    # Founder, 18 Dec 2026: the captures are still real screens of a sample barn
+    # (FF-45-R004), but the site no longer adds a note or caption saying so.
+    for path in (LANDING, CONTENT, SECTIONS):
+        text = _rendered(path)
+        assert "Sample barn." not in text, path
+        assert "are not real" not in text, path
+    assert "SHOWCASE_NOTE" not in SECTIONS.read_text(encoding="utf-8")
 
 
 def test_founder_story_has_its_own_page_and_the_site_links_to_it():
@@ -136,19 +139,19 @@ def test_public_site_links_open_pages_not_sections_of_the_home_page():
     assert 'to="/#pricing"' not in ROLE_PAGE.read_text(encoding="utf-8")
 
 
-def test_role_pages_say_their_data_is_a_sample_and_stay_out_of_the_native_shell():
-    # FF-45-R004 again, for the role switcher and the role pages: every capture
-    # is a sample barn, and the pages say so where the captures are.
-    assert "showing a sample barn. The people and horses are not real." in _rendered(ROLE_CONTENT)
-    assert "ROLE_SAMPLE_NOTE" in ROLE_PAGE.read_text(encoding="utf-8")
-    assert 'caption="Sample barn."' in ROLE_SHOWCASE.read_text(encoding="utf-8")
-    # A role page's hero capture carries its own caption, which still ends by
-    # saying it is a sample barn; with none, the caption is exactly that.
-    assert 'caption={page.captureCaption || "Sample barn."}' in ROLE_PAGE.read_text(encoding="utf-8")
+def test_role_pages_carry_no_sample_barn_note_and_stay_out_of_the_native_shell():
+    # Founder, 18 Dec 2026, for the role switcher and the role pages too: no
+    # note or caption saying the captures are a sample barn.
+    for path in (ROLE_CONTENT, ROLE_PAGE, ROLE_SHOWCASE):
+        text = _rendered(path)
+        assert "Sample barn." not in text, path
+        assert "are not real" not in text, path
+    assert "ROLE_SAMPLE_NOTE" not in ROLE_PAGE.read_text(encoding="utf-8")
+    assert "caption={page.captureCaption}" in ROLE_PAGE.read_text(encoding="utf-8")
     captions = re.findall(r'captureCaption: "([^"]+)"', ROLE_CONTENT.read_text(encoding="utf-8"))
     assert captions
     for caption in captions:
-        assert caption.endswith("Sample barn."), caption
+        assert "sample" not in caption.lower(), caption
     # Marketing pages, like "/": the native shell opens sign-in instead.
     assert (
         '<Route path="/for/:role" element={isNativeShell() ? <Navigate to="/login" replace /> : <RolePage />} />'

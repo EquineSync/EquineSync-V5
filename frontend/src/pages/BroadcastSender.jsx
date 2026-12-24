@@ -175,7 +175,7 @@ function Compose({ people, peopleById, onSent }) {
   );
   return (
     <Card>
-      <h2 className="font-semibold">Send a broadcast</h2>
+      <h2 className="font-semibold">Send a Broadcast</h2>
       <fieldset className="mt-3" disabled={busy} data-testid="broadcast-audience">
         <legend className="text-sm font-semibold">Who should receive it</legend>
         {radio("all", people.scope === "facility" ? "Every client of the barn" : "Every client in your training program")}
@@ -262,7 +262,7 @@ function Handlers({ row, canChange, staff, peopleById, onChanged }) {
   if (!staff.length) return <p className="text-sm mt-4" data-testid="broadcast-handlers">{count(handlers.length, "person handles", "people handle")} replies to this.</p>;
   return (
     <div className="mt-4" data-testid="broadcast-handlers">
-      <h3 className="text-sm font-semibold">Who handles replies</h3>
+      <h3 className="text-sm font-semibold">Who Handles Replies</h3>
       <ul className="mt-1">
         {handlers.map(id => (
           <li key={id} className="min-h-11 flex items-center gap-3">
@@ -392,7 +392,7 @@ export default function BroadcastSender() {
       {peopleError && <p role="alert">{peopleError}</p>}
       {people && <Compose people={people} peopleById={peopleById} onSent={loadSent} />}
       <section>
-        <h2 className="font-semibold mb-3">{mayCompose ? "Sent or handled by you" : "Broadcasts you handle"}</h2>
+        <h2 className="font-semibold mb-3">{mayCompose ? "Sent or Handled" : "Broadcasts You Handle"}</h2>
         {stale && <p role="alert" className="text-sm mb-3">This list could not be refreshed, so it may not show your latest broadcast.</p>}
         {!sent.length && <Empty>No broadcasts yet.</Empty>}
         {sent.length > 0 && (

@@ -365,7 +365,7 @@ function LessonsWorkspace() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Schedule lesson"
+        title="Schedule Lesson"
         eyebrow="Program"
         fields={fields}
         endpoint="/lessons"
@@ -480,8 +480,8 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
         <fieldset disabled={editor.disabled}>
         <div className="flex items-start justify-between gap-3">
           <div>
-            <div className="label-eyebrow mb-1">Lesson workflow</div>
-            <h2 className="font-display text-2xl text-equine-ivory">{isReschedule ? "Reschedule lesson" : isStop ? "Raise a safety stop" : isCancel ? "Cancel lesson" : "Record substitution"}</h2>
+            <div className="label-eyebrow mb-1">Lesson Workflow</div>
+            <h2 className="font-display text-2xl text-equine-ivory">{isReschedule ? "Reschedule Lesson" : isStop ? "Safety Stop" : isCancel ? "Cancel Lesson" : "Record Substitution"}</h2>
           </div>
           <button type="button" onClick={() => editor.guardLeave(onClose)} className="text-equine-inkMuted hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
         </div>
@@ -590,7 +590,7 @@ const SafetyStopsCard = ({ stops, stopsStatus = "loading", recordFlags = { flags
   return (
     <Card data-testid="safety-stops-card">
       {canLift && <FinanceRecovery editor={editor} />}
-      <h2 className="font-display text-2xl mb-1 flex items-center gap-2"><ShieldAlert className="w-5 h-5 text-equine-clay" /> Safety stops</h2>
+      <h2 className="font-display text-2xl mb-1 flex items-center gap-2"><ShieldAlert className="w-5 h-5 text-equine-clay" /> Safety Stops</h2>
       <div className="text-sm text-equine-inkMuted mb-3">A stopped horse or rider cannot be scheduled until a manager lifts the stop.</div>
       {readsReady && stops.length === 0 && flags.length === 0 && (
         <div className="text-sm text-equine-inkMuted py-2" data-testid="safety-stops-empty">No active safety stops.</div>
@@ -629,7 +629,7 @@ const SafetyStopsCard = ({ stops, stopsStatus = "loading", recordFlags = { flags
       ))}
       {flags.length > 0 && (
         <div className="mt-3" data-testid="safety-stop-record-flags">
-          <h3 className="text-sm text-equine-ivory">Marked on the horse's or rider's record</h3>
+          <h3 className="text-sm text-equine-ivory">Marked on Records</h3>
           <div className="text-sm text-equine-inkMuted mb-1" data-testid="safety-stop-record-flags-note">
             {RECORD_FLAGS_NOTE} <Link to="/support" className="underline underline-offset-4">{RECORD_FLAGS_SUPPORT}</Link> {RECORD_FLAGS_SUPPORT_TAIL}
           </div>

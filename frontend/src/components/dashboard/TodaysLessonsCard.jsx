@@ -93,7 +93,7 @@ export default function TodaysLessonsCard({ today, onRetryDay }) {
   return (
     <Card hover={false} data-testid="todays-lessons-card">
       <div className="flex items-center justify-between gap-3 mb-4">
-        <div className="label-eyebrow">Today's lessons</div>
+        <div className="label-eyebrow">Today's Lessons</div>
         <Link to="/lessons" className="text-sm text-equine-inkMuted hover:text-equine-ivory inline-flex items-center gap-1">
           Open Lessons <ArrowRight className="w-3 h-3" />
         </Link>

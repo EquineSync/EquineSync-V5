@@ -11,7 +11,7 @@ import { api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { StatusPill } from "./Primitives";
 import { can } from "../lib/permissions";
-import { authorizationSummary, effectiveAuthorization } from "./EmergencyVetAuthorizationCard";
+import { VET_LISTS, authorizationSummary, effectiveAuthorization, vetLine as listedVet } from "./EmergencyVetAuthorizationCard";
 import SpecialistReportsPanel from "./SpecialistReportsPanel";
 import VetDisclaimerGate from "./VetDisclaimerGate";
 
@@ -24,9 +24,17 @@ const BARN_STAFF_ROLES = new Set(["admin", "barn_owner", "barn_manager", "traine
 // The owner's emergency vet instructions, read where the vet decision is made.
 const vetLine = (authorization) => (
   <div className={`text-sm mb-2 rounded-lg px-2.5 py-2 ${authorization.authorized ? "bg-equine-sage/10 text-equine-ivory" : "bg-equine-clay/10 text-equine-ivory"}`} data-testid="incident-vet-authorization">
-    <span className="text-equine-inkMuted">Vet authorization: </span>{authorizationSummary(authorization)}{authorization.preferred_vet ? ` · ${authorization.preferred_vet}${authorization.preferred_vet_phone ? ` ${authorization.preferred_vet_phone}` : ""}` : ""}
+    <span className="text-equine-inkMuted">Authorization Record: </span>{authorizationSummary(authorization)}{authorization.preferred_vet ? ` · ${authorization.preferred_vet}${authorization.preferred_vet_phone ? ` ${authorization.preferred_vet_phone}` : ""}` : ""}
   </div>
 );
+// #1588: the owner's approved vets, and the vets never to call, whenever stored. They are part of the instructions in
+// force, so they show behind the same disclaimer as the line above.
+const vetLists = (authorization) => VET_LISTS.map((l) => (authorization[l.key]?.length ? (
+  <div key={l.key} className={`text-sm mb-2 rounded-lg px-2.5 py-2 text-equine-ivory ${l.id === "excluded" ? "bg-equine-clay/10" : "bg-equine-soft"}`}
+    data-testid={`incident-${l.id}-vets`}>
+    <span className="text-equine-inkMuted">{l.staff}: </span>{authorization[l.key].map(listedVet).join("; ")}
+  </div>
+) : null));
 // #1588: instructions on file and in force. The authorization is read through effectiveAuthorization, which reads a
 // lapsed one as not set.
 export const instructionsInForce = (authorization) => Boolean(authorization?.set);
@@ -104,6 +112,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
           <VetDisclaimerGate testid="incident-vet-disclaimer" auto={false}
             frame={(inner) => <div className="text-sm mb-2 rounded-lg px-2.5 py-2 bg-equine-soft/60" data-testid="incident-vet-authorization-gated">{inner}</div>}>
             {vetLine(authorization)}
+            {vetLists(authorization)}
           </VetDisclaimerGate>
         ) : vetLine(authorization))}
         {data.emergency_contacts.length === 0 ? (
