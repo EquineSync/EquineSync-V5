@@ -93,7 +93,8 @@ def open_for(c, role="trainer"):
 
 
 def minor(c, guardian, status="minor_13_to_17", own=None):
-    """A rider under 18 (or of unknown age) with a verified guardian, and the lesson-ready consent a booking needs."""
+    """A rider under 18 (or of unknown age) with a verified guardian who may book and message for them, and the
+    lesson-ready consent a booking needs."""
     from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
     profile, rider = c.key + "-young-profile", c.key + "-young"
     c.db.student_profiles.insert_one({"id": profile, "barn_id": c.barn, "minor_status": status, "status": "active",
@@ -102,7 +103,7 @@ def minor(c, guardian, status="minor_13_to_17", own=None):
                             "minor_status": status, "trainer_id": c.trainer, "status": "active"})
     c.db.guardian_links.insert_one({"id": c.key + "-link", "barn_id": c.barn, "guardian_user_id": guardian,
                                     "student_profile_id": profile, "status": "active", "consent_status": "granted",
-                                    "authority_scopes": ["LESSON_PARTICIPATION"]})
+                                    "authority_scopes": ["LESSON_PARTICIPATION", "COMMUNICATION"]})
     c.db.guardian_workflow_consents.insert_one({
         "id": c.key + "-consent", "barn_id": c.barn, "student_profile_id": profile, "guardian_user_id": guardian,
         "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope(profile, WORKFLOW_LESSON_READY),
@@ -115,11 +116,20 @@ def link(c, guardian, profile, **changes):
     from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
     c.db.guardian_links.insert_one({"id": f"{c.key}-link-{guardian}", "barn_id": c.barn, "guardian_user_id": guardian,
                                     "student_profile_id": profile, "status": "active", "consent_status": "granted",
-                                    "authority_scopes": ["LESSON_PARTICIPATION"], **changes})
+                                    "authority_scopes": ["LESSON_PARTICIPATION", "COMMUNICATION"], **changes})
     c.db.guardian_workflow_consents.insert_one({
         "id": f"{c.key}-consent-{guardian}", "barn_id": c.barn, "student_profile_id": profile, "guardian_user_id": guardian,
         "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope(profile, WORKFLOW_LESSON_READY),
         "policy_version": "lesson-ready-v1", "status": "granted", "version": 1})
+
+
+def aged(c, status, *, profile, rider, login=None):
+    """The rider's age as the records now say it. A lesson for a rider of unknown age can't be completed (its guardian
+    setup is refused), so a test of an unknown age sets it after the credit was used, as a corrected record would."""
+    c.db.student_profiles.update_one({"id": profile}, {"$set": {"minor_status": status}})
+    c.db.riders.update_one({"id": rider}, {"$set": {"minor_status": status}})
+    if login:
+        c.db.users.update_one({"id": login}, {"$set": {"minor_status": status}})
 
 
 def read_asker(c, uid, rows):
@@ -278,14 +288,35 @@ def test_a_guardian_asks_about_a_minors_lesson_naming_the_minor_and_reads_the_an
     assert state(c, purchase, "guardian") == [("answered", True)]
 
 
+@pytest.mark.parametrize("gap", ["no_communication_authority", "age_unknown"])
+def test_a_guardian_the_send_would_refuse_is_not_offered_the_question_and_cannot_send_it(on, gap):
+    """My Lessons shows a minor's uses to a guardian with lesson participation; the send's guardian gate also needs the
+    link's communication authority, and refuses a minor of unknown age. Ask Trainer is offered only where it would pass."""
+    c = on
+    guardian = login(c, "guardian", "parent")
+    profile, young = minor(c, guardian)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    if gap == "no_communication_authority":
+        c.db.guardian_links.update_one({"id": c.key + "-link"}, {"$set": {"authority_scopes": ["LESSON_PARTICIPATION"]}})
+    else:
+        aged(c, "unknown", profile=profile, rider=young)
+    assert state(c, purchase, "guardian") == [(None, None)]
+    refused = ask(c, lesson, purchase, role="guardian")
+    assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
+    assert questions(c) == []
+    rider = c.db.riders.find_one({"id": young}, {"_id": 0})
+    assert read_asker(c, guardian, [(rider, {"can_open": True})]) == [None]
+
+
 @pytest.mark.parametrize("status", ["minor_13_to_17", "unknown"])
 def test_a_minor_or_a_rider_of_unknown_age_never_asks_for_themselves(on, status):
     c = on
     guardian = login(c, "guardian", "parent")
     young_login = login(c, "young", "rider")
-    profile, young = minor(c, guardian, status=status, own=young_login)
-    c.db.users.update_one({"id": young_login}, {"$set": {"minor_status": status, "student_profile_id": profile}})
+    profile, young = minor(c, guardian, own=young_login)
+    c.db.users.update_one({"id": young_login}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": profile}})
     purchase, lesson = used(c, rider=young, buyer=guardian)
+    aged(c, status, profile=profile, rider=young, login=young_login)
     refused = ask(c, lesson, purchase, role="young")
     assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
     assert questions(c) == []
