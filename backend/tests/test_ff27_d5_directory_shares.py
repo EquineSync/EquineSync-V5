@@ -189,11 +189,12 @@ def test_with_the_switch_off_a_share_is_refused_and_a_stored_one_reads_the_sente
         mid = sent.json()["id"]
         from core import directory_shares
         assert await directory_shares.may_share(db, await db.users.find_one({"id": "trainer-1"}, {"_id": 0}))
+        commands = await db.message_send_commands.count_documents({})   # the share above is one
         for switches in ("directory", "directory_shares", ""):   # sharing off, or the directory itself off
             monkeypatch.setenv("PROVIDER_FEATURES", switches)
             r = await send(api, request_id="share-off-1", to_user_id="owner-1", shared_listing_id=lid)
             assert (r.status_code, r.json()) == (422, {"detail": "Sharing a directory listing isn't available."}), switches
-            assert await db.message_send_commands.count_documents({}) == 0
+            assert await db.message_send_commands.count_documents({}) == commands, switches
             assert (await staff_row(api, mid))["shared_listing"] == HIDDEN, switches
             assert not await directory_shares.may_share(db, await db.users.find_one({"id": "trainer-1"}, {"_id": 0}))
         assert len(await stored(db)) == 1
@@ -260,6 +261,7 @@ def test_an_adult_owner_shares_from_their_new_conversation_box(on):
         [row] = await stored(db)
         assert row["shared_listing_id"] == lid and row["body"] == "Could we try this vet?"
         assert (await staff_row(as_("trainer-1"), row["id"]))["shared_listing"] == shown(lid)
+        owner = as_("owner-1")   # as_ switches the harness's one acting user, so the owner reads as the owner again
         mine = await read_as(owner, "/api/messages/conversation", conversation_id=row["id"])
         assert mine["messages"][0]["shared_listing"] == shown(lid)
         # Sharing off: the owner's share is refused before a send command is made.
@@ -334,10 +336,17 @@ def test_a_sender_the_recipient_has_blocked_is_refused(on, monkeypatch):
         from core import contact_blocks
         from core.provider_messaging import NO_ELIGIBLE_RECIPIENT
         await contact_blocks.ensure_indexes(db)   # as the app's startup makes them
-        await contact_blocks.record_block(db, barn_id=BARN, blocker_user_id="owner-1", blocked_user_id="trainer-1")
-        r = await send(as_("trainer-1"), request_id="share-0006", to_user_id="owner-1", shared_listing_id=lid)
-        assert (r.status_code, r.json()["detail"]) == (422, dict(NO_ELIGIBLE_RECIPIENT)), r.text
+        # owner-2 can block trainer-1: Mercury has no trainer, and they share no agreement. (Halo's own trainer is
+        # never blockable by Halo's owner, core/contact_blocks.)
+        await contact_blocks.record_block(db, barn_id=BARN, blocker_user_id="owner-2", blocked_user_id="trainer-1")
+        r = await send(as_("trainer-1"), request_id="share-0006", to_user_id="owner-2", shared_listing_id=lid)
+        assert (r.status_code, r.json().get("detail")) == (422, dict(NO_ELIGIBLE_RECIPIENT)), r.text
         assert await stored(db) == []
+        # The block is what refused it: with blocks off, the same share is sent.
+        monkeypatch.setenv("COMMS_FEATURES", COMMS)
+        r = await send(as_("trainer-1"), request_id="share-0007", to_user_id="owner-2", shared_listing_id=lid)
+        assert r.status_code == 200, r.text
+        assert [row["shared_listing_id"] for row in await stored(db)] == [lid]
     on(scenario)
 
 
@@ -362,14 +371,21 @@ async def provider_desk(db, api):
     return vet
 
 
-async def keyed(api, request_id, **data):
-    """The provider dashboard's send: its editor command, with a request id."""
+KEYED_SEND = "/api/editor-commands/provider_message_editor/send"
+
+
+async def keyed_body(api, request_id, **data):
+    """The provider dashboard's send command, against the editor source as it reads now."""
     source = await api.get("/api/editor-sources/provider_message_editor", params={"subject_id": "provider-dashboard"})
     assert source.status_code == 200, source.text
-    return await api.post("/api/editor-commands/provider_message_editor/send", json={
-        "request_id": request_id, "base_version": source.json()["source_version"],
-        "context": {"subject_id": "provider-dashboard", "source_version": "everyday-editor:v1"},
-        "data": {**PROVIDER_WORDS, "to_user_id": "trainer-1", **data}})
+    return {"request_id": request_id, "base_version": source.json()["source_version"],
+            "context": {"subject_id": "provider-dashboard", "source_version": "everyday-editor:v1"},
+            "data": {**PROVIDER_WORDS, "to_user_id": "trainer-1", **data}}
+
+
+async def keyed(api, request_id, **data):
+    """The provider dashboard's send: its editor command, with a request id."""
+    return await api.post(KEYED_SEND, json=await keyed_body(api, request_id, **data))
 
 
 async def receipts(db, request_id):
@@ -384,9 +400,11 @@ def test_a_provider_shares_with_a_request_id_and_one_id_twice_stores_once(on):
         vet = await provider_desk(db, api)
         from core import directory_shares
         assert await directory_shares.may_share(db, vet)   # the directory offers Share to a provider with messaging
-        first = await keyed(api, "pshare-0001", shared_listing_id=lid)
+        body = await keyed_body(api, "pshare-0001", shared_listing_id=lid)
+        first = await api.post(KEYED_SEND, json=body)
         assert first.status_code == 200 and first.json()["state"] == "completed", first.text
-        again = await keyed(api, "pshare-0001", shared_listing_id=lid)
+        # A retry posts the same command again, its base version included: the source has moved on since the send.
+        again = await api.post(KEYED_SEND, json=body)
         assert again.status_code == 200 and again.json()["result"]["id"] == first.json()["result"]["id"], again.text
         [row] = await stored(db)
         assert row["provider_message"] is True and row["shared_listing_id"] == lid

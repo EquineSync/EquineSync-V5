@@ -48,6 +48,14 @@ def enabled(env=None) -> bool:
     return pd.enabled(env) and provider_features.enabled(FEATURE, env)
 
 
+def require_request_id(payload: Dict[str, Any]) -> None:
+    """The staff send (routes/operations.create_message), after ``take``: a share is sent under a request id, so a
+    retried send stores it once. A call, so the route's branches stay as test_build_next_5d_minor_parent_evidence
+    reads them."""
+    if payload.get(FIELD) and not payload.get("request_id"):
+        raise HTTPException(422, NEEDS_REQUEST_ID)
+
+
 def take(payload: Dict[str, Any]) -> None:
     """Before the send command: an empty field (absent, null or blank) leaves the payload as it was before this
     switch, so request-id fingerprints don't change. A named one is kept only while sharing is on and only if it can
