@@ -37,6 +37,9 @@ const MESSAGES = {
   request_status_needs_attention: "A request’s status needs attention.",
   age_unknown: "The member’s age status is unknown.",
   no_active_templates_in_barn: "No active templates were found for this review.",
+  // #1588: the emergency veterinary care authorization covers one horse in one ownership period.
+  form_from_an_earlier_ownership: "The horse's ownership record has changed since this form was requested. Send a new one.",
+  form_names_no_horse: "This form names no horse. Send a new one.",
 };
 
 const words = value => String(value ?? "").replaceAll("_", " ");
@@ -81,6 +84,31 @@ function Source({ source }) {
   );
 }
 
+function Horses({ horses }) {
+  const heading = useId();
+  if (!horses?.length) return null;
+  return (
+    <div className="text-sm">
+      <h4 id={heading} className="font-semibold">Horses</h4>
+      <ul aria-labelledby={heading} className="mt-1 list-disc space-y-2 pl-5">
+        {horses.map(horse => {
+          const finding = FINDINGS[horse.finding];
+          return (
+            <li key={horse.horse_id} className="break-words">
+              <div className="flex flex-wrap items-center gap-2">
+                <span>{horse.horse_name || horse.horse_id}</span>
+                {finding && <StatusPill tone={finding.tone}>{finding.label}</StatusPill>}
+              </div>
+              <p>{explain(horse.reason, horse.uncertainty_messages)}</p>
+              <Qualifications codes={horse.uncertain} messages={horse.uncertainty_messages} reason={horse.reason} />
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
 function Findings({ review }) {
   return (
     <div className="mt-4 space-y-3" aria-live="polite">
@@ -102,6 +130,7 @@ function Findings({ review }) {
             )}
             <Qualifications codes={item.uncertain} messages={item.uncertainty_messages} reason={item.reason} />
             <Term term={item.agreement_term} />
+            <Horses horses={item.horses} />
             {item.sources.length > 0 && (
               <div className="text-sm">
                 <h4 className="font-semibold">Source records</h4>

@@ -33,7 +33,7 @@ test("read as Unread, it asks for unread messages only, and lists what comes bac
   api.get.mockImplementation((path) => Promise.resolve({ data: path === "/messages" ? [message("m1")] : [] }));
   show("unread");
   expect(await screen.findByText("Subject m1")).toBeInTheDocument();
-  expect(screen.getByRole("heading", { name: "Unread messages" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Unread Messages" })).toBeInTheDocument();
   expect(listCalls()[0][1]).toEqual(expect.objectContaining({ params: { view: "unread" }, _expectedUser: "manager" }));
 });
 
@@ -78,7 +78,7 @@ test("a conversation opened from Unread goes back to Unread, and Unread is read 
   api.post.mockResolvedValue({ data: { recorded: true } });
   render(<MemoryRouter initialEntries={["/messaging/unread?conversation=m1"]}><Routes>
     <Route path="/messaging/unread" element={<Messaging view="unread" />} /></Routes></MemoryRouter>);
-  expect(await screen.findByRole("link", { name: "Back to unread messages" })).toHaveAttribute("href", "/messaging/unread");
+  expect(await screen.findByRole("link", { name: "Back to Unread Messages" })).toHaveAttribute("href", "/messaging/unread");
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages/m2/opened", { expected_version: 1 }, expect.anything()));
   await waitFor(() => expect(listCalls()).toHaveLength(2));
   await new Promise((r) => setTimeout(r, 20));
@@ -134,7 +134,7 @@ test("closing the conversation before its opens are recorded still reads Unread 
   render(<MemoryRouter initialEntries={["/messaging/unread?conversation=m1"]}><Routes>
     <Route path="/messaging/unread" element={<Messaging view="unread" />} /></Routes></MemoryRouter>);
   await waitFor(() => expect(api.post).toHaveBeenCalled());
-  fireEvent.click(screen.getByRole("link", { name: "Back to unread messages" }));
+  fireEvent.click(screen.getByRole("link", { name: "Back to Unread Messages" }));
   await waitFor(() => expect(screen.queryByTestId("message-conversation")).toBeNull());
   const before = listCalls().length;
   await act(async () => { release({ data: { recorded: true } }); });

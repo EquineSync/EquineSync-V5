@@ -236,7 +236,7 @@ function ProviderWorkspace() {
           <Card hover={false} className="mb-10" data-testid="provider-recurring-invoices-pointer" data-recurring-invoices-state={recurringInvoicesState}>
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div>
-                <h2 className="font-display text-2xl text-equine-ink">Recurring and branded invoices</h2>
+                <h2 className="font-display text-2xl text-equine-ink">Invoice Tools</h2>
                 <p className="text-sm text-equine-inkMuted mt-1" data-branded-invoices-state={brandedInvoicesState}>{recurringInvoicesState === "granted"
                   ? "Bill a client on a monthly or weekly schedule, have unpaid invoices reminded under your name, and put your business name and logo on every invoice. Managed on your Invoices page."
                   : "Recurring invoices, automatic payment reminders and branded invoices are part of the Provider plan."}</p>

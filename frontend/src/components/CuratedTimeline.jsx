@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { activeBarn, parseDate } from "../lib/api";
+import { invoiceDollars } from "../lib/invoiceFinancialProjection";
 import { useAuth } from "../context/AuthContext";
 import useCareRead from "../hooks/useCareRead";
 import {
@@ -74,7 +75,7 @@ const detailsFor = (ev) => {
   const lines = [];
   if (snap.vet_name) lines.push(`with ${snap.vet_name}`);
   if (snap.farrier_name) lines.push(`with ${snap.farrier_name}`);
-  if (snap.cost && snap.cost > 0) lines.push(`$${Number(snap.cost).toLocaleString()}`);
+  if (snap.cost && snap.cost > 0) lines.push(invoiceDollars(snap.cost));   // cents included, as on the invoice
   const followUp = fmtFollowUp(snap.follow_up_due || snap.next_visit_due);
   if (followUp) lines.push(`next due ${followUp}`);
   if (snap.notes) lines.push(snap.notes);

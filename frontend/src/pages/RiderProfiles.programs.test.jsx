@@ -118,7 +118,7 @@ test("feature-off profile and directory keep existing surfaces and issue no prog
   user = trainer; data = null;
   const view = render(routes());
   await screen.findByRole("heading", { name: "Rider r1" });
-  expect(screen.queryByRole("heading", { name: "Rider program" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Rider Program" })).toBeNull();
   view.unmount();
   api.get.mockImplementationOnce(async () => ({ data: { available: true } }));
   render(routes("/rider-profiles"));

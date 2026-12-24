@@ -1,0 +1,453 @@
+// FF-34-R004 PR 2 (item 6 on #1670): the billing person's view of an invoice payer's barn credit, inside the invoice
+// row on Billing. Shown only once GET /invoices/{id}/barn-credit answers 200 (404 with the switch off or on a trainer's
+// invoice, 403 without the barn's invoice authority). Record Overpayment and Propose Transfer also need the read's
+// can_record_overpayment / can_propose_transfer (the payment guard; the lead on #1670, 7903775290). Each test names the
+// call and the words it expects, so removing either fails it.
+import React from "react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "manager-1", barn_id: "barn-1", role: "barn_manager" } }) }));
+import { api } from "../lib/api";
+import InvoiceBarnCredit from "./InvoiceBarnCredit";
+
+const READ = "/invoices/inv-1/barn-credit";
+const CANDIDATES = "/billing/responsibility-candidates";
+const APPLY = "/invoices/inv-1/apply-barn-credit";
+const TRANSFER = "/invoices/inv-1/barn-credit-transfers";
+const OVERPAY = "/invoices/inv-1/overpayment";
+const CONSENT = "Guardian or consent setup is required before";
+
+const invoice = (remaining = 4000, overrides = {}) => ({
+  id: "inv-1", barn_id: "barn-1", status: "open", currency: "USD", owner_id: "payer-1",
+  financial_projection: {
+    version: "invoice-financial-projection-v1", invoice_id: "inv-1", issuer_kind: "facility", issuer_id: "barn-1", currency: "USD",
+    state: remaining ? "payable" : "zero_balance", collectable: Boolean(remaining), collection_hold: null,
+    issued_amount_cents: 4000, recorded_payment_cents: 4000 - remaining, recorded_credit_cents: 0, recorded_return_cents: 0,
+    recorded_refund_cents: 0, returned_payment_fee_due_cents: 0, remaining_service_amount_cents: remaining,
+    quote: remaining ? { proceeds_cents: remaining, platform_service_fee_cents: 200, buyer_price_cents: remaining + 200 } : null,
+  },
+  ...overrides,
+});
+const credit = (fields = {}) => ({ payer_user_id: "payer-1", balance_cents: 2500, entries: [], can_record_overpayment: true,
+  can_propose_transfer: true, ...fields });
+const people = [
+  { id: "payer-1", full_name: "Pat Payer", role: "horse_owner" },
+  { id: "manager-1", full_name: "Mia Manager", role: "barn_manager" },
+  { id: "rider-2", full_name: "Sam Rider", role: "rider" },
+];
+
+function serve({ read = credit(), readError, candidates = people, candidatesError } = {}) {
+  api.get.mockImplementation((url) => {
+    if (url === READ) return readError ? Promise.reject(readError) : Promise.resolve({ data: read });
+    if (url === CANDIDATES) return candidatesError ? Promise.reject(candidatesError) : Promise.resolve({ data: candidates });
+    return Promise.reject(new Error(`unexpected read ${url}`));
+  });
+}
+const status = (code, detail = "Not found") => ({ response: { status: code, data: { detail } } });
+// Let every read the panel made answer, so "shows nothing" is checked after the answer, not while it is still loading.
+const settle = () => act(async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  api.post.mockResolvedValue({ data: {} });
+});
+
+test.each([[404, "the switch is off, or a trainer's invoice"], [403, "no authority over this invoice"]])(
+  "an answer of %i (%s) shows nothing", async (code) => {
+    serve({ readError: status(code) });
+    const { container } = render(<InvoiceBarnCredit invoice={invoice()} />);
+    await waitFor(() => expect(api.get).toHaveBeenCalledWith(READ, expect.anything()));
+    await settle();
+    expect(container).toBeEmptyDOMElement();
+  });
+
+test("an invoice with no payer shows nothing: nobody holds credit for it", async () => {
+  serve({ read: { payer_user_id: null, balance_cents: 0, entries: [] } });
+  const { container } = render(<InvoiceBarnCredit invoice={invoice()} />);
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith(READ, expect.anything()));
+  await settle();
+  expect(container).toBeEmptyDOMElement();
+  expect(api.get).not.toHaveBeenCalledWith(CANDIDATES, expect.anything());   // no payer, so no recipient to choose
+});
+
+test.each([
+  ["figures that are not whole cents", credit({ balance_cents: 12.5 })],
+  ["a guard answer that is not true or false", credit({ can_propose_transfer: "yes" })],
+])("any other failure, or %s, says so and can be read again", async (_why, read) => {
+  serve({ read });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("The payer's barn credit is unavailable right now.");
+  serve();
+  await userEvent.click(screen.getByRole("button", { name: "Try Again" }));
+  expect(await screen.findByTestId("invoice-barn-credit-balance")).toHaveTextContent("The payer's credit with this barn: $25.00");
+});
+
+test("the payer's balance and its history are shown in dollars from cents, in the barn's words", async () => {
+  serve({ read: credit({ entries: [
+    { id: "e1", kind: "surplus", amount_cents: 2000, at: "2026-12-01T10:00:00Z" },
+    { id: "e2", kind: "transferred_in", amount_cents: 1000, at: "2026-12-02T10:00:00Z" },
+    { id: "e3", kind: "applied", amount_cents: 500, at: "2026-12-03T10:00:00Z" },
+    { id: "e4", kind: "something_new", amount_cents: 100, at: "2026-12-04T10:00:00Z" },
+  ] }) });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const panel = await screen.findByTestId("invoice-barn-credit");
+  expect(within(panel).getByRole("heading", { name: "Barn Credit" })).toBeInTheDocument();
+  expect(screen.getByTestId("invoice-barn-credit-balance")).toHaveTextContent("The payer's credit with this barn: $25.00");
+  expect(screen.getByTestId("invoice-barn-credit-entry-e1").textContent).toContain("Paid more than an invoice owed");
+  expect(screen.getByTestId("invoice-barn-credit-entry-e1").textContent).toContain("+$20.00");
+  expect(screen.getByTestId("invoice-barn-credit-entry-e2").textContent).toContain("Moved to the payer");
+  expect(screen.getByTestId("invoice-barn-credit-entry-e3").textContent).toContain("Applied to an invoice");
+  expect(screen.getByTestId("invoice-barn-credit-entry-e3").textContent).toContain("−$5.00");
+  expect(screen.getByTestId("invoice-barn-credit-entry-e4").textContent).toContain("Credit changed");
+});
+
+test("a history of 100 entries says only the newest 100 are shown", async () => {
+  const many = Array.from({ length: 100 }, (_, i) => ({ id: `e${i}`, kind: "surplus", amount_cents: 1, at: "2026-12-01T10:00:00Z" }));
+  serve({ read: credit({ entries: many }) });
+  const first = render(<InvoiceBarnCredit invoice={invoice()} />);
+  expect(await screen.findByTestId("invoice-barn-credit")).toHaveTextContent("Only the newest 100 entries are shown.");
+  first.unmount();
+  serve({ read: credit({ entries: many.slice(0, 99) }) });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  expect(await screen.findByTestId("invoice-barn-credit")).not.toHaveTextContent("Only the newest");
+});
+
+test("Apply Credit is offered only while the payer has credit and the invoice owes something", async () => {
+  serve({ read: credit({ balance_cents: 0, entries: [{ id: "e1", kind: "applied", amount_cents: 100, at: "2026-12-01T10:00:00Z" }] }) });
+  const first = render(<InvoiceBarnCredit invoice={invoice()} />);
+  await screen.findByTestId("invoice-barn-credit");
+  expect(screen.queryByRole("button", { name: "Apply Credit" })).not.toBeInTheDocument();
+  first.unmount();
+
+  serve();
+  const second = render(<InvoiceBarnCredit invoice={invoice(0, { status: "paid" })} />);
+  await screen.findByTestId("invoice-barn-credit");
+  expect(screen.queryByRole("button", { name: "Apply Credit" })).not.toBeInTheDocument();
+  second.unmount();
+
+  serve();
+  render(<InvoiceBarnCredit invoice={invoice(4000, { status: "overdue" })} />);
+  expect(await screen.findByRole("button", { name: "Apply Credit" })).toBeInTheDocument();
+});
+
+async function fill(form, values) {
+  for (const [label, value] of Object.entries(values)) {
+    const field = within(form).getByLabelText(label);
+    if (field.tagName === "SELECT") await userEvent.selectOptions(field, value);
+    else if (value) await userEvent.type(field, value);
+  }
+  await userEvent.click(within(form).getByRole("button", { name: "Continue" }));
+}
+
+async function openApply(amount, reason = "Use the payer's credit") {
+  await userEvent.click(await screen.findByRole("button", { name: "Apply Credit" }));
+  const form = screen.getByTestId("invoice-barn-credit-apply");
+  await fill(form, { "Amount ($)": amount, Reason: reason });
+  return form;
+}
+
+test("Apply Credit asks once more, then sends cents with its confirmation, reads the credit again and tells the page", async () => {
+  serve();
+  const onChanged = jest.fn();
+  render(<InvoiceBarnCredit invoice={invoice()} onChanged={onChanged} />);
+  const form = await openApply("12.50");
+  expect(form).toHaveTextContent("Applying $12.50 of the payer's credit lowers what this invoice owes.");
+  expect(api.post).not.toHaveBeenCalled();
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Apply" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(APPLY,
+    { request_id: expect.stringMatching(/^[A-Za-z0-9_-]{8,128}$/), amount_cents: 1250, reason: "Use the payer's credit", confirmed: true },
+    expect.anything()));
+  await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === READ)).toHaveLength(2));
+  expect(await screen.findByRole("status")).toHaveTextContent("Applied $12.50 of the payer's credit to this invoice.");
+});
+
+test.each([
+  ["abc", "Enter an amount in dollars, like 12.50."],
+  ["1.999", "Use no more than two decimal places for the amount."],
+  ["1e17", "This amount is too large to save accurately."],
+  ["0", "Enter an amount greater than zero."],
+  ["30", "The payer's credit with this barn is $25.00, less than that."],
+])("Apply Credit refuses %s before sending: %s", async (amount, words) => {
+  serve({ read: credit({ balance_cents: 2500 }) });
+  render(<InvoiceBarnCredit invoice={invoice(4000)} />);
+  const form = await openApply(amount);
+  expect(within(form).getByRole("alert")).toHaveTextContent(words);
+  expect(within(form).queryByRole("button", { name: "Confirm Apply" })).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("Apply Credit refuses more than the invoice owes, and a reason under three letters, before sending", async () => {
+  serve({ read: credit({ balance_cents: 9000 }) });
+  render(<InvoiceBarnCredit invoice={invoice(4000)} />);
+  let form = await openApply("45");
+  expect(within(form).getByRole("alert")).toHaveTextContent("This invoice owes $40.00, less than that.");
+  await userEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+  form = await openApply("5", "ok");
+  expect(within(form).getByRole("alert")).toHaveTextContent("Enter a reason of at least 3 characters.");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a refused Apply shows the server's words, and sending it again is a new request", async () => {
+  serve();
+  api.post.mockRejectedValueOnce(status(409, "This application was refused and its credit given back; ask again as a new request"));
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const form = await openApply("10");
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Apply" }));
+  expect(await within(form).findByRole("alert")).toHaveTextContent("ask again as a new request");
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Apply" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  const ids = api.post.mock.calls.map(([, body]) => body.request_id);
+  expect(ids[0]).not.toBe(ids[1]);   // that id can never succeed again
+});
+
+test.each([
+  ["no answer came back", { message: "Network Error" }],
+  ["the server failed", status(503, "Service unavailable")],
+  ["the request timed out (408)", status(408, "Request Timeout")],
+  ["the server asked to slow down (429)", status(429, "Too Many Requests")],
+  ["the invoice was busy", status(409, "This invoice is being updated; repeat the same request to finish it")],
+])("when %s, sending it again is the same request, so it is never applied twice", async (_why, failure) => {
+  serve();
+  api.post.mockRejectedValueOnce(failure);
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const form = await openApply("10");
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Apply" }));
+  expect(await within(form).findByRole("alert")).toBeInTheDocument();
+  await userEvent.click(within(form).getByRole("button", { name: "Check Again" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  const ids = api.post.mock.calls.map(([, body]) => body.request_id);
+  expect(ids[0]).toBe(ids[1]);
+});
+
+test("after an answer that may not have arrived, the panel reads the credit again and tells the page", async () => {
+  serve();
+  const onChanged = jest.fn();
+  api.post.mockRejectedValueOnce({ message: "Network Error" });
+  render(<InvoiceBarnCredit invoice={invoice()} onChanged={onChanged} />);
+  const form = await openApply("10");
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Apply" }));
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === READ)).toHaveLength(2));
+  expect(onChanged).toHaveBeenCalled();
+});
+
+// The lead on #2223 (8023789764): while an answer is uncertain, nothing may turn the request into a new one. A new id
+// could do it twice if the first was done and only its answer was lost.
+const FORMS = [
+  ["Apply Credit", () => openApply("10"), "Confirm Apply", APPLY],
+  ["Propose Transfer", () => openTransfer("7"), "Confirm Proposal", TRANSFER],
+  ["Record Overpayment", () => openOverpayment(), "Confirm Payment", OVERPAY],
+];
+const UNCERTAIN = [["no answer came back", { message: "Network Error" }], ["the server failed (500)", status(500, "Internal Server Error")]];
+test.each(FORMS.flatMap(([name, open, confirm, url]) => UNCERTAIN.map(([why, failure]) => [name, why, open, confirm, url, failure])))(
+  "%s, when %s: Back is gone, the fields are locked, and Check Again sends the same body and id",
+  async (_name, _why, open, confirm, url, failure) => {
+    serve();
+    api.post.mockRejectedValueOnce(failure);
+    render(<InvoiceBarnCredit invoice={invoice(4000)} />);
+    const form = await open();
+    await userEvent.click(within(form).getByRole("button", { name: confirm }));
+    expect(await within(form).findByRole("alert")).toBeInTheDocument();
+    expect(within(form).queryByRole("button", { name: "Back" })).not.toBeInTheDocument();
+    expect(within(form).queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    const fields = [...form.querySelectorAll("input, select")];
+    expect(fields.length).toBeGreaterThan(0);
+    fields.forEach((field) => expect(field).toBeDisabled());
+    await userEvent.type(within(form).getByLabelText(/Amount/), "1");   // a locked field takes nothing
+    await userEvent.click(within(form).getByRole("button", { name: "Check Again" }));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+    const [[firstUrl, first], [secondUrl, second]] = api.post.mock.calls;
+    expect([firstUrl, secondUrl]).toEqual([url, url]);
+    expect(second).toEqual(first);
+  });
+
+test("each step moves focus: the confirmation after Continue, the first field after Back", async () => {
+  serve();
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const form = await openApply("10");
+  expect(document.activeElement).toHaveTextContent("Applying $10.00 of the payer's credit lowers what this invoice owes.");
+  await userEvent.click(within(form).getByRole("button", { name: "Back" }));
+  expect(document.activeElement).toBe(within(form).getByLabelText("Amount ($)"));
+});
+
+test("Propose Transfer lists the barn's adults, never the invoice's payer or the person signed in", async () => {
+  serve();
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Propose Transfer" }));
+  const form = screen.getByTestId("invoice-barn-credit-transfer");
+  const options = within(within(form).getByLabelText("Move to")).getAllByRole("option").map((o) => o.textContent);
+  expect(options).toEqual(["Choose a person", "Sam Rider"]);
+});
+
+test.each([
+  ["the candidates read is refused", { candidatesError: status(403) }],
+  ["nobody but the payer and the person signed in", { candidates: people.slice(0, 2) }],
+  ["the payer holds no credit", { read: credit({ balance_cents: 0, entries: [{ id: "e1", kind: "applied", amount_cents: 1, at: "2026-12-01T10:00:00Z" }] }) }],
+  ["the read gave no guard answer for it", { read: (({ can_propose_transfer, ...rest }) => rest)(credit()) }],
+])("Propose Transfer is not offered when %s", async (_why, served) => {
+  serve(served);
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  await screen.findByTestId("invoice-barn-credit");
+  await settle();
+  expect(screen.queryByRole("button", { name: "Propose Transfer" })).not.toBeInTheDocument();
+  expect(screen.getByTestId("invoice-barn-credit")).not.toHaveTextContent(CONSENT);
+});
+
+test.each([
+  ["the payer holds no credit", credit({ balance_cents: 0 })],
+  ["the guard refuses a transfer", credit({ can_propose_transfer: false })],
+  ["the read gave no guard answer for it", (({ can_propose_transfer, ...rest }) => rest)(credit())],
+])("the recipients aren't read when no transfer could be offered: %s", async (_why, read) => {
+  serve({ read });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  await screen.findByTestId("invoice-barn-credit");
+  await settle();
+  expect(api.get).not.toHaveBeenCalledWith(CANDIDATES, expect.anything());
+});
+
+async function openTransfer(amount, person = "Sam Rider", reason = "Split the lesson credit") {
+  await userEvent.click(await screen.findByRole("button", { name: "Propose Transfer" }));
+  const form = screen.getByTestId("invoice-barn-credit-transfer");
+  await fill(form, { ...(person ? { "Move to": person } : {}), "Amount ($)": amount, Reason: reason });
+  return form;
+}
+
+test("Propose Transfer asks once more, says nothing moves until the payer accepts, then sends it", async () => {
+  serve();
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const form = await openTransfer("7");
+  expect(form).toHaveTextContent("This asks the payer to move $7.00 of their credit to Sam Rider. Nothing moves unless the payer accepts.");
+  expect(api.post).not.toHaveBeenCalled();
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Proposal" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(TRANSFER,
+    { request_id: expect.stringMatching(/^[A-Za-z0-9_-]{8,128}$/), recipient_user_id: "rider-2", amount_cents: 700,
+      reason: "Split the lesson credit", confirmed: true },
+    expect.anything()));
+  expect(await screen.findByRole("status")).toHaveTextContent("Sent to the payer to answer. Nothing moves unless they accept.");
+});
+
+test("Propose Transfer needs a person and no more than the payer's credit before it sends", async () => {
+  serve();
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  let form = await openTransfer("7", null);
+  expect(within(form).getByRole("alert")).toHaveTextContent("Choose who would receive the credit.");
+  await userEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+  form = await openTransfer("26");
+  expect(within(form).getByRole("alert")).toHaveTextContent("The payer's credit with this barn is $25.00, less than that.");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a recipient the server finds ineligible (422) is refused in the server's own words", async () => {
+  serve();
+  api.post.mockRejectedValueOnce(status(422, "Credit can move only to another adult with an account at this barn"));
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const form = await openTransfer("7");
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Proposal" }));
+  expect(await within(form).findByRole("alert")).toHaveTextContent("Credit can move only to another adult with an account at this barn");
+});
+
+async function openOverpayment(values = {}) {
+  await userEvent.click(await screen.findByRole("button", { name: "Record Overpayment" }));
+  const form = screen.getByTestId("invoice-barn-credit-overpayment");
+  await fill(form, { "Amount received ($)": "55", "How it was received": "Check", "Date received": "2026-12-20",
+    Reason: "Paid by check above the bill", "Supporting record": "Check 1042", ...values });
+  return form;
+}
+
+test("Record Overpayment says what settles the invoice and what becomes credit, then sends it once confirmed", async () => {
+  serve();
+  api.post.mockResolvedValueOnce({ data: { state: "completed", credit: { id: "c1", kind: "surplus", amount_cents: 1500 } } });
+  const onChanged = jest.fn();
+  render(<InvoiceBarnCredit invoice={invoice(4000)} onChanged={onChanged} />);
+  const form = await openOverpayment();
+  expect(form).toHaveTextContent("Recording $55.00 received: $40.00 pays this invoice as it stands now, and $15.00 becomes the payer's credit with this barn.");
+  expect(api.post).not.toHaveBeenCalled();
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Payment" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(OVERPAY,
+    { request_id: expect.stringMatching(/^[A-Za-z0-9_-]{8,128}$/), amount_received_cents: 5500, payment_method: "check",
+      received_date: "2026-12-20", reason: "Paid by check above the bill", evidence_reference: "Check 1042", confirmed: true },
+    expect.anything()));
+  await waitFor(() => expect(onChanged).toHaveBeenCalled());
+  expect(await screen.findByRole("status")).toHaveTextContent("Recorded $55.00 received. $15.00 is now the payer's credit with this barn.");
+});
+
+test("the credit Record Overpayment reports is the server's, which counts what the invoice owed when it arrived", async () => {
+  serve();
+  api.post.mockResolvedValueOnce({ data: { state: "completed", credit: { id: "c1", kind: "surplus", amount_cents: 2500 } } });
+  render(<InvoiceBarnCredit invoice={invoice(4000)} />);
+  const form = await openOverpayment();
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Payment" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Recorded $55.00 received. $25.00 is now the payer's credit with this barn.");
+});
+
+test("an overpayment whose answer may not have arrived stays open to finish, even once the invoice reads as paid", async () => {
+  serve();
+  api.post.mockRejectedValueOnce({ message: "Network Error" });
+  const { rerender } = render(<InvoiceBarnCredit invoice={invoice(4000)} />);
+  const form = await openOverpayment();
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Payment" }));
+  expect(await within(form).findByRole("alert")).toHaveTextContent("The payment could not be recorded. Try again; the same request is never recorded twice.");
+  rerender(<InvoiceBarnCredit invoice={invoice(0, { status: "paid" })} />);   // the payment was written; the credit was not
+  await settle();
+  const still = screen.getByTestId("invoice-barn-credit-overpayment");
+  await userEvent.click(within(still).getByRole("button", { name: "Check Again" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  const ids = api.post.mock.calls.map(([, body]) => body.request_id);
+  expect(ids[0]).toBe(ids[1]);
+});
+
+test.each([
+  ["no more than the invoice owes", { "Amount received ($)": "40" }, "That is not more than this invoice owes ($40.00). Record it as a payment instead."],
+  ["no way it was received", { "How it was received": "Choose how it was received" }, "Choose how the money was received."],
+  ["no date received", { "Date received": "" }, "Enter the date the money was received."],
+  ["a short supporting record", { "Supporting record": "ab" }, "Enter the supporting record, at least 3 characters."],
+])("Record Overpayment refuses %s before sending", async (_why, values, words) => {
+  serve();
+  render(<InvoiceBarnCredit invoice={invoice(4000)} />);
+  const form = await openOverpayment(values);
+  expect(within(form).getByRole("alert")).toHaveTextContent(words);
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("Record Overpayment is offered only while the invoice owes something and the read's guard answer is true", async () => {
+  serve({ read: credit({ balance_cents: 0 }) });
+  const first = render(<InvoiceBarnCredit invoice={invoice(4000)} />);
+  expect(await screen.findByRole("button", { name: "Record Overpayment" })).toBeInTheDocument();   // no credit needed
+  first.unmount();
+  serve();
+  const second = render(<InvoiceBarnCredit invoice={invoice(0, { status: "paid" })} />);
+  await screen.findByTestId("invoice-barn-credit");
+  expect(screen.queryByRole("button", { name: "Record Overpayment" })).not.toBeInTheDocument();
+  second.unmount();
+  serve({ read: (({ can_record_overpayment, ...rest }) => rest)(credit()) });
+  render(<InvoiceBarnCredit invoice={invoice(4000)} />);
+  await screen.findByTestId("invoice-barn-credit");
+  expect(screen.queryByRole("button", { name: "Record Overpayment" })).not.toBeInTheDocument();
+  expect(screen.getByTestId("invoice-barn-credit")).not.toHaveTextContent(CONSENT);
+});
+
+test.each([
+  [{ can_record_overpayment: false, can_propose_transfer: false }, "Guardian or consent setup is required before an overpayment can be recorded or a transfer proposed on this invoice.", ["Record Overpayment", "Propose Transfer"]],
+  [{ can_record_overpayment: false }, "Guardian or consent setup is required before an overpayment can be recorded on this invoice.", ["Record Overpayment"]],
+  [{ can_propose_transfer: false }, "Guardian or consent setup is required before a transfer can be proposed on this invoice.", ["Propose Transfer"]],
+])("where the guard refuses (%j), the control is missing and one line says why", async (flags, words, missing) => {
+  serve({ read: credit(flags) });
+  render(<InvoiceBarnCredit invoice={invoice(4000)} />);
+  const panel = await screen.findByTestId("invoice-barn-credit");
+  await settle();
+  expect(within(panel).getByTestId("invoice-barn-credit-consent")).toHaveTextContent(words);
+  for (const name of missing) expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Apply Credit" })).toBeInTheDocument();   // Apply has no payment guard
+});
+
+test("the guard's own refusal after the panel opened shows in its words", async () => {
+  serve();
+  api.post.mockRejectedValueOnce(status(403, { code: "guardian_minor_workflow_blocked",
+    message: "Guardian or consent setup is required before this action can be completed." }));
+  render(<InvoiceBarnCredit invoice={invoice(4000)} />);
+  const form = await openOverpayment();
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Payment" }));
+  expect(await within(form).findByRole("alert")).toHaveTextContent("Guardian or consent setup is required before this action can be completed.");
+});

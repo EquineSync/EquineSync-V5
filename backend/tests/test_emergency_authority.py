@@ -135,7 +135,7 @@ def test_existing_sold_horse_is_sanitized_for_generic_reads_and_editor_reviews()
              "emergency_vet_authorization": {**BODY, "updated_at": "2001-01-01T00:00:00Z", "notes": "Seller only"}}
     assert for_horse_response(horse)["emergency_vet_authorization"] is None
     review = care_editor_review.project({"horse": horse}, {"adapter": "care_editor_emergency"})
-    assert all(item["label"] != "Emergency veterinary authorization" for item in review)
+    assert all(item["label"] != "Authorization Record" for item in review)
 
 
 @pytest.mark.parametrize("change", ["sale", "barn-move"])
@@ -553,10 +553,12 @@ def test_the_owner_chooses_which_clause_applies_and_staff_read_it(client, world,
     assert _read(client, world, world["mgr"])["clause_applies"] == "barn"               # staff, on the incident
     assert _set_with(client, world, clause_applies="trainer").status_code == 200
     assert _read(client, world)["clause_applies"] == "trainer"
-    assert _set_with(client, world, clause_applies=None).status_code == 200
+    assert _set_with(client, world, clause_applies=None).status_code == 200            # null keeps it (8021765743)
+    assert _read(client, world)["clause_applies"] == "trainer"
+    assert _set_with(client, world, clause_applies="").status_code == 200              # an empty value clears it
     assert _read(client, world)["clause_applies"] is None
     rows = list(world["db"].audit_log.find({"action": "horse.emergency_authorization_set"}, {"_id": 0, "metadata": 1}))
-    assert sorted(str(r["metadata"]["clause_applies"]) for r in rows) == ["None", "barn", "trainer"]   # each save logs it
+    assert sorted(str(r["metadata"]["clause_applies"]) for r in rows) == ["None", "barn", "trainer", "trainer"]   # each save logs it
 
 
 @pytest.mark.parametrize("choice", ["both", "Barn", 1, True, ["barn"]], ids=["both", "capitalised", "number", "bool", "list"])
@@ -571,3 +573,104 @@ def test_a_sale_ends_the_choice_with_the_rest_of_the_instruction(client, world, 
     _sold(world, "2099-01-01T00:00:00+00:00")
     read = _read(client, world)
     assert read["state"] == "lapsed" and read["clause_choice_offered"] is True and "clause_applies" not in read
+
+
+# The lead on #1588 (8021765743): an owner's Update from an older copy of the app sends no clause_applies, and the route
+# replaces the whole record, so the stored choice was cleared and the trainer's clause then applied unseen. A save that
+# leaves the choice out, or sends null, now keeps the current owner's stored choice; an empty value clears it; an earlier
+# owner's never carries. Both save paths: the record's PUT and the card's care editor command.
+
+def _stored(world):
+    return world["db"].horses.find_one({"id": world["hid"]})["emergency_vet_authorization"]
+
+
+def _command(client, world, data, request_id):
+    """A save as the card makes it: through the care editor's command, whose checks run before it is claimed."""
+    from core import recovery_care_editors
+    source = client.get("/api/editor-sources/care_editor_emergency", headers=world["owner"], params={"subject_id": world["hid"]})
+    assert source.status_code == 200, source.text
+    return client.post("/api/editor-commands/care_editor_emergency/save", headers=world["owner"], json={
+        "request_id": request_id, "base_version": source.json()["source_version"], "data": data,
+        "context": {"subject_id": world["hid"], "record_id": None, "source_version": recovery_care_editors.SOURCE_VERSION}})
+
+
+def _save(path, client, world, request_id, **extra):
+    if path == "put":
+        return client.put(_url(world), json={**BODY, **extra}, headers=world["owner"])
+    return _command(client, world, {**BODY, **extra}, request_id)
+
+
+PATHS = ["put", "command"]
+
+
+@pytest.mark.parametrize("path", PATHS)
+@pytest.mark.parametrize("sent", ["absent", "null"])
+def test_a_save_that_leaves_the_choice_out_keeps_the_stored_one(client, world, clause_on, path, sent):
+    assert _set_with(client, world, clause_applies="barn").status_code == 200
+    extra = {} if sent == "absent" else {"clause_applies": None}
+    saved = _save(path, client, world, f"choice-{path}-{sent}", max_amount=900, **extra)
+    assert saved.status_code == 200, saved.text
+    assert (_stored(world)["max_amount"], _stored(world)["clause_applies"]) == (900, "barn")
+    assert _read(client, world)["clause_applies"] == "barn"
+    assert _read(client, world, world["mgr"])["clause_applies"] == "barn"              # staff read the owner's choice
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_an_empty_choice_clears_the_stored_one(client, world, clause_on, path):
+    assert _set_with(client, world, clause_applies="barn").status_code == 200
+    saved = _save(path, client, world, f"choice-{path}-empty", clause_applies="")
+    assert saved.status_code == 200, saved.text
+    assert _stored(world)["clause_applies"] is None
+    assert _read(client, world)["clause_applies"] is None                               # the trainer's applies
+
+
+@pytest.mark.parametrize("path", PATHS)
+def test_an_earlier_owners_choice_never_carries(client, world, clause_on, path):
+    assert _set_with(client, world, clause_applies="barn").status_code == 200
+    _sold(world, "2099-01-01T00:00:00+00:00")
+    saved = _save(path, client, world, f"choice-{path}-sold")                          # the new period's first save
+    assert saved.status_code == 200, saved.text
+    assert _stored(world)["clause_applies"] is None
+    assert _read(client, world)["clause_applies"] is None
+
+
+def test_a_first_save_with_no_choice_records_none_chosen(client, world, clause_on):
+    """Nothing stored and nothing sent: the record says none was chosen (the trainer's applies), and the save's audit row
+    names it, as every save's does while the choice is offered."""
+    assert client.put(_url(world), json=BODY, headers=world["owner"]).status_code == 200
+    assert "clause_applies" in _stored(world) and _stored(world)["clause_applies"] is None
+    [row] = list(world["db"].audit_log.find({"action": "horse.emergency_authorization_set"}, {"_id": 0, "metadata": 1}))
+    assert "clause_applies" in row["metadata"] and row["metadata"]["clause_applies"] is None
+
+
+def test_with_the_clause_switch_off_a_save_keeps_the_stored_choice(client, world, clause_on, monkeypatch):
+    """As with the procedure items: off, a save reads no choice from its body, and the stored one stays as it is."""
+    from core import emergency_care_clause_records as records
+    assert _set_with(client, world, clause_applies="barn").status_code == 200
+    monkeypatch.delenv(records.SWITCH_ENV)
+    assert _set_with(client, world, clause_applies="trainer").status_code == 200
+    assert _stored(world)["clause_applies"] == "barn"
+    monkeypatch.setenv(records.SWITCH_ENV, "1")
+    assert _read(client, world)["clause_applies"] == "barn"
+
+
+# #1588: the record's name is "Authorization Record" wherever the app names it.
+
+def test_the_owner_only_refusal_names_the_authorization_record(client, world):
+    put = client.put(_url(world), json=BODY, headers=world["mgr"])
+    assert put.status_code == 403, put.text
+    assert put.json()["detail"] == "Only the horse's owner sets the Authorization Record"
+
+
+def test_the_care_editor_review_lists_a_current_record_as_the_authorization_record():
+    from core import care_editor_review
+    horse = {"id": "h", "owner_id": "owner",
+             "emergency_vet_authorization": {**BODY, "updated_at": "2026-12-01T00:00:00Z"}}
+    labels = [item["label"] for item in care_editor_review.project({"horse": horse}, {"adapter": "care_editor_emergency"})]
+    assert "Authorization Record" in labels
+    assert "Emergency veterinary authorization" not in labels
+
+
+def test_the_capability_matrix_names_the_authorization_record():
+    from core import care_capability_matrix as matrix
+    assert matrix.action("emergency_authorization").label == "Save the owner's Authorization Record"

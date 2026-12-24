@@ -76,7 +76,11 @@ DECIDED_BY_GUARDIANS, DECIDED_BY_SIGNER = "guardians", "signer"
 CARRIED = ("barn_id", "template_id", "document_type", "display_name", "workflow_kind", "provider", "subject_user_id",
            "subject_student_profile_id", "minor_status", "signer_roles", "required_signer_user_ids",
            "required_signer_count", "launch_behavior", "guardian_guard_workflow", "guardian_guard_scope_reference",
-           "guardian_guard_policy_version")
+           "guardian_guard_policy_version",
+           # #1588: the emergency vet authorization's horse, and the period its form was requested in (never the
+           # horse's period now), so the signed amendment counts for that horse until its owners change
+           # (core/emergency_vet_form).
+           "authorization_horse_id", "owner_period")
 
 _indexed: set = set()
 
@@ -334,7 +338,12 @@ async def _guardian_of(db, request: Dict[str, Any], user_id: str) -> bool:
     from core import guardian_envelopes as fanout
     if not user_id:
         return False
-    student, _status = await _student_today(db, request)
+    try:
+        student, _status = await _student_today(db, request)
+    except (PyMongoError, HTTPException):
+        # Read again here, and as the rest of this check, failing closed: told nothing, never a 500 or another 404
+        # (CodeRabbit 4971749745 on #2095).
+        return False
     if not student:
         named = {str(u) for u in request.get("required_signer_user_ids") or []}
         return user_id in named - {str(request.get("subject_user_id") or "")}
@@ -453,22 +462,32 @@ async def record_for(db, request: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return await db[COLLECTION].find_one({"barn_id": request["barn_id"], "subject_id": request["id"]}, {"_id": 0})
 
 
-def _baseline(request: Dict[str, Any], signed: Dict[str, Any], acceptors: List[str]) -> Dict[str, Any]:
-    """The signed agreement as version 1. A minor's was agreed by the guardian whose signature counted, on the day their
-    copy completed (guardian_consent.completed_at; the lead's point 2): settle never writes a time on the request."""
+def _signed_by(request: Dict[str, Any]) -> Dict[str, Any]:
+    """Who signed the agreement and when, and the day it took effect, as version 1 records them. A minor's was agreed
+    by the guardian whose signature counted, on the day their copy completed (guardian_consent.completed_at; the lead's
+    point 2): settle never writes a time on the request. A minor's also records which copy that was (counted_copy)."""
     consent = _consent(request) if by_guardians(request) else {}
     if consent:
         when = str(consent.get("completed_at") or _now())
     else:
         when = str(request.get("provider_event_at") or request.get("updated_at") or request.get("created_at") or _now())
     day = _utc_day(when) or _now()[:10]   # the UTC day, as the cover and settle read it (CodeRabbit on #2095)
+    return {"decided_by": str(consent.get("guardian_user_id") or "") if consent else request["subject_user_id"],
+            "decided_at": when, "effective_from": day, **({"counted_copy": consent["row_id"]} if consent else {})}
+
+
+def _baseline(request: Dict[str, Any], signed: Dict[str, Any], acceptors: List[str]) -> Dict[str, Any]:
+    """The signed agreement as version 1 (see _signed_by)."""
+    by = _signed_by(request)
     record = al.agreed_baseline(
         SUBJECT, subject_id=request["id"], offeror_id=barn_side(request["barn_id"]),
-        acceptor_ids=acceptors, effective_from=day,
-        agreed_by=str(consent.get("guardian_user_id") or "") if consent else request["subject_user_id"],
-        agreed_at=when, terms={"before_text_version_id": signed["version_id"], "before_text_sha256": signed["sha256"],
-                               "text_version_id": signed["version_id"], "text_version": signed["version"],
-                               "text_sha256": signed["sha256"], "effects": "As signed."})
+        acceptor_ids=acceptors, effective_from=by["effective_from"], agreed_by=by["decided_by"],
+        agreed_at=by["decided_at"],
+        terms={"before_text_version_id": signed["version_id"], "before_text_sha256": signed["sha256"],
+               "text_version_id": signed["version_id"], "text_version": signed["version"],
+               "text_sha256": signed["sha256"], "effects": "As signed."})
+    if by.get("counted_copy"):
+        record["versions"][0]["counted_copy"] = by["counted_copy"]
     return {**record, "barn_id": request["barn_id"], "template_id": request.get("template_id")}
 
 
@@ -498,8 +517,31 @@ async def _settle(db, request: Dict[str, Any], record: Dict[str, Any]):
       date and the day it was signed (UTC), so an amendment never takes effect before its signature (lead, #1701
       comment 7708779271). A signature with no recorded time counts from the day it is seen, never earlier.
 
+    A minor's signed agreement (version 1) follows the copy that counts: settle moves the consent to an earlier
+    completion heard later (guardian_envelopes.settle), so the guardian and day it was first recorded with may not be the
+    ones that count (CodeRabbit 4971749756 on #2095). Only who signed, when and its day are written again, with the
+    hash that covers that day: every copy carried the same text, and no other version is touched.
+
     Returns the record, and whether any approval still waits to be signed."""
     changes, waiting = {}, False
+    signed_copy = _consent(request).get("row_id") if by_guardians(request) else None
+    first = next((v for v in record.get("versions") or [] if v.get("number") == 1), None)
+    if signed_copy and first and first.get("counted_copy") != signed_copy:
+        # The caller read the request before the record, so a newer read may have written version 1 from a consent
+        # newer than this one: the request is read again, after the record, and version 1 follows the consent it holds
+        # now, never an older one (CodeRabbit's architecture finding 3 on #2117). A record saved since this one was
+        # read is refused by its revision.
+        current = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+            {"id": request["id"], "barn_id": request["barn_id"]}, {"_id": 0}) or request
+        signed_copy = _consent(current).get("row_id") if by_guardians(current) else None
+        if signed_copy and first.get("counted_copy") != signed_copy:
+            by = _signed_by(current)
+            if not _utc_day(_consent(current).get("completed_at")):
+                # No completion time for the copy that counts: version 1 keeps its own day and time, never the time
+                # it is read (the lead on #2117, 7882430142, change 5).
+                by = {**by, "decided_at": first.get("decided_at"), "effective_from": first.get("effective_from")}
+            # Its hash covers its day, so it is made again for the day it has now (CodeRabbit 4986753177 on #2117).
+            changes[1] = {**by, "terms_hash": al.terms_hash({**first, **by})}
     for version in record.get("versions") or []:
         if version.get("status") != al.ACCEPTED or version.get("number", 1) <= 1:
             continue
@@ -626,6 +668,8 @@ COPY_OUT = ("A guardian's copy of this draft has been sent for signature, or a s
 GUARDIAN_DRAFT_BUSY = ("This draft is being sent or voided just now, so it isn't voided here. Try again in a few "
                       "minutes.")
 DRAFT_ENDED = "This draft has ended already. Reload it to see where it stands."
+SIGNATURE_BEING_CHECKED = ("A guardian has signed this draft, and the signature is still being checked, so it isn't "
+                           "voided here. Try again shortly.")
 
 
 async def _void_guardian_draft(db, request: Dict[str, Any], record: Dict[str, Any], scope: Dict[str, Any],
@@ -647,28 +691,47 @@ async def _void_guardian_draft(db, request: Dict[str, Any], record: Dict[str, An
     requests = db[DOCUMENT_REQUESTS_COLLECTION]
     clock = datetime.now(timezone.utc)
     claim_id = uuid.uuid4().hex
+    # A draft that reads "completed" because a guardian signed, but whose copies all ended with none counted (a signed
+    # copy that failed its check: guardian_attention, no consent), has ended at DocuSign only. It is still staff's to
+    # end, as the copies_ended branch below does; refused here, the change could never be proposed again
+    # (CodeRabbit 4971749768 on #2095).
+    uncounted = {"local_status": "completed", "guardian_attention": {"$exists": True},
+                 fanout.CONSENT_FIELD: {"$exists": False}}
     took = await requests.update_one(
-        {**scope, "local_status": {"$nin": list(FINAL_HERE)},
-         "$and": [{"$or": [{VOID_CLAIM: {"$exists": False}},
+        {**scope,
+         "$and": [{"$or": [{"local_status": {"$nin": list(FINAL_HERE)}}, uncounted]},
+                  {"$or": [{VOID_CLAIM: {"$exists": False}},
                            {f"{VOID_CLAIM}.at": {"$lt": (clock - timedelta(seconds=VOID_CLAIM_SECONDS)).isoformat()}}]},
                   {"$or": [{fanout.SEND_CLAIM: {"$exists": False}},
                            {f"{fanout.SEND_CLAIM}.at": {"$lt": (clock - envelopes.CLAIM_STALE_AFTER).isoformat()}}]}]},
         {"$set": {VOID_CLAIM: {"id": claim_id, "at": clock.isoformat(), "by_user_id": user.get("id")}}})
     if took.matched_count != 1:
-        now_row = await requests.find_one(scope, {"_id": 0, "local_status": 1}) or {}
-        raise HTTPException(409, DRAFT_ENDED if now_row.get("local_status") in FINAL_HERE else GUARDIAN_DRAFT_BUSY)
+        ended = await requests.find_one({**scope, "local_status": {"$in": list(FINAL_HERE)}, "$nor": [uncounted]},
+                                        {"_id": 1})
+        raise HTTPException(409, DRAFT_ENDED if ended else GUARDIAN_DRAFT_BUSY)
     mine = {**scope, f"{VOID_CLAIM}.id": claim_id}
+    committed = False
     try:
         draft = await requests.find_one(mine, {"_id": 0, "guardian_attention": 1, fanout.CONSENT_FIELD: 1}) or {}
         copies = await requests.find(
             {fanout.PARENT_FIELD: scope["id"], "barn_id": scope["barn_id"]},
             {"_id": 0, "local_status": 1, "provider_envelope_id": 1, "docusign_send.uncertain": 1}).to_list(None)
-        if draft.get("guardian_attention") and not draft.get(fanout.CONSENT_FIELD) and copies \
-                and all(c.get("local_status") in fanout.TERMINAL for c in copies):
-            ended = await requests.update_one(
-                {**mine, "guardian_attention": {"$exists": True}, fanout.CONSENT_FIELD: {"$exists": False}}, voiding)
+        # A copy signed with no consent recorded and nothing for staff is a signature still being settled: one the
+        # reports couldn't be read for yet (it waits, "unread"), or one between DocuSign's "completed" and the
+        # consent's write. Voided now, the consent's write would skip the voided draft, and a signature that would
+        # have counted is lost, so the void waits for it (the lead on #2117 at ecd49964, point 1).
+        if not draft.get(fanout.CONSENT_FIELD) and not draft.get("guardian_attention") and any(
+                c.get("local_status") == "completed" for c in copies):
+            raise HTTPException(409, SIGNATURE_BEING_CHECKED)
+        # Also a draft none of whose copies is out, of which one went (a withheld guardian's, voided as such, beside a
+        # copy that never went or none): nothing can complete it, so staff end it here (the independent review of
+        # round 7 on #2117, finding 1).
+        if not draft.get(fanout.CONSENT_FIELD) and copies and not fanout.copies_out(copies) and (
+                draft.get("guardian_attention") or any(c.get("provider_envelope_id") for c in copies)):
+            ended = await requests.update_one({**mine, fanout.CONSENT_FIELD: {"$exists": False}}, voiding)
             if ended.matched_count != 1:
                 raise HTTPException(409, "This draft changed while it was being ended. Reload it.")
+            committed = True
             return await _settle_after_void(db, request, record), "copies_ended"
         if any(c.get("provider_envelope_id") or (c.get("docusign_send") or {}).get("uncertain") for c in copies):
             raise HTTPException(409, COPY_OUT)
@@ -679,10 +742,19 @@ async def _void_guardian_draft(db, request: Dict[str, Any], record: Dict[str, An
         if voided.matched_count != 1:
             raise HTTPException(409, "This amendment's draft has been sent for signature, or a send of it may have "
                                      "reached DocuSign, so it isn't voided here. It ends through its copies.")
+        committed = True
         return await _settle_after_void(db, request, record), "not_sent"
     finally:
-        # Ended, the void's write let the claim go with it; refused or failed, it is let go here.
-        await requests.update_one(mine, {"$unset": {VOID_CLAIM: ""}})
+        # Ended, the void's write let the claim go with it, so nothing is written again (CodeRabbit 4971749775 on
+        # #2095: a failure of that write replaced a committed void's answer, and its audit entry was never written).
+        # Refused or failed, it is let go here, and a failure to is logged, never the answer: the claim is taken over
+        # after VOID_CLAIM_SECONDS.
+        if not committed:
+            try:
+                await requests.update_one(mine, {"$unset": {VOID_CLAIM: ""}})
+            except PyMongoError as error:
+                logger.warning("agreement amendment of %s: the void's claim on its draft wasn't let go (%s); it is "
+                               "taken over once stale", request["id"], type(error).__name__)
 
 
 async def _void_sent_draft(db, request: Dict[str, Any], record: Dict[str, Any], scope: Dict[str, Any], envelope: str,
@@ -846,16 +918,31 @@ async def tell_signer(db, *, request: Dict[str, Any], number: int) -> bool:
                    "agreement.") if by_guardians(request) else \
             ("Read what changes in My Documents, then approve or decline it there. Nothing changes until you sign the "
              "updated agreement.")
-        for user_id in whom:
-            notice_id = _notice_id(request, number, user_id)
-            written = await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
-                "id": notice_id, "user_id": user_id, "event_id": request["id"],
-                "event_type": NOTICE_EVENT, "category": "account", "title": title[:200], "summary": summary,
-                "link": f"/owner-documents?document={quote(str(request['id']), safe='')}",
-                "barn_id": request["barn_id"],
-                "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}},
-                upsert=True)
-            told = told and in_app_notices.outcome(written) is None
+        # Never to a guardian withheld from notices about this student, a routed copy included: a decider who is a
+        # minor has notices routed to their own guardians, read for that minor's profile only. The same rule as
+        # guardian_envelopes._notify, failing closed: when who is withheld can't be read, nobody is told (the lead on
+        # #2117, 7882430142, change 4).
+        from core import safeguarding
+        try:
+            withheld = {str(g) for g in await safeguarding.guardian_notice_exceptions(
+                db, request.get("subject_student_profile_id")) if g}
+        except PyMongoError as error:
+            logger.warning("agreement amendment: who is withheld from notices about request %s wasn't read (%s), so "
+                           "nobody is told of change %s", request.get("id"), type(error).__name__, number)
+            return False
+        with in_app_notices.excluding_guardians(withheld):
+            for user_id in whom:
+                if str(user_id) in withheld:
+                    continue
+                notice_id = _notice_id(request, number, user_id)
+                written = await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
+                    "id": notice_id, "user_id": user_id, "event_id": request["id"],
+                    "event_type": NOTICE_EVENT, "category": "account", "title": title[:200], "summary": summary,
+                    "link": f"/owner-documents?document={quote(str(request['id']), safe='')}",
+                    "barn_id": request["barn_id"],
+                    "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}},
+                    upsert=True)
+                told = told and in_app_notices.outcome(written) is None
     except Exception as failure:  # noqa: BLE001 - the proposal stands; the staff read says the signer wasn't told
         logger.warning("agreement amendment: the notice for request %s change %s wasn't written (%s)",
                        request.get("id"), number, type(failure).__name__)
@@ -1077,22 +1164,38 @@ async def waiting_for(db, *, user: Dict[str, Any], requests: List[Dict[str, Any]
 GUARDIAN_WAITING_MAX = 100   # as many as My Documents lists of its own
 
 
-async def guardian_waiting_requests(db, *, user: Dict[str, Any], barn_id: str,
-                                    listed_ids: List[str]) -> List[Dict[str, Any]]:
+async def guardian_waiting_requests(db, *, user: Dict[str, Any], barn_id: str, listed_ids: List[str],
+                                    document: Optional[str] = None) -> List[Dict[str, Any]]:
     """For My Documents: this barn's minor's agreements with a change waiting for this person as one of its deciding
     guardians now, which their list doesn't hold already, since the request doesn't name them (a guardian only linked to
-    the student; Q1 on #1701). Listed only while the change waits for them: the notice's link then opens it."""
+    the student; Q1 on #1701). Listed only while the change waits for them: the notice's link then opens it.
+
+    ``document``, the one a notice's link names (?document=), is read first, with the same checks, so the cap never
+    leaves it out (CodeRabbit 4971749790 on #2095)."""
     if not user.get("id"):
         return []
-    out = []
+    out, skip = [], [i for i in listed_ids if i]
+
+    async def waits_for_them(record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        request = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
+            {"id": record["subject_id"], "barn_id": barn_id, "guardian_envelope_of": {"$exists": False}}, {"_id": 0})
+        return request if request and by_guardians(request) and await _decides(db, request, record, user) else None
+    if document and document not in skip:
+        named = await db[COLLECTION].find_one({"barn_id": barn_id, "versions.status": al.PROPOSED,
+                                               "subject_id": document}, {"_id": 0})
+        request = await waits_for_them(named) if named else None
+        if request:
+            out.append(request)
+        skip.append(document)
+    if len(out) >= GUARDIAN_WAITING_MAX:
+        return out
     pending = db[COLLECTION].find({"barn_id": barn_id, "versions.status": al.PROPOSED,
-                                   "subject_id": {"$nin": [i for i in listed_ids if i]}}, {"_id": 0})
+                                   "subject_id": {"$nin": skip}}, {"_id": 0})
     # The cap counts what is found for this person, never the records read: other proposals waiting in the barn
     # (an adult's, another student's) never hide theirs (CodeRabbit on #2095).
     async for record in pending:
-        request = await db[DOCUMENT_REQUESTS_COLLECTION].find_one(
-            {"id": record["subject_id"], "barn_id": barn_id, "guardian_envelope_of": {"$exists": False}}, {"_id": 0})
-        if request and by_guardians(request) and await _decides(db, request, record, user):
+        request = await waits_for_them(record)
+        if request:
             out.append(request)
             if len(out) >= GUARDIAN_WAITING_MAX:
                 break

@@ -30,7 +30,8 @@ export function invoiceFinancialProjection(inv) {
 
 export const invoiceMoney = (amount) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" }).format(amount / 100);
 // An invoice's stored totals and line amounts are dollars; printed in the same format as invoiceMoney, cents included.
-export const invoiceDollars = (amount) => invoiceMoney(Math.round((Number(amount) || 0) * 100));
+// A float that rounds to no cents is zero, not -0, so it never reads "-$0.00".
+export const invoiceDollars = (amount) => invoiceMoney(Math.round((Number(amount) || 0) * 100) || 0);
 
 // Gross recorded payments, not invoice face values, credits, net revenue or
 // provider settlement. A list projection cannot establish lifetime coverage.

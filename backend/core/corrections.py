@@ -21,8 +21,9 @@ One act is recorded under one kind, but two kinds may name one type of record: a
 (``dose``, dose C). A reader of what corrected a completion goes by the target, not the kind (the lead, #2165).
 
 ``audit_action_id`` names the audit row of the correction: for a kind with one audit row, that row's own id (a
-message, a care-task outcome); for a kind written under ``core.audit.required_action`` (a barn age), the action id its
-intent and outcome rows both carry (``metadata.action_id``).
+message, a care-task outcome; an expense or a dose in the backlog's routes, its ``backlog_audit_events`` row); for a
+kind written under ``core.audit.required_action`` (a barn age, a date of birth), the action id its intent and outcome
+rows both carry (``metadata.action_id``).
 
 A reason is required, except for a message, whose author may leave it out today. The operator comes from the
 signed-in user, and the authority and the person acted for are checked as an audit context is (core.audit,
@@ -37,14 +38,17 @@ never outlive their source. Each kind corrects only its own types of record (``K
 rows of a type (``FOLLOWS``), it removes their records with :func:`forget`, before the rows, so a failure leaves the
 rows for the next try: the retention job's purges (core/retention.py: soft-deleted rows, expenses after seven years,
 archived dose records on the clinical schedule) and the deletion of a moved horse's medication logs at its old barn
-(core/horse_moves.delete_retained). A legal hold that names a record, the person who made it or its barn keeps it in
-the retention job, as a hold keeps every record it names. No pass in the app removes rows of the other types
+(core/horse_moves.delete_retained). A legal hold that names a record, the person who made it or its barn keeps it in the
+retention job, as a hold keeps every record it names. No pass in the app removes rows of the other types
 (``KEPT_WITH``), so their records are kept with them (tests/test_correction_record_retention.py). The one other remover
 is the sample-barn teardown script (scripts/sample_barn/teardown.py), which takes a whole sample barn, and with its
 messages and task completions their records (by ``target.barn_id``; ``CORRECTED_TYPES`` there, widened as each kind
-moves). A message correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b), and so do a
-care-task outcome's (core/care_task_outcomes.py, PR 3c) and a rider's barn age, on the barn's route and support's rider
-route (core/barn_age_corrections.py, PR 3d); no other kind does yet.
+moves), and with its tagged riders and accounts theirs (by ``target.id``; ``TAGGED_TARGETS``, PR 3e). A message
+correction writes its record (core/message_corrections.py, FF-43-R004 PR 3b), and so do a care-task outcome's
+(core/care_task_outcomes.py, PR 3c), a rider's barn age, on the barn's route and support's rider route
+(core/barn_age_corrections.py, PR 3d), an account's date of birth (core/birthdate_corrections.py, PR 3e), and an
+expense's correction and a Health Care Logs dose record's correction or archive (routes/backlog.py, PR 3f); no other
+kind does yet.
 """
 from __future__ import annotations
 
@@ -54,6 +58,7 @@ import math
 import os
 import re
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Mapping, Optional
 
@@ -480,6 +485,48 @@ async def forget(db, collection: str, ids: List[str], *, keep: Optional[List[Dic
     return int(getattr(result, "deleted_count", 0) or 0)
 
 
+async def left_behind(db, collection: str, *, limit: int, keep: Optional[List[Dict[str, Any]]] = None,
+                      held: Optional[List[Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """Records of rows of ``collection`` that are gone, the first ``limit`` by id: what a purge kept because a legal
+    hold named them (FF-43-R004 PR 3g), or any a removal left. Each as ``{"id", "target_id"}``. A record whose row is
+    still there is never one, and neither is one whose target id isn't text. ``keep``: clauses for records to leave
+    out, such as those a current hold names; ``held``: only records matching one of these clauses."""
+    if collection not in FOLLOWS or limit <= 0:
+        return []
+    if await db[COLLECTION].find_one({"target.resource_type": FOLLOWS[collection]}, {"_id": 1}) is None:
+        return []   # no record of this type at all (the usual run until a kind writes them): nothing to look up
+    clauses: List[Dict[str, Any]] = [{"target.resource_type": FOLLOWS[collection], "target.id": {"$type": "string"}}]
+    if keep:
+        clauses.append({"$nor": list(keep)})
+    if held is not None:
+        if not held:
+            return []
+        clauses.append({"$or": list(held)})
+    pipeline = [
+        {"$match": {"$and": clauses}},
+        {"$sort": {"id": 1}},
+        {"$lookup": {"from": collection, "let": {"row": "$target.id"}, "as": "row", "pipeline": [
+            {"$match": {"$expr": {"$eq": ["$id", "$$row"]}}}, {"$limit": 1}, {"$project": {"_id": 1}}]}},
+        {"$match": {"row": {"$size": 0}}},
+        {"$limit": limit},
+        {"$project": {"_id": 0, "id": 1, "target_id": "$target.id"}},
+    ]
+    return await db[COLLECTION].aggregate(pipeline).to_list(limit)
+
+
+async def forget_left_behind(db, collection: str, record_ids: List[str], *,
+                             keep: Optional[List[Dict[str, Any]]] = None) -> int:
+    """Remove these records that ``left_behind`` found for ``collection``, and return how many went. ``keep`` as
+    there: a record a current hold names stays, whatever it is asked."""
+    if collection not in FOLLOWS or not record_ids:
+        return 0
+    query: Dict[str, Any] = {"id": {"$in": list(record_ids)}, "target.resource_type": FOLLOWS[collection]}
+    if keep:
+        query = {"$and": [query, {"$nor": list(keep)}]}
+    result = await db[COLLECTION].delete_many(query)
+    return int(getattr(result, "deleted_count", 0) or 0)
+
+
 def audit_reference(row: Dict[str, Any]) -> Dict[str, Any]:
     """How an audit row's context names a correction's record (core.audit ``before``/``after``)."""
     return {"resource_type": "correction_record", "id": row["id"], "fields": list(row["fields"])}
@@ -494,3 +541,57 @@ async def ensure_indexes(db) -> None:
                             name="correction_retry_key", partialFilterExpression={"retry_key": {"$type": "string"}})
     # The records a removed row takes with it (forget).
     await rows.create_index([("target.resource_type", 1), ("target.id", 1)], name="correction_target")
+
+
+# --- A correction and its record that a transaction didn't store (a kind under core.audit.required_action) ----------
+# Used by a barn age (PR 3d) and a date of birth (PR 3e), each with its own words.
+
+class NotStored(Exception):
+    """A correction and its record the store didn't take: raised out of the required_action block once its outcome row
+    is written, then answered 503 with ``detail`` (answered_if_not_stored)."""
+
+    def __init__(self, detail: Dict[str, str]):
+        super().__init__(detail["code"])
+        self.detail = detail
+
+
+def not_stored(act, error: Exception, *, not_saved: Dict[str, str], unconfirmed: Dict[str, str], what: str,
+               log: logging.Logger) -> NotStored:
+    """A store error from a correction's transaction. Unless its commit's answer was lost (the driver's
+    UnknownTransactionCommitResult), the transaction ended unapplied: nothing was stored, so the outcome row says
+    ``failed`` and the answer is ``not_saved``. A lost answer may have been applied: ``uncertain``, and the answer is
+    ``unconfirmed``. Logged to the kind's own ``log`` as ``what``, with the error's class and code, never its
+    message."""
+    name = f"{type(error).__name__} code={getattr(error, 'code', None)}"
+    if _answer_lost(error):
+        log.error("%s not confirmed (%s)", what, name)
+        return NotStored(unconfirmed)
+    act.no_effect()
+    log.error("%s not saved (%s)", what, name)
+    return NotStored(not_saved)
+
+
+def _answer_lost(error: Exception) -> bool:
+    return bool(getattr(error, "has_error_label", lambda _label: False)("UnknownTransactionCommitResult"))
+
+
+def unsaved_answer(error: Exception, *, not_saved: Dict[str, str], unconfirmed: Dict[str, str], what: str,
+                   log: logging.Logger) -> HTTPException:
+    """not_stored's answer for a correction written outside a required_action (an expense, a dose in the backlog's
+    routes, PR 3f): 503 ``not_saved`` when the transaction ended unapplied, or ``unconfirmed`` when its commit's answer
+    was lost. Logged to the kind's own ``log`` as ``what``, with the error's class and code, never its message."""
+    name = f"{type(error).__name__} code={getattr(error, 'code', None)}"
+    if _answer_lost(error):
+        log.error("%s not confirmed (%s)", what, name)
+        return HTTPException(503, unconfirmed)
+    log.error("%s not saved (%s)", what, name)
+    return HTTPException(503, not_saved)
+
+
+@asynccontextmanager
+async def answered_if_not_stored():
+    """Around a correction's required_action block: NotStored, raised out of it, is answered 503."""
+    try:
+        yield
+    except NotStored as failure:
+        raise HTTPException(503, failure.detail) from None

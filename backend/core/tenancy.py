@@ -380,6 +380,12 @@ BILL_PAYMENT_ROUTES = frozenset({
     ("GET", "/api/billing/trainer-invoices"),
     ("GET", "/api/billing/trainer-invoices/{invoice_id}/payment-preview"),
     ("POST", "/api/billing/trainer-invoices/{invoice_id}/checkout"),
+    # the payer's own barn credit, and their answer to a request to move it (FF-34-R004; decided 24 Dec 2026): credit
+    # stays with the barn it was paid to, so it is theirs to see and answer for whatever their own plan. The billing
+    # person's view of an invoice's credit (/api/invoices/{invoice_id}/barn-credit...) is the barn's, and stays gated.
+    ("GET", "/api/billing/my-barn-credit"),
+    ("GET", "/api/billing/barn-credit-transfers"),
+    ("POST", "/api/billing/barn-credit-transfers/{transfer_id}/{answer}"),
 })
 _OPEN_TO_UNPAID = SHARING_ROUTES | BILL_PAYMENT_ROUTES
 # The private drafts an unpaid owner's editors keep (founder 21h; review 15 Nov 2026): the sharing editor's, and the

@@ -148,7 +148,7 @@ function CorrectionsCard({ horseId, horse, fields, corrections, onSaved, disable
   const [busy, setBusy] = useState(false);
   const editor = useCareEditor({ name: "correction", subjectId: horseId,
     form: { field, value, reason, evidence }, setForm: saved => { setField(saved.field || "microchip_number"); setValue(saved.value || ""); setReason(saved.reason || ""); setEvidence(saved.evidence || ""); },
-    enabled: !disabled, onSuccess: () => onSaved(), label: "Horse identity correction" });
+    enabled: !disabled, onSuccess: () => { setValue(""); setReason(""); setEvidence(""); return onSaved(); }, label: "Horse identity correction" });
   const canSubmit = reason.trim().length > 0 && !busy && !editor.disabled;
   const submit = async (e) => {
     e.preventDefault(); if (!canSubmit) return; setBusy(true);
@@ -157,7 +157,6 @@ function CorrectionsCard({ horseId, horse, fields, corrections, onSaved, disable
       const result = await editor.execute("save", { reason: reason.trim(), updates: { [field]: parsed }, evidence_url: evidence.trim() || null });
       if (!result) return;
       toast.success("Correction recorded; the prior value stays in the history");
-      setValue(""); setReason(""); setEvidence(""); onSaved();
     } catch (err) { toast.error(err?.response?.data?.detail || "Could not record the correction"); }
     finally { setBusy(false); }
   };
@@ -309,7 +308,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const editor = useCareEditor({ name: "reconcile", subjectId: horseId, form: { sourceId, reason },
-    setForm: saved => { setSourceId(saved.sourceId || ""); setReason(saved.reason || ""); }, enabled: !disabled, onSuccess: () => onSaved(), label: "Duplicate horse reconciliation" });
+    setForm: saved => { setSourceId(saved.sourceId || ""); setReason(saved.reason || ""); }, enabled: !disabled, onSuccess: () => { setSourceId(""); setReason(""); return onSaved(); }, label: "Duplicate horse reconciliation" });
   const options = horses.filter((h) => h.id !== horseId && h.lifecycle_state !== "merged");
   const [refused, setRefused] = useState(false);
   const [previewVersion, setPreviewVersion] = useState(undefined);
@@ -320,7 +319,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
   const canSubmit = sourceId && reason.trim().length > 0 && !busy && !editor.disabled && !refused && (!urgent || urgentRead);
   const submit = async (e) => {
     e.preventDefault(); if (!canSubmit) return; setBusy(true);
-    try { if (!await editor.execute("merge", { source_horse_id: sourceId, reason: reason.trim(), ...(previewVersion ? { preview_version: previewVersion } : {}), ...(urgent && urgentRead ? { urgent_change_read: true } : {}) })) { setReadAgain((n) => n + 1); return; } toast.success("Duplicate reconciled into this profile"); setSourceId(""); setReason(""); onSaved(); }
+    try { if (!await editor.execute("merge", { source_horse_id: sourceId, reason: reason.trim(), ...(previewVersion ? { preview_version: previewVersion } : {}), ...(urgent && urgentRead ? { urgent_change_read: true } : {}) })) { setReadAgain((n) => n + 1); return; } toast.success("Duplicate reconciled into this profile"); }
     catch (err) { setReadAgain((n) => n + 1); toast.error(err?.response?.data?.detail?.message || err?.response?.data?.detail || "Could not reconcile"); }
     finally { setBusy(false); }
   };

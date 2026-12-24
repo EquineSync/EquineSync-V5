@@ -14,13 +14,14 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), put: jest.fn() }, fmtDate: (s) => s }));
 jest.mock("../lib/vetDisclaimer", () => ({ readDisclaimer: () => Promise.resolve({ due: null, version: "v", paragraphs: [], text_sha256: null }), agreeToDisclaimer: jest.fn(), textChanged: () => false }));   // #1588: agreed (VetDisclaimerGate.test.jsx covers the gate)
 import { api } from "../lib/api";
+import { toast } from "sonner";
 import EmergencyVetAuthorizationCard, { VET_CAP, authorizationSummary, effectiveAuthorization, vetLine, withVetLists } from "./EmergencyVetAuthorizationCard";
 
 test("the owner sets an amount and conditions", async () => {
   api.get.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: false } });
   api.put.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: true, authorized: true, max_amount: 2500, currency: "USD", call_owner_first: true, conditions: "Colic", updated_at: "2026-09-23", updated_by_name: "Olive" } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No emergency authorization on file");
+  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No Authorization Record on file");
   fireEvent.click(screen.getByTestId("emergency-authorization-edit"));
   fireEvent.change(screen.getByTestId("emergency-authorization-amount"), { target: { value: "2500" } });
   fireEvent.change(screen.getByTestId("emergency-authorization-conditions"), { target: { value: "Colic" } });
@@ -30,6 +31,9 @@ test("the owner sets an amount and conditions", async () => {
   fireEvent.click(screen.getByTestId("emergency-authorization-save"));
   await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("save", expect.objectContaining({ authorized: true, max_amount: "2500", conditions: "Colic", call_owner_first: true })));
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 2,500, try the owner first · Colic");
+  // #1588: the record's name is "Authorization Record", in the toast and in the editor's own label.
+  expect(toast.success).toHaveBeenCalledWith("Authorization Record saved");
+  expect(mockOptions.current.label).toBe("Authorization Record");
 });
 
 test("staff see the summary and no edit control; the summary reads the three states", async () => {
@@ -51,8 +55,8 @@ const saveOnce = async () => {
   await waitFor(() => expect(screen.queryByTestId("emergency-authorization-save")).toBeNull());
 };
 
-test("straight after a save the card doesn't say a draft is waiting", async () => {
-  mockRecovery.current = { status: "account" };
+test.each(["completed", "preparing"])("straight after a save the card says nothing while its copy is %s", async (status) => {
+  mockRecovery.current = { status };
   await saveOnce();
   expect(screen.queryByTestId("care-editor-recovery")).toBeNull();
 });
@@ -154,7 +158,7 @@ test("with the switch on, a setter no longer named reads as such, and nothing se
   unmount();
   api.get.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: false, state: "not_set", set_as: null } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No emergency authorization on file");
+  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No Authorization Record on file");
   expect(screen.queryByTestId("emergency-authorization-set-by")).toBeNull();
   expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
   expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Set authorization");
@@ -165,7 +169,7 @@ test("with the switch on, a setter no longer named reads as such, and nothing se
 test("a read that failed says so and offers to try again", async () => {
   api.get.mockRejectedValueOnce({ response: { status: 503 } });
   render(<EmergencyVetAuthorizationCard horseId="h1" />);
-  expect(await screen.findByTestId("emergency-authorization-unloaded")).toHaveTextContent("could not be loaded, so it may still be on file");
+  expect(await screen.findByTestId("emergency-authorization-unloaded")).toHaveTextContent("Your Authorization Record could not be loaded, so it may still be on file");
   api.get.mockResolvedValueOnce({ data: { ...set } });
   fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 300");
@@ -346,4 +350,78 @@ test("a lapsed authorization offers the lists to the new owner without the old o
   expect(lapsed).not.toHaveProperty("excluded_vets");
   expect(vetLine(ADA)).toBe("Dr Ada Hart · Hart Equine · 555-0100");
   expect(vetLine(BO)).toBe("Dr Bo Kerr");
+});
+
+// #1588: with CARE_EMERGENCY_PROCEDURES_ENABLED on (the read says procedures_offered), the owner names who may approve up
+// to the amount and the procedure items. What is stored shows whatever the switch says, to everyone who reads the record.
+const HOSPITAL = { name: "Hill Equine Hospital", phone: "555-0199" };
+const INSURANCE = { insurer: "Pasture Mutual", policy_number: "PM-42", emergency_phone: "555-0123" };
+const ALTERNATE = { name: "Sam Reed", phone: "555-0142", relationship: "Sister" };
+const proceduresOn = { ...onFile, procedures_offered: true };
+
+test("with the procedure approvals offered, the owner sets them and they are saved with the authorization", async () => {
+  api.get.mockResolvedValue({ data: { ...proceduresOn, approvers: ["owner"], insurance: INSURANCE } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("emergency-authorization-edit"));
+  expect(screen.getByTestId("emergency-authorization-procedures-form")).toHaveTextContent("Procedure Approvals");
+  expect(screen.getByTestId("emergency-authorization-approver-owner")).toBeChecked();             // as stored
+  expect(screen.getByTestId("emergency-authorization-insurance-insurer")).toHaveValue("Pasture Mutual");
+  fireEvent.click(screen.getByTestId("emergency-authorization-approver-trainers"));
+  fireEvent.change(screen.getByTestId("emergency-authorization-surgery_or_referral"), { target: { value: "after_reaching_owner" } });
+  fireEvent.change(screen.getByTestId("emergency-authorization-euthanasia_if_unreachable"), { target: { value: "not_permitted" } });
+  fireEvent.change(screen.getByTestId("emergency-authorization-referral_hospital-name"), { target: { value: HOSPITAL.name } });
+  fireEvent.change(screen.getByTestId("emergency-authorization-referral_hospital-phone"), { target: { value: HOSPITAL.phone } });
+  fireEvent.change(screen.getByTestId("emergency-authorization-alternate_contact-name"), { target: { value: ALTERNATE.name } });
+  fireEvent.change(screen.getByTestId("emergency-authorization-alternate_contact-phone"), { target: { value: ALTERNATE.phone } });
+  fireEvent.change(screen.getByTestId("emergency-authorization-alternate_contact-relationship"), { target: { value: ALTERNATE.relationship } });
+  fireEvent.change(screen.getByTestId("emergency-authorization-transport"), { target: { value: "Barn trailer, with the manager" } });
+  fireEvent.change(screen.getByTestId("emergency-authorization-drug_reactions"), { target: { value: "Hives after penicillin" } });
+  fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
+  fireEvent.click(screen.getByTestId("emergency-authorization-save"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalled());
+  const sent = mockCareExecute.mock.calls[0][1];
+  expect(sent).toEqual(expect.objectContaining({
+    authorized: true, approvers: ["owner", "trainers"], surgery_or_referral: "after_reaching_owner",
+    euthanasia_if_unreachable: "not_permitted", referral_hospital: HOSPITAL, insurance: INSURANCE, alternate_contact: ALTERNATE,
+    transport: "Barn trailer, with the manager", drug_reactions: "Hives after penicillin",
+  }));
+});
+
+test("with the switch off the form offers no procedure items and sends none, so the stored ones stay; they still show", async () => {
+  api.get.mockResolvedValue({ data: { ...onFile, max_amount: 2500, currency: "USD", approvers: ["manager"], insurance: INSURANCE } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-approvers")).toHaveTextContent("The barn's manager may approve up to USD 2,500.");
+  expect(screen.getByTestId("emergency-authorization-procedure-insurance")).toHaveTextContent("Pasture Mutual · PM-42 · 555-0123");
+  fireEvent.click(screen.getByTestId("emergency-authorization-edit"));
+  expect(screen.queryByTestId("emergency-authorization-procedures-form")).toBeNull();
+  fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
+  fireEvent.click(screen.getByTestId("emergency-authorization-save"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalled());
+  const sent = mockCareExecute.mock.calls[0][1];
+  for (const key of ["approvers", "insurance", "surgery_or_referral", "alternate_contact"]) expect(sent).not.toHaveProperty(key);
+});
+
+test("staff who read the record see every stored item, the insurance and the alternate contact included", async () => {
+  api.get.mockResolvedValue({ data: { ...onFile, can_edit: false, max_amount: 800, currency: "USD", approvers: ["owner", "manager", "trainers"],
+    surgery_or_referral: "not_allowed", referral_hospital: HOSPITAL, transport: "Owner hauls", insurance: INSURANCE,
+    alternate_contact: ALTERNATE, euthanasia_if_unreachable: "permitted", drug_reactions: "None known" } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-approvers")).toHaveTextContent("The barn's owner, manager or trainers may approve up to USD 800.");
+  expect(screen.getByTestId("emergency-authorization-procedure-surgery")).toHaveTextContent("Not allowed without the owner's consent.");
+  expect(screen.getByTestId("emergency-authorization-procedure-hospital")).toHaveTextContent("Hill Equine Hospital · 555-0199");
+  expect(screen.getByTestId("emergency-authorization-procedure-transport")).toHaveTextContent("Owner hauls");
+  expect(screen.getByTestId("emergency-authorization-procedure-insurance")).toHaveTextContent("Pasture Mutual");
+  expect(screen.getByTestId("emergency-authorization-procedure-alternate")).toHaveTextContent("Sam Reed · 555-0142 · Sister");
+  expect(screen.getByTestId("emergency-authorization-procedure-euthanasia")).toHaveTextContent(
+    "Permitted only if the attending veterinarian determines in writing that it is necessary to end severe suffering, and "
+    + "neither the owner nor the alternate contact can be reached after reasonable efforts.");
+  expect(screen.getByTestId("emergency-authorization-procedure-reactions")).toHaveTextContent("None known");
+  expect(screen.queryByTestId("emergency-authorization-edit")).toBeNull();
+});
+
+test("a lapsed authorization offers the procedure approvals to the new owner without the old one's", () => {
+  const lapsed = effectiveAuthorization({ horse_id: "h1", state: "lapsed", procedures_offered: true, approvers: ["owner"], insurance: INSURANCE,
+    alternate_contact: ALTERNATE });
+  expect(lapsed).toEqual(expect.objectContaining({ procedures_offered: true }));
+  for (const key of ["approvers", "insurance", "alternate_contact"]) expect(lapsed).not.toHaveProperty(key);
 });

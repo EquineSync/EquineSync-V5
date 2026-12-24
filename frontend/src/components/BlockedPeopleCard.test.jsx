@@ -1,4 +1,4 @@
-// FF-28-R008: "Blocked people" on Settings (Identity's answer on #1672, 7733470436). Adults only, and dormant: it shows
+// FF-28-R008: "Blocked People" on Settings (Identity's answer on #1672, 7733470436). Adults only, and dormant: it shows
 // nothing while GET /contact-blocks answers 404 (COMMS_FEATURES without contact_blocks), as MyQuietHoursCard does.
 import React from "react";
 import fs from "fs";
@@ -26,7 +26,7 @@ test("an adult sees the card, with a link to the people they've blocked", async 
   show();
   await settle();
   expect(api.get).toHaveBeenCalledWith("/contact-blocks");
-  expect(screen.getByRole("heading", { name: "Blocked people" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Blocked People" })).toBeInTheDocument();
   expect(screen.getByText(/Someone you block can't start a conversation or reply to you/)).toBeInTheDocument();
   expect(screen.getByRole("link", { name: "See who you've blocked" })).toHaveAttribute("href", "/settings/blocked-people");
 });

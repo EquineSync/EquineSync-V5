@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import birthdate_corrections as corrections
+from core import corrections as records
 from core import privileged_session
 from core import signup_birthdate
 from core.permissions import platform_role, require_platform_role
@@ -56,29 +57,45 @@ def build_router(*, db, get_current_user) -> APIRouter:
         changed = {"resource_type": "user", "id": user_id, "fields": corrections.changed_fields(target, change)}
         context = {"authority": {"kind": "platform_role", "ref": platform_role(user)},
                    "reason": {"text": change["reason"]}, "before": changed, "after": dict(changed)}
+        # FF-43-R004 PR 3e (IDENTITY_FEATURES=audit_context and correction_record_birthdate): the correction's record,
+        # stored in one transaction with the account's change, and both audit rows naming it (``after``) under the
+        # action id it carries; ``before`` still names the account's fields. Either switch off: as before.
+        record = None
+        if corrections.records_on():
+            record = corrections.record_plan(user, target, change, changed["fields"], context["authority"])
+            context["after"] = records.audit_reference(record)
         # The intent row (old and new date, who, why, any evidence) is required before anything changes; the
         # outcome row follows (refused if the account changed meanwhile).
-        async with audit.required_action(
+        async with records.answered_if_not_stored(), audit.required_action(
                 action=corrections.AUDIT_ACTION, user=user, request=request, resource_type="user", resource_id=user_id,
                 metadata={"old_birthdate": change["old_birthdate"], "old_minor_status": change["old_status"],
                           "old_effective_minor_status": change["old_effective_status"],
                           "new_birthdate": change["birthdate"], "new_minor_status": change["minor_status"],
                           "reason": change["reason"], "evidence_note": change["evidence_note"],
-                          "to_adult": change["to_adult"]}, context=context) as act:
+                          "to_adult": change["to_adult"]},
+                action_id=record["audit_action_id"] if record else None, context=context) as act:
             act.effect_started()   # R-420-02: the write can commit even if its acknowledgement is lost
-            if not await corrections.apply(db, target, change):
+            if record is None:
+                applied = await corrections.apply(db, target, change)
+            else:
+                from pymongo.errors import PyMongoError
+                try:
+                    applied = await corrections.apply_with_record(db, target, change, record)
+                except PyMongoError as error:
+                    raise corrections.not_stored(act, error) from None
+            if not applied:
                 act.external_started_at = None   # matched nothing, so nothing was written: a plain refusal
                 raise HTTPException(409, "The date on this account changed meanwhile. Read it again and retry.")
             # The guardians who stand just after the write and before the coming-of-age step (the lead's review of
             # #1512): one whose link lapsed during the correction is not told; one this correction's own coming of
-            # age releases is (their access ends). A failed read tells none of them.
+            # age made the rider an adult for is (messages no longer copy them). A failed read tells none of them.
             try:
                 guardians_before = await corrections.guardians_who_may_be_told(db, target)
             except Exception:
                 guardians_before = []
                 act.note(guardians_unread=True)
-            # Lead, 9 Nov 2026: a correction to 18 or over does what an 18th birthday would (guardian access ends,
-            # or continues on its existing rule). A correction to a minor needs nothing more: minor routing (C47) and,
+            # Lead, 9 Nov 2026: a correction to 18 or over does what an 18th birthday would (since 21 Dec 2026, #1672,
+            # that ends no guardian link). A correction to a minor needs nothing more: minor routing (C47) and,
             # with its switch on, the under-13 lock read the new age on the next request.
             came_of_age = await corrections.come_of_age(db, target) if change["to_adult"] else []
             released = corrections.released_by(came_of_age)

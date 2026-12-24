@@ -14,7 +14,7 @@ follow-up is a person's choice through the existing document request flow.
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from core import boarding_agreement_terms
+from core import boarding_agreement_terms, emergency_vet_form
 from core.document_workflows import (
     ACKNOWLEDGEMENT_DOCUMENT_TYPES, DOCUMENT_REQUESTS_COLLECTION, DOCUMENT_TEMPLATES_COLLECTION,
 )
@@ -42,6 +42,37 @@ def _parse(value: Any) -> Optional[datetime]:
     except (TypeError, ValueError):
         return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+# FF-30-R009: a guardian request staff must look at, whatever its state (core/guardian_envelopes.STAFF_FLAG, or the
+# guardian_attention that ended it). Staff only: a guardian's own page never shows either (the independent review of
+# round 6 on #2117, finding 3).
+GUARDIAN_STAFF_CODES = {
+    "signature_not_counted": "guardian_signature_not_counted",
+    "signed_without_current_guardian_link": "guardian_signature_not_counted",
+    "void_abandoned": "guardian_copy_not_voided",
+    "signed_copy_not_verified": "guardian_signed_copy_not_verified",
+    "no_copy_open": "guardian_copy_none_open",
+}
+GUARDIAN_STAFF_MESSAGES = {
+    "guardian_signature_not_counted": "A guardian signed, but the signature can’t count. Staff decide what happens next.",
+    "guardian_copy_not_voided": "A guardian’s copy couldn’t be cancelled at DocuSign. Void it there.",
+    "guardian_signed_copy_not_verified": "A guardian’s signed copy couldn’t be verified.",
+    "guardian_copy_none_open": "No guardian’s copy of this request is open, and none counted. Send it again once a "
+                               "guardian can be sent one.",
+    "guardian_copy_needs_staff": "A guardian’s copy needs staff attention.",
+}
+
+
+def _guardian_staff(item: Dict[str, Any], requests: List[Dict[str, Any]]) -> None:
+    from core.guardian_envelopes import STAFF_FLAG  # call time
+    for row in requests:
+        flagged = row.get(STAFF_FLAG)
+        for reason in [*(flagged if isinstance(flagged, list) else [flagged]), row.get("guardian_attention")]:
+            code = GUARDIAN_STAFF_CODES.get(str(reason), "guardian_copy_needs_staff") if reason else None
+            if code and code not in item["uncertain"]:
+                item["uncertain"].append(code)
+                item.setdefault("uncertainty_messages", {})[code] = GUARDIAN_STAFF_MESSAGES[code]
 
 
 def _request_source(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -120,7 +151,7 @@ def _boarding_periods(item, completed, current_ids, now):
                 missing = True
             item["uncertain"].extend(q for q in qualifications if q not in item["uncertain"])
     if missing:
-        item["uncertainty_messages"] = {"agreement_term_not_recorded": "Term not recorded."}
+        item.setdefault("uncertainty_messages", {})["agreement_term_not_recorded"] = "Term not recorded."
     if "completion_evidence_provider_lookup_only" in item["uncertain"]:
         item.setdefault("uncertainty_messages", {})["completion_evidence_provider_lookup_only"] = (
             "Provider lookup reports completion. Signed-copy verification is unconfirmed.")
@@ -170,6 +201,7 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
     if any(s not in PENDING | ENDED | {"completed"} for s in statuses) or any(
             r.get("provider_attention") is True and _status(r) in PENDING for r in requests):
         item["uncertain"].append("request_status_needs_attention")
+    _guardian_staff(item, requests)
     completed = [r for r in requests if _status(r) == "completed" and _in_force(r, now)]
     on_current = [r for r in completed if r.get("template_id") in current_ids]
     if item["document_type"] == boarding_agreement_terms.DOCUMENT_TYPE and any(
@@ -189,7 +221,7 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
             item["uncertain"].append("request_expiry_date_passed_meaning_unsettled")
         if item["document_type"] in ROLE_REQUIRED_AGREEMENTS:
             item["uncertain"].append("agreement_term_not_recorded")
-            item["uncertainty_messages"] = {"agreement_term_not_recorded": "Term not recorded."}
+            item.setdefault("uncertainty_messages", {})["agreement_term_not_recorded"] = "Term not recorded."
         else:
             days = max((int(t.get("expires_after_days") or 0) for t in current), default=0)
             expiry_reason = "completed_request_older_than_template_term"
@@ -225,6 +257,42 @@ def match(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], version
     return {**item, "finding": "gap", "reason": "no_request"}
 
 
+RANK = {"gap": 0, "unsettled": 1, "match": 2}
+
+
+def match_by_horse(current: List[Dict[str, Any]], requests: List[Dict[str, Any]], versions: Dict[str, int],
+                   minor_status: str, now: datetime, horses: List[Dict[str, Any]], *,
+                   barn_renewal_days: Optional[int] = None) -> Dict[str, Any]:
+    """#1588: the emergency veterinary care authorization covers one horse in one ownership period
+    (core/emergency_vet_form). Each horse the member owns here is matched on its own forms by the same rules as any
+    requirement; the item takes the first horse's finding that is furthest from a match, and cites every request.
+    ``horses`` is never empty: a member who owns no current horse here has no item for this form (``review``)."""
+    from core import emergency_vet_form as form
+    cited = match(current, requests, versions, minor_status, now, barn_renewal_days=barn_renewal_days)
+    item = {k: v for k, v in cited.items()
+            if k not in ("finding", "reason", "uncertain", "uncertainty_messages", "superseded_versions")}
+    done = [r for r in requests if _status(r) == "completed"]
+    per = []
+    for horse in horses:
+        found = match(current, [r for r in requests if form.counts_for(r, horse)], versions, minor_status, now,
+                      barn_renewal_days=barn_renewal_days)
+        reason = found["reason"]
+        if found["finding"] == "gap" and reason == "no_request":
+            reason = form.why_none_counts(done, horse) or reason
+        per.append({"horse_id": horse.get("id"), "horse_name": horse.get("name"), "finding": found["finding"],
+                    "reason": reason, "uncertain": found["uncertain"],
+                    **{k: found[k] for k in ("uncertainty_messages", "superseded_versions") if k in found}})
+    worst = min(per, key=lambda h: RANK.get(h["finding"], 0))
+    uncertain, messages = [], {}
+    for entry in per:
+        uncertain.extend(code for code in entry["uncertain"] if code not in uncertain)
+        messages.update(entry.get("uncertainty_messages") or {})
+    return {**item, "finding": worst["finding"], "reason": worst["reason"], "uncertain": uncertain,
+            **({"uncertainty_messages": messages} if messages else {}),
+            **({"superseded_versions": worst["superseded_versions"]} if "superseded_versions" in worst else {}),
+            "horses": per}
+
+
 def boarding_request_matches_subject(row, *, subject_user_id, bound_student_profile_id):
     named = row.get("subject_user_id")
     if named not in (None, ""):
@@ -232,8 +300,10 @@ def boarding_request_matches_subject(row, *, subject_user_id, bound_student_prof
     return bool(bound_student_profile_id and row.get("subject_student_profile_id") == bound_student_profile_id)
 
 
-async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
-    """None when the subject is not a current member of this barn."""
+async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[datetime] = None,
+                 reader: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """None when the subject is not a current member of this barn. A ``reader`` who is a guardian on a request, or of
+    its student, never reads its guardian staff flags (core/guardian_envelopes.without_staff_flags)."""
     from core.account_memberships import MEMBERSHIP_COLLECTION, principal_is_current
     from core.tenancy import resolve_barn_id
 
@@ -280,6 +350,12 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
     # A guardian's own DocuSign copy (core/guardian_envelopes.py) counts only through its request.
     scope = {**review_scope, "$or": subjects, "guardian_envelope_of": {"$exists": False}}
     requests = await db[DOCUMENT_REQUESTS_COLLECTION].find(scope, {"_id": 0}).to_list(500)
+    from core import guardian_envelopes  # call time
+    guarded = await guardian_envelopes.students_guarded_by(db, reader) if reader else set()
+
+    def as_read(rows):
+        return [guardian_envelopes.without_staff_flags(r, r, reader, guarded) for r in rows] if reader else rows
+    requests = as_read(requests)
     items = []
     for key in sorted(required):
         mine = [r for r in requests if r.get("document_type") == key]
@@ -288,10 +364,17 @@ async def review(db, *, barn_id: str, subject_user_id: str, now: Optional[dateti
             from core.barn_clock import barn_zone
             clock = now.astimezone(await barn_zone(db, barn_id))
             if len(requests) == 500:
-                mine = await db[DOCUMENT_REQUESTS_COLLECTION].find(
-                    {**scope, "document_type": key}, {"_id": 0}).to_list(None)
+                mine = as_read(await db[DOCUMENT_REQUESTS_COLLECTION].find(
+                    {**scope, "document_type": key}, {"_id": 0}).to_list(None))
             mine = [r for r in mine if boarding_request_matches_subject(
                 r, subject_user_id=subject_user_id, bound_student_profile_id=bound_profile)]
+        if key == emergency_vet_form.DOCUMENT_TYPE:
+            horses = await emergency_vet_form.owned_horses(db, barn_id=barn_id, user_id=subject_user_id)
+            if not horses:
+                continue   # nothing for the form to authorize, and the create route refuses one: no item
+            items.append(match_by_horse(required[key], mine, versions, minor_status, clock, horses,
+                                        barn_renewal_days=renewal_days))
+            continue
         items.append(match(required[key], mine, versions, minor_status, clock, barn_renewal_days=renewal_days))
     uncertain = []
     if minor_status == MINOR_STATUS_UNKNOWN:
