@@ -35,9 +35,9 @@ test("generation off with recovery on lists existing preparations and checks the
   expect(await screen.findByText(/New preparation is off/)).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Existing Preparations" })).toBeInTheDocument();
   expect(screen.getByText(/1 of 2 saved as drafts/)).toBeInTheDocument();
-  expect(screen.queryByText("Open AI draft preparation")).not.toBeInTheDocument();
+  expect(screen.queryByText("Open AI Draft Preparation")).not.toBeInTheDocument();
   expect(screen.getByText("Use manual Billing")).toHaveAttribute("href", "/billing");
-  fireEvent.click(screen.getByRole("button", { name: "Check saved drafts" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check Saved Drafts" }));
   expect(await screen.findByText(/Outcome not confirmed/)).toBeInTheDocument();
   expect(screen.getByText(/look for this draft before creating another/)).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "INV-0001" }));
@@ -62,7 +62,7 @@ test("a failed check keeps held outcomes and says so", async () => {
     const error = new Error("denied"); error.response = { data: { detail: { message: "Current adult billing eligibility is required." } } }; throw error;
   });
   render(<AiInvoiceDraftPanel />);
-  fireEvent.click(await screen.findByRole("button", { name: "Check saved drafts" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Check Saved Drafts" }));
   expect(await screen.findByRole("status")).toHaveTextContent("Current adult billing eligibility is required.");
 });
 
@@ -86,7 +86,7 @@ test("checked counts replace the stale summary; unchecked and pending outcomes a
   const onOpenDraft = jest.fn().mockRejectedValue(new Error("This saved draft is not available in the current invoice list."));
   render(<AiInvoiceDraftPanel onOpenDraft={onOpenDraft} />);
   expect(await screen.findByText(/0 of 2 saved as drafts/)).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Check saved drafts" }));
+  fireEvent.click(screen.getByRole("button", { name: "Check Saved Drafts" }));
   expect(await screen.findByText(/1 of 2 saved as drafts/)).toBeInTheDocument();
   expect(screen.getByText(/Outcome being checked/)).toBeInTheDocument();
   expect(screen.getByRole("status")).toHaveTextContent("Some outcomes could not be checked right now and are still held.");
