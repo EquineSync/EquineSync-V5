@@ -351,6 +351,10 @@ def test_a_saved_instruction_is_never_answered_as_not_saved(_require_mongo, monk
             patch.setattr(activation, "_saved_receipt", unreadable)
             saved = await call(LEAD, "POST", ASSIGN, json=await _body(db))
             assert saved.status_code == 409 and saved.json()["detail"]["code"] == "editor_receipt_pending"
+        # The notice it owes was written with the save, so a lost answer never leaves the owners untold.
+        [owed] = await db.care_hay_owner_notices.find({}).to_list(5)
+        version = await db.care_instruction_versions.find_one({})
+        assert (owed["_id"], owed["state"], owed["actor_id"]) == (version["id"], "owed", "lead")
         assert activation._saved_receipt is read
         assert (await _check(call, LEAD, "assign-001")).json()["state"] == "completed"
     _run(scenario)

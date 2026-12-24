@@ -1,9 +1,9 @@
 """The horse's owner side is told of each hay instruction saved, once (FF-08-R003): who set it and when, and what the
 hay was and is now.
 
-The sender's check of a save records the notice it owes (``OWED``, keyed by the new version), then writes it. While
-new instructions are closed no save can happen, and the change that opens them records what is owed inside the save
-itself, so a save whose answer was lost still owes it. A notice that could not be written stays owed and is tried again
+A save records the notice it owes (``OWED``, keyed by the new version) inside its own transaction
+(core/care_instruction_versions.stage_hay_assignment, admitted by Identity's A1 policy), so a save whose answer was lost
+still owes it; the sender's check then writes it. A save from before that change has its record made by that check. A notice that could not be written stays owed and is tried again
 on the sender's next check and whenever barn management or a trainer opens the horse's instructions. Nothing says the
 owner side was told until every notice is written, and nothing says it was read. The notice is not an approval: the
 instruction is in force whether or not it is written.

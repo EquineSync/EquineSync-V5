@@ -267,6 +267,35 @@ def _swap(records, collection, change):
     return [(name, change(dict(row)) if name == collection else row) for name, row in records]
 
 
+def _with_notice(operation, actor, proof_id, **notice):
+    """The records with the version they save and the owner notice that version owes, as a save stages them."""
+    records = _records(operation, actor, proof_id)
+    version = {**records[0][1], "_id": "ver-" + proof_id, "id": "ver-" + proof_id}
+    version.pop("state")
+    owed = {"_id": "ver-" + proof_id, "id": "ver-" + proof_id, "barn_id": BARN, "horse_id": HORSE, "actor_id": actor,
+            "actor_name": "Lee Lead", "state": "owed", "tries": 0, "created_at": "2026-10-25T08:00:00Z", **notice}
+    return [*records[:-1], ("care_instruction_versions", version), ("care_hay_owner_notices", owed), records[-1]]
+
+
+def test_the_owner_notice_a_save_owes_is_staged_with_it(registries):
+    async def body(w):
+        operation = _operation("lead", "r1")
+        await w.stage(operation=operation, records=_with_notice(operation, "lead", "proof-r1"))
+        assert (await w.db.care_hay_owner_notices.find_one({"_id": "ver-proof-r1"}))["state"] == "owed"
+    scenario(body)
+
+
+@pytest.mark.parametrize("notice", [{"horse_id": "horse-2"}, {"barn_id": OTHER}, {"actor_id": "someone"},
+                                    {"state": "written"}, {"told": ["owner-1"]}, {"_id": "ver-other", "id": "ver-other"}],
+                         ids=["other_horse", "other_barn", "other_actor", "already_written", "already_told",
+                              "no_version_in_this_save"])
+def test_an_owner_notice_that_is_not_this_saves_is_refused(registries, notice):
+    async def body(w):
+        operation = _operation("lead", "r1")
+        await w.stage(operation=operation, records=_with_notice(operation, "lead", "proof-r1", **notice))
+    assert refused(body) == "staged_record_out_of_scope"
+
+
 @pytest.mark.parametrize("case", ["users_row", "other_barn", "other_horse", "other_meal", "task_other_horse",
                                   "audit_other_actor", "second_binding", "two_proofs"])
 def test_staged_records_outside_this_assignment_are_refused(registries, case):

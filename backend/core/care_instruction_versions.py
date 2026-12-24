@@ -305,8 +305,15 @@ async def stage_hay_assignment(db, *, original, operation, raw_data, session, vi
         _hold("horse_source_changed")
     witness = await commands.guard_domain_operation(db, locator=operation["receipt_key"], expected_scope=operation,
         expected_plan_digest=frozen["digest"], session=session, view=view)
-    records = build_w1_hay_records(frozen["plan"], frozen["digest"], operation,
-                                  staged_at=stamp(datetime.now(timezone.utc)))
+    staged_at = stamp(datetime.now(timezone.utc))
+    records = build_w1_hay_records(frozen["plan"], frozen["digest"], operation, staged_at=staged_at)
+    # The owner-side notice this version owes, written with it (core/care_hay_notices sends it afterwards).
+    actor = await db.users.find_one({"id": original.actor_id}, {"_id": 0, "full_name": 1}, session=session) or {}
+    version_id = frozen["plan"]["version_id"]
+    records.append(("care_hay_owner_notices", {
+        "_id": version_id, "id": version_id, "barn_id": original.barn_id, "horse_id": data.horse_id,
+        "actor_id": original.actor_id, "actor_name": actor.get("full_name"), "state": "owed", "tries": 0,
+        "created_at": staged_at}))
     entry = build_entry(action="care.hay_assignment.created", user={"id": original.actor_id},
         barn_id=original.barn_id, resource_type="horse", resource_id=data.horse_id,
         metadata={"receipt_id": frozen["plan"]["receipt_id"], "planned_count": len(frozen["plan"]["occurrences"])})

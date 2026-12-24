@@ -38,6 +38,8 @@ _RECORD_KINDS = {
     "care_instruction_bindings": "assignment", "care_instruction_versions": "assignment",
     "care_instruction_selections": "assignment", "task_templates": "assignment", PROOFS: "assignment",
     "tasks": "task", "task_events": "event", "audit_log": "audit",
+    # The owner-side notice the saved version owes (core/care_hay_notices), staged with it so it is never lost.
+    "care_hay_owner_notices": "notice",
 }
 _DECISION_FIELDS = frozenset({"contract", "policy", "action", "operation", "fingerprint", "t_auth"})
 
@@ -128,6 +130,9 @@ def _record_in_scope(collection, row, *, actor_id, barn_id, horse_id, meal_id):
         return row.get("linked_horse_ids") == [horse_id]
     if kind == "event":
         return row.get("subject_horse_ids") == [horse_id]
+    if kind == "notice":
+        return (row.get("horse_id") == horse_id and row.get("actor_id") == actor_id and row.get("state") == "owed"
+                and not row.get("told") and row.get("id") == row["_id"])
     return (row.get("action") == AUDIT_ACTION and row.get("resource_type") == "horse"
             and row.get("resource_id") == horse_id and row.get("actor_user_id") == actor_id)
 
@@ -136,7 +141,7 @@ def _scoped_records(post, *, operation, actor_id, barn_id, horse_id, meal_id):
     records = post.get("records") if type(post) is dict else None
     if type(records) is not list or not records:
         _deny("unbound_staged_invariant")
-    markers, proofs = set(), []
+    markers, proofs, versions, notices = set(), [], set(), []
     for entry in records:
         if type(entry) not in {tuple, list} or len(entry) != 2:
             _deny("unbound_staged_invariant")
@@ -148,6 +153,13 @@ def _scoped_records(post, *, operation, actor_id, barn_id, horse_id, meal_id):
             markers.add(row[MARKER])
         if collection == PROOFS:
             proofs.append(row)
+        if collection == "care_instruction_versions":
+            versions.add(row["_id"])
+        if _RECORD_KINDS[collection] == "notice":
+            notices.append(row["_id"])
+    # At most one owed notice, and only for a version this same save stages.
+    if len(notices) > 1 or any(notice not in versions for notice in notices):
+        _deny("staged_record_out_of_scope")
     proof = proofs[0] if len(proofs) == 1 else None
     if (len(markers) != 1 or type(next(iter(markers))) is not str or proof is None
             or proof.get(MARKER) not in markers or "authorization" not in proof or proof["authorization"] is not None
