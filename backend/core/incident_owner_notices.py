@@ -2,7 +2,8 @@
 
 The horse's owner side is told in the app every time an Urgent or Emergency incident naming their horse is reported.
 Until the four levels are built, the old "severe" counts as Urgent (C60); nothing is raised to Emergency automatically.
-Other incidents follow their settings, in their own PR.
+Other incidents follow each person's settings (``wants_other_incidents``; #1700 8032439669): on unless they switched
+them off.
 
 Told: ``turnout_approvals.owner_side_recipients`` (owners and co-owners, a minor's verified guardians instead of the
 minor, never a guardian withheld by a protected report) and the horse's current lessees. Never the reporter or anyone
@@ -66,15 +67,46 @@ async def _write(db, user_ids: List[str], *, event_type: str, incident: Dict[str
     return written
 
 
+def _rule_allows(rules: Any) -> bool:
+    """``inbox_rules["incident.reported"]`` as ``notifications._rule_matches`` reads a rule: "*", or a list holding
+    "*" or "incident"."""
+    if rules == "*":
+        return True
+    return isinstance(rules, (list, tuple, set)) and bool({"*", "incident"} & set(rules))
+
+
+async def wants_other_incidents(db, user_ids: List[str]) -> List[str]:
+    """CE-5, second half: who among these is told about an incident below Urgent. Each person's own settings decide:
+    the app's master switch (``inbox_enabled``), then their rule for ``incident.reported``, which is on when they have
+    saved none (as messages are, ``notifications._dispatch_event``)."""
+    rows = {r["user_id"]: r for r in await db.notification_preferences.find(
+        {"user_id": {"$in": list(user_ids)}}, {"_id": 0, "user_id": 1, "inbox_enabled": 1, "inbox_rules": 1}
+    ).to_list(None)}
+    out = []
+    for uid in user_ids:
+        prefs = rows.get(uid) or {}
+        if prefs.get("inbox_enabled") is False:
+            continue
+        rules = prefs.get("inbox_rules") or {}
+        if REPORTED in rules and not _rule_allows(rules[REPORTED]):
+            continue
+        out.append(uid)
+    return out
+
+
 async def tell_reported(db, incident: Dict[str, Any]) -> List[str]:
-    """Tell the owner side about an Urgent or Emergency report naming their horse. Safe to repeat."""
-    level = level_for(incident.get("severity"))
-    horse = await _horse(db, incident) if level else None
+    """Tell the owner side about a report naming their horse. Safe to repeat. Urgent and Emergency tell everyone on
+    the owner side; any other level follows each person's settings and says no level."""
+    horse = await _horse(db, incident)
     if not horse:
         return []
+    level = level_for(incident.get("severity"))
     people = await recipients(db, horse, [incident.get("reported_by_user_id")])
-    return await _write(db, people, event_type=REPORTED, incident=incident, horse=horse,
-                        title=f"{horse.get('name') or 'Your horse'}: {SAID[level]} incident was reported.",
+    name = horse.get("name") or "Your horse"
+    if not level:
+        people = await wants_other_incidents(db, people)
+    title = f"{name}: {SAID[level]} incident was reported." if level else f"{name}: an incident was reported."
+    return await _write(db, people, event_type=REPORTED, incident=incident, horse=horse, title=title,
                         summary="Open it to read more.")
 
 
