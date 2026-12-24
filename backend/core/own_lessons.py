@@ -231,14 +231,11 @@ def _package_uses(user, row) -> Dict[str, Any]:
              'returned_to': history._returned_to(row, e)} for e in history._entries(row)]
     uses.sort(key=lambda use: str(use['at'] or ''))
     can_open = bool(user.get('id')) and row.get('purchased_by_user_id') == user.get('id')
-    # The credits spent: neither left, refunded, taken out at expiry nor removed by the trainer. A purchase older than
-    # the per-lesson record spent some with no use listed; those are one number, so the list still adds up.
-    counts = [row.get(field) or 0 for field in ('lesson_credits_total', 'lesson_credits_remaining', 'refunded_credits',
-                                                'forfeited_credits', 'refund_due_credits', 'removed_credits')]
-    unlisted = (counts[0] - sum(counts[1:]) - sum(1 for use in uses if not use['returned'])
-                if all(type(n) is int for n in counts) else -1)
-    listed = [{k: v for k, v in use.items() if k != 'at'} for use in uses] if unlisted >= 0 else None
-    return {'uses': listed, **({'unlisted_credits': unlisted} if unlisted > 0 else {}),
+    # A purchase older than the per-lesson record spent some credits with no use listed; those are one number, so the
+    # list still adds up. Counted as the purchase lists count them; None means the counts can't be read.
+    unlisted = history.unlisted_credits(row, uses)
+    listed = [{k: v for k, v in use.items() if k != 'at'} for use in uses] if unlisted is not None else None
+    return {'uses': listed, **({'unlisted_credits': unlisted} if unlisted else {}),
             'source': {'kind': 'purchase', 'name': row.get('package_name') or 'Lesson package', 'can_open': can_open,
                        **({'purchase_id': row['id']} if can_open else {})}}
 
