@@ -71,3 +71,40 @@ test("without a list from the server nothing is shown", () => {
   const { container } = show({ id: "package:p1", kind: "package_credits" });
   expect(container).toBeEmptyDOMElement();
 });
+
+test.each([[12, "3 units"], [4, "1 unit"], [2, "0.5 units"]])("%s quarters used for other riders are one line, never listed one by one", (quarters, words) => {
+  show({ ...agreement({ kind: "agreement", name: "Weekly program", can_open: false }), other_riders_quarters: quarters });
+  const uses = screen.getByTestId("allowance-uses-contract:a1");
+  expect(within(uses).getAllByRole("listitem")).toHaveLength(2);
+  expect(uses).toHaveTextContent(`${words} used for other riders on this agreement.`);
+});
+
+test("an allowance only other riders have used says so, not that nothing was used", () => {
+  show({ ...agreement({ kind: "agreement", name: "Weekly program", can_open: false }, []), other_riders_quarters: 4 });
+  expect(screen.queryByText("Nothing has been used in this period yet.")).toBeNull();
+  expect(screen.queryByRole("listitem")).toBeNull();
+  expect(screen.getByText("1 unit used for other riders on this agreement.")).toBeInTheDocument();
+});
+
+test("credits used for other riders on a package are one line", () => {
+  show({ ...purchase({ kind: "purchase", name: "Ten lessons", can_open: false }), other_riders_credits: 2 });
+  expect(screen.queryByText("No credits have been used yet.")).toBeNull();
+  expect(screen.getByText("2 credits used for other riders on this package.")).toBeInTheDocument();
+});
+
+test.each([[0], [-4], ["4"], [null], [Infinity]])("a total of %s for other riders shows no line", (value) => {
+  show({ ...agreement({ kind: "agreement", name: "Weekly program", can_open: false }, []), other_riders_quarters: value });
+  expect(screen.getByTestId("allowance-uses-contract:a1")).not.toHaveTextContent("other riders");
+  expect(screen.getByText("Nothing has been used in this period yet.")).toBeInTheDocument();
+});
+
+test.each([
+  ["forfeited", "Forfeited: the lesson was reopened after the credits expired"],
+  ["refund_due", "Set aside for a refund: the lesson was reopened after the credits expired"],
+  ["balance", "Given back"],
+])("a credit given back to %s says where it went", (where, words) => {
+  show(purchase({ kind: "purchase", name: "Ten lessons", can_open: false },
+    [{ kind: "lesson", credits: 1, returned: true, returned_to: where, lesson: lesson("l1", "2026-03-02T10:00:00-06:00") }]));
+  expect(screen.getByRole("listitem")).toHaveTextContent(words);
+  if (where !== "balance") expect(screen.getByRole("listitem")).not.toHaveTextContent("Given back");
+});

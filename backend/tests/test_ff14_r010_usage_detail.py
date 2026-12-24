@@ -13,7 +13,7 @@ import bcrypt
 from test_ff14_r002_allowance_counting import ON, ctx, ok  # noqa: F401  (ctx is that file's fixture)
 
 AGREEMENT_USE = {"kind", "returned", "quarters", "version", "lesson"}
-CREDIT_USE = {"kind", "returned", "credits", "lesson"}
+CREDIT_USE = {"kind", "returned", "returned_to", "credits", "lesson"}
 LESSON = {"id", "start_time", "trainer_name"}
 
 
@@ -103,8 +103,8 @@ def test_each_package_credit_used_is_named_by_its_lesson_and_one_given_back_is_s
 
     row = allowance(c, "package_credits", "package:" + purchase)
     assert row["remaining"] == 3
-    assert [(u["lesson"]["id"], u["kind"], u["credits"], u["returned"]) for u in row["uses"]] == [
-        (first, "lesson", 1, False), (second, "lesson", 1, True)]
+    assert [(u["lesson"]["id"], u["kind"], u["credits"], u["returned"], u["returned_to"]) for u in row["uses"]] == [
+        (first, "lesson", 1, False, None), (second, "lesson", 1, True, "balance")]
     assert sum(u["credits"] for u in row["uses"] if not u["returned"]) == row["total"] - row["remaining"]
     assert all(set(u) == CREDIT_USE and set(u["lesson"]) == LESSON for u in row["uses"])
     stored = c.db.trainer_package_purchases.find_one({"id": purchase})
@@ -163,3 +163,35 @@ def test_without_the_switches_there_is_no_list_of_uses(ctx, monkeypatch):
     monkeypatch.setenv("TRAINING_FEATURES", "lessons")
     contract = allowance(c, "contract_allowance")
     assert "current_period" not in contract and "uses" not in contract and "source" not in contract
+
+
+def test_uses_for_a_rider_the_reader_does_not_follow_are_only_added_up(ctx, monkeypatch):
+    """A student agreement counts the lessons of every rider record with that student profile. The reader follows one
+    of two such riders: the other's uses are in the count and in one total, and nothing of their lessons is shown."""
+    c = ctx
+    on_day(monkeypatch, datetime(2026, 3, 4, 18, tzinfo=timezone.utc))
+    student, other = c.key + "-student", c.key + "-other-rider"
+    c.db.student_profiles.insert_one({"id": student, "barn_id": c.barn, "full_name": "Synthetic adult student",
+                                      "minor_status": "adult", "status": "active"})
+    c.db.riders.update_one({"id": c.rider}, {"$set": {"student_profile_id": student}})
+    c.db.riders.insert_one({"id": other, "barn_id": c.barn, "full_name": "Synthetic other rider", "minor_status": "adult",
+                            "age": 30, "account_user_id": c.key + "-someone-else", "trainer_id": c.trainer,
+                            "status": "active", "student_profile_id": student})
+    c.agreement(count=3, period="weekly", beneficiary={"kind": "student", "id": student})
+    mine = c.lesson("2026-03-02T10:00:00-06:00")
+    theirs = [c.lesson(f"2026-03-0{day}T1{day}:00:00-06:00", rider_id=other) for day in (3, 4)]
+    for lesson in (mine, *theirs):
+        ok(c.complete(lesson))
+    ok(c.call("POST", f"/lessons/{theirs[1]}/reopen", {"reason": "Marked on the wrong lesson"}))
+    assert {u["rider_id"] for u in c.uses(state="used")} == {c.rider, other}  # both riders' lessons count here
+
+    response = c.call("GET", "/my-lessons", role="rider")
+    row = allowance(c, "contract_allowance")
+    assert row["current_period"]["used_quarters"] == 8
+    assert [(u["lesson"]["id"], u["quarters"], u["returned"]) for u in row["uses"]] == [(mine, 4, False)]
+    assert row["other_riders_quarters"] == 4  # the one given back is in neither
+    assert sum(u["quarters"] for u in row["uses"] if not u["returned"]) + row["other_riders_quarters"] == 8
+    assert all(set(u) == AGREEMENT_USE for u in row["uses"])
+    starts = [c.stored(lesson)["start_time"] for lesson in theirs]
+    for hidden in (*theirs, other, "Synthetic other rider", c.key + "-someone-else", *starts, "T13:00", "T14:00"):
+        assert hidden not in response.text

@@ -329,13 +329,14 @@ async def period_uses(db, user, agreement_id: str, first: date, last: Optional[d
     as open_uses answers then: the list is not shown rather than shown wrong."""
     dates = {"$gte": first.isoformat(), **({"$lte": last.isoformat()} if last else {})}
     match = barn_filter(user, {"agreement_id": agreement_id, "lesson_date": dates, "state": {"$in": ["used", "returned"]}})
-    fields = {"_id": 0, "id": 1, "lesson_id": 1, "lesson_date": 1, "kind": 1, "state": 1, "unit_quarters": 1, "version": 1}
+    fields = {"_id": 0, "id": 1, "lesson_id": 1, "rider_id": 1, "lesson_date": 1, "kind": 1, "state": 1, "unit_quarters": 1,
+              "version": 1}
     out = []
     async for use in db[COLLECTION].find(match, fields).sort([("lesson_date", 1), ("used_at", 1), ("id", 1)]):
         rate = 4 if use.get("unit_quarters") is None else use["unit_quarters"]
         if type(rate) is not int or rate not in (1, 2, 4):
             return None
-        out.append({"lesson_id": use.get("lesson_id"), "lesson_date": use.get("lesson_date"),
+        out.append({"lesson_id": use.get("lesson_id"), "rider_id": use.get("rider_id"),
                     "kind": "late_cancel" if use.get("kind") == "late_cancel" else "lesson",
                     "returned": use.get("state") == "returned", "quarters": rate, "version": use.get("version")})
     return out

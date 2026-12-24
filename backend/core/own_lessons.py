@@ -217,13 +217,17 @@ async def workspace(db, user):
 # and whether it was given back. The lesson is named by its start and trainer, and only when it is the allowance's
 # own rider's lesson. A source opens only for the person who pays for it: the purchase's buyer or the agreement's
 # payer. Anyone else, such as a guardian or a rider who doesn't pay, reads the source's name and nothing that opens
-# a payer's purchase or invoice.
+# a payer's purchase or invoice. One allowance can count lessons of more than one rider (a student agreement matches
+# every rider record with that student profile): a use for a rider this reader doesn't follow is never listed. Those
+# uses are only added up, in other_riders_quarters (or other_riders_credits), so the list still adds up to the count.
 def _package_uses(user, row) -> Dict[str, Any]:
     from core import package_credit_history as history
     if not history.on():
         return {}
     uses = [{'lesson_id': e['lesson_id'], 'kind': 'late_cancel' if e.get('kind') == 'late_cancel' else 'lesson',
-             'returned': e.get('restored') is True, 'credits': 1, 'at': e.get('completed_at')} for e in history._entries(row)]
+             'returned': e.get('restored') is True, 'credits': 1, 'at': e.get('completed_at'),
+             # FF-14-R007 (a): after expiry was applied a reopened lesson's credit is forfeited or owed as a refund.
+             'returned_to': history._returned_to(row, e)} for e in history._entries(row)]
     uses.sort(key=lambda use: str(use['at'] or ''))
     can_open = bool(user.get('id')) and row.get('purchased_by_user_id') == user.get('id')
     return {'uses': [{k: v for k, v in use.items() if k != 'at'} for use in uses],
@@ -257,14 +261,23 @@ async def _name_used_lessons(db, user, allowances) -> None:
     for row in allowances:
         if row.get('uses') is None:
             continue
-        named = []
+        agreement = row['kind'] == 'contract_allowance'
+        named, elsewhere = [], 0
         for use in row['uses']:
             lesson = found.get(use.get('lesson_id'))
+            # Whose use it was: an allowance's use names its rider; a package credit only its lesson, when still readable.
+            rider = use.get('rider_id') if agreement else (lesson.get('rider_id') if lesson else row['rider_id'])
+            if rider != row['rider_id']:
+                if not use['returned']:
+                    elsewhere += use['quarters'] if agreement else use['credits']
+                continue
             mine = lesson is not None and lesson.get('rider_id') == row['rider_id']
-            named.append({**{k: v for k, v in use.items() if k != 'lesson_id'},
+            named.append({**{k: v for k, v in use.items() if k not in ('lesson_id', 'rider_id', 'lesson_date')},
                           # The same words as the lesson in the schedule: a group lesson's trainer by a short name.
                           'lesson': {'id': lesson['id'], 'start_time': with_offset(lesson.get('start_time'), zone),
                                      'trainer_name': lesson.get('trainer_name'),
                                      **({'group': True} if groups_visible and vacancies.is_group(lesson) else {})}
                           if mine else None})
         row['uses'] = named
+        if elsewhere:
+            row['other_riders_quarters' if agreement else 'other_riders_credits'] = elsewhere
