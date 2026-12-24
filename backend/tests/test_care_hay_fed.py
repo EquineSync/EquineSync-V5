@@ -541,9 +541,9 @@ def test_a_withdrawal_sent_again_never_takes_the_part_recorded_before(client, mo
     assert morning.stands()[1][0] in fed.WAITING
 
 
-def _at_once(client, morning, act):
+def _at_once(client, morning, act, other=None):
     """``act(db, engine, user)`` twice at once, on the app's own connection: the second goes through whole after the
-    first has read the feeding and before it writes its status."""
+    first has read the feeding and before it writes its status. ``other``: what the second one does instead."""
     from core.db import db as app_db
     user, done = morning.db.users.find_one({"id": "lead"}, {"_id": 0}), []
 
@@ -553,7 +553,7 @@ def _at_once(client, morning, act):
 
         async def update_one(self, *args, **more):
             if not done:
-                done.append(await act(app_db, task_engine.TaskEngine(app_db), user))
+                done.append(await (other or act)(app_db, task_engine.TaskEngine(app_db), user))
             return await app_db.tasks.update_one(*args, **more)
 
     class Slow:
@@ -592,6 +592,19 @@ def test_two_withdrawals_at_once_leave_one_feeding_to_do(client, morning):
     assert len(_at_once(client, morning, _withdrawing(morning.eight))) == 2
     assert morning.stands() == [REPLACED, REPLACED]
     assert set(morning.today(client)) == {morning.at("2026-12-26T15:00:00.000000Z")["id"]}
+
+
+def test_one_given_while_an_earlier_refusal_is_withdrawn_is_given(client, morning, monkeypatch):
+    """A part of it stands, so the withdrawal would leave it begun; another person gave the rest meanwhile."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    morning.record(client, morning.eight, "partial", key="a-part-of-it")
+    morning.record(client, morning.eight, "refused")
+
+    async def gives(db, engine, user):
+        return await engine.complete_task(
+            morning.eight, task_engine.CompleteBody(outcome="done", client_completion_id="someone-elses"), user)
+    assert len(_at_once(client, morning, _withdrawing(morning.eight), gives)) == 2
+    assert morning.stands()[1] == ("completed", None)
 
 
 def test_a_correction_applied_twice_at_once_puts_it_back_on_the_plan(client, morning, monkeypatch):
