@@ -371,7 +371,7 @@ def count(read, test):
             return "not counted", "FQ3", "the test failed on a %s, not on an assert of its own: %s" % (read["kind"], words)
         if where and not where.startswith(test["file"] + ":") and JS_HELPER.search(where):
             return "not counted", "helper", "the failing assert is at %s, outside the named test's file: %s" % (where, words)
-        return "caught", "F13", "%s%s" % (words, " (at %s)" % where if where else "")
+        return "caught", "F13", ("at %s: %s" % (where, words)) if where else words
     rec = read.get("probe")
     if not rec or rec.get("probe_error"):
         return "invalid", "", "no record of how the named test failed (%s)" % ((rec or {}).get("probe_error") or "probe wrote nothing")
@@ -385,8 +385,9 @@ def count(read, test):
         return "not counted", "FQ3", "%s raised in the named test's own file at %s, not by an assert failing; counting it needs a ruling" % (
             rec["type"], rec["repo_frame"])
     what = "a refusal (%s)" % rec["type"] if rec["refusal"] else rec["type"]
-    return "not counted", "FQ3", "%s escaped, raised at %s (innermost frame in the repository: %s); no assert of the test's own failed" % (
-        what, rec["raised_at"], rec["repo_frame"] or "none")
+    return "not counted", "FQ3", "%s escaped from %s, called at %s; no assert of the test's own failed: %s" % (
+        what, rec["repo_frame"] or rec["raised_at"], rec.get("test_line") or "a line outside the test's file",
+        one(rec["message"])[:160])
 
 
 # ---------------------------------------------------------------------------------------------------------------
