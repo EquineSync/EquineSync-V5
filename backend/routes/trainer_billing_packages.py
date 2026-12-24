@@ -538,7 +538,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"trainer_user_id": user["id"]}, {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
         from core.billing_projection import project_package_purchase
-        return [{**package_terms.shown_purchase(row), "financial_projection": project_package_purchase(row)} for row in rows]
+        from core.package_credit_history import with_credit_uses
+        # FF-14-R007 (a): the lesson each credit was used on, on the clock of that purchase's barn.
+        return await with_credit_uses(db, [{**package_terms.shown_purchase(row), "financial_projection": project_package_purchase(row)}
+                                           for row in rows], zones=True)
 
     @router.get("/trainer-package-purchases")
     async def list_own_purchases(user=Depends(get_current_user)):
@@ -550,8 +553,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core.billing_projection import project_package_purchase
         # A package's expiry is a cutoff against lesson times, so a family reads it on the barn's clock.
         zone = getattr(await barn_clock.barn_zone(db, resolve_barn_id(user)), "key", None)
-        return [{**package_terms.shown_purchase(row), "financial_projection": project_package_purchase(row),
-                 "barn_timezone": zone} for row in rows]
+        from core.package_credit_history import with_credit_uses
+        return await with_credit_uses(db, [{**package_terms.shown_purchase(row), "financial_projection": project_package_purchase(row),
+                                            "barn_timezone": zone} for row in rows])
 
     # ---------------- Guardian/minor payment guard ----------------
     # Faithful copy of routes/billing.py's subject-resolution + gate closures,

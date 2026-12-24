@@ -13,7 +13,7 @@ import { useAuth } from "../context/AuthContext";
 export const MANAGEMENT_ROLES = ["admin", "barn_owner", "barn_manager"];
 const HOME = "/care/group-visits";
 const OWNER_HOME = "/owner/group-visits";
-const CATEGORIES = { vet: "Vet", farrier: "Farrier", body_worker: "Body work", rehab: "Rehab", other: "Other" };
+const CATEGORIES = { vet: "Vet", farrier: "Farrier", body_worker: "Bodywork", rehab: "Rehab", other: "Other" };
 const STATUS = { draft: "Taking sign-ups", sent: "Sent to the provider", cancelled: "Cancelled" };
 const REQUEST_STATUS = { open: "Waiting for the provider", accepted: "Planned by the provider",
   declined: "Declined by the provider", withdrawn: "Withdrawn", expired: "Past its reply date" };
@@ -226,7 +226,7 @@ export function GroupVisitsList() {
   const open = (gid) => navigate(management ? `${HOME}/${gid}` : `${OWNER_HOME}/${gid}`);
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visits-page">
-      <Header eyebrow={management ? "Care" : "My horses"} title="Professional Visits" />
+      <Header eyebrow={management ? "Care" : "My Horses"} title="Professional Visits" />
       <p className="text-equine-inkMuted text-sm">
         {management
           ? "Gather horses for one provider visit, open sign-up for their owners, and send the checked horses to the provider as one request."
@@ -454,7 +454,7 @@ function GroupVisitPage({ gid }) {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visit-page">
       <Link to={HOME} className="text-equine-deepIce text-sm">All group visits</Link>
-      <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
+      <Header eyebrow={`${CATEGORIES[g.category] || g.category} Visit`} title={g.service} />
       <div className={`${card} grid gap-1 text-sm text-equine-inkMuted`}>
         {providerName ? <div data-testid="group-visit-provider-name">Provider: {providerName}</div> : null}
         <div>When: {timingText(g.visit?.timing || g.timing)}</div>
@@ -608,7 +608,7 @@ function OwnerGroupVisitPage({ gid }) {
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-group-visit-page">
       <Link to={OWNER_HOME} className="text-equine-deepIce text-sm">All group visits</Link>
-      <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
+      <Header eyebrow={`${CATEGORIES[g.category] || g.category} Visit`} title={g.service} />
       <div className={`${card} grid gap-1 text-sm text-equine-inkMuted`}>
         <div>When: {timingText(g.visit?.timing || g.timing)}</div>
         {g.location ? <div>Where: {g.location}</div> : null}

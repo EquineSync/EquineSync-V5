@@ -76,8 +76,8 @@ function Availability({ onCreated, onOpenDraft, facilityLabel }) {
     }).catch(() => { if (current) setCapability({ available: false }); });
     return () => { current = false; };
   }, []);
-  return <section className="mb-6 rounded-xl border border-equine-hairline p-4" aria-label="AI invoice draft assistance">
-    <h2 className="font-display text-xl">{capability?.label || "AI invoice draft assistance"}</h2>
+  return <section className="mb-6 rounded-xl border border-equine-hairline p-4" aria-label="AI Invoice Drafts">
+    <h2 className="font-display text-xl">{capability?.label || "AI Invoice Drafts"}</h2>
     <p className="text-sm">Review recorded facility services and agreed rates before saving unsent drafts. This panel cannot send invoices or take payments.</p>
     {capability?.available ? (open ? <Workspace key={`${workspace.recordId}:${workspace.revision}`} recordId={workspace.recordId}
       onSwitch={(recordId) => setWorkspace((old) => ({ recordId, revision: old.revision + 1 }))}

@@ -1,7 +1,7 @@
 import React from "react";
 import { Link } from "react-router-dom";
 import horseFrost from "../assets/brand/icon_horse_frost.png";
-import horseDark from "../assets/brand/icon_horse_dark.png";
+import horsePurple from "../assets/brand/icon_horse_purple.svg";
 import horseBlueGrey from "../assets/brand/icon_horse_blue_grey.svg";
 import horseLagoon from "../assets/brand/icon_horse_lagoon.svg";
 import horseFrostSquare from "../assets/brand/icon_horse_frost_square.png";
@@ -16,7 +16,8 @@ const CIRCUITS = {
 
 /**
  * Official EquineSync brand mark (Phase 8B).
- * Running-horse icon (frost-on-transparent for dark surfaces, graphite+lilac for light)
+ * Running-horse icon (frost-on-transparent for dark surfaces, graphite with sync lines in the
+ * "Sync" purple for light, as in public/brand/mark-on-light.svg)
  * paired with a CSS-composed "EquineSync" wordmark — "Sync" in Smoky Lilac.
  *
  * API preserved from the previous placeholder: `size`, `withText`, `onNavy`.
@@ -65,7 +66,7 @@ export const Logo = ({
 
   const iconSrc = variant === "icon"
     ? (dark ? horseFrostSquare : horseDarkSquare)
-    : (dark ? horseFrost : version?.horse || horseDark);
+    : (dark ? horseFrost : version?.horse || horsePurple);
 
   const stacked = variant === "stacked";
 

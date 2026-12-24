@@ -39,7 +39,7 @@ const Card = ({ title, children, testid }) => (
     data-testid={testid}
     className="rounded-2xl border border-equinesync-graphite/10 bg-white p-6"
   >
-    <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+    <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
       {title}
     </div>
     <div className="mt-4">{children}</div>
@@ -52,11 +52,11 @@ const Stat = ({ label, value, testid }) => {
   const unavailable = value === null || value === undefined;
   return (
     <div className="flex items-baseline justify-between py-2 border-b border-equinesync-graphite/5 last:border-0">
-      <span className="text-[13px] text-equinesync-graphite/70">{label}</span>
+      <span className="text-[14px] text-equinesync-graphite/70">{label}</span>
       <span
         data-testid={testid}
         data-unavailable={unavailable ? "true" : undefined}
-        className={`font-display tabular-nums ${unavailable ? "text-sm italic text-equinesync-graphite/60" : "text-xl text-equinesync-graphite"}`}
+        className={`font-display tabular-nums ${unavailable ? "text-sm italic text-equinesync-graphite/70" : "text-xl text-equinesync-graphite"}`}
       >
         {unavailable ? "unavailable" : value}
       </span>
@@ -75,7 +75,7 @@ const Freshness = ({ data, testid }) => {
   if (!data) return null;
   const cov = data._coverage;
   return (
-    <div data-testid={testid} className="mb-2 text-[11px] text-equinesync-graphite/55">
+    <div data-testid={testid} className="mb-2 text-[14px] text-equinesync-graphite/70">
       Coverage {cov?.observed ?? "?"}/{cov?.expected ?? "?"} · data through {formatThrough(data._data_through)}
     </div>
   );
@@ -89,7 +89,7 @@ const PartialNotice = ({ data, testid }) => {
     <div
       data-testid={testid}
       role="status"
-      className="mb-3 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost px-3 py-2 text-[12px] text-equinesync-graphite/80"
+      className="mb-3 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost px-3 py-2 text-[14px] text-equinesync-graphite/80"
     >
       Partial data: {names.length ? names.join(", ") : "some metrics"} unavailable. Coverage {cov?.observed ?? "?"}/{cov?.expected ?? "?"}.
       Unavailable is not zero.
@@ -101,7 +101,7 @@ const PartialNotice = ({ data, testid }) => {
 // than draw an empty chart that reads like "nothing".
 const Dist = ({ map, testid }) =>
   map === null || map === undefined ? (
-    <div data-testid={testid} data-unavailable="true" className="text-[12.5px] italic text-equinesync-graphite/60">
+    <div data-testid={testid} data-unavailable="true" className="text-[14px] italic text-equinesync-graphite/70">
       unavailable
     </div>
   ) : (
@@ -114,11 +114,11 @@ const DistBar = ({ map }) => {
   return (
     <div className="space-y-2">
       {entries.length === 0 && (
-        <div className="text-[12.5px] text-equinesync-graphite/50">No data.</div>
+        <div className="text-[14px] text-equinesync-graphite/70">No data.</div>
       )}
       {entries.map(([k, n]) => (
         <div key={k}>
-          <div className="flex items-center justify-between text-[12px] text-equinesync-graphite/70">
+          <div className="flex items-center justify-between text-[14px] text-equinesync-graphite/70">
             <span className="truncate">{k}</span>
             <span className="tabular-nums">{n}</span>
           </div>
@@ -206,13 +206,13 @@ export default function AdminReports() {
     <div className="max-w-6xl mx-auto" data-testid="admin-reports-page">
       <div className="mb-6 flex items-end justify-between flex-wrap gap-3">
         <div>
-          <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+          <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
             Admin Portal · Reports
           </div>
           <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">
             Reports
           </h1>
-          <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
+          <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
             Usage, subscription, and facility aggregates over the selected
             window. Read-only; CSV export available to admin & auditor roles.
           </p>
@@ -225,7 +225,7 @@ export default function AdminReports() {
                 type="button"
                 onClick={() => setWindow(w.id)}
                 data-testid={`admin-reports-window-${w.id}`}
-                className={`px-3 py-1.5 text-[12.5px] tracking-wide transition-colors ${
+                className={`px-3 py-1.5 text-[14px] tracking-wide transition-colors ${
                   window === w.id
                     ? "bg-equinesync-slate text-equinesync-frost"
                     : "text-equinesync-graphite hover:bg-equinesync-frost"
@@ -239,7 +239,7 @@ export default function AdminReports() {
             type="button"
             onClick={() => setReloadKey((k) => k + 1)}
             data-testid="admin-reports-refresh"
-            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-equinesync-graphite/15 text-[12.5px] text-equinesync-graphite hover:bg-equinesync-frost"
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg border border-equinesync-graphite/15 text-[14px] text-equinesync-graphite hover:bg-equinesync-frost"
           >
             <RefreshCcw className="w-3.5 h-3.5" /> Refresh
           </button>
@@ -248,7 +248,7 @@ export default function AdminReports() {
 
       {err && (
         <div
-          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80"
+          className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
           data-testid="admin-reports-error"
         >
           <span className="inline-flex items-center gap-2">
@@ -259,7 +259,7 @@ export default function AdminReports() {
 
       {loading ? (
         <div
-          className="rounded-2xl border border-equinesync-graphite/10 bg-white p-10 text-center text-[13px] text-equinesync-graphite/55"
+          className="rounded-2xl border border-equinesync-graphite/10 bg-white p-10 text-center text-[14px] text-equinesync-graphite/70"
           data-testid="admin-reports-loading"
         >
           Loading aggregates…
@@ -271,7 +271,7 @@ export default function AdminReports() {
             <PartialNotice data={usage} testid="admin-reports-usage-partial" />
             <div className="flex items-center gap-2 mb-3">
               <BarChart3 className="w-4 h-4 text-equinesync-slate" />
-              <span className="text-[12.5px] text-equinesync-graphite/70">
+              <span className="text-[14px] text-equinesync-graphite/70">
                 Activity in window
               </span>
             </div>
@@ -288,17 +288,17 @@ export default function AdminReports() {
             <PartialNotice data={subs} testid="admin-reports-subs-partial" />
             <div className="flex items-center gap-2 mb-3">
               <CreditCard className="w-4 h-4 text-equinesync-slate" />
-              <span className="text-[12.5px] text-equinesync-graphite/70">
+              <span className="text-[14px] text-equinesync-graphite/70">
                 Distribution snapshot
               </span>
             </div>
             <Stat label="Total" value={subs?.total} testid="report-subs-total" />
             <Stat label={`New in ${window}`} value={subs?.new_in_window} testid="report-subs-new" />
-            <div className="mt-4 text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
+            <div className="mt-4 text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               By status
             </div>
             <div className="mt-2"><Dist map={subs?.by_status} testid="report-subs-by-status" /></div>
-            <div className="mt-4 text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
+            <div className="mt-4 text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               By tier
             </div>
             <div className="mt-2"><Dist map={subs?.by_tier} testid="report-subs-by-tier" /></div>
@@ -309,7 +309,7 @@ export default function AdminReports() {
             <PartialNotice data={facs} testid="admin-reports-facilities-partial" />
             <div className="flex items-center gap-2 mb-3">
               <Building2 className="w-4 h-4 text-equinesync-slate" />
-              <span className="text-[12.5px] text-equinesync-graphite/70">
+              <span className="text-[14px] text-equinesync-graphite/70">
                 Roster + horse summary
               </span>
             </div>
@@ -318,7 +318,7 @@ export default function AdminReports() {
             <Stat label="Total horses" value={facs?.total_horses} testid="report-horses-total" />
             <Stat label="Facilities w/ horses" value={facs?.horses_summary?.facilities_with_horses} testid="report-facilities-with-horses" />
             <Stat label="Max horses / facility" value={facs?.horses_summary?.max_horses_at_facility} testid="report-max-horses" />
-            <div className="mt-4 text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55">
+            <div className="mt-4 text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               By status
             </div>
             <div className="mt-2"><Dist map={facs?.facilities_by_status} testid="report-facilities-by-status" /></div>
@@ -327,16 +327,16 @@ export default function AdminReports() {
       )}
 
       <div className="mt-8 rounded-2xl border border-equinesync-graphite/10 bg-white p-6">
-        <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           <Users className="w-3.5 h-3.5 inline mr-1.5 -mt-0.5" />
           CSV Export
         </div>
-        <p className="mt-2 text-[13px] text-equinesync-graphite/65 max-w-2xl">
+        <p className="mt-2 text-[14px] text-equinesync-graphite/70 max-w-2xl">
           Download safe aggregates as CSV. Stripe-shaped values are scrubbed
           before serialization. {!canExport && (
             <span
               data-testid="admin-reports-csv-locked-note"
-              className="text-equinesync-graphite/55"
+              className="text-equinesync-graphite/70"
             >
               Your platform role can read reports but is not authorised to
               export.
@@ -351,7 +351,7 @@ export default function AdminReports() {
                 type="button"
                 onClick={() => setCsvType(t.id)}
                 data-testid={`admin-reports-csv-type-${t.id}`}
-                className={`px-3 py-1.5 text-[12.5px] tracking-wide transition-colors ${
+                className={`px-3 py-1.5 text-[14px] tracking-wide transition-colors ${
                   csvType === t.id
                     ? "bg-equinesync-slate text-equinesync-frost"
                     : "text-equinesync-graphite hover:bg-equinesync-frost"
@@ -367,7 +367,7 @@ export default function AdminReports() {
               onClick={downloadCsv}
               disabled={exporting}
               data-testid="admin-reports-csv-download"
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[12.5px] tracking-wide hover:bg-equinesync-slate disabled:opacity-60"
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[14px] tracking-wide hover:bg-equinesync-slate disabled:opacity-60"
             >
               <Download className="w-3.5 h-3.5" />
               {exporting ? "Exporting…" : "Download CSV"}
@@ -376,7 +376,7 @@ export default function AdminReports() {
           {exportErr && (
             <span
               data-testid="admin-reports-csv-error"
-              className="text-[12px] text-equinesync-graphite/80"
+              className="text-[14px] text-equinesync-graphite/80"
             >
               {exportErr}
             </span>

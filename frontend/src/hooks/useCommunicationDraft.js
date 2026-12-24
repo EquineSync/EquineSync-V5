@@ -4,7 +4,7 @@ import { api, activeBarn } from "../lib/api";
 import useProtectedDraft from "./useProtectedDraft";
 
 // Explicit online commands only. Restoring a pending receipt never replays it.
-export default function useCommunicationDraft({ adapter, subjectId, recordId, sourceVersion, form, setForm, emptyForm, command, receiptPath, onSuccess, label, enabled = true, onLock, onError, validate, onLeaveSubmit, lockForm, onRestored }) {
+export default function useCommunicationDraft({ adapter, subjectId, recordId, sourceVersion, form, setForm, emptyForm, command, receiptPath, onSuccess, label, enabled = true, onLock, onError, validate, onLeaveSubmit, lockForm, onRestored, reviewCompletion = false }) {
   const { user } = useAuth();
   const barnId = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id;
   const requestContext = useMemo(() => ({ _expectedUser: user?.id, _expectedBarn: barnId }), [user?.id, barnId]);
@@ -15,7 +15,9 @@ export default function useCommunicationDraft({ adapter, subjectId, recordId, so
   const locked = useRef(false);
   const generation = useRef(0);
   useEffect(() => () => { generation.current += 1; }, []);
-  const recovery = useProtectedDraft({ adapter, subjectId, recordId, sourceVersion, enabled,
+  // reviewCompletion: a form that opens a copy listed for review (an unfinished-confirmation card) is told when the
+  // copy it opened was already finished on this account, so it can clear the card instead of offering it again (FF-11-R005).
+  const recovery = useProtectedDraft({ adapter, subjectId, recordId, sourceVersion, enabled, reviewCompletion,
     value: { form, pendingCreate }, resetToken: epoch, label,
     // onRestored: every restore, at open or of a copy chosen under Review retained copies (FF-28-R010 PR 1).
     onRestore: saved => { setForm({ ...emptyForm, ...saved.form }); setPending(saved.pendingCreate || null); onRestored?.(saved); },

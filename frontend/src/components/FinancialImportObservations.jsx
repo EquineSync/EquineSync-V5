@@ -61,12 +61,12 @@ function Workspace({ barn, job }) {
     {job ? <>
       <p className="text-sm my-2">Review the source claim and its basis above. Keeping it here records your review handoff and makes the evidence available only to you in Billing.</p>
       <p className="text-sm my-2">This separate review copy follows the seven-year financial consent and audit retention rule, or longer while on hold. Deleting the original AI draft does not delete this copy.</p>
-      <button type="button" className="btn-secondary" disabled={state.busy || state.saved || state.unknown || state.denied} onClick={() => run("keep")}>Keep unverified observation</button>{" "}
-      <button type="button" className="btn-secondary" disabled={state.busy || state.denied} onClick={() => run("receipt")}>Check saved observation</button>
-      {state.saved && <Link to="/billing#financial-import-review" className="btn-secondary inline-block mt-2">Open financial import review</Link>}
+      <button type="button" className="btn-secondary" disabled={state.busy || state.saved || state.unknown || state.denied} onClick={() => run("keep")}>Keep Unverified Observation</button>{" "}
+      <button type="button" className="btn-secondary" disabled={state.busy || state.denied} onClick={() => run("receipt")}>Check Saved Observation</button>
+      {state.saved && <Link to="/billing#financial-import-review" className="btn-secondary inline-block mt-2">Open Financial Import Review</Link>}
     </> : <>
       <p className="text-sm my-2">These are your confirmed import handoffs. Compare each source with current financial records. Record any verified external payment separately on the correct invoice using its existing review controls.</p>
-      <button type="button" className="btn-secondary" disabled={state.busy || state.denied} onClick={() => run("list")}>Load my import observations</button>
+      <button type="button" className="btn-secondary" disabled={state.busy || state.denied} onClick={() => run("list")}>Load My Import Observations</button>
       {state.data && <>
         {state.data.limited && <p role="status">Showing the latest 100 observations.</p>}
         {!state.data.observations.length && <p>No import observations have been kept.</p>}
@@ -77,7 +77,7 @@ function Workspace({ barn, job }) {
           {(row.observation?.questions || []).map((value, i) => <p key={i}>{value}</p>)}
           <details><summary>Source references</summary><p className="break-all">AI draft {row.job_id} · Version {row.output_version}</p><p>Kept {row.created_at}</p></details>
         </li>)}</ul>
-        <Link to="/ai-automation" className="btn-secondary inline-block">Review original AI drafts</Link>
+        <Link to="/ai-automation" className="btn-secondary inline-block">Review Original AI Drafts</Link>
       </>}
     </>}
     {state.busy && <p role="status">Checking financial review…</p>}
