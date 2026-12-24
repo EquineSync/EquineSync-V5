@@ -796,3 +796,75 @@ def test_a_notice_whose_send_answered_not_sent_reads_not_sent(client, recommenda
     assert made.status_code == 200, made.text
     assert made.json()["notice"]["outcome"] == "not_sent", made.json()["notice"]
     assert db.messages.count_documents({}) == 0
+
+
+# ---------------- Review of 2d7c17bf ----------------
+
+def _commit_before_the_settles_decline(db, monkeypatch, request_id, message_id):
+    """Just before the settle writes its "not stored" decline, the send's own try commits: its message and its completed
+    command, as the try's one transaction leaves them. Returns whether it fired."""
+    original = motor.motor_asyncio.AsyncIOMotorCollection.update_one
+    fired = []
+
+    def update_one(self, filter, update, *args, **kwargs):
+        changes = update.get("$set") if isinstance(update, dict) else None
+        if (self.name == "message_send_commands" and not fired and isinstance(changes, dict)
+                and changes.get("reason") == "not_stored" and "status_code" not in changes):
+            fired.append(True)
+            _stored_message(db, request_id, message_id, subject="Raced")
+            db.message_send_commands.update_one({"_id": _key(request_id)},
+                                                {"$set": {"state": "completed", "resource_id": message_id}})
+        return original(self, filter, update, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_one", update_one)
+    return fired
+
+
+@pytest.mark.parametrize("by", ["receipt", "retry"])
+def test_a_try_that_commits_between_the_settles_read_and_its_write_keeps_its_message(client, replica_set, monkeypatch,
+                                                                                    by):
+    """The settle has read no message (and no file held), then the try commits before the settle writes. The decline
+    matches only a pending command, so it misses: the command stays completed with its message, the receipt reads it
+    as sent, and the same send retried answers that message, not 409."""
+    db = replica_set
+    _seed(db)
+    _stuck(client, monkeypatch, "r12-race", subject="Raced")
+    _age(db, "r12-race")
+    fired = _commit_before_the_settles_decline(db, monkeypatch, "r12-race", "msg-r12-raced")
+    if by == "receipt":
+        assert _receipt(client, "r12-race") == {"state": "completed", "result": {"id": "msg-r12-raced"}}
+    else:
+        again = _send(client, [], subject="Raced", request_id="r12-race")
+        assert again.status_code == 200 and again.json()["id"] == "msg-r12-raced", again.text
+    assert fired == [True]
+    command = _command(db, "r12-race")
+    assert (command["state"], command.get("resource_id"), command.get("reason")) == ("completed", "msg-r12-raced", None)
+    assert db.messages.count_documents({"send_command_key": _key("r12-race")}) == 1
+
+
+def test_a_settle_write_that_cannot_land_in_time_leaves_the_send_pending(client, replica_set, monkeypatch):
+    """A settle's write can wait behind a try's transaction still open on the server. It is bounded as the
+    not-stored decline is (``NOT_STORED_WRITE_SECONDS``), and one that times out leaves the send pending with today's
+    words, never an error."""
+    import pymongo
+    from pymongo import _csot
+    from core import communication_commands
+    db = replica_set
+    _seed(db)
+    _stuck(client, monkeypatch, "r12-slow", subject="Slow")
+    _age(db, "r12-slow")
+    original = motor.motor_asyncio.AsyncIOMotorCollection.update_one
+    bounds = []
+
+    def update_one(self, filter, update, *args, **kwargs):
+        changes = update.get("$set") if isinstance(update, dict) else None
+        if self.name == "message_send_commands" and isinstance(changes, dict) and changes.get("reason") == "not_stored":
+            bounds.append(_csot.get_timeout())
+            raise pymongo.errors.ExecutionTimeout("operation exceeded time limit", 50)
+        return original(self, filter, update, *args, **kwargs)
+
+    monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorCollection, "update_one", update_one)
+    assert _receipt(client, "r12-slow") == PENDING_RECEIPT
+    assert len(bounds) == 1 and bounds[0] is not None
+    assert 0 < bounds[0] <= communication_commands.NOT_STORED_WRITE_SECONDS
+    assert _command(db, "r12-slow")["state"] == "pending"

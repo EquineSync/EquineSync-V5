@@ -60,7 +60,7 @@ and a standalone server refuses one. Three examples:
   (FF-31-R012 PR 2, `compose_message` in
   `backend/core/provider_messaging.py`). On a standalone such a send answers
   503 (`message_not_sent`), stores nothing and is declined. A send without a
-  request id still stores with a plain insert.
+  request id and without files still stores with a plain insert.
 - A session refresh spends the old refresh token and stores its successor in
   one transaction (`rotate_refresh_token` in `backend/auth_security.py`). On a
   standalone `POST /api/auth/refresh` answers 503 ("Could not confirm the

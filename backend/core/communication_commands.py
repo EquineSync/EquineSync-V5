@@ -78,7 +78,9 @@ async def send_message_once(db, user, body, request, *, new_id, compose):
             raise HTTPException(409, 'This request identifier belongs to different input')
         sent = await _stored_message(db, user, key, {'_id': 0})
         # The same send, retried: a pending command old enough is settled from what is stored. It never sends again.
-        await settle_from_store(db, user, existing, sent)
+        if await settle_from_store(db, user, existing, sent) and not sent:
+            # A try may have stored its message meanwhile: its command is then completed, and this answers it.
+            sent = await _stored_message(db, user, key, {'_id': 0})
         if sent:
             from core.minor_communication import message_response_projection
             from core import attachment_scan
@@ -145,16 +147,16 @@ async def settle_from_store(db, user, claim, sent=None) -> bool:
 
     Both writes match only a command still pending. Every send with a command stores its message and completes its
     command in one transaction whose completion is pending-only too (core.provider_messaging), so a late try and this
-    settle can't both win. ``sent`` is the stored message if the caller has read it. Returns whether it wrote."""
+    settle can't both win. Each write is bounded as the not-stored decline is: one that can't land in time (a try's
+    transaction may still hold the command's row) leaves the send pending. ``sent`` is the stored message if the
+    caller has read it. Returns whether it wrote."""
     if claim.get('state') != 'pending' or not _past_the_window(claim.get('claimed_at')):
         return False
     key = claim['_id']
     if sent is None:
         sent = await _stored_message(db, user, key, {'id': 1})
     if sent:
-        await db.message_send_commands.update_one({'_id': key, 'state': 'pending'},
-                                                  {'$set': {'state': 'completed', 'resource_id': sent['id']}})
-        return True
+        return await _settle_write(db, key, {'state': 'completed', 'resource_id': sent['id']})
     files = claim.get('attachment_ids')
     if not isinstance(files, list):
         return False
@@ -163,8 +165,23 @@ async def settle_from_store(db, user, claim, sent=None) -> bool:
             {'id': {'$in': files}, 'uploader_user_id': user['id'], 'message_id': None})
         if free != len(set(files)):
             return False
-    await db.message_send_commands.update_one({'_id': key, 'state': 'pending'},
-                                              {'$set': {'state': 'rejected', 'reason': 'not_stored'}})
+    return await _settle_write(db, key, {'state': 'rejected', 'reason': 'not_stored'})
+
+
+async def _settle_write(db, key, changes) -> bool:
+    """One settling write, pending-only, within NOT_STORED_WRITE_SECONDS (the driver's limit, and the request's own
+    wait). False, with the send left pending, when it can't land in time; a failure is logged by class only."""
+    import asyncio
+    import logging
+    import pymongo
+    from pymongo.errors import PyMongoError
+    try:
+        with pymongo.timeout(NOT_STORED_WRITE_SECONDS):
+            await asyncio.wait_for(db.message_send_commands.update_one({'_id': key, 'state': 'pending'}, {'$set': changes}),
+                                   NOT_STORED_WAIT_SECONDS)
+    except (PyMongoError, asyncio.TimeoutError) as exc:
+        logging.getLogger(__name__).warning("send command %s not settled: %s; left pending", key[:12], type(exc).__name__)
+        return False
     return True
 
 
