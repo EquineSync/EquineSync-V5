@@ -63,7 +63,9 @@ LIMITS = (
     "until one exists.",
     "Each assignment plans at most 14 days (15 occurrences) and is not extended: after its horizon the "
     "horse's hay tasks for that meal stop, and a second assignment for the same horse and meal is refused.",
-    "A request id that returns 409 is finished, whatever happened; send a new request id to try again.",
+    "A save that wrote nothing answers rejected to its sender, and its request id is finished: send a new one. A 409 is "
+    "not known yet: its sender asks for its receipt again. Anyone else, or a sender no longer barn management or a "
+    "trainer, gets 409.",
     "New assignments are closed (CREATE_OPEN): each is refused before it is claimed, because an instruction cannot "
     "yet be changed, ended or planned past 14 days. An assignment made earlier still reads back through its receipt.",
 )
@@ -246,7 +248,8 @@ async def evaluate(db, env: Optional[Mapping[str, str]] = None) -> Dict[str, Any
            ("Source retirement not yet participating: " + ", ".join(pending)) if pending else None)
     record("shared_claim_guard",
            "W1 claims are inserted with guard revision Int64(0) and fenced by guard_domain_operation in the "
-           "same transaction; no retention job deletes registered_editor_command_receipts")
+           "same transaction; its sender's check closes a claim only while that revision is still 0; no retention "
+           "job deletes registered_editor_command_receipts")
     assert set(contracts) == w1.READINESS_CONTRACTS
     return {"switch_on": switch_on(env), "contracts": contracts,
             "ready": all(c["satisfied"] for c in contracts.values())}
@@ -387,6 +390,68 @@ def _commit_outcome(error) -> str:
 
 
 async def _receipt(db, user, locator, expected_fingerprint=None):
+    """The saved assignment, or "rejected" once it is certain this save wrote nothing and never can."""
+    try:
+        answer = await _saved_receipt(db, user, locator, expected_fingerprint)
+    except Exception:
+        answer = await _close_unsaved(db, user, locator, expected_fingerprint)
+        if answer is None:
+            raise
+        return answer
+    if locator["actor_id"] == user.get("id"):
+        from core import care_hay_notices
+        version_id = answer["response"]["result"]["version_id"]
+        try:
+            version = await db.care_instruction_versions.find_one({"id": version_id, "barn_id": locator["barn_id"]},
+                                                                  {"_id": 0, "horse_id": 1})
+            await care_hay_notices.owe(db, barn_id=locator["barn_id"], version_id=version_id,
+                                       horse_id=version["horse_id"], actor=user)
+            await care_hay_notices.settle(db, barn_id=locator["barn_id"], version_id=version_id)
+        except Exception as error:   # the save stands; what it owes is tried again at the next check or read
+            logger.warning("Care W1 owner notice for %s was not written: %r", locator["request_id"], error)
+    return answer
+
+
+NOT_SAVED = "care_hay_not_saved"   # a closed claim's code, so receipt counts can tell it apart
+
+
+async def _close_unsaved(db, user, locator, expected_fingerprint=None):
+    """Settle the sender's own save when it wrote nothing, so their form can be used again; None when that is not certain.
+
+    The transaction that saves an assignment raises its claim's guard revision from 0 together with every record it
+    writes. A claim still pending at 0 has saved nothing, and closing it changes the row a save still running must
+    raise, so that save fails. A check for a request that never arrived leaves a closed claim, so a late copy fails too.
+    """
+    from pymongo.errors import DuplicateKeyError
+    from pymongo.write_concern import WriteConcern
+
+    from core import barn_scope
+
+    if (locator != commands.identity(user, w1.ADAPTER, w1.ACTION, locator["request_id"])
+            or barn_scope.role_of(user) not in barn_scope.BARN_LEAD_ROLES):
+        return None
+    # Majority: told "nothing was saved", the person sends it again, so a failover must not lose this.
+    claims = db[commands.COLLECTION].with_options(write_concern=WriteConcern("majority"))
+    if expected_fingerprint is None:   # a check, not the save itself
+        try:
+            await claims.insert_one({
+                **locator, "context": {"adapter": w1.ADAPTER, "subject_id": None, "record_id": None,
+                                       "source_version": SOURCE_VERSION},
+                "fingerprint": _ref("never arrived"), "base_version": "new", "state": "rejected",
+                "rejection_code": NOT_SAVED, "started_at": datetime.now(timezone.utc).isoformat()})
+        except DuplicateKeyError:
+            pass
+    # Read first: the same request id sent with other data settles nothing.
+    await commands.read_domain_operation(db, locator=locator, session=None, expected_fingerprint=expected_fingerprint)
+    await claims.update_one({**locator, "state": "pending", commands._DOMAIN_GUARD_REVISION: 0},
+                            {"$set": {"state": "rejected", "rejection_code": NOT_SAVED,
+                                      "closed_at": datetime.now(timezone.utc).isoformat()}})
+    found = await commands.read_domain_operation(db, locator=locator, session=None,
+                                                 expected_fingerprint=expected_fingerprint)
+    return {"operation": found["scope"], "response": {"state": "rejected"}} if found["state"] == "rejected" else None
+
+
+async def _saved_receipt(db, user, locator, expected_fingerprint=None):
     """R1: the reader's current authority over the original operation's proof."""
     original = _principal(user)
     async with transaction(db) as (session, view):

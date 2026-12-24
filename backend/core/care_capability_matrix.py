@@ -160,12 +160,14 @@ ACTIONS: Tuple[Action, ...] = (
                               "GET /api/care/w1/horses/{horse_id}/instructions/{meal_id}/preview",
                               "GET /api/care/w1/readiness"),
            switched_authority="assign: barn_scope.require_barn_lead before the claim, then Identity's A1 policy "
-                              "in the transaction; receipt: Identity's R1 policy; instructions and preview: "
+                              "in the transaction; receipt: Identity's R1 policy, and only its sender settles "
+                              "a save that wrote nothing; instructions and preview: "
                               "barn_scope.require_barn_lead and the horse read filter; readiness: platform roles "
                               "on a privileged session",
            switched_writers=("registered_editor_command_receipts", "care_instruction_bindings",
                              "care_instruction_versions", "care_instruction_selections", "task_templates", "tasks",
-                             "task_events", "care_assignment_proofs", "audit_log"),
+                             "task_events", "care_assignment_proofs", "audit_log", "notifications",
+                             "care_hay_owner_notices"),
            on_note="Test horses only: nothing revises or retires an assignment yet, so it holds moves, "
                    "ownership transfers and meal retirement for that horse and barn, and it plans at most 14 "
                    "days without extension."),
