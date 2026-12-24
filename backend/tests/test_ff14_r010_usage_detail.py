@@ -237,11 +237,11 @@ def test_credits_spent_before_uses_were_listed_are_one_line_so_the_list_still_ad
     older = c.package(credits=10)
     c.db.trainer_package_purchases.update_one({"id": older}, {"$set": {"lesson_credits_remaining": 7}})
     row = allowance(c, "package_credits", "package:" + older)
-    assert (row["remaining"], row["uses"], row["unlisted_credits"]) == (7, [], 3)
+    assert (row["remaining"], row["uses"], row.get("unlisted_credits")) == (7, [], 3)  # .get: a missing one fails here
     lesson = c.lesson("2026-03-02T10:00:00-06:00")
     ok(c.complete(lesson))  # one more, recorded with its lesson
     row = allowance(c, "package_credits", "package:" + older)
-    assert ([u["lesson"]["id"] for u in row["uses"]], row["unlisted_credits"]) == ([lesson], 3)
+    assert ([u["lesson"]["id"] for u in row["uses"]], row.get("unlisted_credits")) == ([lesson], 3)
     assert sum(u["credits"] for u in row["uses"] if not u["returned"]) + row["unlisted_credits"] == row["total"] - row["remaining"]
     current = c.package(credits=4)
     assert "unlisted_credits" not in allowance(c, "package_credits", "package:" + current)
