@@ -333,6 +333,10 @@ PRIVATE_DOCUMENT_FIELDS = {
     "guardian_copy",
     "guardian_void",
     "guardian_envelope_of",
+    # Why a guardian's copy was renewed ("guardian_withheld") and whether who is withheld was read for it: only a
+    # safeguarding lead may learn that a guardian is withheld (the lead on #2117 at ecd49964, point 3).
+    "guardian_copy_history",
+    "guardian_withheld_check",
 }
 PROVIDER_REF_FIELDS = {
     "provider_envelope_id",

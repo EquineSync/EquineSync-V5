@@ -428,6 +428,42 @@ async def guardian_notice_exceptions(db, student_profile_id: Optional[str]) -> S
     return {r["about_user_id"] for r in rows if r.get("about_user_id")}
 
 
+async def guardian_notice_exception_periods(db, student_profile_id: Optional[str]) -> Dict[str, List[Dict[str, Any]]]:
+    """Every period in which a protected report withheld a guardian from notices about this student, whether it still
+    does or not (FF-30-R009: a signature made while withheld isn't consent, the lead on #2117). A report's exception
+    is set when it is made, in the same write as its ``created_at``, and never later, so each report with it withheld
+    its subject from ``created_at`` until:
+
+    * ``closed_at``, for a report closed with an outcome that lets the guardian back in (unsubstantiated, withdrawn);
+    * ``guardian_restored_at``, for one closed substantiated or referred externally that a lead restored;
+    * no end, while it is open, or closed substantiated or referred externally and not restored.
+
+    {guardian: [{"start", "end", "ended"}]}. A start, or an end that ``ended`` says there is, of None isn't known; a
+    report whose state isn't one of these has an end that isn't known. Read every report, closed and restored ones
+    too: no cap, as guardian_notice_exceptions reads. A failed read raises."""
+    if not student_profile_id:
+        return {}
+    rows = await db[REPORTS_COLLECTION].find(
+        {"student_profile_id": student_profile_id, "guardian_notice_exception": True, "about_user_id": {"$ne": None}},
+        {"_id": 0, "about_user_id": 1, "created_at": 1, "status": 1, "outcome": 1, "closed_at": 1,
+         "guardian_restored_at": 1}).to_list(None)
+    periods: Dict[str, List[Dict[str, Any]]] = {}
+    for row in rows:
+        if row.get("status") == REPORT_OPEN:
+            end, ended = None, False
+        elif row.get("status") == REPORT_CLOSED and row.get("outcome") in WITHHOLDING_CLOSE_OUTCOMES:
+            end = row.get("guardian_restored_at") or None
+            ended = end is not None
+        elif row.get("status") == REPORT_CLOSED:
+            end, ended = row.get("closed_at") or None, True   # it let them back in as it closed
+        else:
+            end, ended = None, True   # not known when, or whether, it stopped withholding
+        if row.get("about_user_id"):
+            periods.setdefault(row["about_user_id"], []).append(
+                {"start": row.get("created_at") or None, "end": end, "ended": ended})
+    return periods
+
+
 # ---- HLF-116 emergency veterinary authorization ----
 
 AUTHORIZATION_FIELDS = ("authorized", "max_amount", "currency", "call_owner_first", "conditions", "preferred_vet", "preferred_vet_phone", "notes")
@@ -511,5 +547,21 @@ def validate_authorization(body: Dict[str, Any]) -> Dict[str, Any]:
         choice = body.get("clause_applies")
         if choice is not None and choice != "" and not (isinstance(choice, str) and choice in CLAUSE_APPLIES):
             raise HTTPException(422, "clause_applies is \"barn\", \"trainer\" or left empty")
-        out["clause_applies"] = choice or None
+        if choice is not None:          # left out or null: the route keeps the stored choice (keep_clause_choice)
+            out["clause_applies"] = choice or None
     return out
+
+
+def keep_clause_choice(clean: Dict[str, Any], row: Any) -> Dict[str, Any]:
+    """The lead on #1588 (8021765743): a save that leaves the clause choice out, or sends null, keeps the current owner's
+    stored choice. An older copy of the app sends none, and the route replaces the whole record, so the choice would be
+    cleared and the trainer's clause would then apply unseen. An empty value clears it. ``row`` is the current record
+    (core/emergency_vet_record.current_record): an earlier owner's choice never carries. As with the procedure items,
+    with CARE_EMERGENCY_CLAUSE_ENABLED off the body's choice isn't read and the stored one stays as it is."""
+    if "clause_applies" not in clean:
+        stored = row.get("clause_applies") if isinstance(row, dict) else None
+        if stored in CLAUSE_APPLIES:
+            clean["clause_applies"] = stored
+        elif clause_choice_offered():
+            clean["clause_applies"] = None      # nothing chosen: the trainer's applies
+    return clean
