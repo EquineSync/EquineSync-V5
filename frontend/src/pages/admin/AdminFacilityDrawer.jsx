@@ -163,7 +163,7 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
                 disabled={saving || editor.disabled}
                 onClick={submit}
                 className="px-4 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[12.5px] tracking-[0.18em] uppercase disabled:opacity-50">
-          {saving ? "Saving…" : "Save changes"}
+          {saving ? "Saving…" : "Save Changes"}
         </button>
         <button type="button"
                 data-testid="facility-edit-cancel-btn"
