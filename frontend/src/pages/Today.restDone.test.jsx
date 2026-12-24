@@ -79,3 +79,31 @@ test('each filled row shows Done before Record All; Record All waits for the res
  expect(enqueueBulkComplete.mock.calls[0][0]).toEqual([{task_id:'muck',outcome:'skipped',reason:'Stall is being repaired'},
    {task_id:'gate',outcome:'done',reason:''},{task_id:'water',outcome:'done',reason:''}]);
 });
+
+// Care and Safety review, 24 Dec 2026: an unreviewed feed is filled like any other row (one-at-a-time taps already
+// choose Done before the review), and Record All still waits for the feed review before anything is sent.
+test('Rest Done fills an unreviewed feed too, and Record All still waits for its review',async()=>{
+ const feed={id:'feed',template_id:'template',category:'feed',title:'Morning feed',status:'due',scheduled_at:at,linked_horse_ids:['star'],payload:{instructions:'Scheduled snapshot'}};
+ tasks=[feed,ALL.find(t=>t.id==='gate')];
+ let feedRead=()=>Promise.reject({response:{status:404}});
+ const base=api.get.getMockImplementation();
+ api.get.mockImplementation(path=>path==='/horses/star/feed'?feedRead():base(path));
+ await act(async()=>{render(<MemoryRouter><Today/></MemoryRouter>);});
+ await screen.findByRole('button',{name:'Refresh feed instructions'});
+ fireEvent.click(screen.getByTestId('bulk-mode-toggle'));fireEvent.click(screen.getByTestId('group-due_now-select-all'));
+ expect(screen.getByTestId('bulk-rest-done')).toHaveTextContent('Rest Done (2)');
+ fireEvent.click(screen.getByTestId('bulk-rest-done'));
+ expect(chosenFor('feed')).toEqual(['done']);expect(chosenFor('gate')).toEqual(['done']);
+ const confirm=screen.getByTestId('bulk-complete-confirm');
+ expect(confirm).toBeDisabled();
+ expect(screen.getByText('Review selected feed instructions first.')).toBeInTheDocument();
+ fireEvent.click(confirm);expect(enqueueBulkComplete).not.toHaveBeenCalled();
+ feedRead=()=>Promise.resolve({data:{horse_id:'star',meals:[{feed_template_id:'meal',task_template_id:'template',meal:'morning',time:'07:00',ration:'Recorded ration',instructions:'Current instruction',on_schedule:true}]}});
+ fireEvent.click(screen.getByRole('button',{name:'Refresh feed instructions'}));await screen.findByText('Current instruction');
+ expect(confirm).toBeDisabled();
+ fireEvent.click(screen.getByRole('button',{name:'I reviewed the current feed instructions'}));
+ expect(confirm).toBeEnabled();
+ await act(async()=>{fireEvent.click(confirm);});
+ await waitFor(()=>expect(enqueueBulkComplete).toHaveBeenCalledTimes(1));
+ expect(enqueueBulkComplete.mock.calls[0][0]).toEqual([{task_id:'feed',outcome:'done',reason:''},{task_id:'gate',outcome:'done',reason:''}]);
+});
