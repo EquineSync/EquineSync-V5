@@ -222,7 +222,7 @@ test("a merged profile, or one the server says this person can't edit, offers no
 test("a horse that isn't theirs says so; a failed read says it couldn't be loaded, and Try Again reads again", async () => {
   api.get.mockImplementation(() => answer(404, "Horse not found"));
   const { unmount } = mount();
-  expect(await screen.findByText("This horse isn't available to you")).toBeInTheDocument();
+  expect(await screen.findByText("This horse isn't available to you.")).toBeInTheDocument();
   unmount();
   api.get.mockReset();
   api.get.mockImplementationOnce(() => answer(500, "boom")).mockImplementationOnce(() => Promise.resolve({ data: HORSE }));

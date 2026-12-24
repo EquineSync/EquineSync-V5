@@ -148,7 +148,7 @@ export default function HorseProfileEdit() {
   const fallback = OWNER_SIDE.includes(user?.role) ? `/owner/horses/${encodeURIComponent(id)}` : `/horses/${encodeURIComponent(id)}`;
   if (scope.locked) return <div role="status">Sign in again to edit this horse.</div>;
   if (horse === undefined) return <div role="status" className="text-equine-inkMuted" data-testid="horse-profile-edit-loading">Loading…</div>;
-  if (horse === null) return <div data-testid="horse-profile-edit"><BackLink fallback={fallback} /><UnavailableState title="This horse isn't available to you" /></div>;
+  if (horse === null) return <div data-testid="horse-profile-edit"><BackLink fallback={fallback} /><UnavailableState title="This horse isn't available to you." /></div>;
   if (horse === "failed") return (
     <div data-testid="horse-profile-edit"><BackLink fallback={fallback} />
       <p role="status" className="mb-3">This horse couldn't be loaded.</p>
