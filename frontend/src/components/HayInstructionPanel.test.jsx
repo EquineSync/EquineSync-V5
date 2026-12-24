@@ -19,7 +19,7 @@ const row = (extra = {}) => ({ meal_id: "meal-am", meal: "morning", state: "none
   reason: { code: "create_not_open", message: "Versioned hay instructions are not available to start yet." }, ...extra });
 const feeding = (day) => ({ scheduled_at: `2026-12-${day}T13:00:00.000000Z`, local: `2026-12-${day}T07:00:00-06:00`,
   window_start: `2026-12-${day}T12:30:00.000000Z`, window_end: `2026-12-${day}T15:00:00.000000Z` });
-const previewed = (extra = {}) => ({ problems: [], can_start: true, reason: null, feedings: [feeding(22), feeding(23)],
+const previewed = (extra = {}) => ({ zone: ZONE, problems: [], can_start: true, reason: null, feedings: [feeding(22), feeding(23)],
   instruction: { hay: "2 lb Timothy", local_time: "07:00", window_minutes_before: 30, window_minutes_after: 120 },
   command: { adapter: "care_hay_assignment", action: "assign", data: { as_of: "now" } }, ...extra });
 let editor, options;
@@ -96,7 +96,8 @@ test("a meal that cannot start says why, and an unreadable one says so", () => {
 });
 
 test("the review lists each feeding, then the save sends the command it re-checked, once", async () => {
-  api.get.mockResolvedValueOnce({ data: previewed() }).mockResolvedValueOnce({ data: previewed({ command: { action: "assign", data: { as_of: "later" } } }) });
+  api.get.mockResolvedValueOnce({ data: previewed({ command: { action: "assign", data: { as_of: "now", effective_from: "a" } } }) })
+    .mockResolvedValueOnce({ data: previewed({ command: { action: "assign", data: { as_of: "later", effective_from: "b" } } }) });
   show(row({ can_start: true, reason: null }));
   fireEvent.click(screen.getByTestId("hay-start-meal-am"));
   expect(options).toEqual(expect.objectContaining({ adapter: "care_hay_assignment", subjectId: "horse-1", recordId: "meal-am",
@@ -110,9 +111,9 @@ test("the review lists each feeding, then the save sends the command it re-check
     params: { start: "2026-12-22", end: "2026-12-23", time: "07:00", before: "30", after: "120" } }));
   expect(review).toHaveTextContent("2 lb Timothy at 7:00 AM, 2 feedings:");
   expect(within(review).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Tue, Dec 22", "Wed, Dec 23"]);
-  expect(review).toHaveTextContent("Saving it sends a notice to the horse's owners, and this page shows once they have been told.");
+  expect(review).toHaveTextContent("Saving it sends a notice to the horse's owners.");
   fireEvent.click(screen.getByTestId("hay-save"));
-  await waitFor(() => expect(editor.execute).toHaveBeenCalledWith("assign", { as_of: "later" }));
+  await waitFor(() => expect(editor.execute).toHaveBeenCalledWith("assign", { as_of: "later", effective_from: "b" }));
   expect(editor.execute).toHaveBeenCalledTimes(1);
 });
 
@@ -125,6 +126,28 @@ test("the form's buttons follow the capitals rule, and leaving goes through the 
   fireEvent.click(screen.getByRole("button", { name: "Keep as Is" }));
   expect(leave).toHaveBeenCalledTimes(1);
   expect(screen.queryByTestId("hay-form-meal-am")).not.toBeInTheDocument();
+});
+
+test.each([
+  ["the hay", { instruction: { hay: "5 lb Timothy", local_time: "07:00", window_minutes_before: 30, window_minutes_after: 120 } }],
+  ["the window", { instruction: { hay: "2 lb Timothy", local_time: "07:00", window_minutes_before: 0, window_minutes_after: 120 } }],
+  ["the zone", { zone: "America/Denver" }],
+  ["what is sent", { command: { action: "assign", data: { as_of: "later", producer_input: { hay_lbs: 5 } } } }],
+])("a plan whose %s changed since it was read is shown again, not saved", async (_what, change) => {
+  api.get.mockResolvedValueOnce({ data: previewed() }).mockResolvedValueOnce({ data: previewed(change) });
+  show(row({ can_start: true, reason: null }), { openOnLoad: true });
+  fill(); fireEvent.click(screen.getByTestId("hay-review-button")); await screen.findByTestId("hay-review");
+  fireEvent.click(screen.getByTestId("hay-save"));
+  expect(await screen.findByText("The plan changed since you read it. Read it again before saving.")).toBeInTheDocument();
+  expect(editor.execute).not.toHaveBeenCalled();
+});
+
+test("the review lists the days in the zone the preview planned in", async () => {
+  api.get.mockResolvedValueOnce({ data: previewed({ zone: "Pacific/Auckland" }) });
+  show(row({ can_start: true, reason: null }), { openOnLoad: true });
+  fill(); fireEvent.click(screen.getByTestId("hay-review-button"));
+  const review = await screen.findByTestId("hay-review");
+  expect(within(review).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["Wed, Dec 23", "Thu, Dec 24"]);
 });
 
 test("a plan that changed since it was read is shown again, not saved", async () => {
@@ -151,13 +174,30 @@ test("each refused field says why beside it, and changing a field asks for a new
   expect(screen.queryByText(/does not happen/)).not.toBeInTheDocument();
 });
 
-test("a save with no answer is kept and checked, never sent again; a refusal keeps what was typed", () => {
-  editor.pending = true; editor.error = "Nothing was saved. What you entered is still here.";
-  show(row({ can_start: true, reason: null }), { openOnLoad: true, zoneChosen: false });
-  expect(screen.getByTestId("hay-checking")).toHaveTextContent("No answer came back for this save.");
+test("a save not yet confirmed is kept and checked, never sent again; while it is on its way nothing is claimed", () => {
+  editor.pending = true; editor.busy = true;
+  const { rerender } = show(row({ can_start: true, reason: null }), { openOnLoad: true, zoneChosen: false });
+  expect(screen.queryByTestId("hay-checking")).not.toBeInTheDocument();   // still on its way
+  editor.busy = false;
+  rerender(<HayInstructionPanel horseId="horse-1" row={row({ can_start: true, reason: null })} zone={ZONE} zoneChosen={false} openOnLoad />);
+  expect(screen.getByTestId("hay-checking")).toHaveTextContent(
+    "This save has not been confirmed. What you entered is kept, and it is not sent again.");
   fireEvent.click(screen.getByText("Check Saved Instruction"));
   expect(editor.check).toHaveBeenCalledTimes(1);
   expect(screen.getByTestId("hay-start")).toBeDisabled();
-  expect(screen.getByRole("alert")).toHaveTextContent("Nothing was saved. What you entered is still here.");
   expect(screen.getByText(/has not chosen its time zone, so these times are in America\/Chicago/)).toBeInTheDocument();
+});
+
+test("a save the server says wrote nothing gives the form back with its words", () => {
+  editor.error = "Nothing was saved. What you entered is still here.";
+  show(row({ can_start: true, reason: null }), { openOnLoad: true });
+  expect(screen.getByRole("alert")).toHaveTextContent("Nothing was saved. What you entered is still here.");
+  expect(screen.getByTestId("hay-start")).not.toBeDisabled();
+  expect(screen.queryByTestId("hay-checking")).not.toBeInTheDocument();
+});
+
+test("every button is at least 44 pixels tall", () => {
+  show(row({ can_start: true, reason: null }));
+  fireEvent.click(screen.getByTestId("hay-start-meal-am"));
+  for (const button of screen.getAllByRole("button")) expect(button.className).toMatch(/min-h-\[44px\]/);
 });

@@ -1,7 +1,8 @@
 """What a horse's versioned hay instructions say, and what a new one would do (FF-08-R001/R003/R010, FF-21-R001/R008).
 
-Two reads for barn management and trainers, mounted with W1 (core/care_w1_activation.py). Neither writes, claims or
-grants anything: Identity's A1 policy still decides every assignment.
+Two reads for barn management and trainers, mounted with W1 (core/care_w1_activation.py). Neither claims or grants
+anything, and Identity's A1 policy still decides every assignment. The instructions read writes one thing: an owner
+notice a save still owes (core/care_hay_notices).
 
 * ``instructions_view``: each meal's instruction now, the ones to come and the ones before, who set each, the feedings
   still open, and whether a new one can start, or the one reason it cannot.

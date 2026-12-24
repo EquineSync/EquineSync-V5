@@ -1,10 +1,12 @@
-"""The horse's owner side is told of each hay instruction saved, once (FF-08-R003): what the hay is now and was, who
-set it and when.
+"""The horse's owner side is told of each hay instruction saved, once (FF-08-R003): who set it and when, and what the
+hay was and is now.
 
-A save first records the notice it owes (``OWED``, keyed by the new version), then writes it. A notice that could not
-be written stays owed and is tried again on the sender's next check of the save and whenever barn management or a
-trainer opens the horse's instructions. Nothing says the owner side was told until every notice is written, and
-nothing says it was read. The notice is not an approval: the instruction is in force whether or not it is written.
+The sender's check of a save records the notice it owes (``OWED``, keyed by the new version), then writes it. While
+new instructions are closed no save can happen, and the change that opens them records what is owed inside the save
+itself, so a save whose answer was lost still owes it. A notice that could not be written stays owed and is tried again
+on the sender's next check and whenever barn management or a trainer opens the horse's instructions. Nothing says the
+owner side was told until every notice is written, and nothing says it was read. The notice is not an approval: the
+instruction is in force whether or not it is written.
 """
 from __future__ import annotations
 
@@ -57,11 +59,12 @@ async def _notify(db, user_ids: List[str], *, barn_id: str, event_id: str, title
     for uid in user_ids:
         nid = f"{EVENT_TYPE}:{event_id}:{uid}"
         try:
-            await in_app_notices.update_one(db, {"_id": nid}, {"$setOnInsert": {
+            result = await in_app_notices.update_one(db, {"_id": nid}, {"$setOnInsert": {
                 "id": nid, "user_id": uid, "event_id": event_id, "event_type": EVENT_TYPE, "category": "care",
                 "barn_id": barn_id, "title": title, "summary": summary[:200], "link": link, "link_label": link_label,
                 "occurred_at": stamp, "read_at": None, "created_at": stamp}}, upsert=True)
-            written.append(uid)
+            if in_app_notices.outcome(result) != in_app_notices.HELD:   # a notice that reached nobody isn't told
+                written.append(uid)
         except Exception:
             pass
     return written
@@ -90,9 +93,10 @@ def _summary(horse, version, says, actor_name, at) -> str:
     last = (w1.utc(version["effective_until"]) - timedelta(microseconds=1)).astimezone(zone)
     when = w1.utc(at).astimezone(zone)
     meal = (version["source"]["content"].get("meal") or "").strip()
-    return (f"{horse.get('name') or 'The horse'}'s {meal + ' ' if meal else ''}hay: before, no hay instruction. Now "
-            f"{ration_text(says)} at {time_text(says['local_time'])}, {first:%b} {first.day} to {last:%b} {last.day}. "
-            f"Set by {actor_name or 'barn staff'} on {when:%b} {when.day}.")
+    # Who and when first: the notice is cut at 200 characters, and those must survive it.
+    return (f"{actor_name or 'Barn staff'} set {horse.get('name') or 'the horse'}'s {meal + ' ' if meal else ''}hay on "
+            f"{when:%b} {when.day}. Before: no hay instruction. Now: {ration_text(says)} at "
+            f"{time_text(says['local_time'])}, {first:%b} {first.day} to {last:%b} {last.day}.")[:200]
 
 
 async def settle(db, *, barn_id: str, version_id: str) -> Optional[Dict[str, Any]]:
@@ -110,11 +114,17 @@ async def settle(db, *, barn_id: str, version_id: str) -> Optional[Dict[str, Any
     for (link, label), group in (await _by_page(db, [p for p in people if p not in written], horse or {})).items():
         written.update(await _notify(db, group, barn_id=barn_id, event_id=version_id, link=link, link_label=label,
                                      title="Hay Instruction Set", summary=summary))
+    return {**row, **await _record(db, version_id, people=people, written=written)}
+
+
+async def _record(db, version_id: str, *, people: List[str], written: set) -> Dict[str, Any]:
+    """What this try found. Never written back into owed: a try that read the row before another finished it leaves
+    the finished one as it is."""
     done = set(people) <= written
     update = {"told": sorted(written & set(people)), "state": "written" if done else "owed",
               **({"written_at": w1.stamp(datetime.now(timezone.utc))} if done else {})}
-    await db[OWED].update_one({"_id": version_id}, {"$set": update, "$inc": {"tries": 1}})
-    return {**row, **update}
+    await db[OWED].update_one({"_id": version_id, "state": {"$ne": "written"}}, {"$set": update, "$inc": {"tries": 1}})
+    return update
 
 
 async def settle_for_horse(db, *, barn_id: str, horse_id: str) -> None:

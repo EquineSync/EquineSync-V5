@@ -19,7 +19,10 @@ const OWNER_SIDE = { told: "The horse's owners have been told", owed: "The horse
 const versionLine = (v, zone) => `${v.hay} at ${clockText(v.local_time)}, ${instructionDay(v.effective_from, v.zone || zone)} to ${instructionDay(v.effective_until, v.zone || zone, { last: true })}`
   + (v.set_by?.name ? `. Set by ${v.set_by.name}` : "")
   + (v.owner_side?.state === "told" && !v.owner_side.people ? "" : OWNER_SIDE[v.owner_side?.state] ? `. ${OWNER_SIDE[v.owner_side.state]}` : "");
-const sameFeedings = (a, b) => JSON.stringify((a || []).map((f) => f.scheduled_at)) === JSON.stringify((b || []).map((f) => f.scheduled_at));
+// What is saved must be what was read: the feedings, the hay and its window, the zone, and the command itself. Only
+// the moment it is asked (as_of) and a start of "from now" (effective_from, today) move between two asks.
+const planOf = (p) => { const { as_of, effective_from, ...data } = p?.command?.data || {};   // eslint-disable-line no-unused-vars
+  return JSON.stringify([(p?.feedings || []).map((f) => f.scheduled_at), p?.instruction, p?.zone, data]); };
 
 export default function HayInstructionPanel({ horseId, row, zone, zoneChosen, onSaved, openOnLoad = false }) {
   const [open, setOpen] = useState(openOnLoad);
@@ -33,7 +36,7 @@ export default function HayInstructionPanel({ horseId, row, zone, zoneChosen, on
       {showHistory && <details><summary className="cursor-pointer text-equine-inkMuted min-h-[44px] py-2">Earlier Instructions</summary>
         <ul className="space-y-1">{row.history.map((v) => <li key={v.version_id} className="text-equine-inkMuted">Ended {instructionDay(v.effective_until, v.zone || zone, { last: true })}: {versionLine(v, zone)}.</li>)}</ul>
       </details>}
-      {row.can_start && !open && <button type="button" className="btn-secondary text-sm !py-2 !px-3" onClick={() => setOpen(true)} data-testid={`hay-start-${row.meal_id}`}>Set Hay Instruction</button>}
+      {row.can_start && !open && <button type="button" className="btn-secondary text-sm !py-2 !px-3 min-h-[44px]" onClick={() => setOpen(true)} data-testid={`hay-start-${row.meal_id}`}>Set Hay Instruction</button>}
       {!row.can_start && row.state === "none" && row.reason && row.reason.code !== "create_not_open" && <p className="text-equine-inkMuted">{row.reason.message}</p>}
       {open && <HayInstructionForm horseId={horseId} mealId={row.meal_id} zone={zone} zoneChosen={zoneChosen}
         onClose={() => setOpen(false)} onSaved={() => { setOpen(false); return onSaved?.(); }} />}
@@ -72,7 +75,7 @@ function HayInstructionForm({ horseId, mealId, zone, zoneChosen, onClose, onSave
       // The command is only good for a few minutes, so it is asked for again; what it plans must be what was read.
       const fresh = await preview(form);
       if (!fresh) return;
-      if (!fresh.can_start || !fresh.command || !sameFeedings(fresh.feedings, review.feedings)) {
+      if (!fresh.can_start || !fresh.command || planOf(fresh) !== planOf(review)) {
         setReview(fresh); setNotice("The plan changed since you read it. Read it again before saving."); return;
       }
       setChecking(false);
@@ -98,20 +101,20 @@ function HayInstructionForm({ horseId, mealId, zone, zoneChosen, onClose, onSave
       </div>
       {editor.error && <p role="alert">{editor.error}</p>}
       {notice && <p role="alert">{notice}</p>}
-      {editor.pending && <div role="status" data-testid="hay-checking">
-        <p>No answer came back for this save. What you entered is kept, and it is not sent again.</p>
-        <button type="button" className="btn-secondary mt-1" disabled={editor.busy || editor.locked} onClick={editor.check}>Check Saved Instruction</button>
+      {editor.pending && !editor.busy && <div role="status" data-testid="hay-checking">
+        <p>This save has not been confirmed. What you entered is kept, and it is not sent again.</p>
+        <button type="button" className="btn-secondary mt-1 min-h-[44px]" disabled={editor.locked} onClick={editor.check}>Check Saved Instruction</button>
       </div>}
       {review && !review.problems.length && review.instruction && <section aria-label="Review" className="space-y-1" data-testid="hay-review">
         <p className="text-equine-ivory">{review.instruction.hay} at {clockText(review.instruction.local_time)}, {review.feedings.length} {review.feedings.length === 1 ? "feeding" : "feedings"}:</p>
-        <ul className="list-disc pl-5">{review.feedings.map((f) => <li key={f.scheduled_at}>{instructionDay(f.scheduled_at, zone)}</li>)}</ul>
-        <p className="text-equine-inkMuted">Each feeding can be recorded from {review.instruction.window_minutes_before} minutes before to {review.instruction.window_minutes_after} minutes after its time. Saving it sends a notice to the horse's owners, and this page shows once they have been told.</p>
+        <ul className="list-disc pl-5">{review.feedings.map((f) => <li key={f.scheduled_at}>{instructionDay(f.scheduled_at, review.zone || zone)}</li>)}</ul>
+        <p className="text-equine-inkMuted">Each feeding can be recorded from {review.instruction.window_minutes_before} minutes before to {review.instruction.window_minutes_after} minutes after its time. Saving it sends a notice to the horse's owners.</p>
         {!review.can_start && review.reason && <p role="status">{review.reason.message}</p>}
       </section>}
       <div className="flex flex-wrap gap-2">
-        {!review || review.problems.length ? <button type="button" className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40" disabled={locked} onClick={ask} data-testid="hay-review-button">Review Plan</button>
-          : <button type="button" className="btn-primary text-sm !py-2 !px-3 disabled:opacity-40" disabled={locked || editor.disabled || !review.can_start} onClick={save} data-testid="hay-save">Save Instruction</button>}
-        <button type="button" className="btn-secondary text-sm !py-2 !px-3" disabled={editor.busy} onClick={() => editor.guardLeave(onClose)}>Keep as Is</button>
+        {!review || review.problems.length ? <button type="button" className="btn-primary text-sm !py-2 !px-3 min-h-[44px] disabled:opacity-40" disabled={locked} onClick={ask} data-testid="hay-review-button">Review Plan</button>
+          : <button type="button" className="btn-primary text-sm !py-2 !px-3 min-h-[44px] disabled:opacity-40" disabled={locked || editor.disabled || !review.can_start} onClick={save} data-testid="hay-save">Save Instruction</button>}
+        <button type="button" className="btn-secondary text-sm !py-2 !px-3 min-h-[44px]" disabled={editor.busy} onClick={() => editor.guardLeave(onClose)}>Keep as Is</button>
       </div>
     </div>
   );

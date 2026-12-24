@@ -63,8 +63,9 @@ LIMITS = (
     "until one exists.",
     "Each assignment plans at most 14 days (15 occurrences) and is not extended: after its horizon the "
     "horse's hay tasks for that meal stop, and a second assignment for the same horse and meal is refused.",
-    "A save that wrote nothing answers rejected, and its request id is finished: send a new one. A 409 is not known "
-    "yet: ask for its receipt, which answers completed or rejected.",
+    "A save that wrote nothing answers rejected to its sender, and its request id is finished: send a new one. A 409 is "
+    "not known yet: its sender asks for its receipt again. Anyone else, or a sender no longer barn management or a "
+    "trainer, gets 409.",
     "New assignments are closed (CREATE_OPEN): each is refused before it is claimed, because an instruction cannot "
     "yet be changed, ended or planned past 14 days. An assignment made earlier still reads back through its receipt.",
 )
@@ -411,6 +412,9 @@ async def _receipt(db, user, locator, expected_fingerprint=None):
     return answer
 
 
+NOT_SAVED = "care_hay_not_saved"   # a closed claim's code, so receipt counts can tell it apart
+
+
 async def _close_unsaved(db, user, locator, expected_fingerprint=None):
     """Settle the sender's own save when it wrote nothing, so their form can be used again; None when that is not certain.
 
@@ -434,13 +438,14 @@ async def _close_unsaved(db, user, locator, expected_fingerprint=None):
                 **locator, "context": {"adapter": w1.ADAPTER, "subject_id": None, "record_id": None,
                                        "source_version": SOURCE_VERSION},
                 "fingerprint": _ref("never arrived"), "base_version": "new", "state": "rejected",
-                "started_at": datetime.now(timezone.utc).isoformat()})
+                "rejection_code": NOT_SAVED, "started_at": datetime.now(timezone.utc).isoformat()})
         except DuplicateKeyError:
             pass
     # Read first: the same request id sent with other data settles nothing.
     await commands.read_domain_operation(db, locator=locator, session=None, expected_fingerprint=expected_fingerprint)
     await claims.update_one({**locator, "state": "pending", commands._DOMAIN_GUARD_REVISION: 0},
-                            {"$set": {"state": "rejected", "closed_at": datetime.now(timezone.utc).isoformat()}})
+                            {"$set": {"state": "rejected", "rejection_code": NOT_SAVED,
+                                      "closed_at": datetime.now(timezone.utc).isoformat()}})
     found = await commands.read_domain_operation(db, locator=locator, session=None,
                                                  expected_fingerprint=expected_fingerprint)
     return {"operation": found["scope"], "response": {"state": "rejected"}} if found["state"] == "rejected" else None

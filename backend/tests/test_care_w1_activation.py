@@ -372,8 +372,8 @@ def test_the_owner_side_is_told_once_what_the_hay_is_and_what_it_was(_require_mo
         assert notice["user_id"] == "owner-1" and notice["title"] == "Hay Instruction Set"
         now = datetime.now(timezone.utc).astimezone(zone)
         assert notice["summary"] == (
-            f"Juniper's morning hay: before, no hay instruction. Now 2 lb Timothy at 7:00 AM, {first:%b} {first.day} to "
-            f"{last:%b} {last.day}. Set by Lee Lead on {now:%b} {now.day}.")
+            f"Lee Lead set Juniper's morning hay on {now:%b} {now.day}. Before: no hay instruction. Now: 2 lb Timothy "
+            f"at 7:00 AM, {first:%b} {first.day} to {last:%b} {last.day}.")
         assert (notice["link"], notice["link_label"], notice["category"]) == ("/owner/horses/horse-1", "Open Juniper", "care")
         [row] = (await call(LEAD, "GET", f"/api/care/w1/horses/{HORSE}/instructions")).json()["meals"]
         assert next(iter(row["current"] and [row["current"]] or row["scheduled"]))["owner_side"]["state"] == "told"
@@ -436,6 +436,7 @@ def test_a_changed_horse_aborts_the_transaction_with_no_records(_require_mongo):
         claim = await db[commands.COLLECTION].find_one({"adapter": w1.ADAPTER})
         # Nothing was committed, so the revision is still 0 and the sender's answer closed the claim.
         assert claim["state"] == "rejected" and int(claim["_domain_guard_revision"]) == 0
+        assert claim["rejection_code"] == activation.NOT_SAVED
     _run(scenario)
 
 

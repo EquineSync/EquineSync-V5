@@ -17,6 +17,7 @@ from core import minor_communication  # noqa: E402
 from tests.test_care_hay_view import BARN, LEAD, _at, _fake, _instruction, _read  # noqa: E402
 
 VERSION = "bind-1-v1"
+_real_notify = notices._notify
 
 
 class _Rows:
@@ -75,9 +76,39 @@ def test_each_reader_is_told_once_what_it_is_and_was_who_set_it_and_when(monkeyp
                      "trainer-owner": ("/horses/horse-1?tab=feed", "Open Feed")}
     (_, version, _, title, summary) = sent[0]
     assert (version, title) == (VERSION, "Hay Instruction Set")
-    assert summary == ("Comet's morning hay: before, no hay instruction. Now 3.5 lb Orchard at 6:30 AM, Dec 22 to "
-                       "Dec 24. Set by Lee Lead on Dec 12.")
-    assert len(summary) <= 200
+    assert summary == ("Lee Lead set Comet's morning hay on Dec 12. Before: no hay instruction. Now: 3.5 lb Orchard at "
+                       "6:30 AM, Dec 22 to Dec 24.")
+
+
+def test_who_and_when_survive_any_cut(monkeypatch):
+    db, sent = _setup(monkeypatch)
+    db.horses.rows[0]["name"] = "Northern Starlight Dancer of the Western Ridge"
+    db.care_instruction_versions.rows[0]["source"]["content"]["hay_type"] = "Orchard Grass and Alfalfa Mix, " * 4
+    asyncio.run(notices.owe(db, barn_id=BARN, version_id=VERSION, horse_id="horse-1",
+                            actor={**LEAD, "full_name": "Alexandra Montgomery-Whitfield"}))
+    asyncio.run(notices.settle(db, barn_id=BARN, version_id=VERSION))
+    summary = sent[0][4]
+    assert len(summary) <= 200 and summary.startswith(
+        "Alexandra Montgomery-Whitfield set Northern Starlight Dancer of the Western Ridge's morning hay on Dec 12.")
+
+
+def test_a_notice_the_writer_held_back_is_not_counted_as_told(monkeypatch):
+    db, _ = _setup(monkeypatch)
+    from core import in_app_notices
+
+    async def held(db_, query, update, upsert=False, **kwargs):
+        return in_app_notices._Result(held=True)
+    monkeypatch.setattr(notices, "_notify", _real_notify)
+    monkeypatch.setattr(in_app_notices, "update_one", held)
+    assert _owe(db)["state"] == "owed"
+
+
+def test_two_tries_at_once_never_turn_written_back_into_owed(monkeypatch):
+    db, _ = _setup(monkeypatch)
+    _owe(db)
+    db[notices.OWED].rows[0]["state"] = "written"
+    asyncio.run(notices._record(db, VERSION, people=["owner-1", "owner-9"], written={"owner-1"}))
+    assert db[notices.OWED].rows[0]["state"] == "written"
 
 
 def test_a_retry_writes_nothing_more(monkeypatch):
