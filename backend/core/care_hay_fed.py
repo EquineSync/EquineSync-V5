@@ -6,9 +6,9 @@ then stop being work, or the horse is fed twice, and the day must have its hay a
 
 ``settle`` runs after anything that changes whether a feeding counts as given: ``TaskEngine.complete_task``,
 ``void_completion`` and an outcome correction (core/care_task_outcomes.py), of the feeding taken off the plan or of
-another one that day. It goes by what is stored for the day and not by what its caller did, so running it again changes
-nothing, and a resend puts right a day the first try left. A record and its feeding's status are two writes: where a
-server stopped between them, the records say what that status is, and it is written.
+another one that day. It goes by what is stored for the day and not by what its caller did, so running it again leaves
+every feeding as it is, and a resend puts right a day the first try left. A record and its feeding's status are two
+writes: where a server stopped between them, the records say what that status is, and it is written.
 
 * **Given** is one off the plan that stands recorded as completed. One skipped or refused gave no hay. A partial leaves
   the day's own feeding as work, as a partial on the plan leaves its feeding open (CARE_TASK_OUTCOMES_ENABLED).
@@ -99,7 +99,7 @@ def recorded_status(row: Mapping[str, Any], records: List[Mapping[str, Any]]) ->
         return "completed" if "completed" in closing else "skipped"
     if records:
         return change.settled(row, outcomes.OPEN_STATUS)
-    if row["status"] in {"completed", "skipped"}:   # only a record says so, and it was withdrawn
+    if row["status"] in {"completed", "skipped", outcomes.OPEN_STATUS}:   # only a record says so, and it was withdrawn
         return change.settled(row, TaskEngine._derive_status({**row, "status": "scheduled"}))
     return row["status"]
 
@@ -139,8 +139,8 @@ def decide(rows: List[Dict[str, Any]], own: set, planned: Optional[str], row: Op
 
 async def settle(db, task: Mapping[str, Any], *, actor_id: Optional[str], again: bool = False) -> bool:
     """Put that feeding's day right, and say whether anything had to change. Nothing for any task but a feeding of a hay
-    instruction that a change took off the plan, or whose own record is gone so that it is work again. ``again``: its
-    caller found nothing left to write, so a first try may have stopped half way: any feeding of one is looked at."""
+    instruction that a change took off the plan, or whose own record is gone so that it is work again. ``again``: any
+    feeding of one is looked at, since a first try, or another request at the same moment, may have left it half way."""
     if not isinstance(task.get(w1.MARKER), str):
         return False
     scope = {"tenant_id": w1.TENANT, "barn_id": task["barn_id"], w1.MARKER: task[w1.MARKER]}

@@ -183,10 +183,10 @@ def test_one_already_open_when_the_first_such_change_was_saved_stays_whenever_th
     (("scheduled", None), ["refused"], "skipped"), (("scheduled", None), ["skipped", "done"], "completed"),
     (("completed", None), ["refused"], "skipped"), (("completed", None), [], "due"), (("skipped", None), [], "due"),
     (("completed", change.CANCEL_REASON), [], "cancelled"), (("skipped", change.FED_REASON), [], "cancelled"),
-    (("in_progress", None), [], "in_progress"), (("overdue", None), [], "overdue"),
+    (("in_progress", None), [], "due"), (("overdue", None), [], "overdue"),
     (("cancelled", None), ["done"], "cancelled"), (("cancelled", "merged_duplicate"), ["done"], "cancelled")],
     ids=["given_off_the_plan", "given", "refused", "skipped_and_given", "corrected", "withdrawn", "skip_withdrawn",
-         "withdrawn_off_the_plan", "skip_withdrawn_when_stood_down", "begun", "overdue", "cancelled_by_the_barn", "a_double"])
+         "withdrawn_off_the_plan", "skip_withdrawn_when_stood_down", "part_withdrawn", "overdue", "cancelled_by_the_barn", "a_double"])
 def test_a_feedings_status_is_what_its_records_say(monkeypatch, stored, outcomes_standing, says):
     monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN)
     feeding = {**row("seven", *stored), "window_start": "2026-12-26T12:30:00.000000Z"}
@@ -271,7 +271,7 @@ class Morning:
                  "recorded": {c["task_id"] for c in done}, "can_act": set(), "meal": copy.deepcopy(MEAL_ROW),
                  "horse": copy.deepcopy(HORSE_ROW)}
         _, _, records = made(state, asked(state, now=now, **{"effective_from": w1.stamp(now), **asks}), staged_at=w1.stamp(now),
-                             request_id="r-2")
+                             request_id=f"r-{minutes}")
         for _, collection, *rows in records:
             if collection in {"tasks", "task_templates", "care_instruction_selections", "care_instruction_versions",
                               "care_assignment_proofs"}:
@@ -428,7 +428,7 @@ def test_one_recorded_before_a_change_and_withdrawn_after_it_never_brings_the_ol
         assert on[0]["payload"] == morning.at(f"2026-12-28T{utc_hour}:00:00.000000Z")["payload"]
     if utc_hour != 14:
         assert morning.task(early)["cancel_reason"] == (change.CANCEL_REASON if utc_hour else change.END_REASON)
-        assert ("superseded_by_version_id" in morning.task(early)) == bool(utc_hour)
+        assert morning.task(early).get("superseded_by_version_id") == (on[0]["instruction_version_id"] if on else None)
     stands = list(morning.db.tasks.find({}))
     morning.withdraw(client, early, expect=404)
     assert list(morning.db.tasks.find({})) == stands
@@ -444,10 +444,21 @@ def _stored_and_no_more(client, morning, monkeypatch, task_id):
             morning.record(client, task_id)
 
 
+def _withdrawn_and_no_more(client, morning, monkeypatch, task_id):
+    """The server stops after withdrawing the record and before its feeding says so."""
+    def stops(*args):
+        raise RuntimeError("the server stopped here")
+    with monkeypatch.context() as patched:
+        patched.setattr(change, "settled", stops)
+        with pytest.raises(RuntimeError):
+            morning.withdraw(client, task_id)
+
+
 def test_a_record_that_stands_counts_before_its_feeding_says_so(client, morning, monkeypatch):
     _stored_and_no_more(client, morning, monkeypatch, morning.seven)
     assert morning.stands() == [REPLACED, TO_DO]
-    assert morning.record(client, morning.seven)["deduped"] is True
+    again = morning.record(client, morning.seven)
+    assert again["deduped"] is True and again["task"]["status"] == "completed"   # and it says what is stored now
     assert morning.stands() == [GIVEN, FED] and morning.today(client) == {morning.seven: "completed"}
     morning.change_again(local_time="09:00")
     assert morning.today(client) == {morning.seven: "completed"}   # that day was fed, so the change plans nothing on it
@@ -471,13 +482,7 @@ def test_a_withdrawal_that_stopped_half_way_is_finished_by_the_next(client, morn
     recorded = morning.record(client, task_id)["completion"]["id"]
     monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN + timedelta(minutes=1))
     assert morning.record(client, task_id, key="someone-elses")["completion"]["id"] == recorded
-
-    def stops(*args):
-        raise RuntimeError("the server stopped here")
-    with monkeypatch.context() as patched:
-        patched.setattr(change, "settled", stops)
-        with pytest.raises(RuntimeError):
-            morning.withdraw(client, task_id)
+    _withdrawn_and_no_more(client, morning, monkeypatch, task_id)
     assert morning.task(task_id)["status"] == "completed"
     assert morning.db.task_completions.count_documents({"task_id": task_id, "voided": True}) == 2
     assert morning.withdraw(client, task_id)["voided_completion_id"] == recorded
@@ -492,8 +497,114 @@ def test_the_next_record_finishes_one_begun_in_part(client, morning, monkeypatch
     morning.record(client, morning.eight, "partial", key="a-part-of-it")
     _stored_and_no_more(client, morning, monkeypatch, morning.eight)
     assert morning.stands()[1] == (outcomes.OPEN_STATUS, None)
-    morning.record(client, morning.eight, key=sent_again)
+    assert morning.record(client, morning.eight, key=sent_again)["task"]["status"] == "completed"
     assert morning.stands()[1] == ("completed", None)
+
+
+def test_a_resend_that_meets_its_own_first_try_finishes_it(client, morning, monkeypatch):
+    """Sent twice at once: the first is stored after the second looked for it, and its server stops there."""
+    real = task_engine.TaskEngine._build_completion_doc
+
+    def raced(self, *args):
+        made = real(*args)
+        morning.db.task_completions.insert_one({**made, "_id": "first-try", "id": "first-try"})
+        return made
+    monkeypatch.setattr(task_engine.TaskEngine, "_build_completion_doc", raced)
+    again = morning.record(client, morning.seven)
+    assert (again["deduped"], again["completion"]["id"], again["task"]["status"]) == (True, "first-try", "completed")
+    assert morning.stands() == [GIVEN, FED]
+
+
+def test_a_part_whose_withdrawal_stopped_half_way_is_work_again(client, morning, monkeypatch):
+    monkeypatch.setenv(outcomes.ENV, "true")
+    recorded = morning.record(client, morning.eight, "partial")["completion"]["id"]
+    _withdrawn_and_no_more(client, morning, monkeypatch, morning.eight)
+    assert morning.stands()[1] == (outcomes.OPEN_STATUS, None)
+    assert morning.withdraw(client, morning.eight)["voided_completion_id"] == recorded
+    assert morning.stands()[1][0] in fed.WAITING
+    morning.record(client, morning.eight, "partial", key="another-part")
+    _withdrawn_and_no_more(client, morning, monkeypatch, morning.eight)
+    morning.record(client, morning.seven)   # or the next record of that day finds it, and the horse is fed once
+    assert morning.stands() == [GIVEN, FED]
+
+
+def test_a_withdrawal_sent_again_never_takes_the_part_recorded_before(client, morning, monkeypatch):
+    """A part of it, then the rest refused by mistake. The refusal's withdrawal stops half way and is sent again."""
+    monkeypatch.setenv(outcomes.ENV, "true")
+    part = morning.record(client, morning.eight, "partial", key="a-part-of-it")["completion"]["id"]
+    refused = morning.record(client, morning.eight, "refused")["completion"]["id"]
+    _withdrawn_and_no_more(client, morning, monkeypatch, morning.eight)
+    assert morning.withdraw(client, morning.eight)["voided_completion_id"] == refused
+    assert morning.stands()[1] == (outcomes.OPEN_STATUS, None)
+    assert [c["id"] for c in morning.db.task_completions.find({"voided": {"$ne": True}})] == [part]
+    assert morning.withdraw(client, morning.eight)["voided_completion_id"] == part   # asked for once more, it is
+    assert morning.stands()[1][0] in fed.WAITING
+
+
+def _at_once(client, morning, act):
+    """``act(db, engine, user)`` twice at once, on the app's own connection: the second goes through whole after the
+    first has read the feeding and before it writes its status."""
+    from core.db import db as app_db
+    user, done = morning.db.users.find_one({"id": "lead"}, {"_id": 0}), []
+
+    class Tasks:
+        def __getattr__(self, name):
+            return getattr(app_db.tasks, name)
+
+        async def update_one(self, *args, **more):
+            if not done:
+                done.append(await act(app_db, task_engine.TaskEngine(app_db), user))
+            return await app_db.tasks.update_one(*args, **more)
+
+    class Slow:
+        tasks = Tasks()
+
+        def __getattr__(self, name):
+            return getattr(app_db, name)
+
+        def __getitem__(self, name):
+            return app_db[name]
+
+    async def run():
+        return await act(Slow(), task_engine.TaskEngine(Slow()), user)
+    return [client.portal.call(run), *done]
+
+
+def _withdrawing(task_id):
+    async def act(db, engine, user):
+        return await engine.void_completion(task_id, "wrong horse", user)
+    return act
+
+
+def test_two_withdrawals_at_once_put_it_back_on_the_plan(client, morning):
+    """7:00 is given off the plan and the hay goes back to 7:00, so without the record it is that day's feeding."""
+    morning.record(client, morning.seven)
+    morning.change_again(local_time="07:00")
+    assert len(_at_once(client, morning, _withdrawing(morning.seven))) == 2
+    assert morning.stands() == [TO_DO, FED]
+    morning.withdraw(client, morning.seven, expect=404)
+
+
+def test_two_withdrawals_at_once_leave_one_feeding_to_do(client, morning):
+    """8:00 is recorded ahead, the hay moves to 9:00, and the record is withdrawn by two people."""
+    morning.record(client, morning.eight)
+    morning.change_again(local_time="09:00")
+    assert len(_at_once(client, morning, _withdrawing(morning.eight))) == 2
+    assert morning.stands() == [REPLACED, REPLACED]
+    assert set(morning.today(client)) == {morning.at("2026-12-26T15:00:00.000000Z")["id"]}
+
+
+def test_a_correction_applied_twice_at_once_puts_it_back_on_the_plan(client, morning, monkeypatch):
+    monkeypatch.setenv(outcomes.ENV, "true")
+    recorded = morning.record(client, morning.seven)["completion"]["id"]
+    morning.change_again(local_time="07:00")
+    body = outcomes.CorrectionIn(client_correction_id="fix-number-1", completion_id=recorded, outcome="partial",
+                                 reason="Asked the groom")
+
+    async def act(db, engine, user):
+        return await outcomes.correct(db, engine, user=user, barn_id=BARN, task_id=morning.seven, body=body, is_lead=True)
+    assert len(_at_once(client, morning, act)) == 2
+    assert morning.stands() == [(outcomes.OPEN_STATUS, None), FED]
 
 
 def test_withdrawing_what_nobody_recorded_is_not_said_to_have_gone_through(client, morning, monkeypatch):
@@ -566,6 +677,33 @@ def test_one_already_open_when_the_change_was_saved_stays_as_it_was(client, morn
     after = morning.task(morning.eight)
     assert after["status"] in fed.WAITING and after["payload"] == before["payload"]
     assert set(morning.today(client)) == {morning.eight}
+
+
+def test_one_moved_later_that_day_comes_back_with_the_hay_of_the_time_it_stands_at(client, morning):
+    """A person moves 8:00 to 10:00, and the hay changes from 8:30 on: 8:00 is still that day's planned time."""
+    morning.db.tasks.update_one({"id": morning.eight}, {"$set": {
+        "scheduled_at": "2026-12-26T16:00:00+00:00", "window_start": "2026-12-26T15:30:00+00:00"}})
+    morning.record(client, morning.seven)
+    morning.change_again(local_time="08:00", hay_type="Orchard", hay_lbs=1.5, effective_from="2026-12-26T14:30:00.000000Z")
+    morning.withdraw(client, morning.seven)
+    assert morning.stands() == [REPLACED, TO_DO]
+    assert morning.task(morning.eight)["payload"] == morning.at(eight(27))["payload"]
+    assert morning.task(morning.eight)["scheduled_at"] == "2026-12-26T16:00:00+00:00"
+
+
+def test_the_first_save_that_took_its_time_is_the_one_that_counts_however_they_are_read(client, morning):
+    """8:00 is recorded ahead. A change before its window opened took its time, and another followed at 7:35."""
+    morning.record(client, morning.eight)
+    morning.change_again(minutes=5, local_time="09:00")
+    morning.change_again(minutes=45, local_time="10:00")
+    proofs = sorted(morning.db.care_assignment_proofs.find({}), key=lambda p: p["created_at"], reverse=True)
+    for proof in proofs:
+        morning.db.care_assignment_proofs.replace_one({"_id": proof["_id"]}, {**proof, "result": {}})
+    for n, proof in enumerate(proofs):
+        morning.db.care_assignment_proofs.insert_one({**proof, "_id": f"latest-first-{n}", "id": f"latest-first-{n}"})
+    morning.withdraw(client, morning.eight)
+    assert morning.stands()[1] == REPLACED
+    assert set(morning.today(client)) == {morning.at("2026-12-26T16:00:00.000000Z")["id"]}
 
 
 def test_what_staff_wrote_on_it_is_there_when_it_comes_back(client, morning):

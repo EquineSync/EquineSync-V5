@@ -81,7 +81,7 @@ def _feedings(plan: Mapping[str, Any], state: Mapping[str, Any], zone) -> List[D
         when, done = task["scheduled_at"], how.get(task["_id"])
         if done in {"update", "reopen"}:
             out.append(planned(when, _WHAT[done]))
-        elif done == "cancel" or (task.get("status") != "cancelled"
+        elif done == "cancel" or ((task.get("status") != "cancelled" or task["id"] in state["given"])
                                   and w1.utc(when).astimezone(zone).date() >= first):
             out.append(row(when, _WHAT.get(done, "kept"), task.get("window_start"), task.get("window_end")))
     return sorted(out, key=lambda r: w1.utc(r["scheduled_at"]))

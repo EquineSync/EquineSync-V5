@@ -98,6 +98,8 @@ LOOKUPS: Tuple[Tuple[str, Tuple[Tuple[str, int], ...], Dict[str, Any]], ...] = (
     # The setup save that described a meal, found by the meal it made (care_hay_view._receipts).
     ("onboarding_command_receipts", (("barn_id", 1), ("action", 1), ("result.id", 1)),
      {"name": "care_w1_meal_receipt_lookup"}),
+    # Every save of one instruction (care_hay_fed, care_hay_view).
+    ("care_assignment_proofs", (("barn_id", 1), (w1.MARKER, 1)), {"name": "care_w1_instruction_proofs_lookup"}),
 )
 
 # Reviewed participant evidence that no runtime check can observe. A missing

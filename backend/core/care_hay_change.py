@@ -68,6 +68,13 @@ def settled(task: Mapping[str, Any], status: str) -> str:
     return "cancelled" if task.get("cancel_reason") in OURS and status not in {"completed", "skipped"} else status
 
 
+def as_read(task: Mapping[str, Any]) -> Dict[str, Any]:
+    """For the filter of a status write worked out from a hay feeding read before it: only while it is still on, or
+    off, the plan as it was read. Another request that got there first left it right, and care_hay_fed.settle, which
+    runs next, goes by the records whichever wrote. Nothing for any other task."""
+    return {"cancel_reason": task.get("cancel_reason")} if isinstance(task.get(w1.MARKER), str) else {}
+
+
 # Ids only, and a category of its own: a screen that does not know the event says "Care update", where one filed under
 # feed would read "completed" for a feeding nobody gave.
 EVENT_TYPE, EVENT_CATEGORY = "task.instruction_changed", "care_instruction"
@@ -154,8 +161,8 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
 
     ``wanted``: each of the new version's times, with the id a feeding planned there gets; ``passed``: the same for the
     first day's time when it has gone by, whose feeding a person may have moved to later that day. ``versions``: every
-    one this instruction ever had. ``live``: feedings with an outcome that stands; ``given``: with one that says the
-    horse had it, whatever their status says yet; ``recorded``: with any outcome at all, one withdrawn since included.
+    one this instruction ever had. ``live``: feedings with an outcome that stands; ``given``: with one that completes
+    the feeding, whatever their status says yet; ``recorded``: with any outcome at all, one withdrawn since included.
     ``until``: the end of the new version's days, None for an end."""
     start, moment, clock = w1.utc(effective_from), w1.utc(now), ZoneInfo(zone)
     end = w1.utc(until) if until else None

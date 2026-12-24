@@ -114,6 +114,18 @@ def test_a_feeding_that_stays_is_shown_as_kept_with_its_own_window():
     assert [(f["scheduled_at"], f["window_start"]) for f in kept] == [(seven(27), state["tasks"][2]["window_start"])]
 
 
+def test_a_replaced_feeding_recorded_as_given_is_shown_on_the_day_it_leaves_with_no_new_one():
+    """Its record is stored and its status not yet: the day would otherwise be missing one, with nothing to say why."""
+    state = saved()
+    state["tasks"][2].update(status="cancelled", cancel_reason=change.CANCEL_REASON)
+    db = _db(state)
+    assert [f["what"] for f in _ask(db, local_time="08:00")["feedings"] if f["local"][8:10] == "27"] == ["new"]
+    db.seed("task_completions", [{"id": "done-1", "task_id": state["tasks"][2]["id"], "tenant_id": "default",
+                                  "barn_id": BARN, "outcome": "done"}])
+    assert [(f["scheduled_at"], f["what"]) for f in _ask(db, local_time="08:00")["feedings"]
+            if f["local"][8:10] == "27"] == [(seven(27), "kept")]
+
+
 def test_an_end_asks_only_for_its_first_day_and_shows_what_it_cancels():
     answer = _ask(_db(), ends=True, end="", local_time="", before="", after="", hay_type="", hay_lbs="")
     assert answer["after"] is None and [f["what"] for f in answer["feedings"]] == ["cancelled"] * 5

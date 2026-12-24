@@ -172,6 +172,7 @@ def test_a_replaced_feeding_recorded_as_given_is_that_days_hay_before_its_own_ro
             await db.task_completions.update_one({"id": "done-1"}, {"$set": {"outcome": outcome}})
             shown = await _shown(call, time="09:00")
             assert [f["what"] for f in shown["feedings"]].count("new") == planned, outcome
+            assert (replaced["scheduled_at"], "kept") in [(f["scheduled_at"], f["what"]) for f in shown["feedings"]] or planned == 4
         await db.task_completions.update_one({"id": "done-1"}, {"$set": {"outcome": "partial", PROGRESS_FIELD: True}})
         assert [f["what"] for f in (await _shown(call, time="09:00"))["feedings"]].count("new") == 4
     _run(scenario)
@@ -419,9 +420,11 @@ def test_changes_ship_closed_and_a_closed_one_claims_nothing(_require_mongo, mon
     _run(scenario)
 
 
-def test_the_lookup_of_a_meals_save_has_its_index(_require_mongo):
+def test_the_lookups_have_their_indexes(_require_mongo):
     async def scenario(db, call):
         assert await activation.install_indexes(db, activation.LOOKUPS) == []
         found = (await db.onboarding_command_receipts.index_information())["care_w1_meal_receipt_lookup"]
         assert not found.get("unique")   # two saves of one meal are for the reader to tell apart, never refused here
+        found = (await db.care_assignment_proofs.index_information())["care_w1_instruction_proofs_lookup"]
+        assert found["key"] == [("barn_id", 1), (w1.MARKER, 1)] and not found.get("unique")
     _run(scenario)
