@@ -22,7 +22,7 @@ export default function AdminMonitoringProof() {
   return (
     <div className="max-w-3xl mx-auto" data-testid="admin-monitoring-proof-page">
       <div className="mb-6">
-        <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
+        <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70 font-medium">
           Admin Portal · Monitoring
         </div>
         <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">
@@ -31,7 +31,7 @@ export default function AdminMonitoringProof() {
       </div>
 
       <section className="bg-white rounded-xl border border-equinesync-graphite/10 p-5 space-y-4">
-        <dl className="grid gap-3 text-[13px] text-equinesync-graphite/75">
+        <dl className="grid gap-3 text-[14px] text-equinesync-graphite/75">
           <div className="flex items-center justify-between gap-4">
             <dt>Sentry SDK</dt>
             <dd data-testid="monitoring-proof-sentry-enabled">{sentryEnabled ? "enabled" : "disabled"}</dd>
@@ -42,7 +42,7 @@ export default function AdminMonitoringProof() {
           </div>
           <div className="flex items-center justify-between gap-4">
             <dt>Proof hash</dt>
-            <dd className="font-mono text-[12px]" data-testid="monitoring-proof-hash">
+            <dd className="font-mono text-[14px]" data-testid="monitoring-proof-hash">
               {proofHash || "missing"}
             </dd>
           </div>
@@ -53,14 +53,14 @@ export default function AdminMonitoringProof() {
           disabled={!canSend}
           onClick={sendProof}
           data-testid="monitoring-proof-send"
-          className="inline-flex items-center px-4 py-2 rounded-lg bg-equinesync-graphite text-white text-[13px] disabled:opacity-45 disabled:cursor-not-allowed"
+          className="inline-flex items-center px-4 py-2 rounded-lg bg-equinesync-graphite text-white text-[14px] disabled:opacity-45 disabled:cursor-not-allowed"
         >
           Send Proof Event
         </button>
 
         {result && (
           <div
-            className="rounded-lg border border-equinesync-graphite/10 bg-equinesync-frost p-3 text-[13px] text-equinesync-graphite/75"
+            className="rounded-lg border border-equinesync-graphite/10 bg-equinesync-frost p-3 text-[14px] text-equinesync-graphite/75"
             data-testid="monitoring-proof-result"
           >
             {result.sent ? `sent proof_hash=${result.proofHash}` : `not sent: ${result.reason}`}

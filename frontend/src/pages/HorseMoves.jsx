@@ -70,6 +70,8 @@ function MoveRow({ move, onSaved, minor }) {
         </div>
       )}
       {move.retained_deleted_at && <div className="text-sm text-equine-inkMuted mt-1">The old barn deleted its kept records on {fmtDate(move.retained_deleted_at)}.</div>}
+      {/* The lead on #1672 (8023155691): one neutral sentence when a legal hold kept records back, never the hold. */}
+      {!move.retained_deleted_at && move.retained_kept_back > 0 && <div className="text-sm text-equine-inkMuted mt-1" data-testid={`horse-move-kept-back-${move.id}`}>Some records must be kept for now and were not deleted.</div>}
     </div>
   );
 }

@@ -224,7 +224,8 @@ def test_advanced_reporting_is_verified_with_route_ui_and_audit_gates():
     ui_src = (ROOT / "frontend" / "src" / "features" / "dashboards" / "ServiceProviderDashboard.jsx").read_text(
         encoding="utf-8")
     assert "capabilities.advanced_reporting" in ui_src
-    for needle in ("/service-provider/reports", "provider-reports-locked", "Service Provider Premium capability",
+    for needle in ("/service-provider/reports", "provider-reports-locked",
+                   "Provider reports are part of the Provider plan.",
                    "not yet available", 'responseType: "blob"', "Excel file", "PDF file"):
         assert needle in ui_src, needle
     doc = (ROOT / "docs" / "SERVICE_PROVIDER_PREMIUM_READINESS.md").read_text(encoding="utf-8")

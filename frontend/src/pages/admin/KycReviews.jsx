@@ -120,26 +120,26 @@ export default function KycReviews({ account, name, detail, failed, entry, onEnt
   return (
     <section className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4" data-testid="admin-billing-kyc-reviews"
              aria-label={`Reviews of ${name}`}>
-      <h2 ref={heading} tabIndex={-1} className="text-[13.5px] text-equinesync-graphite mb-1">Reviews · {name}</h2>
+      <h2 ref={heading} tabIndex={-1} className="text-[14px] text-equinesync-graphite mb-1">Reviews · {name}</h2>
       {allowed && (
         <form onSubmit={record} noValidate className="mb-3" data-testid="admin-billing-kyc-review-form">
           <p className={`${muted} mb-2`} data-testid="admin-billing-kyc-review-means">
             A review is a record only. It doesn't place or lift a hold, change anything at Stripe, or notify anyone.
             {" "}Once recorded, it can't be edited or removed here.
           </p>
-          <label className="block text-[12.5px] text-equinesync-graphite/85 mb-1" htmlFor="kyc-review-outcome">Outcome</label>
+          <label className="block text-[14px] text-equinesync-graphite/85 mb-1" htmlFor="kyc-review-outcome">Outcome</label>
           <select id="kyc-review-outcome" ref={outcomeField} aria-required="true" value={kept.outcome} onChange={(e) => edit({ outcome: e.target.value })}
                   disabled={locked} aria-invalid={kept.badOutcome} aria-describedby={described(kept.badOutcome)}
                   data-testid="admin-billing-kyc-review-outcome"
-                  className="border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[13px] mb-2">
+                  className="border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[14px] mb-2">
             <option value="">Choose an outcome</option>
             {Object.entries(OUTCOMES).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </select>
-          <label className="block text-[12.5px] text-equinesync-graphite/85 mb-1" htmlFor="kyc-review-note">Note (3 to 2,000 characters)</label>
+          <label className="block text-[14px] text-equinesync-graphite/85 mb-1" htmlFor="kyc-review-note">Note (3 to 2,000 characters)</label>
           <textarea id="kyc-review-note" ref={noteField} aria-required="true" value={kept.note} onChange={(e) => edit({ note: e.target.value })} rows={3}
                     readOnly={locked} aria-invalid={kept.badNote} aria-describedby={described(kept.badNote, "kyc-review-hint")}
                     data-testid="admin-billing-kyc-review-note"
-                    className="w-full border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[13px]" />
+                    className="w-full border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[14px]" />
           <p id="kyc-review-hint" className={`${muted} mb-2`}>Don't include ID numbers or document details.</p>
           <div className="flex gap-2">
             {/* aria-disabled, not disabled: the keyboard stays on the button while its answer is awaited */}
@@ -157,11 +157,11 @@ export default function KycReviews({ account, name, detail, failed, entry, onEnt
         </form>
       )}
       {!allowed && kept.unknown && (
-        <p className="text-[12.5px] text-equinesync-graphite/85 mb-2" data-testid="admin-billing-kyc-review-cannot">
+        <p className="text-[14px] text-equinesync-graphite/85 mb-2" data-testid="admin-billing-kyc-review-cannot">
           You can no longer record reviews, so your last one can't be confirmed from here. Look for it in the list.
         </p>
       )}
-      <div id="kyc-review-notice" role="status" className="text-[12.5px] text-equinesync-graphite/85 mb-2" data-testid="admin-billing-kyc-review-notice">
+      <div id="kyc-review-notice" role="status" className="text-[14px] text-equinesync-graphite/85 mb-2" data-testid="admin-billing-kyc-review-notice">
         {said}
       </div>
       {!detail && (
@@ -173,7 +173,7 @@ export default function KycReviews({ account, name, detail, failed, entry, onEnt
       {reviews.length > 0 && (
         <ul data-testid="admin-billing-kyc-reviews-list">
           {reviews.map((r) => (
-            <li key={r.id} className="border-t border-equinesync-graphite/10 py-2 text-[12.5px] text-equinesync-graphite/85">
+            <li key={r.id} className="border-t border-equinesync-graphite/10 py-2 text-[14px] text-equinesync-graphite/85">
               <div className="text-equinesync-graphite">{OUTCOMES[r.outcome] || words(r.outcome, "Outcome not recorded")} · {r.created_at ? whenText(r.created_at) : "date not recorded"}</div>
               <div className={muted}>Reviewer's role: {words(r.reviewed_by_platform_role, "not recorded")} · Account's status then: {words(r.status_at_review, "not recorded")}</div>
               <div className="whitespace-pre-wrap break-words">{r.note}</div>
