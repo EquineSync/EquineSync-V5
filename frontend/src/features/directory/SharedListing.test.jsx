@@ -87,9 +87,9 @@ test("a shown listing shows its name, category and the public fields it has; a h
   expect(screen.getByTestId("card")).toHaveTextContent(HIDDEN_WORDS);
 });
 
-test.each([["undefined", undefined], ["null", null], ["empty", {}], ["shown, unnamed", { state: "shown" }],
-  ["shown, a blank name", { state: "shown", display_name: " " }], ["another state", { state: "other", display_name: "X" }]])(
-  "anything else (%s) shows nothing, as from a server that never shares", async (label, value) => {
-    const { container } = render(<SharedListingCard testid="card" value={value} />);
-    await waitFor(() => expect(container).toBeEmptyDOMElement());
-  });
+const OTHERS = [["undefined", undefined], ["null", null], ["empty", {}], ["shown, unnamed", { state: "shown" }],
+  ["shown, a blank name", { state: "shown", display_name: " " }], ["another state", { state: "other", display_name: "X" }]];
+test.each(OTHERS)("anything else (%s) shows nothing, as from a server that never shares", async (label, value) => {
+  const { container } = render(<SharedListingCard testid="card" value={value} />);
+  await waitFor(() => expect(container).toBeEmptyDOMElement());
+});
