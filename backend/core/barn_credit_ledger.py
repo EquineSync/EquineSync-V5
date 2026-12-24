@@ -315,8 +315,10 @@ async def apply_credit(db, user: Dict[str, Any], invoice: Dict[str, Any], body: 
 
 
 def view(entry: Dict[str, Any]) -> Dict[str, Any]:
+    # payment_entry_id: on a surplus entry, the journal entry of the payment whose excess made it, so a screen offers
+    # "the payment came back" only on payments that made credit (FF-34-R004 PR 3).
     keys = ("id", "kind", "amount_cents", "invoice_id", "payment_method", "at", "reason", "surplus_entry_id",
-            "refund_date")
+            "refund_date", "payment_entry_id")
     return {k: entry.get(k) for k in keys}
 
 
