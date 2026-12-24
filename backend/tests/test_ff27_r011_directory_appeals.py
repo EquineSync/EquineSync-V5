@@ -297,13 +297,15 @@ def test_only_the_writer_appeals_and_only_a_review_that_was_not_published(client
 
 
 def test_a_review_from_before_the_rule_is_not_appealed(client, isolated_app_database, reviews_on, step_ups):
-    """A review left before FF-27-R005 has no recorded basis, so it can't be published, and an appeal couldn't."""
+    """A review left before FF-27-R005 has no recorded basis, so it can't be published, and an appeal couldn't. The row
+    is seeded as such rows were left (held, no basis) and rejected through the route."""
     db = seed(isolated_app_database)
     lid = listed(client, db)
     db.provider_listing_reviews.insert_one({
-        "id": "plr_before", "listing_id": lid, "author_user_id": OWNER, "rating": 3, "text": "Old", "status": "rejected",
-        "created_at": "2026-11-01T09:00:00+00:00",
-        "decisions": [{"by": ADMIN, "decision": "reject", "reason": "Left before reviews were checked", "at": "t"}]})
+        "id": "plr_before", "listing_id": lid, "author_user_id": OWNER, "rating": 3, "text": "Old", "status": "held",
+        "superseded_by": None, "supersedes": None, "created_at": "2026-11-01T09:00:00+00:00",
+        "note": "Held: review eligibility, moderation and publication rules are the founder's to set."})
+    assert decide_review(client, "plr_before", "reject", "Left before reviews were checked").status_code == 200
     [row] = client.get(MINE, headers=h(OWNER)).json()["items"]
     assert row["appealable"] is False
     r = appeal_review(client, "plr_before")
