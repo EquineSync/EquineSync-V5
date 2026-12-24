@@ -110,7 +110,7 @@ def test_switching_it_on_mounts_every_route_behind_the_facility_gate():
     assert out.returncode == 0, out.stderr[-2000:]
     rows = eval(out.stdout.strip().splitlines()[-1])  # noqa: S307 - our own subprocess output
     assert [(m, p) for m, p, _ in rows] == [
-        ("GET", "/api/care-help/requests"), ("GET", "/api/care-help/settings"),
+        ("GET", "/api/care-help/requests"), ("GET", "/api/care-help/requests/mine"), ("GET", "/api/care-help/settings"),
         ("POST", "/api/care-help/contacts"), ("POST", "/api/care-help/requests"),
         ("POST", "/api/care-help/requests/{request_id}/acknowledge"),
         ("POST", "/api/care-help/requests/{request_id}/close"),
