@@ -100,7 +100,7 @@ def test_the_clinical_side_is_archived_and_the_rest_removed(world):
         for rid in ids:
             stored = world[name].find_one({"id": rid})
             assert stored and isinstance(stored.get(ra.ARCHIVED_AT), str), (name, rid)
-            assert stored[ra.ARCHIVED_BY_MOVE] == MOVE, (name, rid)
+            assert stored.get(ra.ARCHIVED_BY_MOVE) == MOVE, (name, rid)
     for name, ids in REMOVED.items():
         assert world[name].count_documents({"id": {"$in": ids}}) == 0, name
     assert sorted(r["id"] for r in world.correction_records.find()) == sorted(RECORDS)   # kept with their logs

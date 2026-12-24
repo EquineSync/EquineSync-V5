@@ -193,7 +193,7 @@ def test_a_deleted_step_past_the_bound_is_refused_before_anything_is_archived(wo
     extra = [{"id": f"dc-x{i}", "barn_id": SOURCE, "horse_id": HORSE} for i in range(3)]
     world.horse_daily_check_logs.insert_many(extra)
     assert _as_editor(world, "req-hmh-3") == {"refused": 409}
-    assert _left(world)[0]["medication_logs"] == ROWS["medication_logs"]   # no log archived
+    assert _left(world)[0].get("medication_logs") == ROWS["medication_logs"]   # no log archived
     world.horse_daily_check_logs.delete_many({"id": {"$in": [r["id"] for r in extra]}})
     assert _left(world) == (ROWS, sorted(RECORDS))
 
@@ -219,7 +219,7 @@ def test_the_barn_sees_only_a_total_and_the_audit_row_names_the_hold(client, wor
     meta = audit["metadata"]
     assert meta["retained_kept_back"] == 2
     assert meta["kept_back_counts"] == {"horse_ledger_alerts": 1, "horse_daily_check_logs": 1}
-    assert meta["retained_archived_counts"] == {name: len(ids) for name, ids in CLINICAL.items()}
+    assert meta.get("retained_archived_counts") == {name: len(ids) for name, ids in CLINICAL.items()}
     assert [(h["hold_id"], h["held"], h["by_phase"]) for h in meta["hold_trace"]] == [
         ("hold-1", 1, {hm.HOLDS_PHASE: {"horse_ledger_alerts": 1}}),
         ("hold-2", 1, {hm.HOLDS_PHASE: {"horse_daily_check_logs": 1}})]
