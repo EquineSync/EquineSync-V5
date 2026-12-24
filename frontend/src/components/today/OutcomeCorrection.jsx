@@ -1,7 +1,8 @@
 // FF-21-R005 PR 2 / FF-09-R007: correct a recorded outcome from Today. Whether this person may is the server's answer
 // (task.recorded.can_correct, from the rule its correction route applies); the screen never works it out from roles.
-// A turnout, vet or farrier task keeps its own record, so it is voided and recorded again instead; a dose is corrected
-// on Medications (C58/C59). With the switch off Today's read carries no block, so nothing here shows.
+// recorded.corrected_by names how the record is put right: "correction" here; "record_again" for a turnout, vet or
+// farrier task, which keeps its own record; "medications" for a dose (C58/C59). Any other kind shows only what
+// can_correct allows. With the switch off Today's read carries no block, so nothing here shows.
 import React, { useRef, useState } from "react";
 import { toast } from "sonner";
 import TaskOutcomeForm, { emptyChoice } from "./TaskOutcomeForm";
@@ -18,11 +19,11 @@ export default function OutcomeCorrection({ task, onCorrected }) {
   const [history, setHistory] = useState([]);
   const attempt = useRef(null);
 
-  if (!recorded || recorded.on_medications) return null;
-  if (recorded.own_record) {
+  if (!recorded) return null;
+  if (recorded.corrected_by === "record_again") {
     return <div className="mt-1 ml-[54px] text-sm text-equine-inkMuted" data-testid={`task-own-record-${task.id}`}>{OWN_RECORD}</div>;
   }
-  if (!recorded.can_correct) return null;
+  if (recorded.can_correct !== true) return null;
 
   const open = () => {
     attempt.current = newCorrectionId();

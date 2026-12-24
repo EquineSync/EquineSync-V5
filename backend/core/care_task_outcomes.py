@@ -541,16 +541,33 @@ _RECORDED_STATUSES = frozenset({"completed", "skipped", OPEN_STATUS})
 
 RECORDED_BLOCK = "recorded"   # FF-21-R005 PR 2: which record speaks, and whether this reader may correct it
 
+# How a recorded outcome is put right, as the ``recorded`` block names it (Care and Safety review, 24 Dec 2026): a
+# correction here; a void and a new record for a task that keeps its own record (turnout, vet, farrier); or on
+# Medications for a dose (C58/C59). A string, so a later kind is a new value rather than another flag.
+CORRECTED_BY_CORRECTION = "correction"
+CORRECTED_BY_RECORD_AGAIN = "record_again"
+CORRECTED_BY_MEDICATIONS = "medications"
+
+
+def corrected_by(task: Dict[str, Any]) -> str:
+    category = task.get("category")
+    if category == MEDICATION_CATEGORY:
+        return CORRECTED_BY_MEDICATIONS
+    if category in OWN_RECORD_CATEGORIES:
+        return CORRECTED_BY_RECORD_AGAIN
+    return CORRECTED_BY_CORRECTION
+
 
 def recorded_block(task: Dict[str, Any], completion: Dict[str, Any], user: Dict[str, Any], *,
                    is_lead: bool) -> Dict[str, Any]:
-    """What a screen needs to offer a correction: the record that speaks for the task, and whether this person may
-    correct it here, by :func:`correction_refusal`. A dose is corrected on Medications (C58/C59), and a turnout, vet or
-    farrier task keeps its own record, so neither is corrected from this block."""
-    on_medications = task.get("category") == MEDICATION_CATEGORY
+    """What a screen needs to offer a correction: the record that speaks for the task, how it is put right
+    (:func:`corrected_by`), and whether this person may correct it here, by :func:`correction_refusal`, the rule the
+    correction route applies. Only a ``correction`` task is ever corrected from this block."""
+    way = corrected_by(task)
     return {"completion_id": completion["id"], "outcome": completion["outcome"],
-            "can_correct": not on_medications and correction_refusal(task, completion, user, is_lead=is_lead) is None,
-            "own_record": task.get("category") in OWN_RECORD_CATEGORIES, "on_medications": on_medications}
+            "can_correct": way == CORRECTED_BY_CORRECTION
+            and correction_refusal(task, completion, user, is_lead=is_lead) is None,
+            "corrected_by": way}
 
 
 async def decorate_recorded(db, barn_id: str, tasks: List[Dict[str, Any]], user: Optional[Dict[str, Any]] = None,

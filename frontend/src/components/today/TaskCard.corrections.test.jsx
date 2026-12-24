@@ -14,8 +14,8 @@ jest.mock("sonner", () => ({ toast: Object.assign(jest.fn(), { success: jest.fn(
 import { api } from "../../lib/api";
 import TaskCard from "./TaskCard";
 
-const recorded = (over = {}) => ({ completion_id: "c1", outcome: "issue", can_correct: true, own_record: false,
-  on_medications: false, ...over });
+const recorded = (over = {}) => ({ completion_id: "c1", outcome: "issue", can_correct: true, corrected_by: "correction",
+  ...over });
 const gate = (block, over = {}) => ({ id: "gate", category: "custom", title: "Check gate", status: "completed",
   scheduled_at: "2026-12-24T12:00:00Z", recorded_outcome: block?.outcome, ...(block ? { recorded: block } : {}), ...over });
 const card = (task, props = {}) => render(<TaskCard task={task} horses={{}} onComplete={jest.fn()} onSkip={jest.fn()}
@@ -42,16 +42,25 @@ test("with the switch off Today carries no block, and no correction is offered",
 });
 
 test("a turnout, vet or farrier task says to void and record again, and offers no correction", () => {
-  card(gate(recorded({ can_correct: false, own_record: true }), { category: "turnout_out" }));
+  card(gate(recorded({ can_correct: false, corrected_by: "record_again" }), { category: "turnout_out" }));
   expect(screen.getByTestId("task-own-record-gate")).toHaveTextContent(
     "This kind of task keeps its own record. Void the outcome and record it again instead.");
   expect(screen.queryByTestId("correct-btn-gate")).toBeNull();
 });
 
 test("a dose is left to Medications: no correction and no line on Today", () => {
-  card(gate(recorded({ can_correct: false, on_medications: true }), { category: "medication" }));
+  card(gate(recorded({ can_correct: false, corrected_by: "medications" }), { category: "medication" }));
   expect(screen.queryByTestId("correct-btn-gate")).toBeNull();
   expect(screen.queryByTestId("task-own-record-gate")).toBeNull();
+});
+
+test("a kind of record the screen does not know shows only what can_correct says", () => {
+  const { unmount } = card(gate(recorded({ can_correct: false, corrected_by: "a_later_kind" })));
+  expect(screen.queryByTestId("correct-btn-gate")).toBeNull();
+  expect(screen.queryByTestId("task-own-record-gate")).toBeNull();
+  unmount();
+  card(gate(recorded({ can_correct: "yes" })));   // only a true answer offers a correction
+  expect(screen.queryByTestId("correct-btn-gate")).toBeNull();
 });
 
 test("a correction offers every other outcome, asks why for each, and sends the record it corrects", async () => {
