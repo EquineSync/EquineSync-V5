@@ -968,6 +968,63 @@ async def review(db, user: Mapping[str, Any], barn_id: str, horse_id: str, versi
     return {"replayed": False, "review": done}
 
 
+# ---------------- routine changes reviewed together (FF-09-R007, QR-063) ----------------
+
+SELECTED_MAX = 50
+URGENT_ALONE = "instruction_review_urgent_alone"
+
+
+async def _refuse_urgent(db, user: Mapping[str, Any], barn_id: str, horse_id: Any, version: Any) -> None:
+    """An urgent change, or a routine one that still carries an urgent change this worker has not read, is reviewed
+    on its own (QR-063: critical or changed instructions are acknowledged individually). The one predicate the hold
+    reads (``_unread_urgent``), at or below the version picked: a stale pick is left to ``review`` to refuse as
+    superseded. An unknown horse or a malformed version is left to ``review`` too, so each keeps its own answer."""
+    if not isinstance(horse_id, str) or isinstance(version, bool) or not isinstance(version, int) or version < 1:
+        return
+    horse = await _horse(db, user, barn_id, horse_id)
+    uid = user.get("id")
+    if uid in await _unread_urgent(db, horse, version, worker_id=uid):
+        raise _refuse(409, URGENT_ALONE, "This change is urgent. Review it on its own.")
+
+
+async def review_selected(db, user: Mapping[str, Any], barn_id: str, items: Any, now: Optional[datetime] = None,
+                          on_reviewed=None) -> Dict[str, Any]:
+    """Several routine changes reviewed in one step (Care and Safety review, Q7, 24 Dec 2026): each item goes
+    through ``review`` exactly as if it were sent alone and gets its own answer, in the order sent. An urgent one is
+    refused here and reviewed on its own. One item refused never stops the others, and nothing is reviewed that the
+    worker did not pick. A malformed request is refused whole, before anything is reviewed. ``on_reviewed`` is
+    awaited with each item's answer as soon as it is reviewed (not for a replay), so the route's audit row for it is
+    written before the next item is read: a failure later in the list never leaves an earlier review unaudited."""
+    _require_staff(user)
+    if not isinstance(items, list) or not items or len(items) > SELECTED_MAX:
+        raise _refuse(422, "instruction_reviews_invalid", f"Choose between 1 and {SELECTED_MAX} changes to review.")
+    picked = set()
+    for item in items:
+        horse_id = item.get("horse_id") if isinstance(item, dict) else None
+        if not isinstance(horse_id, str) or not horse_id:
+            raise _refuse(422, "instruction_reviews_invalid", "Say which horse each review is for.")
+        if horse_id in picked:
+            raise _refuse(422, "instruction_reviews_invalid", "Each horse can be picked once.")
+        picked.add(horse_id)
+    now = now or _now()
+    answers = []
+    for item in items:
+        horse_id, version = item["horse_id"], item.get("version")
+        try:
+            await _refuse_urgent(db, user, barn_id, horse_id, version)
+            result = await review(db, user, barn_id, horse_id, version, now)
+        except HTTPException as refused:
+            answers.append({"horse_id": horse_id, "version": version, "status": "refused",
+                            "status_code": refused.status_code, "detail": refused.detail})
+            continue
+        answer = {"horse_id": horse_id, "version": version,
+                  "status": "replayed" if result["replayed"] else "reviewed", "review": result["review"]}
+        answers.append(answer)
+        if on_reviewed is not None and answer["status"] == "reviewed":
+            await on_reviewed(answer)
+    return {"items": answers}
+
+
 # ---------------- C65: an urgent version blocks completing the horse's tasks ----------------
 
 def _instant(value: Any) -> Optional[datetime]:
