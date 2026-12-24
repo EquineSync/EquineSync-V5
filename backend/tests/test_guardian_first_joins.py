@@ -28,6 +28,7 @@ import pytest
 import mailer
 from core import guardian_first_joins as joins
 from core import guardian_terms
+from core import invite_acceptance
 from core import minor_safety
 from core import terms_prompt
 from core.account_memberships import MEMBERSHIP_COLLECTION
@@ -386,8 +387,11 @@ def test_a_decline_closes_the_invitation_and_a_later_agreement_doesnt_reopen_it(
     assert (told["title"], told["summary"]) == (joins.declined_title(BARN_NAME), joins.declined_summary(BARN_NAME))
     late = _answer(client, headers["sam_parent"], ask["id"], "agree")
     assert (late.status_code, late.json()["detail"]) == (409, joins.ANSWERED)
+    # The accept route keeps its one answer for every link that can't be accepted; the link's page says why.
     again = _accept(client, token)
-    assert (again.status_code, again.json()["detail"]) == (410, "This invitation didn't go ahead. The barn can send a new one.")
+    assert (again.status_code, again.json()["detail"]) == (410, invite_acceptance.NO_LONGER_VALID)
+    page = client.get("/api/invites/verify", params={"token": token})
+    assert (page.status_code, page.json()["detail"]) == (410, "This invitation didn't go ahead. The barn can send a new one.")
     assert _joined(db) == 0
 
 
