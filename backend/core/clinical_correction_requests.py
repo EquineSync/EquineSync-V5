@@ -833,8 +833,14 @@ async def for_decider(db, user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str
                record_version=row.get("record_version"),
                can_decide=row.get("status") == PENDING and row.get("route") in (BARN, PROVIDER))
     if row.get("collection") in BARN_ROWS:
-        entry, _horse = await _entry_and_horse(db, row)
+        entry, horse = await _entry_and_horse(db, row)
         out["changed_since"] = bool(entry) and cc.version(entry) != row.get("record_version")
+        # 3b, the screen half: how much of the request this reader may apply, judged on its horse as applying it is. A
+        # marking labels every horse's record, so it needs ALL.
+        level = await cc.apply_level(db, user, row["collection"], entry, horse) \
+            if entry and out["can_decide"] and barn_scope.is_barn_staff(user) else None
+        if level and (row.get("kind") != MARKING or level == cc.ALL):
+            out["can_apply"] = level
     return out
 
 

@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { putToIntent, sha256Hex } from "../lib/uploads";
-import { CORRECTION_LABELS, CorrectForm, INJURY_FIELDS, MARKS, MarkForm, VET_FIELDS, requestFileRoute } from "./ClinicalCorrection";
+import { CORRECTION_LABELS, CorrectForm, INJURY_FIELDS, MARKS, MarkForm, VET_FIELDS, fieldsAt, requestFileRoute } from "./ClinicalCorrection";
 
 // FF-06-R008-B: the owner side asks for a correction of a vet record, an injury or a provider's result
 // (core/clinical_correction_requests.py). The server says whether this person may ask (can_ask) and what each request's
@@ -307,6 +307,8 @@ function DeclineForm({ request, onDone, onCancel }) {
 function StaffRequest({ request, row, kind, fields, replacements, onSaved }) {
   const [mode, setMode] = useState(null);   // null, "correct", "mark" or "decline"
   const done = () => { setMode(null); onSaved?.(); };
+  // 3b: how much of it this reader may apply, judged on the request's horse (a marking needs "all"); without it, Decline only.
+  const level = request.changed_since ? null : request.can_apply;
   return (
     <li className="rounded border border-equine-hairline p-2 space-y-1" data-testid={`correction-request-${request.id}`}>
       <div className="text-equine-ink">Correction asked by {request.requested_by_name || "the owner"} ({AS[request.requested_as] || "owner"}) · {fmtDate(request.created_at)}</div>
@@ -318,16 +320,17 @@ function StaffRequest({ request, row, kind, fields, replacements, onSaved }) {
       {request.can_decide && request.changed_since && <div>This entry changed since it was asked, so this request can't be applied. Declining tells the owner why; they may ask again.</div>}
       {request.can_decide && mode === null && (
         <div className="flex flex-wrap gap-2">
-          {!request.changed_since && request.kind !== "marking" && row.can_correct && (
+          {request.kind !== "marking" && (level === "all" || level === "shared") && (
             <button type="button" className="btn-secondary min-h-11" onClick={() => setMode("correct")} data-testid={`correction-request-correct-${request.id}`}>Correct from this request</button>
           )}
-          {!request.changed_since && row.can_correct && (
+          {level === "all" && (
             <button type="button" className="btn-secondary min-h-11" onClick={() => setMode("mark")} data-testid={`correction-request-mark-${request.id}`}>Mark from this request</button>
           )}
           <button type="button" className="btn-secondary min-h-11" onClick={() => setMode("decline")} data-testid={`correction-request-decline-${request.id}`}>Decline</button>
         </div>
       )}
-      {mode === "correct" && <CorrectForm row={row} kind={kind} fields={fields} request={request} onDone={done} onCancel={() => setMode(null)} />}
+      {mode === "correct" && <CorrectForm row={row} kind={kind} fields={fieldsAt(level, fields)} request={request} onDone={done}
+        onCancel={() => setMode(null)} />}
       {mode === "mark" && <MarkForm row={row} kind={kind} replacements={replacements} request={request} onDone={done} onCancel={() => setMode(null)} />}
       {mode === "decline" && <DeclineForm request={request} onDone={done} onCancel={() => setMode(null)} />}
     </li>

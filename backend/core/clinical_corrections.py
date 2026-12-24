@@ -59,6 +59,8 @@ FIELDS = {
 # change to what every horse's record reads alike. Any other field is held from the owner side as the whole visit's
 # (core/shared_visit_records.py), so changing it, or marking the visit, rewrites every horse's record.
 SHARED_FACTS = {"vet_records": ("type", "date", "vet_name")}
+# How much of a row someone may apply (can_apply): every field and a marking, or only SHARED_FACTS.
+ALL, SHARED = "all", "shared"
 # The feature modules whose generic PATCH becomes a correction with the switch on (lead ruling L4).
 MODULES = frozenset({"injury-tracking", "health-documents"})
 REASON_LIMIT = 500
@@ -116,15 +118,44 @@ async def asked_horse(db, request: Optional[Dict[str, Any]], horse: Optional[Dic
     return await db.horses.find_one({"id": asked}, {"_id": 0}) if isinstance(asked, str) and asked else None
 
 
-async def every_horse_refusal(db, user: Dict[str, Any], collection: str, row: Dict[str, Any]) -> Optional[str]:
+def _on(row: Dict[str, Any]) -> List[str]:
+    from core import shared_visit_records as svr
+    return sorted({h for h in svr.named_horses(row) if isinstance(h, str) and h})
+
+
+async def _horses(db, ids: Iterable[str]) -> Dict[str, Dict[str, Any]]:
+    ids = sorted(set(ids))
+    return {h["id"]: h async for h in db.horses.find({"id": {"$in": ids}}, {"_id": 0})} if ids else {}
+
+
+def _every_horse_refusal_in(user: Dict[str, Any], collection: str, row: Dict[str, Any],
+                            horses: Dict[str, Dict[str, Any]]) -> Optional[str]:
     """None when this person may correct a vet visit for every horse it is on that is still at its barn (3b). A horse
-    that moved away took its own copy (horse_moves.carry_health_history), so this row no longer holds its record."""
+    that moved away took its own copy (horse_moves.carry_health_history), so this row no longer holds its record.
+    ``horses`` holds the horses already read, by id."""
     from core import shared_visit_records as svr
     if collection != svr.VET:
         return None
-    ids = sorted({h for h in svr.named_horses(row) if isinstance(h, str) and h})
-    here = await db.horses.find({"id": {"$in": ids}, "barn_id": row.get("barn_id")}, {"_id": 0}).to_list(len(ids) or 1)
+    here = [horses[h] for h in _on(row) if h in horses and horses[h].get("barn_id") == row.get("barn_id")]
     return next((why for why in (refusal(user, row, h) for h in here) if why), None)
+
+
+async def every_horse_refusal(db, user: Dict[str, Any], collection: str, row: Dict[str, Any]) -> Optional[str]:
+    return _every_horse_refusal_in(user, collection, row, await _horses(db, _on(row)))
+
+
+def _level(user: Dict[str, Any], collection: str, row: Dict[str, Any], acting: Optional[Dict[str, Any]],
+           horses: Dict[str, Dict[str, Any]]) -> Optional[str]:
+    """ALL when this person, acting from ``acting``, may change every field of the row and mark it; SHARED when only
+    what every horse's record reads alike (SHARED_FACTS); None when neither (3b, the screen half)."""
+    if row.get("correction_state") in MARKED or refusal(user, row, acting):
+        return None
+    return SHARED if _every_horse_refusal_in(user, collection, row, horses) else ALL
+
+
+async def apply_level(db, user: Dict[str, Any], collection: str, row: Dict[str, Any],
+                      acting: Optional[Dict[str, Any]]) -> Optional[str]:
+    return _level(user, collection, row, acting, await _horses(db, _on(row)))
 
 
 async def _for_every_horse(db, user: Dict[str, Any], collection: str, row: Dict[str, Any]) -> None:
@@ -228,7 +259,7 @@ async def correct(db, user: Dict[str, Any], collection: str, row: Dict[str, Any]
     changes = {f: values[f] for f in FIELDS[collection] if f in values and not _same(values[f], row.get(f))}
     if not changes:
         raise HTTPException(422, NOTHING_CHANGED)
-    if request is not None and set(changes) - set(SHARED_FACTS.get(collection, FIELDS[collection])):
+    if set(changes) - set(SHARED_FACTS.get(collection, FIELDS[collection])):   # with a request or without
         await _for_every_horse(db, user, collection, row)
     evidence = _evidence(collection, row, evidence_url, evidence_on_file)
     entry = {"id": new_id(), "kind": CORRECTED, "before": {f: row.get(f) for f in changes}, "after": changes,
@@ -262,8 +293,7 @@ async def mark(db, user: Dict[str, Any], collection: str, row: Dict[str, Any], h
     if state not in MARKED:
         raise HTTPException(422, NOT_A_MARK)
     _check(user, row, await asked_horse(db, request, horse), expected_version)
-    if request is not None:
-        await _for_every_horse(db, user, collection, row)
+    await _for_every_horse(db, user, collection, row)   # a marking labels every horse's record, request or not
     why = _reason(reason)
     link = None
     if replaced_by not in (None, ""):
@@ -509,15 +539,23 @@ async def for_a_reader(db, user: Dict[str, Any], rows: List[Dict[str, Any]]) -> 
     return for_the_owner_side(rows, owner_side=await owner_side_horses(db, user, rows), names=historical_attribution_on())
 
 
-async def with_can_correct(db, user: Dict[str, Any], rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Switch on, each row a member of staff reads says whether they may correct or mark it, so a screen offers only
-    what the server allows."""
+async def with_can_correct(db, user: Dict[str, Any], rows: List[Dict[str, Any]], *, collection: str,
+                           acting: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Switch on, each row a member of staff reads says how much of it they may correct or mark (``can_apply``, ALL
+    or SHARED, absent when neither), so a screen offers only what the server allows. It is judged from ``acting``, the
+    horse the reader is on, when the row is on it, else from the horse the row is stored under. ``can_correct`` stays
+    true at either level, so older copies of the app keep their buttons; a change they may not make is refused with
+    NOT_YOURS."""
     if not enabled() or not barn_scope.is_barn_staff(user):
         return rows
-    ids = sorted({r["horse_id"] for r in rows if isinstance(r.get("horse_id"), str) and r["horse_id"]})
-    horses = {h["id"]: h async for h in db.horses.find({"id": {"$in": ids}}, {"_id": 0})} if ids else {}
-    return [{**row, "can_correct": row.get("correction_state") not in MARKED
-             and refusal(user, row, horses.get(row.get("horse_id"))) is None} for row in rows]
+    horses = await _horses(db, [h for r in rows for h in [*_on(r), r.get("horse_id"), acting]
+                                if isinstance(h, str) and h])
+    out = []
+    for row in rows:
+        on = acting if isinstance(acting, str) and acting in _on(row) else row.get("horse_id")
+        level = _level(user, collection, row, horses.get(on) if isinstance(on, str) else None, horses)
+        out.append({**row, "can_correct": level is not None, **({"can_apply": level} if level else {})})
+    return out
 
 
 # ---------------- Feature modules (lead ruling L4) ----------------

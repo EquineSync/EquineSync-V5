@@ -888,3 +888,170 @@ def test_a_request_whose_horse_left_the_barn_goes_stale_when_applied_from_the_vi
     stored = next(r for r in db.clinical_correction_requests.rows if r["id"] == "req-1")
     assert refused.value.status_code == 409 and stored["status"] == "stale" and stored["stale_because"] == "moved"
     assert sent and sent[0][0] == [OWNER["id"]]
+
+
+# ---------------- 3b without a request, and what each reader is told they may apply ----------------
+# Care and Safety lead, 24 Dec 2026 (8032318937, 8032633812): a correction or marking made directly follows the request
+# path's rule, judged from the horse the writer acts from; each row and each request says "all" or "shared" (can_apply).
+
+NOT_YOURS = "Only the person who recorded this, or the barn's owner, manager or the horse's trainer, can correct it."
+
+
+def _with_willows_trainer(world):
+    _horse(world, "h-willow")["trainer_id"] = TRAINER_OF_WILLOW["id"]
+    return world
+
+
+def _direct(monkeypatch, world, user, *, changes=None, state=None, **body):
+    """A correction (``changes``) or marking (``state``) of the shared visit through the route, with no request."""
+    from core import hlc_features
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    if state:
+        payload, path = {"version": 0, "state": state, "reason": "It was entered in error.", **body}, "marking"
+    else:
+        payload = {"version": 0, "changes": changes, "reason": "It was typed wrong.", "evidence_on_file": True, **body}
+        path = "correction"
+    return _care(world, user).post(f"/api/vet-records/vr-shared/{path}", json=payload)
+
+
+def _stored(world):
+    return next(r for r in world.vet_records.rows if r["id"] == "vr-shared")
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("acting", ["h-willow", "h-bella"])
+def test_a_shared_fact_is_corrected_directly_from_a_horse_by_that_horses_trainer(monkeypatch, acting, first):
+    """The visit lists under each horse; corrected from Willow's page by Willow's trainer, or Bella's by Bella's, the
+    shared facts are theirs to correct, whichever horse it is stored under."""
+    world = _with_willows_trainer(_world(first))
+    user = TRAINER_OF_WILLOW if acting == "h-willow" else TRAINER
+    saved = _direct(monkeypatch, world, user, changes={"vet_name": "Dr Vail"}, horse_id=acting)
+    assert saved.status_code == 200, saved.text
+    assert _stored(world)["vet_name"] == "Dr Vail" and _stored(world)["correction_state"] == "corrected"
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_a_direct_correction_from_a_horse_the_writer_doesnt_manage_is_refused(monkeypatch, first):
+    world = _with_willows_trainer(_world(first))
+    refused = _direct(monkeypatch, world, TRAINER_OF_WILLOW, changes={"vet_name": "Dr Vail"}, horse_id="h-bella")
+    assert (refused.status_code, refused.json().get("detail")) == (403, NOT_YOURS)
+    assert _stored(world)["vet_name"] == "Dr Vale"
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+def test_an_older_copy_that_names_no_horse_is_judged_on_the_horse_the_visit_is_stored_under(monkeypatch, first):
+    world = _with_willows_trainer(_world(first))
+    saved = _direct(monkeypatch, world, TRAINER_OF_WILLOW, changes={"vet_name": "Dr Vail"})
+    assert saved.status_code == (200 if first == "h-willow" else 403), saved.text
+
+
+def test_a_direct_correction_from_a_horse_not_on_the_visit_is_refused(monkeypatch):
+    world = _world("h-willow")
+    world.horses.rows.append({"id": "h-other", "barn_id": "barn-1", "name": "Other"})
+    refused = _direct(monkeypatch, world, MANAGER, changes={"vet_name": "Dr Vail"}, horse_id="h-other")
+    assert (refused.status_code, refused.json().get("detail")) == (403, NOT_YOURS)
+    assert _stored(world)["vet_name"] == "Dr Vale"
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("change", [*sorted(HELD_CHANGES), "marking"])
+def test_a_direct_held_field_or_marking_is_refused_to_a_trainer_of_one_horse(monkeypatch, change, first):
+    """Both horses are here: Bella's trainer, acting from Bella, may not rewrite what Willow's record holds."""
+    world = _world(first)
+    kw = {"state": "entered_in_error"} if change == "marking" else {"changes": {change: HELD_CHANGES[change]}}
+    refused = _direct(monkeypatch, world, TRAINER, horse_id="h-bella", **kw)
+    assert (refused.status_code, refused.json().get("detail")) == (403, NOT_YOURS)
+    assert "correction_state" not in _stored(world)
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("who", ["management", "trainer of both"])
+@pytest.mark.parametrize("change", ["notes", "marking"])
+def test_management_and_a_trainer_of_both_horses_make_a_held_change_directly(monkeypatch, change, who, first):
+    world = _world(first)
+    if who == "trainer of both":
+        _horse(world, "h-willow")["trainer_id"] = TRAINER["id"]
+    kw = {"state": "entered_in_error"} if change == "marking" else {"changes": {"notes": "Floats done."}}
+    saved = _direct(monkeypatch, world, MANAGER if who == "management" else TRAINER, horse_id="h-bella", **kw)
+    assert saved.status_code == 200, saved.text
+    assert _stored(world)["correction_state"] == ("entered_in_error" if change == "marking" else "corrected")
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("who", ["management", "trainer of the horse still here"])
+def test_with_one_horse_moved_away_a_held_change_is_made_directly(monkeypatch, who, first):
+    """Willow left, with her own copy: this row is Bella's record now, so management, or Bella's trainer, changes it."""
+    world = _world(first)
+    _horse(world, "h-willow")["barn_id"] = "barn-2"
+    saved = _direct(monkeypatch, world, MANAGER if who == "management" else TRAINER, horse_id="h-bella",
+                    changes={"notes": "Floats done."})
+    assert saved.status_code == 200, saved.text
+    assert _stored(world)["notes"] == "Floats done."
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("change", ["vet_name", "marking"])
+def test_staff_the_owner_removed_from_the_other_horse_cannot_change_the_shared_visit(monkeypatch, change, first):
+    """FD-27: a visit closed to them under every horse on it is closed to their corrections too, as to their reads."""
+    world = _removed_from_willow(_world(first), MANAGER["id"])
+    kw = {"state": "entered_in_error"} if change == "marking" else {"changes": {"vet_name": "Dr Vail"}}
+    refused = _direct(monkeypatch, world, MANAGER, horse_id="h-bella", **kw)
+    assert refused.status_code == 404
+    assert "correction_state" not in _stored(world)
+
+
+def _listed(monkeypatch, world, user, **params):
+    from core import hlc_features
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    return _one(_get(_care(world, user), "/api/vet-records", **params), "vr-shared")
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("reader, page, level", [
+    ("willow", "h-willow", "shared"), ("bella", "h-bella", "shared"), ("manager", "h-bella", "all"),
+    ("manager", "h-willow", "all"), ("willow", "h-bella", None), ("bella", "h-willow", None)])
+def test_each_row_says_how_much_its_reader_may_apply_from_the_horse_they_read_it_under(
+        monkeypatch, reader, page, level, first):
+    """can_apply is "all" or "shared", judged from the horse the page is about; can_correct stays true at either level,
+    so an older copy of the app keeps its buttons (a field it may not change is refused with the sentence)."""
+    world = _with_willows_trainer(_world(first))
+    user = {"willow": TRAINER_OF_WILLOW, "bella": TRAINER, "manager": MANAGER}[reader]
+    row = _listed(monkeypatch, world, user, horse_id=page)
+    assert row.get("can_apply") == level and row["can_correct"] is (level is not None)
+
+
+def test_a_visit_for_one_horse_reads_all_for_its_trainer(monkeypatch):
+    world = _world(vet=_vet("h-bella", horse_ids=["h-bella"]))
+    row = _listed(monkeypatch, world, TRAINER, horse_id="h-bella")
+    assert (row["can_apply"], row["can_correct"]) == ("all", True)
+
+
+def test_a_marked_visit_offers_nothing(monkeypatch):
+    world = _world(vet=_vet("h-bella", correction_state="entered_in_error", correction_version=1))
+    row = _listed(monkeypatch, world, MANAGER, horse_id="h-bella")
+    assert "can_apply" not in row and row["can_correct"] is False
+
+
+def _decider_view(monkeypatch, world, user, *, kind="typed_wrong"):
+    from core import clinical_correction_requests as ccr
+    from core import hlc_features
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.CLINICAL_CORRECTIONS)
+    body = {"kind": "marking", "state": "entered_in_error"} if kind == "marking" \
+        else {"kind": "typed_wrong", "changes": {"vet_name": "Dr Vail"}}
+    row = {"id": "req-1", "collection": "vet_records", "record_id": "vr-shared", "horse_id": "h-bella", "route": "barn",
+           "status": "pending", "record_version": 0, "requested_by_user_id": OWNER["id"], "reason": "It reads wrong.",
+           "created_at": NOW, **body}
+    world.clinical_correction_requests.rows.append(dict(row))
+    return asyncio.run(ccr.for_decider(world, dict(user), row))
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("kind, reader, level", [
+    ("typed_wrong", "bella", "shared"), ("typed_wrong", "manager", "all"), ("typed_wrong", "willow", None),
+    ("marking", "bella", None), ("marking", "manager", "all")])
+def test_each_request_says_how_much_of_it_its_reader_may_apply(monkeypatch, kind, reader, level, first):
+    """Judged on the request's horse (Bella), as applying it is; a marking needs every horse, so it is "all" or
+    nothing."""
+    world = _with_willows_trainer(_world(first))
+    user = {"willow": TRAINER_OF_WILLOW, "bella": TRAINER, "manager": MANAGER}[reader]
+    assert _decider_view(monkeypatch, world, user, kind=kind).get("can_apply") == level
