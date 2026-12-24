@@ -79,7 +79,7 @@ YESTERDAY = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
     ({"subject_user_id": "someone-else"}, "waiting"),                      # someone else's agreement
     ({"expires_at": YESTERDAY}, "waiting"),                                # past its own expiry: fails closed
     ({"guardian_envelope_of": "doc-parent"}, "waiting"),                   # a guardian's copy counts only via its request
-    ({"barn_id": OTHER}, "waiting"),                                       # another barn's agreement
+    ({"barn_id": OTHER, "template_id": "tpl-far"}, "waiting"),            # another barn's agreement, on its own template
     ({"document_type": CARE, "template_id": "tpl-care"}, "waiting"),      # a care consent is not the boarding agreement
 ])
 def test_a_board_place_needs_the_persons_own_boarding_agreement(client, isolated_app_database, enabled, over, want):
@@ -88,6 +88,7 @@ def test_a_board_place_needs_the_persons_own_boarding_agreement(client, isolated
     assert states(client, oid)[0] == {"agreement": "waiting", "guardian": "waiting", "payer": "waiting"}
     template(db, "tpl-board", BOARD)
     template(db, "tpl-care", CARE)
+    template(db, "tpl-far", BOARD, barn=OTHER)
     signed(db, "doc-1", "tpl-board", BOARD, **over)
     assert states(client, oid)[0]["agreement"] == want
 

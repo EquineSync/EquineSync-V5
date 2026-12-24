@@ -71,6 +71,6 @@ test.each([
 
 test("a step named twice is not read as two states", async () => {
   const list = await pendingSteps("board", states(["agreement", "done"], ["agreement", "done"]), ["agreement", "agreement"]);
-  expect(list.queryByText("Done")).not.toBeInTheDocument();
+  expect(list.queryAllByText("Done")).toHaveLength(0);
   expect(screen.getByText(SENTENCE)).toBeInTheDocument();
 });
