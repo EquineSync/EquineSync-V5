@@ -1,0 +1,65 @@
+// FF-14-R010 (b): the trainer's Lesson Questions list on the Lessons page, each question with an Answer box.
+import React from "react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import LessonQuestions, { ANSWER_REFUSED, EMPTY_ANSWER } from "./LessonQuestions";
+import { api } from "../lib/api";
+
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: () => "3 Mar", activeBarn: { get: () => "barn-1" } }));
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "trainer-1", role: "trainer", barn_id: "barn-1" } }) }));
+
+const QUESTION = { id: "q1", lesson_id: "l1", subject: "Question about the lesson on Mon 02 Mar, 10:00",
+  body: "Was this the 45-minute lesson?", asked_at: "2026-03-03T10:00:00+00:00", asked_by: "Alex Rider",
+  rider_name: "Alex Rider", relation: "rider" };
+const listed = (questions) => api.get.mockResolvedValue({ data: { questions } });
+
+beforeEach(() => jest.clearAllMocks());
+
+test("off (the list answers 404), nothing shows", async () => {
+  api.get.mockRejectedValue({ response: { status: 404 } });
+  render(<LessonQuestions />);
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/trainer/lesson-questions", expect.anything()));
+  expect(screen.queryByTestId("lesson-questions")).toBeNull();
+});
+
+test("with no open questions, nothing shows", async () => {
+  listed([]);
+  render(<LessonQuestions />);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  expect(screen.queryByTestId("lesson-questions")).toBeNull();
+});
+
+test("each open question names its lesson, rider and asker, and its answer is sent to it", async () => {
+  listed([QUESTION]);
+  api.post.mockResolvedValue({ data: { id: "a1" } });
+  render(<LessonQuestions />);
+  const row = await screen.findByTestId("lesson-question-row-q1");
+  expect(row).toHaveTextContent("Question about the lesson on Mon 02 Mar, 10:00");
+  expect(row).toHaveTextContent("Rider: Alex Rider · From Alex Rider · 3 Mar");
+  expect(row).toHaveTextContent("Was this the 45-minute lesson?");
+  fireEvent.change(screen.getByLabelText("Your answer"), { target: { value: "Yes, the full 45 minutes." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send Answer" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Answer sent.");
+  const [path, body] = api.post.mock.calls[0];
+  expect([path, body.body]).toEqual(["/trainer/lesson-questions/q1/answer", "Yes, the full 45 minutes."]);
+  expect(body.request_id).toMatch(/^[A-Za-z0-9_-]{6,128}$/);
+  expect(screen.queryByTestId("lesson-question-row-q1")).toBeNull();
+});
+
+test("a refused answer is the server's sentence and keeps the draft", async () => {
+  listed([QUESTION]);
+  api.post.mockRejectedValue({ response: { status: 403, data: { detail: ANSWER_REFUSED } } });
+  render(<LessonQuestions />);
+  fireEvent.change(await screen.findByLabelText("Your answer"), { target: { value: "Yes." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send Answer" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(ANSWER_REFUSED);
+  expect(screen.getByLabelText("Your answer")).toHaveValue("Yes.");
+  expect(screen.getByTestId("lesson-question-row-q1")).toBeVisible();
+});
+
+test("an empty answer is not sent", async () => {
+  listed([QUESTION]);
+  render(<LessonQuestions />);
+  fireEvent.click(await screen.findByRole("button", { name: "Send Answer" }));
+  expect(screen.getByRole("alert")).toHaveTextContent(EMPTY_ANSWER);
+  expect(api.post).not.toHaveBeenCalled();
+});
