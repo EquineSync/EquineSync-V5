@@ -99,6 +99,19 @@ test("C99: the preview says when the duplicate's owner comes across", async () =
   expect(await screen.findByTestId("merge-owner-comes-across")).toBeInTheDocument();
 });
 
+test("the preview names a meal whose hay instruction stays on the old profile, so nobody feeds it twice", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  const same_work = { will_end: [], older_feed_tasks: 0, check: [
+    { kind: "recurring", why: "hay_instruction_stays", meal: "morning" }, { kind: "recurring", why: "differs", title: "Hose" }] };
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: {}, refused: [], version: "v1", same_work } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  expect(await screen.findByTestId("merge-hay-instruction-stays")).toHaveTextContent(
+    "Both profiles have a feed task for the morning meal, and one of them follows a hay instruction. The other "
+    + "profile's stays where it is, with its planned feedings. After the merge, check how this horse is fed at that meal.");
+});
+
 test("C81: the merge waits for the preview, and goes ahead if the server offers none", async () => {
   mockLoads(identity());
   const real = api.get.getMockImplementation();

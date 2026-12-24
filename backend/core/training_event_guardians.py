@@ -161,6 +161,14 @@ async def relation(db, user, rider: Dict[str, Any], student: Dict[str, Any], eve
     return None
 
 
+async def still_guarded(db, user, event_id: str, student: Dict[str, Any], *, guardian_user_id: Optional[str] = None) -> bool:
+    """The guardian check for a rider under 18, asked of one who is now an adult: turning 18 doesn't end a guardian's
+    authority or widen it. With ``guardian_user_id``, whether that person holds it; without, whether anyone does."""
+    result = await gate(db, user, event_id, {**student, "minor_status": MINOR_STATUS_MINOR_13_TO_17},
+                        guardian_user_id=guardian_user_id, consent_required=False, action="training_event.guardian_review")
+    return result.get("decision") == DECISION_ALLOW
+
+
 def request_state(student_band: str, how: str) -> str:
     """Where a new request starts, or a refusal."""
     from core.training_events import AWAITING_TRAINER, REQUESTED
