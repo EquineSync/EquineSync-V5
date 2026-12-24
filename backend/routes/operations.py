@@ -56,7 +56,8 @@ from core.horse_scope import fence_clause, fenced_horse_ids, horse_read_filter
 from core.leasee_grants import asks_from_an_owner_record, is_owner_of, lease_stood
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
-from core import audit, barn_grants, barn_scope, incident_reading, lesson_reach, service_request_fence
+from core import audit, barn_grants, barn_scope, incident_owner_notices, incident_reading, lesson_reach
+from core import service_request_fence
 from core import minor_block_notice as block_notice
 from core import provider_messaging as pm
 from core.provider_messaging import compose_message
@@ -3303,6 +3304,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "emergency_contacts": await _emergency_contacts_for(user, row.get("horse_name")),
             "escalation_levels": list(INCIDENT_ESCALATION_LEVELS),
             "safety_stops": await _lesson_stops(user, row),
+            "owners_told": await incident_owner_notices.told(db, row),  # FF-41-R003 PR 2: who was told, and when
         }
 
     async def _care_exceptions(incident_id: str, user: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -3431,6 +3433,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             summary=(step["note"] or row.get("description") or "")[:240], barn_id=resolve_barn_id(user), resource_id=incident_id,
             horse_ids=[row["horse_id"]] if row.get("horse_id") else None,
         )
+        if body.level == "owner":  # FF-41-R003 PR 2: the owner side is told too, as for an urgent report
+            await incident_owner_notices.quietly(incident_owner_notices.tell_escalated, db, row, user["id"])
         await audit.record(action="incident.escalated", user=user, request=request, resource_type="incident", resource_id=incident_id,
                            outcome="success", status_code=200, metadata={"level": body.level, "managers_notified": told}, _db=db)
         return {**clean(await _incident_or_404(incident_id, user)), "managers_notified": told}
@@ -3512,6 +3516,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         repeat = await _fr.find_repeat(db, "incidents", barn_id, body.client_write_id)
         if repeat:
             _fr.require_replay_author(repeat, "reported_by_user_id", user)
+            # FF-41-R003 PR 2: a repeat finishes the job, so a notice lost between the report and it is still sent.
+            await incident_owner_notices.quietly(incident_owner_notices.tell_reported, db, repeat)
             fenced = bool(repeat.get("horse_id")) and repeat["horse_id"] in await fenced_horse_ids(db, user)
             if fenced or not barn_scope.is_barn_staff(user):
                 # FD-27: the horse's owner removed the reporter since, so the replay is their own receipt (what they
@@ -3561,6 +3567,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                        "client_write_id": {"$ne": body.client_write_id}}), {"_id": 0})
         await db.incidents.insert_one(doc)
         out = clean(doc)
+        # FF-41-R003 PR 2: an Urgent or Emergency report tells the horse's owner side; a failure never loses it.
+        await incident_owner_notices.quietly(incident_owner_notices.tell_reported, db, doc)
         if possible:
             held = await _fr.open_sync_conflict(
                 db, kind="incident", barn_id=barn_id, horse_id=body.horse_id, existing=possible,
