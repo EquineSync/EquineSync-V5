@@ -191,23 +191,25 @@ def doses_on(monkeypatch):
     monkeypatch.delenv("CARE_NOTES_RELEASE_FROM", raising=False)
 
 
-def test_the_given_list_says_there_is_a_note_and_holds_the_medicine_typed_for_every_horse(doses_on):
-    """The medicine, dose, unit and route were typed once for the task, so they can name the other horse's treatment."""
+def test_the_given_list_says_there_is_a_note_and_shows_the_medicine_the_readers_horse_got(doses_on):
+    """Each owner side sees what their own horse was given (the shared-horses rule, part B; the lead's M1 ruling, 24 Dec):
+    the medicine, dose, unit and route stand, with the other horse's id cut, and the note is only said to be there."""
     db = dose_world()
-    _shared_dose(db, "c1", notes=NOTE, payload={"med_name": "PRIVATE Bute for Bella; Regumate for Willow",
-                                                "dose": "PRIVATE 2g Bella, 1g Willow", "unit": "g", "route": "oral"})
+    _shared_dose(db, "c1", notes=NOTE, payload={"med_name": "Bute", "dose": 2, "unit": "g", "route": "oral"})
     row = _items(db, OWNER)["c1"]
-    assert "PRIVATE" not in str(row) and "notes" not in row and row["notes_state"] == SHARED
-    assert (row["medication"], row["dose"], row["unit"], row["route"]) == ("Medication", None, None, None)
+    assert (row["medication"], row["dose"], row["unit"], row["route"]) == ("Bute", "2", "g", "oral")
+    assert "notes" not in row and row["notes_state"] == SHARED and "PRIVATE" not in str(row)   # nor the title
     staff = _items(db, MANAGER)["c1"]
-    assert staff["notes"] == NOTE and staff["medication"].startswith("PRIVATE")   # staff read it as before
+    assert staff["notes"] == NOTE and staff["medication"] == "Bute"   # staff read it as before
 
 
 def test_the_given_list_never_falls_back_to_a_shared_tasks_title(doses_on):
+    """With no medicine typed, a dose on one horse reads its task's title; a shared task's title can name the other
+    horse, so it reads "Medication", and the dose still stands."""
     db = dose_world()
     _shared_dose(db, "c1", payload={"dose": 1})
     row = _items(db, OWNER)["c1"]
-    assert row["medication"] == "Medication" and row["dose"] is None and "PRIVATE" not in str(row)
+    assert (row["medication"], row["dose"]) == ("Medication", "1") and "PRIVATE" not in str(row)
     assert _items(db, MANAGER)["c1"]["medication"].startswith("PRIVATE")
 
 

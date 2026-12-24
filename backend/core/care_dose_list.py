@@ -16,10 +16,11 @@ to a staff note (T5) never reaches the owner side and leaves no placeholder (fou
 or skip's reason is kept on the completion, where neither the release nor the barn's review reads it, so it is staff
 only. A task on several horses has one note for all of them, so an owner who may not read every one of them
 (core.task_event_scope.in_part) is told that there is a note, never what it says; the task's title and a feed's line
-of supplements are held from them too, and so are the medicine, dose, unit and route, which were typed once for all
-of them and can name another horse's treatment: the row reads "Medication". Barn staff read every note and
-reason. The medication and dose come from the task as it stood when the dose was recorded (the event's snapshot), for
-every outcome: the founder asked for them (the timeline names only given doses).
+of supplements are held from them too. The medicine, dose, unit and route stand: they say what the reader's own horse
+was given (the shared-horses rule, part B, approved 24 Dec 2026), and a dose with no medicine typed reads "Medication"
+rather than the shared task's title. Barn staff read every note and reason. The medication and dose come from the
+task as it stood when the dose was recorded (the event's snapshot), for every outcome: the founder asked for them (the
+timeline names only given doses).
 
 The giver is the person who gave the dose: on a community-help report, the member who reported it, not the staff
 member who approved it, read from the approved report row that names this completion (routes/community_help writes
@@ -254,12 +255,11 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, reader: Opt
                         "with_feed": meal.lower() if meal else None})
         else:
             row["kind"] = "medication"
-            for key, name in DOSE_KEYS:   # typed once for every horse on a shared task, so held there, as a feed's
-                row[name] = None if in_part else _fact(payload.get(key))
-            if in_part:
-                row["medication"] = "Medication"
-            elif row["medication"] is None:
-                row["medication"] = _text((event.get("payload_snapshot") or {}).get("title"))
+            for key, name in DOSE_KEYS:   # what this horse was given: shown on a shared task too (part B)
+                row[name] = _fact(payload.get(key))
+            if row["medication"] is None:   # a shared task's title can name the other horses
+                title = (event.get("payload_snapshot") or {}).get("title")
+                row["medication"] = "Medication" if in_part else _text(title)
         row["outcome"] = completion.get("outcome")
         if row["kind"] == "medication":
             from core import care_dose_outcomes   # C58: the founder's word for it, where the switch is on
