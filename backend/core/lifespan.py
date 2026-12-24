@@ -840,9 +840,9 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
                     takeover_counts = await takeover_sweep(db)
                     if any(takeover_counts.values()):
                         logger.info("Billing takeover sweep: %s", takeover_counts)
-                except Exception:
+                except Exception:   # reported against the loop's own job
                     logger.exception("Billing takeover sweep failed")
-                    runtime_state.mark_job_failure("billing_takeover")
+                    runtime_state.mark_job_failure("adulthood_transition")
                 await asyncio.sleep(60 * 60)
 
         if os.environ.get("DISABLE_ADULTHOOD_TRANSITION", "").lower() not in ("1", "true", "yes"):

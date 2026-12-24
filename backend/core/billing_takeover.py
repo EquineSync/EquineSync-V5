@@ -87,12 +87,8 @@ async def settle(db, profile: Dict[str, Any], *, barn_id: Optional[str] = None) 
     for link in ending:
         now = _now()
         guardian, link_barn = link["guardian_user_id"], link.get("barn_id")
-        ended = await db[GUARDIAN_LINK_COLLECTION].update_one(
-            {"id": link["id"], "status": GUARDIAN_LINK_ACTIVE},
-            {"$set": {"status": GUARDIAN_LINK_REVOKED, "revoked_at": now, "revoked_reason": REASON, "updated_at": now},
-             "$inc": {"version": 1}})
-        if ended.modified_count != 1:
-            continue     # changed meanwhile (a manager ended it, or another run did): nothing more here
+        # The consents and the horse's fields first, the link last: a failure part-way leaves the link active, so the
+        # next settle (the hook's retry, or the sweep) finds it and finishes. Both writes are safe to repeat.
         await db[GUARDIAN_WORKFLOW_CONSENT_COLLECTION].update_many(
             {"student_profile_id": profile["id"], "barn_id": link_barn, "guardian_user_id": guardian,
              "status": CONSENT_GRANTED},
@@ -103,6 +99,12 @@ async def settle(db, profile: Dict[str, Any], *, barn_id: Optional[str] = None) 
             await db.horses.update_many({**owned, "guardian_user_ids": guardian},
                                         {"$pull": {"guardian_user_ids": guardian}})
             await db.horses.update_many({**owned, "guardian_user_id": guardian}, {"$set": {"guardian_user_id": None}})
+        ended = await db[GUARDIAN_LINK_COLLECTION].update_one(
+            {"id": link["id"], "status": GUARDIAN_LINK_ACTIVE},
+            {"$set": {"status": GUARDIAN_LINK_REVOKED, "revoked_at": now, "revoked_reason": REASON, "updated_at": now},
+             "$inc": {"version": 1}})
+        if ended.modified_count != 1:
+            continue     # ended meanwhile (a manager, or another run): it has gone already, so nobody is told twice
         if guardian not in withheld:
             await adulthood._notify(db, guardian, case_id=link["id"], event_type=GUARDIAN_EVENT, barn_id=link_barn,
                                     title=f"{rider_name}'s guardian access has ended",
