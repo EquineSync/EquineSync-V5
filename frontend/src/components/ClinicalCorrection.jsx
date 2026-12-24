@@ -24,10 +24,15 @@ export const INJURY_FIELDS = [
   ["start_date", "Start date", "date"], ["rehab_plan", "Rehab plan", "textarea"],
 ];
 // 3b (core/clinical_corrections.py, can_apply): on a visit for several horses, someone who may correct it for only some
-// of them may change only what every horse's record reads alike. "all" is everything and a marking; a row from an older
-// server, with can_correct and no can_apply, offers everything as before.
+// of them may change only what every horse's record reads alike. "all" is everything and a marking; null is nothing.
+// The server sends it on every unmarked row; can_correct is for older copies, judged on the horse the visit is stored
+// under, so it is read only from an older server, which sends no can_apply.
 export const SHARED_FACTS = ["type", "date", "vet_name"];
-export const rowLevel = (row) => row?.can_apply || (row?.can_correct ? "all" : null);
+export const rowLevel = (row) => {
+  if (!row) return null;
+  if (Object.prototype.hasOwnProperty.call(row, "can_apply")) return row.can_apply || null;
+  return row.can_correct ? "all" : null;
+};
 export const fieldsAt = (level, fields) => (level === "shared" ? fields.filter(([k]) => SHARED_FACTS.includes(k)) : fields);
 export const FINDING_LINE = "The vet's finding can only be changed by the vet. Ask their practice for an amended report, then record it as a new entry and mark this one.";
 export const REPLACEMENT_GONE = "The entry chosen to replace it can't be used any more. Choose again, or mark it without one.";

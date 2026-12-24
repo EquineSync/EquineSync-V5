@@ -556,20 +556,30 @@ async def for_a_reader(db, user: Dict[str, Any], rows: List[Dict[str, Any]]) -> 
 
 async def with_can_correct(db, user: Dict[str, Any], rows: List[Dict[str, Any]], *, collection: str,
                            acting: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Switch on, each row a member of staff reads says how much of it they may correct or mark (``can_apply``, ALL
-    or SHARED, absent when neither), so a screen offers only what the server allows. It is judged from ``acting``, the
-    horse the reader is on, when the row is on it, else from the horse the row is stored under. ``can_correct`` stays
-    true at either level, so older copies of the app keep their buttons; a change they may not make is refused with
-    NOT_YOURS."""
+    """Switch on, each row a member of staff reads says how much of it they may correct or mark, so a screen offers
+    only what the server allows.
+
+    ``can_apply`` (ALL, SHARED, or None when neither) is judged from ``acting``, the horse the reader is on, when the
+    row is on it, else from the horse the row is stored under. It is sent on every row that isn't marked, so the new
+    app falls back to ``can_correct`` only for an older server, which sends no such key. A marked row keeps its shape.
+
+    ``can_correct`` is judged on the horse the row is stored under, as an older copy of the app's save is (it names no
+    horse), so its buttons are the ones it always had and never fail every time (3b, ruled in 8034060683)."""
     if not enabled() or not barn_scope.is_barn_staff(user):
         return rows
     horses = await _horses(db, [h for r in rows for h in [*_on(r), r.get("horse_id"), acting]
                                 if isinstance(h, str) and h])
     out = []
     for row in rows:
-        on = acting if isinstance(acting, str) and acting in _on(row) else row.get("horse_id")
+        stored = row.get("horse_id")
+        on = acting if isinstance(acting, str) and acting in _on(row) else stored
         level = _level(user, collection, row, horses.get(on) if isinstance(on, str) else None, horses)
-        out.append({**row, "can_correct": level is not None, **({"can_apply": level} if level else {})})
+        if on != stored:
+            older = _level(user, collection, row, horses.get(stored) if isinstance(stored, str) else None, horses)
+        else:
+            older = level
+        marked = row.get("correction_state") in MARKED
+        out.append({**row, "can_correct": older is not None, **({} if marked else {"can_apply": level})})
     return out
 
 

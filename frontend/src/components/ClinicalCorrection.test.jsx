@@ -258,6 +258,12 @@ test("3b: a row from an older server, with can_correct and no can_apply, offers 
   expect(shownFields()).toEqual(VET_FIELDS.map(([k]) => k));
 });
 
+test("3b: a row whose can_apply is null offers nothing, though can_correct is true for older copies", () => {
+  render(<CorrectionActions row={{ ...vet, can_correct: true, can_apply: null }} kind="vet-records" fields={VET_FIELDS} />);
+  expect(screen.queryByTestId("correct-v1")).toBeNull();
+  expect(screen.queryByTestId("mark-v1")).toBeNull();
+});
+
 test("3b: made from a horse's page, a correction and a marking name that horse", async () => {
   const { unmount } = render(<CorrectionActions row={{ ...vet, can_apply: "all" }} kind="vet-records" fields={VET_FIELDS} horseId="h2" />);
   fireEvent.click(screen.getByTestId("correct-v1"));

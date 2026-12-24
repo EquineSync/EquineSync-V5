@@ -1017,12 +1017,27 @@ def _listed(monkeypatch, world, user, **params):
     ("manager", "h-willow", "all"), ("willow", "h-bella", None), ("bella", "h-willow", None)])
 def test_each_row_says_how_much_its_reader_may_apply_from_the_horse_they_read_it_under(
         monkeypatch, reader, page, level, first):
-    """can_apply is "all" or "shared", judged from the horse the page is about; can_correct stays true at either level,
-    so an older copy of the app keeps its buttons (a field it may not change is refused with the sentence)."""
+    """can_apply is "all" or "shared", judged from the horse the page is about, and sent as null when neither, so the
+    new app never falls back to can_correct. can_correct is judged on the horse the visit is stored under, as an older
+    copy's save is (8034060683): a trainer of one horse has it only where the visit is stored under that horse."""
     world = _with_willows_trainer(_world(first))
     user = {"willow": TRAINER_OF_WILLOW, "bella": TRAINER, "manager": MANAGER}[reader]
     row = _listed(monkeypatch, world, user, horse_id=page)
-    assert row.get("can_apply") == level and row["can_correct"] is (level is not None)
+    assert "can_apply" in row and row["can_apply"] == level
+    assert row["can_correct"] is (reader == "manager" or first == f"h-{reader}")
+
+
+@pytest.mark.parametrize("first", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("page", ["h-willow", "h-bella"])
+@pytest.mark.parametrize("reader", ["willow", "bella", "manager"])
+def test_an_older_copy_shows_correct_only_where_its_save_of_a_shared_fact_succeeds(monkeypatch, reader, page, first):
+    """An older copy reads can_correct and names no horse when it saves. So wherever it shows Correct, a shared fact
+    saves, and wherever a save would be refused, it shows no Correct: no button that fails every time."""
+    world = _with_willows_trainer(_world(first))
+    user = {"willow": TRAINER_OF_WILLOW, "bella": TRAINER, "manager": MANAGER}[reader]
+    shown = _listed(monkeypatch, world, user, horse_id=page)["can_correct"]
+    saved = _direct(monkeypatch, world, user, changes={"vet_name": "Dr Vail"})
+    assert saved.status_code == (200 if shown else 403), saved.text
 
 
 def test_a_visit_for_one_horse_reads_all_for_its_trainer(monkeypatch):
