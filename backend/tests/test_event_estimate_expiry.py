@@ -77,7 +77,7 @@ def test_an_estimate_left_unanswered_expires_30_days_after_it_was_shared(client,
     assert db.event_estimate_shares.find_one({"_id": sid}).get("expired_at") is None, "worked out at the read"
 
     stored = planning_records(db)
-    late = client.post(path, headers=h("sam_tc"), json=response_body(version, shared, "reviewed_for_planning", "late"))
+    late = client.post(path, headers=h("sam_tc"), json=response_body(version, shared, "reviewed_for_planning", "late-after-expiry"))
     assert (late.status_code, late.json()["detail"]) == (409, "This estimate expired. The family can send it again.")
     assert planning_records(db) == stored
     assert notices(db) == []
@@ -178,7 +178,7 @@ def test_the_family_member_who_sent_it_sends_it_again_as_a_new_estimate_with_its
     stored = planning_records(db)
     twice = client.post(again, headers=h("ada_tc"), json={"request_id": "send-again-2", "version": nominated["version"]})
     assert twice.status_code == 409 and planning_records(db) == stored
-    answered = ok(client.post(path, headers=h("sam_tc"), json=response_body(version, fresh, "reviewed_for_planning", "fresh")))
+    answered = ok(client.post(path, headers=h("sam_tc"), json=response_body(version, fresh, "reviewed_for_planning", "fresh-answer")))
     assert answered["state"] == "reviewed_for_planning"
     assert sweep(db) == {} and notices(db) == []
 
@@ -205,12 +205,12 @@ def test_a_guardian_who_did_not_send_it_is_neither_told_nor_able_to_send_it_agai
     lee = ok(client.get(party + "/choices", headers=h("guardian_tc")))
     assert lee["status"] == "active" and "estimate_expired_at" not in lee
     stored = planning_records(db)
-    refused = client.post(party + "/send-again", headers=h("guardian_tc"), json={"request_id": "lee", "version": version})
+    refused = client.post(party + "/send-again", headers=h("guardian_tc"), json={"request_id": "lee-send-again", "version": version})
     assert refused.status_code == 404 and planning_records(db) == stored
     assert ok(client.get(party + "/choices", headers=h("robin_tc")))["estimate_expired_at"] == due
     assert sweep(db) == {"expired": 1}
     assert [n["user_id"] for n in notices(db)] == ["robin_tc"]
-    sent = ok(client.post(party + "/send-again", headers=h("robin_tc"), json={"request_id": "robin", "version": version}))
+    sent = ok(client.post(party + "/send-again", headers=h("robin_tc"), json={"request_id": "robin-send-again", "version": version}))
     assert sent["status"] == "active" and current_id(db) != sid
 
 
