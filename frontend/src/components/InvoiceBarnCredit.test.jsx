@@ -4,7 +4,7 @@
 // can_record_overpayment / can_propose_transfer (the payment guard; the lead on #1670, 7903775290). Each test names the
 // call and the words it expects, so removing either fails it.
 import React from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn() } }));
@@ -46,6 +46,8 @@ function serve({ read = credit(), readError, candidates = people, candidatesErro
   });
 }
 const status = (code, detail = "Not found") => ({ response: { status: code, data: { detail } } });
+// Let every read the panel made answer, so "shows nothing" is checked after the answer, not while it is still loading.
+const settle = () => act(async () => { for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 0)); });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -57,6 +59,7 @@ test.each([[404, "the switch is off, or a trainer's invoice"], [403, "no authori
     serve({ readError: status(code) });
     const { container } = render(<InvoiceBarnCredit invoice={invoice()} />);
     await waitFor(() => expect(api.get).toHaveBeenCalledWith(READ, expect.anything()));
+    await settle();
     expect(container).toBeEmptyDOMElement();
   });
 
@@ -64,7 +67,9 @@ test("an invoice with no payer shows nothing: nobody holds credit for it", async
   serve({ read: { payer_user_id: null, balance_cents: 0, entries: [] } });
   const { container } = render(<InvoiceBarnCredit invoice={invoice()} />);
   await waitFor(() => expect(api.get).toHaveBeenCalledWith(READ, expect.anything()));
+  await settle();
   expect(container).toBeEmptyDOMElement();
+  expect(api.get).not.toHaveBeenCalledWith(CANDIDATES, expect.anything());   // no payer, so no recipient to choose
 });
 
 test.each([
