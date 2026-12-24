@@ -756,14 +756,15 @@ test("a lot whose hold isn't true or false makes the credit unavailable", async 
 });
 
 test("a confirm step whose request stopped waiting after a reload is gone", async () => {
-  serve({ approvals: [approval()] });
-  const first = render(<InvoiceBarnCredit invoice={invoice()} />);
-  const row = await screen.findByTestId("invoice-barn-credit-approval-ap-1");
-  await userEvent.click(within(row).getByRole("button", { name: "Approve" }));
-  serve({ approvals: [approval({ state: "approved" })] });
-  api.post.mockRejectedValueOnce(status(409, "This refund is no longer waiting for approval"));
-  await userEvent.click(within(row).getByRole("button", { name: "Confirm Approve" }));
+  serve({ approvals: [approval(), approval({ id: "ap-2" })] });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const first = await screen.findByTestId("invoice-barn-credit-approval-ap-1");
+  await userEvent.click(within(first).getByRole("button", { name: "Approve" }));   // waiting for its second click
+  // Meanwhile another request is declined; the reload finds the first one approved by someone else.
+  serve({ approvals: [approval({ state: "approved" }), approval({ id: "ap-2", state: "declined" })] });
+  const second = screen.getByTestId("invoice-barn-credit-approval-ap-2");
+  await userEvent.click(within(second).getByRole("button", { name: "Decline" }));
+  await userEvent.click(within(second).getByRole("button", { name: "Confirm Decline" }));
   await waitFor(() => expect(screen.getByTestId("invoice-barn-credit-approval-ap-1")).toHaveTextContent("approved and recorded"));
   expect(within(screen.getByTestId("invoice-barn-credit-approval-ap-1")).queryByRole("button", { name: "Confirm Approve" })).not.toBeInTheDocument();
-  first.unmount();
 });
