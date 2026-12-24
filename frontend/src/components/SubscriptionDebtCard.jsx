@@ -123,7 +123,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
                 data-testid={`subscription-pay-invoice-${i}`}
                 className="px-4 py-2 rounded-full text-sm tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-ink underline hover:bg-equine-lavenderSoft/15 transition-colors inline-flex items-center gap-1.5"
               >
-                {urls.length > 1 ? `Pay invoice ${i + 1}` : "Pay invoice"} <ExternalLink className="w-3.5 h-3.5" />
+                {urls.length > 1 ? `Pay Invoice ${i + 1}` : "Pay Invoice"} <ExternalLink className="w-3.5 h-3.5" />
               </a>
             ))}
           </div>

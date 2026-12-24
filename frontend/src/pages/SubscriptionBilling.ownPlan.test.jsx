@@ -231,14 +231,14 @@ test.each(["trainer", "service_provider", "rider"])("when a %s's own account can
 });
 
 // Inside the app a plan bought in the store may not have reached the server yet: restore stays reachable there.
-test("on the web the no-plan card has no Restore purchases", async () => {
+test("on the web the no-plan card has no Restore Purchases", async () => {
   mockUser = person("trainer");
   serve({ mine: { barn_id: "acct_owner_x", subscription: null, account: { ...OWN, in_barn: true } } });
   await show();
   expect(screen.queryByTestId("subscription-store-restore-btn")).not.toBeInTheDocument();
 });
 
-test("inside the app Restore purchases on the no-plan card runs the store restore and reloads", async () => {
+test("inside the app Restore Purchases on the no-plan card runs the store restore and reloads", async () => {
   mockNative = true;
   mockUser = person("trainer");
   restoreStorePurchases.mockResolvedValue({ restored: false });

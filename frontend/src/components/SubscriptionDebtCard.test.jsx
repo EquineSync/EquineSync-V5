@@ -96,7 +96,7 @@ test("with tax added at checkout, the page says the amount is before it", async 
 test("a fee billed on an invoice has no fee button, only that invoice to pay", async () => {
   answer({ fee_cents: 0, fee_next_cents: 0, balance_cents: 17000, invoice_urls: ["https://invoice.invalid/fee"], fee_only: true });
   view();
-  expect(await screen.findByRole("link", { name: "Pay invoice" })).toHaveAttribute("href", "https://invoice.invalid/fee");
+  expect(await screen.findByRole("link", { name: "Pay Invoice" })).toHaveAttribute("href", "https://invoice.invalid/fee");
   expect(screen.queryByTestId("subscription-pay-fee-btn")).not.toBeInTheDocument();
 });
 
@@ -119,7 +119,7 @@ test("an unpaid invoice shows what is owed and a link to pay it", async () => {
   answer({ fee_cents: 0, fee_next_cents: 0, balance_cents: 12000, invoice_urls: ["https://invoice.invalid/1"], fee_only: true });
   view();
   expect(await screen.findByTestId("subscription-debt-balance")).toHaveTextContent("$120 in unpaid invoices is still owed");
-  expect(screen.getByRole("link", { name: "Pay invoice" })).toHaveAttribute("href", "https://invoice.invalid/1");
+  expect(screen.getByRole("link", { name: "Pay Invoice" })).toHaveAttribute("href", "https://invoice.invalid/1");
   expect(screen.queryByTestId("subscription-pay-fee-btn")).not.toBeInTheDocument();
 });
 

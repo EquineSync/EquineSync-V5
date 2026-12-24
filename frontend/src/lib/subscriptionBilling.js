@@ -61,7 +61,7 @@ export const formatCents = (cents) => {
 export const BILLING_CYCLES = ["monthly", "six_month", "annual"];
 export const CYCLE_MONTHS = { monthly: 1, six_month: 6, annual: 12 };
 export const CYCLE_LABEL = { monthly: "Monthly", six_month: "6 months", annual: "Annual" };
-// Sentence-start form: "Six-month cycle", "Annual unavailable".
+// Sentence-start form: "Six-month cycle", "Annual cycle".
 export const CYCLE_TITLE = { monthly: "Monthly", six_month: "Six-month", annual: "Annual" };
 // Short suffix after a price: "$149.99 / mo", "$749.99 / 6 mo", "$1,499 / yr".
 export const CYCLE_SUFFIX = { monthly: "/ mo", six_month: "/ 6 mo", annual: "/ yr" };
