@@ -195,9 +195,14 @@ def test_without_a_mail_key_a_template_that_fails_to_render_still_reads_render_f
 
 def test_the_render_failure_log_names_the_template_and_error_type_never_the_address_or_a_value(provider, monkeypatch,
                                                                                                caplog):
-    _break_template(monkeypatch, "barn_invoice_notice")
+    # Broken so that the error's own text carries a value: a value used as a format spec ("Invalid format specifier
+    # 'Pat Private' ..."). A line that copied the error text would name the person; the line is compared whole.
+    real = mailer._load_template
+    monkeypatch.setattr(mailer, "_load_template",
+                        lambda n: "<p>{title:{owner_name}}</p>" if n == "barn_invoice_notice" else real(n))
     with caplog.at_level(logging.INFO, logger="equinesync.mailer"):
-        _answered(template="barn_invoice_notice", variables={"owner_name": "Pat Private"}, preserve_ambiguity=True)
-    assert ("[mailer] not handed to the provider: template render failed template=barn_invoice_notice "
-            "error_type=ValueError") in caplog.text
+        assert _answered(template="barn_invoice_notice", variables={"title": "Invoice", "owner_name": "Pat Private"},
+                         preserve_ambiguity=True) == RENDER_FAILED
+    assert [r.getMessage() for r in caplog.records if r.name == "equinesync.mailer"] == [
+        "[mailer] not handed to the provider: template render failed template=barn_invoice_notice error_type=ValueError"]
     assert "pat" not in caplog.text.lower() and "stable" not in caplog.text and "Subject line" not in caplog.text
