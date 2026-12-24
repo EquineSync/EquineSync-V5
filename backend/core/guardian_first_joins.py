@@ -320,6 +320,8 @@ async def _tell_guardian(db, guardian: str, wait: Mapping[str, Any], child: str,
         address = str((person or {}).get("email") or "").strip()
         if not address:
             return
+        # notice_addresses routes the address: with C47 on, a person the minor rules list is resolved through
+        # resolve_delivery_recipients. send_notice sends only to what it returns.
         routed = await notice_addresses(db, user_id=guardian, address=address, template=ASK_TEMPLATE,
                                         source={"kind": "guardian_join_wait", "id": wait["id"]})
         body = email_look.message(f"<p>{html.escape(summary)}</p><p>— EquineSync</p>", picture=False)   # no link
@@ -351,9 +353,9 @@ def _open(row: Mapping[str, Any], invitation: Optional[Mapping[str, Any]], now: 
 
 
 async def _clear_asks(db, wait_id: str, *, guardian: Optional[str] = None) -> None:
-    """Take a closed wait's in-app asks out of the guardians' notices, as staff_reviews.clear_notices does for a
-    review that went: "agree or decline" no longer points at anything. With ``guardian``, only that one's ask (they
-    no longer count). The wait is already closed, so a lost cleanup is logged, not raised."""
+    """Take a closed wait's in-app asks out of the guardians' notices: "agree or decline" no longer points at
+    anything. With ``guardian``, only that one's ask (they no longer count). The wait is already closed, so a lost
+    cleanup is logged, not raised."""
     query: Dict[str, Any] = {"event_type": ASK_EVENT, "event_id": wait_id}
     if guardian:
         query["user_id"] = guardian
