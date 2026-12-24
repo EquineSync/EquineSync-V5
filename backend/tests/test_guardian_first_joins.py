@@ -361,8 +361,10 @@ def test_two_guardians_are_both_asked_and_the_first_agreement_settles_it(client,
     _accept(client, token)
     assert sorted(m["to"] for m in sent.seen) == ["pat_parent@example.test", "sam_parent@example.test"]
     [ask] = _asks(client, headers["sam_parent"])
+    assert sorted(n["user_id"] for n in _asked_in_app(db)) == ["pat_parent", "sam_parent"]
     assert _answer(client, headers["pat_parent"], ask["id"], "agree").status_code == 200
     assert _asks(client, headers["sam_parent"]) == []                         # the other request goes
+    assert _asked_in_app(db) == []                                            # and so do both asks in the app
     late = _answer(client, headers["sam_parent"], ask["id"], "decline")
     assert (late.status_code, late.json()["detail"]) == (409, joins.ANSWERED)
     assert _joined(db) == 1
@@ -439,7 +441,9 @@ def test_an_invitation_that_closes_takes_its_request_with_it(client, isolated_ap
               else {"status": "revoked"})
     db.invites.update_one({"id": iid}, {"$set": change})
     db[joins.COLLECTION].update_one({"id": wait["id"]}, {"$set": {"expires_at": change.get("expires_at", wait["expires_at"])}})
+    assert [n["user_id"] for n in _asked_in_app(db)] == ["pat_parent"]
     assert _asks(client, headers["pat_parent"]) == []
+    assert _asked_in_app(db) == []                                            # the ask in the app goes with it
     r = _answer(client, headers["pat_parent"], wait["id"], "agree")
     assert (r.status_code, r.json()["detail"]) == (410, joins.LAPSED_WORDS)
     assert _waits(db)[0]["status"] == "lapsed" and _joined(db) == 0

@@ -52,6 +52,7 @@ PRIVATE_WORKSPACE_WAITS = True    # a minor in their own workspace, joining a fi
 ANSWER_LEASE_SECONDS = 60         # one answer at a time per wait; a stopped process's lease runs out
 ASK_LIMIT = 100                   # waits read per guardian per list
 ASK_TEMPLATE = "guardian_join_ask"
+ASK_EVENT = "guardian_join_ask"   # the in-app ask's event_type: cleared when its wait closes
 
 UNREADABLE = "We couldn't check your account just now. Try again in a few minutes."
 NOT_LISTED = "This request isn't on your list any more. Reload the page to see the current list."
@@ -219,6 +220,7 @@ async def _open_wait(db, *, kind: str, invitation: Mapping[str, Any], barn_id: s
     if row:   # its link was sent again since: that wait lapsed with the old link, and this accept opens a new one
         await db[COLLECTION].update_one({"id": row["id"], "status": WAITING},
                                         {"$set": {"status": LAPSED, "lapsed_at": now, "lapsed_reason": "link_changed"}})
+        await _clear_asks(db, row["id"])
     doc = {"id": f"gjw_{uuid.uuid4().hex}", "kind": kind, "invitation_id": invitation["id"],
            "expires_at": invitation.get("expires_at"), "barn_id": barn_id, "minor_user_id": user.get("id"),
            "role": role, "status": WAITING, "asked": [], "created_at": now}
@@ -250,7 +252,7 @@ async def _tell_guardian(db, guardian: str, wait: Mapping[str, Any], child: str,
         from core import in_app_notices  # the one in-app notice writer (call time)
         await in_app_notices.insert_one(db, {
             "id": f"{wait['id']}:ask:{guardian}", "user_id": guardian, "event_id": wait["id"],
-            "event_type": "guardian_join_ask", "category": "account", "title": title, "summary": summary,
+            "event_type": ASK_EVENT, "category": "account", "title": title, "summary": summary,
             "link": "/", "task_id": None, "occurred_at": now, "read_at": None, "created_at": now,
         })
     except Exception:  # noqa: BLE001 - the wait stands, and the ask shows in the guardian's list
@@ -295,10 +297,24 @@ def _open(row: Mapping[str, Any], invitation: Optional[Mapping[str, Any]], now: 
             and deadline is not None and deadline > now)
 
 
+async def _clear_asks(db, wait_id: str, *, guardian: Optional[str] = None) -> None:
+    """Take a closed wait's in-app asks out of the guardians' notices, as staff_reviews.clear_notices does for a
+    review that went: "agree or decline" no longer points at anything. With ``guardian``, only that one's ask (they
+    no longer count). The wait is already closed, so a lost cleanup is logged, not raised."""
+    query: Dict[str, Any] = {"event_type": ASK_EVENT, "event_id": wait_id}
+    if guardian:
+        query["user_id"] = guardian
+    try:
+        await db.notifications.delete_many(query)
+    except Exception:  # noqa: BLE001
+        logger.exception("guardian join ask: clearing the asks of wait %s failed", wait_id)
+
+
 async def _lapse(db, row: Mapping[str, Any], reason: str) -> None:
     await db[COLLECTION].update_one({"id": row["id"], "status": WAITING},
                                     {"$set": {"status": LAPSED, "lapsed_at": _now().isoformat(),
                                               "lapsed_reason": reason}})
+    await _clear_asks(db, row["id"])
 
 
 async def _live(db, row: Mapping[str, Any]):
@@ -325,7 +341,10 @@ async def asks_for(db, guardian: Mapping[str, Any]) -> List[Dict[str, Any]]:
     items = []
     for row in rows:
         live = await _live(db, row)
-        if not live or gid not in await guardians_who_count(db, live[1]):
+        if not live:
+            continue
+        if gid not in await guardians_who_count(db, live[1]):   # their link ended: their ask goes, the others' stay
+            await _clear_asks(db, row["id"], guardian=gid)
             continue
         minor = live[1]
         items.append({"id": row["id"], "child_name": str(minor.get("full_name") or "").strip() or first_name(minor),
@@ -426,6 +445,7 @@ async def answer(db, guardian: Mapping[str, Any], wait_id: str, *, agree: bool, 
     except BaseException:
         await db[COLLECTION].update_one({"id": row["id"], "answering.id": lease}, {"$unset": {"answering": ""}})
         raise
+    await _clear_asks(db, row["id"])   # every guardian's ask: this one's is answered, the others' go (Gap 2)
     from core import audit
     # Filed with the platform: under the barn it would say which guardian answered, which the barn isn't told.
     await audit.record(action="guardian.join_answered", user=dict(guardian), barn_id=audit.PLATFORM_AUDIT_BARN_ID,
