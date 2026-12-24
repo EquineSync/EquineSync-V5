@@ -17,14 +17,15 @@ from core import retained_archive as ra
 BACKEND = Path(__file__).resolve().parents[1]
 READ = r"(?:find_one_and_update|find_one|find|count_documents|aggregate|distinct)"
 DIRECT = re.compile(rf"\bdb\.({'|'.join(ra.COLLECTIONS)})\.{READ}\(")
-GENERIC = re.compile(rf"\bdb\[[^\]]+\]\.{READ}\(")
+GENERIC = re.compile(rf"\bdb\[(?:[^\[\]]|\[[^\]]*\])+\]\.{READ}\(")   # db[name], db[mod["collection"]]
 LITERAL = re.compile(r"""["'](""" + "|".join(ra.COLLECTIONS) + r""")["']""")
 CLAUSE = ("NOT_ARCHIVED", "not_archived(")
 
 # Modules that name one of the six and read with db[...]. "applies" means the module carries the clause on those reads;
 # anything else is the reason it reads an archived row, or reads none of the six that way.
 GENERIC_READERS = {
-    "core/barn_joining.py": "applies",
+    "core/barn_joining.py": ("counts the rows the old shared barn still holds before accounts leave it: a count, "
+                             "never a row shown"),
     "core/clinical_correction_requests.py": "applies",
     "core/clinical_corrections.py": "applies",
     "core/corrections.py": "reads correction records, never the rows they correct",
@@ -32,7 +33,7 @@ GENERIC_READERS = {
     "core/horse_ledger_grants.py": "applies",
     "core/horse_moves.py": "applies",
     "core/metric_contracts.py": "applies",
-    "core/owner_update_email.py": "applies",
+    "core/owner_update_email.py": "names wellness only as an update's kind; it reads training updates and its ledger",
     "core/retention.py": "the purge itself: it reads archived rows to remove them seven years after the removal",
     "routes/backlog.py": "applies",
     "routes/care.py": "applies",
