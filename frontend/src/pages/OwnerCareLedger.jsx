@@ -335,9 +335,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       {(!purpose || purpose.key === "requests") && <HorseIdentityEdit horseId={horseId} onChanged={() => { refetch(); setPassportRead((n) => n + 1); }} />}
       {purpose && <p className="text-lg" data-testid="owner-purpose-horse">{data.visible_sections?.identity?.name || "Selected horse"}</p>}
       <ArrivalEntryLink horseId={horseId} />
-      {/* FF-06-R010 (a): the owner side edits the profile details on their own page. Not in a manager's preview: they
-          edit from the horse's page. A person the server won't let save is told so there. */}
-      {!purpose && !staffPreview && OWNER_SIDE.includes(user?.role)
+      {/* FF-06-R010 (a): the owner side edits the profile details on their own page. A manager's preview isn't the owner
+          side (they edit from the horse's page). A person the server won't let save is told so there. */}
+      {!purpose && OWNER_SIDE.includes(user?.role)
         && <Link to={`/horses/${encodeURIComponent(horseId)}/details`} data-testid="owner-profile-edit-link"
           className="block underline underline-offset-4 min-h-[44px] py-2">Edit Details</Link>}
       {!purpose && <HorseHelp horseId={horseId} />}
