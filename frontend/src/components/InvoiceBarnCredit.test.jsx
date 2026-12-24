@@ -564,3 +564,123 @@ test("with no guard answer for refunds, no decision is offered and nothing is sa
   expect(within(row).queryAllByRole("button")).toHaveLength(0);
   expect(screen.queryByTestId("invoice-barn-credit-consent")).not.toBeInTheDocument();
 });
+
+// FF-34-R004 PR 3 (the lead on #1670, 8026924272): each lot of credit from this invoice says what a refund of it can
+// still take (remaining_cents) and whether a stopped return holds it (held), so the panel offers only what the route
+// can do: Refund up to what is left, Payment Came Back on a payment whose excess made credit, Release on a held lot.
+const REFUNDS = "/invoices/inv-1/barn-credit-refunds";
+const RETURNED = "/invoices/inv-1/barn-credit-surplus-returned";
+const lot = (fields = {}) => ({ id: "lot-1", kind: "surplus", amount_cents: 5000, at: "2026-12-01T10:00:00Z", invoice_id: "inv-1",
+  payment_method: "check", payment_entry_id: "pay-1", remaining_cents: 2000, held: false, ...fields });
+const withLots = (...lots) => credit({ entries: lots });
+
+test("each lot from this invoice says how it was paid and what is left of it; lots from other invoices aren't listed", async () => {
+  serve({ read: withLots(lot(), lot({ id: "lot-2", invoice_id: "inv-9" })) });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-lot-lot-1");
+  expect(row).toHaveTextContent("Paid on this invoice by Check: $20.00 of $50.00 left.");
+  expect(screen.queryByTestId("invoice-barn-credit-lot-lot-2")).not.toBeInTheDocument();
+});
+
+test("a spent lot offers no Refund; a lot that isn't held offers no Release", async () => {
+  serve({ read: withLots(lot({ remaining_cents: 0 })) });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-lot-lot-1");
+  expect(within(row).queryByRole("button", { name: "Refund" })).not.toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "Release" })).not.toBeInTheDocument();
+  expect(within(row).getByRole("button", { name: "Payment Came Back" })).toBeInTheDocument();
+});
+
+async function openLotForm(rowId, button, values) {
+  const row = await screen.findByTestId(`invoice-barn-credit-lot-${rowId}`);
+  await userEvent.click(within(row).getByRole("button", { name: button }));
+  const form = screen.getByTestId(`invoice-barn-credit-${button === "Refund" ? "refund" : button === "Release" ? "release" : "returned"}`);
+  await fill(form, values);
+  return form;
+}
+const REFUND_VALUES = { "Amount ($)": "20", "Refund date": "2026-12-22", Reason: "Paid the extra back", "Supporting record": "Check 2001" };
+
+test("a partly spent lot offers Refund up to what is left, then records it once confirmed", async () => {
+  serve({ read: withLots(lot()) });
+  api.post.mockResolvedValueOnce({ data: { state: "completed", credit: { id: "r-1", kind: "refunded", amount_cents: 2000 } } });
+  const onChanged = jest.fn();
+  render(<InvoiceBarnCredit invoice={invoice()} onChanged={onChanged} />);
+  let form = await openLotForm("lot-1", "Refund", { ...REFUND_VALUES, "Amount ($)": "25" });
+  expect(within(form).getByRole("alert")).toHaveTextContent("What is left of this credit is $20.00, less than that.");
+  await userEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+  form = await openLotForm("lot-1", "Refund", REFUND_VALUES);
+  expect(form).toHaveTextContent("Recording a refund of $20.00 paid back by the original payment method (Check). The payer's credit goes down by $20.00.");
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Refund" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(REFUNDS,
+    { request_id: expect.stringMatching(/^[A-Za-z0-9_-]{8,128}$/), surplus_entry_id: "lot-1", amount_cents: 2000,
+      refund_date: "2026-12-22", reason: "Paid the extra back", evidence_reference: "Check 2001", confirmed: true },
+    expect.anything()));
+  expect(await screen.findByRole("status")).toHaveTextContent("Refund of $20.00 recorded.");
+  await waitFor(() => expect(onChanged).toHaveBeenCalled());
+});
+
+test("a refund kept for a second approval says so", async () => {
+  serve({ read: withLots(lot()) });
+  api.post.mockResolvedValueOnce({ data: { state: "awaiting_second_approval", approval: approval() } });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const form = await openLotForm("lot-1", "Refund", REFUND_VALUES);
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Refund" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("The refund of $20.00 is waiting for a second approval.");
+});
+
+test("a lot spent between the read and the send shows the route's own sentence", async () => {
+  serve({ read: withLots(lot()) });
+  api.post.mockRejectedValueOnce(status(409, "That is more than is left of that payment's credit to refund"));
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const form = await openLotForm("lot-1", "Refund", REFUND_VALUES);
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Refund" }));
+  expect(await within(form).findByRole("alert")).toHaveTextContent("That is more than is left of that payment's credit to refund");
+});
+
+test("a held lot says a return holds it, offers Release, and releases it once confirmed", async () => {
+  serve({ read: withLots(lot({ held: true, remaining_cents: 0 })) });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-lot-lot-1");
+  expect(row).toHaveTextContent("A return of this payment holds this credit.");
+  const form = await openLotForm("lot-1", "Release", { Reason: "The bank reversed the return", "Supporting record": "Bank letter 7" });
+  expect(form).toHaveTextContent("Releasing lets the payer use this credit again. Anything a return already undid stays undone.");
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Release" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${RETURNED}/release`,
+    { request_id: expect.stringMatching(/^[A-Za-z0-9_-]{8,128}$/), payment_entry_id: "pay-1", reason: "The bank reversed the return",
+      evidence_reference: "Bank letter 7", confirmed: true }, expect.anything()));
+  expect(await screen.findByRole("status")).toHaveTextContent("The hold was released.");
+});
+
+test("Payment Came Back says what it takes back, then records the return once confirmed", async () => {
+  serve({ read: withLots(lot()) });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const form = await openLotForm("lot-1", "Payment Came Back", { Reason: "The check bounced", "Supporting record": "Bank notice 3" });
+  expect(form).toHaveTextContent("Recording that this payment came back takes back the credit it made.");
+  await userEvent.click(within(form).getByRole("button", { name: "Confirm Return" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith(RETURNED,
+    { request_id: expect.stringMatching(/^[A-Za-z0-9_-]{8,128}$/), payment_entry_id: "pay-1", reason: "The check bounced",
+      evidence_reference: "Bank notice 3", confirmed: true }, expect.anything()));
+  expect(await screen.findByRole("status")).toHaveTextContent("The returned payment was recorded and its credit taken back.");
+});
+
+test("the invoice's payer is offered no Refund or Release on their own credit", async () => {
+  serve({ read: { ...withLots(lot({ held: true })), payer_user_id: "manager-1" } });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-lot-lot-1");
+  expect(within(row).queryByRole("button", { name: "Refund" })).not.toBeInTheDocument();
+  expect(within(row).queryByRole("button", { name: "Release" })).not.toBeInTheDocument();
+});
+
+test("where the guard refuses refunds, a lot offers nothing and the line says why", async () => {
+  serve({ read: { ...withLots(lot({ held: true })), can_refund: false } });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  const row = await screen.findByTestId("invoice-barn-credit-lot-lot-1");
+  expect(within(row).queryAllByRole("button")).toHaveLength(0);
+  expect(screen.getByTestId("invoice-barn-credit-consent")).toHaveTextContent("a refund can be recorded or decided");
+});
+
+test("a lot whose figures aren't whole cents, or whose hold isn't true or false, makes the credit unavailable", async () => {
+  serve({ read: withLots(lot({ remaining_cents: 12.5 })) });
+  render(<InvoiceBarnCredit invoice={invoice()} />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("The payer's barn credit is unavailable right now.");
+});

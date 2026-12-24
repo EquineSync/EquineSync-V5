@@ -15,6 +15,11 @@
  * - GET /invoices/{id}/barn-credit-refund-approvals and POST .../{approval_id}/{approve|close} (PR 3): a refund above
  *   the threshold waits for a second person with the barn's billing authority. Someone else approves or declines it;
  *   the person who asked withdraws it. Deciding adds the payment guard for refunds, so its controls need can_refund.
+ * - Each lot of credit from this invoice (PR 3; the lead on #1670, 8026924272) says what a refund of it can still take
+ *   (remaining_cents) and whether a stopped return holds it (held), from the functions the routes check. The panel
+ *   offers Refund up to what is left (POST .../barn-credit-refunds), Payment Came Back on a payment whose excess made
+ *   credit (POST .../barn-credit-surplus-returned) and Release on a held lot (.../release). Never to the payer, and
+ *   only with can_refund: these routes add the payment guard for refunds.
  * - POST /invoices/{id}/barn-credit-transfers: asks the payer to move some of their credit to another adult at the
  *   barn, chosen from GET /billing/responsibility-candidates. Nothing moves unless the payer accepts, on My Bills.
  * Amounts are typed in dollars and sent as exact cents through the invoice editor's own parse (usdCents). Each write
@@ -65,10 +70,13 @@ const APPROVAL_STATES = { approved: "approved and recorded", declined: "declined
 const isCents = (value) => Number.isInteger(value);
 const isId = (value) => typeof value === "string" && value.length > 0;
 const isAnswer = (value) => value === undefined || typeof value === "boolean";
+// The kinds of entry that are a lot of credit, held by whoever it was paid or moved to (core/barn_credit_ledger).
+const LOT_KINDS = ["surplus", "transferred_in"];
 
 function validCredit(data) {
   return Boolean(data) && (data.payer_user_id === null || isId(data.payer_user_id)) && isCents(data.balance_cents)
-    && Array.isArray(data.entries) && data.entries.every((entry) => entry && isId(entry.id) && isCents(entry.amount_cents))
+    && Array.isArray(data.entries) && data.entries.every((entry) => entry && isId(entry.id) && isCents(entry.amount_cents)
+      && (entry.remaining_cents === undefined || isCents(entry.remaining_cents)) && isAnswer(entry.held))
     && isAnswer(data.can_record_overpayment) && isAnswer(data.can_propose_transfer) && isAnswer(data.can_refund);
 }
 
@@ -104,6 +112,14 @@ function uncertain(err) {
   const code = err?.response?.status;
   if (!code || code >= 500 || code === 408 || code === 429) return true;
   return code === 409 && /repeat the same request/i.test(refusalText(err, ""));
+}
+
+// A lot of credit from this invoice, in the barn's words: how it came, and what is left of it.
+function lotWords(entry) {
+  const method = METHODS[entry.payment_method] || "a method not recorded";
+  const left = `${invoiceMoney(entry.remaining_cents ?? 0)} of ${invoiceMoney(entry.amount_cents)} left`;
+  return entry.kind === "surplus" ? `Paid on this invoice by ${method}: ${left}.`
+    : `Moved to the payer from this invoice's credit (${method}): ${left}.`;
 }
 
 const validDate = (value) => /^\d{4}-\d{2}-\d{2}$/.test(value || "") && !Number.isNaN(Date.parse(value))
@@ -214,6 +230,8 @@ function CreditForm({ testId, title, confirmLabel, fields, check, words, send, f
 
 const AMOUNT = { name: "amount", label: "Amount ($)", decimal: true };
 const REASON = { name: "reason", label: "Reason" };
+const EVIDENCE = { name: "evidence", label: "Supporting record" };
+const evidenceRefusal = (evidence) => (evidence.trim().length < 3 ? "Enter the supporting record, at least 3 characters." : "");
 
 // The one line that says why a control the payment guard refused is missing (the guard's own words, made specific).
 function consentLine(overpayment, transfer, refund) {
@@ -363,9 +381,13 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
   const canOverpay = overpaymentFits && credit.can_record_overpayment === true;
   const canTransfer = balance > 0 && people.length > 0 && credit.can_propose_transfer === true;
   const approvals = state.approvals || [];
+  // The lots of credit this invoice made, held by its payer; the refund and return routes act only on these.
+  const lots = credit.entries.filter((entry) => LOT_KINDS.includes(entry.kind) && entry.invoice_id === invoice.id);
+  const refundsAllowed = credit.can_refund === true;
+  const ownCredit = credit.payer_user_id === user?.id;   // nobody refunds or releases their own credit
   const consent = consentLine(overpaymentFits && credit.can_record_overpayment === false,
     balance > 0 && credit.can_propose_transfer === false,
-    approvals.some((row) => row.state === "pending") && credit.can_refund === false);
+    (lots.length > 0 || approvals.some((row) => row.state === "pending")) && credit.can_refund === false);
   // A form whose request may still be done stays open, so the same request can finish it, whatever the panel now shows.
   const shows = (which, allowed) => open === which && (allowed || pending);
   const heldRefusal = (cents) => (cents > balance ? `The payer's credit with this barn is ${invoiceMoney(balance)}, less than that.` : "");
@@ -399,6 +421,79 @@ export default function InvoiceBarnCredit({ invoice, onChanged }) {
                            base={base} requestConfig={requestConfig} capture={capture} locked={locked}
                            onDecided={(words) => { setMessage(words); reload(); onChanged?.(); }} onFailed={reload} />
             ))}
+          </ul>
+        </div>
+      )}
+      {lots.length > 0 && (
+        <div className="mt-3" data-testid="invoice-barn-credit-lots">
+          <h4 className="label-eyebrow mb-1">Credit from This Invoice</h4>
+          <ul>
+            {lots.map((entry) => {
+              const canRefund = refundsAllowed && !ownCredit && entry.remaining_cents > 0;
+              const canReturn = refundsAllowed && entry.kind === "surplus" && isId(entry.payment_entry_id);
+              const canRelease = refundsAllowed && !ownCredit && entry.held === true && isId(entry.payment_entry_id);
+              const payment = { payment_entry_id: entry.payment_entry_id };
+              const record = (route, { reason, evidence }, requestId) => api.post(route, { request_id: requestId, ...payment,
+                reason: reason.trim(), evidence_reference: evidence.trim(), confirmed: true }, requestConfig);
+              const checkRecord = ({ reason, evidence }) => reasonRefusal(reason) || evidenceRefusal(evidence);
+              return (
+                <li key={entry.id} className="py-2 hairline text-sm" data-testid={`invoice-barn-credit-lot-${entry.id}`}>
+                  <p>{lotWords(entry)}</p>
+                  {entry.held === true && <p>A return of this payment holds this credit.</p>}
+                  {!open && (canRefund || canReturn || canRelease) && (
+                    <div className="mt-1">
+                      {canRefund && <button type="button" className="btn-secondary mr-2" disabled={locked} onClick={start(`refund:${entry.id}`)}>Refund</button>}
+                      {canReturn && <button type="button" className="btn-secondary mr-2" disabled={locked} onClick={start(`returned:${entry.id}`)}>Payment Came Back</button>}
+                      {canRelease && <button type="button" className="btn-secondary" disabled={locked} onClick={start(`release:${entry.id}`)}>Release</button>}
+                    </div>
+                  )}
+                  {shows(`refund:${entry.id}`, canRefund) && (
+                    <CreditForm {...shared} testId="invoice-barn-credit-refund" title="Refund" confirmLabel="Confirm Refund"
+                      fields={[AMOUNT, { name: "date", label: "Refund date", type: "date" }, REASON, EVIDENCE]}
+                      check={({ amount, date, reason, evidence }) => {
+                        const { cents, refusal } = amountOf(amount);
+                        if (refusal) return refusal;
+                        if (cents > entry.remaining_cents) return `What is left of this credit is ${invoiceMoney(entry.remaining_cents)}, less than that.`;
+                        if (!validDate(date)) return "Enter the date the refund was paid.";
+                        return reasonRefusal(reason) || evidenceRefusal(evidence);
+                      }}
+                      words={({ amount }) => {
+                        const money = invoiceMoney(amountOf(amount).cents);
+                        return `Recording a refund of ${money} paid back by the original payment method (${METHODS[entry.payment_method] || "not recorded"}). The payer's credit goes down by ${money}.`;
+                      }}
+                      send={({ amount, date, reason, evidence }, requestId) => api.post(`${base}/barn-credit-refunds`,
+                        { request_id: requestId, surplus_entry_id: entry.id, amount_cents: amountOf(amount).cents, refund_date: date,
+                          reason: reason.trim(), evidence_reference: evidence.trim(), confirmed: true }, requestConfig)}
+                      fallback="The refund could not be recorded. Try again; the same request is never recorded twice."
+                      onDone={({ amount }, response) => {
+                        const money = invoiceMoney(amountOf(amount).cents);
+                        done(response?.data?.state === "awaiting_second_approval"
+                          ? `The refund of ${money} is waiting for a second approval.` : `Refund of ${money} recorded.`);
+                      }} />
+                  )}
+                  {shows(`returned:${entry.id}`, canReturn) && (
+                    <CreditForm {...shared} testId="invoice-barn-credit-returned" title="Payment Came Back" confirmLabel="Confirm Return"
+                      fields={[REASON, EVIDENCE]} check={checkRecord}
+                      words={() => "Recording that this payment came back takes back the credit it made. Any of it applied to the payer's other invoices is undone, which opens them again, and the return is recorded on this invoice. If some of it was refunded or moved to another person, nothing changes, and the reason is shown."}
+                      send={(values, requestId) => record(`${base}/barn-credit-surplus-returned`, values, requestId)}
+                      fallback="The return could not be recorded. Try again; the same request is never recorded twice."
+                      onDone={() => done("The returned payment was recorded and its credit taken back.")} />
+                  )}
+                  {shows(`release:${entry.id}`, canRelease) && (
+                    <CreditForm {...shared} testId="invoice-barn-credit-release" title="Release" confirmLabel="Confirm Release"
+                      fields={[REASON, EVIDENCE]} check={checkRecord}
+                      words={() => "Releasing lets the payer use this credit again. Anything a return already undid stays undone."}
+                      send={(values, requestId) => record(`${base}/barn-credit-surplus-returned/release`, values, requestId)}
+                      fallback="The release could not be recorded. Try again; the same request is never recorded twice."
+                      onDone={(_values, response) => {
+                        const after = response?.data?.state;
+                        done(after === "taken" ? "The return had already taken this credit back; there was nothing to release."
+                          : after === "held_again" ? "A return holds this credit again." : "The hold was released.");
+                      }} />
+                  )}
+                </li>
+              );
+            })}
           </ul>
         </div>
       )}
