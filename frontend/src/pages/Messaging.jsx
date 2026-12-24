@@ -347,6 +347,11 @@ function MessagingWorkspace({ user, view }) {
           className="inline-flex items-center min-h-[44px] text-sm underline">Open conversation</Link>
       )}
       <div className="text-equine-ink text-[15px] mt-2">{m.body}</div>
+      {/* FF-14-R010 (b): a family's question about one lesson is answered from the Lessons page, never replied to here. */}
+      {typeof m.lesson_question?.lesson_id === "string" && m.to_user_id === user?.id && (
+        <p className="mt-2 text-sm text-equine-ink" data-testid={`${scope}message-lesson-question-${m.id}`}>
+          Answer this question under Lesson Questions on your {inRouter ? <Link className="underline" to="/lessons">Lessons</Link> : "Lessons"} page.</p>
+      )}
       <CorrectionLineage versions={m.correction_versions} correctedAt={m.corrected_at} formatTime={fmtDate} testId={`${scope}message-lineage-${m.id}`} />
       {correcting === `${scope}${m.id}` && <MessageCorrectionEditor message={m} post={(path, body) => api.post(path, body, draft.requestContext)}
         onSaved={() => { setCorrecting(null); reload(); }} onStale={reload} onCancel={() => setCorrecting(null)} />}
