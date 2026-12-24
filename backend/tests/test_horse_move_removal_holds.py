@@ -78,8 +78,8 @@ def _run(db, work):
     return asyncio.run(go())
 
 
-def _remove(db, report=None):
-    return _run(db, lambda m: hm.delete_retained(m, MANAGER, MOVE, **({"report": report} if report is not None else {})))
+def _remove(db):
+    return _run(db, lambda m: hm.delete_retained(m, MANAGER, MOVE))
 
 
 def _left(db):
@@ -141,7 +141,8 @@ def test_the_removal_stays_open_and_a_later_run_after_the_hold_lifts_removes_the
     assert _left(world) == ({}, [])
     assert last["retained_kept_back"] == 0 and last["retained_deleted_at"] and last["can_delete_retained"] is False
     # Each row counted once, across the three runs.
-    assert last["retained_deleted_counts"] == {**{name: len(ids) for name, ids in ROWS.items()}, "correction_records": 3}
+    every = {**{name: len(ids) for name, ids in ROWS.items()}, "correction_records": 3}
+    assert last["retained_deleted_counts"] == every
     with pytest.raises(HTTPException) as done:
         _remove(world)
     assert done.value.status_code == 403                             # finished: there's nothing left to ask for
@@ -194,7 +195,8 @@ def test_the_barn_sees_only_a_total_and_the_audit_row_names_the_hold(client, wor
     resp = client.post(f"/api/horse-moves/{MOVE}/delete-retained", headers=_headers())
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["retained_kept_back"] == 2 and body["can_delete_retained"] is True and not body.get("retained_deleted_at")
+    assert body["retained_kept_back"] == 2 and body["can_delete_retained"] is True
+    assert not body.get("retained_deleted_at")
     stored = world[hm.COLLECTION].find_one({"id": MOVE}, {"_id": 0})
     for seen in (body, stored):                                     # never a hold, its reference or its reason
         assert "hold" not in str(seen) and "litigation" not in str(seen) and "case hold" not in str(seen)
