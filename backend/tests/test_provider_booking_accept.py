@@ -55,6 +55,9 @@ def test_planning_needs_provider_visits_and_the_premium_capability(client, isola
     db = seed(isolated_app_database)
     lid = ready(client)
     rid = send(client, lid, share_records=True).json()["id"]
+    # FF-27-R001: a listing needs the Provider plan, so a provider off the plan holds a request only when the plan
+    # lapses after it arrives.
+    db.users.update_one({"id": VET}, {"$set": {"subscription_status": "canceled"}})
     assert accept(client, rid).status_code == 403                                   # not Premium: no planning
     premium(db)
     monkeypatch.setenv("PROVIDER_FEATURES", SWITCHES)                                # provider_visits off

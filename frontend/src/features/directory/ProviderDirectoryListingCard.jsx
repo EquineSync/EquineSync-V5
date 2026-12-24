@@ -3,6 +3,7 @@ import { BookUser } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../../lib/api";
 import { Card, StatusPill } from "../../components/Primitives";
+import { ProviderPlanLink } from "../../components/ProviderPlanOffer";
 import { useOperationalContext } from "../../hooks/useOperationalRecovery";
 import { CATEGORY_LABEL, FIELDS, LISTING_STATE, OWN_LISTING, VERSION_STATUS, labelOf, refusal, switchedOff, valueWords } from "./directoryShared";
 
@@ -71,6 +72,12 @@ const PUBLISHED_HIDDEN = {
   withdrawn: "Not shown in search now: the listing is withdrawn.",
   restricted: "Not shown in search while the listing is restricted.",
 };
+
+// FF-27-R001 (the founder, 24 Dec 2026): a listing is for providers on the Provider plan, the trial included. The server
+// says so in `on_provider_plan` and words it in `plan_words`; an answer without them (an older server) reads as on it.
+const PLAN_FALLBACK = "A directory listing is for providers on the Provider plan, the trial included.";
+const offPlanOf = (own) => own?.on_provider_plan === false;
+const planWordsOf = (own) => (typeof own?.plan_words === "string" && own.plan_words.trim() ? own.plan_words : PLAN_FALLBACK);
 
 // After a 409 the listing is read again, and that read's own answer decides which of these follows the server's words.
 const READ_AGAIN = "Your listing was read again; this is where it stands now.";
@@ -214,7 +221,11 @@ export default function ProviderDirectoryListingCard() {
   const waiting = versions.find((row) => row.status === "submitted");
   const published = listing?.published_version_id ? versions.find((row) => row.id === listing.published_version_id) : null;
   const decided = versions.find((row) => row.decision && typeof row.decision === "object");
-  const [tone, stateLabel] = listing ? labelOf(LISTING_STATE, listing.state) : ["neutral", "No listing"];
+  const offPlan = offPlanOf(own);
+  // Off the plan a published listing keeps its state, but search doesn't show it (core/provider_directory.py).
+  const hiddenOffPlan = offPlan && listing?.state === "listed";
+  const [tone, stateLabel] = hiddenOffPlan ? ["warning", LISTING_STATE.unlisted[1]]
+    : listing ? labelOf(LISTING_STATE, listing.state) : ["neutral", "No listing"];
   const dirty = !draft || !sameFields(fields, fieldsFrom(formFrom(draft.fields)));
   const set = (name, key) => (event) => {
     const value = key === "public" ? event.target.checked : event.target.value;
@@ -245,7 +256,7 @@ export default function ProviderDirectoryListingCard() {
       <section className="mb-4" data-testid="provider-directory-state">
         {listing ? (
           <>
-            <p className={SMALL} data-testid="provider-directory-state-words">{stateWords(listing, waiting, stateLabel)}</p>
+            <p className={SMALL} data-testid="provider-directory-state-words">{hiddenOffPlan ? planWordsOf(own) : stateWords(listing, waiting, stateLabel)}</p>
             {listing.withdrawn && listing.state !== "withdrawn" && (
               <p className={`${SMALL} mt-1`} data-testid="provider-directory-withdrawn-flag">This listing is withdrawn. Send a version for review to opt in again.</p>
             )}
@@ -256,6 +267,8 @@ export default function ProviderDirectoryListingCard() {
             You have no listing. Save a draft to start one; nothing is shown in search until a platform reviewer publishes a version you send.
           </p>
         )}
+        {offPlan && !hiddenOffPlan && <p className={`${SMALL} mt-1`} data-testid="provider-directory-plan">{planWordsOf(own)}</p>}
+        {offPlan && <ProviderPlanLink testid="provider-directory-plan-link" />}
         {restrictions.length > 0 && (
           <ul className="space-y-2 mt-3">
             {restrictions.map((row, index) => (
@@ -276,7 +289,8 @@ export default function ProviderDirectoryListingCard() {
         <section className="mb-4 border-t border-equine-graphite/30 pt-4" data-testid="provider-directory-published">
           <h3 className="text-sm text-equine-ink">Published version{published ? ` (version ${published.number})` : ""}</h3>
           <p className={`${SMALL} mt-1`}>
-            {listing.state === "listed"
+            {hiddenOffPlan ? "Not shown in search while you're not on the Provider plan."
+              : listing.state === "listed"
               ? "What search shows: the fields you marked public, and nothing else."
               : PUBLISHED_HIDDEN[listing.state] || "Not shown in search now."}
           </p>
@@ -352,11 +366,14 @@ export default function ProviderDirectoryListingCard() {
             {working === "save" ? "Saving..." : "Save draft"}
           </button>
           <button type="button" className="btn-secondary" onClick={submit} data-testid="provider-directory-submit"
-            disabled={!draft || dirty || Boolean(waiting) || Boolean(working)}>
+            disabled={!draft || dirty || Boolean(waiting) || offPlan || Boolean(working)}>
             {working === "submit" ? "Sending..." : "Send for review"}
           </button>
         </div>
         {draft && dirty && !waiting && <p className={SMALL} data-testid="provider-directory-unsaved">Save your changes before sending the draft for review.</p>}
+        {offPlan && draft && !dirty && !waiting && (
+          <p className={SMALL} data-testid="provider-directory-plan-send">You can send your draft for review once you're on the Provider plan.</p>
+        )}
         {!draft && !waiting && (
           <p className={SMALL} data-testid="provider-directory-no-draft">
             {listing?.withdrawn
