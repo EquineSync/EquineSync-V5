@@ -1,0 +1,79 @@
+// FF-21-R005 PR 2 / FF-09-R007: correct a recorded outcome from Today. Whether this person may is the server's answer
+// (task.recorded.can_correct, from the rule its correction route applies); the screen never works it out from roles.
+// A turnout, vet or farrier task keeps its own record, so it is voided and recorded again instead; a dose is corrected
+// on Medications (C58/C59). With the switch off Today's read carries no block, so nothing here shows.
+import React, { useRef, useState } from "react";
+import { toast } from "sonner";
+import TaskOutcomeForm, { emptyChoice } from "./TaskOutcomeForm";
+import { labelOf, outcomesFor } from "../../lib/taskOutcomes";
+import { newCorrectionId, readCorrections, refusalWords, sendCorrection } from "../../lib/outcomeCorrections";
+
+export const OWN_RECORD = "This kind of task keeps its own record. Void the outcome and record it again instead.";
+
+export default function OutcomeCorrection({ task, onCorrected }) {
+  const recorded = task.recorded;
+  const [choice, setChoice] = useState(null);   // null while closed
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [history, setHistory] = useState([]);
+  const attempt = useRef(null);
+
+  if (!recorded || recorded.on_medications) return null;
+  if (recorded.own_record) {
+    return <div className="mt-1 ml-[54px] text-sm text-equine-inkMuted" data-testid={`task-own-record-${task.id}`}>{OWN_RECORD}</div>;
+  }
+  if (!recorded.can_correct) return null;
+
+  const open = () => {
+    attempt.current = newCorrectionId();
+    setProblem("");
+    setChoice(emptyChoice());
+    readCorrections(task.id).then(setHistory, () => setHistory([]));   // the history is a help, never a gate
+  };
+  const close = () => { setChoice(null); attempt.current = null; };
+  const save = async () => {
+    if (busy || !choice?.outcome || !choice.reason.trim()) return;
+    setBusy(true);
+    setProblem("");
+    try {
+      await sendCorrection(task.id, { client_correction_id: attempt.current, completion_id: recorded.completion_id,
+        outcome: choice.outcome, reason: choice.reason.trim() });
+      toast.success(`${task.title || "Task"}: corrected to ${labelOf(choice.outcome)}`);
+      close();
+      onCorrected?.();
+    } catch (error) {
+      setProblem(refusalWords(error));   // the same id is kept, so trying again replays this correction
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-1 ml-[54px]">
+      {!choice && (
+        <button type="button" onClick={open} data-testid={`correct-btn-${task.id}`}
+          className="min-h-[44px] px-2 text-sm text-equine-ink underline underline-offset-2">
+          Correct
+        </button>
+      )}
+      {choice && (
+        <>
+          <TaskOutcomeForm task={task} choices={outcomesFor(task).filter((c) => c.outcome !== recorded.outcome)}
+            value={choice} onChange={setChoice} onRecord={save} onCancel={close} disabled={busy} reasonAlways
+            recordLabel="Save Correction" testPrefix="task-correct" className="mt-1" />
+          {problem && <div role="alert" className="mt-1 text-sm text-equine-clay" data-testid={`task-correct-problem-${task.id}`}>{problem}</div>}
+          {history.length > 0 && (
+            <ul className="mt-2 space-y-0.5 text-sm text-equine-inkMuted" data-testid={`task-corrections-${task.id}`}>
+              {history.map((item) => (
+                <li key={item.id}>
+                  {`${labelOf(item.before?.outcome) || "Recorded"} to ${labelOf(item.after?.outcome) || "corrected"}: ${item.reason}`}
+                  {item.corrected_by_name ? ` (${item.corrected_by_name})` : ""}
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  );
+}

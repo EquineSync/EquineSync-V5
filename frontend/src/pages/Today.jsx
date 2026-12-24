@@ -644,6 +644,7 @@ export default function Today() {
               bulkMode={bulkMode}
               bulkChoices={bulkChoices}
               onBulkChoice={onBulkChoice}
+              onCorrected={reload}
               syncStateForTask={syncStateForTask}
               onSelectGroup={selectGroup}
               onFeedReviewChange={reportFeedReview}

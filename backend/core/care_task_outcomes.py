@@ -192,6 +192,32 @@ def _public(row: Dict[str, Any]) -> Dict[str, Any]:
 # effect already left its own record: void and record again instead.
 TURNOUT_CATEGORIES = frozenset({"turnout_out", "turnout_in"})  # core/turnout_recording.py
 HOOK_CATEGORIES = frozenset({"vet", "farrier"})  # vet_records / farrier_history and follow-ups
+OWN_RECORD_CATEGORIES = TURNOUT_CATEGORIES | HOOK_CATEGORIES
+NOT_SUPPORTED = {"code": "care_correction_not_supported",
+                 "message": "This kind of task keeps its own record. Void the outcome and record it again instead."}
+NOT_YOURS = "Only the person who recorded it, barn management or a trainer can correct it"
+
+
+def correction_refusal(task: Dict[str, Any], completion: Optional[Dict[str, Any]], user: Dict[str, Any], *,
+                       is_lead: bool) -> Optional[tuple]:
+    """Why this person may not correct this recorded outcome, as the (status, detail) :func:`correct` refuses with, or
+    None. Today's read asks the same question for its Correct button (FF-21-R005 PR 2), so the screen never offers
+    what the route refuses and never repeats the role rule. What only the new outcome decides (no change, C58, the C65
+    hold, another record already closing the task) is checked when the correction is sent."""
+    if task.get("category") in OWN_RECORD_CATEGORIES:
+        return 409, NOT_SUPPORTED
+    if not completion or completion.get("voided"):
+        return 404, "Recorded outcome not found"
+    if task.get("category") == MEDICATION_CATEGORY:
+        # Founder C59: a dose is corrected by whoever recorded it, within 24 hours of recording it (the server's
+        # time), or by barn management at any time, always with a reason. A trainer is not management here.
+        from core import dose_corrections
+        refusal = dose_corrections.corrector_refusal(user, recorded_by=completion.get("completed_by_user_id"),
+                                                     recorded_at=completion.get("server_received_at"))
+        return (403, refusal) if refusal else None
+    if not is_lead and completion.get("completed_by_user_id") != user["id"]:
+        return 403, NOT_YOURS
+    return None
 
 
 def correction_key(task_id: str, barn_id: str, user_id: str, client_correction_id: str) -> str:
@@ -374,27 +400,20 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
     task = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0})
     if not task:
         raise HTTPException(404, "Task not found")
-    if task.get("category") in TURNOUT_CATEGORIES | HOOK_CATEGORIES:
-        raise HTTPException(409, {"code": "care_correction_not_supported",
-                                  "message": "This kind of task keeps its own record. Void the outcome and "
-                                             "record it again instead."})
+    if task.get("category") in OWN_RECORD_CATEGORIES:
+        raise HTTPException(409, NOT_SUPPORTED)   # a resend too: checked before the ledger is read
     from core import care_dose_outcomes
     key = correction_key(task_id, barn_id, user["id"], body.client_correction_id)
     row = await db[CORRECTIONS].find_one({"_id": key})
     if row is None:
         completion = await db.task_completions.find_one(
             {"id": body.completion_id, "task_id": task_id, "barn_id": barn_id}, {"_id": 0})
-        if not completion or completion.get("voided"):
-            raise HTTPException(404, "Recorded outcome not found")
+        refusal = correction_refusal(task, completion, user, is_lead=is_lead)
+        if refusal:
+            raise HTTPException(*refusal)
         if task.get("category") == MEDICATION_CATEGORY:
-            # Founder C59: a dose is corrected by whoever recorded it, within 24 hours of recording it (the server's
-            # time), or by barn management at any time, always with a reason. A trainer is not management here.
             from core import dose_corrections
-            dose_corrections.require_corrector(user, recorded_by=completion.get("completed_by_user_id"),
-                                               recorded_at=completion.get("server_received_at"))
             dose_corrections.require_reason(body.reason)
-        elif not is_lead and completion.get("completed_by_user_id") != user["id"]:
-            raise HTTPException(403, "Only the person who recorded it, barn management or a trainer can correct it")
         before = completion.get("outcome")
         if body.outcome == before:
             raise HTTPException(409, {"code": "care_correction_no_change",
@@ -520,33 +539,68 @@ RECORDED_FIELD = "recorded_outcome"
 _RECORDED_STATUSES = frozenset({"completed", "skipped", OPEN_STATUS})
 
 
-async def decorate_recorded(db, barn_id: str, tasks: List[Dict[str, Any]]) -> None:
+RECORDED_BLOCK = "recorded"   # FF-21-R005 PR 2: which record speaks, and whether this reader may correct it
+
+
+def recorded_block(task: Dict[str, Any], completion: Dict[str, Any], user: Dict[str, Any], *,
+                   is_lead: bool) -> Dict[str, Any]:
+    """What a screen needs to offer a correction: the record that speaks for the task, and whether this person may
+    correct it here, by :func:`correction_refusal`. A dose is corrected on Medications (C58/C59), and a turnout, vet or
+    farrier task keeps its own record, so neither is corrected from this block."""
+    on_medications = task.get("category") == MEDICATION_CATEGORY
+    return {"completion_id": completion["id"], "outcome": completion["outcome"],
+            "can_correct": not on_medications and correction_refusal(task, completion, user, is_lead=is_lead) is None,
+            "own_record": task.get("category") in OWN_RECORD_CATEGORIES, "on_medications": on_medications}
+
+
+async def decorate_recorded(db, barn_id: str, tasks: List[Dict[str, Any]], user: Optional[Dict[str, Any]] = None,
+                            *, is_lead: bool = False) -> None:
     """Set ``recorded_outcome`` on each task a live record speaks for: the outcome of the completion that closed it, or,
     on a task still open, ``partial`` where a live progress record stands. Read whatever the switch says, since a
-    partial recorded with it off closed its task. A task with no live record gets no field, and nothing is written."""
+    partial recorded with it off closed its task. A task with no live record gets no field, and nothing is written.
+
+    Given the reader, and with the switch on (the correction routes are mounted only then), also set ``recorded``:
+    :func:`recorded_block` for that record, the latest progress record on a task still open."""
     ids = [t["id"] for t in tasks if t.get("status") in _RECORDED_STATUSES and isinstance(t.get("id"), str)]
     if not ids:
         return
     rows = await db.task_completions.find(
         {"barn_id": barn_id, "task_id": {"$in": ids}, "voided": {"$ne": True}},
-        {"_id": 0, "task_id": 1, "outcome": 1, PROGRESS_FIELD: 1, "server_received_at": 1},
+        {"_id": 0, "id": 1, "task_id": 1, "outcome": 1, PROGRESS_FIELD: 1, "server_received_at": 1,
+         "completed_by_user_id": 1},
     ).sort("server_received_at", 1).to_list(None)
-    closing: Dict[str, str] = {}
-    progress = set()
+    closing: Dict[str, Dict[str, Any]] = {}
+    progress: Dict[str, Dict[str, Any]] = {}
     for row in rows:
-        outcome = row.get("outcome")
-        if outcome not in OUTCOMES:
+        if row.get("outcome") not in OUTCOMES:
             continue
         if row.get(PROGRESS_FIELD):
-            progress.add(row["task_id"])
+            progress[row["task_id"]] = row   # the latest one received stands for the task's progress
         else:
-            closing.setdefault(row["task_id"], outcome)   # the first live one closed it; a later one is a duplicate
+            closing.setdefault(row["task_id"], row)   # the first live one closed it; a later one is a duplicate
+    blocks = user is not None and enabled()
     for task in tasks:
         if task.get("status") == OPEN_STATUS:
-            if task.get("id") in progress:
+            speaking = progress.get(task.get("id"))
+            if speaking:
                 task[RECORDED_FIELD] = "partial"
-        elif task.get("status") in _RECORDED_STATUSES and task.get("id") in closing:
-            task[RECORDED_FIELD] = closing[task["id"]]
+        elif task.get("status") in _RECORDED_STATUSES:
+            speaking = closing.get(task.get("id"))
+            if speaking:
+                task[RECORDED_FIELD] = speaking["outcome"]
+        else:
+            speaking = None
+        if speaking and blocks and isinstance(speaking.get("id"), str):
+            task[RECORDED_BLOCK] = recorded_block(task, speaking, user, is_lead=is_lead)
+
+
+async def recorded_for(db, *, barn_id: str, task_id: str, user: Dict[str, Any], is_lead: bool) -> Optional[Dict[str, Any]]:
+    """The ``recorded`` block for one task, as Today's read gives it, or None (no such task here, or no live record)."""
+    task = await db.tasks.find_one({"id": task_id, "barn_id": barn_id}, {"_id": 0})
+    if not task:
+        return None
+    await decorate_recorded(db, barn_id, [task], user, is_lead=is_lead)
+    return task.get(RECORDED_BLOCK)
 
 
 async def mark_audited(db, key: str) -> None:
