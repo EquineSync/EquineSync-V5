@@ -628,6 +628,11 @@ async def compose_message(db, user: Dict[str, Any], doc: Dict[str, Any], request
     ``barn_id`` pins the message to a barn other than the sender's (a
     provider writing about a horse in the horse's barn); the gates then see
     the sender in that barn's context."""
+    if doc.get("shared_listing_id") is not None:
+        # FF-27 D5 (switched): a shared listing must be one the directory shows now, or nothing is stored. Under the
+        # send command, so a send already stored is answered from what is stored.
+        from core import directory_shares  # call time: harnesses stub core modules
+        await directory_shares.require_shown(db, doc)
     actor = {**user, "barn_id": barn_id} if barn_id else user
     # A minor listed as a guardian moves to the participants first, so the C47 sender check and every gate after
     # it see each minor however they were named (lead, 3 Nov 2026).
@@ -898,4 +903,5 @@ async def list_provider_messages(db, user: Dict[str, Any], *, horse_id: Optional
     rows = await db.messages.find(query, {"_id": 0}).sort("created_at", -1).to_list(max(1, min(int(limit or 200), 500)))
     from core import attachment_scan
     rows = await attachment_scan.clean_attachments_only(db, rows)   # FF-31-R002 PR B
-    return [message_response_projection(r, viewer_id=user.get('id')) for r in rows]
+    from core import directory_shares  # FF-27 D5 (switched): each shared listing as shown now
+    return await directory_shares.annotate(db, rows, [message_response_projection(r, viewer_id=user.get('id')) for r in rows])
