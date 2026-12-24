@@ -781,11 +781,17 @@ _CLINICAL_RETAINED = ("medications", "vet_records", "farrier_history", "injuries
 DELETED_COLLECTIONS = tuple(name for name in RETAINED_COLLECTIONS if name not in _CLINICAL_RETAINED)
 
 
+def _removal_ran(move: Dict[str, Any]) -> bool:
+    """The old barn has run its removal for this move: finished, or held open by a hold (#2238)."""
+    return bool(move.get("retained_deleted_at") or move.get("retained_partly_deleted_at"))
+
+
 async def _needed_by_another_horse(db, record: Dict[str, Any], horse_id: str, source: str) -> bool:
-    """A vet or farrier visit shared with another horse stays where it is while that horse needs it at this barn: it's
-    still here, or this barn hasn't yet removed what it kept of it (the lead on #1672, 8029691823 and 8033271976). The
-    confirmation names one horse, so it never hides another's visit early. Anything that isn't a horse id counts as
-    another horse that needs it: the safe side."""
+    """A vet or farrier visit shared with another horse stays where it is while that horse needs it at this barn (the
+    lead on #1672, 8029691823 and 8033271976): it's still here, or a stay of it here hasn't had its removal run. Only
+    when every completed move of it away from here has had its removal run is the visit no longer needed for it. The
+    confirmation names one horse, so it never hides another's visit early. Anything that isn't a horse id, and a horse
+    that never moved away from here (sold, or deleted), counts as another horse that needs it: the safe side."""
     from core import shared_visit_records as svr
     for other in svr.named_horses(record):
         if other == horse_id:
@@ -795,12 +801,10 @@ async def _needed_by_another_horse(db, record: Dict[str, Any], horse_id: str, so
         horse = await db.horses.find_one({"id": other}, {"_id": 0, "barn_id": 1})
         if horse is not None and horse.get("barn_id") == source:
             return True
-        removed = await db[COLLECTION].find_one(
-            {"kind": KIND_FACILITY, "status": "completed", "horse_id": other, "source_barn_id": source,
-             "$or": [{"retained_deleted_at": {"$nin": [None, ""]}},
-                     {"retained_partly_deleted_at": {"$nin": [None, ""]}}]},
-            {"_id": 1})
-        if removed is None:
+        moves = await db[COLLECTION].find(
+            {"kind": KIND_FACILITY, "status": "completed", "horse_id": other, "source_barn_id": source},
+            {"_id": 0, "retained_deleted_at": 1, "retained_partly_deleted_at": 1}).to_list(None)
+        if not moves or not all(_removal_ran(move) for move in moves):
             return True
     return False
 
