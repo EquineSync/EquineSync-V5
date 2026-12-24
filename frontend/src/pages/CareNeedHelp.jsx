@@ -102,7 +102,7 @@ function Answer({ answer, horseName, management, onClosed }) {
   const record = answer.record;
   return (
     <li className={`${card} grid gap-2 text-sm text-equine-inkMuted`} data-testid="care-help-answer">
-      <div className="text-equine-silver">{URGENCY[record.urgency] || record.urgency} · {horseName}</div>
+      <div className="text-equine-inkMuted">{URGENCY[record.urgency] || record.urgency} · {horseName}</div>
       <p>{record.message}</p>
       <div data-testid="care-help-answer-state">{stateWords(record)}</div>
       {answer.direct_contact ? (
@@ -285,7 +285,7 @@ function YourRequests({ horseNames, management, latest }) {
   }, [rows, here]);
   return (
     <section className="space-y-3" data-testid="care-help-mine">
-      <h2 className="text-xl font-serif text-equine-silver">Your Requests</h2>
+      <h2 className="text-xl font-serif text-equine-inkMuted">Your Requests</h2>
       {error ? (
         <div className="space-y-2">
           <p role="alert" className="text-equine-inkMuted" data-testid="care-help-mine-failed">{error}</p>
