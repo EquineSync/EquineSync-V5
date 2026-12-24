@@ -4,7 +4,8 @@ The lead's start (#1701, 7 Dec 2026) and the founder's CM-19:
 - an infected scan result withholds a file automatically;
 - the uploader, or barn management, may withhold a sent file ("barn management may withhold any sent attachment in
   their barn"), and who withheld it, and when, is recorded;
-- the message stays visible, with a neutral placeholder and no filename;
+- the message stays visible, with a neutral placeholder and no filename (the placeholder's own ``filename`` is the
+  fixed words "File withheld", never the file's: the lead, 8021765240);
 - new files wait for a clean result, and files already uploaded stay open while they're scanned (founder 3e1-2).
 With the switch off nothing changes. Real Mongo, the app's own routes, synthetic people and files; nothing is scanned.
 """
@@ -253,7 +254,8 @@ def test_without_its_audit_nothing_is_withheld(client, isolated_app_database, re
     refused = _withhold(client, ADMIN, att)
     assert refused.status_code == 503, refused.text
     assert "withheld" not in db.message_attachments.find_one({"id": att})
-    assert _listed(client, GROOM, message_id)[0]["filename"]
+    [listed] = _listed(client, GROOM, message_id)
+    assert "withheld" not in listed and listed["filename"] not in ("", PLACEHOLDER["filename"])   # the file itself
 
 
 # ---------------- Automatic withholding, and the scan gate together ----------------

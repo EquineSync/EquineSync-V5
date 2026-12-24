@@ -117,3 +117,54 @@ def test_an_inbox_with_one_withheld_file_still_loads_every_other_row(client, iso
     assert items["incoming-owner-2"]["messages"][0]["attachments"] == [readable]
     assert items["incoming-owner-3"]["messages"][0]["attachments"] == []
     assert "lameness" not in page.text and "image/png" not in page.text and "48213" not in page.text
+
+
+# ---------------- One function ----------------
+
+def _marked(asset):
+    return {"id": asset["id"], "withheld": True, "filename": "MARKED", "mime_type": "text/x-marked", "byte_size": 7}
+
+
+@pytest.mark.parametrize("surface", ["message_list", "participant_conversation", "participant_inbox", "owner_staff_read"])
+def test_every_list_builds_its_placeholder_with_the_one_function(client, isolated_app_database, recheck_on, monkeypatch,
+                                                                  surface):
+    """Replace ``attachment_scan.placeholder`` and each list shows what the replacement returns: none builds its own."""
+    db = isolated_app_database
+    monkeypatch.setattr(attachment_scan, "placeholder", _marked)
+    if surface == "message_list":
+        from test_ff31_r002_read_recheck import _sent_file, _withhold
+        from test_ff31_r002_scan_gate import ADMIN, GROOM, _listed
+        from test_message_attachment_confirm_bind import _seed
+        _seed(db)
+        att, message_id = _sent_file(client)
+        assert _withhold(client, ADMIN, att).status_code == 200
+        shown = _listed(client, GROOM, message_id)
+    elif surface == "owner_staff_read":
+        from test_ordinary_owner_messages import canonical_root, setup, staff_read
+        from test_participant_inbox_reads import BARN
+        setup(db)
+        root = canonical_root(client)
+        att = "held-file"
+        db.messages.update_one({"id": root}, {"$set": {"attachments": [{"id": att}]}})
+        db.message_attachments.insert_one({"id": att, **REAL, "message_id": root, "barn_id": BARN, "status": "uploaded",
+                                           "withheld": HELD_MARK})
+        result = staff_read(client, root)
+        assert result.status_code == 200, result.text
+        shown = result.json()["messages"][0]["attachments"]
+    else:
+        from test_participant_inbox_reads import BARN, headers, seed
+        seed(db)
+        att = "att-p"
+        db.messages.update_one({"id": "incoming-owner"}, {"$set": {"attachments": [{"id": att, **REAL}]}})
+        db.message_attachments.insert_one({"id": att, **REAL, "message_id": "incoming-owner", "barn_id": BARN,
+                                           "status": "uploaded", "uploader_user_id": "trainer", "withheld": HELD_MARK})
+        if surface == "participant_conversation":
+            view = client.get("/api/messages/conversations/incoming-owner", headers=headers("owner", "horse_owner"))
+            assert view.status_code == 200, view.text
+            shown = view.json()["messages"][0]["attachments"]
+        else:
+            page = client.get("/api/messages/inbox", headers=headers("owner", "horse_owner"))
+            assert page.status_code == 200, page.text
+            [item] = [i for i in page.json()["items"] if i["conversation_id"] == "incoming-owner"]
+            shown = item["messages"][0]["attachments"]
+    assert shown == [_marked({"id": att})]
