@@ -17,6 +17,7 @@ from core.account_route_context import resolve_read_facility_barn_id
 from core.barn_clock import barn_zone, local_day_bounds
 from core.billing_projection import MAX_CENTS, enrich_invoices
 from core.trainer_billing_authority import program_bound
+from core.retained_archive import not_archived
 
 
 def _now_utc() -> datetime:
@@ -187,8 +188,9 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         stall_rest = await db.horses.count_documents({"barn_id": barn_id, "status": {"$in": ["stall_rest", "rehab"]},
                                                       **fence("id")})
         from core.clinical_corrections import NOT_MARKED   # FF-06-R008-A: an injury marked as never real isn't counted
-        active_injuries = await db.injuries.count_documents({"barn_id": barn_id, "status": {"$in": ["active", "monitoring", "improving"]},
-                                                             **NOT_MARKED, **fence("horse_id")})
+        active_injuries = await db.injuries.count_documents(not_archived({
+            "barn_id": barn_id, "status": {"$in": ["active", "monitoring", "improving"]},
+            **NOT_MARKED, **fence("horse_id")}))
 
         # FF-01-R003 (the lead, 28 Nov 2026): the summary's day is the barn's own day, the day GET /tasks/today serves
         # (core/barn_clock: the barn's zone, or the default zone for a barn with none), not the UTC day. For a barn in

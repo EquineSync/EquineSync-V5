@@ -41,6 +41,14 @@ _REPORT_LIMIT = 1000
 _REPORT_MAX_CENTS = 9007199254740991
 
 
+def _hidden(mod, query):
+    """A module row the old barn archived when it removed what it kept about a horse that left is out of every read
+    (core/retained_archive; the lead on #1672, 8028475205). Only the Farrier History module shares a collection with
+    that archive; any other module's query is unchanged."""
+    from core import retained_archive
+    return retained_archive.not_archived(query) if mod.get("collection") in retained_archive.COLLECTIONS else query
+
+
 def _require_module_permission(user, mod, action="read"):
     require_permission(user, mod[action + "_permission"])
     if mod["key"] in _FINANCIAL_MODULES:
@@ -2230,7 +2238,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 query = automation_access.query(user, query)
             if fence:
                 query = await fence.scope(db, mod["collection"], query)
-            count = await db[mod["collection"]].count_documents(query)
+            count = await db[mod["collection"]].count_documents(_hidden(mod, query))
             rows.append({k: v for k, v in mod.items() if k != "collection"} | {"record_count": count})
         return rows
 
@@ -2263,7 +2271,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == automation_access.MODULE:
             q = automation_access.query(user, q)
         q = await health_fence.scoped(db, user, mod["collection"], q, user.get("barn_id") or DEFAULT_BARN_ID)
-        records = await db[mod["collection"]].find(q, {"_id": 0}).sort("updated_at", -1).to_list(501 if module_key == "expenses" else 500)
+        records = await db[mod["collection"]].find(_hidden(mod, q), {"_id": 0}).sort("updated_at", -1).to_list(501 if module_key == "expenses" else 500)
         if module_key == automation_access.MODULE:
             records = automation_access.project(user, records)
         result = {
@@ -2374,7 +2382,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     async def _care_record_answered_again(user, mod, record_id: str) -> Dict[str, Any]:
         # The entry as it is now, behind the checks a refused stale write passes before it shows the entry.
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
-        current = await db[mod["collection"]].find_one({"id": record_id, "barn_id": barn_id}, {"_id": 0})
+        current = await db[mod["collection"]].find_one(_hidden(mod, {"id": record_id, "barn_id": barn_id}), {"_id": 0})
         fence = await health_fence.for_store(db, user, mod["collection"], barn_id)
         if not current or current.get("archived_at") or (fence and fence.hides(current)):
             raise HTTPException(404, "Current record not found")
@@ -2408,7 +2416,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         _require_module_permission(user, mod, "write")
         source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
         if module_key == automation_access.MODULE:source_query = automation_access.query(user, source_query)
-        existing = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        existing = await db[mod["collection"]].find_one(_hidden(mod, source_query), {"_id": 0})
         if module_key == automation_access.MODULE and existing and not automation_access.visible(user, existing):
             existing = None
         fence = await health_fence.for_store(db, user, mod["collection"], user.get("barn_id") or DEFAULT_BARN_ID)
@@ -2564,7 +2572,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         _require_module_permission(user, mod, "write")
         barn_scope.require_barn_staff(user, "Permission denied")
         source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
-        existing = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        existing = await db[mod["collection"]].find_one(_hidden(mod, source_query), {"_id": 0})
         if not existing or existing.get("archived_at") or not (
                 _expense_corrections_on() or expense_corrections.carries_state(existing)):
             raise HTTPException(404, "Current record not found")
@@ -2606,7 +2614,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         _require_module_permission(user, mod, "write")
         source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
         if module_key == automation_access.MODULE:source_query = automation_access.query(user, source_query)
-        existing = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        existing = await db[mod["collection"]].find_one(_hidden(mod, source_query), {"_id": 0})
         if module_key == automation_access.MODULE and existing and not automation_access.visible(user, existing):
             existing = None
         fence = await health_fence.for_store(db, user, mod["collection"], user.get("barn_id") or DEFAULT_BARN_ID)
@@ -4287,7 +4295,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     async def workspace_module_source(user, context):
         await workspace.authorize(db, user, context)
         mod = _module_for(context["subject_id"])
-        rows=await db[mod["collection"]].find({"barn_id": user.get("barn_id") or DEFAULT_BARN_ID, "archived_at": {"$exists": False}}, {"_id": 0}).sort("id", 1).to_list(10001)
+        rows=await db[mod["collection"]].find(_hidden(mod, {"barn_id": user.get("barn_id") or DEFAULT_BARN_ID, "archived_at": {"$exists": False}}), {"_id": 0}).sort("id", 1).to_list(10001)
         if len(rows)>10000:raise HTTPException(409,'The current record review exceeds its safe bound.')
         return rows
 

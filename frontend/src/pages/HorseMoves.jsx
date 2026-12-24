@@ -18,6 +18,10 @@ const STATUS = {
   completed: "Completed", declined: "Declined", cancelled: "Cancelled",
 };
 const TONE = { completed: "success", declined: "neutral", cancelled: "neutral" };
+// The clinical archive (the lead on #1672, 8028475205 and 8033271976): the old barn's removal archives the horse's health
+// records for at least seven years, out of its sight, keeps a visit another horse still needs here, and deletes the rest.
+export const retainedRemovalConfirm = (horse) => `Remove what you kept about ${horse}? Its vet, farrier, injury, medication and wellness records are kept for at least seven years, and your barn won't see them. A vet or farrier visit shared with another horse whose records you still keep stays, for that horse. Its daily checks, alerts and feed tasks are deleted. This can't be undone.`;
+
 export const OWNER_OUTCOME = {
   moved_with_horse: "The owner's account moved to the new barn with the horse. They are no longer a member of the old barn, which can invite them again.",
   stays_other_horses: "The owner has another horse still at the old barn, so their account stays there and they have been added to the new barn as well. They switch between the two with the \"Working in\" menu at the bottom of the side menu.",
@@ -36,7 +40,7 @@ function MoveRow({ move, onSaved, minor }) {
   const editor=useCareEditor({name:"horse_move_action",subjectId:move.id,form,setForm,emptyForm:EMPTY_DECISION,label:"Horse move decision",onSuccess:onSaved});
   const onAct=async(row,verb)=>{
     if(verb==="decline"){setForm({...form,verb});return;}
-    if(["approve","delete-my-training","delete-retained"].includes(verb)&&!window.confirm(verb.startsWith("delete") ? `Permanently remove only the eligible records for ${row.horse_name}? This cannot be undone.` : `Confirm this current move decision for ${row.horse_name}?`))return;
+    if(["approve","delete-my-training","delete-retained"].includes(verb)&&!window.confirm(verb === "delete-retained" ? retainedRemovalConfirm(row.horse_name) : verb.startsWith("delete") ? `Permanently remove only the eligible records for ${row.horse_name}? This cannot be undone.` : `Confirm this current move decision for ${row.horse_name}?`))return;
     await editor.execute(verb,{...(["approve","delete-my-training","delete-retained"].includes(verb)?{confirmed:true}:{})});
   };
   const where = move.kind === "facility"
@@ -61,7 +65,7 @@ function MoveRow({ move, onSaved, minor }) {
           )}
           {move.can_cancel && !minor && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "cancel")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`horse-move-cancel-${move.id}`}>Cancel</button>}
           {move.can_delete_own_training && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-my-training")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`horse-move-delete-training-${move.id}`}>Delete my training records</button>}
-          {move.can_delete_retained && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-retained")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`horse-move-delete-${move.id}`}>Delete the records we kept</button>}
+          {move.can_delete_retained && <button type="button" disabled={editor.disabled} onClick={() => onAct(move, "delete-retained")} className="btn-secondary !py-1.5 !px-3 text-sm" data-testid={`horse-move-delete-${move.id}`}>Remove the Records We Kept</button>}
         </div>
       </div>
       {move.status === "completed" && move.kind === "facility" && move.owner_account_outcome && (
@@ -69,7 +73,7 @@ function MoveRow({ move, onSaved, minor }) {
           {OWNER_OUTCOME[move.owner_account_outcome]}
         </div>
       )}
-      {move.retained_deleted_at && <div className="text-sm text-equine-inkMuted mt-1">The old barn deleted its kept records on {fmtDate(move.retained_deleted_at)}.</div>}
+      {move.retained_deleted_at && <div className="text-sm text-equine-inkMuted mt-1" data-testid={`horse-move-retained-${move.id}`}>The old barn removed what it kept on {fmtDate(move.retained_deleted_at)}. Its health records are kept for at least seven years, out of the barn's sight.</div>}
       {/* The lead on #1672 (8023155691): one neutral sentence when a legal hold kept records back, never the hold. */}
       {!move.retained_deleted_at && move.retained_kept_back > 0 && <div className="text-sm text-equine-inkMuted mt-1" data-testid={`horse-move-kept-back-${move.id}`}>Some records must be kept for now and were not deleted.</div>}
     </div>

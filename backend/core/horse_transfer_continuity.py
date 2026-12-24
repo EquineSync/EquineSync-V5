@@ -41,6 +41,7 @@ from pymongo.write_concern import WriteConcern
 
 from core import barn_scope, emergency_vet_record
 from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of, stands_for_owner
+from core.retained_archive import not_archived
 
 log = logging.getLogger(__name__)
 
@@ -92,7 +93,7 @@ async def critical_items(db, horse: Dict[str, Any], session=None) -> List[Dict[s
     hid, barn = horse["id"], horse.get("barn_id")
     today = _today()
     items: List[Dict[str, Any]] = []
-    meds = await db.medications.find({"horse_id": hid, "barn_id": barn},
+    meds = await db.medications.find(not_archived({"horse_id": hid, "barn_id": barn}),
                                      {"_id": 0, "id": 1, "name": 1, "dosage": 1, "end_date": 1},
                                      session=session).to_list(200)
     for med in meds:
@@ -101,7 +102,8 @@ async def critical_items(db, horse: Dict[str, Any], session=None) -> List[Dict[s
             label = " ".join(str(v) for v in (med.get("name"), med.get("dosage")) if v) or "Medication"
             items.append({"id": f"medication:{med['id']}", "kind": "medication", "label": label})
     from core.clinical_corrections import NOT_MARKED   # FF-06-R008-A: an injury marked as never real isn't care to keep
-    injuries = await db.injuries.find({"horse_id": hid, "barn_id": barn, "status": {"$ne": "resolved"}, **NOT_MARKED},
+    injuries = await db.injuries.find(not_archived({"horse_id": hid, "barn_id": barn, "status": {"$ne": "resolved"},
+                                                    **NOT_MARKED}),
                                       {"_id": 0, "id": 1, "title": 1}, session=session).to_list(100)
     items += [{"id": f"injury:{row['id']}", "kind": "injury", "label": row.get("title") or "Open injury"}
               for row in injuries if row.get("id")]

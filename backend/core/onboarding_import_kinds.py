@@ -43,6 +43,7 @@ from core.minor_safety import (
 from core.tenancy import barn_filter, resolve_barn_id
 from core.authorship import author_snapshot
 from core.inventory_stock import confirmed_quantity
+from core.retained_archive import not_archived
 
 # Shared with routes/care.py so an imported dosage passes the same rule as a
 # typed one.
@@ -550,7 +551,7 @@ def _build_inventory(row: Dict[str, str], ctx: ImportContext) -> RowResult:
 async def _medications_context(db, user, rows, settings) -> ImportContext:
     ctx = ImportContext(user=user, barn_id=resolve_barn_id(user), settings=settings)
     ctx.lookups["horses"] = await _horses_by_name(db, user)
-    existing = await _rows(db.medications.find(barn_filter(user), {"_id": 0, "horse_id": 1, "name": 1}))
+    existing = await _rows(db.medications.find(not_archived(barn_filter(user)), {"_id": 0, "horse_id": 1, "name": 1}))
     ctx.existing = {_key(m.get("horse_id") or "", m.get("name") or "") for m in existing}
     # FF-06-R008 and 14d: the person running the import entered each row, as they are now.
     ctx.lookups["author"] = await author_snapshot(db, user, barn_id=ctx.barn_id)

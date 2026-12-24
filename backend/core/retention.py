@@ -59,7 +59,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from core import audit, corrections
+from core import audit, corrections, retained_archive
 
 RETENTION_POLICY_VERSION = "FD-2026-09-09-20"
 
@@ -197,6 +197,11 @@ DOSE_RECORD_QUERY: Dict[str, Any] = {"$or": [
 ]}
 CLINICAL_RECORD_COLLECTIONS: Dict[str, Tuple[str, Dict[str, Any]]] = {
     "medication_administration_logs": ("archived_at", DOSE_RECORD_QUERY),
+    # What the old barn kept about a horse that left, archived when its management removed it (core/retained_archive;
+    # the product answer of 24 Dec 2026, 09:38Z; the lead on #1672, 8028475205): seven years from the removal, a hold
+    # keeping a row longer. The 30-day pass leaves these rows out (farrier_history is in it too).
+    **{name: (retained_archive.ARCHIVED_AT, {retained_archive.ARCHIVED_AT: {"$type": "string"}})
+       for name in retained_archive.COLLECTIONS},
 }
 
 # Safeguarding evidence: never purged by this job and never deleted by any

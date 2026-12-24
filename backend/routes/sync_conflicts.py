@@ -24,6 +24,7 @@ from core import audit
 from core.field_reliability import SYNC_CONFLICTS, SYNC_CONFLICT_DECISIONS, now_iso
 from core.horse_scope import fenced_horse_ids
 from core.tenancy import barn_filter, resolve_barn_id
+from core.retained_archive import not_archived
 
 _LIST_ROLES = {"admin", "barn_manager", "barn_owner", "groom", "working_student", "trainer", "staff", "vet"}
 
@@ -86,7 +87,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         the medication to the kept horse. Read once per resolve, so the hold checks the horse the dose is written on
         (CodeRabbit on #1509)."""
         inc = conflict.get("incoming") or {}
-        med = await db.medications.find_one({"id": inc.get("medication_id"), "barn_id": conflict["barn_id"]},
+        med = await db.medications.find_one(not_archived({"id": inc.get("medication_id"),
+                                                          "barn_id": conflict["barn_id"]}),
                                             {"_id": 0, "horse_id": 1})
         return (med or {}).get("horse_id") or None
 

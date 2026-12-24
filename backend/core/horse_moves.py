@@ -41,6 +41,7 @@ from core import authorship
 from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, MEMBERSHIP_STATUS_ENDED, SOURCE_USERS_MIRROR,
                                       backfill_account_memberships_from_users, upsert_invite_membership)
 from core.leasee_grants import may_write_as_owner, owner_guardians, refuse_a_minor
+from core.retained_archive import not_archived
 
 logger = logging.getLogger(__name__)
 # Home roles whose account follows its last horse to the new barn.
@@ -424,8 +425,9 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
         # copy names only this horse, so what was typed or paid for the whole visit stays behind (shared_visit_records).
         visit = name in svr.NOTE_FIELDS
         here = {"horse_id": horse_id, "barn_id": source}
-        rows = await db[name].find({**(svr.listing_every_horse(here) if visit else here),
-                                    **(clinical_corrections.NOT_ON_THE_WRONG_HORSE if corrected else {})},
+        # What the old barn archived when it removed what it kept never travels (core/retained_archive).
+        rows = await db[name].find(not_archived({**(svr.listing_every_horse(here) if visit else here),
+                                                 **(clinical_corrections.NOT_ON_THE_WRONG_HORSE if corrected else {})}),
                                    {"_id": 0}).to_list(5000)
         copied = 0
         for old in rows:
@@ -436,7 +438,9 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
             there = {"horse_id": horse_id, "barn_id": destination,
                      "$or": [{"id": origin}, {"carried_origin_id": origin}]}
             # A visit the barn already lists under this horse (it is on the original there) is not brought again.
-            if origin and await db[name].find_one(svr.listing_every_horse(there) if visit else there,
+            # An archived original there doesn't count: a horse back at a barn that removed what it kept of it gets
+            # its history again, in sight.
+            if origin and await db[name].find_one(not_archived(svr.listing_every_horse(there) if visit else there),
                                                   {"_id": 0, "id": 1}):
                 continue
             def copy_of(row: Dict[str, Any], *, name=name, fields=fields, corrected=corrected, origin=origin,
@@ -772,34 +776,97 @@ async def _notify_left_barn(db, user_id: str, row: Dict[str, Any], source: str, 
 HOLDS_PHASE = "horse_move_retained"
 
 
+# What the removal deletes; the clinical side (core/retained_archive.COLLECTIONS) is archived instead.
+_CLINICAL_RETAINED = ("medications", "vet_records", "farrier_history", "injuries", "wellness")
+DELETED_COLLECTIONS = tuple(name for name in RETAINED_COLLECTIONS if name not in _CLINICAL_RETAINED)
+
+
+def _removal_ran(move: Dict[str, Any]) -> bool:
+    """The old barn has run its removal for this move: finished, or held open by a hold (#2238)."""
+    return bool(move.get("retained_deleted_at") or move.get("retained_partly_deleted_at"))
+
+
+async def _needed_by_another_horse(db, record: Dict[str, Any], horse_id: str, source: str) -> bool:
+    """A vet or farrier visit shared with another horse stays where it is while that horse needs it at this barn (the
+    lead on #1672, 8029691823 and 8033271976): it's still here, or a stay of it here hasn't had its removal run. Only
+    when every completed move of it away from here has had its removal run is the visit no longer needed for it. The
+    confirmation names one horse, so it never hides another's visit early. Anything that isn't a horse id, and a horse
+    that never moved away from here (sold, or deleted), counts as another horse that needs it: the safe side."""
+    from core import shared_visit_records as svr
+    for other in svr.named_horses(record):
+        if other == horse_id:
+            continue
+        if not isinstance(other, str) or not other:
+            return True
+        horse = await db.horses.find_one({"id": other}, {"_id": 0, "barn_id": 1})
+        if horse is not None and horse.get("barn_id") == source:
+            return True
+        moves = await db[COLLECTION].find(
+            {"kind": KIND_FACILITY, "status": "completed", "horse_id": other, "source_barn_id": source},
+            {"_id": 0, "retained_deleted_at": 1, "retained_partly_deleted_at": 1}).to_list(None)
+        if not moves or not all(_removal_ran(move) for move in moves):
+            return True
+    return False
+
+
 async def delete_retained(db, user, move_id: str, *, report: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The old barn's management removes what it kept about a horse that has
     left. The new barn's copies are separate rows and are not touched.
 
-    A legal hold wins over it (the lead on #1672, 8023155691, 24 Dec 2026):
-    - the active holds are read once, at the start;
-    - each collection loses only the rows no hold covers (core/retention.hold_clauses), the medication logs
-      included, and an order kept back keeps its logs;
-    - only the correction records of the logs that go are forgotten, and none a hold names
-      (retention.correction_record_holds).
+    The clinical side is archived, not deleted (the product answer of 24 Dec 2026, 09:38Z; the lead on #1672,
+    8028475205 and 8033271976): the orders, their medication logs (with the logs' correction records), vet and
+    farrier records, injuries and wellness checks are stamped (core/retained_archive) and hidden from every read at
+    once, held or not, and kept for at least seven years from the removal (core/retention CLINICAL_RECORD_COLLECTIONS).
+    A vet or farrier visit another horse still needs here stays as it is (_needed_by_another_horse), counted as kept for
+    another horse, and is archived when that horse's removal runs.
 
-    The barn sees the removed counts and one total kept back (``retained_kept_back``), never that a hold exists.
-    Which hold kept how many goes to ``report``, for the audit row alone, as the retention job reports it (its hold
-    trace, behind COMMS_FEATURES=retention_hold_trace). While anything is kept back the removal stays open: a later
-    run removes what's no longer held, and the counts add up, each row once."""
+    The daily checks, ledger alerts and feed tasks are deleted, and a legal hold wins over that (the lead, 8023155691):
+    - the active holds are read once, at the start;
+    - each of these collections loses only the rows no hold covers (core/retention.hold_clauses).
+
+    The barn sees the counts per collection, archived and deleted, and one total kept back (``retained_kept_back``),
+    never that a hold exists. Which hold kept how many goes to ``report``, for the audit row alone, as the retention
+    job reports it (its hold trace, behind COMMS_FEATURES=retention_hold_trace). While anything is kept back the
+    removal stays open: a later run takes what's no longer held, and the counts add up, each row once. Under the
+    editor every step's rows are counted against its bound before anything changes."""
     row = await _load(db, user, move_id)
     if not view(user, row)["can_delete_retained"]:
         raise HTTPException(403, "Only the management of the barn the horse left can delete what it kept")
     from core import medication_orders, retention
+    from core import retained_archive as ra
+    from core import shared_visit_records as svr
     holds = await retention.all_active_legal_holds(db)
     # FF-10-R010: an order a person's request made keeps its record, so a retry of that save is never made twice. Only
-    # the orders whose records were kept are deleted below: one saved meanwhile stays (CodeRabbit on #2056).
+    # the orders whose records were kept are archived below: one saved meanwhile stays (CodeRabbit on #2056).
     kept = await medication_orders.keep_request_records(db, row["horse_id"], row["source_barn_id"])
     await te.claim_move(db, row)
     source, horse_id = row["source_barn_id"], row["horse_id"]
-    deleted: Dict[str, int] = {}
     held: Dict[str, int] = {}
     trace: Optional[Dict[Any, Any]] = {} if holds and retention.hold_trace_enabled() else None
+
+    # The clinical side: what to archive in each collection, as a query, chosen before anything is written.
+    here = {"horse_id": horse_id, "barn_id": source}
+    to_archive: Dict[str, Optional[Dict[str, Any]]] = {}
+    orders_query = {"$and": [medication_orders.deletable_orders(horse_id, source, kept), ra.NOT_ARCHIVED]}
+    orders = await db.medications.find(not_archived(orders_query), {"_id": 0, "id": 1}).to_list(None)
+    to_archive["medications"] = orders_query if orders else None
+    med_ids = sorted({m["id"] for m in orders if m.get("id")})
+    to_archive["medication_logs"] = {"barn_id": source, "medication_id": {"$in": med_ids}, **ra.NOT_ARCHIVED} \
+        if med_ids else None
+    kept_for_other: Dict[str, int] = {}
+    for name in ("vet_records", "farrier_history", "injuries", "wellness"):
+        visit = name in svr.NOTE_FIELDS
+        query = {**(svr.listing_every_horse(here) if visit else here), **ra.NOT_ARCHIVED}
+        found = await db[name].find(query, {"_id": 1, "id": 1, "horse_id": 1, "horse_ids": 1}).to_list(None)
+        needed = [record for record in found
+                  if visit and await _needed_by_another_horse(db, record, horse_id, source)]
+        if needed:
+            kept_for_other[name] = len(needed)
+            # Each by its _id, or its id where a store has none: one with neither leaves out every row without an id,
+            # which keeps too much, never too little.
+            query = {"$and": [query, {"$nor": [{"_id": r["_id"]} if "_id" in r else {"id": r.get("id")}
+                                               for r in needed]}]}
+        to_archive[name] = query if len(found) > len(needed) else None
 
     async def unheld(name: str, query: Dict[str, Any]) -> Dict[str, Any]:
         """``query`` less the rows a hold covers, which are counted (and traced) as kept back. With no hold, ``query``."""
@@ -812,49 +879,60 @@ async def delete_retained(db, user, move_id: str, *, report: Optional[Dict[str, 
                     await retention._count_by_hold(db, name, query, holds, trace, HOLDS_PHASE, n)
         return open_query
 
-    orders = medication_orders.deletable_orders(horse_id, source, kept)
-    open_orders = await unheld("medications", orders)
-    meds = await db.medications.find(open_orders, {"_id": 0, "id": 1}).to_list(5000)   # an order kept back keeps its logs too
-    med_ids = [m["id"] for m in meds if m.get("id")]
-    if held.get("medications"):
-        # The logs of a held order stay with it, so they are kept back too.
-        held_orders = [m["id"] for m in await db.medications.find(
-            {"$and": [orders, {"id": {"$nin": med_ids}}]}, {"_id": 0, "id": 1}).to_list(5000) if m.get("id")]
-        n = await db.medication_logs.count_documents({"barn_id": source, "medication_id": {"$in": held_orders}})
-        if n:
-            held["medication_logs"] = held.get("medication_logs", 0) + n
-    if med_ids:
-        logs = await unheld("medication_logs", {"barn_id": source, "medication_id": {"$in": med_ids}})
-        # FF-43-R004 (the owner, 20 Dec, #1672): a correction record goes when the record it corrects goes. The logs'
-        # records go first, so if that fails the logs stay for the next try, and exactly those logs go after them: one
-        # added meanwhile stays, with its records. A log without an id can have none.
-        from core import corrections
-        ids = [log["id"] for log in await db.medication_logs.find(logs, {"_id": 0, "id": 1}).to_list(None)
-               if log.get("id")]
-        exact = {"$and": [logs, {"$or": [{"id": {"$in": ids}}, {"id": None}]}]}
-        if te.CURRENT.get() and await db.medication_logs.count_documents(exact) > te.REMOVAL_LIMIT:
-            # The editor's removal would refuse these (te.delete_many counts the same query, logs without an id
-            # included): refused before any record goes. Held logs aren't counted: they don't go.
+    # The rest: what's deleted, less what a hold keeps.
+    to_delete = {name: await unheld(name, dict(here)) for name in DELETED_COLLECTIONS}
+    bound: Dict[str, List[Dict[str, Any]]] = {}
+    if te.CURRENT.get():
+        # The editor's bound, counted as te.delete_many counts it, before anything changes: every step's rows. The
+        # rows archived are exactly the rows read here, as te.delete_many binds its own.
+        over = []
+        for name, query in to_archive.items():
+            if query is not None:
+                bound[name] = await db[name].find(query).to_list(te.REMOVAL_LIMIT + 1)
+                if len(bound[name]) > te.REMOVAL_LIMIT:
+                    over.append(name)
+        for name, query in to_delete.items():
+            if len(await db[name].find(query).to_list(te.REMOVAL_LIMIT + 1)) > te.REMOVAL_LIMIT:
+                over.append(name)
+        if over:
             raise HTTPException(409, "This removal requires a bounded review.")
-        forgotten = await corrections.forget(db, "medication_logs", ids, keep=retention.correction_record_holds(holds))
-        result = await te.delete_many(db, "medication_logs", exact)
-        deleted["medication_logs"] = getattr(result, "deleted_count", 0)
-        if forgotten:
-            deleted["correction_records"] = forgotten
-    for name in RETAINED_COLLECTIONS:
-        query = open_orders if name == "medications" else await unheld(name, {"horse_id": horse_id, "barn_id": source})
+
+    now = _now()
+    archived: Dict[str, int] = {}
+    stamp = {"$set": {ra.ARCHIVED_AT: now, ra.ARCHIVED_BY_MOVE: row["id"]}}
+    for name, query in to_archive.items():
+        if query is None:
+            continue
+        if name in bound:
+            rows = bound[name]
+            if not rows:
+                continue
+            result = await db[name].update_many(
+                {"$and": [query, {"$expr": {"$in": ["$$ROOT", {"$literal": rows}]}}]}, stamp)
+            if result.modified_count != len(rows):
+                raise HTTPException(409, "A retained record changed. Check the held action.")
+        else:
+            result = await db[name].update_many(query, stamp)
+        archived[name] = result.modified_count
+    deleted: Dict[str, int] = {}
+    for name, query in to_delete.items():
         result = await te.delete_many(db, name, query)
         deleted[name] = getattr(result, "deleted_count", 0)
+
     kept_back = sum(held.values())
     counts = dict(row.get("retained_deleted_counts") or {})
     for name, n in deleted.items():
         counts[name] = counts.get(name, 0) + n
+    archived_counts = dict(row.get("retained_archived_counts") or {})
+    for name, n in archived.items():
+        archived_counts[name] = archived_counts.get(name, 0) + n
     fields: Dict[str, Any] = {"retained_deleted_by_user_id": user.get("id"), "retained_deleted_counts": counts,
-                              "retained_kept_back": kept_back}
+                              "retained_archived_counts": archived_counts,
+                              "retained_kept_for_other_horse": kept_for_other, "retained_kept_back": kept_back}
     if kept_back:
-        fields["retained_partly_deleted_at"] = _now()     # still open, so it can be finished once the hold lifts
+        fields["retained_partly_deleted_at"] = now        # still open, so it can be finished once the hold lifts
     else:
-        fields["retained_deleted_at"] = _now()
+        fields["retained_deleted_at"] = now
     saved = await _save(db, row, user, "retained_partly_deleted" if kept_back else "retained_deleted", fields)
     if report is not None:
         report.update({"retained_kept_back": kept_back, "kept_back_counts": dict(held)})

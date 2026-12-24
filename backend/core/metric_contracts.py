@@ -23,6 +23,7 @@ Enforced rules, not conventions:
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, Optional, Tuple
+from core.retained_archive import not_archived
 
 # FF-37-R012: horse and operational domains.
 HORSE_OPERATIONAL_DOMAINS = frozenset({
@@ -203,7 +204,8 @@ async def _names(db, collection: str, field: str, ids: list, scope: Optional[Dic
     it can't be named rather than shown an id."""
     if not ids:
         return {}
-    rows = await db[collection].find({"id": {"$in": ids}, **(scope or {})}, {"_id": 0, "id": 1, field: 1}).to_list(len(ids))
+    rows = await db[collection].find(not_archived({"id": {"$in": ids}, **(scope or {})}),
+                                     {"_id": 0, "id": 1, field: 1}).to_list(len(ids))
     return {row["id"]: row.get(field) or "" for row in rows}
 
 
