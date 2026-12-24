@@ -233,8 +233,10 @@ def test_a_refused_shared_dose_waits_for_the_release_then_says_there_is_a_note(m
 @pytest.mark.parametrize("outcome, extra", [("refused", {}), ("skipped", {}),
                                             ("partial", {"event_type": "task.partial_recorded"}),
                                             ("done", {"corrected": True})])
-def test_a_shared_dose_shows_its_medicine_whatever_the_outcome(doses_on, outcome, extra):
-    """The medicine stands on every row of the given list, not only a given dose (M1); the note is still held."""
+def test_a_shared_dose_shows_its_medicine_whatever_the_outcome(monkeypatch, doses_on, outcome, extra):
+    """The medicine stands on every row of the given list, not only a given dose (M1). The note is still held, with
+    the notes release on, so it is the shared task that holds it."""
+    monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", "2026-11-01T00:00:00+00:00")
     db = dose_world()
     _shared_dose(db, "c1", outcome=outcome, notes=NOTE, **extra)
     row = _items(db, OWNER)["c1"]
