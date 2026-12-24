@@ -608,11 +608,11 @@ test("a decision that needs step-up says so, keeps what was typed, and reads not
 });
 
 test.each([
-  [{ status: 409, data: { detail: "Only a held review is decided." } }, "Only a held review is decided. The queue was read again."],
-  [{ status: 409, data: { detail: "This review was left before a review needed a completed visit or a paid invoice, so it can't be published." } },
+  ["decided", { status: 409, data: { detail: "Only a held review is decided." } }, "Only a held review is decided. The queue was read again."],
+  ["unchecked", { status: 409, data: { detail: "This review was left before a review needed a completed visit or a paid invoice, so it can't be published." } },
     "This review was left before a review needed a completed visit or a paid invoice, so it can't be published. The queue was read again."],
-  [{ status: 404, data: { detail: "Review not found." } }, "Review not found. The queue was read again."],
-])("a decision on a review that changed reads the queue again and says so (%#)", async (response, words) => {
+  ["gone", { status: 404, data: { detail: "Review not found." } }, "Review not found. The queue was read again."],
+])("%s: a decision on a review that changed reads the queue again and says so", async (_label, response, words) => {
   withHeld();
   api.post.mockRejectedValue({ response });
   show();
