@@ -53,6 +53,7 @@ def _paywall_off(monkeypatch):
 
 
 def _push(client, session, token, platform):
+    token = f"{token}-{'0' * 64}"   # a registration token is at least 64 characters (core/fcm_push.valid_fcm_token)
     r = client.post("/api/notifications/push-token", headers=_bearer(session), json={
         "provider": "fcm", "push_token": token, "platform": platform, "device_id": token, "enabled": True})
     assert r.status_code == 200, r.text
