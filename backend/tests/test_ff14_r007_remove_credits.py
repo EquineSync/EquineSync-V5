@@ -13,6 +13,8 @@ from uuid import uuid4
 
 import pytest
 
+from core import package_credit_history as history
+
 from test_ff14_r002_allowance_counting import ON as COUNTING_ON, ctx, ok, refused  # noqa: F401
 
 ON = COUNTING_ON + ",packages"
@@ -54,10 +56,20 @@ def test_the_trainer_removes_credits_and_the_buyer_reads_the_reason(on):
     family = family_row(on, purchase)
     # The buyer reads the removal, never the raw record with the trainer's id and the request id.
     assert family["credit_removals"] == shown and "credit_corrections" not in family
+    # A removed credit was taken out, so neither list counts it as used before uses were listed.
+    assert (family["credit_uses"], family.get("unlisted_credits")) == ([], None)
     trainer_row = next(r for r in ok(on.call("GET", "/trainer/package-purchases")) if r["id"] == purchase)
     assert trainer_row["credit_removals"] == shown
+    assert (trainer_row["credit_uses"], trainer_row.get("unlisted_credits")) == ([], None)
     [audit] = list(on.db.audit_log.find({"action": "trainer_package.credits_removed", "resource_id": purchase}))
     assert audit["metadata"]["remaining_after"] == 2
+
+
+@pytest.mark.parametrize("left, uses, unlisted", [(5, 2, 0), (4, 2, 1)], ids=["all_listed", "one_spent_before_listing"])
+def test_removed_credits_are_taken_out_and_never_counted_as_used(left, uses, unlisted):
+    # Ten credits, three removed by the trainer, two uses listed. Only one spent before uses were listed is unlisted.
+    row = {"status": "active", "lesson_credits_total": 10, "lesson_credits_remaining": left, "removed_credits": 3}
+    assert history.unlisted_credits(row, [{"returned": False}] * uses) == unlisted
 
 
 def test_the_same_request_twice_removes_once_and_another_change_under_it_is_refused(on):
