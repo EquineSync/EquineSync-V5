@@ -4,13 +4,15 @@ with its source. The source opens only for the person who pays for it, and the l
 Uses the allowance counting tests' app, logins and records (test_ff14_r002_allowance_counting)."""
 from __future__ import annotations
 
+import asyncio
+import os
 import secrets
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import bcrypt
 
-from test_ff14_r002_allowance_counting import ON, ctx, ok  # noqa: F401  (ctx is that file's fixture)
+from test_ff14_r002_allowance_counting import ON, _book_group_lessons, ctx, ok  # noqa: F401  (ctx is that file's fixture)
 
 AGREEMENT_USE = {"kind", "returned", "quarters", "version", "lesson"}
 CREDIT_USE = {"kind", "returned", "returned_to", "credits", "lesson"}
@@ -185,7 +187,16 @@ def test_uses_for_a_rider_the_reader_does_not_follow_are_only_added_up(ctx, monk
     ok(c.call("POST", f"/lessons/{theirs[1]}/reopen", {"reason": "Marked on the wrong lesson"}))
     assert {u["rider_id"] for u in c.uses(state="used")} == {c.rider, other}  # both riders' lessons count here
 
+    from core import own_lessons
+    named, real = [], own_lessons._lesson_names
+
+    async def recording(*args):
+        found = await real(*args)
+        named.extend(found)
+        return found
+    monkeypatch.setattr(own_lessons, "_lesson_names", recording)
     response = c.call("GET", "/my-lessons", role="rider")
+    assert mine in named and not set(theirs) & set(named)  # their lessons' times and trainers are never even read
     row = allowance(c, "contract_allowance")
     assert row["current_period"]["used_quarters"] == 8
     assert [(u["lesson"]["id"], u["quarters"], u["returned"]) for u in row["uses"]] == [(mine, 4, False)]
@@ -195,3 +206,94 @@ def test_uses_for_a_rider_the_reader_does_not_follow_are_only_added_up(ctx, monk
     starts = [c.stored(lesson)["start_time"] for lesson in theirs]
     for hidden in (*theirs, other, "Synthetic other rider", c.key + "-someone-else", *starts, "T13:00", "T14:00"):
         assert hidden not in response.text
+
+
+def test_another_rider_record_the_reader_follows_is_their_own_never_another_riders(ctx, monkeypatch):
+    """One student profile can have two rider records, and this reader follows both: a use under either is theirs."""
+    c = ctx
+    on_day(monkeypatch, datetime(2026, 3, 4, 18, tzinfo=timezone.utc))
+    student, second = c.key + "-student", c.key + "-second-record"
+    c.db.student_profiles.insert_one({"id": student, "barn_id": c.barn, "full_name": "Synthetic adult student",
+                                      "minor_status": "adult", "status": "active"})
+    c.db.riders.update_one({"id": c.rider}, {"$set": {"student_profile_id": student}})
+    c.db.riders.insert_one({"id": second, "barn_id": c.barn, "full_name": "Synthetic adult", "minor_status": "adult",
+                            "age": 30, "account_user_id": c.payer, "trainer_id": c.trainer, "status": "active",
+                            "student_profile_id": student})
+    c.agreement(count=3, period="weekly", beneficiary={"kind": "student", "id": student})
+    lessons = [c.lesson("2026-03-02T10:00:00-06:00"), c.lesson("2026-03-03T10:00:00-06:00", rider_id=second)]
+    for lesson in lessons:
+        ok(c.complete(lesson))
+    row = allowance(c, "contract_allowance")
+    assert [(u["lesson"]["id"], u["quarters"]) for u in row["uses"]] == [(lessons[0], 4), (lessons[1], 4)]
+    assert "other_riders_quarters" not in row
+
+
+def test_credits_spent_before_uses_were_listed_are_one_line_so_the_list_still_adds_up(ctx, monkeypatch):
+    """A purchase older than the per-lesson record (each credit's lesson is recorded from 14 Oct 2026) spent credits
+    with no use listed. The list shows the uses it has, and the rest as one number."""
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",packages")
+    older = c.package(credits=10)
+    c.db.trainer_package_purchases.update_one({"id": older}, {"$set": {"lesson_credits_remaining": 7}})
+    row = allowance(c, "package_credits", "package:" + older)
+    assert (row["remaining"], row["uses"], row["unlisted_credits"]) == (7, [], 3)
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    ok(c.complete(lesson))  # one more, recorded with its lesson
+    row = allowance(c, "package_credits", "package:" + older)
+    assert ([u["lesson"]["id"] for u in row["uses"]], row["unlisted_credits"]) == ([lesson], 3)
+    assert sum(u["credits"] for u in row["uses"] if not u["returned"]) + row["unlisted_credits"] == row["total"] - row["remaining"]
+    current = c.package(credits=4)
+    assert "unlisted_credits" not in allowance(c, "package_credits", "package:" + current)
+
+
+def test_a_package_list_with_more_uses_than_credits_spent_is_not_shown(monkeypatch):
+    from core import own_lessons
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",packages")
+    row = {"id": "p", "rider_id": "r", "lesson_credits_total": 4, "lesson_credits_remaining": 4, "package_name": "Four",
+           "lesson_credit_events": [{"lesson_id": "l", "completed_at": "2026-03-02T17:00:00+00:00", "restored": False}]}
+    assert own_lessons._package_uses({"id": "u"}, row)["uses"] is None  # the screen says the list couldn't be loaded
+
+
+def test_a_credit_forfeited_after_the_credits_expired_is_listed_as_forfeited(ctx, monkeypatch):
+    """The same lesson reopened after its package's credits expired: the credit follows the expiry terms."""
+    from core import trainer_package_expiry as package_expiry
+    from motor.motor_asyncio import AsyncIOMotorClient
+    c = ctx
+    monkeypatch.setenv("TRAINING_FEATURES", ON + ",packages,credit_expiry")
+    purchase = c.package(credits=2)
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    ok(c.complete(lesson))
+    c.db.trainer_package_purchases.update_one({"id": purchase}, {"$set": {
+        "credit_expires_at": (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
+        "credit_expiry": {"expires": True, "expires_after_days": 30, "at_expiry": "forfeit", "refund_form": None,
+                          "terms_version": 1}}})
+
+    async def expire():
+        client = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await package_expiry.apply_expiry(client[c.db.name], purchase)
+        finally:
+            client.close()
+    assert asyncio.run(expire())["outcome"] == "forfeited"
+    ok(c.call("POST", f"/lessons/{lesson}/reopen", {"reason": "Marked on the wrong lesson"}))
+    row = allowance(c, "package_credits", "package:" + purchase)
+    assert [(u["lesson"]["id"], u["returned"], u["returned_to"]) for u in row["uses"]] == [(lesson, True, "forfeited")]
+    assert "unlisted_credits" not in row  # forfeited credits are neither used nor unlisted
+
+
+def test_a_group_lesson_switched_off_during_the_read_is_not_called_one_in_its_uses(ctx, monkeypatch):
+    from core import own_lessons
+    c = ctx
+    on_day(monkeypatch, datetime(2026, 3, 4, 18, tzinfo=timezone.utc))
+    _, lessons = _book_group_lessons(c, monkeypatch, 2)
+    ok(c.complete(lessons[0]))
+    assert allowance(c, "contract_allowance")["uses"][0]["lesson"]["group"] is True
+    real = own_lessons._name_used_lessons
+
+    async def then_switch_off(*args):
+        await real(*args)
+        monkeypatch.setenv("TRAINING_FEATURES", ON)  # group lessons switched off while the read is under way
+    monkeypatch.setattr(own_lessons, "_name_used_lessons", then_switch_off)
+    view = workspace(c)
+    [use] = next(r for r in view["allowances"] if r["kind"] == "contract_allowance")["uses"]
+    assert "group" not in use["lesson"] and all("group" not in lesson for lesson in view["lessons"])

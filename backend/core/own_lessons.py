@@ -207,7 +207,7 @@ async def workspace(db, user):
     # data. This is a read fence, not a transaction or mutation authorization.
     allowed = {r['id'] for r in await visible_riders(db, user)}
     allowances = [r for r in allowances if r['rider_id'] in allowed]
-    await _name_used_lessons(db, user, allowances)
+    await _name_used_lessons(db, user, allowances, allowed)
     return {'riders': [{'id': r['id'], 'name': r.get('full_name') or 'Rider'} for r in riders if r['id'] in allowed],
         'lessons': [r for r in lesson_rows if r['rider_id'] in allowed],
         'allowances': allowances}
@@ -215,11 +215,12 @@ async def workspace(db, user):
 
 # FF-14-R010 (a): each use of a credit or an allowance, named by its lesson. A use carries only what it was, its units,
 # and whether it was given back. The lesson is named by its start and trainer, and only when it is the allowance's
-# own rider's lesson. A source opens only for the person who pays for it: the purchase's buyer or the agreement's
-# payer. Anyone else, such as a guardian or a rider who doesn't pay, reads the source's name and nothing that opens
-# a payer's purchase or invoice. One allowance can count lessons of more than one rider (a student agreement matches
-# every rider record with that student profile): a use for a rider this reader doesn't follow is never listed. Those
-# uses are only added up, in other_riders_quarters (or other_riders_credits), so the list still adds up to the count.
+# lesson of a rider this reader follows. A source opens only for the person who pays for it: the purchase's buyer or
+# the agreement's payer. Anyone else, such as a guardian or a rider who doesn't pay, reads the source's name and
+# nothing that opens a payer's purchase or invoice. One allowance can count lessons of more than one rider (a student
+# agreement matches every rider record with that student profile): a use for a rider this reader doesn't follow is
+# never listed, and its lesson's time and trainer are never read. Those uses are only added up, in
+# other_riders_quarters (or other_riders_credits), so the list still adds up to the count.
 def _package_uses(user, row) -> Dict[str, Any]:
     from core import package_credit_history as history
     if not history.on():
@@ -230,7 +231,14 @@ def _package_uses(user, row) -> Dict[str, Any]:
              'returned_to': history._returned_to(row, e)} for e in history._entries(row)]
     uses.sort(key=lambda use: str(use['at'] or ''))
     can_open = bool(user.get('id')) and row.get('purchased_by_user_id') == user.get('id')
-    return {'uses': [{k: v for k, v in use.items() if k != 'at'} for use in uses],
+    # The credits spent: neither left, refunded, taken out at expiry nor removed by the trainer. A purchase older than
+    # the per-lesson record spent some with no use listed; those are one number, so the list still adds up.
+    counts = [row.get(field) or 0 for field in ('lesson_credits_total', 'lesson_credits_remaining', 'refunded_credits',
+                                                'forfeited_credits', 'refund_due_credits', 'removed_credits')]
+    unlisted = (counts[0] - sum(counts[1:]) - sum(1 for use in uses if not use['returned'])
+                if all(type(n) is int for n in counts) else -1)
+    listed = [{k: v for k, v in use.items() if k != 'at'} for use in uses] if unlisted >= 0 else None
+    return {'uses': listed, **({'unlisted_credits': unlisted} if unlisted > 0 else {}),
             'source': {'kind': 'purchase', 'name': row.get('package_name') or 'Lesson package', 'can_open': can_open,
                        **({'purchase_id': row['id']} if can_open else {})}}
 
@@ -246,18 +254,27 @@ async def _period_uses(db, user, agreement_id, period):
     return uses
 
 
-async def _name_used_lessons(db, user, allowances) -> None:
+async def _lesson_names(db, user, ids, riders) -> Dict[str, Any]:
+    """The start, trainer and group of each lesson that belongs to one of ``riders``: no other lesson is read."""
+    found = await db.lessons.find(barn_filter(user, {'id': {'$in': sorted(ids)}, 'rider_id': {'$in': sorted(riders)}}),
+                                  {'_id': 0, 'id': 1, 'rider_id': 1, 'start_time': 1, 'trainer_name': 1, 'deleted_at': 1,
+                                   'group_opening_id': 1, 'group_date': 1}).to_list(None) if ids and riders else []
+    return {lesson['id']: lesson for lesson in found if not lesson.get('deleted_at')}
+
+
+async def _name_used_lessons(db, user, allowances, allowed) -> None:
     from core import lesson_openings, lesson_group_vacancies as vacancies
     groups_visible = lesson_openings._group_on()
     ids = {u['lesson_id'] for row in allowances for u in (row.get('uses') or []) if isinstance(u.get('lesson_id'), str)}
-    found, zone = {}, None
+    owners, found, zone = {}, {}, None
     if ids:
         zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
+        # Whose lesson each package credit went to, and nothing else about it: the credit counts for that rider.
         for lesson in await db.lessons.find(barn_filter(user, {'id': {'$in': sorted(ids)}}),
-                                            {'_id': 0, 'id': 1, 'rider_id': 1, 'start_time': 1, 'trainer_name': 1,
-                                             'deleted_at': 1, 'group_opening_id': 1, 'group_date': 1}).to_list(None):
+                                            {'_id': 0, 'id': 1, 'rider_id': 1, 'deleted_at': 1}).to_list(None):
             if not lesson.get('deleted_at'):
-                found[lesson['id']] = lesson
+                owners[lesson['id']] = lesson.get('rider_id')
+        found = await _lesson_names(db, user, ids, allowed)
     for row in allowances:
         if row.get('uses') is None:
             continue
@@ -266,12 +283,13 @@ async def _name_used_lessons(db, user, allowances) -> None:
         for use in row['uses']:
             lesson = found.get(use.get('lesson_id'))
             # Whose use it was: an allowance's use names its rider; a package credit only its lesson, when still readable.
-            rider = use.get('rider_id') if agreement else (lesson.get('rider_id') if lesson else row['rider_id'])
-            if rider != row['rider_id']:
+            # Every rider record this reader follows is theirs (one student profile can have two).
+            rider = use.get('rider_id') if agreement else owners.get(use.get('lesson_id'), row['rider_id'])
+            if rider not in allowed:
                 if not use['returned']:
                     elsewhere += use['quarters'] if agreement else use['credits']
                 continue
-            mine = lesson is not None and lesson.get('rider_id') == row['rider_id']
+            mine = lesson is not None
             named.append({**{k: v for k, v in use.items() if k not in ('lesson_id', 'rider_id', 'lesson_date')},
                           # The same words as the lesson in the schedule: a group lesson's trainer by a short name.
                           'lesson': {'id': lesson['id'], 'start_time': with_offset(lesson.get('start_time'), zone),

@@ -22,9 +22,9 @@ test("each use of an allowance names its lesson, what it was, its units and whet
   show(agreement({ kind: "agreement", name: "Weekly program", can_open: true }));
   const items = within(screen.getByTestId("allowance-uses-contract:a1")).getAllByRole("listitem");
   expect(items).toHaveLength(2);
-  expect(items[0]).toHaveTextContent("Lesson · Trainer: Morgan Reyes · Counts as 1 · Agreement version 2");
+  expect(items[0]).toHaveTextContent("Lesson · Trainer: Morgan Reyes · Counts as 1 of the allowance's private lessons · Agreement version 2");
   expect(items[0]).toHaveTextContent("Used");
-  expect(items[1]).toHaveTextContent("Late cancel · Trainer: Morgan Reyes · Counts as 0.5");
+  expect(items[1]).toHaveTextContent("Late cancel · Trainer: Morgan Reyes · Counts as 0.5 of the allowance's private lessons");
   expect(items[1]).toHaveTextContent("Given back");
   expect(screen.getByRole("link", { name: "Open Agreement" })).toHaveAttribute("href", "/billing/trainer-agreements");
 });
@@ -84,6 +84,25 @@ test("an allowance only other riders have used says so, not that nothing was use
   expect(screen.queryByText("Nothing has been used in this period yet.")).toBeNull();
   expect(screen.queryByRole("listitem")).toBeNull();
   expect(screen.getByText("1 unit used for other riders on this agreement.")).toBeInTheDocument();
+});
+
+test.each([[3, "3 credits"], [1, "1 credit"]])("%s credits spent before uses were listed are one line, beside the uses listed", (n, words) => {
+  show({ ...purchase({ kind: "purchase", name: "Ten lessons", can_open: false },
+    [{ kind: "lesson", credits: 1, returned: false, returned_to: null, lesson: lesson("l1", "2026-03-02T10:00:00-06:00") }]), unlisted_credits: n });
+  expect(screen.getAllByRole("listitem")).toHaveLength(1);
+  expect(screen.getByText(`${words} used before uses were listed.`)).toBeInTheDocument();
+});
+
+test("a purchase whose only credits were spent before uses were listed doesn't say none were used", () => {
+  show({ ...purchase({ kind: "purchase", name: "Ten lessons", can_open: false }), unlisted_credits: 2 });
+  expect(screen.getByText("2 credits used before uses were listed.")).toBeInTheDocument();
+  expect(screen.queryByText("No credits have been used yet.")).not.toBeInTheDocument();
+});
+
+test.each([[0], [-2], ["2"], [null]])("an unlisted total of %s shows no line", (value) => {
+  show({ ...purchase({ kind: "purchase", name: "Ten lessons", can_open: false }), unlisted_credits: value });
+  expect(screen.queryByText(/before uses were listed/)).not.toBeInTheDocument();
+  expect(screen.getByText("No credits have been used yet.")).toBeInTheDocument();
 });
 
 test("credits used for other riders on a package are one line", () => {
