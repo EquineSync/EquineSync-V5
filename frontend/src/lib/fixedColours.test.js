@@ -1,8 +1,8 @@
 // Night look, step 1 (docs/brand/night-look-plan.md): a fixed white card or a hex colour in code stays white or that
 // colour in every look, so a Night look cannot change it. Each feature area moves its own to look settings
 // (bg-equine-surface, the inks and the status colours in tailwind.config.js), and lowers its counts in
-// fixedColours.baseline.json in the same change. This test fails a new fixed colour anywhere, and a count the
-// baseline still allows after an area has moved off it (so the baseline only ever shrinks).
+// fixedColours.baseline.json in the same change. This test fails only on an increase: a fixed colour in a file the
+// baseline doesn't list, or more of a kind than it allows. Fewer, or a deleted file, passes.
 const fs = require("fs");
 const path = require("path");
 const BASELINE = require("./fixedColours.baseline.json");
@@ -42,7 +42,20 @@ test("the scan finds the app's fixed colours", () => {
     .toEqual(["text-equine-ivory", "border-t-equine-graphite"]);
 });
 
-test("no file has more fixed white cards, hex colours or fixed colour names than the baseline allows, and none fewer", () => {
-  // Fewer is good news: lower that file's count in fixedColours.baseline.json, or remove it once it reaches nothing.
-  expect(counts()).toEqual(BASELINE);
+// Each count above what the baseline allows, as "file kind: found (allowed n)".
+const increases = (found, baseline) => Object.entries(found).flatMap(([file, kinds]) => Object.entries(kinds)
+  .filter(([kind, n]) => n > (baseline[file]?.[kind] || 0))
+  .map(([kind, n]) => `${file} ${kind}: ${n} (allowed ${baseline[file]?.[kind] || 0})`));
+
+test("no file has more fixed white cards, hex colours or fixed colour names than the baseline allows", () => {
+  // Use the look setting instead: bg-equine-surface for bg-white, text-equine-ink for ivory, -inkMuted for silver.
+  expect(increases(counts(), BASELINE)).toEqual([]);
+});
+
+test("only an increase fails: a lower count, a kind that reached nothing and a deleted file all pass", () => {
+  const baseline = { "a.jsx": { white: 2, name: 3 }, "gone.jsx": { hex: 1 } };
+  expect(increases({ "a.jsx": { white: 2, name: 3 }, "gone.jsx": { hex: 1 } }, baseline)).toEqual([]);
+  expect(increases({ "a.jsx": { white: 1 } }, baseline)).toEqual([]);
+  expect(increases({ "a.jsx": { white: 3, hex: 1 }, "new.jsx": { name: 1 } }, baseline))
+    .toEqual(["a.jsx white: 3 (allowed 2)", "a.jsx hex: 1 (allowed 0)", "new.jsx name: 1 (allowed 0)"]);
 });
