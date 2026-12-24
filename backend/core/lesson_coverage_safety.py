@@ -268,10 +268,9 @@ async def completion_state(db,user,lesson):
 
 async def _late_cancel_state(db,user,lesson):
     """FF-14-R007-b: a late cancel that used a package credit (core/package_late_cancel) says so, checked against the
-    purchase as a completion's credit is. A credit the trainer returned, or none used, is not_used."""
+    purchase as a completion's credit is. A credit the trainer returned, or none used, is not_used. So is a late cancel
+    while the package needed review (held, late_cancel_review): it used no credit, and nothing takes one later."""
     state=lesson.get('package_allocation_state')
-    if state=='held' and lesson.get('package_allocation_reason')=='late_cancel_review':
-        return {'delivery':'not_recorded','allocation':'review_required'}
     if state!='late_cancel':
         return {'delivery':'not_recorded','allocation':'not_used'}
     purchase=await db.trainer_package_purchases.find_one(barn_filter(user,{'id':lesson.get('package_credit_purchase_id'),

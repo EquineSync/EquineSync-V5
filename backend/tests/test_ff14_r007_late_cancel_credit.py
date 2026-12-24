@@ -238,8 +238,13 @@ def test_the_trainers_list_says_which_late_cancel_used_a_credit(on):
     assert listed_state(c, late) == {"delivery": "not_recorded", "allocation": "not_used"}
     held = c.lesson(_soon(4))
     c.db.trainer_package_purchases.update_one({"id": package}, {"$set": {"financial_effect": {"kind": "refund", "state": "claimed"}}})
+    before = purchase(c, package)
     ok(_family_cancel(c, held))
-    assert listed_state(c, held) == {"delivery": "not_recorded", "allocation": "review_required"}
+    # A late cancel while the package needs review uses no credit: the purchase and its events are unchanged.
+    assert listed_state(c, held) == {"delivery": "not_recorded", "allocation": "not_used"}
+    assert purchase(c, package) == before
+    row = {r["id"]: r for r in ok(c.call("GET", "/lessons"))}[held]
+    assert (row["package_allocation_state"], row["package_allocation_reason"]) == ("held", "late_cancel_review")
 
 
 def test_undoing_a_completion_never_gives_back_a_credit_a_late_cancel_used(on):
