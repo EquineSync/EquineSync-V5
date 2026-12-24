@@ -714,3 +714,57 @@ def test_a_rider_who_turns_18_while_waiting_joins_by_their_own_accept(
     if via == "own_accept":   # they joined: nothing to tell them
         assert _rider_told_of_lapse(db) == []
 
+
+def test_two_lapses_at_once_lapse_the_wait_once_and_tell_the_rider_once(client, isolated_app_database, monkeypatch, sent):
+    """A lapse made on a read is one compare-and-set write: of two at once, one lapses the wait, and only it tells."""
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    _on(monkeypatch)
+    db = isolated_app_database
+    _, token, _headers = _world(db)
+    _accept(client, token)
+    [wait] = _waits(db)
+    told = []
+    tell = joins._tell_minor_lapsed
+
+    async def counted(_db, row, reason):
+        told.append(reason)
+        await tell(_db, row, reason)
+    monkeypatch.setattr(joins, "_tell_minor_lapsed", counted)
+
+    async def both():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:   # two reasons, so a second write that matched would change the row, and would tell
+            await asyncio.gather(joins._lapse(mongo[db.name], wait, "invitation_closed"),
+                                 joins._lapse(mongo[db.name], wait, joins.NO_LONGER_MINOR))
+        finally:
+            mongo.close()
+    asyncio.run(both())
+    [after] = _waits(db)
+    assert after["status"] == "lapsed" and told == [after["lapsed_reason"]], told
+    assert len(_rider_told_of_lapse(db)) == 1
+
+
+def test_an_age_that_cant_be_read_on_a_list_leaves_the_wait_as_it_is(client, isolated_app_database, monkeypatch, sent):
+    """Only the agreement and the accept answer 503; a list read keeps the wait, and the rest of the list answers."""
+    _on(monkeypatch)
+    db = isolated_app_database
+    iid, token, headers = _world(db)
+    _accept(client, token)
+    other, _ = _invitation(db, role="parent")                                # another invitation on the barn's list
+
+    async def unreadable(_db, _user):
+        raise terms_prompt.LinkedAgeUnreadable()
+    monkeypatch.setattr(joins, "is_minor", unreadable)
+    listed = client.get("/api/invites", headers=_manager(db))
+    assert listed.status_code == 200, listed.text
+    rows = {row["id"]: row for row in listed.json()}
+    assert rows[iid]["awaiting_guardian"] is True and rows[other]["awaiting_guardian"] is False
+    [ask] = _asks(client, headers["pat_parent"])                              # the guardian's list answers too
+    page = client.get("/api/invites/verify", params={"token": token})
+    assert page.status_code == 200 and page.json()["awaiting_guardian"] is True
+    [wait] = _waits(db)
+    assert wait["status"] == "waiting" and ask["id"] == wait["id"]
+    assert _rider_told_of_lapse(db) == [] and len(_asked_in_app(db)) == 1
+
