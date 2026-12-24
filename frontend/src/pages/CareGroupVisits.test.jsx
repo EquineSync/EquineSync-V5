@@ -624,7 +624,10 @@ describe("moving a group visit to another day", () => {
     detail();
     renderAt("/care/group-visits/cgv_1");
     fireEvent.click(await screen.findByTestId("group-visit-reschedule-open"));
-    fireEvent.click(screen.getByText("Keep it as it is"));
+    expect(screen.getByRole("form", { name: "Change Visit" })).toBeInTheDocument();
+    expect(screen.getByTestId("group-visit-reschedule-save")).toHaveTextContent(/^Save Changes$/);
+    fireEvent.click(screen.getByRole("button", { name: "Keep as Is" }));
+    expect(screen.getByTestId("group-visit-reschedule-open")).toHaveTextContent(/^Change Visit$/);
     expect(screen.queryByTestId("group-visit-reschedule")).toBeNull();
     expect(api.patch).not.toHaveBeenCalled();
   });

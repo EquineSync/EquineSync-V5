@@ -355,11 +355,11 @@ function ChangeForm({ from, providers, busy, onSave, onClose }) {
     if (outcome === true || outcome === "changed") onClose();
   };
   return (
-    <form onSubmit={submit} className={`${card} grid gap-3`} data-testid="group-visit-reschedule" aria-label="Change the visit">
+    <form onSubmit={submit} className={`${card} grid gap-3`} data-testid="group-visit-reschedule" aria-label="Change Visit">
       <DetailFields form={form} set={set} prefix="group-visit-reschedule" providers={providers} current={from.provider_user_id} />
       <div className="flex flex-wrap gap-2">
-        <button type="submit" className={button} disabled={busy} data-testid="group-visit-reschedule-save">Save changes</button>
-        <button type="button" className={button} onClick={onClose}>Keep it as it is</button>
+        <button type="submit" className={button} disabled={busy} data-testid="group-visit-reschedule-save">Save Changes</button>
+        <button type="button" className={button} onClick={onClose}>Keep as Is</button>
       </div>
     </form>
   );
@@ -466,7 +466,7 @@ function GroupVisitPage({ gid }) {
       {!closed ? (
         changing ? <ChangeForm from={changing.from} providers={providers} busy={busy} onSave={saveChange} onClose={() => setChanging(null)} />
           : <div><button type="button" className={button} disabled={busy} onClick={() => { setChangedNote(null); setChanging({ version: g.version, from: g }); }}
-            data-testid="group-visit-reschedule-open">Change the visit</button></div>
+            data-testid="group-visit-reschedule-open">Change Visit</button></div>
       ) : null}
       {changedNote ? <p role="status" className="text-equine-inkMuted" data-testid="group-visit-moved-note">{changedNote}</p> : null}
       {/* Planned by the provider and not cancelled since: from here every change is theirs (Providers refuses a move once
