@@ -15,7 +15,9 @@ from bson import BSON
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 ADAPTER = "care_hay_assignment"
-ACTION = "assign"
+ACTION, CHANGE = "assign", "change"   # a new instruction; a change to one, or its end (core/care_hay_change.py)
+ACTIONS = (ACTION, CHANGE)
+OWED_NOTICES = "care_hay_owner_notices"
 TENANT = "default"
 MARKER = "care_instruction_binding_id"
 CONTENT_FIELDS = ("meal", "hay_type", "hay_lbs", "grain_type", "grain_lbs",
@@ -263,15 +265,87 @@ def identity_plan(operation, frozen, expected_postimage):
 
 
 def proof_projection(plan, digest):
-    return {"receipt_id": plan["receipt_id"], "proof_id": plan["proof_id"], "plan_digest": digest,
-            "binding_id": plan["binding_id"], "version_id": plan["version_id"],
-            "template_id": plan["template_id"], "created": len(plan["occurrences"])}
+    result = {"receipt_id": plan["receipt_id"], "proof_id": plan["proof_id"], "plan_digest": digest,
+              "binding_id": plan["binding_id"], "version_id": plan["version_id"],
+              "template_id": plan["template_id"], "created": len(plan["occurrences"])}
+    if plan.get("action") == CHANGE:
+        how = [u["how"] for u in plan["updates"]]
+        result.update(before_version_id=plan["before_version_id"], ended=plan["ends"], updated=how.count("update"),
+                      cancelled=how.count("cancel"), reopened=how.count("reopen"))
+    return result
+
+
+def owed_notice(plan, *, actor_id, actor_name, staged_at):
+    """The owner-side notice a save owes, written with it (core/care_hay_notices sends it afterwards). Its key is the
+    save's receipt: an end owes one too, and saves no version."""
+    receipt = plan["receipt_id"]
+    return ("insert", OWED_NOTICES, {
+        "_id": receipt, "id": receipt, "barn_id": plan["barn_id"], "horse_id": plan["horse_id"],
+        "version_id": plan["version_id"], "before_version_id": plan.get("before_version_id"),
+        "effective_from": plan["effective_from"], "actor_id": actor_id, "actor_name": actor_name, "state": "owed",
+        "tries": 0, "created_at": staged_at})
 
 
 async def _insert_exact(db, collection, row, session):
     result = await db[collection].insert_one(deepcopy(row), session=session)
     if result.acknowledged is not True or type(result.inserted_id) is not str or result.inserted_id != row["_id"]:
         _hold("staged_write_unconfirmed")
+
+
+async def _update_exact(db, collection, pre, post, session):
+    changed = {k: v for k, v in post.items() if k not in pre or type(pre[k]) is not type(v) or pre[k] != v}
+    gone = {k: "" for k in pre if k not in post}
+    result = await db[collection].update_one(
+        {"_id": pre["_id"]}, {**({"$set": deepcopy(changed)} if changed else {}), **({"$unset": gone} if gone else {})},
+        session=session)
+    if result.acknowledged is not True or result.matched_count != 1 or result.modified_count != 1:
+        _hold("staged_write_unconfirmed")
+
+
+async def open_stage(db, *, original, operation, session):
+    """(principal, frozen plan) of a claim still pending for this same person, read in the owner's transaction."""
+    from core import recovery_care_editors as identity
+    from core import editor_commands as commands
+
+    principal = await identity.resolve_canonical_principal(db, original=original, session=session)
+    if original.actor_id != operation["receipt_key"]["actor_id"] or original.barn_id != operation["receipt_key"]["barn_id"]:
+        _hold("original_principal_mismatch")
+    found = await commands.read_domain_operation(db, locator=operation["receipt_key"], session=session,
+                                                expected_fingerprint=operation["fingerprint"])
+    if found["state"] != "pending" or found["scope"] != operation:
+        _hold("original_scope_changed")
+    return principal, await commands.read_operation_plan(db, **operation, session=session)
+
+
+async def finish_stage(db, *, original, operation, principal, frozen, source, records, session, view,
+                       before_write=None):
+    """Fence the claim, have Identity's A1 policy admit the records, write them and finalize. ``records(staged_at)``:
+    ("insert", collection, row) or ("update", collection, row as it was, row as it will be)."""
+    from core import recovery_care_editors as identity
+    from core import editor_commands as commands
+
+    witness = await commands.guard_domain_operation(db, locator=operation["receipt_key"], expected_scope=operation,
+        expected_plan_digest=frozen["digest"], session=session, view=view)
+    rows = records(stamp(datetime.now(timezone.utc)))
+    expected = identity_plan(operation, frozen, {"records": rows, "projection": proof_projection(frozen["plan"], frozen["digest"])})
+    prepared = await identity.prepare_care_action(db, actor={"id": original.actor_id}, action="A1",
+        binding={"operation": deepcopy(operation), "source": source, "principal": original}, expected=expected, session=session)
+    try:
+        if before_write:
+            await before_write()
+        for op, collection, *row in rows:
+            if op == "insert":
+                await _insert_exact(db, collection, row[0], session)
+            else:
+                await _update_exact(db, collection, row[0], row[1], session)
+        await identity.revalidate_canonical_principal(db, principal=principal, session=session)
+        commands.require_domain_operation_guard(witness, db=db, locator=operation["receipt_key"], expected_scope=operation,
+            expected_plan_digest=frozen["digest"], session=session, view=view)
+        return await identity.finalize_care_action(db, prepared=prepared,
+            staged_invariant=expected["expected_postimage"], session=session)
+    except BaseException:
+        identity.discard_care_context(prepared)
+        raise
 
 
 async def stage_hay_assignment(db, *, original, operation, raw_data, session, view):
@@ -281,21 +355,12 @@ async def stage_hay_assignment(db, *, original, operation, raw_data, session, vi
     Identity commit resolver. This does not create/commit a transaction or claim.
     """
     require_w1_readiness(db)
-    from core import recovery_care_editors as identity
-    from core import editor_commands as commands
     from core.care_editor_commands import hay_horse_source_version
     from core.feed_schedule import build_w1_hay_records
     from core.audit import build_entry
 
-    principal = await identity.resolve_canonical_principal(db, original=original, session=session)
-    if original.actor_id != operation["receipt_key"]["actor_id"] or original.barn_id != operation["receipt_key"]["barn_id"]:
-        _hold("original_principal_mismatch")
     data = HayAssignmentIn.model_validate(raw_data)
-    found = await commands.read_domain_operation(db, locator=operation["receipt_key"], session=session,
-                                                expected_fingerprint=operation["fingerprint"])
-    if found["state"] != "pending" or found["scope"] != operation:
-        _hold("original_scope_changed")
-    frozen = await commands.read_operation_plan(db, **operation, session=session)
+    principal, frozen = await open_stage(db, original=original, operation=operation, session=session)
     source = await resolve_confirmed_hay_source(db, barn_id=original.barn_id, meal_id=data.meal_id,
         reference=data.producer.model_dump(), original_input=data.producer_input, session=session)
     if _json(build_hay_plan(operation=operation, raw_data=raw_data, source=source)) != _json(frozen["plan"]):
@@ -303,42 +368,28 @@ async def stage_hay_assignment(db, *, original, operation, raw_data, session, vi
     horse = await _unique(db, "horses", {"id": data.horse_id, "barn_id": original.barn_id}, session)
     if hay_horse_source_version(horse) != data.horse_source_version:
         _hold("horse_source_changed")
-    witness = await commands.guard_domain_operation(db, locator=operation["receipt_key"], expected_scope=operation,
-        expected_plan_digest=frozen["digest"], session=session, view=view)
-    staged_at = stamp(datetime.now(timezone.utc))
-    records = build_w1_hay_records(frozen["plan"], frozen["digest"], operation, staged_at=staged_at)
-    # The owner-side notice this version owes, written with it (core/care_hay_notices sends it afterwards).
     actor = await db.users.find_one({"id": original.actor_id}, {"_id": 0, "full_name": 1}, session=session) or {}
-    version_id = frozen["plan"]["version_id"]
-    records.append(("care_hay_owner_notices", {
-        "_id": version_id, "id": version_id, "barn_id": original.barn_id, "horse_id": data.horse_id,
-        "actor_id": original.actor_id, "actor_name": actor.get("full_name"), "state": "owed", "tries": 0,
-        "created_at": staged_at}))
-    entry = build_entry(action="care.hay_assignment.created", user={"id": original.actor_id},
-        barn_id=original.barn_id, resource_type="horse", resource_id=data.horse_id,
-        metadata={"receipt_id": frozen["plan"]["receipt_id"], "planned_count": len(frozen["plan"]["occurrences"])})
-    entry.update(_id=frozen["plan"]["audit_id"], id=frozen["plan"]["audit_id"])
-    records.append(("audit_log", entry))
-    expected = identity_plan(operation, frozen, {"records": records, "projection": proof_projection(frozen["plan"], frozen["digest"])})
-    prepared = await identity.prepare_care_action(db, actor={"id": original.actor_id}, action="A1",
-        binding={"operation": deepcopy(operation), "source": source, "principal": original}, expected=expected, session=session)
-    try:
+
+    def records(staged_at):
+        plan = frozen["plan"]
+        entry = build_entry(action="care.hay_assignment.created", user={"id": original.actor_id},
+            barn_id=original.barn_id, resource_type="horse", resource_id=data.horse_id,
+            metadata={"receipt_id": plan["receipt_id"], "planned_count": len(plan["occurrences"])})
+        entry.update(_id=plan["audit_id"], id=plan["audit_id"])
+        return [*[("insert", collection, row) for collection, row in
+                  build_w1_hay_records(plan, frozen["digest"], operation, staged_at=staged_at)],
+                owed_notice(plan, actor_id=original.actor_id, actor_name=actor.get("full_name"), staged_at=staged_at),
+                ("insert", "audit_log", entry)]
+
+    async def no_template_yet():
         # Query-only emptiness is NOT G2 safety. Positive readiness additionally
         # requires canonical uniqueness and every zero-anchor legacy participant.
         prior = await db.task_templates.find({"barn_id": original.barn_id, "feed_horse_id": data.horse_id,
             "feed_template_id": data.meal_id}, session=session).limit(1).to_list(length=1)
         if prior:
             _hold("new_assignment_has_existing_template")
-        for collection, row in records:
-            await _insert_exact(db, collection, row, session)
-        await identity.revalidate_canonical_principal(db, principal=principal, session=session)
-        commands.require_domain_operation_guard(witness, db=db, locator=operation["receipt_key"], expected_scope=operation,
-            expected_plan_digest=frozen["digest"], session=session, view=view)
-        return await identity.finalize_care_action(db, prepared=prepared,
-            staged_invariant=expected["expected_postimage"], session=session)
-    except BaseException:
-        identity.discard_care_context(prepared)
-        raise
+    return await finish_stage(db, original=original, operation=operation, principal=principal, frozen=frozen,
+                              source=source, records=records, session=session, view=view, before_write=no_template_yet)
 
 
 async def prepare_hay_receipt(db, *, original_reader, locator, session, view):
@@ -408,8 +459,11 @@ def version_says(version, binding):
 def instruction_in_force(intervals, now):
     """(state, interval): the one in force, else the next to start, else the last to end.
 
-    Two in force at once, none at all, or an unreadable one is ``unreadable``: no instruction is guessed.
+    Two in force at once, none at all, or an unreadable one is ``unreadable``: no instruction is guessed. An empty
+    list is ``ended`` with no interval: only an end made before the instruction ever started leaves one.
     """
+    if type(intervals) is list and not intervals:
+        return ENDED, None
     try:
         by_state = {}
         for interval in intervals:

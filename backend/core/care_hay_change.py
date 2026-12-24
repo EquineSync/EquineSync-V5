@@ -1,52 +1,478 @@
 """Changing or ending a horse's versioned hay instruction (FF-08-R003, FF-08-R004).
 
-A feeding is identified by its template and its time, and one slot holds one task whatever its status
-(care_w1_occurrence_unique), so the new version's plan is laid over the feedings already there:
+One action of the hay assignment's own command (``ACTION``), through the same claim, frozen plan, single transaction
+and receipt as a new one (core/care_w1_activation.py). Nothing here grants anything: Identity's A1 policy decides.
 
-- a feeding before the change takes effect, or whose window has opened, stays as it is, and keeps its slot;
-- a feeding still scheduled on the version being replaced, with no completion recorded, is updated in place when the
-  new version keeps its time, and cancelled when it doesn't;
-- a feeding this writer cancelled earlier is reopened when its time comes back;
-- a feeding cancelled any other way, at a time the new version needs, holds the change;
-- any other feeding (worked on, or changed meanwhile) stays as it is;
-- a time the new version has and no feeding holds is a new feeding.
+* **What a change does** (``build_change_plan``). From its first day the new version is in force; the version before it
+  is kept as it was, and only its interval in the selection is cut there. An end cuts and adds nothing. Every change
+  needs a reason.
+* **What happens to the feedings already planned** (``replan``). A feeding is identified by its template and its time,
+  and one slot holds one task whatever its status (care_w1_occurrence_unique), so the new plan is laid over the
+  feedings already there:
+
+  - a feeding before the change starts, or whose window has opened, or that someone worked on, stays as it is;
+  - a feeding still scheduled is updated in place when the new version keeps its time, and cancelled when it doesn't.
+    One a person moved within its day keeps the time they gave it;
+  - a feeding this writer cancelled earlier is reopened when its time comes back, unless someone had touched it;
+  - a feeding cancelled any other way, at a time the new version needs, holds the change;
+  - a time with no feeding gets a new one, except on a day whose feeding stays: one instruction is one feeding a day,
+    so a change made while today's is open or done starts the next day.
+
+* **What it is checked against.** The plan names every row it will update with a digest of that row as it was read. It
+  is built once before the transaction and again inside it, and the two must be equal, so a feeding, a completion or
+  another change that landed in between refuses this one (``HayChanged``).
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Set
+from copy import deepcopy
+from datetime import timedelta, timezone, datetime
+import hashlib
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Set
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from bson import BSON
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+
+from core import care_instruction_versions as w1
+
+ACTION = w1.CHANGE
 CANCEL_REASON = "replaced by a changed hay instruction"
+END_REASON = "the hay instruction ended"
+OURS = frozenset({CANCEL_REASON, END_REASON})
+# Ids only, and a category of its own: a screen that does not know the event says "Care update", where one filed under
+# feed would read "completed" for a feeding nobody gave.
+EVENT_TYPE, EVENT_CATEGORY = "task.instruction_changed", "care_instruction"
+HAY_TYPE_MAX, REASON_MAX = 200, 500
+NOTHING = "Nothing would change."
 
 
-def _utc(value: str):
-    from core.care_instruction_versions import utc
-    return utc(value)
+class HayChanged(w1.CareAssignmentHeld):
+    """The instruction, the horse or a feeding is no longer what the person was shown. Nothing was saved."""
 
 
-def replan(tasks: Iterable[Dict[str, Any]], new_instants: List[str], *, effective_from: str, now: str,
-           old_version: str, completed: Set[Any]) -> Dict[str, List[Any]]:
-    """{"keep", "update", "cancel", "reopen"}: the existing feedings, each in one; {"create", "hold"}: the new
-    version's times that need a new feeding, or that a feeding cancelled another way occupies."""
-    start, moment = _utc(effective_from), _utc(now)
-    wanted = {_utc(i): i for i in new_instants}
-    out: Dict[str, List[Any]] = {"keep": [], "update": [], "cancel": [], "reopen": [], "create": [], "hold": []}
-    taken = set()
-    for row in tasks:
-        when = _utc(row["scheduled_at"])
-        taken.add(when)
-        opened = _utc(row["window_start"]) <= moment if row.get("window_start") else True
-        untouched = row["_id"] not in completed
-        if when < start or opened:
+class HayChangeRefused(Exception):
+    """A change its own form can put right: [{"field", "code", "message", ...}], each in words."""
+
+    def __init__(self, problems: List[Dict[str, Any]]):
+        super().__init__("; ".join(p["code"] for p in problems))
+        self.problems = problems
+
+
+def _refuse(field: str, code: str, message: str, **more):
+    raise HayChangeRefused([{"field": field, "code": code, "message": message, **more}])
+
+
+class HayChangeIn(BaseModel):
+    """What the reviewed form sends. A change carries its own hay, typed and reviewed in the form: the meal in Setup,
+    which other horses share, is not touched."""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    horse_id: str = Field(min_length=1, max_length=256)
+    meal_id: str = Field(min_length=1, max_length=256)
+    horse_source_version: str = Field(pattern=r"^[0-9a-f]{64}$")
+    intervals_digest: str = Field(pattern=r"^[0-9a-f]{64}$")   # every version's days, as the person was shown them
+    ends: bool
+    reason: str = Field(min_length=1, max_length=REASON_MAX)
+    effective_from: str
+    zone: str
+    as_of: str
+    hay_type: Optional[str] = Field(default=None, min_length=1, max_length=HAY_TYPE_MAX)
+    hay_lbs: Optional[FiniteFloat] = Field(default=None, gt=0)
+    effective_until: Optional[str] = None
+    local_time: Optional[str] = Field(default=None, pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    window_minutes_before: Optional[int] = Field(default=None, ge=0, le=1440)
+    window_minutes_after: Optional[int] = Field(default=None, ge=0, le=1440)
+
+    @property
+    def horizon(self):   # a change plans to its own last day, which due_instants bounds
+        return self.effective_until
+
+    @model_validator(mode="after")
+    def _whole(self):
+        terms = (self.hay_type, self.hay_lbs, self.effective_until, self.local_time, self.window_minutes_before,
+                 self.window_minutes_after)
+        if any(t is not None for t in terms) if self.ends else any(t is None for t in terms):
+            raise ValueError("An end carries no new hay, and a change carries all of it.")
+        if not self.reason.strip() or not self.ends and not self.hay_type.strip():
+            raise ValueError("A reason and a hay type are words, not spaces.")
+        try:
+            ZoneInfo(self.zone)
+        except (ZoneInfoNotFoundError, ValueError, OSError) as error:
+            raise ValueError("The zone is not one the clock knows.") from error
+        return self
+
+
+# ---------------------------------------------------------------- the feedings already planned
+
+def _worked_on(row: Mapping[str, Any]) -> bool:
+    return any(row.get(field) for field in ("notes", "assignee_user_id", "assignee_role", "last_reassignment"))
+
+
+def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effective_from: str, now: str,
+           versions: Set[str], live: Set[str], recorded: Set[str], zone: str) -> Dict[str, List[Any]]:
+    """{"keep", "update", "cancel", "reopen"}: the existing feedings, each in one; {"create", "hold", "skip"}: the new
+    version's times that need a new feeding, that a feeding cancelled another way occupies, or whose day already has a
+    feeding that stays.
+
+    ``wanted``: each of the new version's times, with the id a feeding planned there gets. ``versions``: the ones this
+    instruction holds now. ``live``: feedings with an outcome that stands; ``recorded``: with any outcome at all, one
+    withdrawn since included."""
+    start, moment, clock = w1.utc(effective_from), w1.utc(now), ZoneInfo(zone)
+    slots = {w1.utc(instant): instant for instant in wanted}
+    own = {feeding: w1.utc(instant) for instant, feeding in wanted.items()}
+
+    def day(when):
+        return when.astimezone(clock).date()
+
+    rows = sorted(((w1.utc(row["scheduled_at"]), row) for row in tasks), key=lambda pair: pair[0])
+    at_their_time = {when for when, _ in rows}
+    out: Dict[str, List[Any]] = {k: [] for k in ("keep", "update", "cancel", "reopen", "create", "hold", "skip")}
+    cancelled, taken, fed = [], set(), set()
+    for when, row in rows:
+        # The new version's time this feeding stands for: its own, or the one it was planned at before a person moved
+        # it, whose id it still has, unless another feeding is at that time.
+        moved_from = own.get(row["_id"])
+        slot = when if when in slots else moved_from if moved_from not in at_their_time else None
+        if row.get("status") == "cancelled":
+            cancelled.append((when, slot, row))
+            continue
+        opened = w1.utc(row["window_start"]) <= moment if row.get("window_start") else True
+        if (when < start or opened or row.get("status") != "scheduled" or row["_id"] in live
+                or row.get("instruction_version_id") not in versions):
             out["keep"].append(row)
-        elif row.get("status") == "scheduled" and row.get("instruction_version_id") == old_version and untouched:
-            out["update" if when in wanted else "cancel"].append(row)
-        elif row.get("status") == "cancelled" and when in wanted:
-            if row.get("cancel_reason") == CANCEL_REASON and untouched:
-                out["reopen"].append(row)
-            else:
-                out["keep"].append(row)
-                out["hold"].append(wanted[when])
+            fed.add(day(when))
+        else:
+            out["update" if slot is not None else "cancel"].append(row)
+        if slot is not None:
+            taken.add(slot)
+    for when, slot, row in cancelled:
+        if when < start or slot is None or slot in taken or day(slot) in fed:
+            out["keep"].append(row)
+            continue
+        taken.add(slot)
+        if row.get("cancel_reason") in OURS and row["_id"] not in recorded and not _worked_on(row):
+            out["reopen"].append(row)
         else:
             out["keep"].append(row)
-    out["create"] = [instant for when, instant in sorted(wanted.items()) if when not in taken]
+            out["hold"].append(slots[slot])
+    for when, instant in sorted(slots.items()):
+        if when not in taken:
+            out["skip" if day(when) in fed else "create"].append(instant)
     return out
+
+
+# ---------------------------------------------------------------- what is there now
+
+async def read_state(db, *, barn_id: str, horse_id: str, meal_id: str, since: str, wanted: Iterable[str],
+                     session=None) -> Dict[str, Any]:
+    """Every row a change reads, by the binding on this horse's own template and not by horse: a merge moves the
+    template to the kept horse, and the instruction's records keep the horse they were set for."""
+    async def rows(collection, query, limit=None):
+        return await db[collection].find(query, session=session).to_list(limit)
+
+    templates = await rows("task_templates", {"tenant_id": w1.TENANT, "barn_id": barn_id, "category": "feed",
+                                              "feed_horse_id": horse_id, "feed_template_id": meal_id}, 2)
+    template = templates[0] if len(templates) == 1 else {}
+    binding = template.get(w1.MARKER)
+    if not isinstance(binding, str):
+        return {"template": None}
+    scope = {"tenant_id": w1.TENANT, "barn_id": barn_id, w1.MARKER: binding}
+    selections = await rows("care_instruction_selections", scope, 2)
+    versions = await rows("care_instruction_versions", scope)
+    # From the day before, so a feeding on the first day itself is always read: a moved one is written with another
+    # form of the same instant, and its text sorts beside it.
+    early = w1.stamp(w1.utc(since) - timedelta(days=1))
+    tasks = await rows("tasks", {**scope, "template_id": template["id"],
+                                 "$or": [{"scheduled_at": {"$gte": early}}, {"_id": {"$in": list(wanted)}}]})
+    outcomes = await rows("task_completions", {"tenant_id": w1.TENANT, "barn_id": barn_id,
+                                               "task_id": {"$in": [t["id"] for t in tasks]}})
+    meals = await rows("feed_templates", {"id": meal_id, "barn_id": barn_id}, 2)
+    horses = await rows("horses", {"id": horse_id, "barn_id": barn_id}, 2)
+    return {"template": template, "selection": selections[0] if len(selections) == 1 else None,
+            "versions": {v["id"]: v for v in versions}, "tasks": tasks,
+            "live": {o["task_id"] for o in outcomes if o.get("voided") is not True},
+            "recorded": {o["task_id"] for o in outcomes},
+            "meal": meals[0] if len(meals) == 1 else None, "horse": horses[0] if len(horses) == 1 else None}
+
+
+def digest_of(row: Mapping[str, Any]) -> str:
+    """The whole stored row, types included: what a change must find again before it writes."""
+    return hashlib.sha256(BSON.encode(dict(row))).hexdigest()
+
+
+def intervals_digest(selection: Optional[Mapping[str, Any]]) -> str:
+    return w1._digest([[i.get("from"), i.get("until"), i.get("version_id")]
+                       for i in (selection or {}).get("intervals") or []])
+
+
+def in_force(state: Mapping[str, Any], now) -> Dict[str, Any]:
+    """The interval in force now, else the next to start. Raises when there is none to change."""
+    held, interval = w1.instruction_in_force((state.get("selection") or {}).get("intervals"), now)
+    if held in {w1.UNREADABLE, w1.ENDED}:
+        raise HayChanged("no_instruction_to_change")
+    return interval
+
+
+def taken_over(intervals: Iterable[Mapping[str, Any]], start: datetime) -> Mapping[str, Any]:
+    """The interval a change from this moment takes over from: the one that covers it, else the last to end by then,
+    else the first to start. It is not always the one in force today: a later one may be scheduled for that day."""
+    rows = sorted(intervals, key=lambda i: w1.utc(i["from"]))
+    begun = [i for i in rows if w1.utc(i["from"]) <= start]
+    return begun[-1] if begun else rows[0]
+
+
+# ---------------------------------------------------------------- the plan
+
+def wanted_ids(data: HayChangeIn, *, barn_id: str, template_id: str) -> Dict[str, str]:
+    """The new version's times, each with the id a feeding planned there gets. None for an end."""
+    return {} if data.ends else {
+        instant: w1._id("occurrence", [w1.TENANT, barn_id, template_id, instant]) for instant in w1.due_instants(data)}
+
+
+def _terms(version: Mapping[str, Any]) -> tuple:
+    says = w1.version_says(version, version.get(w1.MARKER))
+    return (says["hay_type"], float(says["hay_lbs"]), says["zone"], says["local_time"],
+            version.get("window_minutes_before"), version.get("window_minutes_after"))
+
+
+def _cut(data: HayChangeIn, intervals: List[Dict[str, Any]], versions: Mapping[str, Any]) -> List[Dict[str, Any]]:
+    """The intervals left once this change starts, or the refusal when it changes nothing or leaves a gap."""
+    from core.care_hay_view import day_text
+
+    start = w1.utc(data.effective_from)
+    ends = max(w1.utc(i["until"]) for i in intervals)
+    until = None if data.ends else w1.utc(data.effective_until)
+    if data.ends and start >= ends:
+        _refuse("start", "nothing_changes", NOTHING)
+    if not data.ends:
+        if start > ends:
+            after = ends.astimezone(ZoneInfo(data.zone)).date()
+            _refuse("start", "gap", f"Choose {day_text(after)} or earlier as the first day, so no day is left without "
+                                    "a hay instruction.", date=after.isoformat())
+        running = next((i for i in intervals if w1.utc(i["from"]) <= start < w1.utc(i["until"])), None)
+        if (running and w1.utc(running["until"]) == until == ends
+                and _terms(versions[running["version_id"]]) == (
+                    data.hay_type.strip(), float(data.hay_lbs), data.zone, data.local_time, data.window_minutes_before,
+                    data.window_minutes_after)):
+            _refuse("start", "nothing_changes", NOTHING)
+    left = []
+    for interval in intervals:
+        if w1.utc(interval["from"]) < start:
+            left.append({**interval, "until": w1.stamp(start)} if w1.utc(interval["until"]) > start
+                        else dict(interval))
+    return left
+
+
+def _hold_problems(held: List[str], data: HayChangeIn) -> List[Dict[str, Any]]:
+    from core.care_hay_view import day_text, time_text
+
+    out = []
+    for instant in held:
+        local = w1.utc(instant).astimezone(ZoneInfo(data.zone))
+        out.append({"field": "time", "code": "feeding_cancelled", "date": local.date().isoformat(),
+                    "message": f"The {time_text(local.strftime('%H:%M'))} feeding on {day_text(local.date())} was "
+                               "cancelled at the barn, so a change can't plan it again. Choose another time, or a "
+                               "first day after it."})
+    return out
+
+
+def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Mapping[str, Any]) -> Dict[str, Any]:
+    """The whole plan, frozen before the transaction and built again inside it. Raises ``HayChanged`` when what the
+    person was shown no longer stands, and ``HayChangeRefused`` when the form can be put right."""
+    from core.care_editor_commands import hay_horse_source_version
+
+    key = operation["receipt_key"]
+    barn_id = key["barn_id"]
+    template, selection = state.get("template"), state.get("selection")
+    if not template or not selection or not state.get("meal") or not state.get("horse"):
+        raise HayChanged("no_instruction_to_change")
+    if hay_horse_source_version(state["horse"]) != data.horse_source_version:
+        raise HayChanged("horse_source_changed")
+    binding, as_of, start = template[w1.MARKER], w1.utc(data.as_of), w1.utc(data.effective_from)
+    if start < as_of:
+        _refuse("start", "start_past", "Choose today or a later day.")
+    intervals = selection.get("intervals")
+    base = in_force(state, as_of)
+    if (intervals_digest(selection) != data.intervals_digest or base["version_id"] != operation["base_version"]
+            or any(i["version_id"] not in state["versions"] for i in intervals)):
+        raise HayChanged("instruction_changed")
+    left = _cut(data, intervals, state["versions"])
+    before = taken_over(intervals, start)["version_id"]
+    wanted = wanted_ids(data, barn_id=barn_id, template_id=template["id"])
+    out = replan(state["tasks"], wanted, effective_from=data.effective_from, now=data.as_of,
+                 versions={i["version_id"] for i in intervals}, live=state["live"], recorded=state["recorded"],
+                 zone=data.zone)
+    if out["hold"]:
+        raise HayChangeRefused(_hold_problems(out["hold"], data))
+    if not data.ends and not (out["create"] or out["update"] or out["reopen"]):
+        if out["skip"]:   # every day it covers already has a feeding that stays, so it would change none
+            _refuse("end", "feeding_stays", "The feeding on the days chosen is already open or recorded, so it stays "
+                                            "as it is. Choose a later last day.")
+        _refuse("time", "time_passed", "That time has already passed on the days chosen. Choose a later time or a "
+                                       "later last day.")
+    version_id = None if data.ends else w1._id("version", [key["_id"], operation["fingerprint"]])
+    content = None if data.ends else w1._ProducerMeal.model_validate(
+        {"meal": state["meal"].get("meal") or "", "hay_type": data.hay_type.strip(), "hay_lbs": data.hay_lbs}
+    ).model_dump()
+    since = w1.stamp(start)
+    until = None if data.ends else w1.stamp(w1.utc(data.effective_until))
+    rows = [("care_instruction_selections", selection, "cut"), ("task_templates", template, "template"),
+            *[("tasks", row, how) for how in ("update", "cancel", "reopen") for row in out[how]]]
+    return {
+        "schema_version": 1, "action": ACTION, "receipt_id": key["_id"], "proof_id": w1._id("proof", key["_id"]),
+        "audit_id": w1._id("audit", key["_id"]), "binding_id": binding, "version_id": version_id,
+        "before_version_id": before, "template_id": template["id"], "horse_id": data.horse_id,
+        "meal_id": data.meal_id, "barn_id": barn_id, "tenant_id": w1.TENANT, "ends": data.ends,
+        "reason": data.reason.strip(), "horse_source_version": data.horse_source_version,
+        "source": None if data.ends else {
+            "barn_id": barn_id, "meal_id": data.meal_id, "content": content, "content_digest": w1._digest(content),
+            "provenance": "reviewed_change", "replaces": before},
+        "effective_from": since, "effective_until": until, "zone": data.zone, "local_time": data.local_time,
+        "window_minutes_before": data.window_minutes_before, "window_minutes_after": data.window_minutes_after,
+        "as_of": w1.stamp(as_of),
+        # Where the feedings planned stop: the new version's last day, or an end's day, or now for an instruction ended
+        # before it ever started.
+        "horizon": until or min(since if left else w1.stamp(as_of), template.get("materialized_until") or since,
+                                key=w1.utc),
+        "occurrences": out["create"], "occurrence_keys": [wanted[i] for i in out["create"]], "skipped": out["skip"],
+        "intervals": left + ([] if data.ends else [{"from": since, "until": until, "version_id": version_id}]),
+        "updates": [{"collection": c, "id": row["_id"], "was": digest_of(row), "how": how} for c, row, how in rows]}
+
+
+# ---------------------------------------------------------------- the records
+
+def _posts(plan: Dict[str, Any], digest: str, how: str, row: Dict[str, Any], staged_at: str) -> Dict[str, Any]:
+    """One updated row as it will stand. Identity's A1 policy refuses a field outside its own list for each kind."""
+    post = deepcopy(row)
+    if how == "cut":
+        return {**post, "intervals": deepcopy(plan["intervals"])}
+    post["updated_at"] = staged_at
+    if how == "template":
+        post["materialized_until"] = plan["horizon"]
+        if plan["version_id"]:
+            post["instruction_version_id"] = plan["version_id"]
+        return post
+    if how == "cancel":
+        post.update(status="cancelled", cancel_reason=END_REASON if plan["ends"] else CANCEL_REASON)
+        if plan["version_id"]:
+            post["superseded_by_version_id"] = plan["version_id"]
+        return post
+    if how == "reopen":
+        post["status"] = "scheduled"
+        post.pop("cancel_reason", None)
+        post.pop("superseded_by_version_id", None)
+    at = w1.utc(row["scheduled_at"])
+    post.update(instruction_version_id=plan["version_id"],
+                window_start=w1.stamp(at - timedelta(minutes=plan["window_minutes_before"])),
+                window_end=w1.stamp(at + timedelta(minutes=plan["window_minutes_after"])),
+                payload={**plan["source"]["content"], "instruction_version_id": plan["version_id"],
+                         "instruction_plan_digest": digest})
+    return post
+
+
+def change_records(plan: Dict[str, Any], digest: str, operation: Dict[str, Any], state: Mapping[str, Any], *,
+                   actor_name: Optional[str], staged_at: str) -> List[tuple]:
+    """("insert", collection, row) and ("update", collection, row as it was, row as it will be), in write order."""
+    from core.audit import build_entry
+    from task_engine import TaskEngine
+
+    common = {"tenant_id": plan["tenant_id"], "barn_id": plan["barn_id"], "horse_id": plan["horse_id"],
+              "feed_template_id": plan["meal_id"], w1.MARKER: plan["binding_id"], "created_at": staged_at}
+    actor_id = operation["receipt_key"]["actor_id"]
+    held = {(c, r["_id"]): r for c, rs in (("care_instruction_selections", [state["selection"]]),
+                                           ("task_templates", [state["template"]]), ("tasks", state["tasks"]))
+            for r in rs}
+    records: List[tuple] = []
+    if plan["version_id"]:
+        records.append(("insert", "care_instruction_versions", {
+            **common, "_id": plan["version_id"], "id": plan["version_id"], "effective_from": plan["effective_from"],
+            "effective_until": plan["effective_until"], "zone": plan["zone"], "local_time": plan["local_time"],
+            "window_minutes_before": plan["window_minutes_before"],
+            "window_minutes_after": plan["window_minutes_after"], "source": plan["source"], "reason": plan["reason"],
+            "replaces_version_id": plan["before_version_id"], "receipt_id": plan["receipt_id"],
+            "plan_digest": digest}))
+    events = []
+    for update in plan["updates"]:
+        row = held[(update["collection"], update["id"])]
+        records.append(("update", update["collection"], row, _posts(plan, digest, update["how"], row, staged_at)))
+        if update["collection"] == "tasks":
+            event_id = w1._id("event", [row["_id"], EVENT_TYPE, plan["receipt_id"]])
+            events.append(("insert", "task_events", {
+                "_id": event_id, "id": event_id, "tenant_id": plan["tenant_id"], "barn_id": plan["barn_id"],
+                "event_type": EVENT_TYPE, "task_id": row["id"], "category": EVENT_CATEGORY,
+                "subject_horse_ids": [plan["horse_id"]], "location_id": None, "actor_user_id": actor_id,
+                "occurred_at": staged_at, "payload_snapshot": {
+                    "before_version_id": row.get("instruction_version_id"), "version_id": plan["version_id"]}}))
+    tasks, created = TaskEngine.build_w1_hay_occurrences(plan, digest, staged_at=staged_at)
+    records += [("insert", "tasks", t) for t in tasks]
+    records += events + [("insert", "task_events", e) for e in created]
+    records.append(("insert", "care_assignment_proofs", {
+        **common, "_id": plan["proof_id"], "id": plan["proof_id"], "operation": deepcopy(operation),
+        "result": w1.proof_projection(plan, digest), "task_ids": [t["id"] for t in tasks],
+        "event_ids": [r[-1]["id"] for r in events] + [e["id"] for e in created], "audit_id": plan["audit_id"],
+        "updated": deepcopy(plan["updates"]), "authorization": None}))
+    records.append(w1.owed_notice(plan, actor_id=actor_id, actor_name=actor_name, staged_at=staged_at))
+    counts = {how: sum(u["how"] == how for u in plan["updates"]) for how in ("update", "cancel", "reopen")}
+    entry = build_entry(action="care.hay_assignment.ended" if plan["ends"] else "care.hay_assignment.changed",
+                        user={"id": actor_id}, barn_id=plan["barn_id"], resource_type="horse",
+                        resource_id=plan["horse_id"], metadata={
+                            "receipt_id": plan["receipt_id"], "before_version_id": plan["before_version_id"],
+                            "version_id": plan["version_id"], "reason": plan["reason"], "planned_count": len(tasks),
+                            "updated_count": counts["update"], "cancelled_count": counts["cancel"],
+                            "reopened_count": counts["reopen"]})
+    entry.update(_id=plan["audit_id"], id=plan["audit_id"])
+    records.append(("insert", "audit_log", entry))
+    return records
+
+
+# ---------------------------------------------------------------- the save
+
+def unclaimed(barn_id: str, base_version: str) -> Dict[str, Any]:
+    """An operation for a plan nobody has claimed: the preview's and the preflight's, read and thrown away."""
+    return {"receipt_key": {"_id": "unclaimed", "barn_id": barn_id}, "fingerprint": "unclaimed",
+            "base_version": base_version}
+
+
+async def plan_for(db, *, operation: Dict[str, Any], data: HayChangeIn, session=None):
+    """(plan, the rows it was built from), as the database stands in this read."""
+    key = operation["receipt_key"]
+    first = await read_state(db, barn_id=key["barn_id"], horse_id=data.horse_id, meal_id=data.meal_id,
+                             since=data.effective_from, wanted=[], session=session)
+    if not first["template"]:
+        raise HayChanged("no_instruction_to_change")
+    wanted = wanted_ids(data, barn_id=key["barn_id"], template_id=first["template"]["id"])
+    state = await read_state(db, barn_id=key["barn_id"], horse_id=data.horse_id, meal_id=data.meal_id,
+                             since=data.effective_from, wanted=wanted.values(), session=session)
+    return build_change_plan(operation=operation, data=data, state=state), state
+
+
+async def stage_hay_change(db, *, original, operation, raw_data, session, view):
+    """Stage one change in the owner's active transaction; the counterpart of ``w1.stage_hay_assignment``."""
+    from core import editor_commands as commands
+
+    w1.require_w1_readiness(db)
+    data = HayChangeIn.model_validate(raw_data)
+    key = operation["receipt_key"]
+    if ((key.get("adapter"), key.get("action")) != (w1.ADAPTER, ACTION)
+            or operation["context"].get("subject_id") != data.horse_id
+            or commands.version({"context": operation["context"], "data": raw_data,
+                                 "base_version": operation["base_version"]}) != operation["fingerprint"]):
+        raise w1.CareAssignmentHeld("original_operation_mismatch")
+    principal, frozen = await w1.open_stage(db, original=original, operation=operation, session=session)
+    try:
+        plan, state = await plan_for(db, operation=operation, data=data, session=session)
+    except HayChangeRefused as error:   # it could be planned a moment ago, so something moved
+        raise HayChanged("feedings_changed") from error
+    if w1._json(plan) != w1._json(frozen["plan"]):
+        raise HayChanged("plan_changed")
+    moment = datetime.now(timezone.utc)
+    touched = {u["id"] for u in plan["updates"] if u["how"] in {"update", "cancel"}}
+    if any(w1.utc(t["window_start"]) <= moment for t in state["tasks"] if t["_id"] in touched):
+        raise HayChanged("a_feeding_opened")   # it stays as it is, so what the person was shown no longer holds
+    actor = await db.users.find_one({"id": original.actor_id}, {"_id": 0, "full_name": 1}, session=session) or {}
+
+    def records(staged_at):
+        return change_records(frozen["plan"], frozen["digest"], operation, state, actor_name=actor.get("full_name"),
+                              staged_at=staged_at)
+    return await w1.finish_stage(db, original=original, operation=operation, principal=principal, frozen=frozen,
+                                 source={"barn_id": original.barn_id, "meal_id": data.meal_id}, records=records,
+                                 session=session, view=view)

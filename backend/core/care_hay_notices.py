@@ -1,9 +1,9 @@
-"""The horse's owner side is told of each hay instruction saved, once (FF-08-R003): who set it and when, and what the
-hay was and is now.
+"""The horse's owner side is told of each hay instruction saved, changed or ended, once (FF-08-R003): who did it and
+when, and what the hay was and is now.
 
-A save records the notice it owes (``OWED``, keyed by the new version) inside its own transaction
-(core/care_instruction_versions.stage_hay_assignment, admitted by Identity's A1 policy), so a save whose answer was lost
-still owes it; the sender's check then writes it. A save from before that change has its record made by that check. A notice that could not be written stays owed and is tried again
+A save records the notice it owes (``OWED``, keyed by the save's own receipt, since an end saves no version) inside its
+transaction (``care_instruction_versions.owed_notice``, admitted by Identity's A1 policy), so a save whose answer was
+lost still owes it; the sender's check then writes it. A notice that could not be written stays owed and is tried again
 on the sender's next check and whenever barn management or a trainer opens the horse's instructions. Nothing says the
 owner side was told until every notice is written, and nothing says it was read. The notice is not an approval: the
 instruction is in force whether or not it is written.
@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from core import care_instruction_versions as w1
 
 _log = logging.getLogger(__name__)
-OWED = "care_hay_owner_notices"
+OWED = w1.OWED_NOTICES
 EVENT_TYPE = "care.hay_instruction_set"
 STAFF_ROLES = {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}   # who opens /horses/:id
 
@@ -51,7 +51,7 @@ async def _by_page(db, people: List[str], horse: Mapping[str, Any]) -> Dict[tupl
 
 async def _notify(db, user_ids: List[str], *, barn_id: str, event_id: str, title: str, summary: str, link: str,
                   link_label: str) -> List[str]:
-    """Each person's notice, once (its id is the version's and the person's), through the one in-app notice writer, so a
+    """Each person's notice, once (its id is the save's and the person's), through the one in-app notice writer, so a
     minor's guardians get it as any notice. Returns those whose notice is written; a failure is left owed, not
     raised."""
     from core import in_app_notices
@@ -72,60 +72,68 @@ async def _notify(db, user_ids: List[str], *, barn_id: str, event_id: str, title
     return written
 
 
-async def owe(db, *, barn_id: str, version_id: str, horse_id: str, actor: Mapping[str, Any]) -> None:
-    """Record the notice this save owes, once however often it is asked."""
-    from pymongo.errors import DuplicateKeyError
-
-    if await db[OWED].find_one({"_id": version_id}, {"_id": 1}):
-        return
-    try:   # two checks at once: the key lets one in
-        await db[OWED].insert_one({"_id": version_id, "id": version_id, "barn_id": barn_id, "horse_id": horse_id,
-                                   "actor_id": actor.get("id"), "actor_name": actor.get("full_name"), "state": "owed",
-                                   "tries": 0, "created_at": w1.stamp(datetime.now(timezone.utc))})
-    except DuplicateKeyError:
-        pass
-
-
-def _summary(horse, version, says, actor_name, at) -> str:
+def _terms(version: Mapping[str, Any]) -> str:
     from core.care_hay_view import time_text
     from core.feed_schedule import ration_text
 
-    zone = ZoneInfo(says["zone"])
-    first = w1.utc(version["effective_from"]).astimezone(zone)
-    last = (w1.utc(version["effective_until"]) - timedelta(microseconds=1)).astimezone(zone)
-    when = w1.utc(at).astimezone(zone)
-    meal = (version["source"]["content"].get("meal") or "").strip()
-    # Who and when first: the notice is cut at 200 characters, and those must survive it.
-    return (f"{actor_name or 'Barn staff'} set {horse.get('name') or 'the horse'}'s {meal + ' ' if meal else ''}hay on "
-            f"{when:%b} {when.day}. Before: no hay instruction. Now: {ration_text(says)} at "
-            f"{time_text(says['local_time'])}, {first:%b} {first.day} to {last:%b} {last.day}.")[:200]
+    says = w1.version_says(version, version.get(w1.MARKER))
+    return f"{ration_text(says)} at {time_text(says['local_time'])}"
 
 
-async def settle(db, *, barn_id: str, version_id: str) -> Optional[Dict[str, Any]]:
-    """Write what this version still owes. Returns the owed row as it now stands, or None when it owes nothing."""
-    row = await db[OWED].find_one({"_id": version_id, "barn_id": barn_id})
+def _day(instant, zone) -> str:
+    when = w1.utc(instant).astimezone(zone)
+    return f"{when:%b} {when.day}"
+
+
+def _words(row, horse, version, before) -> tuple:
+    """(title, summary). ``before`` is the version this save changed or ended; ``version`` is None for an end."""
+    zone = ZoneInfo((version or before)["zone"])
+    at = row["created_at"]
+    meal = ((version or before)["source"]["content"].get("meal") or "").strip()
+    whose = f"{horse.get('name') or 'the horse'}'s {meal + ' ' if meal else ''}hay"
+    did, title = (("set", "Hay Instruction Set") if before is None else
+                  ("changed", "Hay Instruction Changed") if version else ("ended", "Hay Instruction Ended"))
+    was = _terms(before) if before else "no hay instruction"
+    if version:
+        last = w1.stamp(w1.utc(version["effective_until"]) - timedelta(microseconds=1))
+        now = f"Now: {_terms(version)}, {_day(version['effective_from'], zone)} to {_day(last, zone)}."
+    elif w1.utc(row["effective_from"]) > w1.utc(at):   # it still stands until then, so it is not said to be over now
+        now = f"From {_day(row['effective_from'], zone)}: no hay instruction."
+    else:
+        now = "Now: no hay instruction."
+    who = f"{row.get('actor_name') or 'Barn staff'} {did} {whose}{'' if version else ' instruction'} on {_day(at, zone)}."
+    # A notice is cut at 200 characters. Who, when and what it is now must survive that, so what it was goes first.
+    whole = f"{who} Before: {was}. {now}"
+    return title, (whole if len(whole) <= 200 else f"{who} {now}"[:200])
+
+
+async def settle(db, *, barn_id: str, receipt_id: str) -> Optional[Dict[str, Any]]:
+    """Write what this save still owes. Returns the owed row as it now stands, or None when it owes nothing."""
+    row = await db[OWED].find_one({"_id": receipt_id, "barn_id": barn_id})
     if not row or row.get("state") == "written":
         return row
-    version = await db.care_instruction_versions.find_one({"id": version_id, "barn_id": barn_id}, {"_id": 0})
-    says = w1.version_says(version, (version or {}).get(w1.MARKER))
+    ids = [row.get("version_id"), row.get("before_version_id")]
+    version, before = [await db.care_instruction_versions.find_one({"id": i, "barn_id": barn_id}, {"_id": 0}) if i
+                       else None for i in ids]
+    if any(i and not found for i, found in zip(ids, (version, before))) or not (version or before):
+        w1._hold("unreadable_version")   # never a notice that says less than what was saved
     horse = await db.horses.find_one({"id": row["horse_id"], "barn_id": barn_id}, {"_id": 0})
     people = await readers(db, barn_id, horse, row.get("actor_id")) if horse else []
-    summary = _summary(horse or {}, version, says, row.get("actor_name"),
-                       version.get("created_at") or row["created_at"])
+    title, summary = _words(row, horse or {}, version, before)
     written = set(row.get("told") or [])
     for (link, label), group in (await _by_page(db, [p for p in people if p not in written], horse or {})).items():
-        written.update(await _notify(db, group, barn_id=barn_id, event_id=version_id, link=link, link_label=label,
-                                     title="Hay Instruction Set", summary=summary))
-    return {**row, **await _record(db, version_id, people=people, written=written)}
+        written.update(await _notify(db, group, barn_id=barn_id, event_id=receipt_id, link=link, link_label=label,
+                                     title=title, summary=summary))
+    return {**row, **await _record(db, receipt_id, people=people, written=written)}
 
 
-async def _record(db, version_id: str, *, people: List[str], written: set) -> Dict[str, Any]:
+async def _record(db, receipt_id: str, *, people: List[str], written: set) -> Dict[str, Any]:
     """What this try found. Never written back into owed: a try that read the row before another finished it leaves
     the finished one as it is."""
     done = set(people) <= written
     update = {"told": sorted(written & set(people)), "state": "written" if done else "owed",
               **({"written_at": w1.stamp(datetime.now(timezone.utc))} if done else {})}
-    await db[OWED].update_one({"_id": version_id, "state": {"$ne": "written"}}, {"$set": update, "$inc": {"tries": 1}})
+    await db[OWED].update_one({"_id": receipt_id, "state": {"$ne": "written"}}, {"$set": update, "$inc": {"tries": 1}})
     return update
 
 
@@ -134,7 +142,7 @@ async def settle_for_horse(db, *, barn_id: str, horse_id: str) -> None:
     for row in await db[OWED].find({"barn_id": barn_id, "horse_id": horse_id, "state": "owed"},
                                    {"_id": 0, "id": 1}).to_list(None):
         try:
-            settled = await settle(db, barn_id=barn_id, version_id=row["id"])
+            settled = await settle(db, barn_id=barn_id, receipt_id=row["id"])
         except Exception:   # owed, and tried again at the next read
             _log.exception("Hay owner notice %s could not be written", row["id"])
             continue
@@ -143,11 +151,11 @@ async def settle_for_horse(db, *, barn_id: str, horse_id: str) -> None:
 
 
 async def told(db, *, barn_id: str, version_ids: List[str]) -> Dict[str, Dict[str, Any]]:
-    """Per version: whether its owner-side notice is written ("told"), still owed ("owed"), or not kept (absent: a
-    version saved before notices were kept). How many were told, never whether they read it."""
-    rows = await db[OWED].find({"barn_id": barn_id, "id": {"$in": version_ids}},
-                               {"_id": 0, "id": 1, "state": 1, "told": 1, "written_at": 1}).to_list(None)
+    """Per version: whether its owner-side notice is written ("told"), still owed ("owed"), or not kept (absent). How
+    many were told, never whether they read it. An end's notice names no version, so it is not in here."""
+    rows = await db[OWED].find({"barn_id": barn_id, "version_id": {"$in": version_ids}},
+                               {"_id": 0, "version_id": 1, "state": 1, "told": 1, "written_at": 1}).to_list(None)
     if not version_ids:
         rows = []
-    return {r["id"]: {"state": "told" if r.get("state") == "written" else "owed", "people": len(r.get("told") or []),
-                      "at": r.get("written_at")} for r in rows}
+    return {r["version_id"]: {"state": "told" if r.get("state") == "written" else "owed",
+                              "people": len(r.get("told") or []), "at": r.get("written_at")} for r in rows}

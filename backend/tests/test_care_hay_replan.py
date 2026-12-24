@@ -31,8 +31,14 @@ def at(day, hour):
     return f"2026-12-{day:02d}T{hour:02d}:00:00.000000Z"
 
 
-def plan(tasks, new, completed=()):
-    return change.replan(tasks, new, effective_from=FROM, now=NOW, old_version=OLD, completed=set(completed))
+def own_id(instant):
+    """The id a feeding planned at this time gets, as task() names it."""
+    return f"t-{int(instant[8:10])}-{int(instant[11:13])}"
+
+
+def plan(tasks, new, *, live=(), recorded=(), versions=(OLD,), start=FROM, now=NOW):
+    return change.replan(tasks, {i: own_id(i) for i in new}, effective_from=start, now=now, versions=set(versions),
+                         live=set(live), recorded=set(recorded) | set(live), zone="America/Chicago")
 
 
 def ids(rows):
@@ -62,19 +68,112 @@ def test_a_feeding_before_the_change_or_already_open_stays_as_it_is():
     assert out["update"] == [] and out["create"] == [] and out["cancel"] == []
 
 
-@pytest.mark.parametrize("touched", [
-    {"status": "done"}, {"status": "skipped"}, {"version": "v-someone-else"}, {"completed": True}])
-def test_a_feeding_that_was_worked_on_or_changed_meanwhile_is_never_rewritten(touched):
-    completed = ["t-25-13"] if touched.pop("completed", False) else []
-    version = touched.pop("version", OLD)
-    out = plan([task(25, 13, version=version, **touched)], [at(25, 13)], completed)
+@pytest.mark.parametrize("extra,live", [
+    ({"status": "completed"}, ()), ({"status": "skipped"}, ()), ({"status": "in_progress"}, ()),
+    ({"version": "v-someone-else"}, ()), ({}, ("t-25-13",))],
+    ids=["completed", "skipped", "partly_done", "another_version", "a_completion_not_yet_on_the_task"])
+def test_a_feeding_that_was_worked_on_or_changed_meanwhile_is_never_rewritten(extra, live):
+    out = plan([task(25, 13, **extra)], [at(25, 13)], live=live)
     assert ids(out["keep"]) == ["t-25-13"] and out["update"] == [] and out["cancel"] == [] and out["create"] == []
+
+
+def test_a_completion_the_barn_withdrew_does_not_stop_an_update():
+    out = plan([task(25, 13)], [at(25, 13)], recorded=("t-25-13",))
+    assert ids(out["update"]) == ["t-25-13"]
+
+
+def test_a_scheduled_instruction_waiting_to_start_is_replaced_with_the_one_in_force():
+    """The selection can hold the instruction in force and one still to start: both lose their feedings from there."""
+    out = plan([task(25, 13), task(27, 13, version="v-next")], [at(27, 13)], versions=(OLD, "v-next"))
+    assert ids(out["cancel"]) == ["t-25-13"] and ids(out["update"]) == ["t-27-13"]
 
 
 def test_a_feeding_this_writer_cancelled_is_reopened_when_its_time_comes_back():
     ours = task(25, 13, status="cancelled", cancel_reason=change.CANCEL_REASON, version="v-between")
     out = plan([ours], [at(25, 13)])
     assert ids(out["reopen"]) == ["t-25-13"] and out["create"] == [] and out["hold"] == []
+
+
+@pytest.mark.parametrize("reason", [change.CANCEL_REASON, change.END_REASON], ids=["by_a_change", "by_an_end"])
+def test_both_of_this_writers_own_reasons_can_be_reopened(reason):
+    out = plan([task(25, 13, status="cancelled", cancel_reason=reason)], [at(25, 13)])
+    assert ids(out["reopen"]) == ["t-25-13"]
+
+
+@pytest.mark.parametrize("extra,recorded", [
+    ({"notes": "Soak it first"}, ()), ({"assignee_user_id": "groom-1"}, ()), ({"assignee_role": "groom"}, ()),
+    ({"last_reassignment": {"id": "r1"}}, ()), ({}, ("t-25-13",))],
+    ids=["notes", "a_person", "a_role", "reassigned", "a_completion_even_withdrawn"])
+def test_a_feeding_someone_touched_before_it_was_cancelled_is_not_reopened(extra, recorded):
+    out = plan([task(25, 13, status="cancelled", cancel_reason=change.CANCEL_REASON, **extra)], [at(25, 13)],
+               recorded=recorded)
+    assert out["reopen"] == [] and out["hold"] == [at(25, 13)] and out["create"] == []
+
+
+def test_a_reopened_feeding_whose_window_is_open_is_reopened_and_not_lost():
+    """Changed to 8:00 and back to 7:00 on the morning itself: the 7:00 feeding comes back, and is never left out."""
+    ours = task(25, 13, status="cancelled", cancel_reason=change.CANCEL_REASON)
+    out = plan([ours], [at(25, 13)], start="2026-12-25T12:45:00.000000Z", now="2026-12-25T12:45:00.000000Z")
+    assert ids(out["reopen"]) == ["t-25-13"] and out["create"] == [] and out["skip"] == []
+
+
+def test_a_feeding_of_ours_before_the_change_starts_stays_cancelled():
+    ours = task(24, 23, status="cancelled", cancel_reason=change.CANCEL_REASON)
+    out = plan([ours], [at(25, 13)])
+    assert ids(out["keep"]) == ["t-24-23"] and out["reopen"] == [] and out["create"] == [at(25, 13)]
+
+
+# ---------------------------------------------------------------- one feeding a day
+
+@pytest.mark.parametrize("kept", [
+    {"opens": "2026-12-25T12:30:00.000000Z"}, {"status": "completed"}, {"status": "in_progress"}],
+    ids=["open", "done", "partly_done"])
+def test_a_day_whose_feeding_stays_is_not_fed_twice(kept):
+    """The time moves from 7:00 to 8:00 while today's 7:00 feeding is open or done: today keeps that one alone."""
+    morning = "2026-12-25T12:45:00.000000Z"
+    out = plan([task(25, 13, **kept)], [at(25, 14), at(26, 14)], start=morning, now=morning)
+    assert ids(out["keep"]) == ["t-25-13"]
+    assert out["skip"] == [at(25, 14)] and out["create"] == [at(26, 14)]
+
+
+def test_a_day_whose_feeding_stays_gets_no_reopened_one_and_holds_nothing():
+    morning = "2026-12-25T12:45:00.000000Z"
+    done = task(25, 13, status="completed")
+    for reason in (change.CANCEL_REASON, "the barn cancelled it"):
+        other = task(25, 14, status="cancelled", cancel_reason=reason)
+        out = plan([done, other], [at(25, 14)], start=morning, now=morning)
+        assert out["reopen"] == [] and out["hold"] == [] and out["create"] == [] and out["skip"] == [at(25, 14)]
+
+
+def test_the_day_is_the_barns_and_not_the_servers():
+    # 8 PM on the 24th in Chicago is 02:00 on the 25th UTC: it is the 24th's feeding, so the 25th is still planned.
+    late = task(25, 2, status="completed")
+    out = plan([late], [at(25, 13)], start="2026-12-25T03:00:00.000000Z", now="2026-12-25T03:00:00.000000Z")
+    assert out["create"] == [at(25, 13)] and out["skip"] == []
+
+
+# ---------------------------------------------------------------- a feeding a person moved
+
+def test_a_feeding_moved_to_another_time_that_day_takes_the_new_hay_where_it_was_moved():
+    """Its id is still its own time's, so planning that time again would collide with it."""
+    moved = {**task(25, 13), "scheduled_at": "2026-12-25T15:00:00+00:00",
+             "window_start": "2026-12-25T14:30:00+00:00"}
+    out = plan([moved], [at(25, 13), at(26, 13)])
+    assert ids(out["update"]) == ["t-25-13"] and out["cancel"] == [] and out["create"] == [at(26, 13)]
+
+
+def test_a_moved_feeding_is_cancelled_when_the_time_itself_changes():
+    moved = {**task(25, 13), "scheduled_at": "2026-12-25T15:00:00+00:00",
+             "window_start": "2026-12-25T14:30:00+00:00"}
+    out = plan([moved], [at(25, 14)])
+    assert ids(out["cancel"]) == ["t-25-13"] and out["create"] == [at(25, 14)] and out["update"] == []
+
+
+def test_a_feeding_moved_onto_a_wanted_time_holds_it_and_the_wanted_ones_own_feeding_goes():
+    onto = {**task(26, 18), "scheduled_at": "2026-12-25T13:00:00+00:00", "window_start": "2026-12-25T12:30:00+00:00"}
+    away = {**task(25, 13), "scheduled_at": "2026-12-25T16:00:00+00:00", "window_start": "2026-12-25T15:30:00+00:00"}
+    out = plan([away, onto], [at(25, 13)])
+    assert ids(out["update"]) == ["t-26-18"] and ids(out["cancel"]) == ["t-25-13"] and out["create"] == []
 
 
 def test_a_feeding_cancelled_any_other_way_holds_the_change_at_its_time():
@@ -90,9 +189,10 @@ def test_a_cancelled_feeding_the_new_version_does_not_need_stays_cancelled():
 
 
 def test_every_feeding_lands_in_exactly_one_place():
-    tasks = [task(24, 16), task(25, 13), task(25, 18), task(26, 13, status="done"),
+    tasks = [task(24, 16), task(25, 13), task(25, 18), task(26, 13, status="completed"),
              task(27, 13, status="cancelled", cancel_reason=change.CANCEL_REASON)]
     out = plan(tasks, [at(25, 13), at(26, 13), at(27, 13), at(28, 13)])
     placed = ids(out["keep"]) + ids(out["update"]) + ids(out["cancel"]) + ids(out["reopen"])
     assert sorted(placed) == ids(tasks)
     assert out["create"] == [at(28, 13)]   # 26th is the done task's slot, 27th reopened
+    assert out["hold"] == [] and out["skip"] == []

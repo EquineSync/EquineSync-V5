@@ -1,0 +1,485 @@
+"""One change to a horse's hay instruction, or its end: the plan, the records it writes and what Identity's A1 policy
+admits (FF-08-R003, FF-08-R004). Pure: the rows changed are the ones core/feed_schedule.build_w1_hay_records writes for
+a new instruction, so no state here is one a save could not leave. The saves themselves, on a real database, are in
+test_care_hay_change_save.py.
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
+BACKEND = Path(__file__).resolve().parents[1]
+if str(BACKEND) not in sys.path:
+    sys.path.insert(0, str(BACKEND))
+
+import task_engine  # noqa: E402
+from core import care_authority_policies as policies  # noqa: E402
+from core import care_hay_change as change  # noqa: E402
+from core import care_instruction_versions as w1  # noqa: E402
+from core import editor_commands as commands  # noqa: E402
+from core.care_editor_commands import hay_horse_source_version  # noqa: E402
+from core.feed_schedule import build_w1_hay_records  # noqa: E402
+from core.recovery_care_editors import CareAuthorityUnavailable  # noqa: E402
+
+BARN, HORSE, MEAL, ZONE = "barn-1", "horse-1", "meal-am", "America/Chicago"
+NOW = datetime(2026, 12, 24, 15, 0, tzinfo=timezone.utc)   # 9:00 AM in Chicago
+LAST = "2026-12-31T06:00:00.000000Z"                      # the end of Dec 30 there
+HORSE_ROW = {"_id": "h", "id": HORSE, "barn_id": BARN, "name": "Comet"}
+MEAL_ROW = {"_id": "m", "id": MEAL, "barn_id": BARN,
+            **w1._ProducerMeal.model_validate({"meal": "morning", "hay_type": "Timothy", "hay_lbs": 2.0}).model_dump()}
+
+
+def seven(day):
+    """7:00 AM on that day of December in Chicago."""
+    return f"2026-12-{day}T13:00:00.000000Z"
+
+
+def eight(day):
+    return f"2026-12-{day}T14:00:00.000000Z"
+
+
+def _operation(action, data, base, request_id="r-1"):
+    key = commands.domain_receipt_locator(original_scope={"actor_id": "lead", "barn_id": BARN}, adapter=w1.ADAPTER,
+                                          action=action, request_id=request_id)
+    context = {"adapter": w1.ADAPTER, "subject_id": HORSE, "record_id": MEAL, "source_version": "care-hay:v1"}
+    return {"receipt_key": key, "context": context, "base_version": base,
+            "fingerprint": commands.version({"context": context, "data": data, "base_version": base})}
+
+
+def saved(**asked):
+    """What the database holds after a new instruction: 2 lb Timothy at 7:00 AM, Dec 25 to Dec 30."""
+    data = {"on": True, "horse_id": HORSE, "meal_id": MEAL, "horse_source_version": hay_horse_source_version(HORSE_ROW),
+            "producer": {"actor_id": "lead", "request_id": "save-meal", "base_version": "new"},
+            "producer_input": {"meal": "morning", "hay_type": "Timothy", "hay_lbs": 2},
+            "effective_from": w1.stamp(NOW), "effective_until": LAST, "zone": ZONE, "local_time": "07:00",
+            "window_minutes_before": 30, "window_minutes_after": 120, "as_of": w1.stamp(NOW), "horizon": LAST, **asked}
+    operation = _operation(w1.ACTION, data, "new", "r-0")
+    content = {k: MEAL_ROW[k] for k in w1.CONTENT_FIELDS}
+    plan = w1.build_hay_plan(operation=operation, raw_data=data, source={
+        "barn_id": BARN, "meal_id": MEAL, "content": content, "content_digest": w1._digest(content)})
+    rows = {}
+    for collection, row in build_w1_hay_records(plan, "d" * 64, operation, staged_at=w1.stamp(NOW)):
+        rows.setdefault(collection, []).append(row)
+    assert len(rows["tasks"]) == 6 or asked
+    return {"template": rows["task_templates"][0], "selection": rows["care_instruction_selections"][0],
+            "versions": {v["id"]: v for v in rows["care_instruction_versions"]}, "tasks": rows["tasks"],
+            "live": set(), "recorded": set(), "meal": copy.deepcopy(MEAL_ROW), "horse": copy.deepcopy(HORSE_ROW)}
+
+
+def current(state, now=NOW):
+    """The version the form was opened on: the one in force, else the next to start."""
+    return change.in_force(state, now)["version_id"]
+
+
+def asked(state, now=NOW, **changes):
+    data = {"horse_id": HORSE, "meal_id": MEAL, "horse_source_version": hay_horse_source_version(HORSE_ROW),
+            "intervals_digest": change.intervals_digest(state["selection"]), "ends": False, "reason": "Losing weight",
+            "hay_type": "Alfalfa", "hay_lbs": 4, "effective_from": "2026-12-26T06:00:00.000000Z",
+            "effective_until": LAST, "zone": ZONE, "local_time": "07:00", "window_minutes_before": 30,
+            "window_minutes_after": 120, "as_of": w1.stamp(now), **changes}
+    if data["ends"]:
+        for field in ("hay_type", "hay_lbs", "effective_until", "local_time", "window_minutes_before",
+                      "window_minutes_after"):
+            data.pop(field, None) if field not in changes else None
+    return data
+
+
+def planned(state, data, *, base=None, request_id="r-1"):
+    operation = _operation(change.ACTION, data, base or current(state, w1.utc(data["as_of"])), request_id)
+    return change.build_change_plan(operation=operation, data=change.HayChangeIn.model_validate(data),
+                                    state=state), operation
+
+
+def made(state, data, **more):
+    """(plan, operation, the records it writes)."""
+    plan, operation = planned(state, data, **more)
+    frozen = commands._plan_snapshot(plan, operation["receipt_key"])   # the size and shape a claim can freeze
+    records = change.change_records(plan, frozen["digest"], operation, state, actor_name="Lee Lead",
+                                    staged_at="2026-12-24T15:00:05.000000Z")
+    return plan, operation, records
+
+
+def admitted(plan, operation, records):
+    """The records through Identity's own scope check, in the shape the writer hands them over."""
+    expected = w1.identity_plan(operation, {"plan": plan, "digest": "d" * 64}, {
+        "records": records, "projection": next(r[-1]["result"] for r in records if r[1] == policies.PROOFS)})
+    return policies._scoped_records(expected["expected_postimage"], operation=operation, actor_id="lead", barn_id=BARN,
+                                    horse_id=HORSE, meal_id=MEAL)
+
+
+def applied(state, records):
+    """The database once those records are written."""
+    state = copy.deepcopy(state)
+    for op, collection, *rows in records:
+        row = copy.deepcopy(rows[-1])
+        if collection == "tasks":
+            state["tasks"] = [t for t in state["tasks"] if t["_id"] != row["_id"]] + [row]
+        elif collection == "task_templates":
+            state["template"] = row
+        elif collection == "care_instruction_selections":
+            state["selection"] = row
+        elif collection == "care_instruction_versions":
+            state["versions"][row["id"]] = row
+    return state
+
+
+def rows_of(records, collection, op=None):
+    return [r[-1] for r in records if r[1] == collection and op in (None, r[0])]
+
+
+def problem(error):
+    [found] = error.value.problems
+    return found["field"], found["code"], found["message"]
+
+
+# ---------------------------------------------------------------- a change
+
+def test_new_hay_at_the_same_time_updates_the_later_feedings_and_leaves_the_earlier_one():
+    state = saved()
+    old = current(state)
+    plan, operation, records = made(state, asked(state))
+    assert admitted(plan, operation, records)["result"]["updated"] == 5
+    assert plan["occurrences"] == [] and plan["before_version_id"] == old
+    updated = rows_of(records, "tasks")
+    assert sorted(t["scheduled_at"] for t in updated) == [seven(d) for d in (26, 27, 28, 29, 30)]
+    before = {t["_id"]: t for t in state["tasks"]}
+    for task in updated:
+        assert (task["payload"]["hay_type"], task["payload"]["hay_lbs"]) == ("Alfalfa", 4.0)
+        assert task["instruction_version_id"] == task["payload"]["instruction_version_id"] == plan["version_id"]
+        assert task["status"] == "scheduled" and "cancel_reason" not in task
+        kept = {k: v for k, v in before[task["_id"]].items() if k not in policies._UPDATE_FIELDS["tasks"]}
+        assert {k: task[k] for k in kept} == kept
+    [version] = rows_of(records, "care_instruction_versions")
+    assert (version["reason"], version["replaces_version_id"]) == ("Losing weight", old)
+    assert version["source"]["content"]["meal"] == "morning"
+    [selection] = rows_of(records, "care_instruction_selections")
+    cut = "2026-12-26T06:00:00.000000Z"
+    assert selection["intervals"] == [{"from": w1.stamp(NOW), "until": cut, "version_id": old},
+                                      {"from": cut, "until": LAST, "version_id": plan["version_id"]}]
+    [template] = rows_of(records, "task_templates")
+    assert (template["instruction_version_id"], template["materialized_until"]) == (plan["version_id"], LAST)
+    [audit] = rows_of(records, "audit_log")
+    assert audit["action"] == policies.CHANGED and audit["metadata"]["reason"] == "Losing weight"
+    assert (audit["metadata"]["updated_count"], audit["metadata"]["planned_count"]) == (5, 0)
+
+
+def test_the_setup_meal_other_horses_share_is_never_written():
+    state = saved()
+    _, _, records = made(state, asked(state))
+    assert "feed_templates" not in {r[1] for r in records}
+
+
+def test_the_old_version_is_kept_as_it_was():
+    state = saved()
+    _, _, records = made(state, asked(state))
+    assert [r[0] for r in records if r[1] == "care_instruction_versions"] == ["insert"]
+
+
+def test_a_new_time_cancels_the_old_feedings_naming_the_new_version_and_plans_its_own():
+    state = saved()
+    plan, operation, records = made(state, asked(state, local_time="08:00"))
+    result = admitted(plan, operation, records)["result"]
+    assert (result["created"], result["updated"], result["cancelled"], result["ended"]) == (5, 0, 5, False)
+    for task in rows_of(records, "tasks", "update"):
+        assert (task["status"], task["cancel_reason"], task["superseded_by_version_id"]) == (
+            "cancelled", change.CANCEL_REASON, plan["version_id"])
+        assert task["payload"]["hay_type"] == "Timothy"   # what it was is not rewritten
+    assert [t["scheduled_at"] for t in rows_of(records, "tasks", "insert")] == [eight(d) for d in (26, 27, 28, 29, 30)]
+
+
+def test_a_change_from_now_leaves_a_feeding_whose_window_is_open_and_that_day_alone():
+    """7:10 AM on the 25th: the 7:00 feeding is open, so it keeps the old hay, and nothing else is planned that day."""
+    state, now = saved(), datetime(2026, 12, 25, 13, 10, tzinfo=timezone.utc)
+    plan, operation, records = made(state, asked(state, now=now, effective_from=w1.stamp(now), local_time="08:00"))
+    admitted(plan, operation, records)
+    touched = {t["scheduled_at"] for t in rows_of(records, "tasks")}
+    assert seven(25) not in touched and eight(25) not in touched and plan["skipped"] == [eight(25)]
+    assert eight(26) in touched
+
+
+def test_a_later_time_changed_back_reopens_the_feedings_this_writer_cancelled():
+    state = saved()
+    first = made(state, asked(state, local_time="08:00"))
+    state = applied(state, first[2])
+    plan, operation, records = made(state, asked(state, reason="Back to seven"), request_id="r-2")
+    result = admitted(plan, operation, records)["result"]
+    assert (result["reopened"], result["cancelled"], result["created"]) == (5, 5, 0)
+    back = [t for t in rows_of(records, "tasks") if t["scheduled_at"] == seven(27)]
+    assert back[0]["status"] == "scheduled" and not {"cancel_reason", "superseded_by_version_id"} & set(back[0])
+    assert back[0]["instruction_version_id"] == plan["version_id"]
+
+
+def test_the_version_taken_over_from_is_the_one_the_chosen_day_had_not_todays():
+    """A second change to a day that already has a scheduled one: Before is the scheduled hay, never today's."""
+    state = saved()
+    today = current(state)
+    first = made(state, asked(state))
+    state = applied(state, first[2])
+    assert current(state) == today
+    plan, operation, records = made(state, asked(state, hay_type="Brome", reason="Alfalfa ran out"), request_id="r-2")
+    admitted(plan, operation, records)
+    assert plan["before_version_id"] == first[0]["version_id"] != today
+    [version] = rows_of(records, "care_instruction_versions")
+    [owed] = rows_of(records, w1.OWED_NOTICES)
+    assert version["replaces_version_id"] == owed["before_version_id"] == first[0]["version_id"]
+    # Earlier than the scheduled one, it takes over from today's.
+    assert made(state, asked(state, hay_type="Brome", effective_from="2026-12-25T06:00:00.000000Z"),
+                request_id="r-3")[0]["before_version_id"] == today
+
+
+def test_a_feeding_the_barn_cancelled_holds_the_change_and_names_the_day():
+    state = saved()
+    state["tasks"][2].update(status="cancelled", cancel_reason="Away at a show")
+    with pytest.raises(change.HayChangeRefused) as refused:
+        planned(state, asked(state))
+    assert problem(refused) == ("time", "feeding_cancelled",
+                                "The 7:00 AM feeding on Sunday, December 27, 2026 was cancelled at the barn, so a "
+                                "change can't plan it again. Choose another time, or a first day after it.")
+
+
+# ---------------------------------------------------------------- an end
+
+def test_an_end_cancels_what_is_left_and_saves_no_version():
+    state = saved()
+    old = current(state)
+    plan, operation, records = made(state, asked(state, ends=True))
+    result = admitted(plan, operation, records)["result"]
+    assert (result["ended"], result["version_id"], result["cancelled"], result["created"]) == (True, None, 5, 0)
+    assert rows_of(records, "care_instruction_versions") == []
+    for task in rows_of(records, "tasks"):
+        assert (task["status"], task["cancel_reason"]) == ("cancelled", change.END_REASON)
+        assert "superseded_by_version_id" not in task and task["instruction_version_id"] == old
+    [selection] = rows_of(records, "care_instruction_selections")
+    cut = "2026-12-26T06:00:00.000000Z"
+    assert selection["intervals"] == [{"from": w1.stamp(NOW), "until": cut, "version_id": old}]
+    [template] = rows_of(records, "task_templates")
+    assert (template["materialized_until"], template["instruction_version_id"]) == (cut, old)
+    [owed] = rows_of(records, w1.OWED_NOTICES)
+    assert (owed["_id"], owed["version_id"], owed["before_version_id"]) == (operation["receipt_key"]["_id"], None, old)
+    [audit] = rows_of(records, "audit_log")
+    assert (audit["action"], audit["metadata"]["reason"]) == (policies.ENDED, "Losing weight")
+
+
+def test_an_instruction_ended_before_it_started_says_ended_and_plans_nothing_more():
+    state = saved(effective_from="2026-12-26T06:00:00.000000Z")
+    plan, operation, records = made(state, asked(state, ends=True, effective_from=w1.stamp(NOW)))
+    admitted(plan, operation, records)
+    after = applied(state, records)
+    assert after["selection"]["intervals"] == []
+    assert w1.instruction_in_force(after["selection"]["intervals"], NOW) == (w1.ENDED, None)
+    assert after["template"]["materialized_until"] == w1.stamp(NOW)
+
+
+def test_an_ended_instruction_cannot_be_changed_or_ended_again():
+    state = saved()
+    state = applied(state, made(state, asked(state, ends=True, effective_from=w1.stamp(NOW)))[2])
+    for ends in (True, False):
+        with pytest.raises(change.HayChanged):
+            planned(state, asked(state, ends=ends, now=NOW + timedelta(hours=1)), base="any")
+
+
+# ---------------------------------------------------------------- refused in the form's own words
+
+@pytest.mark.parametrize("changes", [
+    {"hay_type": "Timothy", "hay_lbs": 2}, {"hay_type": " Timothy ", "hay_lbs": 2.0},
+    {"ends": True, "effective_from": LAST}], ids=["the_same_terms", "the_same_hay_typed_with_spaces", "an_end_at_the_end"])
+def test_a_change_that_changes_nothing_is_refused(changes):
+    state = saved()
+    with pytest.raises(change.HayChangeRefused) as refused:
+        planned(state, asked(state, **changes))
+    assert problem(refused)[1:] == ("nothing_changes", "Nothing would change.")
+
+
+@pytest.mark.parametrize("changes", [
+    {"hay_lbs": 2.5}, {"local_time": "07:15"}, {"window_minutes_after": 60},
+    {"effective_until": "2026-12-30T06:00:00.000000Z"}],
+    ids=["amount", "time", "window", "last_day"])
+def test_any_one_term_that_differs_is_a_change(changes):
+    state = saved()
+    plan, _ = planned(state, asked(state, **{"hay_type": "Timothy", "hay_lbs": 2, **changes}))
+    assert plan["version_id"]
+
+
+def test_a_first_day_past_the_end_leaves_a_gap_and_is_refused_and_the_day_after_the_end_is_not():
+    state = saved(effective_until="2026-12-27T06:00:00.000000Z", horizon="2026-12-27T06:00:00.000000Z")
+    with pytest.raises(change.HayChangeRefused) as refused:
+        planned(state, asked(state, effective_from="2026-12-28T06:00:00.000000Z"))
+    assert problem(refused) == ("start", "gap", "Choose Sunday, December 27, 2026 or earlier as the first day, so no "
+                                                "day is left without a hay instruction.")
+    plan, _ = planned(state, asked(state, effective_from="2026-12-27T06:00:00.000000Z"))
+    assert plan["intervals"][0] == state["selection"]["intervals"][0] and len(plan["occurrences"]) == 4
+
+
+def test_a_change_that_would_reach_no_feeding_is_refused():
+    now = datetime(2026, 12, 25, 13, 10, tzinfo=timezone.utc)
+    one_day = {"effective_from": w1.stamp(now), "effective_until": "2026-12-26T06:00:00.000000Z"}
+    state = saved()
+    with pytest.raises(change.HayChangeRefused) as stays:
+        planned(state, asked(state, now=now, local_time="08:00", **one_day))
+    assert problem(stays)[:2] == ("end", "feeding_stays")
+    state["tasks"] = state["tasks"][1:]   # nothing planned that day at all
+    with pytest.raises(change.HayChangeRefused) as passed:
+        planned(state, asked(state, now=now, local_time="06:00", **one_day))
+    assert problem(passed)[:2] == ("time", "time_passed")
+
+
+# ---------------------------------------------------------------- changed meanwhile
+
+@pytest.mark.parametrize("moved", ["another_version_in_force", "a_later_version_added", "the_horse", "the_meal_gone",
+                                   "its_template_gone"])
+def test_what_changed_since_the_form_was_opened_is_a_conflict(moved):
+    state = saved()
+    data, base = asked(state), current(state)
+    if moved == "another_version_in_force":
+        base = "v-earlier"
+    elif moved == "a_later_version_added":
+        state["selection"]["intervals"].append({"from": LAST, "until": "2027-01-02T06:00:00.000000Z", "version_id": base})
+    elif moved == "the_horse":
+        state["horse"]["name"] = "Comet II"
+    elif moved == "the_meal_gone":
+        state["meal"] = None
+    else:
+        state["template"] = None
+    with pytest.raises(change.HayChanged):
+        planned(state, data, base=base)
+
+
+@pytest.mark.parametrize("meanwhile", ["a_completion", "a_note", "a_move", "a_cancelled_one"])
+def test_a_feeding_touched_after_the_plan_makes_another_plan(meanwhile):
+    """The save builds the plan again from its own transaction and needs the same one, so each of these refuses it."""
+    state = saved()
+    data = asked(state)
+    first, _ = planned(state, data)
+    later = copy.deepcopy(state)
+    task = later["tasks"][3]
+    if meanwhile == "a_completion":
+        later["live"].add(task["_id"])
+    elif meanwhile == "a_note":
+        task["notes"] = "Soak it"
+    elif meanwhile == "a_move":
+        task["scheduled_at"] = eight(28)
+    else:
+        task.update(status="cancelled", cancel_reason=change.CANCEL_REASON)
+    assert w1._json(planned(later, data)[0]) != w1._json(first)
+    assert w1._json(planned(copy.deepcopy(state), data)[0]) == w1._json(first)
+
+
+# ---------------------------------------------------------------- what a request may say
+
+@pytest.mark.parametrize("changes", [
+    {"reason": "   "}, {"reason": "x" * 501}, {"hay_type": "  "}, {"hay_type": None}, {"hay_lbs": 0}, {"hay_lbs": -1},
+    {"hay_lbs": float("nan")}, {"hay_lbs": float("inf")}, {"hay_lbs": True}, {"hay_lbs": "2"}, {"local_time": "7:00"},
+    {"zone": "Mars/Olympus"}, {"window_minutes_before": 1441}, {"grain_lbs": 1}, {"ends": True, "hay_type": "Alfalfa"},
+    {"effective_until": None}])
+def test_a_request_that_is_not_whole_is_not_a_change(changes):
+    with pytest.raises(ValidationError):
+        change.HayChangeIn.model_validate(asked(saved(), **changes))
+
+
+# ---------------------------------------------------------------- what the owner side and a worker's record show
+
+def test_the_event_on_a_changed_feeding_carries_ids_only_and_never_reaches_the_owner_timeline():
+    state = saved()
+    plan, _, records = made(state, asked(state))
+    events = [e for e in rows_of(records, "task_events") if e["event_type"] == change.EVENT_TYPE]
+    assert len(events) == 5
+    for event in events:
+        assert event["payload_snapshot"] == {"before_version_id": plan["before_version_id"],
+                                             "version_id": plan["version_id"]}
+        assert event["category"] == change.EVENT_CATEGORY and event["actor_user_id"] == "lead"
+    assert change.EVENT_TYPE not in task_engine.OWNER_TIMELINE_EVENT_TYPES
+
+
+# ---------------------------------------------------------------- what Identity's A1 policy refuses
+
+def _swapped(records, collection, op, fix):
+    return [(*r[:-1], fix(copy.deepcopy(r[-1]))) if (r[0], r[1]) == (op, collection) else r for r in records]
+
+
+def _with(**fields):
+    return lambda row: {**row, **fields}
+
+
+TAMPERED = {
+    "a_field_outside_a_tasks_set": lambda r: _swapped(r, "tasks", "update", _with(notes="soak it")),
+    "a_field_outside_the_templates_set": lambda r: _swapped(r, "task_templates", "update", _with(active=False)),
+    "a_field_outside_the_selections_set": lambda r: _swapped(r, "care_instruction_selections", "update",
+                                                             _with(horse_id="horse-2")),
+    "a_feeding_marked_done": lambda r: _swapped(r, "tasks", "update", _with(status="completed")),
+    "a_version_nobody_staged_on_a_feeding": lambda r: _swapped(r, "tasks", "update",
+                                                               _with(instruction_version_id="v-forged")),
+    "a_version_nobody_staged_in_the_selection": lambda r: _swapped(
+        r, "care_instruction_selections", "update",
+        lambda row: {**row, "intervals": [*row["intervals"], {"from": "a", "until": "b", "version_id": "v-forged"}]}),
+    "an_update_that_changes_nothing": lambda r: [("update", x[1], x[2], x[2]) if x[1] == "task_templates" else x
+                                                 for x in r],
+    "another_horses_template": lambda r: [("update", x[1], {**x[2], "feed_horse_id": "horse-2"},
+                                           {**x[3], "feed_horse_id": "horse-2"}) if x[1] == "task_templates" else x
+                                          for x in r],
+    "a_feeding_of_another_template": lambda r: [("update", x[1], {**x[2], "template_id": "t"},
+                                                 {**x[3], "template_id": "t"}) if x[:2] == ("update", "tasks") else x
+                                                for x in r],
+    "a_second_binding": lambda r: [*r, ("insert", "care_instruction_bindings",
+                                        {**_common(r), "_id": "b-2", "id": "b-2"})],
+    "no_selection_cut": lambda r: [x for x in r if x[1] != "care_instruction_selections"],
+    "no_notice_owed": lambda r: [x for x in r if x[1] != w1.OWED_NOTICES],
+    "a_notice_naming_no_version": lambda r: _swapped(r, w1.OWED_NOTICES, "insert", _with(version_id=None)),
+    "a_notice_of_another_before": lambda r: _swapped(r, w1.OWED_NOTICES, "insert", _with(before_version_id="v-x")),
+    "an_audit_that_says_ended": lambda r: _swapped(r, "audit_log", "insert", _with(action=policies.ENDED)),
+    "an_audit_that_says_created": lambda r: _swapped(r, "audit_log", "insert", _with(action=policies.AUDIT_ACTION)),
+    "a_proof_that_lists_no_updates": lambda r: _swapped(r, policies.PROOFS, "insert", _with(updated=[])),
+    "a_proof_with_another_digest": lambda r: _swapped(
+        r, policies.PROOFS, "insert", lambda row: {**row, "updated": [{**u, "was": "0" * 64} for u in row["updated"]]}),
+}
+
+
+def _common(records):
+    version = next(r[-1] for r in records if r[1] == "care_instruction_versions")
+    return {k: version[k] for k in ("tenant_id", "barn_id", "horse_id", "feed_template_id", w1.MARKER)}
+
+
+@pytest.mark.parametrize("case", sorted(TAMPERED))
+def test_a_record_outside_this_change_is_refused(case):
+    state = saved()
+    plan, operation, records = made(state, asked(state))
+    admitted(plan, operation, records)   # whole, it is admitted
+    with pytest.raises(CareAuthorityUnavailable) as refused:
+        admitted(plan, operation, TAMPERED[case](records))
+    assert str(refused.value) in {"staged_record_out_of_scope", "unbound_assignment_proof"}
+
+
+def test_a_new_instruction_never_updates_anything():
+    state = saved()
+    plan, operation, records = made(state, asked(state))
+    as_new = _operation(w1.ACTION, asked(state), "new")
+    with pytest.raises(CareAuthorityUnavailable, match="staged_record_out_of_scope"):
+        admitted(plan, as_new, records)
+
+
+# ---------------------------------------------------------------- the write itself
+
+class _One:
+    def __init__(self, modified=1):
+        self.asked, self.modified = [], modified
+
+    def __getitem__(self, name):
+        return self
+
+    async def update_one(self, query, update, session=None):
+        self.asked.append((query, update))
+        return SimpleNamespace(acknowledged=True, matched_count=1, modified_count=self.modified)
+
+
+def test_an_update_sets_only_what_changed_and_removes_what_is_gone():
+    db = _One()
+    asyncio.run(w1._update_exact(db, "tasks", {"_id": "t", "a": 1, "b": 2, "gone": 3}, {"_id": "t", "a": 1, "b": 5}, None))
+    assert db.asked == [({"_id": "t"}, {"$set": {"b": 5}, "$unset": {"gone": ""}})]
+    with pytest.raises(w1.CareAssignmentHeld):
+        asyncio.run(w1._update_exact(_One(modified=0), "tasks", {"_id": "t", "a": 1}, {"_id": "t", "a": 2}, None))

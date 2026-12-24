@@ -156,8 +156,11 @@ ACTIONS: Tuple[Action, ...] = (
            switch="core.care_w1_activation",
            switched_routes=_r("POST /api/editor-commands/care_hay_assignment/assign",
                               "GET /api/editor-commands/care_hay_assignment/assign/{request_id}",
+                              "POST /api/editor-commands/care_hay_assignment/change",
+                              "GET /api/editor-commands/care_hay_assignment/change/{request_id}",
                               "GET /api/care/w1/horses/{horse_id}/instructions",
                               "GET /api/care/w1/horses/{horse_id}/instructions/{meal_id}/preview",
+                              "GET /api/care/w1/horses/{horse_id}/instructions/{meal_id}/change-preview",
                               "GET /api/care/w1/readiness"),
            switched_authority="assign: barn_scope.require_barn_lead before the claim, then Identity's A1 policy "
                               "in the transaction; receipt: Identity's R1 policy, and only its sender settles "

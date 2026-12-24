@@ -145,6 +145,10 @@ def _versions_shown(selection, versions, authors, now, owners_told=None) -> Opti
                 "version_id": version["id"], **_hay(says),
                 "effective_from": interval["from"], "effective_until": interval["until"],
                 "zone": says["zone"], "local_time": says["local_time"],
+                "window_minutes_before": version.get("window_minutes_before"),
+                "window_minutes_after": version.get("window_minutes_after"),
+                # Why it replaced the one before it, in the words of whoever changed it; None for a first one.
+                "change_reason": version.get("reason"),
                 "set_at": version["created_at"], "set_by": authors.get(version["id"]),
                 "owner_side": (owners_told or {}).get(version["id"])})
     except (w1.CareAssignmentHeld, KeyError, TypeError):
@@ -250,7 +254,7 @@ async def instructions_view(db, *, user: Mapping[str, Any], horse: Mapping[str, 
         binding = link[w1.MARKER]
         selection = selections.get(binding)
         shown = _versions_shown(selection, versions, authors, now, owners_told) if selection else None
-        state = w1.instruction_in_force(selection.get("intervals") or [], now)[0] if shown else w1.UNREADABLE
+        state = w1.instruction_in_force(selection["intervals"], now)[0] if shown else w1.UNREADABLE
         out.update(state=state, open_feedings=feedings.get(binding, []), planned_until=link.get("materialized_until"))
         if state != w1.UNREADABLE:
             out.update(current=next(iter(shown[w1.CURRENT]), None), scheduled=shown[w1.SCHEDULED],

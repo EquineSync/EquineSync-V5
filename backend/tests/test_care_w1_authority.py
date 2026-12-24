@@ -53,24 +53,23 @@ def _records(operation, actor, proof_id):
               policies.MARKER: "binding-" + proof_id, "created_at": "2026-10-25T08:00:00Z"}
     result = {"receipt_id": key["_id"], "proof_id": proof_id, "created": 1}
     return [
-        ("care_instruction_bindings", {**common, "_id": "bind-" + proof_id, "state": "scheduled"}),
-        ("task_templates", {**common, "_id": "tpl-" + proof_id, "active": True, "category": "feed"}),
-        ("tasks", {"_id": "task-" + proof_id, "barn_id": BARN, "linked_horse_ids": [HORSE],
-                   policies.MARKER: "binding-" + proof_id, "category": "feed"}),
-        ("task_events", {"_id": "event-" + proof_id, "barn_id": BARN, "subject_horse_ids": [HORSE],
-                         "event_type": "task.created"}),
-        ("audit_log", {"_id": "audit-" + proof_id, "barn_id": BARN, "action": policies.AUDIT_ACTION,
-                       "resource_type": "horse", "resource_id": HORSE, "actor_user_id": actor}),
-        (policies.PROOFS, {**common, "_id": proof_id, "operation": operation, "result": result,
-                           "authorization": None}),
+        ("insert", "care_instruction_bindings", {**common, "_id": "bind-" + proof_id, "state": "scheduled"}),
+        ("insert", "task_templates", {**common, "_id": "tpl-" + proof_id, "active": True, "category": "feed"}),
+        ("insert", "tasks", {"_id": "task-" + proof_id, "barn_id": BARN, "linked_horse_ids": [HORSE],
+                             policies.MARKER: "binding-" + proof_id, "category": "feed"}),
+        ("insert", "task_events", {"_id": "event-" + proof_id, "barn_id": BARN, "subject_horse_ids": [HORSE],
+                                   "event_type": "task.created"}),
+        ("insert", "audit_log", {"_id": "audit-" + proof_id, "barn_id": BARN, "action": policies.AUDIT_ACTION,
+                                 "resource_type": "horse", "resource_id": HORSE, "actor_user_id": actor}),
+        ("insert", policies.PROOFS, {**common, "_id": proof_id, "operation": operation, "result": result,
+                                     "authorization": None}),
     ]
 
 
 def _expected(operation, actor, proof_id, *, records=None):
     key = operation["receipt_key"]
     records = records if records is not None else _records(operation, actor, proof_id)
-    projection = next(row for name, row in records if name == policies.PROOFS)["result"] \
-        if any(name == policies.PROOFS for name, _ in records) else {"receipt_id": key["_id"]}
+    projection = next((r[-1]["result"] for r in records if r[1] == policies.PROOFS), {"receipt_id": key["_id"]})
     return {"operation": tuple(key[k] for k in ("actor_id", "barn_id", "adapter", "action", "request_id")),
             "fingerprint": operation["fingerprint"],
             "expected_postimage": {"context": operation["context"], "base_version": "new", "receipt_id": key["_id"],
@@ -117,8 +116,12 @@ class World:
                     binding={"operation": operation, "source": {"barn_id": BARN, "meal_id": MEAL},
                              "principal": original}, expected=expected, session=session)
                 try:
-                    for collection, row in expected["expected_postimage"]["records"]:
-                        await self.db[collection].insert_one(dict(tamper(row) if tamper else row), session=session)
+                    for op, collection, *rows in expected["expected_postimage"]["records"]:
+                        row = dict(tamper(rows[-1]) if tamper else rows[-1])
+                        if op == "insert":
+                            await self.db[collection].insert_one(row, session=session)
+                        else:
+                            await self.db[collection].replace_one({"_id": row["_id"]}, row, session=session)
                     if during:
                         await during(session)
                     if revalidate:
@@ -192,7 +195,7 @@ def test_a_current_barn_lead_assigns_and_the_proof_records_the_decision(registri
         assert decision["policy"] == policies.VERSION and decision["action"] == "A1"
         assert decision["operation"] == ["lead", BARN, policies.ADAPTER, policies.ACTION, "r1"]
         assert decision["contract"] == care.CARE_AUTHORITY_CONTRACT and decision["t_auth"]
-        for name, row in _records(operation, "lead", "proof-r1"):
+        for _, name, row in _records(operation, "lead", "proof-r1"):
             assert await w.db[name].count_documents({"_id": row["_id"]}) == 1
     scenario(body, actor_role=role)
 
@@ -264,31 +267,36 @@ def test_a_stored_operation_with_another_fingerprint_is_refused(registries):
 
 
 def _swap(records, collection, change):
-    return [(name, change(dict(row)) if name == collection else row) for name, row in records]
+    return [(*r[:-1], change(dict(r[-1]))) if r[1] == collection else r for r in records]
 
 
 def _with_notice(operation, actor, proof_id, **notice):
     """The records with the version they save and the owner notice that version owes, as a save stages them."""
     records = _records(operation, actor, proof_id)
-    version = {**records[0][1], "_id": "ver-" + proof_id, "id": "ver-" + proof_id}
+    version = {**records[0][-1], "_id": "ver-" + proof_id, "id": "ver-" + proof_id}
     version.pop("state")
-    owed = {"_id": "ver-" + proof_id, "id": "ver-" + proof_id, "barn_id": BARN, "horse_id": HORSE, "actor_id": actor,
-            "actor_name": "Lee Lead", "state": "owed", "tries": 0, "created_at": "2026-10-25T08:00:00Z", **notice}
-    return [*records[:-1], ("care_instruction_versions", version), ("care_hay_owner_notices", owed), records[-1]]
+    receipt = operation["receipt_key"]["_id"]
+    owed = {"_id": receipt, "id": receipt, "barn_id": BARN, "horse_id": HORSE, "actor_id": actor,
+            "version_id": "ver-" + proof_id, "before_version_id": None, "actor_name": "Lee Lead", "state": "owed",
+            "tries": 0, "created_at": "2026-10-25T08:00:00Z", **notice}
+    return [*records[:-1], ("insert", "care_instruction_versions", version),
+            ("insert", "care_hay_owner_notices", owed), records[-1]]
 
 
 def test_the_owner_notice_a_save_owes_is_staged_with_it(registries):
     async def body(w):
         operation = _operation("lead", "r1")
         await w.stage(operation=operation, records=_with_notice(operation, "lead", "proof-r1"))
-        assert (await w.db.care_hay_owner_notices.find_one({"_id": "ver-proof-r1"}))["state"] == "owed"
+        owed = await w.db.care_hay_owner_notices.find_one({"_id": operation["receipt_key"]["_id"]})
+        assert (owed["state"], owed["version_id"]) == ("owed", "ver-proof-r1")
     scenario(body)
 
 
 @pytest.mark.parametrize("notice", [{"horse_id": "horse-2"}, {"barn_id": OTHER}, {"actor_id": "someone"},
-                                    {"state": "written"}, {"told": ["owner-1"]}, {"_id": "ver-other", "id": "ver-other"}],
+                                    {"state": "written"}, {"told": ["owner-1"]}, {"_id": "another", "id": "another"},
+                                    {"version_id": "ver-other"}],
                          ids=["other_horse", "other_barn", "other_actor", "already_written", "already_told",
-                              "no_version_in_this_save"])
+                              "another_saves_receipt", "a_version_this_save_does_not_stage"])
 def test_an_owner_notice_that_is_not_this_saves_is_refused(registries, notice):
     async def body(w):
         operation = _operation("lead", "r1")
@@ -303,7 +311,7 @@ def test_staged_records_outside_this_assignment_are_refused(registries, case):
         operation = _operation("lead", "r1")
         records = _records(operation, "lead", "proof-r1")
         if case == "users_row":
-            records.insert(0, ("users", {"_id": "u-x", "barn_id": BARN, "horse_id": HORSE, "feed_template_id": MEAL}))
+            records.insert(0, ("insert", "users", {"_id": "u-x", "barn_id": BARN, "horse_id": HORSE, "feed_template_id": MEAL}))
         elif case == "other_barn":
             records = _swap(records, "task_templates", lambda row: {**row, "barn_id": OTHER})
         elif case == "other_horse":
@@ -317,8 +325,7 @@ def test_staged_records_outside_this_assignment_are_refused(registries, case):
         elif case == "second_binding":
             records = _swap(records, "task_templates", lambda row: {**row, policies.MARKER: "binding-other"})
         else:
-            proof = next(row for name, row in records if name == policies.PROOFS)
-            records.append((policies.PROOFS, {**proof, "_id": "proof-dup"}))
+            records.append(("insert", policies.PROOFS, {**records[-1][-1], "_id": "proof-dup"}))
         await w.stage(operation=operation, records=records)
     assert refused(body) in {"staged_record_out_of_scope", "unbound_assignment_proof"}
 
