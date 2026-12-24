@@ -363,16 +363,16 @@ async def care_bound_refusals(db, *, barn_id: str, source: str, target: str,
     finished: List[str] = []   # as switching, but this horse's own instruction has nothing left to give
     other_way = True
     for row in await care_bound_stays(db, barn_id=barn_id, source=source, target=target, session=session):
+        kept = await db.task_templates.find({"barn_id": barn_id, "feed_horse_id": target,
+                                             "feed_template_id": row.get("feed_template_id")}, fields,
+                                            session=session).to_list(5)
+        feeds = [await _still_feeds(db, own, now, session) for own in kept]
+        other_way = other_way and not any(feeds)   # of every such meal: that merge would be asked about each of them
         left = await db.task_templates.find_one({"_id": row["_id"]}, fields, session=session) or {}
         if not left or not await _still_feeds(db, left, now, session):
             continue
         meal = await db.feed_templates.find_one({"id": row.get("feed_template_id"), "barn_id": barn_id},
                                                 {"_id": 0, "meal": 1}, session=session) or {}
-        kept = await db.task_templates.find({"barn_id": barn_id, "feed_horse_id": target,
-                                             "feed_template_id": row.get("feed_template_id")}, fields,
-                                            session=session).to_list(5)
-        feeds = [await _still_feeds(db, own, now, session) for own in kept]
-        other_way = other_way and not any(feeds)
         (ending if CARE_MARKER in left else switching if any(feeds) else finished).append(
             str(meal.get("meal") or "same").strip())
 
@@ -396,7 +396,7 @@ async def care_bound_refusals(db, *, barn_id: str, source: str, target: str,
         many = len(set(finished)) > 1
         out.append({"code": "hay_instruction_finished", "message": (
             f"This horse's hay instruction{'s' if many else ''} for the {meals(finished)} {'have' if many else 'has'} no "
-            f"feedings left, and the other profile has its own feed task{'s' if many else ''} for "
+            f"feedings still to come, and the other profile has its own feed task{'s' if many else ''} for "
             f"{'them' if many else 'it'}. " + ("Keep that profile instead." if other_way else (
                 f"Switch {'those' if many else 'that one'} off on the other profile first. This horse will then have no "
                 f"feedings planned for {'those meals' if many else 'that meal'}.")))})

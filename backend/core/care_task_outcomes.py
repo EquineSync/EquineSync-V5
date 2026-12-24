@@ -331,6 +331,8 @@ async def _settle_status(db, engine, task: Dict[str, Any], barn_id: str, stamp: 
             status = OPEN_STATUS
         else:
             status = engine._derive_status({**task, "status": "scheduled"})
+        from core.care_hay_change import settled   # FF-08-R003: one taken off the plan is never work again
+        status = settled(task, status)
         await db.tasks.update_one(scope, {"$set": {"status": status, "updated_at": stamp}})
         # A completion that landed meanwhile wins: read again and settle once more.
         again = await db.task_completions.find_one(

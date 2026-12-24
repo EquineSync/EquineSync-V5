@@ -213,8 +213,8 @@ def test_an_ended_instruction_never_asks_for_the_only_feed_task_left_to_be_switc
                           "feed task for it. Switch that one off on the other profile first.")]
     _end_feedings(db, "k")
     assert _refused(client, _preview(client)) == [
-        ("hay_instruction_finished", "This horse's hay instruction for the morning meal has no feedings left, and the "
-                                     "other profile has its own feed task for it. Keep that profile instead.")]
+        ("hay_instruction_finished", "This horse's hay instruction for the morning meal has no feedings still to come, "
+                                     "and the other profile has its own feed task for it. Keep that profile instead.")]
 
 
 def test_where_neither_profile_can_be_kept_it_says_what_switching_off_leaves(client, isolated_app_database):
@@ -230,13 +230,49 @@ def test_where_neither_profile_can_be_kept_it_says_what_switching_off_leaves(cli
     assert _refused(client, _preview(client)) == [
         ("hay_meal_left", "This horse follows a hay instruction for the evening meal, and the other profile has its own "
                           "feed task for it. Switch that one off on the other profile first."),
-        ("hay_instruction_finished", "This horse's hay instruction for the morning meal has no feedings left, and the "
-                                     "other profile has its own feed task for it. Switch that one off on the other "
-                                     "profile first. This horse will then have no feedings planned for that meal.")]
+        ("hay_instruction_finished", "This horse's hay instruction for the morning meal has no feedings still to come, "
+                                     "and the other profile has its own feed task for it. Switch that one off on the "
+                                     "other profile first. This horse will then have no feedings planned for that meal.")]
+
+
+def _evening(db):
+    db.feed_templates.insert_one({"id": "meal-pm", "barn_id": BARN, "meal": "evening", "hay_type": "Timothy", "hay_lbs": 2.0})
+
+
+def test_neither_profile_is_offered_when_each_would_send_the_person_to_the_other(client, isolated_app_database):
+    """The other profile still gives the morning meal; this one the evening meal, where the other's has ended."""
+    db = isolated_app_database
+    _seed(db)
+    _evening(db)
+    _saved_instruction(db)
+    _ordinary(db, "h_main")
+    db.task_templates.update_one({"id": "plain"}, {"$set": {"active": False}})
+    _saved_instruction(db, horse="h_main", n="k", meal="meal-pm")
+    _saved_instruction(db, n="2", meal="meal-pm")
+    _end_feedings(db, "2")
+    assert _refused(client, _preview(client)) == [
+        ("hay_instruction_left", "The other profile has its own hay instruction for the morning meal. End it there first.")]
+
+
+def test_the_other_profile_is_not_the_one_to_keep_when_this_one_still_gives_another_meal(client, isolated_app_database):
+    """This horse's morning instruction has ended, and its evening one has not; the other's evening task is off."""
+    db = isolated_app_database
+    _seed(db)
+    _evening(db)
+    _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
+    _end_feedings(db, "k")
+    _ordinary(db, "h_dup")
+    _saved_instruction(db, horse="h_main", n="k2", meal="meal-pm")
+    _ordinary(db, "h_dup", "meal-pm", "plain-pm")
+    db.task_templates.update_one({"id": "plain-pm"}, {"$set": {"active": False}})
+    assert _refused(client, _preview(client)) == [
+        ("hay_instruction_finished", "This horse's hay instruction for the morning meal has no feedings still to come, "
+                                     "and the other profile has its own feed task for it. Switch that one off on the "
+                                     "other profile first. This horse will then have no feedings planned for that meal.")]
 
 
 def test_an_instruction_saved_after_the_merge_was_checked_still_holds_it(client, isolated_app_database, monkeypatch):
-    """Read again in the merge's own transaction: the check before it saw one feeding of the meal, and now there are two."""
+    """Both checks before the merge's transaction see one feeding of the meal; the one inside it sees two."""
     from core import horse_merge_same_work as same_work
     db = isolated_app_database
     _seed(db)
@@ -248,13 +284,16 @@ def test_an_instruction_saved_after_the_merge_was_checked_still_holds_it(client,
     async def then_saved(database, **given):
         found = await real(database, **given)
         asked.append(given.get("session") is not None)
-        if len(asked) == 1:
+        if len(asked) == 2:
             _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
         return found
     monkeypatch.setattr(same_work, "care_bound_refusals", then_saved)
     made = client.post("/api/horses/h_main/merge", headers=_headers(),
                        json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
     assert made.status_code == 409, made.text
+    assert made.json()["detail"]["code"] == "horse_merge_refused"
+    assert [r["code"] for r in made.json()["detail"]["refused"]] == ["hay_instruction_left"]
+    assert asked == [False, False, True]
     assert db.horses.find_one({"id": "h_dup"}).get("lifecycle_state") != "merged"
     assert db.horse_merges.count_documents({}) == 0
 

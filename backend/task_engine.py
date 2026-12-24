@@ -1091,14 +1091,12 @@ class TaskEngine:
         task = await self.db.tasks.find_one(
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0})
         if task:
-            # A feeding a changed hay instruction took off the plan, recorded from a page not read again since: it is
-            # cancelled again, never work to do.
-            from core.care_hay_change import OURS
-            cancelled = task.get("cancel_reason") in OURS
-            new_status = self._derive_status({**task, "status": "cancelled" if cancelled else "scheduled"})
-            if not cancelled and await self.db.task_completions.find_one(
+            new_status = self._derive_status({**task, "status": "scheduled"})
+            if await self.db.task_completions.find_one(
                     {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0, "id": 1}):
                 new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
+            from core.care_hay_change import settled   # FF-08-R003: one taken off the plan is off it again
+            new_status = settled(task, new_status)
             await self.db.tasks.update_one(
                 {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id},
                 {"$set": {"status": new_status, "updated_at": iso(now_utc())}},

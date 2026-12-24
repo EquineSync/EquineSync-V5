@@ -59,10 +59,9 @@ _UPDATE_FIELDS = {
     "care_instruction_selections": frozenset({"intervals"}),
     "task_templates": frozenset({"materialized_until", "instruction_version_id", "updated_at"}),
     "tasks": frozenset({"status", "cancel_reason", "superseded_by_version_id", "updated_at", "instruction_version_id",
-                        "payload", "window_start", "window_end"}),
+                        "payload", "window_start", "window_end",
+                        "linked_horse_ids"}),   # to the horse its template is on, and no other: a merge can leave it behind
 }
-# A feeding reopened after a merge also comes to the kept horse, where its template already is.
-_REOPEN_FIELDS = _UPDATE_FIELDS["tasks"] | {"linked_horse_ids"}
 _TASK_UPDATES = {("scheduled", "scheduled"): "update", ("scheduled", "cancelled"): "cancel",
                  ("cancelled", "scheduled"): "reopen"}
 _DECISION_FIELDS = frozenset({"contract", "policy", "action", "operation", "fingerprint", "t_auth"})
@@ -190,7 +189,7 @@ def _update_in_scope(collection, pre, post, *, barn_id, horse_id, meal_id):
         return False
     how = _TASK_UPDATES.get((pre.get("status"), post.get("status"))) if collection == "tasks" else None
     changed = _changed(pre, post)
-    if not changed or changed - (_REOPEN_FIELDS if how == "reopen" else fields):
+    if not changed or changed - fields:
         return False
     if collection == "task_templates":
         return pre.get("feed_horse_id") == horse_id and pre.get("feed_template_id") == meal_id
@@ -229,7 +228,7 @@ def _scoped_records(post, *, operation, actor_id, barn_id, horse_id, meal_id):
     if type(records) is not list or not records:
         _deny("unbound_staged_invariant")
     action = operation["receipt_key"]["action"]
-    markers, proofs, notices, audits, staged, named, updates = set(), [], [], [], set(), set(), []
+    markers, proofs, notices, audits, staged, named, updates = set(), [], [], [], {}, set(), []
     for entry in records:
         if type(entry) not in {tuple, list} or (entry[0] if entry else None, len(entry)) not in {("insert", 3), ("update", 4)}:
             _deny("unbound_staged_invariant")
@@ -249,13 +248,13 @@ def _scoped_records(post, *, operation, actor_id, barn_id, horse_id, meal_id):
         elif collection == PROOFS:
             proofs.append(row)
         elif collection == "care_instruction_versions":
-            staged.add(row["_id"])
+            staged[row["_id"]] = row
         elif _RECORD_KINDS[collection] == "notice":
             notices.append(row)
         elif _RECORD_KINDS[collection] == "audit":
             audits.append(row)
     # At most one owed notice, this save's own, and no version named that this same save does not stage.
-    if len(notices) > 1 or any(n["_id"] != post.get("receipt_id") for n in notices) or named - staged:
+    if len(notices) > 1 or any(n["_id"] != post.get("receipt_id") for n in notices) or named - staged.keys():
         _deny("staged_record_out_of_scope")
     proof = proofs[0] if len(proofs) == 1 else None
     if (len(markers) != 1 or type(next(iter(markers))) is not str or proof is None
@@ -268,15 +267,16 @@ def _scoped_records(post, *, operation, actor_id, barn_id, horse_id, meal_id):
     return proof
 
 
-def _only_cut(pre, post, staged):
-    """The days this save leaves each version: the first of those it had, none longer, then the new version's."""
-    if staged and (not post or type(post[-1]) is not dict or post[-1].get("version_id") not in staged):
+def _only_cut(pre, post, staged, notice):
+    """Whether each version keeps the days it had before this one starts, and no others, then the new version its own."""
+    new = [{"from": v.get("effective_from"), "until": v.get("effective_until"), "version_id": v["_id"]}
+           for v in staged.values()]
+    start = notice.get("effective_from")
+    try:
+        left = [{**i, "until": min(i["until"], start)} for i in pre if i["from"] < start]
+    except (KeyError, TypeError):
         return False
-    kept = post[:-1] if staged else post
-    return len(kept) <= len(pre) and all(
-        type(new) is dict and type(old) is dict and type(new.get("until")) is str and type(old.get("until")) is str
-        and new["until"] <= old["until"] and _strict({**new, "until": None}) == _strict({**old, "until": None})
-        for new, old in zip(kept, pre))
+    return (not new or new[0]["from"] == start) and _strict(post) == _strict(left + new)
 
 
 def _whole_change(updates, *, proof, staged, notices, audits):
@@ -286,7 +286,7 @@ def _whole_change(updates, *, proof, staged, notices, audits):
     if (len(by["care_instruction_selections"]) != 1 or len(by["task_templates"]) != 1 or len(staged) > 1
             or [a["action"] for a in audits] != [CHANGED if staged else ENDED] or len(notices) != 1
             or any(pre.get("template_id") != by["task_templates"][0][0].get("id") for pre, _ in by["tasks"])
-            or not _only_cut(*(row["intervals"] for row in by["care_instruction_selections"][0]), staged)):
+            or not _only_cut(*(row["intervals"] for row in by["care_instruction_selections"][0]), staged, notices[0])):
         _deny("staged_record_out_of_scope")
     before = _interval_versions(by["care_instruction_selections"][0][0])
     if notices[0].get("version_id") not in (staged or {None}) or notices[0].get("before_version_id") not in before - {None}:

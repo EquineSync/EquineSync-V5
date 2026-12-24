@@ -83,8 +83,15 @@ def test_each_reader_is_told_once_what_it_is_and_was_who_set_it_and_when(monkeyp
                      "trainer-owner": ("/horses/horse-1?tab=feed", "Open Feed")}
     (_, event, _, title, summary) = sent[0]
     assert (event, title) == (SAVE, "Hay Instruction Set")
-    assert summary == ("Lee Lead set Comet's morning hay on Dec 12. Before: no hay instruction. Now: 3.5 lb Orchard at "
-                       "6:30 AM, Dec 22 to Dec 24.")
+    assert summary == ("Lee Lead set Comet's morning hay on Dec 12. Before: no hay instruction. From Dec 22 to Dec 24: "
+                       "3.5 lb Orchard at 6:30 AM.")
+
+
+def test_a_new_one_in_force_at_once_says_so(monkeypatch):
+    db, sent = _setup(monkeypatch)
+    db.care_instruction_versions.rows[0]["effective_from"] = _at(days=-9)
+    _owe(db, starts=_at(days=-9))
+    assert sent[0][4].endswith("Before: no hay instruction. Now: 3.5 lb Orchard at 6:30 AM, Dec 12 to Dec 24.")
 
 
 def test_who_and_when_survive_any_cut(monkeypatch):
@@ -97,9 +104,11 @@ def test_who_and_when_survive_any_cut(monkeypatch):
         "Alexandra Montgomery-Whitfield set Northern Starlight Dancer of the Western Ridge's morning hay on Dec 12.")
 
 
-def _changed(monkeypatch, *, hay=("Orchard", 3.5), to=("Timothy", 2), ends=False, starts=None):
+def _changed(monkeypatch, *, hay=("Orchard", 3.5), to=("Timothy", 2), ends=False, starts=None, names=None):
     """A second version replacing the first, or the first one ended."""
     db, sent = _setup(monkeypatch)
+    if names:
+        db.horses.rows[0]["name"] = names[1]
     if not ends:
         old = db.care_instruction_versions.rows[0]
         new = copy.deepcopy(old)
@@ -107,7 +116,8 @@ def _changed(monkeypatch, *, hay=("Orchard", 3.5), to=("Timothy", 2), ends=False
         new["source"]["content"].update(hay_type=to[0], hay_lbs=to[1])
         old["source"]["content"].update(hay_type=hay[0], hay_lbs=hay[1])
         db.care_instruction_versions.rows.append(new)
-    _owe(db, version=None if ends else "v-new", before=VERSION, starts=starts or _at(days=-9))
+    _owe(db, version=None if ends else "v-new", before=VERSION, starts=starts or _at(days=-9),
+         name=names[0] if names else "Lee Lead")
     return sent
 
 
@@ -130,6 +140,24 @@ def test_a_long_hay_type_is_shortened_and_its_time_and_days_are_still_read(monke
                                       starts=starts and _at(days=starts))
     assert len(summary) <= 200 and summary.endswith(said) and "Orchard Grass and Alfalfa Mix" in summary
     assert "… " in summary and "Dec 26" in summary and "Before:" not in summary
+
+
+@pytest.mark.parametrize("starts,said", [(None, " at 7:15 AM, Dec 12 to Dec 26."), (2, " at 7:15 AM.")], ids=["now", "later"])
+@pytest.mark.parametrize("long", [60, 300])
+@pytest.mark.parametrize("hay", ["Timothy", "Orchard Grass and Alfalfa Mix, " * 6], ids=["short_hay", "long_hay"])
+def test_long_names_never_cut_the_time_or_the_days(monkeypatch, starts, said, long, hay):
+    """A date cut short is a wrong date: "Dec 3" for Dec 30."""
+    (_, _, _, _, summary), = _changed(monkeypatch, to=(hay, 12.25), starts=starts and _at(days=starts),
+                                      names=(("Alexandra " * 30)[:long], ("Starlight " * 30)[:long]))
+    assert len(summary) <= 200 and summary.endswith(said) and " on Dec 12. " in summary
+    assert summary.startswith("Alexandra ") and "'s morning hay" in summary and "12.25 lb " + hay[:7] in summary
+    if starts:
+        assert "From Dec 23 to Dec 26: " in summary
+
+
+def test_long_names_never_cut_when_an_end_starts(monkeypatch):
+    (_, _, _, _, summary), = _changed(monkeypatch, ends=True, starts=_at(days=3), names=("Alexandra " * 30, "Starlight " * 30))
+    assert len(summary) <= 200 and summary.endswith("hay instruction on Dec 12. From Dec 24: no hay instruction.")
 
 
 def test_a_change_too_long_for_a_notice_still_says_what_the_hay_is_now(monkeypatch):

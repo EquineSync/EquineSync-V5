@@ -13,11 +13,15 @@ and receipt as a new one (core/care_w1_activation.py). Nothing here grants anyth
   - a feeding before the change starts, or whose window has opened, or that someone worked on, stays as it is;
   - a feeding still scheduled is updated in place when the new version keeps its time, and cancelled when it doesn't.
     One a person moved keeps the time they gave it, while that falls on the new version's days;
-  - a feeding this writer cancelled earlier is reopened when its time comes back, unless someone had touched it. It
-    goes to the horse its template is on, since a merge moves the template and leaves its cancelled feedings;
+  - a feeding this writer cancelled earlier is reopened when its time comes back, unless someone had touched it or
+    moved it to another day;
   - a time whose feeding is there but can be neither updated nor reopened holds the change: its id is that time's;
   - a time with no feeding gets a new one, except on a day whose feeding stays: one instruction is one feeding a day,
-    so a change made while today's is open or done starts the next day.
+    so a change made while today's is open or done starts the next day;
+  - a change that would cancel a day's only feeding and put none in its place is refused. An end is not: that is what
+    it is for;
+  - each feeding it writes goes to the horse its template is on: a merge moves the template, and leaves with the other
+    profile the feedings that were cancelled or recorded by then.
 
 * **What it is checked against.** The request says which version and days the person was shown, and what was to happen
   to each feeding (``feedings_digest``), so a feeding given, opened or cancelled since is a conflict and never a quiet
@@ -43,13 +47,20 @@ CANCEL_REASON = "replaced by a changed hay instruction"
 END_REASON = "the hay instruction ended"
 OURS = frozenset({CANCEL_REASON, END_REASON})
 # Every task but a feeding this writer took off the plan: what a list of the day's work, or a count of it, asks for.
-# One cancelled for another reason reads as it always has, and one recorded all the same is completed, so it stays.
+# One cancelled for another reason reads as it always has. One recorded as done all the same is completed, so it stays;
+# a partial record leaves it off the plan, and is read where the horse's records are.
 STILL_PLANNED = {"$or": [{"status": {"$ne": "cancelled"}}, {"cancel_reason": {"$nin": sorted(OURS)}}]}
 
 
 def off_the_plan(task: Mapping[str, Any]) -> bool:
     """The feedings ``STILL_PLANNED`` leaves out, for a list already read."""
     return task.get("status") == "cancelled" and task.get("cancel_reason") in OURS
+
+
+def settled(task: Mapping[str, Any], status: str) -> str:
+    """The status a task is left with when a record of it is withdrawn or corrected. A feeding this writer took off the
+    plan, recorded from a page not read again since, is done, skipped or off the plan again: never work to do."""
+    return "cancelled" if task.get("cancel_reason") in OURS and status not in {"completed", "skipped"} else status
 # Ids only, and a category of its own: a screen that does not know the event says "Care update", where one filed under
 # feed would read "completed" for a feeding nobody gave.
 EVENT_TYPE, EVENT_CATEGORY = "task.instruction_changed", "care_instruction"
@@ -121,18 +132,19 @@ def _worked_on(row: Mapping[str, Any]) -> bool:
 
 def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effective_from: str, now: str,
            versions: Set[str], live: Set[str], recorded: Set[str], zone: str,
-           until: Optional[str] = None) -> Dict[str, List[Any]]:
+           until: Optional[str] = None, passed: Optional[Mapping[str, str]] = None) -> Dict[str, List[Any]]:
     """{"keep", "update", "cancel", "reopen"}: the existing feedings, each in one; {"create", "hold", "skip"}: the new
     version's times that need a new feeding, whose own feeding can be neither updated nor reopened, or whose day
-    already has a feeding that stays.
+    already has a feeding that stays; {"bare"}: feedings among the cancelled whose first day would be left with none.
 
-    ``wanted``: each of the new version's times, with the id a feeding planned there gets. ``versions``: every one this
-    instruction ever had. ``live``: feedings with an outcome that stands; ``recorded``: with any outcome at all, one
-    withdrawn since included. ``until``: the end of the new version's days."""
+    ``wanted``: each of the new version's times, with the id a feeding planned there gets; ``passed``: the same for the
+    first day's time when it has gone by, whose feeding a person may have moved to later that day. ``versions``: every
+    one this instruction ever had. ``live``: feedings with an outcome that stands; ``recorded``: with any outcome at
+    all, one withdrawn since included. ``until``: the end of the new version's days, None for an end."""
     start, moment, clock = w1.utc(effective_from), w1.utc(now), ZoneInfo(zone)
     end = w1.utc(until) if until else None
     slots = {w1.utc(instant): instant for instant in wanted}
-    own = {feeding: w1.utc(instant) for instant, feeding in wanted.items()}
+    own = {feeding: w1.utc(instant) for instant, feeding in {**(passed or {}), **wanted}.items()}
 
     def day(when):
         return when.astimezone(clock).date()
@@ -142,7 +154,7 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
 
     rows = sorted(((w1.utc(row["scheduled_at"]), row) for row in tasks), key=lambda pair: pair[0])
     at_their_time = {when for when, _ in rows}
-    out: Dict[str, List[Any]] = {k: [] for k in ("keep", "update", "cancel", "reopen", "create", "hold", "skip")}
+    out: Dict[str, List[Any]] = {k: [] for k in ("keep", "update", "cancel", "reopen", "create", "hold", "skip", "bare")}
     cancelled, taken, fed = [], set(), set()
     for when, row in rows:
         # The new version's time this feeding stands for: its own, or the one it was planned at before a person moved
@@ -159,6 +171,8 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
             fed.add(day(when))
         elif slot is not None and within(when):
             out["update"].append(row)
+            if day(when) != day(slot):   # moved here from another day: this one is not given a second
+                fed.add(day(when))
         else:   # its time is not the new version's, or a person moved it past the new version's days
             out["cancel"].append(row)
             slot = None
@@ -170,16 +184,30 @@ def replan(tasks: Iterable[Dict[str, Any]], wanted: Mapping[str, str], *, effect
             continue
         taken.add(slot)
         if (row.get("cancel_reason") in OURS and row["_id"] not in recorded and not _worked_on(row)
-                and within(when)):
+                and within(when) and day(when) == day(slot)):
             out["reopen"].append(row)
         else:
             out["keep"].append(row)
-            out["hold"].append(slots[slot])
+            if slot in slots:
+                out["hold"].append(slots[slot])
     for when, instant in sorted(slots.items()):
         if when not in taken:
             # A feeding with this time's id that stands elsewhere: a second row can't have it.
             used = any(row["_id"] == wanted[instant] for _, row in rows)
             out["skip" if day(when) in fed else "hold" if used else "create"].append(instant)
+    if end is not None:
+        left = {day(w1.utc(row["scheduled_at"])) for how in ("keep", "update", "reopen") for row in out[how]
+                if how == "reopen" or row.get("status") != "cancelled"} | {day(w1.utc(i)) for i in out["create"]}
+        times = {day(when): instant for when, instant in slots.items()}
+        for row in out["cancel"]:
+            when = w1.utc(row["scheduled_at"])
+            if day(when) in left or not within(when):
+                continue
+            if day(when) in times:   # its own feeding is there, on another day
+                out["hold"].append(times[day(when)])
+            elif day(when) == day(start):
+                out["bare"].append(row)
+        out["hold"] = sorted(set(out["hold"]), key=w1.utc)
     return out
 
 
@@ -258,6 +286,17 @@ def wanted_ids(data: HayChangeIn, *, barn_id: str, template_id: str) -> Dict[str
         instant: w1._id("occurrence", [w1.TENANT, barn_id, template_id, instant]) for instant in w1.due_instants(data)}
 
 
+def passed_ids(data: HayChangeIn, *, barn_id: str, template_id: str) -> Dict[str, str]:
+    """As ``wanted_ids``, for the first day's time when the change starts later that day: at most the one."""
+    start = w1.utc(data.effective_from)
+    midnight = start.astimezone(ZoneInfo(data.zone)).replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
+    if data.ends or w1.utc(w1.stamp(midnight)) >= start:
+        return {}
+    day = {"effective_from": w1.stamp(midnight), "effective_until": w1.stamp(start), "horizon": w1.stamp(start),
+           "as_of": w1.stamp(midnight)}
+    return wanted_ids(data.model_copy(update=day), barn_id=barn_id, template_id=template_id)
+
+
 def _terms(version: Mapping[str, Any]) -> tuple:
     says = w1.version_says(version, version.get(w1.MARKER))
     return (says["hay_type"], float(says["hay_lbs"]), says["zone"], says["local_time"],
@@ -305,6 +344,15 @@ def _hold_problems(held: List[str], data: HayChangeIn) -> List[Dict[str, Any]]:
     return out
 
 
+def _bare_problem(row: Mapping[str, Any], data: HayChangeIn) -> str:
+    from core.care_hay_view import day_text, time_text
+
+    local = w1.utc(row["scheduled_at"]).astimezone(ZoneInfo(data.zone))
+    return (f"{time_text(data.local_time)} has already passed on {day_text(local.date())}, and that day's "
+            f"{time_text(local.strftime('%H:%M'))} feeding would be cancelled. Choose a later time, or a first day "
+            "after it.")
+
+
 def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Mapping[str, Any]) -> Dict[str, Any]:
     """The whole plan, frozen before the transaction and built again inside it. Raises ``HayChanged`` when what the
     person was shown no longer stands, and ``HayChangeRefused`` when the form can be put right."""
@@ -330,7 +378,7 @@ def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Ma
     wanted = wanted_ids(data, barn_id=barn_id, template_id=template["id"])
     out = replan(state["tasks"], wanted, effective_from=data.effective_from, now=data.as_of,
                  versions=set(state["versions"]), live=state["live"], recorded=state["recorded"], zone=data.zone,
-                 until=data.effective_until)
+                 until=data.effective_until, passed=passed_ids(data, barn_id=barn_id, template_id=template["id"]))
     if out["hold"]:
         raise HayChangeRefused(_hold_problems(out["hold"], data))
     if not data.ends and not (out["create"] or out["update"] or out["reopen"]):
@@ -339,6 +387,8 @@ def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Ma
                                             "as it is. Choose a later last day.")
         _refuse("time", "time_passed", "That time has already passed on the days chosen. Choose a later time or a "
                                        "later last day.")
+    if out["bare"]:
+        _refuse("start", "day_left_without", _bare_problem(out["bare"][0], data))
     version_id = None if data.ends else w1._id("version", [key["_id"], operation["fingerprint"]])
     content = None if data.ends else w1._ProducerMeal.model_validate(
         {"meal": state["meal"].get("meal") or "", "hay_type": data.hay_type.strip(), "hay_lbs": data.hay_lbs}
@@ -381,13 +431,14 @@ def _posts(plan: Dict[str, Any], digest: str, how: str, row: Dict[str, Any], sta
         if plan["version_id"]:
             post["instruction_version_id"] = plan["version_id"]
         return post
+    post["linked_horse_ids"] = [plan["horse_id"]]
     if how == "cancel":
         post.update(status="cancelled", cancel_reason=END_REASON if plan["ends"] else CANCEL_REASON)
         if plan["version_id"]:
             post["superseded_by_version_id"] = plan["version_id"]
         return post
     if how == "reopen":
-        post.update(status="scheduled", linked_horse_ids=[plan["horse_id"]])
+        post["status"] = "scheduled"
         post.pop("cancel_reason", None)
         post.pop("superseded_by_version_id", None)
     at = w1.utc(row["scheduled_at"])

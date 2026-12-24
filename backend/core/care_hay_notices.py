@@ -72,14 +72,16 @@ async def _notify(db, user_ids: List[str], *, barn_id: str, event_id: str, title
     return written
 
 
-def _terms(version: Mapping[str, Any], hay_type_max: Optional[int] = None) -> str:
+def _terms(version: Mapping[str, Any], hay_type: Optional[str] = None) -> str:
     from core.care_hay_view import time_text
     from core.feed_schedule import ration_text
 
     says = w1.version_says(version, version.get(w1.MARKER))
-    if hay_type_max is not None:
-        says = {**says, "hay_type": f"{says['hay_type'].strip()[:hay_type_max].rstrip()}…"}
-    return f"{ration_text(says)} at {time_text(says['local_time'])}"
+    return f"{ration_text({**says, 'hay_type': hay_type or says['hay_type']})} at {time_text(says['local_time'])}"
+
+
+def _short(text: str, most: int) -> str:
+    return text if len(text) <= most else f"{text[:most - 1].rstrip()}…"
 
 
 def _day(instant, zone) -> str:
@@ -91,32 +93,36 @@ def _words(row, horse, version, before) -> tuple:
     """(title, summary). ``before`` is the version this save changed or ended; ``version`` is None for an end."""
     zone = ZoneInfo((version or before)["zone"])
     at = row["created_at"]
+    actor, name = row.get("actor_name") or "Barn staff", horse.get("name") or "the horse"
     meal = ((version or before)["source"]["content"].get("meal") or "").strip()
-    whose = f"{horse.get('name') or 'the horse'}'s {meal + ' ' if meal else ''}hay"
     did, title = (("set", "Hay Instruction Set") if before is None else
                   ("changed", "Hay Instruction Changed") if version else ("ended", "Hay Instruction Ended"))
     was = _terms(before) if before else "no hay instruction"
-    # A change or an end that starts later leaves the hay before it standing until then: it is not said to be so now.
-    later = before is not None and w1.utc(row["effective_from"]) > w1.utc(at)
+    # What starts later leaves what was there before it until then: it is not said to be so now.
+    later = w1.utc(row["effective_from"]) > w1.utc(at)
 
-    def now_says(hay_type_max=None):
+    def who(most=200):
+        whose = f"{_short(name, most)}'s {_short(meal, most) + ' ' if meal else ''}hay{'' if version else ' instruction'}"
+        return f"{_short(actor, most)} {did} {whose} on {_day(at, zone)}."
+
+    def now(hay_type=None):
         if not version:
             return f"From {_day(row['effective_from'], zone)}: no hay instruction." if later else "Now: no hay instruction."
         last = w1.stamp(w1.utc(version["effective_until"]) - timedelta(microseconds=1))
         days = f"{_day(version['effective_from'], zone)} to {_day(last, zone)}"
-        terms = _terms(version, hay_type_max)
-        return f"From {days}: {terms}." if later else f"Now: {terms}, {days}."
+        return f"From {days}: {_terms(version, hay_type)}." if later else f"Now: {_terms(version, hay_type)}, {days}."
 
-    now = now_says()
-    who = f"{row.get('actor_name') or 'Barn staff'} {did} {whose}{'' if version else ' instruction'} on {_day(at, zone)}."
-    # A notice is cut at 200 characters. Who, when and what it is now must survive that, so what it was goes first.
-    whole, short = f"{who} Before: {was}. {now}", f"{who} {now}"
+    whole = f"{who()} Before: {was}. {now()}"
     if len(whole) <= 200:
         return title, whole
-    if len(short) > 200 and version:   # a long hay type is shortened, so its time and its days are still read
-        said = w1.version_says(version, version.get(w1.MARKER))["hay_type"].strip()   # as ration_text shows it
-        short = f"{who} {now_says(max(1, len(said) - (len(short) - 200) - 1))}"
-    return title, short[:200]
+    # A notice is cut at 200 characters, and who, when and what it is now must survive that. What it was goes first,
+    # then the end of a long hay type, then the ends of long names; its time and its days are always read.
+    hay = w1.version_says(version, version.get(w1.MARKER))["hay_type"].strip() if version else ""
+    for most in (200, 30, 20):
+        room = 201 - len(f"{who(most)} {now('x')}")
+        if room >= min(len(hay), 20):
+            break
+    return title, f"{who(most)} {now(_short(hay, max(room, 1)))}"[:200]
 
 
 async def settle(db, *, barn_id: str, receipt_id: str) -> Optional[Dict[str, Any]]:

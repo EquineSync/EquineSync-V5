@@ -304,6 +304,95 @@ def test_a_time_cancelled_before_a_merge_comes_back_on_the_kept_horse():
     assert {tuple(t["linked_horse_ids"]) for t in rows_of(records, "tasks")} == {("horse-2",)}
 
 
+@pytest.mark.parametrize("ends", [False, True], ids=["changed", "ended"])
+def test_a_feeding_a_merge_left_with_the_other_profile_comes_to_the_kept_horse(ends):
+    """Recorded early, so the merge left it; the record was then withdrawn, and it is work to do again."""
+    state = saved()
+    early = next(t for t in state["tasks"] if t["scheduled_at"] == seven(27))
+    early["status"] = "completed"
+    state = _merged(state)
+    early = next(t for t in state["tasks"] if t["scheduled_at"] == seven(27))
+    early["status"], state["recorded"] = "scheduled", {early["id"]}
+    assert early["linked_horse_ids"] == [HORSE]
+    data = asked(state, horse_id="horse-2", horse_source_version=hay_horse_source_version(state["horse"]), ends=ends)
+    operation = _operation(change.ACTION, data, current(state), "r-2")
+    operation["context"]["subject_id"] = "horse-2"
+    plan = change.build_change_plan(operation=operation, data=change.HayChangeIn.model_validate(data), state=state)
+    records = change.change_records(plan, "d" * 64, operation, state, actor_name="Lee Lead", staged_at=w1.stamp(NOW))
+    expected = w1.identity_plan(operation, {"plan": plan, "digest": "d" * 64}, {
+        "records": records, "projection": next(r[-1]["result"] for r in records if r[1] == policies.PROOFS)})
+    policies._scoped_records(expected["expected_postimage"], operation=operation, actor_id="lead", barn_id=BARN,
+                             horse_id="horse-2", meal_id=MEAL)
+    assert {tuple(t["linked_horse_ids"]) for t in rows_of(records, "tasks")} == {("horse-2",)}
+    assert seven(27) in {t["scheduled_at"] for t in rows_of(records, "tasks")}
+
+
+# ---------------------------------------------------------------- feedings a person moved: one a day, and no day lost
+
+def _move(state, at, to):
+    """A person moves the feeding planned at one time to another, as the task board does."""
+    row = next(t for t in state["tasks"] if t["scheduled_at"] == at)
+    when = w1.utc(to)
+    row.update(scheduled_at=to, window_start=w1.stamp(when - timedelta(minutes=30)),
+               window_end=w1.stamp(when + timedelta(minutes=120)))
+
+
+def _what_happens(state, data, **more):
+    _, _, records = made(state, data, **more)
+    return {t["scheduled_at"]: t["status"] for t in rows_of(records, "tasks")}
+
+
+def test_todays_feeding_moved_to_later_today_takes_the_new_hay_there():
+    """7:00 AM moved to 5:00 PM; at 8:00 AM the hay changes from today, at the same 7:00. Today is still fed at 5:00."""
+    now, five = datetime(2026, 12, 26, 14, 0, tzinfo=timezone.utc), "2026-12-26T23:00:00.000000Z"
+    state = saved()
+    _move(state, seven(26), five)
+    done = _what_happens(state, asked(state, now=now, effective_from=w1.stamp(now)))
+    assert done == {five: "scheduled", **{seven(day): "scheduled" for day in (27, 28, 29, 30)}}
+
+
+def test_a_change_never_cancels_todays_feeding_with_none_in_its_place():
+    """Fed at 7:00 PM; at noon it is changed to 6:00 AM from today."""
+    now = datetime(2026, 12, 26, 18, 0, tzinfo=timezone.utc)
+    state = saved(local_time="19:00")
+    with pytest.raises(change.HayChangeRefused) as refused:
+        planned(state, asked(state, now=now, effective_from=w1.stamp(now), local_time="06:00"))
+    assert problem(refused) == ("start", "day_left_without",
+                                "6:00 AM has already passed on Saturday, December 26, 2026, and that day's 7:00 PM "
+                                "feeding would be cancelled. Choose a later time, or a first day after it.")
+    tomorrow = _what_happens(state, asked(state, now=now, effective_from="2026-12-27T06:00:00.000000Z", local_time="06:00"))
+    assert "2026-12-27T01:00:00.000000Z" not in tomorrow   # tonight's, 7:00 PM on the 26th, stays as it is
+    ended = _what_happens(state, asked(state, now=now, effective_from=w1.stamp(now), ends=True))
+    assert ended["2026-12-27T01:00:00.000000Z"] == "cancelled"   # an end is for that
+
+
+def test_a_feeding_moved_past_the_last_day_never_takes_the_new_versions_hay():
+    state = saved()
+    _move(state, seven(27), "2026-12-29T18:00:00.000000Z")
+    with pytest.raises(change.HayChangeRefused) as refused:
+        planned(state, asked(state, effective_until="2026-12-29T06:00:00.000000Z"))   # to the end of the 28th
+    assert problem(refused)[:2] == ("time", "time_used")
+
+
+def test_a_time_changed_and_changed_back_never_feeds_one_day_twice_and_another_not_at_all():
+    """The 27th's feeding was moved to noon on the 28th before a change to 8:00 cancelled it."""
+    state = saved()
+    _move(state, seven(27), "2026-12-28T18:00:00.000000Z")
+    state = applied(state, made(state, asked(state, local_time="08:00"))[2])
+    with pytest.raises(change.HayChangeRefused) as refused:
+        planned(state, asked(state, reason="Back to seven"), request_id="r-2")
+    assert problem(refused)[:2] == ("time", "time_used") and "December 27" in problem(refused)[2]
+
+
+def test_a_day_given_another_days_feeding_is_not_given_a_second_one():
+    """The instruction ended on the 28th, and the 28th's feeding was moved to the 29th. Its days now reach the 30th."""
+    state = saved(effective_until="2026-12-29T06:00:00.000000Z", horizon="2026-12-29T06:00:00.000000Z")
+    noon = "2026-12-29T18:00:00.000000Z"
+    _move(state, seven(28), noon)
+    done = _what_happens(state, asked(state))
+    assert done == {seven(26): "scheduled", seven(27): "scheduled", noon: "scheduled", seven(30): "scheduled"}
+
+
 def test_a_feeding_left_on_a_version_no_day_holds_is_still_ended():
     """Done early, so a change that dropped its version left it; the record was then withdrawn, and it is open again."""
     state = saved()
@@ -521,11 +610,7 @@ TAMPERED = {
     "a_version_nobody_staged_in_the_selection": lambda r: _swapped(
         r, "care_instruction_selections", "update",
         lambda row: {**row, "intervals": [*row["intervals"], {"from": "a", "until": "b", "version_id": "v-forged"}]}),
-    "a_feeding_brought_from_another_horse": lambda r: [
-        (*x[:2], {**x[2], "linked_horse_ids": ["horse-2"]}, x[3]) if x[:2] == ("update", "tasks") else x for x in r],
-    "a_feeding_reopened_that_this_writer_never_cancelled": lambda r: [
-        (*x[:2], {**x[2], "status": "cancelled", "cancel_reason": "merged_duplicate"}, x[3])
-        if x[:2] == ("update", "tasks") else x for x in r],
+    "a_feeding_given_to_another_horse": lambda r: _swapped(r, "tasks", "update", _with(linked_horse_ids=["horse-2"])),
     "a_version_given_other_days": lambda r: _swapped(
         r, "care_instruction_selections", "update",
         lambda row: {**row, "intervals": [{**row["intervals"][0], "from": "2026-12-01T06:00:00.000000Z"},
@@ -536,6 +621,16 @@ TAMPERED = {
                                           *row["intervals"][1:]]}),
     "the_new_versions_days_left_out": lambda r: _swapped(
         r, "care_instruction_selections", "update", lambda row: {**row, "intervals": row["intervals"][:-1]}),
+    "the_version_before_left_out": lambda r: _swapped(
+        r, "care_instruction_selections", "update", lambda row: {**row, "intervals": row["intervals"][1:]}),
+    "a_gap_before_the_new_version": lambda r: _swapped(
+        r, "care_instruction_selections", "update",
+        lambda row: {**row, "intervals": [{**row["intervals"][0], "until": "2026-12-25T06:00:00.000000Z"},
+                                          *row["intervals"][1:]]}),
+    "more_days_than_the_new_version_has": lambda r: _swapped(
+        r, "care_instruction_selections", "update",
+        lambda row: {**row, "intervals": [*row["intervals"][:-1],
+                                          {**row["intervals"][-1], "until": "2027-12-31T06:00:00.000000Z"}]}),
     "an_update_that_changes_nothing": lambda r: [("update", x[1], x[2], x[2]) if x[1] == "task_templates" else x
                                                  for x in r],
     "another_horses_template": lambda r: [("update", x[1], {**x[2], "feed_horse_id": "horse-2"},
@@ -571,6 +666,28 @@ def test_a_record_outside_this_change_is_refused(case):
     with pytest.raises(CareAuthorityUnavailable) as refused:
         admitted(plan, operation, TAMPERED[case](records))
     assert str(refused.value) in {"staged_record_out_of_scope", "unbound_assignment_proof"}
+
+
+def test_only_a_feeding_this_writer_cancelled_may_be_reopened():
+    """The proof lists the row as it truly was, so nothing but that rule refuses it."""
+    state = saved()
+    state = applied(state, made(state, asked(state, local_time="08:00"))[2])
+    plan, operation, records = made(state, asked(state, reason="Back to seven"), request_id="r-2")
+    admitted(plan, operation, records)
+    was = {}
+
+    def cancelled_another_way(entry):
+        if entry[:2] != ("update", "tasks") or entry[2]["status"] != "cancelled":
+            return entry
+        pre = {**entry[2], "cancel_reason": "merged_duplicate"}
+        was[pre["_id"]] = change.digest_of(pre)
+        return (*entry[:2], pre, entry[3])
+    tampered = [cancelled_another_way(entry) for entry in records]
+    tampered = _swapped(tampered, policies.PROOFS, "insert", lambda row: {
+        **row, "updated": [{**u, "was": was.get(u["id"], u["was"])} for u in row["updated"]]})
+    assert len(was) == 5
+    with pytest.raises(CareAuthorityUnavailable, match="staged_record_out_of_scope"):
+        admitted(plan, operation, tampered)
 
 
 def test_a_new_instruction_never_updates_anything():

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from core import care_task_outcomes as outcomes
 from core.care_hay_change import CANCEL_REASON, END_REASON
 from tests.test_pulse_today_barn_day_ff01_r003 import (  # noqa: F401  (clock is a fixture)
     CENTRAL, _moment, _on_the_barns_clock, _task, _today, _work, _world, clock)
@@ -71,6 +72,9 @@ def test_the_dashboard_tile_counts_the_feedings_the_day_lists(client, evening, m
     tile = client.get("/api/dashboard/summary", headers=headers)
     assert tile.status_code == 200, tile.text[:300]
     assert tile.json()["feed_today_total"] == len(_listed(client, headers, category="feed")) == 4
+    board = client.get("/api/dashboard/barn-board", headers=headers)   # by the UTC day, which holds this evening's
+    assert board.status_code == 200, board.text[:300]
+    assert sorted(t["id"] for t in board.json()["feed"]) == ["double", "dropped", "tonight"]
 
 
 @pytest.mark.parametrize("outcomes", [["done"], ["partial", "done"], ["partial"]], ids="+".join)
@@ -79,7 +83,7 @@ def test_one_recorded_all_the_same_keeps_its_record_and_withdrawn_it_is_off_the_
     db, headers = evening
     for n, outcome in enumerate(outcomes):
         made = client.post("/api/tasks/replaced/complete", headers=headers,
-                           json={"client_completion_id": f"c-{n}", "outcome": outcome, "notes": "half a flake left"})
+                           json={"client_completion_id": f"off-plan-{n}", "outcome": outcome, "notes": "half a flake left"})
         assert made.status_code == 200, made.text[:300]
     assert "replaced" in _listed(client, headers, category="feed")
     gone = client.post("/api/tasks/replaced/void", headers=headers, json={"reason": "wrong horse"})
@@ -90,7 +94,31 @@ def test_one_recorded_all_the_same_keeps_its_record_and_withdrawn_it_is_off_the_
 
 def test_a_task_cancelled_for_another_reason_is_voided_as_before(client, evening):
     db, headers = evening
-    made = client.post("/api/tasks/double/complete", headers=headers, json={"client_completion_id": "c-1", "outcome": "done"})
+    made = client.post("/api/tasks/double/complete", headers=headers, json={"client_completion_id": "off-plan-1", "outcome": "done"})
     assert made.status_code == 200, made.text[:300]
     assert client.post("/api/tasks/double/void", headers=headers, json={"reason": "wrong horse"}).status_code == 200
     assert db.tasks.find_one({"id": "double"})["status"] != "cancelled"
+
+
+def test_a_partial_record_or_a_correction_to_one_never_puts_it_back_as_work(client, evening, monkeypatch):
+    """With honest outcomes on, a partial leaves a feeding open. One off the plan keeps the record and stays off it."""
+    db, headers = evening
+    monkeypatch.setenv(outcomes.ENV, "true")
+
+    def status(task_id):
+        return db.tasks.find_one({"id": task_id})["status"]
+
+    def recorded(task_id, outcome):
+        made = client.post(f"/api/tasks/{task_id}/complete", headers=headers, json={
+            "client_completion_id": f"off-plan-{task_id}", "outcome": outcome, "notes": "half a flake left"})
+        assert made.status_code == 200, made.text[:300]
+        return made.json()["completion"]["id"]
+    recorded("replaced", "partial")
+    assert status("replaced") == "cancelled" and db.task_completions.count_documents({"task_id": "replaced"}) == 1
+    for task_id, now in (("ended", "cancelled"), ("tonight", outcomes.OPEN_STATUS)):
+        fixed = client.post(f"/api/tasks/{task_id}/outcome-corrections", headers=headers, json={
+            "client_correction_id": f"fix-{task_id}", "completion_id": recorded(task_id, "done"), "outcome": "partial",
+            "reason": "Only half was eaten"})
+        assert fixed.status_code == 200, fixed.text[:300]
+        assert status(task_id) == now, task_id
+    assert _listed(client, headers, category="feed") == ["double", "dropped", "fed", "tonight"]

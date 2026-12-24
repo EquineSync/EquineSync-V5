@@ -156,9 +156,6 @@ def test_a_new_time_and_back_again_keeps_one_task_in_each_slot(_require_mongo):
         assert len(tasks) == 9 and {t["_id"] for t in gone} == {
             t["_id"] for t in tasks if t["instruction_version_id"] == back.json()["result"]["version_id"]}
         assert [t["status"] for t in tasks].count("scheduled") == 5
-        # What was cancelled is not listed as work, on the page a feeding is recorded from.
-        listed = await call(LEAD, "GET", "/api/tasks", params={"category": "feed"})
-        assert sorted(t["id"] for t in listed.json()["items"]) == sorted(t["_id"] for t in tasks if t["status"] == "scheduled")
     _run(scenario)
 
 

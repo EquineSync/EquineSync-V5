@@ -298,8 +298,9 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         tasks_fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
         horse_fence = await fence_clause(db, user, "horse_id", barn_id)
 
+        from core.care_hay_change import STILL_PLANNED   # FF-08-R003, as the summary above
         feed = await db.tasks.find({
-            "tenant_id": tenant_id, "barn_id": barn_id, "category": "feed",
+            "tenant_id": tenant_id, "barn_id": barn_id, "category": "feed", **STILL_PLANNED,
             "scheduled_at": {"$gte": today_start.isoformat(), "$lt": today_end.isoformat()}, **tasks_fence,
         }, {"_id": 0}).sort("scheduled_at", 1).to_list(200)
         meds = await db.tasks.find({
