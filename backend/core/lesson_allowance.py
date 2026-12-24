@@ -321,6 +321,25 @@ async def open_uses(db, user, agreement_id: str, first: date, last: Optional[dat
     return total
 
 
+
+async def period_uses(db, user, agreement_id: str, first: date, last: Optional[date]) -> Optional[List[Dict[str, Any]]]:
+    """FF-14-R010 (a): each use of one allowance on its days, first to last, returned ones too, oldest lesson first.
+
+    Matched as open_uses matches, so the uses not returned add up to its count. None when a use's units can't be read,
+    as open_uses answers then: the list is not shown rather than shown wrong."""
+    dates = {"$gte": first.isoformat(), **({"$lte": last.isoformat()} if last else {})}
+    match = barn_filter(user, {"agreement_id": agreement_id, "lesson_date": dates, "state": {"$in": ["used", "returned"]}})
+    fields = {"_id": 0, "id": 1, "lesson_id": 1, "lesson_date": 1, "kind": 1, "state": 1, "unit_quarters": 1, "version": 1}
+    out = []
+    async for use in db[COLLECTION].find(match, fields).sort([("lesson_date", 1), ("used_at", 1), ("id", 1)]):
+        rate = 4 if use.get("unit_quarters") is None else use["unit_quarters"]
+        if type(rate) is not int or rate not in (1, 2, 4):
+            return None
+        out.append({"lesson_id": use.get("lesson_id"), "lesson_date": use.get("lesson_date"),
+                    "kind": "late_cancel" if use.get("kind") == "late_cancel" else "lesson",
+                    "returned": use.get("state") == "returned", "quarters": rate, "version": use.get("version")})
+    return out
+
 def _evidenced(version: Dict[str, Any]) -> bool:
     """The version's acceptance evidence, as needs_review reads it: the payer accepted these very terms."""
     return bool(version.get("source_hash") and version.get("accepted_source_hash") == version.get("source_hash")

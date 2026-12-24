@@ -4,6 +4,7 @@ This does not grant invoice access or expose billing records.
 Only already recorded package credits and accepted contract allowances are shown.
 """
 from datetime import date, datetime, timezone
+from typing import Any, Dict
 
 from fastapi import HTTPException
 from pymongo.errors import PyMongoError
@@ -155,7 +156,8 @@ async def workspace(db, user):
             # FF-14-R006: when the credits expire, as the buyer accepted; None means never, and so does
             # terms not in force (bought while credit expiry was off, or it is off now).
             'expires_at': row.get('credit_expires_at') if package_terms.in_force(row) else None,
-            'expired': not package_terms.usable_for(row, None)})  # always usable when not in force
+            'expired': not package_terms.usable_for(row, None),  # always usable when not in force
+            **_package_uses(user, row)})
     student_riders = {r['student_profile_id']: r['id'] for r in riders if r.get('student_profile_id')}
     agreements = await db.trainer_billing_agreements.find(barn_filter(user, {'status': 'active', '$or': [
         {'versions': {'$elemMatch': {'beneficiary.kind': 'rider', 'beneficiary.id': {'$in': rider_ids}}}},
@@ -191,16 +193,78 @@ async def workspace(db, user):
         except HTTPException:
             continue
         period = await lesson_allowance.current_period(db, user, row, version, day, zone) if zone else None
+        uses = await _period_uses(db, user, row['id'], period)
         latest = await db.trainer_billing_agreements.find_one(barn_filter(user, {'id': row['id'], 'status': 'active'}), {'_id': 0})
         if latest != row:
             continue  # terms changed while their current parties were checked
         allowances.append({'id': 'contract:' + row['id'], 'rider_id': rid, 'kind': 'contract_allowance',
             'label': program.get('name') or 'Training agreement', 'count': count, 'unit': version.get('allowance_unit') or 'lessons',
             'period': version['allowance_period'], 'effective_from': version.get('effective_from'),
-            'effective_through': version.get('effective_through'), **({'current_period': period} if period else {})})
+            'effective_through': version.get('effective_through'), **({'current_period': period} if period else {}),
+            **({'uses': uses, 'source': {'kind': 'agreement', 'name': program.get('name') or 'Training agreement',
+                                         'can_open': version['payer_user_id'] == user.get('id')}} if period else {})})
     # A relationship revoked while these reads were pending cannot release old
     # data. This is a read fence, not a transaction or mutation authorization.
     allowed = {r['id'] for r in await visible_riders(db, user)}
+    allowances = [r for r in allowances if r['rider_id'] in allowed]
+    await _name_used_lessons(db, user, allowances)
     return {'riders': [{'id': r['id'], 'name': r.get('full_name') or 'Rider'} for r in riders if r['id'] in allowed],
         'lessons': [r for r in lesson_rows if r['rider_id'] in allowed],
-        'allowances': [r for r in allowances if r['rider_id'] in allowed]}
+        'allowances': allowances}
+
+
+# FF-14-R010 (a): each use of a credit or an allowance, named by its lesson. A use carries only what it was, its units,
+# and whether it was given back. The lesson is named by its start and trainer, and only when it is the allowance's
+# own rider's lesson. A source opens only for the person who pays for it: the purchase's buyer or the agreement's
+# payer. Anyone else, such as a guardian or a rider who doesn't pay, reads the source's name and nothing that opens
+# a payer's purchase or invoice.
+def _package_uses(user, row) -> Dict[str, Any]:
+    from core import package_credit_history as history
+    if not history.on():
+        return {}
+    uses = [{'lesson_id': e['lesson_id'], 'kind': 'late_cancel' if e.get('kind') == 'late_cancel' else 'lesson',
+             'returned': e.get('restored') is True, 'credits': 1, 'at': e.get('completed_at')} for e in history._entries(row)]
+    uses.sort(key=lambda use: str(use['at'] or ''))
+    can_open = bool(user.get('id')) and row.get('purchased_by_user_id') == user.get('id')
+    return {'uses': [{k: v for k, v in use.items() if k != 'at'} for use in uses],
+            'source': {'kind': 'purchase', 'name': row.get('package_name') or 'Lesson package', 'can_open': can_open,
+                       **({'purchase_id': row['id']} if can_open else {})}}
+
+
+async def _period_uses(db, user, agreement_id, period):
+    """The current period's uses, or None when they can't be read or no longer add up to its count."""
+    if not period:
+        return None
+    first, last = date.fromisoformat(period['start']), date.fromisoformat(period['end']) if period.get('end') else None
+    uses = await lesson_allowance.period_uses(db, user, agreement_id, first, last)
+    if uses is None or sum(u['quarters'] for u in uses if not u['returned']) != period['used_quarters']:
+        return None  # a use was written or returned between the two reads: no list is better than a wrong one
+    return uses
+
+
+async def _name_used_lessons(db, user, allowances) -> None:
+    from core import lesson_openings, lesson_group_vacancies as vacancies
+    groups_visible = lesson_openings._group_on()
+    ids = {u['lesson_id'] for row in allowances for u in (row.get('uses') or []) if isinstance(u.get('lesson_id'), str)}
+    found, zone = {}, None
+    if ids:
+        zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
+        for lesson in await db.lessons.find(barn_filter(user, {'id': {'$in': sorted(ids)}}),
+                                            {'_id': 0, 'id': 1, 'rider_id': 1, 'start_time': 1, 'trainer_name': 1,
+                                             'deleted_at': 1, 'group_opening_id': 1, 'group_date': 1}).to_list(None):
+            if not lesson.get('deleted_at'):
+                found[lesson['id']] = lesson
+    for row in allowances:
+        if row.get('uses') is None:
+            continue
+        named = []
+        for use in row['uses']:
+            lesson = found.get(use.get('lesson_id'))
+            mine = lesson is not None and lesson.get('rider_id') == row['rider_id']
+            named.append({**{k: v for k, v in use.items() if k != 'lesson_id'},
+                          # The same words as the lesson in the schedule: a group lesson's trainer by a short name.
+                          'lesson': {'id': lesson['id'], 'start_time': with_offset(lesson.get('start_time'), zone),
+                                     'trainer_name': lesson.get('trainer_name'),
+                                     **({'group': True} if groups_visible and vacancies.is_group(lesson) else {})}
+                          if mine else None})
+        row['uses'] = named
