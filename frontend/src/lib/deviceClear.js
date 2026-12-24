@@ -97,3 +97,12 @@ export const tokenHint = async (raw) => {
   const digest = await subtle.digest("SHA-256", new TextEncoder().encode(raw));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 };
+
+// Reporting a device lost needs a recent sign-in that used the account's second factor (core/lost_device.py). A
+// remembered device skips the code, so "Sign In Again" asks for it once: the next sign-in on this tab leaves the
+// remembered device out. A sign-in that fails keeps the request for the next try.
+const ASK_CODE_KEY = "equine_ask_code_once";
+const tab = () => (typeof window !== "undefined" ? window.sessionStorage : null);
+export const askForCodeAtNextSignIn = () => { try { tab()?.setItem(ASK_CODE_KEY, "1"); } catch { /* storage unavailable */ } };
+export const codeAskedAtSignIn = () => { try { return tab()?.getItem(ASK_CODE_KEY) === "1"; } catch { return false; } };
+export const codeAsked = () => { try { tab()?.removeItem(ASK_CODE_KEY); } catch { /* storage unavailable */ } };

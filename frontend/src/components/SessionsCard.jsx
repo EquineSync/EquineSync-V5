@@ -10,12 +10,14 @@ import React, { useEffect, useState } from "react";
 import { LogOut } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDateTime, tokens } from "../lib/api";
-import { tokenHint } from "../lib/deviceClear";
+import { askForCodeAtNextSignIn, tokenHint } from "../lib/deviceClear";
 import { useAuth } from "../context/AuthContext";
 import { Card } from "./Primitives";
 
 const body = "text-equine-inkMuted text-[15px]";
 const detail = "text-equine-inkMuted text-sm";
+const RECENT_SIGN_IN_REQUIRED = "recent_sign_in_required";
+const SIGN_IN_AGAIN = "Sign in again to report a device lost.";
 
 const clearingWords = (request) => (request.state === "cleared"
   ? `Cleared ${fmtDateTime(request.cleared_at)}: the device confirmed it.`
@@ -30,6 +32,8 @@ export default function SessionsCard() {
   const [thisDevice, setThisDevice] = useState(null);
   const [unread, setUnread] = useState(false);
   const [losing, setLosing] = useState(null);
+  // The report needs a recent sign-in (core/lost_device.py): the server refuses an older one with this code.
+  const [signInAgain, setSignInAgain] = useState(false);
   const [reads, setReads] = useState(0);
 
   useEffect(() => {
@@ -68,12 +72,25 @@ export default function SessionsCard() {
       toast.success(`Signed out on every device. ${device.label} is asked to clear when it next connects; until then, a copy may remain on it.`);
       await logout();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "The device couldn't be reported lost. Try again.");
       setBusy(false);
+      if (err?.response?.status === 403 && err?.response?.headers?.["x-refusal-code"] === RECENT_SIGN_IN_REQUIRED) {
+        setSignInAgain(true);
+        return;
+      }
+      toast.error(err?.response?.data?.detail || "The device couldn't be reported lost. Try again.");
       // The list may have changed meanwhile (a device signed in again, or its session ran out): read it again.
       if (err?.response?.status === 404) { setLosing(null); setReads((n) => n + 1); }
     }
   };
+
+  // After signing in again the person comes back here (the sign-in page returns to the page it was sent from).
+  const signInFirst = async () => {
+    setBusy(true);
+    askForCodeAtNextSignIn();
+    await logout();
+  };
+
+  const closeWarning = () => { setLosing(null); setSignInAgain(false); };
 
   const isThisDevice = (device) => Boolean(thisDevice && device.hint && thisDevice.startsWith(device.hint));
 
@@ -116,7 +133,7 @@ export default function SessionsCard() {
                       <p className={detail}>{device.signed_in === false ? `Signed out. Last active ${fmtDateTime(device.active_at)}` : `Active ${fmtDateTime(device.active_at)}`}</p>
                     </div>
                     {!here && losing !== device.id && (
-                      <button type="button" onClick={() => setLosing(device.id)} disabled={busy} data-testid={`sessions-lost-${device.id}`} className="btn-secondary min-h-[44px]">
+                      <button type="button" onClick={() => { setLosing(device.id); setSignInAgain(false); }} disabled={busy} data-testid={`sessions-lost-${device.id}`} className="btn-secondary min-h-[44px]">
                         Report Lost
                       </button>
                     )}
@@ -126,11 +143,20 @@ export default function SessionsCard() {
                       <p>
                         Report {device.label} lost? You are signed out on every device, this one included, and their notifications stop. When {device.label} next connects, EquineSync clears what it keeps there. Anything on it still waiting to send is lost. Until then, a copy may remain on it.
                       </p>
+                      {signInAgain && (
+                        <p className="mt-3 font-medium" role="alert" data-testid="sessions-lost-sign-in-again">{SIGN_IN_AGAIN}</p>
+                      )}
                       <div className="mt-3 flex flex-wrap items-center gap-2">
-                        <button type="button" onClick={() => reportLost(device)} disabled={busy} data-testid="sessions-lost-confirm" className="btn-primary disabled:opacity-50">
-                          {busy ? "Signing Out…" : "Yes, Report Lost"}
-                        </button>
-                        <button type="button" onClick={() => setLosing(null)} disabled={busy} data-testid="sessions-lost-cancel" className="btn-secondary">Cancel</button>
+                        {signInAgain ? (
+                          <button type="button" onClick={signInFirst} disabled={busy} data-testid="sessions-lost-sign-in" className="btn-primary disabled:opacity-50">
+                            {busy ? "Signing Out…" : "Sign In Again"}
+                          </button>
+                        ) : (
+                          <button type="button" onClick={() => reportLost(device)} disabled={busy} data-testid="sessions-lost-confirm" className="btn-primary disabled:opacity-50">
+                            {busy ? "Signing Out…" : "Yes, Report Lost"}
+                          </button>
+                        )}
+                        <button type="button" onClick={closeWarning} disabled={busy} data-testid="sessions-lost-cancel" className="btn-secondary">Cancel</button>
                       </div>
                     </div>
                   )}

@@ -8,11 +8,11 @@ jest.mock("../lib/api", () => ({
   tokens: { getRefresh: () => "refresh-here" },
   fmtDateTime: (value) => `[${value}]`,
 }));
-jest.mock("../lib/deviceClear", () => ({ tokenHint: jest.fn() }));
+jest.mock("../lib/deviceClear", () => ({ tokenHint: jest.fn(), askForCodeAtNextSignIn: jest.fn() }));
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 import { api } from "../lib/api";
-import { tokenHint } from "../lib/deviceClear";
+import { askForCodeAtNextSignIn, tokenHint } from "../lib/deviceClear";
 import { useAuth } from "../context/AuthContext";
 import { toast } from "sonner";
 import SessionsCard from "./SessionsCard";
@@ -141,4 +141,52 @@ test("without a way to tell which row is this device, none is marked and the ser
   render(<SessionsCard />);
   expect(await screen.findByTestId("sessions-lost-s-here")).toBeInTheDocument();
   expect(screen.getByTestId("sessions-device-s-here")).not.toHaveTextContent("this device");
+});
+
+const notRecent = () => api.post.mockRejectedValue({ response: {
+  status: 403, data: { detail: "Sign in again to report a device lost." },
+  headers: { "x-refusal-code": "recent_sign_in_required" } } });
+
+test("a report refused for an older sign-in asks the person to sign in again, and reports nothing", async () => {
+  const logout = jest.fn();
+  useAuth.mockReturnValue({ logout });
+  notRecent();
+  render(<SessionsCard />);
+  fireEvent.click(await screen.findByTestId("sessions-lost-s-phone"));
+  fireEvent.click(screen.getByTestId("sessions-lost-confirm"));
+  const again = await screen.findByTestId("sessions-lost-sign-in-again");
+  expect(again).toHaveTextContent("Sign in again to report a device lost.");
+  expect(screen.getByRole("button", { name: "Sign In Again" })).toBeEnabled();
+  // The refusal is said where the person pressed, not in a toast, and nobody is signed out.
+  expect(toast.error).not.toHaveBeenCalled();
+  expect(logout).not.toHaveBeenCalled();
+  expect(screen.queryByTestId("sessions-lost-confirm")).not.toBeInTheDocument();
+});
+
+test("Sign In Again asks for the second factor at the next sign-in, then signs this device out", async () => {
+  const logout = jest.fn().mockResolvedValue(undefined);
+  useAuth.mockReturnValue({ logout });
+  notRecent();
+  render(<SessionsCard />);
+  fireEvent.click(await screen.findByTestId("sessions-lost-s-phone"));
+  fireEvent.click(screen.getByTestId("sessions-lost-confirm"));
+  fireEvent.click(await screen.findByRole("button", { name: "Sign In Again" }));
+  await waitFor(() => expect(logout).toHaveBeenCalledTimes(1));
+  expect(askForCodeAtNextSignIn).toHaveBeenCalledTimes(1);
+  expect(askForCodeAtNextSignIn.mock.invocationCallOrder[0]).toBeLessThan(logout.mock.invocationCallOrder[0]);
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("cancelling after the sign-in request closes it, and a new report starts with the warning", async () => {
+  useAuth.mockReturnValue({ logout: jest.fn() });
+  notRecent();
+  render(<SessionsCard />);
+  fireEvent.click(await screen.findByTestId("sessions-lost-s-phone"));
+  fireEvent.click(screen.getByTestId("sessions-lost-confirm"));
+  await screen.findByTestId("sessions-lost-sign-in-again");
+  fireEvent.click(screen.getByTestId("sessions-lost-cancel"));
+  expect(screen.queryByTestId("sessions-lost-warning")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("sessions-lost-s-phone"));
+  expect(screen.getByTestId("sessions-lost-confirm")).toBeInTheDocument();
+  expect(screen.queryByTestId("sessions-lost-sign-in-again")).not.toBeInTheDocument();
 });

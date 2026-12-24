@@ -1437,6 +1437,7 @@ def build_router(db) -> APIRouter:
 
     @router.post("/auth/devices/{session_id}/lost")
     async def report_device_lost(session_id: str, body: RefreshBody, request: Request, user=Depends(get_current_user)):
+        lost_device.require_recent_sign_in(user, getattr(request.state, "auth_claims", None))
         clearing = await lost_device.ask_to_clear(db, user["id"], session_id, body.refresh_token)
         await end_every_session(user, "device_lost")
         await audit.record(

@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { api, tokens, activeBarn, sessionIdentity, SESSION_INVALIDATED_EVENT, resumeLostDeviceClear } from "../lib/api";
-import { forgetLostDeviceQuestion } from "../lib/deviceClear";
+import { codeAsked, codeAskedAtSignIn, forgetLostDeviceQuestion } from "../lib/deviceClear";
 import { resetMessageViews } from "../lib/messageViews";
 import { setWriteQueueContext } from "../lib/writeQueue";
 import { requestRecoveryLeave, sealRecovery } from "../lib/recoveryLifecycle";
@@ -190,14 +190,17 @@ export const AuthProvider = ({ children }) => {
     // sign-in then goes on (lib/deviceClear.js, lib/loginReturn.js).
     if (typeof resumeLostDeviceClear === "function") await resumeLostDeviceClear().catch(() => false);
     const current = beginSignIn();
-    // A remembered device (see verifyMfa) skips the second factor for 30 days.
+    // A remembered device (see verifyMfa) skips the second factor for 30 days, unless "Sign In Again" asked for the
+    // code (FF-39-R009: reporting a device lost needs a sign-in that used it).
     track(EVENTS.LOGIN_STARTED);
+    const askCode = typeof codeAskedAtSignIn === "function" && codeAskedAtSignIn();
     let device_token = null;
-    try { device_token = localStorage.getItem(DEVICE_KEY); } catch { device_token = null; }
+    try { device_token = askCode ? null : localStorage.getItem(DEVICE_KEY); } catch { device_token = null; }
     let data;
     try {
       const body = device_token ? { ...credentials, device_token } : credentials;
       ({ data } = signal ? await api.post(path, body, { signal }) : await api.post(path, body));
+      if (askCode) codeAsked();
     } catch (err) {
       track(EVENTS.LOGIN_FAILED, { failure_status: err?.response?.status || 0 });
       throw err;

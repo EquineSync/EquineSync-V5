@@ -19,11 +19,12 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Mapping, Optional
 
 from fastapi import HTTPException
 
+from core.privileged_session import STRONG_FACTORS
 from core.session_epochs import epoch
 
 REQUESTS = "device_clear_requests"
@@ -36,6 +37,11 @@ FOLLOW_STEPS = 5    # renewals a report follows from the row the list showed
 # turned off) keeps this reason, so its device can still be reported lost: what it keeps stays on it, locked.
 ALL_SESSIONS_ENDED = "all_sessions_ended"
 LISTED_REQUESTS = 20
+# A report signs out every device and asks one to clear what it keeps, so it needs a sign-in this recent; where the
+# account has a second factor, a sign-in that used it (a remembered device skipped it, so it does not count).
+RECENT_SIGN_IN = timedelta(minutes=15)
+SIGN_IN_AGAIN = "Sign in again to report a device lost."
+RECENT_SIGN_IN_REQUIRED = "recent_sign_in_required"
 
 _SYSTEMS = (
     (re.compile(r"iPhone"), "iPhone"), (re.compile(r"iPad"), "iPad"), (re.compile(r"Android"), "Android"),
@@ -126,6 +132,26 @@ async def _current_row(db, user_id: str, session_id: str) -> Optional[dict]:
         row = await db.refresh_tokens.find_one({"id": row["rotated_to"], "user_id": user_id}, fields)
     reportable = row and not row.get("rotated_to") and (not row.get("revoked") or row.get("revoked_reason") == ALL_SESSIONS_ENDED)
     return row if reportable and _live(row, datetime.now(timezone.utc)) else None
+
+
+def require_recent_sign_in(user: Mapping[str, Any], claims: Optional[Mapping[str, Any]],
+                           now: Optional[datetime] = None) -> None:
+    """Refuse a report unless the token comes from a sign-in in the last ``RECENT_SIGN_IN``. The time and factors are
+    the sign-in's own (``auth_time``, ``amr``): a refresh carries them forward unchanged, and a token without a time
+    counts as not recent. Checked before the device is looked up, so the refusal says nothing about the list."""
+    claims = claims or {}
+    try:
+        signed_in = datetime.fromisoformat(str(claims.get("auth_time")))
+    except ValueError:
+        signed_in = None
+    if signed_in is not None and signed_in.tzinfo is None:
+        signed_in = None
+    recent = signed_in is not None and (now or datetime.now(timezone.utc)) - signed_in <= RECENT_SIGN_IN
+    factors = {str(a) for a in (claims.get("amr") or [])}
+    proven = not user.get("mfa_enabled") or bool(STRONG_FACTORS & factors)
+    if not (recent and proven):
+        from core.paywall_gate import REFUSAL_CODE_HEADER   # the app's refusal-code header, readable by the browser
+        raise HTTPException(403, SIGN_IN_AGAIN, headers={REFUSAL_CODE_HEADER: RECENT_SIGN_IN_REQUIRED})
 
 
 async def ask_to_clear(db, user_id: str, session_id: str, current_refresh: Optional[str]) -> dict:
