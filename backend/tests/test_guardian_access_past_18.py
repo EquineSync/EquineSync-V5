@@ -71,6 +71,11 @@ def test_a_barn_manager_can_still_end_a_continuing_link_by_hand(client, family):
 
 # --- the notices before the birthday (7904498756) --------------------------------------------------------------------
 
+async def _own(db, user_id, event):
+    """This person's own notices of the event: not a guardian's routed copy of a minor's (in_app_notices, C47)."""
+    return [n for n in await _notices(db, user_id, event) if not n.get("guardian_copy_for")]
+
+
 def test_a_stage_left_half_sent_is_finished_by_the_next_sweep_and_nobody_is_told_twice(on, monkeypatch):  # noqa: F811
     async def check(db):
         await _seed(db, born=_born(20))
@@ -89,20 +94,21 @@ def test_a_stage_left_half_sent_is_finished_by_the_next_sweep_and_nobody_is_told
         await adulthood.sweep(db, today=TODAY)
         assert set((await _case(db))["notices"]) == {"d30"}
         for uid in ("g-a", "g-b", "u-rider"):
-            assert len(await _notices(db, uid, "adulthood_notice_30")) == 1, uid
+            assert len(await _own(db, uid, "adulthood_notice_30")) == 1, uid
     run_db(check)
 
 
 def test_two_sweeps_at_once_write_one_notice_each(on):  # noqa: F811
     async def check(db):
         await _seed(db, born=_born(20))
+        await db.notifications.create_index("id", unique=True)   # as the app's startup makes it (core/lifespan.py)
         profile = await db.student_profiles.find_one({"id": "sp1"}, {"_id": 0})
         case = await adulthood.open_case(db, profile, today=TODAY)
         stages = await asyncio.gather(adulthood._send_due_notice(db, case, today=TODAY),
                                       adulthood._send_due_notice(db, case, today=TODAY))
         assert sorted(stages, key=str) == [30, None], "one of them marks the stage"
         for uid in ("g-a", "g-b", "u-rider"):
-            [note] = await _notices(db, uid, "adulthood_notice_30")
+            [note] = await _own(db, uid, "adulthood_notice_30")
             assert note["id"] == adulthood.notice_id(case["id"], "adulthood_notice_30", uid)
     run_db(check)
 
@@ -114,7 +120,7 @@ def test_a_notice_written_before_the_fixed_ids_still_counts(on):  # noqa: F811
         await db.notifications.insert_one({"id": "legacy-1", "user_id": "g-a", "event_id": case["id"],
                                            "event_type": "adulthood_notice_30", "category": "adulthood_transition"})
         await adulthood._send_due_notice(db, case, today=TODAY)
-        assert [n["id"] for n in await _notices(db, "g-a", "adulthood_notice_30")] == ["legacy-1"]
+        assert [n["id"] for n in await _own(db, "g-a", "adulthood_notice_30")] == ["legacy-1"]
     run_db(check)
 
 
@@ -123,11 +129,11 @@ def test_the_notices_before_the_birthday_say_what_changes_and_that_access_doesnt
         await _seed(db, born=_born(20))
         await adulthood.sweep(db, today=TODAY)
         day = (TODAY + timedelta(days=20)).isoformat()
-        [guardian] = await _notices(db, "g-a", "adulthood_notice_30")
+        [guardian] = await _own(db, "g-a", "adulthood_notice_30")
         assert (guardian["title"], guardian["summary"]) == (
             "Adulthood in 20 days", f"On {day} this rider reaches adulthood, and messages to them no longer copy a "
                                     "guardian. Guardian access doesn't end at 18.")
-        [rider] = await _notices(db, "u-rider", "adulthood_notice_30")
+        [rider] = await _own(db, "u-rider", "adulthood_notice_30")
         assert rider["summary"] == (f"On {day} your account becomes an adult account, and messages to you no longer "
                                     "copy a guardian. Guardian access doesn't end at 18.")
     run_db(check)
@@ -158,4 +164,18 @@ def test_a_completed_case_never_ends_a_link_whatever_its_stored_continuations_sa
         links = {link["id"]: link["status"] for link in await db.guardian_links.find({}).to_list(10)}
         assert links == {"gl-a": "active", "gl-b": "active"}
         assert await db.guardian_links.count_documents({"updated_at": {"$gte": stamp}}) == 0, "no link was written"
+    run_db(check)
+
+
+def test_a_guardian_a_protected_report_withholds_is_not_told_at_completion(on, monkeypatch):  # noqa: F811
+    async def check(db):
+        await _seed(db, born=_born(-1))
+        case = await adulthood.open_case(db, await db.student_profiles.find_one({"id": "sp1"}, {"_id": 0}), today=TODAY)
+
+        async def withheld(_db, _profile):
+            return {"g-b"}
+        monkeypatch.setattr(adulthood, "_withheld_for", withheld)
+        assert await adulthood.complete(db, case["id"], today=TODAY)
+        assert await _notices(db, "g-a", "adulthood_completed") and not await _notices(db, "g-b", "adulthood_completed")
+        assert (await db.guardian_links.find_one({"id": "gl-b"}))["status"] == "active", "withheld, not ended"
     run_db(check)
