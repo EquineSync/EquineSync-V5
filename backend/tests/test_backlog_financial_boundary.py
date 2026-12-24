@@ -41,12 +41,12 @@ class DB:
  def __init__(self,rows=None,forbid_finance=False):self.rows=deepcopy(rows or {});self.reads=[];self.writes=[];self.forbid_finance=forbid_finance
  def __getitem__(self,n):return Collection(self,n)
  def __getattr__(self,n):return Collection(self,n)
-def call(path,*,role='barn_manager',age='adult',rows=None,method='GET',body=None,forbid_finance=False,barn='barn-a'):
+def call(path,*,role='barn_manager',age='adult',rows=None,method='GET',body=None,forbid_finance=False,barn='barn-a',raise_errors=True):
  db=DB(rows,forbid_finance)
  async def user():return {'id':'actor','barn_id':barn,'role':role,'minor_status':age}
  app=FastAPI();app.include_router(build_router(db=db,get_current_user=user,new_id=lambda:'audit-one'),prefix='/api')
  async def request():
-  async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://isolated') as c:return await c.request(method,'/api'+path,json=body)
+  async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app,raise_app_exceptions=raise_errors),base_url='http://isolated') as c:return await c.request(method,'/api'+path,json=body)
  return asyncio.run(request()),db
 
 @pytest.mark.parametrize('age',['under_13','minor_13_to_17','unknown'])
@@ -190,8 +190,8 @@ def with_stripe(session='cs_ac009',**extra):
  return {'financial_command':claim(state='provider_pending',session_id=session,updated_at='2026-10-13T21:00:01+00:00'),
   'financial_revision':1,'stripe_checkout_session_id':session,'amount_charged_cents':6300,**extra}
 EUR10=expense('exp-eur',10,'EUR')
-def dashboard(*invoices,expenses=(EUR10,),**rows):
- r,db=call('/reports/backlog-dashboard',rows={'invoices':list(invoices),'expenses':list(expenses),**rows})
+def dashboard(*invoices,expenses=(EUR10,),raise_errors=True,**rows):
+ r,db=call('/reports/backlog-dashboard',rows={'invoices':list(invoices),'expenses':list(expenses),**rows},raise_errors=raise_errors)
  assert r.status_code==200,r.text
  assert not db.writes
  return r.json()['financial']
@@ -470,5 +470,6 @@ def test_a_bill_with_no_ledger_and_a_recorded_refund_gets_no_remaining_figure(ev
 # out included, so one whose id is a list stopped the whole dashboard. (An in-scope bill whose id is a list already
 # stops it on main, in the shared projection's credit read, core/billing_projection.py:219; that file isn't changed here.)
 def test_a_program_bound_bill_whose_id_is_a_list_does_not_stop_the_dashboard():
- data=dashboard(invoice(['inv','list'],issuer_kind='trainer_program'),ac009(**with_stripe()))
+ # An error that escapes the route is answered as the 500 a person would get, so it fails dashboard()'s status check.
+ data=dashboard(invoice(['inv','list'],issuer_kind='trainer_program'),ac009(**with_stripe()),raise_errors=False)
  assert set(shown(data))=={'EUR'} and set(withheld(data))=={'USD'}
