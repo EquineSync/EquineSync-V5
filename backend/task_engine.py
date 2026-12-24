@@ -1813,8 +1813,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         # "Show notes" is the owner side's (founder Q2); a rider who only rides keeps the curated view.
         if not owner:
             page = _page(timeline_order([*items, *joined]), span, cap, unread)
-            # Named on the page's items only: a filtered read takes up to 5000 rows and returns at most one page.
-            page["items"] = await history_people.attach(db, page["items"], barn_id=barn_id, kinds=named_kinds)
+            if named:   # on the page's items only: a filtered read takes up to 5000 rows and returns at most one page
+                page["items"] = await history_people.attach(db, page["items"], barn_id=barn_id, kinds=named_kinds)
             return {**page, "barn_timezone": zone.key}
         from core import care_note_release
         # A task's own title is free text that can name horses and people (core/task_event_scope; lead, 16 Nov 2026):
