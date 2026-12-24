@@ -37,7 +37,7 @@ import motor.motor_asyncio
 import pymongo.client_session
 import pytest
 from bson.binary import Binary
-from pymongo.errors import ConnectionFailure, OperationFailure, PyMongoError
+from pymongo.errors import ConnectionFailure, OperationFailure, PyMongoError, ServerSelectionTimeoutError
 
 from core.auth import create_token
 
@@ -720,8 +720,9 @@ def test_a_file_held_by_another_unfinished_transaction_is_answered_busy_after_a_
 
 def test_a_database_that_cannot_be_reached_is_answered_not_sent_at_once_without_retrying(
         client, replica_set, monkeypatch, caplog):
-    """Inside a transaction the driver labels a network or server-selection error as transient. That is not a busy
-    file: the send is answered "not sent" after one try, not retried as if another request held the file."""
+    """Inside a transaction the driver labels a server-selection error as transient. That is not a busy file, nor a
+    lost connection that a new try can get past (FF-31-R012 PR 2 tries those again): each try would wait out server
+    selection again, so the send is answered "not sent" after one try."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -731,7 +732,7 @@ def test_a_database_that_cannot_be_reached_is_answered_not_sent_at_once_without_
 
     def unreachable(self, document, *args, **kwargs):
         if self.name == "messages" and kwargs.get("session") is not None:
-            error = ConnectionFailure("connection to private-host-17:27017 closed")
+            error = ServerSelectionTimeoutError("private-host-17:27017: timed out")
             error._add_error_label("TransientTransactionError")
             raise error
         return original(self, document, *args, **kwargs)
@@ -747,7 +748,7 @@ def test_a_database_that_cannot_be_reached_is_answered_not_sent_at_once_without_
     assert db.message_attachments.find_one({"id": att})["message_id"] is None
     assert client.get("/api/messages/send-receipts/r2a-unreachable", headers=admin).json() == NOT_STORED_RECEIPT
     logged = [r.getMessage() for r in caplog.records if "not stored" in r.getMessage()]
-    assert logged and "ConnectionFailure" in logged[0] and "TransientTransactionError" in logged[0]
+    assert logged and "ServerSelectionTimeoutError" in logged[0] and "TransientTransactionError" in logged[0]
     assert "private-host-17" not in " ".join(logged)
 
 
@@ -782,8 +783,9 @@ def test_a_commit_the_server_aborts_on_a_write_conflict_is_tried_again_and_the_m
 
 def test_a_commit_the_server_aborts_for_another_reason_is_answered_not_sent(client, replica_set, monkeypatch):
     """The server aborts the commit for a reason other than a write conflict (NoSuchTransaction, code 251, labelled
-    transient): nothing was stored. That isn't a file another send holds, so the send is not tried again: it is
-    answered not sent and declined as such."""
+    transient, as after a primary stepdown): nothing was stored. FF-31-R012 PR 2: it is tried again within the fixed
+    number of tries; one the server aborts every time is then answered not sent (not busy: no file is held) and
+    declined as such."""
     db = replica_set
     _seed(db)
     admin = _headers("r2a_admin", "admin")
@@ -800,7 +802,7 @@ def test_a_commit_the_server_aborts_for_another_reason_is_answered_not_sent(clie
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", aborted)
     answered = _send(client, admin, [att], subject="Aborted 251", request_id="r2a-aborted-251")
     monkeypatch.setattr(motor.motor_asyncio.AsyncIOMotorClientSession, "commit_transaction", original)
-    assert asked == [True], "the send was tried again"
+    assert asked == [True] * ATTEMPTS, asked
     assert answered.status_code == 503 and answered.json()["detail"] == NOT_SENT
     assert client.get("/api/messages/send-receipts/r2a-aborted-251", headers=admin).json() == NOT_STORED_RECEIPT
     assert db.messages.count_documents({"subject": "Aborted 251"}) == 0
@@ -2391,7 +2393,8 @@ def test_a_send_refused_before_any_file_is_touched_is_declined_with_the_usual_re
         "request_id": "r2a-nobody"})
     assert refused.status_code == 422 and refused.json()["detail"]["code"] == "NO_ELIGIBLE_RECIPIENT"
     command = db.message_send_commands.find_one({"actor_id": "r2a_admin"}, {"_id": 0})
-    assert set(command) == {"barn_id", "actor_id", "fingerprint", "state", "status_code"}
+    # FF-31-R012 PR 2 (Q4): the claim also records when it was made and the files it asked for.
+    assert set(command) == {"barn_id", "actor_id", "fingerprint", "state", "status_code", "claimed_at", "attachment_ids"}
     assert (command["state"], command["status_code"]) == ("rejected", 422)
     assert client.get("/api/messages/send-receipts/r2a-nobody", headers=admin).json() == {
         "state": "rejected",
@@ -2705,7 +2708,8 @@ def test_a_refused_send_is_declined_with_the_usual_receipt(client, isolated_app_
     command = db.message_send_commands.find_one({"actor_id": "r2a_admin"}, {"_id": 0})
     assert {k: command.get(k) for k in ("state", "status_code", "reason", "resource_id")} == {
         "state": "rejected", "status_code": 422, "reason": None, "resource_id": None}
-    assert set(command) == {"barn_id", "actor_id", "fingerprint", "state", "status_code"}
+    # FF-31-R012 PR 2 (Q4): the claim also records when it was made and the files it asked for.
+    assert set(command) == {"barn_id", "actor_id", "fingerprint", "state", "status_code", "claimed_at", "attachment_ids"}
     assert client.get("/api/messages/send-receipts/r2a-refused", headers=admin).json() == {
         "state": "rejected",
         "message": "The send was declined. Review the current recipient and guardian requirements before sending again."}
