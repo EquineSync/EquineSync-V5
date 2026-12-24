@@ -201,7 +201,7 @@ export default function BarnCreditCard() {
       )}
       {others.length > 0 && (
         <div className="mt-4" data-testid="barn-credit-other-barns">
-          <h3 className="label-eyebrow mb-1">Credit with Other Barns</h3>
+          <h3 className="label-eyebrow mb-1">Credit With Other Barns</h3>
           <ul>
             {others.map((barn) => (
               <li key={barn.barn_id} className="py-2 hairline flex items-center justify-between gap-3 text-sm"

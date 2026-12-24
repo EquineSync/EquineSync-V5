@@ -306,7 +306,7 @@ def build_router(*, db, get_current_user, payment_guard):
         payer = row.get('owner_id')
         wallet = (await credit.wallets(db, barn_id=row['barn_id'], payer_user_id=payer)) if payer else []
         body = {'payer_user_id': payer, 'balance_cents': (wallet[0]['balance_cents'] if wallet else 0),
-                'entries': await credit.entries(db, barn_id=row['barn_id'], payer_user_id=payer) if payer else []}
+                'entries': await credit.entries(db, barn_id=row['barn_id'], payer_user_id=payer, issuer=True) if payer else []}
         if payer:
             body.update(await _guard_answers(user, row))
         return body
@@ -315,8 +315,11 @@ def build_router(*, db, get_current_user, payment_guard):
     # payment guard to the invoice authority this read checks. The guard looks at the invoice's students, not at who
     # asks, so the read runs each route's own guard and says whether it would let this invoice through; the panel then
     # shows those controls only where it would. The routes keep their own guard.
+    # FF-34-R004 PR 3: refunding credit, deciding a refund approval, recording that a surplus payment came back and
+    # releasing its hold all add payment_guard(action='invoice.refund') (_credit_refund_authority), so one answer.
     GUARDED_CONTROLS = (('can_record_overpayment', 'invoice.external_payment'),
-                        ('can_propose_transfer', 'barn_credit.transfer'))
+                        ('can_propose_transfer', 'barn_credit.transfer'),
+                        ('can_refund', 'invoice.refund'))
 
     async def _guard_answers(user, row):
         answers = {}

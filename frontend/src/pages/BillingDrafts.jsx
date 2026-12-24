@@ -48,7 +48,7 @@ function DraftWorkspace() {
     {rows === null && !error && <p role="status">Loading your drafts…</p>}
     {rows?.length === 0 && <p>No unsent drafts prepared by you in this facility.</p>}
     {rows?.map((invoice) => <Card key={invoice.id} data-testid={`prepared-draft-${invoice.id}`}>
-      <h2>{invoice.invoice_number || "Invoice draft"} · Draft</h2>
+      <h2>{invoice.invoice_number || "Invoice Draft"} · Draft</h2>
       <p>{invoice.owner_name || "Selected payer"}{invoice.horse_name ? ` · ${invoice.horse_name}` : ""}</p>
       <p>{money(invoice.total)} · Not sent</p>
       <dl><dt>Invoice date</dt><dd>{invoice.issue_date || "Not provided"}</dd><dt>Due date</dt><dd>{invoice.due_date || "Requires issuer review"}</dd></dl>

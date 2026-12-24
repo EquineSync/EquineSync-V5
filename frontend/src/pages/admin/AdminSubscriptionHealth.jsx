@@ -17,7 +17,7 @@ const formatThrough = (iso) => {
 const Freshness = ({ data }) => {
   const cov = data._coverage;
   return (
-    <div data-testid="admin-subscription-health-freshness" className="mb-3 text-[11px] text-equinesync-graphite/55">
+    <div data-testid="admin-subscription-health-freshness" className="mb-3 text-[14px] text-equinesync-graphite/70">
       Coverage {cov?.observed ?? "?"}/{cov?.expected ?? "?"} · data through {formatThrough(data._data_through)}
     </div>
   );
@@ -46,11 +46,11 @@ const StatusPill = ({ label, value, tone }) => {
       data-tone={tone || "default"}
       className={`rounded-lg border px-3 py-2 ${toneCls}`}
     >
-      <div className="text-[9.5px] tracking-[0.22em] uppercase">
+      <div className="text-[14px] tracking-[0.22em] uppercase">
         {label}
       </div>
       <div className="mt-1 font-display text-xl font-medium leading-tight">
-        {value === null || value === undefined ? <span data-unavailable="true" className="italic text-[12px] font-light">unavailable</span> : value}
+        {value === null || value === undefined ? <span data-unavailable="true" className="italic text-[14px] font-light">unavailable</span> : value}
       </div>
     </div>
   );
@@ -72,19 +72,19 @@ export default function AdminSubscriptionHealth({ data, loading, error }) {
     >
       <div className="flex items-start justify-between gap-4 mb-4">
         <div>
-          <div className="text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/50">
+          <div className="text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70">
             Subscription health
           </div>
-          <div className="mt-1 text-[13px] text-equinesync-graphite/65">
+          <div className="mt-1 text-[14px] text-equinesync-graphite/70">
             Status counts + Stripe webhook health, derived locally — no Stripe API call.
           </div>
         </div>
-        <Activity className="w-4 h-4 text-equinesync-graphite/40" strokeWidth={1.5} />
+        <Activity className="w-4 h-4 text-equinesync-graphite/70" strokeWidth={1.5} />
       </div>
 
       {loading && !data && <SkeletonRow />}
       {error && (
-        <div className="text-[13px] text-equinesync-graphite/70" data-testid="admin-subscription-health-error">
+        <div className="text-[14px] text-equinesync-graphite/70" data-testid="admin-subscription-health-error">
           Could not load subscription health.
         </div>
       )}
@@ -94,7 +94,7 @@ export default function AdminSubscriptionHealth({ data, loading, error }) {
             <div
               data-testid="admin-subscription-health-partial"
               role="status"
-              className="mb-3 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost px-3 py-2 text-[12px] text-equinesync-graphite/80"
+              className="mb-3 rounded-lg border border-equinesync-graphite/15 bg-equinesync-frost px-3 py-2 text-[14px] text-equinesync-graphite/80"
             >
               Partial data: {(data._unavailable || []).join(", ") || "some counts"} unavailable. Coverage {data._coverage?.observed ?? "?"}/{data._coverage?.expected ?? "?"}. Unavailable is not zero.
             </div>
@@ -117,8 +117,8 @@ export default function AdminSubscriptionHealth({ data, loading, error }) {
 
           <div className="mt-5 pt-5 border-t border-equinesync-graphite/10">
             <div className="flex items-center gap-2 mb-3">
-              <AlertTriangle className="w-3.5 h-3.5 text-equinesync-graphite/55" strokeWidth={1.6} />
-              <div className="text-[10.5px] tracking-[0.22em] uppercase text-equinesync-graphite/55">
+              <AlertTriangle className="w-3.5 h-3.5 text-equinesync-graphite/70" strokeWidth={1.6} />
+              <div className="text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70">
                 Webhook health (last 24 h)
               </div>
             </div>

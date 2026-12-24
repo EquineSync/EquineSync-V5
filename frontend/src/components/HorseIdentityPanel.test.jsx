@@ -181,7 +181,7 @@ test("C81: choosing a duplicate shows what the merge would move and refuse, and 
 });
 
 
-const CARE_PLAN_STAYS = "The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from \"Reconciled into this profile\" on this page.";
+const CARE_PLAN_STAYS = "The other profile has its own care plan. It stays on the old profile with any change history, and this horse keeps its own. Compare the two before you merge. Afterwards the old plan stays readable from \"Merged Profiles\" on this page.";
 
 test.each([
   ["case B (both have a plan and history)", ["horse_care_profiles", "care_instruction_heads"]],
