@@ -1,4 +1,6 @@
 """Source-reviewed external allocations and explicit read-only disclosure."""
+import copy
+import logging
 from datetime import date
 from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -6,6 +8,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from core import financial_journal as journal, financial_disclosure as disclosure
 from core import billing_responsibility as br, trainer_billing_authority as tba
 from core.tenancy import barn_filter
+
+logger = logging.getLogger(__name__)
 
 
 class Strict(BaseModel):
@@ -301,8 +305,37 @@ def build_router(*, db, get_current_user, payment_guard):
         response.headers['Cache-Control'] = 'no-store'
         payer = row.get('owner_id')
         wallet = (await credit.wallets(db, barn_id=row['barn_id'], payer_user_id=payer)) if payer else []
-        return {'payer_user_id': payer, 'balance_cents': (wallet[0]['balance_cents'] if wallet else 0),
+        body = {'payer_user_id': payer, 'balance_cents': (wallet[0]['balance_cents'] if wallet else 0),
                 'entries': await credit.entries(db, barn_id=row['barn_id'], payer_user_id=payer) if payer else []}
+        if payer:
+            body.update(await _guard_answers(user, row))
+        return body
+
+    # FF-34-R004 PR 2 (the lead on #1670, 7903775290): recording an overpayment and proposing a transfer each add the
+    # payment guard to the invoice authority this read checks. The guard looks at the invoice's students, not at who
+    # asks, so the read runs each route's own guard and says whether it would let this invoice through; the panel then
+    # shows those controls only where it would. The routes keep their own guard.
+    GUARDED_CONTROLS = (('can_record_overpayment', 'invoice.external_payment'),
+                        ('can_propose_transfer', 'barn_credit.transfer'))
+
+    async def _guard_answers(user, row):
+        answers = {}
+        for field, action in GUARDED_CONTROLS:
+            try:
+                # A copy: on an allowed answer the guard writes its scope reference and state token onto the
+                # document it is given, and a read neither returns nor saves them. record_denial=False: a read
+                # refuses nothing, so it audits no denial.
+                await payment_guard(user=user, request=None, invoice_doc=copy.deepcopy(row), action=action,
+                                    record_denial=False)
+                answers[field] = True
+            except HTTPException as refused:
+                if refused.status_code == 403:
+                    answers[field] = False
+                # any other refusal is not an answer: the field is left out, and the panel shows neither control
+            except Exception:   # nor is a failure to reach an answer at all
+                logger.warning("barn credit read: payment guard gave no answer for %s on invoice %s", action, row.get('id'),
+                               exc_info=True)
+        return answers
 
     @router.get('/billing/my-barn-credit')
     async def my_barn_credit(response: Response, user=Depends(get_current_user)):
