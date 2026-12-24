@@ -31,7 +31,11 @@ def test_trainer_proposal_draft_keeps_the_group_lesson_rate(rate):
     """FF-14-R002: the form's group rate is a draft field, so a proposal that chose one can be saved before it is sent."""
     from core.input_recovery import validate_payload
 
-    validate_payload("trainer_billing_binding", {"form": {"group_lesson_quarters": rate}, "pendingCreate": None})
+    try:
+        validate_payload("trainer_billing_binding", {"form": {"group_lesson_quarters": rate}, "pendingCreate": None})
+    except HTTPException as refused:
+        pytest.fail(f"A draft whose group lesson rate is {rate!r} was refused ({refused.status_code}): "
+                    "group_lesson_quarters must stay a draft field of the trainer's billing form.")
 
 
 def terms(**changes):
