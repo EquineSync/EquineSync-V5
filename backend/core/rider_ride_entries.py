@@ -92,7 +92,7 @@ async def _own_rider_ids(db, person: Dict[str, Any], barn_id: str) -> List[str]:
 # A lesson the rider didn't ride: cancelled, deleted, a no-show or a late cancel. Attendance and the horse actually
 # ridden are read for the lesson's current start only (core/lesson_outcome): a move doesn't clear the stored fields.
 NOT_RIDDEN_STATUS = ("cancelled", "canceled", "late_cancelled")
-NOT_RIDDEN_ATTENDANCE = ("no_show", "late_cancel")
+from core.lesson_outcome import NOT_RIDDEN_ATTENDANCE  # noqa: E402  (one rule, kept with the lesson's outcome)
 
 
 # An owner record's own people. Never ``account_user_id``: that is the account that pays, never an owner (founder C27,
