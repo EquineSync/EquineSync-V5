@@ -4,8 +4,13 @@
   lessee reads neither. The owner side reads a name, never an identity entry's account.
 - An accepted member report reads the member as the one who did it and the reviewer as the one who recorded it; a
   superseded report credits nobody else. A deleted account reads "Deleted User"; the system names nobody.
+- A message notice about the horse, written by its own writer, is not on the staff list at all: its writer keeps it
+  under its own tenant (core/message_notices.TENANT), and the staff read lists the task engine's.
 In-process, on the real app and its database."""
 from __future__ import annotations
+
+import asyncio
+import os
 
 from core import hlc_features
 from core.account_lifecycle import DELETED_NAME
@@ -49,12 +54,34 @@ def _passport(db):
                                           "actor_user_id": ADMIN, "created_at": "2026-10-21T15:00:00+00:00"})
 
 
+def _message_notice(monkeypatch):
+    """A message about the horse, its notice written by core/message_notices.emit (delivery itself stubbed)."""
+    import motor.motor_asyncio
+    import notifications
+    from core import message_notices
+
+    async def no_dispatch(*_args, **_kwargs):
+        return None
+    monkeypatch.setattr(notifications, "dispatch_now", no_dispatch)
+
+    async def write():
+        mongo = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            message = {"id": "m-r003p", "barn_id": BARN, "horse_id": "h_star", "from_user_id": OWNER,
+                       "subject": "About Star", "created_at": "2026-10-26T15:00:00+00:00"}
+            return await message_notices.emit(mongo[os.environ["DB_NAME"]], message, {"full_name": NAMES[OWNER]},
+                                              audience=[ADMIN])
+        finally:
+            mongo.close()
+    return asyncio.run(write())
+
+
 def _by_id(response):
     assert response.status_code == 200, response.text
     return {e["id"]: e for e in response.json()["items"]}
 
 
-def test_staff_read_who_did_each_thing_and_who_recorded_it(client, isolated_app_database):
+def test_staff_read_who_did_each_thing_and_who_recorded_it(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     _seed(db)
     _passport(db)
@@ -62,16 +89,14 @@ def test_staff_read_who_did_each_thing_and_who_recorded_it(client, isolated_app_
     _task_event(db, "reported", "2026-10-24T15:00:00+00:00", completion="c-rep")
     _report(db, "c-rep")
     _task_event(db, "system", "2026-10-25T15:00:00+00:00", actor=None, event_type="task.created")
-    db.task_events.insert_one({"id": "notice", "tenant_id": "default", "barn_id": BARN, "event_type": "message.received",
-                               "category": "message", "subject_horse_ids": ["h_star"], "actor_user_id": OWNER,
-                               "occurred_at": "2026-10-26T15:00:00+00:00", "recipient_user_ids": [ADMIN],
-                               "payload_snapshot": {"title": "New message"}})
+    notice = _message_notice(monkeypatch)
+    assert db.task_events.count_documents({"id": notice, "subject_horse_ids": "h_star"}) == 1   # it was written
     items = _by_id(client.get(URL, headers=_headers(ADMIN, "admin")))
     assert items["fed"]["people"] == {"by": "Ada Admin"}
     assert items["reported"]["people"] == {"done_by": "Max Member", "recorded_by": "Ada Admin"}
     assert items["identity-e-passport"]["people"] == {"by": "Ada Admin"}
     assert "people" not in items["system"]
-    assert "people" not in items["notice"]   # a notice on the list is not one of the history's records
+    assert notice not in items   # never on the staff list, so nobody on it is looked up or named
     assert items["fed"]["actor_user_id"] == ADMIN   # staff keep the account, as before
 
 

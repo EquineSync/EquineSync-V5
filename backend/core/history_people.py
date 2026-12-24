@@ -69,7 +69,7 @@ async def _names(db, ids: Iterable[str]) -> Dict[str, str]:
 async def attach(db, items: List[Dict[str, Any]], *, barn_id: str, kinds: Iterable[str]) -> List[Dict[str, Any]]:
     """Each item, with ``people`` where a person is on record and named. The caller decides the reader may read
     names (``reads_names``). ``kinds``: the categories of the history's own records (its task categories and identity);
-    any other row on the list, such as a notice, is returned as it was and nobody on it is looked up."""
+    a row of any other category is returned as it was and nobody on it is looked up."""
     from core.care_dose_list import _reporters
     kinds = set(kinds)
     records = [i for i in items if i.get("category") in kinds]

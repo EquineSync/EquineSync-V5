@@ -105,9 +105,9 @@ def test_attach_with_no_people_reads_no_accounts():
 
 def test_a_row_outside_the_historys_own_records_is_never_named_or_looked_up():
     db = _Db([{"id": "olive", "full_name": "Olive Hart", "account_status": "active"}])
-    notice = {"id": "n1", "event_type": "message.received", "category": "message", "actor_user_id": "olive",
-              "payload_snapshot": {"title": "New message"}}
-    assert asyncio.run(hp.attach(db, [notice], barn_id="b", kinds=KINDS)) == [notice]
+    other = {"id": "n1", "event_type": "other.kind", "category": "not_a_record", "actor_user_id": "olive",
+             "payload_snapshot": {"title": "Something else"}}
+    assert asyncio.run(hp.attach(db, [other], barn_id="b", kinds=KINDS)) == [other]
     assert db.users.queries == []
 
 

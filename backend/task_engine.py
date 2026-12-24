@@ -1804,7 +1804,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         staff_read = barn_scope.is_barn_staff(user)
         # FF-06-R003 (Q6): who did each thing and who recorded it, for staff and the owner side only.
         named = await history_people.reads_names(db, user, horse, staff=staff_read)
-        named_kinds = (*CATEGORIES, horse_history.CATEGORY)   # the history's own records, never a notice on the list
+        named_kinds = (*CATEGORIES, horse_history.CATEGORY)   # the history's own records; any other row stays unnamed
         joined = []
         if horse and (not owner or speaks or staff_read):   # only a horse of this barn: staff reach here for any id
             joined = await horse_history.events(db, horse_id=horse_id, barn_id=barn_id, zone=zone, staff=not owner,
