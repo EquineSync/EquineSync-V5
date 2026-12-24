@@ -73,7 +73,8 @@ def test_a_day_off_with_a_session_on_it_is_flagged_and_neither_is_blocked(client
 
 def test_one_day_off_per_horse_per_day(client, db):
     ok(plan(client, THU), 201)
-    assert plan(client, THU).json()["detail"] == days_off.TAKEN
+    again = plan(client, THU)
+    assert again.status_code == 409 and again.json()["detail"] == days_off.TAKEN
     second = plan(client, THU, user="trainer_wk")
     assert second.status_code == 409 and second.json()["detail"] == days_off.TAKEN
     assert db[days_off.COLLECTION].count_documents({"date": THU}) == 1
