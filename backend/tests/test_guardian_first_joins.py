@@ -258,6 +258,29 @@ def test_a_repeated_accept_asks_no_one_twice(client, isolated_app_database, monk
     assert len(_waits(db)) == 1 and len(_asked_in_app(db)) == 1 and len(sent.seen) == 1
 
 
+@pytest.mark.parametrize("c47", ["off", "on"])
+def test_the_asks_email_goes_where_the_delivery_rules_send_it(client, isolated_app_database, monkeypatch, sent, c47):
+    """The ask's email goes through minor_communication.notice_addresses. A guardian whose own account is a rider with
+    no age on file counts here (only a known minor doesn't), but the delivery rules (C47) read an unknown age as
+    guardian-only: with no guardian of their own, their email is held, and the wait still stands. With C47 off they
+    are emailed as anyone else, so the held send isn't a send that never ran."""
+    _on(monkeypatch)
+    if c47 == "on":
+        monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    else:
+        monkeypatch.delenv("COMMS_FEATURES", raising=False)
+    db = isolated_app_database
+    _rider(db)
+    db.users.insert_one({"id": "pat_rider", "email": "pat_rider@example.test", "full_name": "Pat Rider", "role": "rider",
+                         "barn_id": HOME, "email_verified": True, "account_status": "active", "role_status": "active"})
+    _link(db, "pat_rider")
+    _, token = _invitation(db)
+    assert _accept(client, token).status_code == 409
+    [wait] = _waits(db)
+    assert (wait["status"], wait["asked"]) == ("waiting", ["pat_rider"])
+    assert [m["to"] for m in sent.seen] == ([] if c47 == "on" else ["pat_rider@example.test"])
+
+
 def test_a_send_that_fails_leaves_the_wait_standing(client, isolated_app_database, monkeypatch, sent):
     _on(monkeypatch)
     db = isolated_app_database
