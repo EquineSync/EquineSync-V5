@@ -323,18 +323,27 @@ def test_the_sweep_is_bounded_and_comes_round_to_every_rider(world, monkeypatch)
     assert world.guardian_links.find_one({"id": "gl_bt2"})["status"] == "active"   # Sky took over nothing
 
 
-def test_the_sweep_counts_a_failed_read_and_comes_back_to_it(world, monkeypatch):
+def test_the_sweep_counts_a_failed_read_and_comes_back_to_it_first(world, monkeypatch):
+    """Robin's read fails and isn't marked asked; Ash's succeeds and is. The next pass of one comes back to Robin,
+    though Ash's id sorts first."""
     _on(monkeypatch)
     responsibility(world)
-
-    async def broken(*_args, **_kwargs):
-        raise ConnectionError("billing read failed")
-
+    world.student_profiles.insert_one({"id": "sp_ash", "barn_id": BARN, "minor_status": "adult", "display_name": "Ash"})
+    world.guardian_links.insert_one({"id": "gl_ash", "barn_id": BARN, "student_profile_id": "sp_ash",
+                                     "guardian_user_id": DAD, "status": "active", "version": 1})
     real = rider_billing.guardian_stops
-    monkeypatch.setattr(rider_billing, "guardian_stops", broken)
-    assert _run(world, lambda m: bt.sweep(m))["unknown"] == 1
+
+    async def broken_for_robin(db, barn_id, student, guardian_user_id):
+        if student["id"] == PROFILE:
+            raise ConnectionError("billing read failed")
+        return await real(db, barn_id, student, guardian_user_id)
+
+    monkeypatch.setattr(rider_billing, "guardian_stops", broken_for_robin)
+    first = _run(world, lambda m: bt.sweep(m))
+    assert (first["checked"], first["unknown"], first["ended"]) == (2, 1, 0)
     monkeypatch.setattr(rider_billing, "guardian_stops", real)
     assert _run(world, lambda m: bt.sweep(m, limit=1))["ended"] == 2
+    assert _ended(world, MUM) and _ended(world, DAD)
 
 
 def test_with_the_switch_off_the_sweep_does_nothing(world, monkeypatch):
