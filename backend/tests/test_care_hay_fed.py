@@ -184,7 +184,9 @@ def test_one_already_open_when_the_first_such_change_was_saved_stays_whenever_th
     (("completed", None), ["refused"], "skipped"), (("completed", None), [], "due"), (("skipped", None), [], "due"),
     (("completed", change.CANCEL_REASON), [], "cancelled"), (("skipped", change.FED_REASON), [], "cancelled"),
     (("in_progress", None), [], "in_progress"), (("overdue", None), [], "overdue"),
-    (("cancelled", None), ["done"], "cancelled"), (("cancelled", "merged_duplicate"), ["done"], "cancelled")])
+    (("cancelled", None), ["done"], "cancelled"), (("cancelled", "merged_duplicate"), ["done"], "cancelled")],
+    ids=["given_off_the_plan", "given", "refused", "skipped_and_given", "corrected", "withdrawn", "skip_withdrawn",
+         "withdrawn_off_the_plan", "skip_withdrawn_when_stood_down", "begun", "overdue", "cancelled_by_the_barn", "a_double"])
 def test_a_feedings_status_is_what_its_records_say(monkeypatch, stored, outcomes_standing, says):
     monkeypatch.setattr(task_engine, "now_utc", lambda: BEFORE_SEVEN)
     feeding = {**row("seven", *stored), "window_start": "2026-12-26T12:30:00.000000Z"}
