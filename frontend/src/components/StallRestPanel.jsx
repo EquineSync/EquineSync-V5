@@ -12,7 +12,7 @@ import { restrictionText } from "./CareWatch";
 import OwnerReadsHint from "./OwnerReadsHint";
 import RehabReviewItems from "./RehabReviewItems";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[15px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink focus:border-equine-lilac outline-none text-[15px]";
 
 const EMPTY_ORDER = { reason: "", review_date: "", turnout: "none", hand_walk_minutes: "", restrictions_notes: "" };
 
@@ -79,13 +79,13 @@ export default function StallRestPanel({ horseId, canManage = false, readOnly = 
   return (
     <Card className={className} data-testid="stall-rest-panel">
       <div className="flex items-start justify-between gap-3">
-        <div><div className="label-eyebrow mb-1">Stall rest</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><BedDouble className="w-5 h-5 text-equine-lilac" /> {current ? "On stall rest" : "Not on stall rest"}</h3></div>
+        <div><div className="label-eyebrow mb-1">Stall rest</div><h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><BedDouble className="w-5 h-5 text-equine-lilac" /> {current ? "On stall rest" : "Not on stall rest"}</h3></div>
         {current && <StatusPill tone="critical">since {fmtDate(current.started_at)}</StatusPill>}
       </div>
       <CareEditorStatus editor={startEditor} /><CareEditorStatus editor={endEditor} />
       {current ? (
         <div className="mt-3 text-[15px]" data-testid="stall-rest-current">
-          <div className="text-equine-ivory">{current.reason}</div>
+          <div className="text-equine-ink">{current.reason}</div>
           <div className="text-equine-inkMuted mt-1" data-testid="stall-rest-restrictions">{restrictionText(current.restrictions)}{current.restrictions_updated_at ? ` · changed ${fmtDate(current.restrictions_updated_at)}` : ""}</div>
           <div className="text-sm text-equine-inkMuted mt-1">{current.review_date ? `Review ${fmtDate(current.review_date)} · ` : ""}ordered by {current.started_by_name || "staff"}</div>
           {/* FF-10-R007: a logged step never lifts the order; ending it is its own act. */}
