@@ -892,6 +892,7 @@ def test_a_guardian_goes_on_choosing_the_payer_for_a_rider_who_is_18_until_she_t
     two_guardians(client, show, db, monkeypatch)
     db.student_profiles.update_one({"id": "sp_teen_tc"}, {"$set": {"minor_status": "adult",
                                                                   "birthdate": f"{date.today().year - 19}-01-01"}})
+    db.users.update_one({"id": "teen_tc"}, {"$set": {"full_name": "Tia"}})
     path = nomination_path(show, "r_teen")
     names = lambda actor, q: [c["display_name"] for c in ok(client.get(path + "/choices", headers=h(actor), params={"q": q}))["items"]]
     assert names("robin_tc", "Lee") == ["Lee"]  # Oz shares the name but is no guardian of Tia's
@@ -902,6 +903,6 @@ def test_a_guardian_goes_on_choosing_the_payer_for_a_rider_who_is_18_until_she_t
         "effective_through": None})
     pays("teen_tc")  # her own login accepts paying for herself
     assert client.get(path + "/choices", headers=h("robin_tc"), params={"q": "Lee"}).status_code == 404
-    assert names("teen_tc", "") == ["teen_tc"]  # she decides for herself; Lee, who pays nothing, is no longer listed
+    assert names("teen_tc", "") == ["Tia"]  # she decides for herself; Lee, who pays nothing, is no longer listed
     pays("robin_tc")  # a guardian who still pays part keeps their place; one who pays nothing does not
     assert names("robin_tc", "Lee") == [] and names("robin_tc", "Robin") == ["Robin"]
