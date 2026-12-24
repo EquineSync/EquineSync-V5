@@ -116,3 +116,37 @@ test("each change the server refused is said in its own words, after the ones it
     "This horse: Horse not found",
   ].join(" "));
 });
+
+test("a pick names the version on its card: once that horse's instructions change again, it is not sent", async () => {
+  const MOSS = item("h_moss", "Moss", 1);
+  api.get.mockResolvedValueOnce({ data: { items: [COMET, DUKE, MOSS] } })
+    .mockResolvedValueOnce({ data: { items: [{ ...COMET, version: 3, changes: [change(3), change(2)] }, MOSS] } });
+  api.post.mockResolvedValue({ data: { replayed: false, review: { status: "reviewed" } } });
+  renderPage();
+  fireEvent.click(await screen.findByLabelText("Select Comet"));
+  expect(reviewSelectedButton()).toHaveTextContent("Review Selected (1)");
+  // Duke reviewed on its own; the list read again has Comet at a newer version.
+  fireEvent.click(screen.getByTestId("instruction-review-confirm-h_duke"));
+  await waitFor(() => expect(screen.queryByText("Duke")).not.toBeInTheDocument());
+  expect(screen.getByLabelText("Select Comet")).not.toBeChecked();
+  expect(reviewSelectedButton()).toBeDisabled();
+  expect(reviewSelectedButton()).toHaveTextContent(/^Review Selected$/);
+});
+
+test("after a group review every pick is cleared, so a change it refused is not still ticked", async () => {
+  const MOSS = item("h_moss", "Moss", 1);
+  api.get.mockResolvedValueOnce({ data: { items: [COMET, DUKE] } }).mockResolvedValueOnce({ data: { items: [DUKE, MOSS] } });
+  api.post.mockResolvedValueOnce({ data: { items: [
+    { horse_id: "h_comet", version: 2, status: "reviewed" },
+    { horse_id: "h_duke", version: 1, status: "refused", detail: { message: "Your review could not be saved. Try again." } }] } });
+  renderPage();
+  fireEvent.click(await screen.findByLabelText("Select Comet"));
+  fireEvent.click(screen.getByLabelText("Select Duke"));
+  fireEvent.click(reviewSelectedButton());
+  await waitFor(() => expect(screen.getByTestId("instruction-reviews-message")).toHaveTextContent(
+    "You have reviewed Comet's instructions, version 2. Duke: Your review could not be saved. Try again."));
+  // Read again: Duke, which was refused, is still there at the same version, with a new change for Moss.
+  expect(await screen.findByText("Moss")).toBeInTheDocument();
+  expect(screen.getByLabelText("Select Duke")).not.toBeChecked();
+  expect(reviewSelectedButton()).toBeDisabled();
+});
