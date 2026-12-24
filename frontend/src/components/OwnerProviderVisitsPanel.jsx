@@ -84,7 +84,7 @@ function VisitRow({ horseId, visit, busy, saving, notice, disputes, closure, onS
       )}
       {showClosure && <VisitClosure horseId={horseId} visit={visit} />}
       {/* Kept in this one place, open or closed, so a complaint being written is not lost when the view opens. */}
-      <VisitComplaints visit={visit} disputes={disputes} wording={showClosure ? "concern" : "complaint"} />
+      <VisitComplaints visit={visit} disputes={disputes} />
     </li>
   );
 }

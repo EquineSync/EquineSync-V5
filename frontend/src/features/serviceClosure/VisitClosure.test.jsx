@@ -43,7 +43,7 @@ async function open(options) {
 }
 const closureReads = () => api.get.mock.calls.filter(([url]) => url.endsWith("/closure")).length;
 // The row's complaint controls, whatever they are called: R010's button, or its form once that is open.
-const complaintControls = () => within(row()).queryAllByRole("button", { name: /^raise (a|another) (complaint|concern)$/i }).length
+const complaintControls = () => within(row()).queryAllByRole("button", { name: /^raise (a|another) (complaint|concern)$/i }).length   // any wording counts
   + within(row()).queryAllByTestId(`dispute-intake-form-${VISIT}`).length;
 
 beforeEach(() => { jest.clearAllMocks(); api.post.mockReset(); closure = () => Promise.resolve({ data: R.closure_open }); });
@@ -114,17 +114,17 @@ describe("service and payment, side by side", () => {
 });
 
 describe("the one complaint control", () => {
-  test("one per visit row, never two, with the view open and closed; open, it is called Raise a Concern", async () => {
+  test("one per visit row, never two, with the view open and closed, called Raise a Concern in both", async () => {
     show();
     const button = await toggle();
-    await screen.findByRole("button", { name: "Raise a complaint" });
+    await screen.findByRole("button", { name: "Raise a Concern" });
     expect(complaintControls()).toBe(1);
     fireEvent.click(button);
     await screen.findByTestId(`${T}-service`);
     expect(within(row()).getByRole("button", { name: "Raise a Concern" })).toBeTruthy();
     expect(complaintControls()).toBe(1);
     fireEvent.click(button);
-    expect(within(row()).getByRole("button", { name: "Raise a complaint" })).toBeTruthy();
+    expect(within(row()).getByRole("button", { name: "Raise a Concern" })).toBeTruthy();
     expect(complaintControls()).toBe(1);
   });
 
