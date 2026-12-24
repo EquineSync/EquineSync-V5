@@ -42,7 +42,7 @@ export default function ScreensAtNight() {
           <Step name="A quick switch" does="Turn Reduce White Point on and off with three quick presses: the side button on an iPhone, the top button on an iPad, or the Home button if yours has one."
             where="Settings, then Accessibility, then Accessibility Shortcut, and choose Reduce White Point." />
           <Step name="Brightness" does="Lower it before you walk into the barn."
-            where="Swipe down from the top-right corner and drag the brightness slider. With a Home button, swipe up from the bottom instead." />
+            where="Swipe down from the top-right corner and drag the brightness slider. On an iPhone with a Home button, swipe up from the bottom instead." />
         </ul>
       </Card>
 
