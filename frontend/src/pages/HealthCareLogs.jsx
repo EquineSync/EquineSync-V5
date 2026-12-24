@@ -56,7 +56,7 @@ const STATUS_TONE = {
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 // FF-10-R010: also said in a toast, so a screen reader hears it when the row's status appears.
-const NOT_CONFIRMED = "Not confirmed: this change may already be saved. Use Check again on the entry.";
+const NOT_CONFIRMED = "Not confirmed: this change may already be saved. Use Check Again on the entry.";
 const GONE = "This entry is no longer in the list.";
 
 const FIELDS_BY_MODULE = { "farrier-history": FARrier_FIELDS, "medication-logs": MED_FIELDS, "injury-tracking": INJURY_FIELDS };
@@ -333,7 +333,7 @@ export default function HealthCareLogs() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setSheet("injury")} className="btn-primary inline-flex items-center gap-2" data-testid="health-care-logs-add-injury">
-              <Plus className="w-4 h-4" /> Add case
+              <Plus className="w-4 h-4" /> Add Case
             </button>
           </div>
         }
@@ -463,7 +463,7 @@ export default function HealthCareLogs() {
                           recordId={record.id}
                           question="Why is this case being resolved?"
                           note="The case keeps its earlier version, with your reason. Whoever recorded it, barn management or the horse's trainer may change it."
-                          action="Resolve case"
+                          action="Resolve Case"
                           onCancel={() => setPending(null)}
                           onSubmit={(reason) => resolveCase(record, reason)}
                         />
@@ -490,7 +490,7 @@ export default function HealthCareLogs() {
           endpoint={sheetConfig.endpoint}
           initialValues={sheetConfig.initialValues}
           transform={(form) => ({ data: form })}
-          submitLabel="Save log"
+          submitLabel="Save Log"
           testidPrefix={sheetConfig.testidPrefix}
           onCreated={load}
         />
@@ -552,16 +552,16 @@ const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary
   </div>
 );
 
-// FF-10-R010: the answer to a write was lost on its way back. Check again sends the same write under the same request
+// FF-10-R010: the answer to a write was lost on its way back. Check Again sends the same write under the same request
 // id: the server answers it as the first if it was saved, and saves it if it was not.
 const NotConfirmed = ({ onCheck, busy }) => (
   <div role="status" className="mt-3 flex items-start gap-2 rounded-lg border border-equine-hairline bg-equine-surface p-3 text-sm text-equine-ink">
     <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-equine-clay" aria-hidden="true" />
     <div className="min-w-0 flex-1">
-      Not confirmed. The connection dropped before the answer came back, so this change may already be saved. Check again
+      Not confirmed. The connection dropped before the answer came back, so this change may already be saved. Check Again
       sends the same change; it is never saved twice.
     </div>
-    <button type="button" onClick={onCheck} disabled={busy} className="underline min-h-11 sm:min-h-0 disabled:opacity-50">Check again</button>
+    <button type="button" onClick={onCheck} disabled={busy} className="underline min-h-11 sm:min-h-0 disabled:opacity-50">Check Again</button>
   </div>
 );
 
@@ -595,7 +595,7 @@ const DoseCorrections = ({ record }) => {
     <div className="mt-2 text-sm text-equine-inkMuted" data-testid={`dose-corrections-${record.id}`}>
       <span>Corrected {corrections.length === 1 ? "once" : `${corrections.length} times`}</span>
       <button type="button" className="ml-2 underline min-h-11 sm:min-h-0" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
-        {open ? "Hide changes" : "Show changes"}
+        {open ? "Hide Changes" : "Show Changes"}
       </button>
       {open && (
         <ol className="mt-2 space-y-1.5 border-l border-equine-hairline pl-3">
@@ -613,7 +613,7 @@ const DoseCorrections = ({ record }) => {
 
 const CorrectionReason = ({ recordId, onSubmit, onCancel, question = "Why is this dose record being archived?",
   note = "The record is kept with your reason. The person who recorded it may archive it within 24 hours; barn management may any time. A dose given later is a new entry.",
-  action = "Archive record" }) => {
+  action = "Archive Record" }) => {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const submit = async (event) => {
