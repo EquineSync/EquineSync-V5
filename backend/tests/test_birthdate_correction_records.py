@@ -155,8 +155,8 @@ def test_a_move_to_adult_writes_its_record_and_the_coming_of_age_step_still_foll
     out = _correct(monkeypatch, TO_ADULT)
     assert _answered(out["answer"])[0] == 200, out["answer"].text
     assert [record["fields"] for record in out["records"]] == [["birthdate", "minor_status"]]
-    # The step ran after the stored correction, as before: the guardian's active link ended at 18.
-    assert {link["id"]: link["status"] for link in out["links"]}["gl-1"] != "active"
+    # The step ran after the stored correction, as before; since 21 Dec 2026 (#1672) the guardian's link stays.
+    assert {link["id"]: link["status"] for link in out["links"]}["gl-1"] == "active"
     assert out["answer"].json()["adulthood_step"] is not None
 
 

@@ -193,10 +193,8 @@ async def _load_student_or_404(db, user: Dict[str, Any], student_id: str) -> Dic
     )
     if not student:
         raise HTTPException(status_code=404, detail="Student profile not found")
-    # Founder decision, 6 Sep 2026: a minor's account is released from guardian
-    # oversight at 18 -- lazily reconcile on every read rather than needing a
-    # scheduled job, same pattern the rest of this codebase already uses for
-    # this kind of derived state. Best-effort: never blocks the read.
+    # 21 Dec 2026 (#1672): turning 18 ends no guardian link, so this release revokes nothing now
+    # (core/minor_safety.py). Best-effort: never blocks the read.
     try:
         await release_adult_guardian_links(db, student)
     except Exception:

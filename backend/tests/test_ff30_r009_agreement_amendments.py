@@ -2856,7 +2856,10 @@ def test_with_amendments_switched_off_an_earlier_unconfirmed_envelope_is_still_l
                         "created": "2026-12-15T09:00:00Z"}]
         monkeypatch.setenv("COMMS_FEATURES", "docusign_send")
         created = len(ds.created)
-        await _send_draft(as_, db, new_id)
+        r = await _send_draft(as_, db, new_id)
+        # Answered as recorded (CodeRabbit 4971749827 on #2095): an envelope recorded and then an error would fail here.
+        assert r.status_code == 200, r.text
         draft = await db[REQUESTS].find_one({"id": new_id}, {"_id": 0})
         assert len(ds.created) == created and draft["provider_envelope_id"] == "env-first-attempt"
+        assert draft["docusign_send"]["uncertain"] == []
     amend(scenario)
