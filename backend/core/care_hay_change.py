@@ -11,9 +11,10 @@ and receipt as a new one (core/care_w1_activation.py). Nothing here grants anyth
   feedings already there:
 
   - a feeding before the change starts, or whose window has opened, or that someone worked on, stays as it is;
-  - a feeding still scheduled is updated in place when the new version keeps its time, and cancelled when it doesn't.
-    One a person moved keeps the time they gave it, while that falls on the new version's days. If it also has a note
-    or was ever recorded, it stays as it is, with the hay it had;
+  - a feeding still scheduled is updated in place when the new version plans the time it was planned at, and cancelled
+    when it doesn't. One a person moved keeps the time they gave it, or is cancelled when that is past the new
+    version's days or another feeding now has its own time. One that would be updated, but was moved and also has a
+    note or was ever recorded, stays as it is, with the hay it had;
   - a feeding this writer cancelled earlier is reopened when its time comes back, unless it has a note, was ever
     recorded, or was moved to another day. Whoever it was given to keeps it while they can still be given it, and
     otherwise nobody has it;
@@ -458,6 +459,17 @@ def build_change_plan(*, operation: Dict[str, Any], data: HayChangeIn, state: Ma
 
 # ---------------------------------------------------------------- the records
 
+def terms(version: Mapping[str, Any], version_id: str, digest: str, scheduled_at: str) -> Dict[str, Any]:
+    """What a version puts on a feeding that is already there: its hay, and its window around the time it stands at.
+    ``version`` is a stored version, or the plan of one."""
+    at = w1.utc(scheduled_at)
+    return {"instruction_version_id": version_id,
+            "window_start": w1.stamp(at - timedelta(minutes=version["window_minutes_before"])),
+            "window_end": w1.stamp(at + timedelta(minutes=version["window_minutes_after"])),
+            "payload": {**version["source"]["content"], "instruction_version_id": version_id,
+                        "instruction_plan_digest": digest}}
+
+
 def _posts(plan: Dict[str, Any], digest: str, how: str, row: Dict[str, Any], staged_at: str) -> Dict[str, Any]:
     """One updated row as it will stand. Identity's A1 policy refuses a field outside its own list for each kind."""
     post = deepcopy(row)
@@ -481,12 +493,7 @@ def _posts(plan: Dict[str, Any], digest: str, how: str, row: Dict[str, Any], sta
         post.pop("superseded_by_version_id", None)
         if row["_id"] in plan["unassigned"]:
             post["assignee_user_id"] = None
-    at = w1.utc(row["scheduled_at"])
-    post.update(instruction_version_id=plan["version_id"],
-                window_start=w1.stamp(at - timedelta(minutes=plan["window_minutes_before"])),
-                window_end=w1.stamp(at + timedelta(minutes=plan["window_minutes_after"])),
-                payload={**plan["source"]["content"], "instruction_version_id": plan["version_id"],
-                         "instruction_plan_digest": digest})
+    post.update(terms(plan, plan["version_id"], digest, row["scheduled_at"]))
     return post
 
 

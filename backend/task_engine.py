@@ -1068,7 +1068,11 @@ class TaskEngine:
             )
         from core import care_hay_fed   # FF-08-R003: what a record off the plan stood down is work again without it
         if not canonical:
-            await care_hay_fed.settle(self.db, category_row or {}, actor_id=user["id"])   # what a first try left undone
+            if await care_hay_fed.settle(self.db, category_row or {}, actor_id=user["id"]):
+                # A first try withdrew the record and stopped there: this one put the day right, so it went through.
+                gone = await self.db.task_completions.find_one(
+                    {**live, "voided": True}, {"_id": 0, "id": 1}, sort=[("server_received_at", -1)])
+                return {"ok": True, "voided_completion_id": (gone or {}).get("id")}
             raise HTTPException(404, "No active completion to void")
         if dose and expected_completion_id and expected_completion_id != canonical["id"]:
             # The record this void was written about is no longer the live one: never void another dose instead.
