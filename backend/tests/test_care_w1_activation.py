@@ -430,7 +430,8 @@ def test_a_changed_horse_aborts_the_transaction_with_no_records(_require_mongo):
         for collection in ("tasks", "task_templates", "care_assignment_proofs", "care_instruction_bindings"):
             assert await db[collection].count_documents({}) == 0
         claim = await db[commands.COLLECTION].find_one({"adapter": w1.ADAPTER})
-        assert claim["state"] == "pending" and int(claim["_domain_guard_revision"]) == 0
+        # Nothing was committed, so the revision is still 0 and the sender's answer closed the claim.
+        assert claim["state"] == "rejected" and int(claim["_domain_guard_revision"]) == 0
     _run(scenario)
 
 
