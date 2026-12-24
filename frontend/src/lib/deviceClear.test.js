@@ -1,0 +1,131 @@
+// FF-39-R009: a device clears what the app keeps on it only when the server says its owner reported it lost, and
+// confirms only once everything is gone.
+import { webcrypto } from "crypto";
+import { answerLostDevice, clearThisDevice, PROOF_KEY, resumeDeviceClear, tokenHint } from "./deviceClear";
+
+const answered = (data) => ({ data });
+const noAnswer = () => Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" });
+const refused = (status) => Object.assign(new Error("refused"), { response: { status } });
+
+// A browser's stores: jsdom's own local and session storage, and a fake for what jsdom lacks.
+const fakeBrowser = ({ failing = [] } = {}) => {
+  const deleted = [], cachesDeleted = [];
+  const indexedDB = {
+    databases: async () => [{ name: "equinesync_protected_recovery_v1" }, { name: "left-by-an-older-build" }],
+    deleteDatabase: (name) => {
+      const request = {};
+      setTimeout(() => {
+        if (failing.includes(name)) { request.onerror?.(); return; }
+        deleted.push(name); request.onsuccess?.();
+      }, 0);
+      return request;
+    },
+  };
+  const caches = { keys: async () => ["shell-v1"], delete: async (key) => { cachesDeleted.push(key); return true; } };
+  return { localStorage: window.localStorage, sessionStorage: window.sessionStorage, indexedDB, caches, deleted, cachesDeleted };
+};
+
+const keep = () => {
+  window.localStorage.setItem("equine_write_queue_v1", JSON.stringify([{ id: "q1", kind: "daily_check" }]));
+  window.localStorage.setItem("equine_refresh_token", "refresh-lost");
+  window.sessionStorage.setItem("equine_today_filter", "mine");
+};
+
+beforeEach(() => { window.localStorage.clear(); window.sessionStorage.clear(); });
+
+test("a device that was not reported lost keeps everything and asks nothing again", async () => {
+  keep();
+  const post = jest.fn(async () => answered({ clear: false }));
+  expect(await answerLostDevice("refresh-lost", { post, browser: fakeBrowser() })).toBe(false);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(post).toHaveBeenCalledWith("/auth/device-clear", { refresh_token: "refresh-lost" });
+  expect(window.localStorage.getItem("equine_write_queue_v1")).not.toBeNull();
+  expect(window.sessionStorage.getItem("equine_today_filter")).toBe("mine");
+  expect(window.localStorage.getItem(PROOF_KEY)).toBeNull();
+});
+
+test("a device reported lost clears every store, then confirms", async () => {
+  keep();
+  const browser = fakeBrowser();
+  const calls = [];
+  const post = jest.fn(async (path) => {
+    calls.push({ path, kept: window.localStorage.length, deleted: [...browser.deleted] });
+    return answered(path === "/auth/device-clear" ? { clear: true } : { ok: true });
+  });
+  expect(await answerLostDevice("refresh-lost", { post, browser })).toBe(true);
+  expect(window.localStorage.length).toBe(0);
+  expect(window.sessionStorage.length).toBe(0);
+  expect(browser.deleted.sort()).toEqual(["equinesync_private_attachments_v1", "equinesync_protected_recovery_v1", "left-by-an-older-build"]);
+  expect(browser.cachesDeleted).toEqual(["shell-v1"]);
+  // The confirmation leaves only once everything is gone.
+  expect(calls.map((c) => c.path)).toEqual(["/auth/device-clear", "/auth/device-clear/done"]);
+  expect(calls[1]).toMatchObject({ kept: 0 });
+  expect(calls[1].deleted).toHaveLength(3);
+  expect(post).toHaveBeenLastCalledWith("/auth/device-clear/done", { refresh_token: "refresh-lost" });
+});
+
+test("a store that could not be cleared is not confirmed, and is tried again at the next start", async () => {
+  keep();
+  const post = jest.fn(async (path) => answered(path === "/auth/device-clear" ? { clear: true } : { ok: true }));
+  await answerLostDevice("refresh-lost", { post, browser: fakeBrowser({ failing: ["equinesync_protected_recovery_v1"] }) });
+  expect(post.mock.calls.map(([path]) => path)).toEqual(["/auth/device-clear"]);
+  expect(window.localStorage.getItem(PROOF_KEY)).toBe("refresh-lost");
+
+  const browser = fakeBrowser();
+  expect(await resumeDeviceClear({ post, browser })).toBe(true);
+  expect(post.mock.calls.map(([path]) => path)).toEqual(["/auth/device-clear", "/auth/device-clear", "/auth/device-clear/done"]);
+  expect(browser.deleted).toContain("equinesync_protected_recovery_v1");
+  expect(window.localStorage.getItem(PROOF_KEY)).toBeNull();
+});
+
+test("with no answer the device keeps its proof and asks again at the next start", async () => {
+  keep();
+  const lost = jest.fn(async () => { throw noAnswer(); });
+  expect(await answerLostDevice("refresh-lost", { post: lost, browser: fakeBrowser() })).toBe(false);
+  expect(window.localStorage.getItem(PROOF_KEY)).toBe("refresh-lost");
+  expect(window.localStorage.getItem("equine_write_queue_v1")).not.toBeNull();   // nothing cleared on no answer
+
+  const post = jest.fn(async (path) => answered(path === "/auth/device-clear" ? { clear: true } : { ok: true }));
+  expect(await resumeDeviceClear({ post, browser: fakeBrowser() })).toBe(true);
+  expect(window.localStorage.length).toBe(0);
+});
+
+test("cleared but unconfirmed for want of an answer: the confirmation is sent at the next start", async () => {
+  keep();
+  const post = jest.fn(async (path) => { if (path === "/auth/device-clear") return answered({ clear: true }); throw noAnswer(); });
+  expect(await answerLostDevice("refresh-lost", { post, browser: fakeBrowser() })).toBe(true);
+  expect(window.localStorage.getItem("equine_write_queue_v1")).toBeNull();
+  expect(window.localStorage.getItem(PROOF_KEY)).toBe("refresh-lost");
+  const again = jest.fn(async (path) => answered(path === "/auth/device-clear" ? { clear: true } : { ok: true }));
+  await resumeDeviceClear({ post: again, browser: fakeBrowser() });
+  expect(again).toHaveBeenLastCalledWith("/auth/device-clear/done", { refresh_token: "refresh-lost" });
+  expect(window.localStorage.getItem(PROOF_KEY)).toBeNull();
+});
+
+test("a server fault or a rate limit is asked again; any other refusal is an answer", async () => {
+  for (const status of [429, 503]) {
+    window.localStorage.clear();
+    await answerLostDevice("refresh-lost", { post: async () => { throw refused(status); }, browser: fakeBrowser() });
+    expect(window.localStorage.getItem(PROOF_KEY)).toBe("refresh-lost");
+  }
+  window.localStorage.setItem(PROOF_KEY, "refresh-lost");
+  expect(await resumeDeviceClear({ post: async () => { throw refused(422); }, browser: fakeBrowser() })).toBe(false);
+  expect(window.localStorage.getItem(PROOF_KEY)).toBeNull();
+  expect(await resumeDeviceClear({ post: jest.fn(), browser: fakeBrowser() })).toBe(false);   // nothing kept, nothing asked
+});
+
+test("clearing a browser without IndexedDB or caches still clears its storage", async () => {
+  keep();
+  expect(await clearThisDevice({ localStorage: window.localStorage, sessionStorage: window.sessionStorage })).toBe(true);
+  expect(window.localStorage.length + window.sessionStorage.length).toBe(0);
+});
+
+test("a device finds its own row by the start of its token's hash", async () => {
+  const saved = globalThis.crypto;
+  Object.defineProperty(globalThis, "crypto", { value: webcrypto, configurable: true });
+  try {
+    // sha256("abc")
+    expect(await tokenHint("abc")).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    expect(await tokenHint("")).toBeNull();
+  } finally { Object.defineProperty(globalThis, "crypto", { value: saved, configurable: true }); }
+});

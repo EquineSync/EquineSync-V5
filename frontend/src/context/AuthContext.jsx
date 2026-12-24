@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { api, tokens, activeBarn, sessionIdentity, SESSION_INVALIDATED_EVENT } from "../lib/api";
+import { api, tokens, activeBarn, sessionIdentity, SESSION_INVALIDATED_EVENT, resumeLostDeviceClear } from "../lib/api";
 import { resetMessageViews } from "../lib/messageViews";
 import { setWriteQueueContext } from "../lib/writeQueue";
 import { requestRecoveryLeave, sealRecovery } from "../lib/recoveryLifecycle";
@@ -58,6 +58,9 @@ export const AuthProvider = ({ children }) => {
   // Analytics carries the role type only (never the account id or email).
   useEffect(() => { setRoleContext(user?.role || null); }, [user?.role]);
   useEffect(() => { setWriteQueueContext(user); }, [user]);
+  // FF-39-R009: a lost-device question this device couldn't get answered is asked again at start (lib/deviceClear.js).
+  // (A test that replaces lib/api without it skips the question.)
+  useEffect(() => { if (typeof resumeLostDeviceClear === "function") resumeLostDeviceClear().catch(() => {}); }, []);
   useEffect(() => { if (user?.id) lastConfirmed.current = user; }, [user]);
   // Siri voice actions: mirror the session to the iOS Keychain (iOS shell only).
   useEffect(() => startVoiceSessionSync(), []);

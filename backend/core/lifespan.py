@@ -30,6 +30,7 @@ from core import corrections
 from seed_data import run_seed
 from task_engine import TaskEngine, seed_starter_templates
 from auth_security import ensure_refresh_indexes
+from core.lost_device import ensure_lost_device_indexes
 from notifications import (
     start_dispatcher as start_notification_dispatcher,
     ensure_indexes as ensure_notification_indexes,
@@ -259,6 +260,7 @@ def register_lifecycle(app, *, send_nudges, operations_router=None):
             engine = TaskEngine(db, _track)
             await engine.ensure_indexes()
             await ensure_refresh_indexes(db)
+            await ensure_lost_device_indexes(db)   # FF-39-R009, beside the sign-in indexes it reads
             await ensure_notification_indexes(db)
             await ensure_auth_token_indexes(db)
             await ensure_privileged_session_indexes(db)

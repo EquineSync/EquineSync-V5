@@ -1,6 +1,7 @@
 import axios from "axios";
 import { sealRecovery } from "./recoveryLifecycle";
 import { redirectToLoginAfterExpiry } from "./loginReturn";
+import { answerLostDevice, LOST_DEVICE_NOTICE, resumeDeviceClear } from "./deviceClear";
 import { GUARDIAN_MANAGED_MESSAGE } from "./guardianManaged";
 import { allowedWhilePaymentRequired } from "./paymentGatePaths";
 import { TERMS_HOLD_EVENT, isTermsHoldRefusal } from "./termsHold";
@@ -159,6 +160,17 @@ api.interceptors.request.use((config) => {
   return config;
 });
 
+// Sent with no session, as a refresh is: the lost-device question (lib/deviceClear.js) comes from a device whose
+// session has just been refused.
+const postWithoutSession = (path, body) => axios.post(`${API}${path}`, body);
+// FF-39-R009: a lost-device question left without an answer is asked again when the app next starts. A yes clears
+// the device (a sign-in made on it since included) and opens the sign-in page with the reason.
+export const resumeLostDeviceClear = async () => {
+  const cleared = await resumeDeviceClear({ post: postWithoutSession });
+  if (cleared) { sessionIdentity.set(null); tokens.clear(); redirectToLoginAfterExpiry(undefined, { notice: LOST_DEVICE_NOTICE }); }
+  return cleared;
+};
+
 // One refresh per exact confirmed session (deduplicates its 401 storm without
 // making a new account await an older account's unresolved request).
 let refreshInFlight = null;
@@ -271,10 +283,15 @@ api.interceptors.response.use(
         if (refused !== 401 && refused !== 403) return Promise.reject(refreshErr);
         await sealRecovery();
         if (!sameRefreshSession()) return Promise.reject(refreshErr);
+        // FF-39-R009: a device its owner reported lost clears what the app kept here (lib/deviceClear.js). Any other
+        // refused session keeps it, locked, unless a newer sign-in took over while the question was out.
+        const cleared = await answerLostDevice(refreshToken, { post: postWithoutSession });
+        if (!cleared && !sameRefreshSession()) return Promise.reject(refreshErr);
         sessionIdentity.set(null);
         tokens.clear();
         // Founder answer 13: a child's login a guardian now manages ends with that reason on the sign-in page.
-        if (refreshErr?.response?.data?.detail === GUARDIAN_MANAGED_MESSAGE) redirectToLoginAfterExpiry(undefined, { notice: GUARDIAN_MANAGED_MESSAGE });
+        if (cleared) redirectToLoginAfterExpiry(undefined, { notice: LOST_DEVICE_NOTICE });
+        else if (refreshErr?.response?.data?.detail === GUARDIAN_MANAGED_MESSAGE) redirectToLoginAfterExpiry(undefined, { notice: GUARDIAN_MANAGED_MESSAGE });
         else redirectToLoginAfterExpiry();
         return Promise.reject(refreshErr);
       }

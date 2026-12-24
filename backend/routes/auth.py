@@ -61,6 +61,7 @@ from core import barn_joining
 from core.dunning import dunning_status_for
 from core import audit
 from core import privileged_session
+from core import lost_device
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 from core import signup_requirements as signup_rules
 from core import terms_prompt
@@ -1407,19 +1408,58 @@ def build_router(db) -> APIRouter:
         )
         return {"ok": True}
 
-    @router.post("/auth/logout-all")
-    async def logout_all(request: Request, user=Depends(get_current_user)):
+    async def end_every_session(user: dict, reason: str):
         await revoke_all_user_refresh_tokens(db, user["id"])
         # G1 A12 (V5F-014): every access token minted before this bump, on
         # every device, is refused by both JWT dependencies from the next
         # request on (auth_security.session_revoked).
         await db.users.update_one({"id": user["id"]}, {"$inc": {"session_version": 1}, "$set": {"mfa_trusted_devices": []}})
         await privileged_session.revoke_all(db, user["id"], "logout_all")  # P01-D
+        # FF-39-R012: a signed-out device gets no more notifications (core/lost_device.py).
+        await lost_device.end_push(db, user["id"], reason)
+
+    @router.post("/auth/logout-all")
+    async def logout_all(request: Request, user=Depends(get_current_user)):
+        await end_every_session(user, "signed_out_everywhere")
         await audit.record(
             action="auth.logout_all", user=user, request=request,
             resource_type="session", resource_id=user["id"],
             metadata={"scope": "all_sessions"},
         )
+        return {"ok": True}
+
+    # FF-39-R009: the person's signed-in devices, and the devices they reported lost with whether each has
+    # confirmed clearing what the app kept on it (core/lost_device.py).
+    @router.get("/auth/devices")
+    async def list_devices(user=Depends(get_current_user)):
+        return {"devices": await lost_device.live_sessions(db, user["id"]),
+                "clearing": await lost_device.clearing_requests(db, user["id"])}
+
+    @router.post("/auth/devices/{session_id}/lost")
+    async def report_device_lost(session_id: str, body: RefreshBody, request: Request, user=Depends(get_current_user)):
+        clearing = await lost_device.ask_to_clear(db, user["id"], session_id, body.refresh_token)
+        await end_every_session(user, "device_lost")
+        await audit.record(
+            action="auth.lost_device", user=user, request=request,
+            resource_type="session", resource_id=user["id"],
+            metadata={"scope": "all_sessions", "clearing_id": clearing["id"]},
+        )
+        return {"ok": True, "clearing": clearing}
+
+    # Asked by a device whose session was refused, with the refresh token it holds: no session is needed, and the
+    # answer is the same for a token that was not asked as for one that does not exist.
+    @router.post("/auth/device-clear", dependencies=[Depends(auth_rate_limiter)])
+    async def device_clear_asked(body: RefreshBody):
+        return {"clear": bool(await lost_device.pending_for(db, body.refresh_token))}
+
+    @router.post("/auth/device-clear/done", dependencies=[Depends(auth_rate_limiter)])
+    async def device_clear_done(body: RefreshBody, request: Request):
+        cleared = await lost_device.confirm_cleared(db, body.refresh_token)
+        if cleared:
+            await audit.record(
+                action="auth.lost_device.cleared", user={"id": cleared["user_id"]}, request=request,
+                resource_type="session", resource_id=cleared["user_id"], metadata={"clearing_id": cleared["id"]},
+            )
         return {"ok": True}
 
     @router.post("/auth/terms/accept")
