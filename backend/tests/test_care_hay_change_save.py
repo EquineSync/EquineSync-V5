@@ -130,7 +130,8 @@ def test_the_owner_side_is_told_what_changed_and_when_it_ends(_require_mongo):
         assert ended.json()["state"] == "completed", ended.text
         told = await db.notifications.find({"user_id": "owner-1"}).sort("created_at", 1).to_list(10)
         assert [n["title"] for n in told] == ["Hay Instruction Set", "Hay Instruction Changed", "Hay Instruction Ended"]
-        assert "Before: 2 lb Timothy" in told[1]["summary"] and "Now: 3 lb Alfalfa" in told[1]["summary"]
+        assert "Before: 2 lb Timothy" in told[1]["summary"] and ": 3 lb Alfalfa at 7:00 AM." in told[1]["summary"]
+        assert "Now:" not in told[1]["summary"]   # it starts later
         assert "Before: 3 lb Alfalfa" in told[2]["summary"] and "no hay instruction" in told[2]["summary"]
         assert all("Losing weight" not in n["summary"] for n in told)
         assert await db.care_hay_owner_notices.count_documents({"state": "owed"}) == 0
@@ -155,6 +156,9 @@ def test_a_new_time_and_back_again_keeps_one_task_in_each_slot(_require_mongo):
         assert len(tasks) == 9 and {t["_id"] for t in gone} == {
             t["_id"] for t in tasks if t["instruction_version_id"] == back.json()["result"]["version_id"]}
         assert [t["status"] for t in tasks].count("scheduled") == 5
+        # What was cancelled is not listed as work, on the page a feeding is recorded from.
+        listed = await call(LEAD, "GET", "/api/tasks", params={"category": "feed"})
+        assert sorted(t["id"] for t in listed.json()["items"]) == sorted(t["_id"] for t in tasks if t["status"] == "scheduled")
     _run(scenario)
 
 
@@ -248,15 +252,16 @@ def test_what_lands_between_the_plan_and_its_transaction_is_a_conflict(_require_
 
 
 def test_a_feeding_that_opens_between_the_preview_and_the_save_is_a_conflict(_require_mongo):
-    """Nothing in the database changed; the clock did. The feeding stays as it was opened, so the preview is out of date."""
+    """Its window opens after the preview was read and before the save: written here, so the test need not wait for it.
+    The feeding stays as it was opened, so the preview is out of date."""
     async def scenario(db, call):
         await _started(db, call)
         task = (await _tasks(db))[2]
-        opens = datetime.now(timezone.utc) + timedelta(seconds=3)
-        await db.tasks.update_one({"_id": task["_id"]}, {"$set": {"window_start": w1.stamp(opens)}})
         shown = await _shown(call)
         assert [f["what"] for f in shown["feedings"]] == ["changed"] * 4   # not open yet
-        await asyncio.sleep(max(0, (opens - datetime.now(timezone.utc)).total_seconds()) + 0.2)
+        opens = w1.stamp(datetime.now(timezone.utc))
+        assert w1.utc(shown["as_of"]) < w1.utc(opens)
+        await db.tasks.update_one({"_id": task["_id"]}, {"$set": {"window_start": opens}})
         rows = await _rows(db)
         assert (await _send(call, LEAD, shown["command"], "change-0001")).json() == {"state": "conflict"}
         assert await _rows(db) == rows
@@ -280,7 +285,8 @@ def test_two_changes_at_once_leave_one(_require_mongo):
 
 # ---------------------------------------------------------------- refused before anything is claimed
 
-def test_what_the_form_can_put_right_is_refused_unclaimed_in_the_previews_words(_require_mongo):
+def test_what_the_form_can_put_right_is_refused_unclaimed(_require_mongo):
+    """The command's answer is the framework's own; the sentence is the preview's, which the form reads first."""
     async def scenario(db, call):
         await _started(db, call)
         good = (await _shown(call))["command"]

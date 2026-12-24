@@ -200,7 +200,8 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
 
         feed_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "feed",
                   "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}, **fence("linked_horse_ids")}
-        feed_today_total = await db.tasks.count_documents(feed_q)
+        from core.care_hay_change import STILL_PLANNED   # FF-08-R003: never one a changed hay instruction took off
+        feed_today_total = await db.tasks.count_documents({**feed_q, **STILL_PLANNED})
         feed_pending = await db.tasks.count_documents({**feed_q, "status": {"$nin": ["completed", "skipped", "cancelled"]}})
 
         med_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "medication",

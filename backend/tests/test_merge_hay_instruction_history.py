@@ -195,6 +195,70 @@ def test_the_other_profile_is_offered_only_when_keeping_it_would_not_double_the_
                                  "first, or keep that profile.")]
 
 
+def _ordinary(db, horse, meal="meal-am", n="plain"):
+    db.task_templates.insert_one({"_id": n, "id": n, "tenant_id": "default", "barn_id": BARN, "category": "feed",
+                                  "title": "Morning feed", "linked_horse_ids": [horse], "feed_horse_id": horse,
+                                  "feed_template_id": meal, "active": True})
+
+
+def test_an_ended_instruction_never_asks_for_the_only_feed_task_left_to_be_switched_off(client, isolated_app_database):
+    """The kept horse's instruction has ended and the other profile is still fed that meal the ordinary way: switching
+    that off first would leave the horse with none, so the other profile is the one to keep."""
+    db = isolated_app_database
+    _seed(db)
+    _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
+    _ordinary(db, "h_dup")
+    assert _refused(client, _preview(client)) == [
+        ("hay_meal_left", "This horse follows a hay instruction for the morning meal, and the other profile has its own "
+                          "feed task for it. Switch that one off on the other profile first.")]
+    _end_feedings(db, "k")
+    assert _refused(client, _preview(client)) == [
+        ("hay_instruction_finished", "This horse's hay instruction for the morning meal has no feedings left, and the "
+                                     "other profile has its own feed task for it. Keep that profile instead.")]
+
+
+def test_where_neither_profile_can_be_kept_it_says_what_switching_off_leaves(client, isolated_app_database):
+    """Morning as above; for the evening meal both are still fed, so keeping the other profile is refused as well."""
+    db = isolated_app_database
+    _seed(db)
+    db.feed_templates.insert_one({"id": "meal-pm", "barn_id": BARN, "meal": "evening", "hay_type": "Timothy", "hay_lbs": 2.0})
+    _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
+    _saved_instruction(db, horse="h_main", n="k2", hay=("Timothy", 2.0), meal="meal-pm")
+    _ordinary(db, "h_dup")
+    _ordinary(db, "h_dup", "meal-pm", "plain-pm")
+    _end_feedings(db, "k")
+    assert _refused(client, _preview(client)) == [
+        ("hay_meal_left", "This horse follows a hay instruction for the evening meal, and the other profile has its own "
+                          "feed task for it. Switch that one off on the other profile first."),
+        ("hay_instruction_finished", "This horse's hay instruction for the morning meal has no feedings left, and the "
+                                     "other profile has its own feed task for it. Switch that one off on the other "
+                                     "profile first. This horse will then have no feedings planned for that meal.")]
+
+
+def test_an_instruction_saved_after_the_merge_was_checked_still_holds_it(client, isolated_app_database, monkeypatch):
+    """Read again in the merge's own transaction: the check before it saw one feeding of the meal, and now there are two."""
+    from core import horse_merge_same_work as same_work
+    db = isolated_app_database
+    _seed(db)
+    _saved_instruction(db)
+    preview = _preview(client)
+    assert preview["refused"] == []
+    real, asked = same_work.care_bound_refusals, []
+
+    async def then_saved(database, **given):
+        found = await real(database, **given)
+        asked.append(given.get("session") is not None)
+        if len(asked) == 1:
+            _saved_instruction(db, horse="h_main", n="k", hay=("Timothy", 2.0))
+        return found
+    monkeypatch.setattr(same_work, "care_bound_refusals", then_saved)
+    made = client.post("/api/horses/h_main/merge", headers=_headers(),
+                       json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": preview["version"]})
+    assert made.status_code == 409, made.text
+    assert db.horses.find_one({"id": "h_dup"}).get("lifecycle_state") != "merged"
+    assert db.horse_merges.count_documents({}) == 0
+
+
 def test_a_feeding_already_open_does_not_hold_the_merge(client, isolated_app_database):
     """Ending the instruction can't cancel it, so a merge that waited for it would ask for what is already done."""
     db = isolated_app_database

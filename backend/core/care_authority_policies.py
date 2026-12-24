@@ -61,6 +61,8 @@ _UPDATE_FIELDS = {
     "tasks": frozenset({"status", "cancel_reason", "superseded_by_version_id", "updated_at", "instruction_version_id",
                         "payload", "window_start", "window_end"}),
 }
+# A feeding reopened after a merge also comes to the kept horse, where its template already is.
+_REOPEN_FIELDS = _UPDATE_FIELDS["tasks"] | {"linked_horse_ids"}
 _TASK_UPDATES = {("scheduled", "scheduled"): "update", ("scheduled", "cancelled"): "cancel",
                  ("cancelled", "scheduled"): "reopen"}
 _DECISION_FIELDS = frozenset({"contract", "policy", "action", "operation", "fingerprint", "t_auth"})
@@ -186,13 +188,16 @@ def _update_in_scope(collection, pre, post, *, barn_id, horse_id, meal_id):
     if (fields is None or type(pre) is not dict or type(post) is not dict or type(pre.get("_id")) is not str
             or post.get("_id") != pre["_id"] or pre.get("barn_id") != barn_id or type(pre.get(MARKER)) is not str):
         return False
+    how = _TASK_UPDATES.get((pre.get("status"), post.get("status"))) if collection == "tasks" else None
     changed = _changed(pre, post)
-    if not changed or changed - fields:
+    if not changed or changed - (_REOPEN_FIELDS if how == "reopen" else fields):
         return False
     if collection == "task_templates":
         return pre.get("feed_horse_id") == horse_id and pre.get("feed_template_id") == meal_id
     if collection == "tasks":
-        return pre.get("linked_horse_ids") == [horse_id] and (pre.get("status"), post.get("status")) in _TASK_UPDATES
+        from core.care_hay_change import OURS
+        return (how is not None and post.get("linked_horse_ids") == [horse_id]
+                and (how != "reopen" or pre.get("cancel_reason") in OURS))
     return type(pre.get("intervals")) is list and type(post.get("intervals")) is list
 
 
@@ -263,13 +268,25 @@ def _scoped_records(post, *, operation, actor_id, barn_id, horse_id, meal_id):
     return proof
 
 
+def _only_cut(pre, post, staged):
+    """The days this save leaves each version: the first of those it had, none longer, then the new version's."""
+    if staged and (not post or type(post[-1]) is not dict or post[-1].get("version_id") not in staged):
+        return False
+    kept = post[:-1] if staged else post
+    return len(kept) <= len(pre) and all(
+        type(new) is dict and type(old) is dict and type(new.get("until")) is str and type(old.get("until")) is str
+        and new["until"] <= old["until"] and _strict({**new, "until": None}) == _strict({**old, "until": None})
+        for new, old in zip(kept, pre))
+
+
 def _whole_change(updates, *, proof, staged, notices, audits):
     """One change, whole: its selection and template, each once, only that template's feedings, one version or none for
     an end, and a proof that lists every row it updated with a digest of the row it replaced."""
     by = {c: [(pre, row) for collection, pre, row in updates if collection == c] for c in _UPDATE_FIELDS}
     if (len(by["care_instruction_selections"]) != 1 or len(by["task_templates"]) != 1 or len(staged) > 1
             or [a["action"] for a in audits] != [CHANGED if staged else ENDED] or len(notices) != 1
-            or any(pre.get("template_id") != by["task_templates"][0][0].get("id") for pre, _ in by["tasks"])):
+            or any(pre.get("template_id") != by["task_templates"][0][0].get("id") for pre, _ in by["tasks"])
+            or not _only_cut(*(row["intervals"] for row in by["care_instruction_selections"][0]), staged)):
         _deny("staged_record_out_of_scope")
     before = _interval_versions(by["care_instruction_selections"][0][0])
     if notices[0].get("version_id") not in (staged or {None}) or notices[0].get("before_version_id") not in before - {None}:

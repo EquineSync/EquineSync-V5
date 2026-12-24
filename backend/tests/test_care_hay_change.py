@@ -234,14 +234,91 @@ def test_the_version_taken_over_from_is_the_one_the_chosen_day_had_not_todays():
                 request_id="r-3")[0]["before_version_id"] == today
 
 
-def test_a_feeding_the_barn_cancelled_holds_the_change_and_names_the_day():
+def test_a_time_whose_feeding_cannot_come_back_holds_the_change_and_names_the_day():
+    """The 7:00 AM feeding was given to a person, then a change to 8:00 cancelled it. Back to 7:00, it stays as it was."""
     state = saved()
-    state["tasks"][2].update(status="cancelled", cancel_reason="Away at a show")
+    state["tasks"][2]["assignee_user_id"] = "groom-1"
+    state = applied(state, made(state, asked(state, local_time="08:00"))[2])
     with pytest.raises(change.HayChangeRefused) as refused:
-        planned(state, asked(state))
-    assert problem(refused) == ("time", "feeding_cancelled",
-                                "The 7:00 AM feeding on Sunday, December 27, 2026 was cancelled at the barn, so a "
-                                "change can't plan it again. Choose another time, or a first day after it.")
+        planned(state, asked(state, reason="Back to seven"), request_id="r-2")
+    assert problem(refused) == ("time", "time_used",
+                                "The 7:00 AM feeding on Sunday, December 27, 2026 was already planned once, then moved "
+                                "or cancelled, so a change can't plan it again. Choose another time, or a first day "
+                                "after it.")
+
+
+def test_a_feeding_moved_then_cancelled_never_has_its_id_planned_twice():
+    """Moved from 7:00 AM to 6:00 AM, cancelled by a change to 8:00, and 6:00 has gone by when it is changed back."""
+    state = saved()
+    at_six = "2026-12-27T12:00:00.000000Z"
+    state["tasks"][2].update(scheduled_at=at_six, window_start="2026-12-27T11:30:00.000000Z")
+    state = applied(state, made(state, asked(state, local_time="08:00"))[2])
+    now = datetime(2026, 12, 27, 12, 10, tzinfo=timezone.utc)   # 6:10 AM on the 27th
+    with pytest.raises(change.HayChangeRefused) as refused:
+        planned(state, asked(state, now=now, effective_from=w1.stamp(now)), request_id="r-2")
+    assert problem(refused)[:2] == ("time", "time_used")
+
+
+def _merged(state, kept="horse-2"):
+    """What a merge leaves for the kept horse: the template and its open feedings, and never the cancelled ones."""
+    state = copy.deepcopy(state)
+    state["template"].update(linked_horse_ids=[kept], feed_horse_id=kept)
+    for row in state["tasks"]:
+        if row["status"] not in {"completed", "skipped", "cancelled"}:
+            row["linked_horse_ids"] = [kept]
+    state["horse"] = {**HORSE_ROW, "_id": "h2", "id": kept}
+    return state
+
+
+def test_a_change_across_the_day_the_clocks_go_forward_keeps_one_feeding_a_day():
+    """7:00 AM is 13:00 UTC on March 13 and 12:00 from the 14th: the same feedings, and later ones, by the barn's clock."""
+    now = datetime(2027, 3, 12, 15, 0, tzinfo=timezone.utc)
+    last = "2027-03-17T05:00:00.000000Z"   # the end of March 16 there
+    state = saved(as_of=w1.stamp(now), effective_from=w1.stamp(now), effective_until=last, horizon=last)
+    sevens = ["2027-03-13T13:00:00.000000Z", *(f"2027-03-{day}T12:00:00.000000Z" for day in (14, 15, 16))]
+    assert sorted(t["scheduled_at"] for t in state["tasks"]) == sevens
+    more = {"now": now, "effective_from": "2027-03-13T06:00:00.000000Z", "effective_until": last}
+    _, _, same_time = made(state, asked(state, **more))
+    assert sorted(t["scheduled_at"] for t in rows_of(same_time, "tasks", "update")) == sevens
+    assert rows_of(same_time, "tasks", "insert") == []
+    _, _, later = made(state, asked(state, local_time="08:00", **more))
+    assert sorted(t["scheduled_at"] for t in rows_of(later, "tasks", "insert")) == [
+        "2027-03-13T14:00:00.000000Z", *(f"2027-03-{day}T13:00:00.000000Z" for day in (14, 15, 16))]
+    assert {t["status"] for t in rows_of(later, "tasks", "update")} == {"cancelled"}
+
+
+def test_a_time_cancelled_before_a_merge_comes_back_on_the_kept_horse():
+    state = saved()
+    state = _merged(applied(state, made(state, asked(state, local_time="08:00"))[2]))
+    data = asked(state, horse_id="horse-2", horse_source_version=hay_horse_source_version(state["horse"]),
+                 reason="Back to seven")
+    operation = _operation(change.ACTION, data, current(state), "r-2")
+    operation["context"]["subject_id"] = "horse-2"
+    plan = change.build_change_plan(operation=operation, data=change.HayChangeIn.model_validate(data), state=state)
+    records = change.change_records(plan, "d" * 64, operation, state, actor_name="Lee Lead", staged_at=w1.stamp(NOW))
+    expected = w1.identity_plan(operation, {"plan": plan, "digest": "d" * 64}, {
+        "records": records, "projection": next(r[-1]["result"] for r in records if r[1] == policies.PROOFS)})
+    proof = policies._scoped_records(expected["expected_postimage"], operation=operation, actor_id="lead",
+                                     barn_id=BARN, horse_id="horse-2", meal_id=MEAL)
+    assert (proof["result"]["reopened"], proof["result"]["cancelled"]) == (5, 5)
+    assert {tuple(t["linked_horse_ids"]) for t in rows_of(records, "tasks")} == {("horse-2",)}
+
+
+def test_a_feeding_left_on_a_version_no_day_holds_is_still_ended():
+    """Done early, so a change that dropped its version left it; the record was then withdrawn, and it is open again."""
+    state = saved()
+    first = made(state, asked(state))
+    state = applied(state, first[2])
+    early = next(t for t in state["tasks"] if t["scheduled_at"] == seven(27))
+    state["live"], state["recorded"] = {early["id"]}, {early["id"]}
+    early["status"] = "completed"
+    state = applied(state, made(state, asked(state, hay_type="Brome", reason="Alfalfa ran out"), request_id="r-2")[2])
+    held = {i["version_id"] for i in state["selection"]["intervals"]}
+    early = next(t for t in state["tasks"] if t["scheduled_at"] == seven(27))
+    assert early["instruction_version_id"] == first[0]["version_id"] not in held
+    early["status"], state["live"] = "scheduled", set()
+    _, _, records = made(state, asked(state, ends=True, effective_from=w1.stamp(NOW), reason="Sold"), request_id="r-3")
+    assert seven(27) in {t["scheduled_at"] for t in rows_of(records, "tasks") if t["status"] == "cancelled"}
 
 
 # ---------------------------------------------------------------- an end
@@ -315,6 +392,19 @@ def test_a_first_day_past_the_end_leaves_a_gap_and_is_refused_and_the_day_after_
                                                 "day is left without a hay instruction.")
     plan, _ = planned(state, asked(state, effective_from="2026-12-27T06:00:00.000000Z"))
     assert plan["intervals"][0] == state["selection"]["intervals"][0] and len(plan["occurrences"]) == 4
+
+
+@pytest.mark.parametrize("minute,done", [((12, 45), False), ((12, 0), True)], ids=["its_window_is_open", "done_early"])
+def test_a_change_for_a_day_whose_feeding_stays_never_says_its_time_has_passed(minute, done):
+    """New hay at the same time, for today alone, before 7:00 AM: the feeding itself stays, and its time is to come."""
+    now = datetime(2026, 12, 25, *minute, tzinfo=timezone.utc)
+    state = saved()
+    if done:
+        state["tasks"][0]["status"] = "completed"
+        state["live"], state["recorded"] = {state["tasks"][0]["id"]}, {state["tasks"][0]["id"]}
+    with pytest.raises(change.HayChangeRefused) as stays:
+        planned(state, asked(state, now=now, effective_from=w1.stamp(now), effective_until="2026-12-26T06:00:00.000000Z"))
+    assert problem(stays)[:2] == ("end", "feeding_stays")
 
 
 def test_a_change_that_would_reach_no_feeding_is_refused():
@@ -431,6 +521,21 @@ TAMPERED = {
     "a_version_nobody_staged_in_the_selection": lambda r: _swapped(
         r, "care_instruction_selections", "update",
         lambda row: {**row, "intervals": [*row["intervals"], {"from": "a", "until": "b", "version_id": "v-forged"}]}),
+    "a_feeding_brought_from_another_horse": lambda r: [
+        (*x[:2], {**x[2], "linked_horse_ids": ["horse-2"]}, x[3]) if x[:2] == ("update", "tasks") else x for x in r],
+    "a_feeding_reopened_that_this_writer_never_cancelled": lambda r: [
+        (*x[:2], {**x[2], "status": "cancelled", "cancel_reason": "merged_duplicate"}, x[3])
+        if x[:2] == ("update", "tasks") else x for x in r],
+    "a_version_given_other_days": lambda r: _swapped(
+        r, "care_instruction_selections", "update",
+        lambda row: {**row, "intervals": [{**row["intervals"][0], "from": "2026-12-01T06:00:00.000000Z"},
+                                          *row["intervals"][1:]]}),
+    "a_version_given_a_longer_time": lambda r: _swapped(
+        r, "care_instruction_selections", "update",
+        lambda row: {**row, "intervals": [{**row["intervals"][0], "until": "2027-01-31T06:00:00.000000Z"},
+                                          *row["intervals"][1:]]}),
+    "the_new_versions_days_left_out": lambda r: _swapped(
+        r, "care_instruction_selections", "update", lambda row: {**row, "intervals": row["intervals"][:-1]}),
     "an_update_that_changes_nothing": lambda r: [("update", x[1], x[2], x[2]) if x[1] == "task_templates" else x
                                                  for x in r],
     "another_horses_template": lambda r: [("update", x[1], {**x[2], "feed_horse_id": "horse-2"},

@@ -36,9 +36,9 @@ def own_id(instant):
     return f"t-{int(instant[8:10])}-{int(instant[11:13])}"
 
 
-def plan(tasks, new, *, live=(), recorded=(), versions=(OLD,), start=FROM, now=NOW):
+def plan(tasks, new, *, live=(), recorded=(), versions=(OLD,), start=FROM, now=NOW, until=None):
     return change.replan(tasks, {i: own_id(i) for i in new}, effective_from=start, now=now, versions=set(versions),
-                         live=set(live), recorded=set(recorded) | set(live), zone="America/Chicago")
+                         live=set(live), recorded=set(recorded) | set(live), zone="America/Chicago", until=until)
 
 
 def ids(rows):
@@ -160,6 +160,47 @@ def test_a_feeding_moved_to_another_time_that_day_takes_the_new_hay_where_it_was
              "window_start": "2026-12-25T14:30:00+00:00"}
     out = plan([moved], [at(25, 13), at(26, 13)])
     assert ids(out["update"]) == ["t-25-13"] and out["cancel"] == [] and out["create"] == [at(26, 13)]
+
+
+def moved(day, hour, to_day, to_hour, **more):
+    return {**task(day, hour, **more), "scheduled_at": at(to_day, to_hour),
+            "window_start": f"2026-12-{to_day:02d}T{to_hour - 1:02d}:30:00+00:00"}
+
+
+def test_a_feeding_moved_to_another_day_the_new_version_covers_takes_its_hay_there():
+    out = plan([moved(27, 13, 28, 18)], [at(27, 13)], until=at(29, 6))
+    assert ids(out["update"]) == ["t-27-13"] and out["create"] == [] and out["hold"] == []
+
+
+def test_a_feeding_moved_past_the_new_versions_last_day_never_takes_its_hay():
+    """Its own day is left without one, and its id is in use, so the change is held rather than quietly missing a day."""
+    out = plan([moved(27, 13, 28, 18)], [at(27, 13)], until=at(28, 6))
+    assert out["update"] == [] and ids(out["cancel"]) == ["t-27-13"]
+    assert out["hold"] == [at(27, 13)] and out["create"] == []
+
+
+@pytest.mark.parametrize("held", [
+    moved(25, 23, 25, 18, status="cancelled", cancel_reason=change.CANCEL_REASON),        # to noon, and noon has gone
+    moved(25, 23, 28, 18, status="cancelled", cancel_reason=change.CANCEL_REASON)],       # past the last day
+    ids=["its_moved_time_has_passed", "past_the_last_day"])
+def test_a_moved_and_cancelled_feeding_that_cannot_come_back_holds_its_own_time(held):
+    """Its id is still its first time's: a new feeding there would be a second row with the same id."""
+    out = plan([held], [at(25, 23)], start=at(25, 19), now=at(25, 19), until=at(26, 6))
+    assert out["hold"] == [at(25, 23)] and out["create"] == [] and out["reopen"] == []
+
+
+def test_a_moved_and_cancelled_feeding_comes_back_at_the_time_a_person_gave_it():
+    ours = moved(25, 13, 25, 18, status="cancelled", cancel_reason=change.CANCEL_REASON)
+    out = plan([ours], [at(25, 13)], until=at(26, 6))
+    assert ids(out["reopen"]) == ["t-25-13"] and out["create"] == [] and out["hold"] == []
+
+
+def test_no_new_feeding_is_planned_with_an_id_another_day_is_using():
+    """The 26th's feeding was moved onto the 25th's time, and the 25th's own was cancelled."""
+    onto = moved(26, 13, 25, 13)
+    out = plan([onto, moved(25, 13, 25, 16)], [at(25, 13), at(26, 13)])
+    assert ids(out["update"]) == ["t-26-13"] and ids(out["cancel"]) == ["t-25-13"]
+    assert out["hold"] == [at(26, 13)] and out["create"] == []
 
 
 def test_a_moved_feeding_is_cancelled_when_the_time_itself_changes():

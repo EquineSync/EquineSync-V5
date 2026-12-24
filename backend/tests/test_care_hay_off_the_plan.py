@@ -1,0 +1,96 @@
+"""A feeding a changed or ended hay instruction took off the plan is no work (FF-08-R003/R004).
+
+Changing an instruction cancels the feedings it replaces and keeps their rows, since a row holds its time's one slot and
+is reopened if the time comes back. So no list of the day's work offers one, no count reads it as work done or to do,
+and one that is recorded all the same, from a page read before the change, keeps its record. A task cancelled for any
+other reason reads as it always has: the turnout page shows a cancelled move on purpose.
+Real app, normal JWTs, real MongoDB; the clock is pinned as in test_pulse_today_barn_day_ff01_r003.py.
+"""
+from __future__ import annotations
+
+import pytest
+
+from core.care_hay_change import CANCEL_REASON, END_REASON
+from tests.test_pulse_today_barn_day_ff01_r003 import (  # noqa: F401  (clock is a fixture)
+    CENTRAL, _moment, _on_the_barns_clock, _task, _today, _work, _world, clock)
+
+
+@pytest.fixture
+def evening(isolated_app_database, clock):  # noqa: F811
+    """7 PM at the barn: this morning's feeding done, tonight's to come, and one of each kind of cancelled task."""
+    db, now = isolated_app_database, clock(_moment("evening"))
+    headers = _world(db)
+
+    def at(hour):
+        return _on_the_barns_clock(now, CENTRAL, 0, hour)
+
+    _task(db, "fed", at(7), "completed")
+    _task(db, "tonight", at(21))
+    for tid, reason in (("replaced", CANCEL_REASON), ("ended", END_REASON), ("double", "merged_duplicate"), ("dropped", None)):
+        _task(db, tid, at(20), "cancelled")
+        if reason:
+            db.tasks.update_one({"id": tid}, {"$set": {"cancel_reason": reason}})
+    _task(db, "move", at(20), "cancelled", category="turnout_out")
+    return db, headers
+
+
+def _listed(client, headers, **params):
+    response = client.get("/api/tasks", headers=headers, params=params)
+    assert response.status_code == 200, response.text[:300]
+    return sorted(t["id"] for t in response.json()["items"])
+
+
+def test_no_list_of_the_day_offers_it(client, evening):
+    _, headers = evening
+    assert sorted(t["id"] for t in _today(client, headers)[1]) == ["double", "dropped", "fed", "move", "tonight"]
+    assert _listed(client, headers, category="feed") == ["double", "dropped", "fed", "tonight"]
+    assert _listed(client, headers, category="turnout_out") == ["move"]   # the turnout page's cancelled moves
+    assert _listed(client, headers, open_only=True) == ["tonight"]
+
+
+def test_asked_for_by_its_status_or_its_id_it_is_still_found(client, evening):
+    _, headers = evening
+    assert _listed(client, headers, status="cancelled") == ["double", "dropped", "ended", "move", "replaced"]
+    assert _listed(client, headers, task_id="replaced") == ["replaced"]
+
+
+def test_no_count_reads_it_as_work(client, evening):
+    db, headers = evening
+    _, done, total = _work(client, headers)
+    db.tasks.delete_many({"id": {"$in": ["replaced", "ended"]}})
+    assert (done, total) == _work(client, headers)[1:]   # the same with their rows gone
+    db.tasks.update_one({"id": "double"}, {"$set": {"cancel_reason": CANCEL_REASON}})
+    assert _work(client, headers)[1] == done - 1
+
+
+def test_the_dashboard_tile_counts_the_feedings_the_day_lists(client, evening, monkeypatch):
+    from routes import dashboard
+    import task_engine
+    db, headers = evening
+    monkeypatch.setattr(dashboard, "_now_utc", lambda: task_engine.now_utc())
+    tile = client.get("/api/dashboard/summary", headers=headers)
+    assert tile.status_code == 200, tile.text[:300]
+    assert tile.json()["feed_today_total"] == len(_listed(client, headers, category="feed")) == 4
+
+
+@pytest.mark.parametrize("outcomes", [["done"], ["partial", "done"], ["partial"]], ids="+".join)
+def test_one_recorded_all_the_same_keeps_its_record_and_withdrawn_it_is_off_the_plan_again(client, evening, outcomes):
+    """Someone fed the horse from a page read before the change: that is what happened, so it is kept and shown."""
+    db, headers = evening
+    for n, outcome in enumerate(outcomes):
+        made = client.post("/api/tasks/replaced/complete", headers=headers,
+                           json={"client_completion_id": f"c-{n}", "outcome": outcome, "notes": "half a flake left"})
+        assert made.status_code == 200, made.text[:300]
+    assert "replaced" in _listed(client, headers, category="feed")
+    gone = client.post("/api/tasks/replaced/void", headers=headers, json={"reason": "wrong horse"})
+    assert gone.status_code == 200, gone.text[:300]
+    assert db.tasks.find_one({"id": "replaced"})["status"] == "cancelled"
+    assert "replaced" not in _listed(client, headers, category="feed")
+
+
+def test_a_task_cancelled_for_another_reason_is_voided_as_before(client, evening):
+    db, headers = evening
+    made = client.post("/api/tasks/double/complete", headers=headers, json={"client_completion_id": "c-1", "outcome": "done"})
+    assert made.status_code == 200, made.text[:300]
+    assert client.post("/api/tasks/double/void", headers=headers, json={"reason": "wrong horse"}).status_code == 200
+    assert db.tasks.find_one({"id": "double"})["status"] != "cancelled"

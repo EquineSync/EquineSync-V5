@@ -348,9 +348,9 @@ async def _preflight(parsed, user, context, base_version):
 
 
 async def _preflight_change(db, parsed, user, context, base_version):
-    """The change its own form can put right is refused here, before anything is claimed, in the same words the
-    preview gives (core/care_hay_change_preview.py). One that lost to another change goes on to be claimed and is
-    answered as a conflict, so its sender reads why."""
+    """The change its own form can put right is refused here, before anything is claimed. The command's answer says only
+    that; the sentences are the change preview's (core/care_hay_change_preview.py), which the form reads first. One
+    that lost to another change goes on to be claimed and is answered as a conflict."""
     from core import care_hay_change as change
     from core.tenancy import resolve_barn_id
 

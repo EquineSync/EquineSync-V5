@@ -271,7 +271,8 @@ async def _build_facility_cards(
         **task_fence,
     }
     pending_tasks = await _count(db.tasks, {**task_base, "status": {"$nin": list(COMPLETED_TASK_STATUSES)}})
-    completed_tasks = await _count(db.tasks, {**task_base, "status": {"$in": list(COMPLETED_TASK_STATUSES)}})
+    from core.care_hay_change import STILL_PLANNED   # FF-08-R003: a feeding taken off the plan was never done
+    completed_tasks = await _count(db.tasks, {**task_base, "status": {"$in": list(COMPLETED_TASK_STATUSES)}, **STILL_PLANNED})
     horse_count = await _count(db.horses, {"barn_id": barn_id, **horse_fence})
     open_alerts = await _count(
         db.horse_ledger_alerts,

@@ -72,11 +72,13 @@ async def _notify(db, user_ids: List[str], *, barn_id: str, event_id: str, title
     return written
 
 
-def _terms(version: Mapping[str, Any]) -> str:
+def _terms(version: Mapping[str, Any], hay_type_max: Optional[int] = None) -> str:
     from core.care_hay_view import time_text
     from core.feed_schedule import ration_text
 
     says = w1.version_says(version, version.get(w1.MARKER))
+    if hay_type_max is not None:
+        says = {**says, "hay_type": f"{says['hay_type'].strip()[:hay_type_max].rstrip()}…"}
     return f"{ration_text(says)} at {time_text(says['local_time'])}"
 
 
@@ -94,17 +96,27 @@ def _words(row, horse, version, before) -> tuple:
     did, title = (("set", "Hay Instruction Set") if before is None else
                   ("changed", "Hay Instruction Changed") if version else ("ended", "Hay Instruction Ended"))
     was = _terms(before) if before else "no hay instruction"
-    if version:
+    # A change or an end that starts later leaves the hay before it standing until then: it is not said to be so now.
+    later = before is not None and w1.utc(row["effective_from"]) > w1.utc(at)
+
+    def now_says(hay_type_max=None):
+        if not version:
+            return f"From {_day(row['effective_from'], zone)}: no hay instruction." if later else "Now: no hay instruction."
         last = w1.stamp(w1.utc(version["effective_until"]) - timedelta(microseconds=1))
-        now = f"Now: {_terms(version)}, {_day(version['effective_from'], zone)} to {_day(last, zone)}."
-    elif w1.utc(row["effective_from"]) > w1.utc(at):   # it still stands until then, so it is not said to be over now
-        now = f"From {_day(row['effective_from'], zone)}: no hay instruction."
-    else:
-        now = "Now: no hay instruction."
+        days = f"{_day(version['effective_from'], zone)} to {_day(last, zone)}"
+        terms = _terms(version, hay_type_max)
+        return f"From {days}: {terms}." if later else f"Now: {terms}, {days}."
+
+    now = now_says()
     who = f"{row.get('actor_name') or 'Barn staff'} {did} {whose}{'' if version else ' instruction'} on {_day(at, zone)}."
     # A notice is cut at 200 characters. Who, when and what it is now must survive that, so what it was goes first.
-    whole = f"{who} Before: {was}. {now}"
-    return title, (whole if len(whole) <= 200 else f"{who} {now}"[:200])
+    whole, short = f"{who} Before: {was}. {now}", f"{who} {now}"
+    if len(whole) <= 200:
+        return title, whole
+    if len(short) > 200 and version:   # a long hay type is shortened, so its time and its days are still read
+        said = w1.version_says(version, version.get(w1.MARKER))["hay_type"].strip()   # as ration_text shows it
+        short = f"{who} {now_says(max(1, len(said) - (len(short) - 200) - 1))}"
+    return title, short[:200]
 
 
 async def settle(db, *, barn_id: str, receipt_id: str) -> Optional[Dict[str, Any]]:

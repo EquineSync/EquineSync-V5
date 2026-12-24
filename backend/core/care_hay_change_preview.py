@@ -32,7 +32,7 @@ BLOCKS = {
     "none_to_change": "This meal has no versioned instruction to change.",
     "already_ended": "This instruction has already ended.",
     "unreadable": "This instruction cannot be read, so it cannot be changed.",
-    "changed_just_now": "This instruction, or one of its feedings, changed just now. Check it again.",
+    "changed_just_now": "This horse, its instruction or one of its feedings changed just now. Check it again.",
     "owner_approval_needed": paths.REQUEST_REFUSAL,
 }
 

@@ -97,14 +97,14 @@ def test_who_and_when_survive_any_cut(monkeypatch):
         "Alexandra Montgomery-Whitfield set Northern Starlight Dancer of the Western Ridge's morning hay on Dec 12.")
 
 
-def _changed(monkeypatch, *, hay=("Orchard", 3.5), ends=False, starts=None):
+def _changed(monkeypatch, *, hay=("Orchard", 3.5), to=("Timothy", 2), ends=False, starts=None):
     """A second version replacing the first, or the first one ended."""
     db, sent = _setup(monkeypatch)
     if not ends:
         old = db.care_instruction_versions.rows[0]
         new = copy.deepcopy(old)
-        new.update(id="v-new", local_time="07:15", effective_from=_at(days=2), effective_until=_at(days=5))
-        new["source"]["content"].update(hay_type="Timothy", hay_lbs=2)
+        new.update(id="v-new", local_time="07:15", effective_from=starts or _at(days=-9), effective_until=_at(days=5))
+        new["source"]["content"].update(hay_type=to[0], hay_lbs=to[1])
         old["source"]["content"].update(hay_type=hay[0], hay_lbs=hay[1])
         db.care_instruction_versions.rows.append(new)
     _owe(db, version=None if ends else "v-new", before=VERSION, starts=starts or _at(days=-9))
@@ -115,12 +115,26 @@ def test_a_change_says_what_the_hay_really_was(monkeypatch):
     (_, event, _, title, summary), = _changed(monkeypatch)
     assert (event, title) == (SAVE, "Hay Instruction Changed")
     assert summary == ("Lee Lead changed Comet's morning hay on Dec 12. Before: 3.5 lb Orchard at 6:30 AM. Now: 2 lb "
-                       "Timothy at 7:15 AM, Dec 23 to Dec 26.")
+                       "Timothy at 7:15 AM, Dec 12 to Dec 26.")
+
+
+def test_a_change_still_to_come_never_says_it_is_the_hay_now(monkeypatch):
+    (_, _, _, _, summary), = _changed(monkeypatch, starts=_at(days=2))
+    assert summary == ("Lee Lead changed Comet's morning hay on Dec 12. Before: 3.5 lb Orchard at 6:30 AM. From Dec 23 "
+                       "to Dec 26: 2 lb Timothy at 7:15 AM.")
+
+
+@pytest.mark.parametrize("starts,said", [(None, "at 7:15 AM, Dec 12 to Dec 26."), (2, "at 7:15 AM.")], ids=["now", "later"])
+def test_a_long_hay_type_is_shortened_and_its_time_and_days_are_still_read(monkeypatch, starts, said):
+    (_, _, _, _, summary), = _changed(monkeypatch, to=("Orchard Grass and Alfalfa Mix, " * 6, 2),
+                                      starts=starts and _at(days=starts))
+    assert len(summary) <= 200 and summary.endswith(said) and "Orchard Grass and Alfalfa Mix" in summary
+    assert "… " in summary and "Dec 26" in summary and "Before:" not in summary
 
 
 def test_a_change_too_long_for_a_notice_still_says_what_the_hay_is_now(monkeypatch):
     (_, _, _, _, summary), = _changed(monkeypatch, hay=("Orchard Grass and Alfalfa Mix, " * 4, 3.5))
-    assert summary == ("Lee Lead changed Comet's morning hay on Dec 12. Now: 2 lb Timothy at 7:15 AM, Dec 23 to "
+    assert summary == ("Lee Lead changed Comet's morning hay on Dec 12. Now: 2 lb Timothy at 7:15 AM, Dec 12 to "
                        "Dec 26.")
 
 

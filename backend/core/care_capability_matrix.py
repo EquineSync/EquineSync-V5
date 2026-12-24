@@ -162,22 +162,23 @@ ACTIONS: Tuple[Action, ...] = (
                               "GET /api/care/w1/horses/{horse_id}/instructions/{meal_id}/preview",
                               "GET /api/care/w1/horses/{horse_id}/instructions/{meal_id}/change-preview",
                               "GET /api/care/w1/readiness"),
-           switched_authority="assign: barn_scope.require_barn_lead before the claim, then Identity's A1 policy "
-                              "in the transaction; receipt: Identity's R1 policy, and only its sender settles "
-                              "a save that wrote nothing; instructions and preview: "
+           switched_authority="assign and change: barn_scope.require_barn_lead before the claim, then Identity's A1 "
+                              "policy in the transaction; change also needs a trainer, or the owner side's standing "
+                              "care permission, read at both; receipt: Identity's R1 policy, and only its sender "
+                              "settles a save that wrote nothing; instructions and the previews: "
                               "barn_scope.require_barn_lead and the horse read filter; readiness: platform roles "
                               "on a privileged session",
            switched_writers=("registered_editor_command_receipts", "care_instruction_bindings",
                              "care_instruction_versions", "care_instruction_selections", "task_templates", "tasks",
                              "task_events", "care_assignment_proofs", "audit_log", "notifications",
                              "care_hay_owner_notices"),
-           on_note="Test horses only: nothing revises or retires an assignment yet, so it holds moves, "
-                   "ownership transfers and meal retirement for that horse and barn, and it plans at most 14 "
-                   "days without extension."),
+           on_note="Test horses only: a change or an end is refused before its claim until new saves open, and an "
+                   "ended assignment still holds moves, ownership transfers and meal retirement for that horse and "
+                   "barn. It plans at most 14 days without extension."),
     Action("instruction_revision", "FF-08", ("FF-08-R003", "FF-08-R004"),
            "Revise, replace or retire a versioned instruction", HELD,
-           reason="Not built yet. A new assignment is the only versioned change planned; revision and "
-                  "retirement need their own participating writer.",
+           reason="Changing and ending a hay assignment are built and closed (versioned_hay_instruction). Starting an "
+                  "ended one again, retiring its feed task and every other kind of instruction are not built.",
            prerequisites=("instruction_revision_writer", "identity_care_authority")),
     Action("instruction_review", "FF-08", ("FF-08-R005",), "Review a changed care instruction", HELD,
            reason="Off here. A care-plan change is recorded and audited; workers are not asked to review it.",

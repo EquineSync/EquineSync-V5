@@ -1091,8 +1091,12 @@ class TaskEngine:
         task = await self.db.tasks.find_one(
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0})
         if task:
-            new_status = self._derive_status({**task, "status": "scheduled"})
-            if await self.db.task_completions.find_one(
+            # A feeding a changed hay instruction took off the plan, recorded from a page not read again since: it is
+            # cancelled again, never work to do.
+            from core.care_hay_change import OURS
+            cancelled = task.get("cancel_reason") in OURS
+            new_status = self._derive_status({**task, "status": "cancelled" if cancelled else "scheduled"})
+            if not cancelled and await self.db.task_completions.find_one(
                     {**live, care_task_outcomes.PROGRESS_FIELD: True}, {"_id": 0, "id": 1}):
                 new_status = care_task_outcomes.OPEN_STATUS  # another partial still stands
             await self.db.tasks.update_one(
@@ -1324,6 +1328,11 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         if open_only:
             # FF-01-R003: open work only (a stored end state never comes back), in the query, before the limit.
             q["status"] = {"$nin": ["completed", "skipped", "cancelled"]}
+        elif status_ != "cancelled" and not task_id:
+            # FF-08-R003: a feeding a changed hay instruction took off the plan is no work, and the feed page records
+            # from this list. Asked for by its status or its id, it is still found.
+            from core.care_hay_change import STILL_PLANNED
+            q.update(STILL_PLANNED)
         if assignee_user_id:
             q["assignee_user_id"] = assignee_user_id
         if priority:
@@ -1452,6 +1461,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             },
             {"_id": 0},
         ).sort("scheduled_at", 1).to_list(1000)
+        from core.care_hay_change import off_the_plan   # FF-08-R003: what replaced it is listed itself
+        items = [t for t in items if not off_the_plan(t)]
         now = now_utc()
         # also pull any overdue from prior days that aren't terminal
         overdue_prior = await db.tasks.find(
