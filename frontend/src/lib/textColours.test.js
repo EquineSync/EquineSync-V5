@@ -17,9 +17,10 @@ const FILES = sources(SRC).map((full) => ({ name: path.relative(SRC, full).split
 const RULED_OUT = /text-equine-(?:platinum|inkSoft|amber)(?![A-Za-z])/g;
 // Pale colours on an element that holds words. An icon component may still use one as decoration.
 const PALE_WORDS = /<(?:Link|NavLink|a|button|span|div|p|h[1-6]|dt|dd|label|strong|em|td|th|li|pre|aside)\b[^<]*?text-equine-(?:lilac|lavender|lavenderSoft|lavenderDeep|icy|icyLight|ice|sage|glacier)(?![A-Za-z])/g;
-// These files put pale words on a dark ground (the role pages, and the barn switcher, which no screen draws).
+// These files put pale words on a dark ground (the barn switcher, which no screen draws). The role pages left this
+// list on 20 Dec 2026, when they took the public site's lilac look.
 const DARK_GROUND = new Set([
-  "components/BarnSwitcher.jsx", "components/landing/RoleShowcase.jsx", "pages/RolePage.jsx",
+  "components/BarnSwitcher.jsx",
 ]);
 const CLASS_COLOUR = /(?:text|bg|border|ring|divide|outline|fill|stroke|from|via|to|placeholder|accent|border-[trblxy])-(equine|equinesync|brand)-([A-Za-z][A-Za-z0-9]*)/g;
 // Borders still naming a colour that was never added; they fall back to the default border. Remove when they are fixed.
