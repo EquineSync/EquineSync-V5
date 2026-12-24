@@ -166,7 +166,9 @@ def test_a_resync_runs_once_and_answers_the_same_again(pay):
     assert (body["previous_status"], body["status"], body["changed"]) == (pay.before, kyc.ELIGIBLE, True)
     assert "notice" not in body and body["audit_outcome_recorded"] is True
     assert _elig(pay)["status"] == kyc.ELIGIBLE and _elig(pay)["history"][-1]["source"] == "stripe.resync"
-    [entry] = _ledger(pay)
+    entries = _ledger(pay)
+    assert len(entries) == 1, entries  # one ledger row, written by this resync
+    [entry] = entries
     assert entry == body["action"] and entry["reason"] == REASON and entry["audit_action_id"] == body["audit_action_id"]
     again = _send(pay, key)
     assert again.status_code == 200 and again.json()["replayed"] is True, again.text
@@ -184,6 +186,24 @@ def test_a_resync_runs_once_and_answers_the_same_again(pay):
                                                 "billing_action_id", "reason")} == {
         "previous_status": pay.before, "new_status": kyc.ELIGIBLE, "stripe_account_id": pay.acct,
         "billing_action_id": entry["id"], "reason": REASON}
+
+
+def _answering_server_errors(pay, monkeypatch):
+    """The shared client raises a server error into the test; here it answers with it, so the test's own asserts run."""
+    patched = [obj for obj in (pay.client, getattr(pay.client, "_transport", None))
+               if obj is not None and hasattr(obj, "raise_server_exceptions")]
+    assert patched, "the test client no longer has raise_server_exceptions"
+    for obj in patched:
+        monkeypatch.setattr(obj, "raise_server_exceptions", False)
+
+
+def test_the_intent_names_the_stripe_account_before_stripe_is_read(pay, monkeypatch):
+    _answering_server_errors(pay, monkeypatch)
+    r = _send(pay, _key("intent-account"))
+    assert r.status_code == 200, r.text
+    [intent] = _rows(pay, "intent")
+    assert intent["metadata"].get("stripe_account_id") == pay.acct, intent["metadata"]
+    assert pay.stripe.reads == [pay.acct]
 
 
 def test_a_new_reason_under_the_same_key_is_refused(pay):
