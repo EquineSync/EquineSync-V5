@@ -101,7 +101,7 @@ function ResponsibilitiesWorkspace() {
     <h1 className="font-display text-3xl"><FeatureHomeTitle>Who Pays</FeatureHomeTitle></h1>
     <Link to="/billing" className="inline-block my-3">Back to invoice management</Link>
     <p>Record a reviewed facility agreement, then the designated adult accepts it in My Bills before it can be used. These responsibilities cover services billed by this facility.</p>
-    {error && <div role="alert" className="my-4"><p>{error}</p>{!current && <button className="btn-secondary" onClick={() => setAttempt((v) => v + 1)}>Try again</button>}</div>}
+    {error && <div role="alert" className="my-4"><p>{error}</p>{!current && <button className="btn-secondary" onClick={() => setAttempt((v) => v + 1)}>Try Again</button>}</div>}
     {!current && !error && <p role="status">Loading Who Pays…</p>}
     {current && <>
       <RecoveryStatus recovery={recovery} />
@@ -117,13 +117,13 @@ function ResponsibilitiesWorkspace() {
         <label>Effective through (optional)<input className={input} type="date" value={form.effective_through} onChange={set("effective_through")} /></label>
         <label><input type="checkbox" checked={form.issuer_review_confirmed} onChange={set("issuer_review_confirmed")} required /> I reviewed the source agreement and confirmed the listed payer, services, terms and dates.</label>
         </fieldset>
-        <button className="btn-primary" disabled={busy||!recovery.ready}>{busy ? "Saving…" : pendingCommand ? "Check the saved request" : "Record for payer review"}</button>
+        <button className="btn-primary" disabled={busy||!recovery.ready}>{busy ? "Saving…" : pendingCommand ? "Check the Saved Request" : "Record for Payer Review"}</button>
       </form>
       <BillingPayerChange rows={current.rows} context={context} />
       <h2 className="font-display text-2xl">Recorded Responsibilities</h2>
       <FinanceRecovery editor={revokeEditor} />
       {current.rows.length === 0 && <p className="my-3">No recorded responsibilities.</p>}
-      {current.rows.map((row) => <article key={row.id} className="border rounded-xl p-4 mt-3"><h3>{current.candidates.find((p) => p.id === row.payer_user_id)?.full_name || row.payer_user_id} · {row.status}</h3><p className="whitespace-pre-wrap my-2">{row.reviewed_terms}</p><p>{row.effective_from}{row.effective_through ? ` to ${row.effective_through}` : " onward"} · Agreement {row.source_reference} ({row.source_version})</p>{["pending", "active"].includes(row.status) && <div className="mt-3"><label>Reason for ending responsibility<input className={input} value={revokeReasons[row.id] || ""} disabled={busy||revokeEditor.disabled} onChange={(e) => setRevokeReasons((v) => ({ ...v, [row.id]: e.target.value }))} /></label><button className="btn-secondary mt-3" disabled={busy || revokeEditor.disabled || (revokeReasons[row.id] || "").trim().length < 3} onClick={() => revoke(row)}>End responsibility</button></div>}</article>)}
+      {current.rows.map((row) => <article key={row.id} className="border rounded-xl p-4 mt-3"><h3>{current.candidates.find((p) => p.id === row.payer_user_id)?.full_name || row.payer_user_id} · {row.status}</h3><p className="whitespace-pre-wrap my-2">{row.reviewed_terms}</p><p>{row.effective_from}{row.effective_through ? ` to ${row.effective_through}` : " onward"} · Agreement {row.source_reference} ({row.source_version})</p>{["pending", "active"].includes(row.status) && <div className="mt-3"><label>Reason for ending responsibility<input className={input} value={revokeReasons[row.id] || ""} disabled={busy||revokeEditor.disabled} onChange={(e) => setRevokeReasons((v) => ({ ...v, [row.id]: e.target.value }))} /></label><button className="btn-secondary mt-3" disabled={busy || revokeEditor.disabled || (revokeReasons[row.id] || "").trim().length < 3} onClick={() => revoke(row)}>End Responsibility</button></div>}</article>)}
     </>}
   </main>;
 }
