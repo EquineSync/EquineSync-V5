@@ -103,7 +103,7 @@ describe("a new program", () => {
     ["a 500", answer(500)],
     ["a 408", answer(408)],
     ["a 429", answer(429)],
-    // The api client signs in again and resends a request that met a 401, so the 401 may be the answer to a resend.
+    // A lapsed sign-in says nothing about an earlier send of the same request, which may have landed.
     ["a 401", answer(401)],
   ])("after %s the fields stay as sent, and Check Again sends the same program, request id included", async (_, lost) => {
     await open("trainer", responses.list_empty);

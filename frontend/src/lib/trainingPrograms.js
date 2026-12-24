@@ -48,8 +48,9 @@ export function termsProblem(form) {
 export const newRequestId = () => "tp-" + (globalThis.crypto?.randomUUID?.()
   || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`);
 
-// An answer that doesn't say whether the write happened: none, a server error, a timeout, too many requests, or a
-// 401 (the api client signs in again and resends the original request, so its answer may be the lost one's).
+// An answer that doesn't say whether the write happened: none, a server error, a timeout (408), too many requests (429),
+// or a lapsed sign-in (401), which says nothing about an earlier send of the same request (a Check Again after a lost
+// answer): that one may have landed. Keeping the id is harmless when nothing did; the server applies it once.
 export const uncertain = (err) => {
   const status = err?.response?.status;
   return !err?.response || status >= 500 || [401, 408, 429].includes(status);
