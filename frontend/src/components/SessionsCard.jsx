@@ -99,7 +99,7 @@ export default function SessionsCard() {
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div className="flex-1 min-w-[min(260px,100%)]">
           <div className="label-eyebrow">Sessions</div>
-          <h3 className="font-display text-2xl text-equine-ivory mt-1">Sign out everywhere</h3>
+          <h3 className="font-display text-2xl text-equine-ink mt-1">Sign out everywhere</h3>
           <p className={`${body} mt-2 max-w-xl`}>
             Ends your session on every phone, tablet and browser at once, including this one, and stops their notifications. Other devices are signed out on their next request, and what they keep stays locked on them. If a device is lost, use Report Lost below so it is cleared too.
           </p>
@@ -119,7 +119,7 @@ export default function SessionsCard() {
       </div>
 
       <div className="mt-6" data-testid="sessions-devices">
-        <h4 className="font-display text-lg text-equine-ivory">Signed-In Devices</h4>
+        <h4 className="font-display text-lg text-equine-ink">Signed-In Devices</h4>
         {unread && <p role="alert" className="text-sm text-equine-clay mt-2">Your devices couldn't be listed. Reload the page to try again.</p>}
         {devices && (
           <ul className="mt-2 divide-y divide-equine-graphite/40">
@@ -129,7 +129,7 @@ export default function SessionsCard() {
                 <li key={device.id} data-testid={`sessions-device-${device.id}`} className="py-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <p className="text-equine-ivory text-[15px]">{device.label}{here ? " (this device)" : ""}</p>
+                      <p className="text-equine-ink text-[15px]">{device.label}{here ? " (this device)" : ""}</p>
                       <p className={detail}>{device.signed_in === false ? `Signed out. Last active ${fmtDateTime(device.active_at)}` : `Active ${fmtDateTime(device.active_at)}`}</p>
                     </div>
                     {!here && losing !== device.id && (
@@ -139,7 +139,7 @@ export default function SessionsCard() {
                     )}
                   </div>
                   {losing === device.id && (
-                    <div className="mt-3 rounded-lg border border-equine-amber/40 bg-equine-amber/5 p-3 text-sm text-equine-ivory" data-testid="sessions-lost-warning">
+                    <div className="mt-3 rounded-lg border border-equine-amber/40 bg-equine-amber/5 p-3 text-sm text-equine-ink" data-testid="sessions-lost-warning">
                       <p>
                         Report {device.label} lost? You are signed out on every device, this one included, and their notifications stop. When {device.label} next connects, EquineSync clears what it keeps there. Anything on it still waiting to send is lost. Until then, a copy may remain on it.
                       </p>
@@ -169,11 +169,11 @@ export default function SessionsCard() {
 
       {clearing.length > 0 && (
         <div className="mt-6" data-testid="sessions-clearing">
-          <h4 className="font-display text-lg text-equine-ivory">Lost Devices</h4>
+          <h4 className="font-display text-lg text-equine-ink">Lost Devices</h4>
           <ul className="mt-2 divide-y divide-equine-graphite/40">
             {clearing.map((request) => (
               <li key={request.id} data-testid={`sessions-clearing-${request.id}`} data-state={request.state} className="py-3">
-                <p className="text-equine-ivory text-[15px]">{request.label}</p>
+                <p className="text-equine-ink text-[15px]">{request.label}</p>
                 <p className={detail}>{clearingWords(request)}</p>
               </li>
             ))}
