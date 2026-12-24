@@ -3,8 +3,8 @@
 Consumes the `subscriptions.pending_emails` queue that Phase 15.B webhook
 handlers populate via `$addToSet`. One pass scans every subscription with a
 non-empty queue, sends each pending email through the existing `mailer.send`
-layer, and **pulls the event key from the queue only on a successful send**.
-Failures stay in the queue and get re-tried on the next pass; after
+layer, and **pulls the event key from the queue only once the email is final**
+(sent, reached nobody, or held). Failures stay in the queue and get re-tried on the next pass; after
 `MAX_ATTEMPTS` they're recorded as `permanent_failure` and pulled off the
 queue so they stop blocking the rest.
 
@@ -16,15 +16,25 @@ re-delivery from Stripe (which re-adds the key via `$addToSet`) doesn't
 inflate the attempt counter beyond the actual mailer calls. Status values:
 
     queued     — initial state when first observed
-    sent       — mailer returned status=ok or status=dev
-    failed     — mailer raised / returned an error; will retry
+    sent       — a copy was handed to the provider (mailer answered status=sent), on this
+                 pass or an earlier one; `sent_at` / `message_id` name the latest copy handed over
+    failed     — mailer raised / returned an error; will retry (a row whose guardian copy was
+                 handed over while the minor's own copy retries carries that send's
+                 `sent_at` / `message_id`)
     permanent_failure — `MAX_ATTEMPTS` reached; key was pulled, no more retries
     held       — C47: a minor with no guardian who may receive it; key was pulled, no retry
+    dev_logged — reached nobody: nothing was handed to the provider (no key, or a reserved test
+                 address); key was pulled, no retry (FF-29-R007 PR 2)
+    sandbox    — reached nobody: the provider's test mode refused the address (also when some
+                 copies answered dev_logged); key was pulled, no retry (FF-29-R007 PR 2)
+
+Rows written before FF-29-R007 PR 2 stay as written (no backfill): a dev_logged or sandbox
+answer was then recorded as `sent`, and such a row is told apart only by its missing `message_id`.
 
 Strict guardrails
 -----------------
 * Does NOT mutate `subscriptions` apart from `$pull`ing event keys on
-  terminal status (sent / permanent_failure / held). Stripe subscription state is
+  terminal status (sent / permanent_failure / held / dev_logged / sandbox). Stripe subscription state is
   owned by `subscriptions_webhook_handlers.py`.
 * Brand name in all subject lines + template copy is **EquineSync**.
 * Per-row try/except: one bad subscription cannot halt the loop.
@@ -35,7 +45,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from core.dunning import REINSTATEMENT_FEE_CENTS
 from core.entitlements import plan_by_code
@@ -43,13 +53,18 @@ from core.entitlements import plan_by_code
 logger = logging.getLogger("equinesync.subscription_emails")
 
 # mailer.py contract (see backend/mailer.py::send):
-#   live success     → {"status": "sent"}
-#   no RESEND_API_KEY → {"status": "dev_logged", "dev": True}
-#   sandbox-rejected  → {"status": "sandbox", "dev": True}   (treated as success
-#                       across the codebase — invites/auth log the send and
-#                       surface dev_url to the inviter)
+#   live success      → {"status": "sent", "id": "<provider id>"}   handed to the provider
+#   no RESEND_API_KEY → {"status": "dev_logged", "dev": True}       nothing handed over (a reserved
+#                       test address answers the same)
+#   sandbox-rejected  → {"status": "sandbox", "dev": True}          the provider's test mode refused it
 #   live failure      → {"status": "error", "error": "<msg>"}
-SUCCESS_MAILER_STATUSES = frozenset({"sent", "dev_logged", "sandbox"})
+# FF-29-R007 PR 2: only "sent" reaches someone. dev_logged and sandbox reached nobody: when every copy
+# not yet reached answered one of them and no copy was ever handed over, the row takes that status
+# (sandbox when mixed), the key is pulled and nothing is retried; it is not a stuck email (lead, Q4: A).
+SUCCESS_MAILER_STATUSES = frozenset({"sent"})
+REACHED_NOBODY_STATUSES = frozenset({"dev_logged", "sandbox"})
+# A row in one of these is final; the same key queued again is a new occurrence (the re-queue reset below).
+TERMINAL_STATUSES = ("sent", "permanent_failure", "held", "dev_logged", "sandbox")
 
 # Event keys we currently know how to render. 15.B webhook handlers enqueue
 # the first three; core/dunning.py (G1 dunning engine) enqueues the five
@@ -122,7 +137,9 @@ async def run_subscription_email_pass(
 
     Returns:
         ``{"scanned": int, "sent": int, "failed": int, "permanent_failures":
-        int, "unknown_pulled": int}``
+        int, "unknown_pulled": int}``, plus ``held``, ``dev_logged`` and
+        ``sandbox`` counts on a pass that had any (an email that reached
+        nobody is never counted under ``sent``).
     """
     now = now or datetime.now(timezone.utc)
     base_url = (public_base_url or os.environ.get("PUBLIC_FRONTEND_URL")
@@ -196,15 +213,18 @@ async def _send_one_event(
     # forward and the next send would be silently pulled. When we see a
     # queued key whose previous log row is already terminal, blank-slate
     # the counter so the new occurrence gets a full retry budget.
+    # FF-29-R007 PR 2: it also starts with no old `sent_at` / `message_id`, so on
+    # this row they only ever name a copy of this occurrence handed over.
     # ------------------------------------------------------------------
     prev = await db.subscription_email_log.find_one(log_filter, {"_id": 0})
-    if prev and prev.get("status") in ("sent", "permanent_failure", "held"):
+    if prev and prev.get("status") in TERMINAL_STATUSES:
         await db.subscription_email_log.update_one(
             log_filter,
             {"$set": {"attempt": 0, "status": "queued", "emailed_to": [],
                       "last_error": None, "previous_terminal_status": prev["status"],
                       "previous_terminal_at": prev.get("updated_at"),
-                      "updated_at": now.isoformat()}},
+                      "updated_at": now.isoformat()},
+             "$unset": {"sent_at": "", "message_id": ""}},
         )
 
     # Pre-flight attempt-counter bump (UPSERT). We read the post-update doc
@@ -258,37 +278,55 @@ async def _send_one_event(
             stats["held"] = stats.get("held", 0) + 1
             return
 
+        answers: List[Any] = []   # every mailer answer on this pass, in the order sent
+
         async def to_address(address):
-            return await mailer["send"](
-                to=address,
-                subject=subject,
-                template=template,
-                variables=variables,
-                base="_base_auth",
-            )
+            try:
+                answer = await mailer["send"](
+                    to=address,
+                    subject=subject,
+                    template=template,
+                    variables=variables,
+                    base="_base_auth",
+                )
+            except Exception as exc:
+                answers.append({"status": "error", "error": str(exc)})
+                raise   # send_notice records it as this copy's failure, as before
+            answers.append(answer)
+            return answer
+        # mailer.send contract documented at top of file: only "sent" reaches someone, so a guardian copy that
+        # reached nobody stops the minor's own copy as a failed one does (send_notice: nothing reaches a minor alone).
         outcome = await send_notice(routed, to_address, already=(log_row or {}).get("emailed_to") or (),
-                                    accepted=lambda r: isinstance(r, dict) and r.get("status") in SUCCESS_MAILER_STATUSES)
+                                    accepted=_handed_over)
         if routed["deliveries"][1:] and outcome["reached"]:   # a retry reaches only who this attempt did not (user ids)
             await db.subscription_email_log.update_one(log_filter, {"$addToSet": {"emailed_to": {"$each": outcome["reached"]}}})
-        # Nothing attempted means everyone was reached on an earlier attempt.
-        result = {"status": "sent"} if not outcome["attempted"] else outcome["result"]
-        # mailer.send contract documented at top of file. Live success
-        # ("sent"), dev-mode ("dev_logged"), and sandbox-rejected ("sandbox")
-        # all count as delivered — matches how invites/auth treat them.
-        status = (result or {}).get("status") if isinstance(result, dict) else None
-        if status in SUCCESS_MAILER_STATUSES:
-            await _mark_attempt(db, log_filter, "sent",
-                                message_id=(result or {}).get("id"), now=now)
+        handed = [a for a in answers if _handed_over(a)]
+        latest = handed[-1] if handed else None
+        unreached = [a for a in answers if not _handed_over(a)]
+        retry = [a for a in unreached if _mailer_status(a) not in REACHED_NOBODY_STATUSES]
+        if not retry:
+            # Final. Every copy not yet reached was reached now, or reached nobody (a minor's own copy stopped
+            # behind a guardian copy that reached nobody goes with it). Nothing attempted means everyone was
+            # reached on an earlier attempt.
+            if latest is not None or not unreached or (log_row or {}).get("sent_at"):
+                # A copy was handed over, on this pass or an earlier one (whose `sent_at` the row keeps).
+                await _mark_attempt(db, log_filter, "sent", handed=latest, now=now)
+                stats["sent"] += 1
+            else:
+                status, note = _reached_nobody(unreached)
+                await _mark_attempt(db, log_filter, status, error=note, now=now)
+                stats[status] = stats.get(status, 0) + 1
+                logger.info("subscription_emails: %s/%s %s; not retried", sub_id, event_key, note)
             await db.subscriptions.update_one(
                 {"stripe_subscription_id": sub_id},
                 {"$pull": {"pending_emails": event_key}},
             )
-            stats["sent"] += 1
             return
         # Unknown / error status — count as failure.
-        err_msg = (result or {}).get("error") or f"mailer_status={status!r}"
+        first = retry[0]
+        err_msg = (first.get("error") if isinstance(first, dict) else None) or f"mailer_status={_mailer_status(first)!r}"
         await _mark_attempt(db, log_filter, "failed",
-                            error=str(err_msg)[:500], now=now)
+                            error=str(err_msg)[:500], handed=latest, now=now)
         stats["failed"] += 1
     except Exception as ex:
         logger.exception("subscription_emails: send failed for %s/%s", sub_id, event_key)
@@ -301,17 +339,46 @@ async def _send_one_event(
         stats["permanent_failures"] += 1
 
 
+def _mailer_status(answer: Any) -> Optional[str]:
+    return answer.get("status") if isinstance(answer, dict) else None
+
+
+def _handed_over(answer: Any) -> bool:
+    """Whether a mailer answer says the copy was handed to the provider: the only answer that reaches someone."""
+    return _mailer_status(answer) in SUCCESS_MAILER_STATUSES
+
+
+def _reached_nobody(answers: List[Any]) -> Tuple[str, str]:
+    """The final status of an email whose every unreached copy answered dev_logged or sandbox, and the words the log
+    row keeps (``last_error``). Mixed answers are ``sandbox``: a real provider refused one. The provider's own words
+    are not kept: a sandbox refusal names the address."""
+    seen = {_mailer_status(a) for a in answers}
+    if seen == {"dev_logged"}:
+        return "dev_logged", "reached nobody: dev_logged"
+    if seen == {"sandbox"}:
+        return "sandbox", "reached nobody: sandbox"
+    return "sandbox", "reached nobody: sandbox and dev_logged answers, recorded as sandbox"
+
+
 async def _mark_attempt(db, log_filter, status, *, error=None,
-                        message_id=None, now: datetime) -> None:
+                        handed: Optional[Dict[str, Any]] = None, now: datetime) -> None:
+    """``handed`` is the latest copy handed to the provider on this pass, if any: ``sent_at`` and ``message_id`` then
+    name it, on a row that reads ``sent`` or, while a minor's own copy still retries, ``failed`` (lead, Q8 and Q9).
+    With none, a ``sent`` row keeps the ``sent_at`` / ``message_id`` of the copy an earlier pass handed over."""
     update: Dict[str, Any] = {"status": status, "updated_at": now.isoformat()}
+    unset: Dict[str, str] = {}
     if status == "sent":
-        update["sent_at"] = now.isoformat()
         update["last_error"] = None
-        if message_id:
-            update["message_id"] = message_id
     elif error is not None:
         update["last_error"] = error
-    await db.subscription_email_log.update_one(log_filter, {"$set": update})
+    if handed is not None:
+        update["sent_at"] = now.isoformat()
+        if handed.get("id"):
+            update["message_id"] = handed["id"]
+        else:
+            unset["message_id"] = ""   # never an earlier copy's id beside this copy's time
+    await db.subscription_email_log.update_one(
+        log_filter, {"$set": update, **({"$unset": unset} if unset else {})})
 
 
 async def _promote_to_permanent(db, log_filter, sub_id, event_key,
