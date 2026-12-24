@@ -4,25 +4,29 @@ The ``recorded`` block is set only with CARE_TASK_OUTCOMES_ENABLED on, when the 
 ``can_correct`` is the route's own rule (care_task_outcomes.correction_refusal). For each role one test reads Today
 and another sends the correction, each against the same expected answer, so a fault in the shared rule is caught on
 both sides (Care and Safety review, 24 Dec 2026). ``corrected_by`` names how the record is put right: "correction",
-"own_record" (turnout, vet, farrier) or "medications" (a dose). For the last two, ``corrected_where`` is the line that
-says where the record is corrected, or that it isn't corrected here, and the route refuses with the same line (review
-8029153504 and 8029664425). The vet line names the Health tab only to a reader the clinical rule lets correct that vet
-record; another reader gets no line, and the route tells them that rule's words (review 8030257152). Fake DB, no Mongo.
+"own_record" (turnout, vet, farrier) or "dose". For "own_record", ``corrected_where`` is the line that says where the
+record is corrected, or that it isn't corrected here, and the route refuses with the same line (review 8029153504 and
+8029664425). The vet line names the Health tab only to a reader the clinical rule lets correct that vet record;
+another reader gets no line, and the route tells them that rule's words (review 8030257152). A dose is corrected here
+(product answer of 24 Dec 2026, #2268 8030986118): ``correct_to`` lists what this reader may correct it to, by C59
+and the C58 amount rule the route applies. Fake DB, no Mongo.
 """
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from core import care_task_outcomes as outcomes, clinical_corrections, hlc_features
+from core import (care_dose_outcomes as doses, care_task_outcomes as outcomes, clinical_corrections,
+                  dose_corrections, hlc_features)
 from routes.care_task_corrections import build_router as build_corrections_router
 from task_engine import CompleteBody, TaskEngine, build_router as build_task_router
 
 from .test_care_task_outcomes import claim_index  # noqa: F401  (autouse: the fake enforces the claim index)
-from .test_community_help import ADMIN, GROOM, MANAGER, TRAINER, _capture_audit, _seeded_db, _user
+from .test_community_help import ADMIN, GROOM, MANAGER, TRAINER, _capture_audit, _seeded_db, _task, _user
 
 GROOM_2 = _user("groom-2", "groom")
 BARN_OWNER = _user("barn-owner-1", "barn_owner")
@@ -265,16 +269,150 @@ def test_a_vet_visit_with_no_horse_is_not_sent_to_the_health_tab(honest, monkeyp
     assert _line_and_refusal(db, "task-vet") == "A vet visit isn't corrected here."
 
 
-def test_a_dose_is_not_corrected_from_today_and_says_so(honest):
-    db = _seeded_db()
-    next(t for t in db.tasks.rows if t["id"] == "task-med")["status"] = "completed"
-    db.seed("task_completions", [{"id": "c-med", "task_id": "task-med", "barn_id": "barn-1", "tenant_id": "default",
-                                  "outcome": "done", "completed_by_user_id": "groom-1", "voided": False,
-                                  "server_received_at": "2026-12-01T08:00:00Z"}])
-    # Read by barn management, whom C59 lets correct a dose at any time: still corrected on Medications, not here.
-    block = _board(db, MANAGER, "task-med")[outcomes.RECORDED_BLOCK]
-    assert (block["can_correct"], block["corrected_by"]) == (False, "medications")
-    assert block["corrected_where"] == "A dose isn't corrected here."   # gap #2268: no screen corrects a task's dose
+# ---------------- a dose, corrected here under C58 and C59 (product answer of 24 Dec 2026, #2268 8030986118) ----------
+
+# Who may correct a dose a groom recorded (founder C59): the recorder within 24 hours, or barn management at any time.
+# A trainer is a barn lead but not management, so not here; another groom never.
+DOSE_ROLES = [("recorder", GROOM, True), ("another-groom", GROOM_2, False), ("barn-manager", MANAGER, True),
+              ("barn-owner", BARN_OWNER, True), ("admin", ADMIN, True), ("trainer", TRAINER, False)]
+
+
+@pytest.fixture
+def dosing(honest, monkeypatch):
+    monkeypatch.setenv(doses.ENV, "1")
+
+
+def _dose(db, outcome="done", *, horses=("horse-2",), user=GROOM, task_id="task-dose"):
+    """A dose recorded as the Medications screen records one: a Task Engine completion with its amount (C58) and a
+    reason where the word needs one."""
+    db.seed("tasks", [_task(task_id, "medication", list(horses), payload={"med_name": "Bute", "dose": 2, "unit": "g"})])
+    payload = {"amount": "2 g"} if outcome in doses.WITH_AMOUNT else {}
+    if outcome in doses.WITH_REASON:
+        payload["reason"] = "Spat some out"
+    return asyncio.run(TaskEngine(db).complete_task(task_id, CompleteBody(
+        client_completion_id=f"dose-{outcome}", outcome=outcome, payload_actual=payload), user))["completion"]["id"]
+
+
+def _dose_block(db, user, task_id="task-dose"):
+    return _board(db, user, task_id)[outcomes.RECORDED_BLOCK]
+
+
+def _received_ago(db, completion_id, **ago):
+    """Time passing since the dose was recorded: the server's own receipt time, which C59's 24 hours run from."""
+    row = next(r for r in db.task_completions.rows if r["id"] == completion_id)
+    row["server_received_at"] = (datetime.now(timezone.utc) - timedelta(**ago)).isoformat()
+
+
+@pytest.mark.parametrize("who,user,may", DOSE_ROLES, ids=[r[0] for r in DOSE_ROLES])
+def test_today_offers_a_dose_correction_only_to_whom_c59_allows(dosing, who, user, may):
+    db = _db()
+    _dose(db)
+    block = _dose_block(db, user)
+    # A dose has its own kind and no line: corrected here, or nothing shows. can_correct stays false, so a copy of the
+    # app that knows only "correction" offers nothing for a dose.
+    assert (block["corrected_by"], block["can_correct"], block["corrected_where"]) == ("dose", False, None)
+    assert block["correct_to"] == (["issue"] if may else [])
+
+
+@pytest.mark.parametrize("who,user,may", DOSE_ROLES, ids=[r[0] for r in DOSE_ROLES])
+def test_the_route_corrects_a_dose_for_the_same_people(dosing, who, user, may):
+    db = _db()
+    cid = _dose(db)
+    r = _correct(db, user, "task-dose", cid, "issue")
+    assert r.status_code == (200 if may else 403), r.text[:300]
+
+
+def test_after_24_hours_the_recorder_is_offered_nothing_and_management_still_is(dosing):
+    db = _db()
+    cid = _dose(db)
+    _received_ago(db, cid, hours=25)
+    assert _dose_block(db, GROOM)["correct_to"] == []
+    refused = _correct(db, GROOM, "task-dose", cid, "issue")
+    assert refused.status_code == 403 and refused.json()["detail"] == dose_corrections.WINDOW_PASSED
+    assert _dose_block(db, MANAGER)["correct_to"] == ["issue"]
+    assert _correct(db, MANAGER, "task-dose", cid, "issue", ccid="fix-000002").status_code == 200
+
+
+def test_within_24_hours_the_recorder_corrects_their_own_dose(dosing):
+    db = _db()
+    cid = _dose(db)
+    _received_ago(db, cid, hours=23)
+    assert _dose_block(db, GROOM)["correct_to"] == ["issue"]
+    assert _correct(db, GROOM, "task-dose", cid, "issue").status_code == 200
+
+
+@pytest.mark.parametrize("before,after", [("skipped", "refused"), ("refused", "skipped")])
+def test_not_given_and_refused_swap_and_read_back(dosing, before, after):
+    db = _db()
+    cid = _dose(db, before)
+    assert _dose_block(db, MANAGER)["correct_to"] == [after]
+    assert _correct(db, MANAGER, "task-dose", cid, after).status_code == 200
+    block = _dose_block(db, MANAGER)
+    assert (block["outcome"], block["correct_to"]) == (after, [before])   # the record now says the other, and may swap back
+
+
+@pytest.mark.parametrize("before", ["done", "partial"])
+def test_an_administered_or_partial_dose_offers_only_error(dosing, before):
+    db = _db()
+    _dose(db, before)
+    assert _dose_block(db, MANAGER)["correct_to"] == ["issue"]
+
+
+def test_an_error_offers_no_correction_since_it_is_voided_and_recorded_again(dosing):
+    db = _db()
+    _dose(db, "issue")
+    assert _dose_block(db, MANAGER)["correct_to"] == []
+
+
+def test_every_outcome_offered_is_one_the_route_accepts(dosing):
+    for before in outcomes.OUTCOMES:
+        for after in outcomes.OUTCOMES:
+            if after == before:
+                continue
+            db = _db()
+            cid = _dose(db, before)
+            offered = after in _dose_block(db, MANAGER)["correct_to"]
+            r = _correct(db, MANAGER, "task-dose", cid, after)
+            assert (r.status_code == 200) == offered, (before, after, r.text[:200])
+
+
+def test_the_dose_words_come_with_the_block_only_while_dose_outcomes_are_on(dosing, monkeypatch):
+    db = _db()
+    _dose(db)
+    assert _dose_block(db, MANAGER)["words"] == {"done": "administered", "partial": "partial", "skipped": "not given",
+                                                 "refused": "refused", "issue": "error"}
+    monkeypatch.delenv(doses.ENV)
+    block = _dose_block(db, MANAGER)
+    # With them off the amount rule doesn't apply, so a dose may be corrected to any other outcome, in the usual words.
+    assert (block["words"], block["correct_to"]) == (None, ["partial", "skipped", "refused", "issue"])
+
+
+def test_a_dose_corrected_to_an_error_from_today_reaches_the_c58_notice_and_a_swap_does_not(dosing, monkeypatch):
+    # Who is told, and in what words, is care_dose_outcomes.after_record's, tested on MongoDB in
+    # test_care_dose_outcomes.py (the fake's cursor can't be iterated asynchronously). Here: what Today sends reaches it.
+    told = []
+
+    async def after_record(db, task, completion, user):
+        told.append((task["id"], completion["id"], completion["outcome"], user["id"]))
+        return []
+    db = _db()
+    given = _dose(db)
+    not_given = _dose(db, "skipped", task_id="task-dose-2")
+    monkeypatch.setattr(doses, "after_record", after_record)
+    assert _correct(db, MANAGER, "task-dose", given, "issue").status_code == 200
+    assert told == [("task-dose", given, "issue", MANAGER["id"])]
+    assert _correct(db, MANAGER, "task-dose-2", not_given, "refused", ccid="fix-000002").status_code == 200
+    assert len(told) == 1   # a swap between not given and refused tells no one more
+
+
+def test_a_shared_dose_on_a_horse_whose_owner_removed_the_reader_is_not_on_their_today(dosing):
+    db = _db()
+    _dose(db, horses=("horse-1", "horse-2"))   # one dose task for two families' horses
+    next(h for h in db.horses.rows if h["id"] == "horse-2")["removed_custodian_user_ids"] = ["groom-1"]
+    day = next(t for t in db.tasks.rows if t["id"] == "task-dose")["scheduled_at"]
+    board = _client(db, GROOM).get("/api/tasks/today", params={"date": day}).json()
+    assert "task-dose" not in {t["id"] for group in board["groups"].values() for t in group}   # so no control, no panel
+    assert _dose_block(db, MANAGER)["correct_to"] == ["issue"]   # management, not removed, may correct it
 
 
 def test_a_voided_record_gets_no_block(honest):

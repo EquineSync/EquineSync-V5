@@ -136,6 +136,23 @@ def check_correction(task: Mapping[str, Any], before: Optional[str], after: str)
                                              "recorded too."})
 
 
+def correction_targets(task: Mapping[str, Any], before: Optional[str]) -> List[str]:
+    """The outcomes a correction may give this recorded dose, in their usual order: each one :func:`check_correction`
+    lets through, so a screen offers only what the correction route accepts and never repeats the amount rule. With
+    the switch on: an administered or partial dose found to be an error, or not given and refused swapped; an error
+    offers nothing (it is voided and recorded again). With it off, every other outcome."""
+    targets: List[str] = []
+    for after in WORDS:
+        if after == before:
+            continue   # the route refuses a correction that changes nothing
+        try:
+            check_correction(task, before, after)
+        except HTTPException:
+            continue
+        targets.append(after)
+    return targets
+
+
 # ---------------- the words where a dose is read (slice 3) ----------------
 
 _EVENT_OUTCOME = {"task.completed": "outcome", "task.skipped": "outcome", "task.partial_recorded": "outcome",
