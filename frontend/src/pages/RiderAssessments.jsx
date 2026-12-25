@@ -8,7 +8,7 @@ import { RATINGS, RATING_LABELS, dayLabel, disciplineLabel, errorText, phasesWai
 // assessments against the approved rubric, and correct them as new versions. The server decides
 // who may assess whom; this page shows its answers and never guesses an outcome.
 const today = () => new Date().toLocaleDateString("en-CA");
-const input = "block mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-sm min-h-[40px]";
+const input = "block mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink text-sm min-h-[40px]";
 
 export default function RiderAssessments() {
   const [rubric, setRubric] = useState(null);
@@ -84,7 +84,7 @@ function RiderView({ rubric, view, horses, riderId, reload, requestConfig }) {
   const current = view.assessments.filter((a) => a.current);
   return <div className="space-y-5">
     <Card>
-      <h2 className="font-display text-2xl text-equine-ivory">Standing</h2>
+      <h2 className="font-display text-2xl text-equine-ink">Standing</h2>
       {view.standing.length === 0 ? <p className="mt-2 text-sm">Nothing assessed yet.</p> : <ul className="mt-2 space-y-1 text-sm">
         {view.standing.map((s) => <li key={`${s.discipline}-${s.level}`}>
           <span data-testid={`standing-${s.discipline}-${s.level}`}>
@@ -99,11 +99,11 @@ function RiderView({ rubric, view, horses, riderId, reload, requestConfig }) {
     </Card>
     <RecordForm rubric={rubric} horses={horses} riderId={riderId} onSaved={reload} requestConfig={requestConfig} />
     <Card>
-      <h2 className="font-display text-2xl text-equine-ivory">Records</h2>
+      <h2 className="font-display text-2xl text-equine-ink">Records</h2>
       {notice && <p role="status" className="mt-2 text-sm">{notice}</p>}
       {current.length === 0 ? <p className="mt-2 text-sm">No assessments yet.</p> : <ul className="mt-2 space-y-4">
         {current.map((a) => <li key={a.id} className="border border-equine-graphite/60 rounded-xl p-3" data-testid={`assessment-${a.id}`}>
-          <p className="text-equine-ivory">{disciplineLabel(a.discipline)} level {a.level}, {dayLabel(a.date)}{a.height_cm ? ` · ${a.height_cm} cm` : ""}</p>
+          <p className="text-equine-ink">{disciplineLabel(a.discipline)} level {a.level}, {dayLabel(a.date)}{a.height_cm ? ` · ${a.height_cm} cm` : ""}</p>
           <p className="text-sm text-equine-inkMuted">{a.assessor_name || "Assessor"}{a.version > 1 ? ` · version ${a.version}: ${a.correction_reason}` : ""}</p>
           <ul className="mt-1 text-sm">{a.criteria.map((c) => <li key={c.index}>{c.text}: {RATING_LABELS[c.rating]}{c.note ? `. ${c.note}` : ""}</li>)}</ul>
           {correcting === a.id
@@ -122,7 +122,7 @@ function Ratings({ criteria, ratings, setRatings }) {
   const form = useId();  // each form's radios are their own groups, even with two forms open
   return <div className="space-y-3">
     {criteria.map((c, i) => <fieldset key={c.index ?? i}>
-      <legend className="text-sm text-equine-ivory">{c.text}</legend>
+      <legend className="text-sm text-equine-ink">{c.text}</legend>
       <div className="flex flex-wrap gap-3 mt-1">
         {RATINGS.map((r) => <label key={r} className="text-sm inline-flex items-center gap-1">
           <input type="radio" name={`${form}-criterion-${i}`} checked={ratings[i]?.rating === r}
@@ -159,7 +159,7 @@ function RecordForm({ rubric, horses, riderId, onSaved, requestConfig }) {
     finally { setBusy(false); }
   };
   return <Card>
-    <h2 className="font-display text-2xl text-equine-ivory">Sign an Assessment</h2>
+    <h2 className="font-display text-2xl text-equine-ink">Sign an Assessment</h2>
     <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-3">
       <label className="text-sm">Discipline<select className={input} value={discipline} onChange={(e) => setDiscipline(e.target.value)} data-testid="assessment-discipline">
         <option value="">Choose</option>{rubric.disciplines.map((d) => <option key={d.key} value={d.key}>{d.label}</option>)}</select></label>

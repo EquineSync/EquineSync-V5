@@ -125,7 +125,7 @@ export default function ShowApprovalsPanel({ horseId, className = "" }) {
           {meta.owner && item.status === "approved" && String(item.show?.ends_on || "") >= lastPossibleShowDay() && (
             <button type="button" className="underline" disabled={busy} data-testid={`show-approval-revoke-${item.id}`}
               aria-label={`Withdraw the approval for ${name}`}
-              onClick={() => act(item, "revoke", {}, "Approval withdrawn; the lessee is told.")}>Withdraw approval</button>
+              onClick={() => act(item, "revoke", {}, "Approval withdrawn; the lessee is told.")}>Withdraw Approval</button>
           )}
           {mine && OPEN.includes(item.status) && (
             <button type="button" className="underline" disabled={busy} data-testid={`show-approval-withdraw-${item.id}`}
@@ -157,8 +157,8 @@ export default function ShowApprovalsPanel({ horseId, className = "" }) {
                 data-testid="show-approval-confirm-approve"
                 onClick={() => act(item, "decide", contactKind === "none" ? { approve: true, contact_kind: "none" }
                   : { approve: true, agree_disclosure: true, contact_kind: contactKind }, "Approved; the lessee is told.")}>
-                Approve the show</button>
-              <button type="button" className="underline" disabled={busy} onClick={() => setConfirming(null)}>Not now</button>
+                Approve the Show</button>
+              <button type="button" className="underline" disabled={busy} onClick={() => setConfirming(null)}>Not Now</button>
             </div>
           </div>
         )}
@@ -199,10 +199,10 @@ export default function ShowApprovalsPanel({ horseId, className = "" }) {
             <input value={form.note} maxLength={500} disabled={busy} onChange={set("note")}
               className="border rounded px-2 py-1" data-testid="show-approval-note" />
           </label>
-          <button type="submit" disabled={busy} className="underline" data-testid="show-approval-submit">Ask the owner</button>
+          <button type="submit" disabled={busy} className="underline" data-testid="show-approval-submit">Ask the Owner</button>
         </form>
       )}
-      {loadError && <p role="alert" className="text-sm">Show requests could not be loaded. <button type="button" className="underline" onClick={load}>Try again</button></p>}
+      {loadError && <p role="alert" className="text-sm">Show requests could not be loaded. <button type="button" className="underline" onClick={load}>Try Again</button></p>}
       {!loadError && items.length === 0 && <p className="text-sm">No show requests yet.</p>}
       {open.length > 0 && <ul className="space-y-2" data-testid="show-approvals-open">{open.map(row)}</ul>}
       {closed.length > 0 && (

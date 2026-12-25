@@ -91,7 +91,7 @@ export default function ArenaResourcesCard({ board, canManage, onSaved }) {
             <input className="input block w-24" type="number" min={1} max={200} value={form.capacity_limit}
               onChange={(e) => setForm({ ...form, capacity_limit: e.target.value })} placeholder="None" />
           </label>
-          <button type="submit" className="btn-primary" disabled={saving}>{saving ? "Saving..." : "Save arena"}</button>
+          <button type="submit" className="btn-primary" disabled={saving}>{saving ? "Saving..." : "Save Arena"}</button>
           {error && <div className="w-full text-sm text-equine-clay" role="alert">{error}</div>}
         </form>
       )}

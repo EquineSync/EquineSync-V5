@@ -2,7 +2,7 @@
 
 Status: `BUILT` — G1 WS-D5, 19 September 2026. Expands the RF3 import (horses, owners) to the G0 list.
 
-Registry: `backend/core/onboarding_import_kinds.py`. Routes: `POST /onboarding/csv-preview`, `POST /onboarding/csv-commit`, `GET /onboarding/csv-template?kind=`, `GET /onboarding/csv-kinds`. UI: `CsvImportPanel` in `frontend/src/components/onboarding/RecordsStep.jsx`, mounted on the owners, horses, riders, feed templates, inventory, schedules and team setup steps, and on `/settings/import` (Bulk import, owner, manager and admin accounts) for every kind.
+Registry: `backend/core/onboarding_import_kinds.py`. Routes: `POST /onboarding/csv-preview`, `POST /onboarding/csv-commit`, `GET /onboarding/csv-template?kind=`, `GET /onboarding/csv-kinds`. UI: `CsvImportPanel` in `frontend/src/components/onboarding/RecordsStep.jsx`, mounted on the owners, horses, riders, feed templates, inventory, schedules and team setup steps, and on `/settings/import` (Bulk Import, owner, manager and admin accounts) for every kind.
 
 ## How an import runs
 

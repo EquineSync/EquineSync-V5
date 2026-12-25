@@ -243,7 +243,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
   };
 
   if (locked || hidden) return null;
-  return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Lesson Openings" data-testid="lesson-openings-editor">
+  return <section className="bg-equine-surface border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Lesson Openings" data-testid="lesson-openings-editor">
     <h2 className="font-display text-2xl mb-2">Lesson Openings</h2>
     <p className="text-sm text-equine-inkMuted mb-4">{groupsEnabled ? "Publish private lesson times and manage group lesson dates." : "Weekly times families can ask for in Find a lesson time. Nothing is booked until you approve a request."}</p>
     {notice && <p role={notice.ok ? "status" : "alert"} className={notice.ok ? "mb-3 text-equine-ink" : "mb-3 text-equine-clay font-medium"}>{notice.text}</p>}

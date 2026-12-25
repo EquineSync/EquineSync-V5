@@ -130,14 +130,14 @@ function PaymentsTab() {
 
   return (
     <div data-testid="admin-billing-payments">
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3">
         <div className="min-w-[180px]">
           <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Status</label>
           <select
             value={status}
             onChange={(e) => { setCursor(0); setStatus(e.target.value); }}
             data-testid="admin-billing-payments-status-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]"
           >
             {PAY_STATUSES.map((o) => (<option key={o} value={o}>{o || "Any status"}</option>))}
           </select>
@@ -146,11 +146,11 @@ function PaymentsTab() {
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-billing-payments-error">{err}</div>
       )}
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden">
         {loading && !items && (
           <div className="p-6 space-y-3" data-testid="admin-billing-payments-loading">
             {[0,1,2,3,4].map((i) => <div key={i} className="h-9 bg-equinesync-graphite/5 rounded animate-pulse" />)}
@@ -263,14 +263,14 @@ function EventsTab() {
 
   return (
     <div data-testid="admin-billing-events">
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3">
         <div className="min-w-[220px]">
           <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Processing status</label>
           <select
             value={processingStatus}
             onChange={(e) => { setCursor(0); setProcessingStatus(e.target.value); }}
             data-testid="admin-billing-events-status-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]"
           >
             {EVENT_STATUSES.map((o) => (<option key={o} value={o}>{o || "Any status"}</option>))}
           </select>
@@ -279,11 +279,11 @@ function EventsTab() {
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-billing-events-error">{err}</div>
       )}
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden">
         {loading && !items && (
           <div className="p-6 space-y-3" data-testid="admin-billing-events-loading">
             {[0,1,2,3,4].map((i) => <div key={i} className="h-9 bg-equinesync-graphite/5 rounded animate-pulse" />)}
@@ -429,14 +429,14 @@ function DunningTab() {
         </div>
       )}
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4 flex flex-wrap items-end gap-3">
         <div className="min-w-[180px]">
           <label className="block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1">Stage</label>
           <select
             value={stage}
             onChange={(e) => { setCursor(0); setStage(e.target.value); }}
             data-testid="admin-billing-dunning-stage-filter"
-            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
+            className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]"
           >
             {DUNNING_STAGES.map((o) => (
               <option key={o} value={o}>{o ? DUNNING_STAGE_LABEL[o] : "Any stage"}</option>
@@ -447,11 +447,11 @@ function DunningTab() {
       </div>
 
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80"
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80"
              data-testid="admin-billing-dunning-error">{err}</div>
       )}
 
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden">
         {loading && !items && (
           <div className="p-6 space-y-3" data-testid="admin-billing-dunning-loading">
             {[0,1,2,3,4].map((i) => <div key={i} className="h-9 bg-equinesync-graphite/5 rounded animate-pulse" />)}
@@ -716,7 +716,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
   return (
     <div data-testid="admin-billing-kyc">
       {rosterFailed}
-      <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4 mb-4">
+      <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4 mb-4">
         <div className="text-[14px] text-equinesync-graphite/70 mb-3">
           Payout eligibility per provider and trainer account, with the payouts Stripe has reported. A failed first payout is the FD-2026-09-19-01 tripwire.
         </div>
@@ -773,7 +773,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
         <div className="text-[14px] text-equinesync-graphite/70" data-testid="admin-billing-kyc-detail-loading">Loading {openName}…</div>
       )}
       {selected && detailErr && (
-        <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-kyc-detail-failed">
+        <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-kyc-detail-failed">
           <div className="text-[14px] text-equinesync-graphite mb-1">{openName}</div>
           <div className="text-[14px] font-medium text-equinesync-graphite" role="alert" data-testid="admin-billing-kyc-detail-error">{String(detailErr)}</div>
           <div className="mt-2 flex gap-3">
@@ -787,7 +787,7 @@ function KycPayoutsTab({ selected, onSelect, holds, onHold, onHoldAnswer, review
         </div>
       )}
       {selected && detail && (
-        <div className="bg-white rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-kyc-detail">
+        <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 p-4" data-testid="admin-billing-kyc-detail">
           <div className="flex items-center justify-between mb-2">
             <div className="text-[14px] text-equinesync-graphite">
               {detail.full_name || detail.id} · {detail.status}

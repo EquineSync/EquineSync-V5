@@ -101,7 +101,7 @@ function NamingRow({ item, busy, saving, notice, onName, onLater, onClear, reque
       {item.can_decide && pending && !open && (
         <div className="mt-2 flex gap-2 flex-wrap items-center">
           {item.chose_later && <span className="text-sm text-equine-inkMuted" data-testid={`owner-handover-later-note-${item.id}`}>You chose to name one later.</span>}
-          {item.can_name && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOpen(true)} data-testid={`owner-handover-name-${item.id}`}>Name a provider</button>}
+          {item.can_name && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOpen(true)} data-testid={`owner-handover-name-${item.id}`}>Name a Provider</button>}
           {!item.chose_later && <button type="button" className="btn-secondary" disabled={busy} onClick={() => onLater(item)} data-testid={`owner-handover-later-${item.id}`}>{saving ? "Saving..." : "Later"}</button>}
         </div>
       )}
@@ -113,7 +113,7 @@ function NamingRow({ item, busy, saving, notice, onName, onLater, onClear, reque
           {why && <p className="text-sm text-equine-clay break-words" role="status" data-testid={`owner-handover-find-why-${item.id}`}>{why}</p>}
           <div className="flex gap-2 flex-wrap">
             <button type="submit" className="btn-secondary" disabled={busy || finding || !email.trim()} data-testid={`owner-handover-find-go-${item.id}`}>{finding ? "Checking..." : "Find"}</button>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={close}>Not now</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={close}>Not Now</button>
           </div>
         </form>
       )}
@@ -128,10 +128,10 @@ function NamingRow({ item, busy, saving, notice, onName, onLater, onClear, reque
           <p className="text-sm text-equine-inkMuted">One decision stands for every owner, and the others who can decide are told.</p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onName(item, found)) close(); }} data-testid={`owner-handover-name-yes-${item.id}`}>
-              {saving ? "Saving..." : `Yes, name ${name}`}
+              {saving ? "Saving..." : `Yes, Name ${found.name || "This Provider"}`}
             </button>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setFound(null); onClear(); }}>Use a different email</button>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={close}>Not now</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setFound(null); onClear(); }}>Use a Different Email</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={close}>Not Now</button>
           </div>
         </div>
       )}
@@ -168,7 +168,7 @@ function HandoverRow({ item, busy, saving, notice, onDecide, onClear }) {
       {notice && <p className="mt-2 text-sm text-equine-clay break-words" role="status" data-testid="owner-handover-notice">{notice}</p>}
       {item.can_decide && !asking && (
         <div className="mt-2 flex gap-2 flex-wrap">
-          {item.can_accept && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setAsking("accept")} data-testid={`owner-handover-accept-${item.id}`}>Accept handover</button>}
+          {item.can_accept && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setAsking("accept")} data-testid={`owner-handover-accept-${item.id}`}>Accept Handover</button>}
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => setAsking("decline")} data-testid={`owner-handover-decline-${item.id}`}>Decline</button>
         </div>
       )}
@@ -181,9 +181,9 @@ function HandoverRow({ item, busy, saving, notice, onDecide, onClear }) {
           </p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={() => answer(asking)} data-testid={`owner-handover-yes-${item.id}`}>
-              {saving ? "Saving..." : asking === "accept" ? "Yes, accept" : "Yes, decline"}
+              {saving ? "Saving..." : asking === "accept" ? "Yes, Accept" : "Yes, Decline"}
             </button>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(null); onClear(); }}>Not now</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(null); onClear(); }}>Not Now</button>
           </div>
         </div>
       )}
@@ -277,7 +277,7 @@ export default function OwnerHandoverPanel({ horseId, onDecided }) {
     return (
       <section id="provider-handover" data-testid="owner-handover-failed" className="rounded-lg border border-equine-inkMuted/10 bg-equine-black/40 p-4">
         <p className="text-sm text-equine-ink">This handover could not be loaded.</p>
-        <button type="button" className="btn-secondary mt-2" onClick={() => load()}>Try again</button>
+        <button type="button" className="btn-secondary mt-2" onClick={() => load()}>Try Again</button>
       </section>
     );
   }
@@ -287,7 +287,7 @@ export default function OwnerHandoverPanel({ horseId, onDecided }) {
       <div className="label-eyebrow mb-2">Provider Handover</div>
       {failed && (
         <p className="mb-2 text-sm text-equine-clay" data-testid="owner-handover-stale">
-          This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try again</button>
+          This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try Again</button>
         </p>
       )}
       <ul className="space-y-3">

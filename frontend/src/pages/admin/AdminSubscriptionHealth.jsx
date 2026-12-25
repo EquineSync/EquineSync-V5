@@ -67,7 +67,7 @@ const SkeletonRow = () => (
 export default function AdminSubscriptionHealth({ data, loading, error }) {
   return (
     <section
-      className="rounded-xl border border-equinesync-graphite/10 bg-white p-5"
+      className="rounded-xl border border-equinesync-graphite/10 bg-equine-surface p-5"
       data-testid="admin-subscription-health"
     >
       <div className="flex items-start justify-between gap-4 mb-4">

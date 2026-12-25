@@ -116,7 +116,7 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
   };
 
   const labelCls = "block text-[14px] tracking-[0.22em] uppercase text-equinesync-graphite/70 mb-1";
-  const inputCls = "w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px] focus:outline-none focus:border-equinesync-slate";
+  const inputCls = "w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px] focus:outline-none focus:border-equinesync-slate";
 
   return (
     <div className="space-y-3" data-testid="facility-edit-drawer">
@@ -209,7 +209,7 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
     <AdminDialog testId="facility-disable-dialog" onClose={()=>editor.guardLeave(onCancel)} closeDisabled={busy || editor.disabled}
       className="fixed inset-0 z-50 flex items-center justify-center p-6"
       backdropClassName="absolute inset-0 bg-equinesync-graphite/50"
-      panelClassName="relative bg-white rounded-xl border border-equinesync-graphite/10 w-full max-w-md p-5"
+      panelClassName="relative bg-equine-surface rounded-xl border border-equinesync-graphite/10 w-full max-w-md p-5"
       describedBy="facility-disable-description" initialFocus={() => [reasonBox.current, disableCancel.current]}>
         <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">Confirm soft-disable</div>
         <AdminDialogTitle asChild>
@@ -232,7 +232,7 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
               data-testid="facility-disable-reason-category"
               value={category}
               onChange={(e) => setCategory(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px]"
+              className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px]"
             >
               <option value="">Select a reason…</option>
               {REASON_CATEGORIES.map((r) => (
@@ -250,7 +250,7 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
               maxLength={200}
               value={details}
               onChange={(e) => setDetails(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-white text-[14px] resize-y"
+              className="w-full px-3 py-2 rounded-lg border border-equinesync-graphite/15 bg-equine-surface text-[14px] resize-y"
             />
           </div>
         </div>
@@ -300,7 +300,7 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
     <AdminDialog testId="facility-reenable-dialog" onClose={()=>editor.guardLeave(onCancel)} closeDisabled={busy || editor.disabled}
       className="fixed inset-0 z-50 flex items-center justify-center p-6"
       backdropClassName="absolute inset-0 bg-equinesync-graphite/50"
-      panelClassName="relative bg-white rounded-xl border border-equinesync-graphite/10 w-full max-w-md p-5"
+      panelClassName="relative bg-equine-surface rounded-xl border border-equinesync-graphite/10 w-full max-w-md p-5"
       describedBy="facility-reenable-description" initialFocus={() => reenableCancel.current}>
         <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">Confirm re-enable</div>
         <AdminDialogTitle asChild>
@@ -398,7 +398,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
   return (
     <AdminDialog testId="admin-facility-drawer" className="fixed inset-0 z-50 flex" onClose={()=>requestRecoveryLeave(onClose)}
       backdropClassName="flex-1 bg-equinesync-graphite/40"
-      panelAs="aside" panelClassName="w-full max-w-xl bg-white border-l border-equinesync-graphite/10 overflow-y-auto"
+      panelAs="aside" panelClassName="w-full max-w-xl bg-equine-surface border-l border-equinesync-graphite/10 overflow-y-auto"
       initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(barnId)}
       after={<>
         {showDisable && (
@@ -417,7 +417,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
         )}
       </>}>
         <AdminLiveName kind="Facility" name={b?.name} />
-        <header className="sticky top-0 z-10 bg-white border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
+        <header className="sticky top-0 z-10 bg-equine-surface border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
           <div className="min-w-0">
             <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">
               Facility detail
@@ -494,7 +494,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
               {(canWrite || canStatus) && !editMode && (
                 <section
                   data-testid="facility-status-banner"
-                  className="rounded-lg border border-equinesync-graphite/10 bg-white p-3 flex items-center justify-between gap-3"
+                  className="rounded-lg border border-equinesync-graphite/10 bg-equine-surface p-3 flex items-center justify-between gap-3"
                 >
                   <div className="text-[14px] text-equinesync-graphite/75">
                     {isDisabled

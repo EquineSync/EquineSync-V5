@@ -24,7 +24,7 @@ export default function TurnoutRequests() {
 
   const section = (title, rows, empty, testid) => (
     <Card hover={false} className="mb-6" data-testid={testid}>
-      <h3 className="font-display text-2xl text-equine-ivory mb-3">{title}</h3>
+      <h3 className="font-display text-2xl text-equine-ink mb-3">{title}</h3>
       {rows.length === 0 ? <div className="text-sm text-equine-inkMuted">{empty}</div>
         : rows.map((r) => <TurnoutRequestRow key={r.id} row={r} busy={busy} onDecide={decide} onWithdraw={withdraw} showHorse />)}
     </Card>

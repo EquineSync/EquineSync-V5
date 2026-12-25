@@ -436,10 +436,11 @@ async def _owner_side(db, horse: Dict[str, Any]) -> List[str]:
     return sorted(people)
 
 
-async def tell_owner_side(db, request: Dict[str, Any], event: str, *, revision: Any = 0) -> int:
+async def tell_owner_side(db, request: Dict[str, Any], event: str, *, revision: Any = 0,
+                          flags: Optional[Dict[str, Any]] = None) -> int:
     """On a request from a barn's group visit: tell each horse's owner side that the visit was ``event``. One notice
     per person, horse, event and visit revision (a replay writes nothing new). Never raises; returns how many were
-    written."""
+    written. ``flags``: fields each notice also carries (core/phone_notifications.flags)."""
     if (request.get("source") or {}).get("kind") != "care_group_visit" or event not in GROUP_EVENTS:
         return 0
     written = 0
@@ -469,7 +470,7 @@ async def tell_owner_side(db, request: Dict[str, Any], event: str, *, revision: 
                         "event_type": f"provider_visit.group_{event}", "category": "providers",
                         "title": title_t.format(**words), "summary": summary_t.format(**words),
                         "task_id": None, "subject_horse_ids": [hid], "occurred_at": now, "read_at": None,
-                        "created_at": now})
+                        "created_at": now, **(flags or {})})
                     written += 1
                 except DuplicateKeyError:
                     pass   # told already
@@ -490,7 +491,13 @@ async def visit_changed(db, visit: Dict[str, Any], event: str) -> int:
     except Exception:   # the provider's change is saved; a lost notice is logged, never a failed change
         logging.getLogger(__name__).exception("Group-visit lookup failed for visit %s", visit.get("id"))
         return 0
-    return await tell_owner_side(db, request, event, revision=visit.get("revision")) if request else 0
+    if not request:
+        return 0
+    from core import phone_notifications   # call time: harnesses stub core modules
+    flags = None
+    if event == "rescheduled" and phone_notifications.enabled() and await pv.moved_later_today(db, visit):
+        flags = phone_notifications.flags(moved_later_today=True)   # a same-day push (the lead's answer 2)
+    return await tell_owner_side(db, request, event, revision=visit.get("revision"), flags=flags)
 
 
 async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
