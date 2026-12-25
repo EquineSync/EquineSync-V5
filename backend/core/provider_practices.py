@@ -271,6 +271,9 @@ def eligibility_view(practice: Dict[str, Any], *, now: Optional[datetime] = None
     """Provider-facing projection, same shape as the individual one with the
     representative overlay applied."""
     view = kyc.eligibility_view(practice, now=now)
+    # FF-33-R004 PR 2: the status in words isn't given for a practice. Its status and next step are overlaid below by
+    # the representative rules, which the words don't cover, and no screen shows a practice's payout status yet.
+    view.pop("words", None)
     status = practice_status(practice, now)
     view["status"] = status
     view["reasons"] = practice_reasons(practice)

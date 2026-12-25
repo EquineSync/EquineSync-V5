@@ -128,6 +128,9 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
   };
 
   const dueCount = (eligibility?.currently_due?.length || 0) + (eligibility?.past_due?.length || 0);
+  // FF-33-R004 PR 2 (Q9 on #1670): with payee_continuity on, the read gives the status in words (backend
+  // core/provider_kyc.status_words), shown in place of the raw state and Stripe's field names. Without them, as before.
+  const words = eligibility?.words || null;
 
   return (
     <Card hover={false} className={`mb-10 ${className}`} data-testid={testid} data-connect-status={status}>
@@ -135,15 +138,27 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
         <div className="min-w-0">
           <div className="label-eyebrow mb-1">{config.title}</div>
           <div className="text-sm text-equine-inkMuted">{config.body}</div>
-          {eligibility?.reasons?.length > 0 && (
-            <div className="text-sm text-equine-inkMuted mt-2" data-testid={`${testid}-reasons`}>
-              Outstanding: {eligibility.reasons.map(labelFor).join(", ")}
-              {dueCount > 0 ? ` (${dueCount} item${dueCount === 1 ? "" : "s"} requested by Stripe)` : ""}
-              {eligibility.current_deadline ? ` · deadline ${eligibility.current_deadline}` : ""}
-            </div>
-          )}
-          {status === "admin_hold" && (
-            <div className="text-sm text-equine-clay mt-2">Payments to this account are on hold by EquineSync; contact support.</div>
+          {words ? (
+            <>
+              <div className={`text-sm mt-2 ${status === "admin_hold" ? "text-equine-clay" : "text-equine-inkMuted"}`}
+                   data-testid={`${testid}-words`}>{words.summary}</div>
+              {words.payments && (
+                <div className="text-sm text-equine-inkMuted mt-2" data-testid={`${testid}-payments`}>{words.payments}</div>
+              )}
+            </>
+          ) : (
+            <>
+              {eligibility?.reasons?.length > 0 && (
+                <div className="text-sm text-equine-inkMuted mt-2" data-testid={`${testid}-reasons`}>
+                  Outstanding: {eligibility.reasons.map(labelFor).join(", ")}
+                  {dueCount > 0 ? ` (${dueCount} item${dueCount === 1 ? "" : "s"} requested by Stripe)` : ""}
+                  {eligibility.current_deadline ? ` · deadline ${eligibility.current_deadline}` : ""}
+                </div>
+              )}
+              {status === "admin_hold" && (
+                <div className="text-sm text-equine-clay mt-2">Payments to this account are on hold by EquineSync; contact support.</div>
+              )}
+            </>
           )}
           {data.payouts?.last && (
             <div className="text-sm text-equine-inkMuted mt-2" data-testid={`${testid}-last-payout`}>
@@ -154,7 +169,7 @@ export default function ConnectStatusPanel({ surface, testid = "connect-status-p
           )}
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
-          <StatusPill tone={TONE[status] || "neutral"} testid={`${testid}-pill`}>{labelFor(status)}</StatusPill>
+          <StatusPill tone={TONE[status] || "neutral"} testid={`${testid}-pill`}>{words?.label || labelFor(status)}</StatusPill>
           {canOpenLink && (
             <button type="button" onClick={openOnboarding} disabled={busy} className="btn-primary text-sm disabled:opacity-50" data-testid={`${testid}-onboard`}>
               {busy ? "Opening…" : actionLabel}

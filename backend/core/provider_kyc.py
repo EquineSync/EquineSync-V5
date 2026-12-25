@@ -282,7 +282,7 @@ def eligibility_view(user_row: Optional[Dict[str, Any]], *, now: Optional[dateti
     else:
         status = effective_status(elig, now) if elig else ONBOARDING
     hold = elig.get("admin_hold") if status == ADMIN_HOLD else None
-    return {
+    view = {
         "status": status,
         "stripe_status": elig.get("stripe_status") or (NOT_STARTED if status == NOT_STARTED else status),
         "reasons": list(elig.get("reasons") or []),
@@ -299,6 +299,71 @@ def eligibility_view(user_row: Optional[Dict[str, Any]], *, now: Optional[dateti
                        if hold else None),
         "stripe_snapshot_at": elig.get("stripe_snapshot_at"),
     }
+    from core import finance_features
+    if finance_features.enabled(finance_features.PAYEE_CONTINUITY):   # FF-33-R004 PR 2: the status in words
+        view["words"] = status_words(status, elig)
+    return view
+
+
+# FF-33-R004 PR 2 (Q9 on #1670): the status in the payee's words, on every payout panel's read while
+# FINANCE_FEATURES=payee_continuity is on. Stripe's next step comes only from what Stripe says (how many details it asks
+# for and by when, whether it is still checking or reviewing); otherwise the Complete Verification page lists them.
+# Checkout still needs charges and payouts both enabled (checkout_block_reason): where either is off, the words say so.
+STATUS_LABELS = {
+    NOT_STARTED: "Not Set Up",
+    ONBOARDING: "Setup Unfinished",
+    PENDING_VERIFICATION: "Pending",
+    ELIGIBLE: "Verified",
+    RESTRICTED: "Restricted",
+    ADMIN_HOLD: "On Hold",
+    DISABLED: "Closed by Stripe",
+}
+_STATUS_SUMMARIES = {
+    NOT_STARTED: "Set up payouts with Stripe to take payments.",
+    ONBOARDING: "Finish setting up with Stripe to take payments.",
+    ELIGIBLE: "Stripe has verified this account.",
+    ADMIN_HOLD: "Payments to this account are on hold by EquineSync; contact support.",
+    DISABLED: "Stripe has closed this account to payments. Contact support.",
+}
+_UNDER_REVIEW = "under_review"            # Stripe's disabled_reason while it reviews the account
+
+
+def _details_due(elig: Dict[str, Any]) -> str:
+    """``1 more detail by Jan 5, 2027``: how many details Stripe asks for, and its deadline when it gave one."""
+    count = len(set(elig.get("past_due") or []) | set(elig.get("currently_due") or []))
+    text = f"{count} more detail{'' if count == 1 else 's'}"
+    deadline = parse_iso(elig.get("current_deadline"))
+    return f"{text} by {deadline:%b} {deadline.day}, {deadline.year}" if deadline else text
+
+
+def status_words(status: str, elig: Optional[Dict[str, Any]]) -> Dict[str, Optional[str]]:
+    """The payee's words for this status: a label, one sentence with Stripe's next step, and, where the account can be
+    paid at all, one about taking payments. Never a Stripe field name or Stripe's own text."""
+    elig = elig or {}
+    due = bool(elig.get("past_due") or elig.get("currently_due"))
+    if status == PENDING_VERIFICATION:
+        summary = (f"Stripe needs {_details_due(elig)}. Use Complete Verification to send them." if due
+                   else "Stripe is checking the details you sent. Nothing is needed from you now.")
+    elif status == RESTRICTED:
+        if due:
+            summary = (f"Stripe has restricted this account and needs {_details_due(elig)}. "
+                       "Use Complete Verification to send them.")
+        elif elig.get("disabled_reason") == _UNDER_REVIEW:
+            summary = "Stripe has restricted this account while it reviews it. Nothing is needed from you now."
+        else:
+            summary = "Stripe has restricted this account. Use Complete Verification to see what Stripe needs."
+    else:
+        summary = _STATUS_SUMMARIES.get(status) or _STATUS_SUMMARIES[NOT_STARTED]
+    payments = None
+    if status in (PENDING_VERIFICATION, RESTRICTED, ELIGIBLE):
+        if not elig.get("payouts_enabled"):
+            payments = "Payouts are off, so new payments can't be taken until Stripe turns them back on."
+        elif not elig.get("charges_enabled"):
+            payments = ("Stripe has turned off payments to this account, so new payments can't be taken until it "
+                        "turns them back on.")
+        elif status != ELIGIBLE:
+            payments = "You can still take payments meanwhile."
+    return {"label": STATUS_LABELS.get(status, STATUS_LABELS[NOT_STARTED]), "summary": summary, "payments": payments}
 
 
 def onboarding_link_type(user_row: Optional[Dict[str, Any]]) -> str:

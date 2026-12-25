@@ -119,3 +119,51 @@ test("the onboarding link's own 404 removes the status at once and reads again; 
   answer({ data: { ...STATUS, status: "active", payout_eligibility: { ...STATUS.payout_eligibility, status: "eligible", next_action: "none" } } });
   await waitFor(() => expect(shown()).toBe("eligible"));
 });
+
+// FF-33-R004 PR 2 (Q9 on #1670): with payee_continuity on, the read carries the status in words, and the panel shows
+// them in place of the raw state and Stripe's field names. Without them, the panel is as before.
+const RESTRICTED = { status: "active", stripe_connect_account_id: "acct_1",
+  payout_eligibility: { status: "restricted", reasons: ["past_due:individual.dob.day"], past_due: ["individual.dob.day"],
+    currently_due: [], next_action: "complete_verification", onboarding_link_available: true,
+    words: { label: "Restricted",
+      summary: "Stripe has restricted this account and needs 1 more detail by Jan 5, 2027. Use Complete Verification to send them.",
+      payments: "Payouts are off, so new payments can't be taken until Stripe turns them back on." } } };
+
+// The badge, by the plain `testid` attribute StatusPill passes through.
+const pill = (id) => document.querySelector(`[testid="${id}-pill"]`);
+
+test("the status in words shows its label, its next step and the payments line, never Stripe's field names", async () => {
+  api.get.mockResolvedValue({ data: RESTRICTED });
+  render(<ConnectStatusPanel surface="provider" testid="provider-connect-status" />);
+  await waitFor(() => expect(pill("provider-connect-status")).not.toBeNull());
+  expect(pill("provider-connect-status")).toHaveTextContent(/^Restricted$/);
+  expect(screen.getByTestId("provider-connect-status-words")).toHaveTextContent(
+    "Stripe has restricted this account and needs 1 more detail by Jan 5, 2027. Use Complete Verification to send them.");
+  expect(screen.getByTestId("provider-connect-status-payments")).toHaveTextContent(
+    "Payouts are off, so new payments can't be taken until Stripe turns them back on.");
+  expect(screen.queryByTestId("provider-connect-status-reasons")).toBeNull();
+  expect(screen.getByTestId("provider-connect-status")).not.toHaveTextContent("individual");
+  expect(screen.getByTestId("provider-connect-status-onboard")).toHaveTextContent("Complete Verification");
+  expect(shown()).toBe("restricted");
+});
+
+test("an account on hold says so once, in its words", async () => {
+  api.get.mockResolvedValue({ data: { ...RESTRICTED, payout_eligibility: { ...RESTRICTED.payout_eligibility,
+    status: "admin_hold", reasons: [], next_action: "contact_support", onboarding_link_available: false,
+    words: { label: "On Hold", summary: "Payments to this account are on hold by EquineSync; contact support.", payments: null } } } });
+  render(<ConnectStatusPanel surface="trainer" testid="trainer-connect-status" />);
+  await waitFor(() => expect(pill("trainer-connect-status")).not.toBeNull());
+  expect(pill("trainer-connect-status")).toHaveTextContent(/^On Hold$/);
+  expect(screen.getAllByText("Payments to this account are on hold by EquineSync; contact support.")).toHaveLength(1);
+  expect(screen.queryByTestId("trainer-connect-status-payments")).toBeNull();
+});
+
+test("without words the panel shows the state and Stripe's items as before", async () => {
+  const { words, ...before } = RESTRICTED.payout_eligibility;
+  api.get.mockResolvedValue({ data: { ...RESTRICTED, payout_eligibility: before } });
+  render(<ConnectStatusPanel surface="barn" testid="barn-connect-status" />);
+  await waitFor(() => expect(pill("barn-connect-status")).not.toBeNull());
+  expect(pill("barn-connect-status")).toHaveTextContent(/^restricted$/);
+  expect(screen.getByTestId("barn-connect-status-reasons")).toHaveTextContent("Outstanding: past due:individual.dob.day");
+  expect(screen.queryByTestId("barn-connect-status-words")).toBeNull();
+});
