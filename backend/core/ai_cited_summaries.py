@@ -67,8 +67,9 @@ class Spec:
     keep: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = None
     # True when a stored summary holds something this reader may no longer get, decided from what ``keep`` kept each
     # time it is served, listed or replayed (G-113: an update whose author a guardian's contact restriction now keeps
-    # from them). For them it is stale: never served or listed, and the next ask rebuilds it. Nothing is swept.
-    stale_for: Optional[Callable[[Any, Dict[str, Any], Dict[str, Any]], Awaitable[bool]]] = None
+    # from them). For them it is stale: never served or listed, and the next ask rebuilds it. Nothing is swept. Its
+    # last argument is a cache shared by the summaries of one listing, so what it reads about the reader is read once.
+    stale_for: Optional[Callable[[Any, Dict[str, Any], Dict[str, Any], Dict[Any, Any]], Awaitable[bool]]] = None
     # The rule that picks this kind's sources, named when a change to it takes something away from what a reader gets
     # (FF-11-R005: only updates published to them). A stored summary built under another rule, or before the rule was
     # named, may hold what the reader no longer gets, so it is stale for everyone: never served or listed, and the
@@ -105,7 +106,7 @@ async def _refuse_stale(spec: Spec, db, actor, job: Dict[str, Any]) -> None:
         fail("This summary is out of date. Ask for a new one.")
     if not stored.get(FILTERED) and await _filtered(spec, db, actor):
         fail("This summary is out of date. Ask for a new one.")
-    if spec.stale_for and await spec.stale_for(db, actor, stored):
+    if spec.stale_for and await spec.stale_for(db, actor, stored, {}):
         fail("This summary is out of date. Ask for a new one.")
 
 
@@ -299,6 +300,7 @@ class Summaries:
             projection[CONTEXT_KEY] = 1
         rows = await self.db.ai_draft_jobs.find(query, projection).sort("created_at", -1).limit(20).to_list(20)
         if spec.stale_for:   # G-113: a stored summary stale for this reader is not listed
+            cache: Dict[Any, Any] = {}
             rows = [{key: value for key, value in row.items() if key != CONTEXT_KEY} for row in rows
-                    if not await spec.stale_for(self.db, actor, row.get(CONTEXT_KEY) or {})]
+                    if not await spec.stale_for(self.db, actor, row.get(CONTEXT_KEY) or {}, cache)]
         return {"jobs": rows}

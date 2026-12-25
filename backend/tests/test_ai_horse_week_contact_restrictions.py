@@ -1,7 +1,9 @@
 """G-113: a stored "How was my horse's week?" summary (core/ai_horse_week.py) made before a guardian's contact
 restriction can hold the restricted author's update. For the minor the restriction protects it is stale, with C47 on or
 off: not served, listed, replayed or opened as its original source, and the next ask rebuilds it without that update.
-An adult reader keeps theirs, and once the restriction is withdrawn the stored week is served again.
+An adult reader keeps theirs, and once the restriction is withdrawn the stored week is served again. A stored week that
+can't name its updates (stored before they were kept, or holding one no longer found) is stale for a minor any active
+restriction protects, and so is one whose check can't be read.
 
 Actual routes with the in-memory DB of test_ai_horse_week.py. The reader is resolved as a minor by patching
 core/owner_update_readers.py's minor and is_minor_reader lookups, as that file's C47 tests do.
@@ -46,11 +48,11 @@ def _week(monkeypatch, *, c47=False, minor=True):
     return db, client, state
 
 
-def _restrict(db, *, status="active"):
-    """The guardian (mom) asks that the trainer who wrote u1 not contact the reader (sp-a)."""
+def _restrict(db, *, status="active", adult="tr"):
+    """The guardian (mom) asks that an adult, by default the trainer who wrote u1, not contact the reader (sp-a)."""
     db.minor_contact_restrictions.rows.append({
-        "id": "restriction-tr", "student_profile_id": "sp-a", "barn_id": "barn", "scope": "adult",
-        "adult_user_id": "tr", "guardian_user_id": "mom", "status": status})
+        "id": "restriction-" + adult, "student_profile_id": "sp-a", "barn_id": "barn", "scope": "adult",
+        "adult_user_id": adult, "guardian_user_id": "mom", "status": status})
 
 
 def _original(client, job_id):
@@ -78,7 +80,8 @@ def test_a_week_stored_before_a_restriction_is_stale_for_the_minor_and_the_next_
     assert client.get(f"{ROOT}/jobs/{new}").status_code == 200
     fresh = _original(client, new)
     assert fresh.status_code == 200 and "June was a star" not in fresh.text
-    assert [j["id"] for j in client.get(ROOT + "/jobs?subject=h1").json()["jobs"]] == [new]
+    listed = client.get(ROOT + "/jobs?subject=h1").json()["jobs"]
+    assert [j["id"] for j in listed] == [new] and set(listed[0]) == {"id", "created_at", "status"}
 
 
 def test_the_stored_week_is_held_from_the_minor_the_restriction_protects_only(on, monkeypatch):
@@ -99,3 +102,35 @@ def test_a_withdrawn_restriction_serves_the_stored_week_again(on, monkeypatch):
     db.minor_contact_restrictions.rows[0]["status"] = "withdrawn"
     assert client.get(f"{ROOT}/jobs/{old}").status_code == 200
     assert "June was a star" in _original(client, old).text
+
+
+@pytest.mark.parametrize("held", ["no update ids", "an update gone"])
+def test_a_stored_week_that_cannot_name_its_updates_is_stale_for_a_minor_any_restriction_protects(on, monkeypatch, held):
+    """A week stored before its update ids were kept, or holding an update no longer found, can't show that its
+    updates' authors are unrestricted, so a restriction naming any adult makes it stale for the minor."""
+    db, client, _state = _week(monkeypatch)
+    old = _prepare(client, "week-" + held.replace(" ", "-"))
+    if held == "no update ids":
+        from core.ai_cited_summaries import CONTEXT_KEY, KEPT
+        job = next(row for row in db.ai_draft_jobs.rows if row["id"] == old)
+        del job[CONTEXT_KEY][KEPT]
+    else:
+        db.owner_updates.rows = [row for row in db.owner_updates.rows if row["id"] != "u1"]
+    assert client.get(f"{ROOT}/jobs/{old}").status_code == 200              # no restriction stands
+    _restrict(db, adult="someone-else")
+    assert client.get(f"{ROOT}/jobs/{old}").status_code == 409
+    assert client.get(ROOT + "/jobs?subject=h1").json()["jobs"] == []
+    db.minor_contact_restrictions.rows[0]["status"] = "withdrawn"
+    assert client.get(f"{ROOT}/jobs/{old}").status_code == 200
+
+
+def test_a_stored_week_whose_check_cannot_be_read_is_neither_served_nor_listed(on, monkeypatch):
+    db, client, _state = _week(monkeypatch)
+    old = _prepare(client, "week-unreadable")
+    from core import owner_update_readers as readers
+
+    async def broken(_db, _user):
+        raise RuntimeError("reader unreadable")
+    monkeypatch.setattr(readers, "minor_row", broken)
+    assert client.get(f"{ROOT}/jobs/{old}").status_code == 409
+    assert client.get(ROOT + "/jobs?subject=h1").json()["jobs"] == []

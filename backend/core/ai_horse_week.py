@@ -106,14 +106,17 @@ def _kept(current) -> dict:
     return {"update_ids": sorted(row["id"].split(":", 1)[1] for row in current["sources"] if row.get("kind") == "owner_update")}
 
 
-async def _held_from_reader(db, reader, stored) -> bool:
+async def _held_from_reader(db, reader, stored, cache) -> bool:
     """G-113: a stored week holds an update whose author a guardian's contact restriction now keeps from this minor
     reader, read now whether or not C47 is on. A week stored without its update ids, or holding an update no longer
-    found, is stale for a minor any active restriction protects. A failed read is stale."""
+    found, is stale for a minor any active restriction protects. A failed read is stale. ``cache`` is shared by the
+    weeks of one listing: the reader is resolved as a minor once."""
     from core import minor_contact_restrictions
     from core import owner_update_readers
     try:
-        minor = await owner_update_readers.minor_row(db, reader)
+        if ("minor", reader.get("id")) not in cache:
+            cache[("minor", reader.get("id"))] = await owner_update_readers.minor_row(db, reader)
+        minor = cache[("minor", reader.get("id"))]
         if minor is None or not minor.get("student_profile_id"):
             return False
         ids = (stored.get(KEPT) or {}).get("update_ids")
@@ -121,7 +124,6 @@ async def _held_from_reader(db, reader, stored) -> bool:
                                             ).to_list(len(ids)) if ids else []
         if ids is None or len(found) < len(set(ids)):
             return bool(await minor_contact_restrictions.active_for_students(db, [minor["student_profile_id"]]))
-        cache: dict = {}
         for doc in found:
             if await owner_update_readers.author_restricted(db, minor, doc, "author_user_id", cache):
                 return True
