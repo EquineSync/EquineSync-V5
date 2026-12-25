@@ -122,13 +122,13 @@ test("a care action that never arrived can be withdrawn once the check finds no 
   api.post.mockRejectedValueOnce(new Error("Response lost")); mount(); await userEvent.click(await openFeed());
   await userEvent.click(screen.getByRole("button", { name: "Record This Feeding" }));
   const check = await screen.findByRole("button", { name: "Check Saved Care Action" });
-  expect(screen.queryByRole("button", { name: "Withdraw this action" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Withdraw This Action" })).not.toBeInTheDocument();
   const requestId = api.post.mock.calls[0][1].request_id;
   api.get.mockRejectedValue({ response: { status: 404, data: { detail: { code: "editor_receipt_unknown", message: "Keep this input held.", can_withdraw: true } } } });
   await userEvent.click(check);
   const words = "This action was not sent. Your input is still here.";
   api.post.mockResolvedValue({ data: { state: "withdrawn", rejection_code: "withdrawn_before_claim", request_id: requestId, adapter: "ai_care_handoff", action: "record", message: words } });
-  await userEvent.click(await screen.findByRole("button", { name: "Withdraw this action" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Withdraw This Action" }));
   expect(await screen.findByText(words)).toBeInTheDocument();
   expect(api.post).toHaveBeenLastCalledWith("/editor-commands/ai_care_handoff/record/withdraw", { request_id: requestId, barn_id: "barn",
     context: { subject_id: "valencia", record_id: `job~${feed.candidate_id}`, source_version: "ai-care-handoff:v1" } }, expect.any(Object));
