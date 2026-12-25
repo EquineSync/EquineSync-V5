@@ -64,18 +64,19 @@ def _one_miss(db, task_id):
 
 
 def _notices(db, task_id):
-    """The manager's missed-care notices that name this task (each notice lists the titles of its sweep's misses)."""
+    """The manager's missed-care notices that name this task (a notice names up to four of its sweep's misses)."""
     return [n for n in db.notifications.find({"user_id": MANAGER, "event_type": "care.missed"}, {"_id": 0})
             if f"Synthetic {task_id}" in n["summary"]]
 
 
 def _told_once(db, task_id, miss):
-    """One missed-care notice names this dose. A notice lists every miss its sweep recorded and carries the id of the
-    first by scheduled time, so its id is a miss of the same sweep (the same missed_at), not always this one."""
+    """One missed-care notice names this dose. A notice names up to four of the misses its sweep recorded in the barn
+    and carries the id of the first by scheduled time, so its id is that miss's, not always this dose's."""
     notices = _notices(db, task_id)
     assert len(notices) == 1, notices
-    first = db.care_misses.find_one({"id": notices[0]["event_id"]}, {"_id": 0})
-    assert first is not None and first["missed_at"] == miss["missed_at"], (first, miss)
+    first = db.care_misses.find_one({"barn_id": miss["barn_id"], "missed_at": miss["missed_at"]}, {"_id": 0},
+                                    sort=[("scheduled_at", 1)])
+    assert notices[0]["event_id"] == first["id"], (notices[0], first, miss)
 
 
 def _sweep(client, hour, minute=0):
@@ -244,7 +245,7 @@ def test_a_record_that_syncs_after_the_grace_is_stored_and_its_miss_stays_open(
     record = _sync(client, db, headers, clock, "closed", "g092-closed-late", given_at=_utc(18, 35), lands_at=_utc(20))
     assert record["completed_at"] == task_engine.iso(_utc(18, 35))
     assert db.tasks.find_one({"id": "closed"})["status"] == "completed"
-    _sweep(client, 23)
+    assert _sweep(client, 23) == 0
     assert [m["id"] for m in _misses(db, "closed")] == [miss["id"]]
     assert db.care_misses.find_one({"id": miss["id"]}, {"_id": 0})["acknowledged_at"] is None
     _told_once(db, "closed", miss)
