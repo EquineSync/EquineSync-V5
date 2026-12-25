@@ -153,7 +153,7 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
         </div>
         {draftOffered && (
           <div className="mb-4">
-            <CitedSummary kind="owner-update" subject={horseId} prepareLabel="Draft from This Week's Shared Training"
+            <CitedSummary kind="owner-update" subject={horseId} prepareLabel="Draft From This Week's Shared Training"
               useLabel="Use as the Update Text" onUse={(body) => setSeed({ body, at: Date.now() })} />
           </div>
         )}
