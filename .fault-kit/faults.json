@@ -1,0 +1,363 @@
+{
+ "head": "8cb847da27318d8aeda536b594290585cc7ad683",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F02's)",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "    remaining = int(purchase.get(\"lesson_credits_remaining\") or 0) - 1",
+   "new": "    remaining = int(purchase.get(\"lesson_credits_remaining\") or 0) - 0",
+   "test": "no_unit",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment reworded",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "    # Finance's operators are applied verbatim; their \"$set\" keys join this one (as undoing a completion does).",
+   "new": "    # Finance's operators go in verbatim; their \"$set\" keys are merged with this one (as undoing a completion does).",
+   "test": "no_unit",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in a module the app loads at start (routes/own_lessons.py:5 imports it, server.py:136 imports that), so the app never starts",
+   "file": "backend/core/lesson_client_cancel.py",
+   "old": "from core.tenancy import barn_filter\n",
+   "new": "from core.tenancy import barn_filter\nfrom core import no_such_module_for_the_kit  # noqa: F401\n",
+   "test": "no_unit",
+   "expect": "not run"
+  },
+  {
+   "id": "C6-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/core/lesson_client_cancel.py",
+   "old": "from core.tenancy import barn_filter\n",
+   "new": "from core.tenancy import barn_filter\nimport re as _kit_unused  # noqa: F401\n",
+   "test": "no_unit",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-screen-real",
+   "what": "control: a real screen fault (S04's)",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "!l.package_allocation_state && l.package_allocation_reason === \"late_cancel_review\" &&",
+   "new": "!l.package_allocation_state && l.package_allocation_reason &&",
+   "test": "s_other_reason",
+   "expect": "caught"
+  },
+  {
+   "id": "C5-screen-comment",
+   "what": "control: a screen comment reworded",
+   "file": "frontend/src/components/LessonCancel.jsx",
+   "old": "// says so for this lesson (late_cancel_counts, FF-14-R007): only then do the words say so. They name a package credit",
+   "new": "// says so for this lesson (late_cancel_counts, FF-14-R007), and only then do the words say so. They name a package credit",
+   "test": "s_group",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F01-packages-switch-ignored",
+   "what": "a late cancel counts a package credit with packages off",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "    return allowance.on() and tf.enabled(tf.PACKAGES)",
+   "new": "    return allowance.on()",
+   "test": "packages_off",
+   "expect_line": 124
+  },
+  {
+   "id": "F02-credit-not-taken",
+   "what": "the credit used is not taken off the count",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "    remaining = int(purchase.get(\"lesson_credits_remaining\") or 0) - 1",
+   "new": "    remaining = int(purchase.get(\"lesson_credits_remaining\") or 0) - 0",
+   "test": "no_unit",
+   "expect_line": 70
+  },
+  {
+   "id": "F03-never-depleted",
+   "what": "the last credit used leaves the purchase active",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "    if remaining <= 0:",
+   "new": "    if remaining < 0:",
+   "test": "no_unit",
+   "expect_line": 87
+  },
+  {
+   "id": "F04-kind-lesson",
+   "what": "the event is recorded as a lesson's, not a late cancel's",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "\"kind\": KIND, \"cancelled_at\": at,",
+   "new": "\"kind\": \"lesson\", \"cancelled_at\": at,",
+   "test": "no_unit",
+   "expect_line": 71
+  },
+  {
+   "id": "F05-no-completed-at",
+   "what": "the event has no completed_at, so every later completion would be held",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "\"cancelled_at\": at, \"completed_at\": at,",
+   "new": "\"cancelled_at\": at, \"completed_at\": None,",
+   "test": "no_unit",
+   "expect_line": 72
+  },
+  {
+   "id": "F06-review-ignored",
+   "what": "a late cancel while the package needs review uses a credit",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "    if (decision.state == \"review\" or not coverage.protocol_ready() or coverage.package_hold(purchase)\n            or await coverage.needs_review(db, user, lesson, session, decision=decision)):\n        return dict(NO_CREDIT_FIELDS)",
+   "new": "    if False:\n        return dict(NO_CREDIT_FIELDS)",
+   "test": "review_undecided",
+   "expect_line": 162
+  },
+  {
+   "id": "F07-held-state",
+   "what": "a late cancel under review is stored as held (a use still to resolve)",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "NO_CREDIT_FIELDS = {\"package_allocation_state\": None,",
+   "new": "NO_CREDIT_FIELDS = {\"package_allocation_state\": \"held\",",
+   "test": "review_refund",
+   "expect_line": 162
+  },
+  {
+   "id": "F08-no-review-reason",
+   "what": "a late cancel under review keeps no reason, so the trainer's sentence never shows",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "\"package_allocation_reason\": REVIEW_REASON}",
+   "new": "\"package_allocation_reason\": None}",
+   "test": "list",
+   "expect_line": 295
+  },
+  {
+   "id": "F09-return-says-reopened",
+   "what": "a trainer's return is recorded as a lesson reopened",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "\"restored_reason\": \"trainer_returned\"}",
+   "new": "\"restored_reason\": \"lesson_reopened\"}",
+   "test": "once",
+   "expect_line": 220
+  },
+  {
+   "id": "F10-return-adds-nothing",
+   "what": "a returned credit is not added back",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "    restored = int(purchase.get(\"lesson_credits_remaining\") or 0) + (0 if returned else 1)",
+   "new": "    restored = int(purchase.get(\"lesson_credits_remaining\") or 0) + 0",
+   "test": "once",
+   "expect_line": 219
+  },
+  {
+   "id": "F11-expiry-reason-reopened",
+   "what": "a return after expiry is recorded as a lesson reopened",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "at=at, reason=\"late_cancel_returned\")",
+   "new": "at=at, reason=\"lesson_reopened\")",
+   "test": "expiry",
+   "expect_line": 205
+  },
+  {
+   "id": "F12-expiry-terms-ignored",
+   "what": "a return after expiry gives the credit back instead of following the terms",
+   "file": "backend/core/package_late_cancel.py",
+   "old": "    returned = package_expiry.returned_credit(purchase, lesson_id=lesson[\"id\"], at=at, reason=\"late_cancel_returned\")",
+   "new": "    returned = None",
+   "test": "expiry",
+   "expect_line": 204
+  },
+  {
+   "id": "F13-list-trusts-the-lesson",
+   "what": "the trainer's list reads a use from the lesson alone, not the purchase",
+   "file": "backend/core/lesson_coverage_safety.py",
+   "old": "'allocation':'used_by_late_cancel' if len(matches)==1 else 'review_required'}",
+   "new": "'allocation':'used_by_late_cancel'}",
+   "test": "list",
+   "expect_line": 283
+  },
+  {
+   "id": "F14-returned-reads-review",
+   "what": "a returned credit reads as needing review, not unused",
+   "file": "backend/core/lesson_coverage_safety.py",
+   "old": "    if state!='late_cancel':",
+   "new": "    if state not in ('late_cancel','returned'):",
+   "test": "list",
+   "expect_line": 286
+  },
+  {
+   "id": "F15-no-credit-reads-review",
+   "what": "a late cancel under review (no credit used) reads as needing review",
+   "file": "backend/core/lesson_coverage_safety.py",
+   "old": "    state=lesson.get('package_allocation_state')\n    if state!='late_cancel':",
+   "new": "    state=lesson.get('package_allocation_state')\n    if lesson.get('package_allocation_reason')=='late_cancel_review':\n        return {'delivery':'not_recorded','allocation':'review_required'}\n    if state!='late_cancel':",
+   "test": "list",
+   "expect_line": 292
+  },
+  {
+   "id": "F16-undo-gives-back",
+   "what": "undoing a completion gives back a credit a late cancel used",
+   "file": "backend/routes/operations.py",
+   "old": "and not item.get(\"restored\") and item.get(\"kind\")!=\"late_cancel\"]",
+   "new": "and not item.get(\"restored\")]",
+   "test": "undo",
+   "expect_line": 310
+  },
+  {
+   "id": "F17-return-logged-as-unit",
+   "what": "a credit's return is logged as a unit's",
+   "file": "backend/routes/operations.py",
+   "old": "\"event_type\": \"lesson.package_credit_returned\",",
+   "new": "\"event_type\": \"lesson.allowance_returned\",",
+   "test": "once",
+   "expect_line": 229
+  },
+  {
+   "id": "F18-cancel-uses-no-credit",
+   "what": "a late cancel with no unit uses no package credit",
+   "file": "backend/core/lesson_client_cancel.py",
+   "old": "        sets.update(await package_late_cancel.use_credit(db, user, row, decision, now, session))",
+   "new": "        sets.update({})",
+   "test": "list",
+   "expect_line": 278
+  },
+  {
+   "id": "F19-family-not-told",
+   "what": "the family is not told a late cancel uses an agreement's lesson",
+   "file": "backend/core/own_lessons.py",
+   "old": "            | ({'late_cancel_counts': True} if lesson_allowance.counts(row) else {})",
+   "new": "            | ({})",
+   "test": "packages_off",
+   "expect_line": 124
+  },
+  {
+   "id": "F20-refusal-names-a-unit-only",
+   "what": "the return's refusal names only a unit",
+   "file": "backend/routes/operations.py",
+   "old": "\"message\": \"Nothing to return. Only a lesson cancelled late, with an allowance unit or a package credit used, \"",
+   "new": "\"message\": \"Nothing to return. Only a lesson cancelled late, with an allowance unit used, \"",
+   "test": "review_refund",
+   "expect_line": 165
+  },
+  {
+   "id": "S01-credit-truthy",
+   "what": "the family's words name a credit for any truthy value",
+   "file": "frontend/src/components/LessonCancel.jsx",
+   "old": "lesson.late_cancel_credits === true ? \" or a package credit\" : \"\"",
+   "new": "lesson.late_cancel_credits ? \" or a package credit\" : \"\"",
+   "test": "s_credits_value"
+  },
+  {
+   "id": "S02-counts-truthy",
+   "what": "the family's words show for any truthy value",
+   "file": "frontend/src/components/LessonCancel.jsx",
+   "old": "lesson.late_cancel_counts === true && <p",
+   "new": "lesson.late_cancel_counts && <p",
+   "test": "s_counts_value"
+  },
+  {
+   "id": "S03-group-told",
+   "what": "a group lesson's family is told a late cancel uses a credit",
+   "file": "frontend/src/components/LessonCancel.jsx",
+   "old": "{!groupPolicy && lesson.late_cancel_counts",
+   "new": "{lesson.late_cancel_counts",
+   "test": "s_group"
+  },
+  {
+   "id": "S04-any-reason",
+   "what": "the trainer's sentence shows for any reason",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "!l.package_allocation_state && l.package_allocation_reason === \"late_cancel_review\" &&",
+   "new": "!l.package_allocation_state && l.package_allocation_reason &&",
+   "test": "s_other_reason"
+  },
+  {
+   "id": "S05-held-state-shown",
+   "what": "the trainer's sentence shows while a package use is still held",
+   "file": "frontend/src/pages/Lessons.jsx",
+   "old": "{isTrainer && !l.package_allocation_state && l.package_allocation_reason",
+   "new": "{isTrainer && l.package_allocation_reason",
+   "test": "s_still_held"
+  }
+ ],
+ "tests": {
+  "no_unit": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_late_cancel_credit.py",
+   "name": "test_a_late_cancel_with_no_unit_uses_one_package_credit"
+  },
+  "packages_off": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_late_cancel_credit.py",
+   "name": "test_without_both_switches_a_late_cancel_uses_no_credit[packages_off]"
+  },
+  "review_undecided": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_late_cancel_credit.py",
+   "name": "test_a_late_cancel_while_the_package_needs_review_uses_no_credit_and_the_cancel_still_stands[agreement_undecided]"
+  },
+  "review_refund": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_late_cancel_credit.py",
+   "name": "test_a_late_cancel_while_the_package_needs_review_uses_no_credit_and_the_cancel_still_stands[refund_claimed]"
+  },
+  "expiry": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_late_cancel_credit.py",
+   "name": "test_a_late_cancel_credit_returned_after_expiry_follows_the_terms_and_says_why"
+  },
+  "once": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_late_cancel_credit.py",
+   "name": "test_the_trainer_returns_a_late_cancel_credit_once"
+  },
+  "list": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_late_cancel_credit.py",
+   "name": "test_the_trainers_list_says_which_late_cancel_used_a_credit"
+  },
+  "undo": {
+   "runner": "pytest",
+   "file": "backend/tests/test_ff14_r007_late_cancel_credit.py",
+   "name": "test_undoing_a_completion_never_gives_back_a_credit_a_late_cancel_used"
+  },
+  "s_credits_value": {
+   "runner": "jest",
+   "file": "src/components/LessonCancel.test.jsx",
+   "name": "FF-14-R007 where only an agreement's lesson is used (the credits value isn't true), a credit isn't mentioned"
+  },
+  "s_counts_value": {
+   "runner": "jest",
+   "file": "src/components/LessonCancel.test.jsx",
+   "name": "FF-14-R007 a value that isn't true says nothing about a credit"
+  },
+  "s_group": {
+   "runner": "jest",
+   "file": "src/components/LessonCancel.test.jsx",
+   "name": "FF-14-R007 a group lesson says nothing about a credit"
+  },
+  "s_other_reason": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.lateCancelHeld.test.jsx",
+   "name": "FF-14-R007-b a lesson held for another reason says nothing about review"
+  },
+  "s_still_held": {
+   "runner": "jest",
+   "file": "src/pages/Lessons.lateCancelHeld.test.jsx",
+   "name": "FF-14-R007-b a lesson whose package use is still held says nothing about review"
+  }
+ },
+ "jest_files": [
+  "src/components/LessonCancel.test.jsx",
+  "src/pages/Lessons.lateCancelHeld.test.jsx",
+  "src/components/TrainerPackagesPanel.test.jsx",
+  "src/lib/fixedColours.test.js"
+ ],
+ "pytest_files": [
+  "backend/tests/test_ff14_r007_late_cancel_credit.py",
+  "backend/tests/test_ff14_r002_allowance_counting.py",
+  "backend/tests/test_own_lessons.py",
+  "backend/tests/test_trainer_package_expiry.py",
+  "backend/tests/test_trainer_credit_ledger.py",
+  "backend/tests/test_ff14_r007_remove_credits.py",
+  "backend/tests/test_package_expiry_sweep.py"
+ ]
+}
