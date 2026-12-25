@@ -13,7 +13,7 @@ const on = { enabled: true, configured: true, may_draft: true };
 beforeEach(() => { mockUser = { id: 's', role: 'groom' }; jest.clearAllMocks(); api.get.mockResolvedValue({ data: on }); });
 const type = async (text = 'June kicked out at the gate') => {
   fireEvent.change(await screen.findByLabelText(/in your own words/), { target: { value: text } });
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
 };
 
 test('fills only what, where, when and who, once, and says severity is theirs', async () => {
@@ -59,7 +59,7 @@ test.each([['a lost answer', new Error('network')], ['an unknown provider outcom
     render(<IncidentDraft horseId="h1" fill={jest.fn()} />);
     await type();
     await screen.findByText(/not known yet/);
-    fireEvent.click(screen.getByText('Draft the form'));
+    fireEvent.click(screen.getByText('Draft the Form'));
     await screen.findByText(/Check every field/);
     expect(api.post.mock.calls[0][1].request_id).toBe(api.post.mock.calls[1][1].request_id);
   });
@@ -70,7 +70,7 @@ test.each([['running', /still being made/], ['extraction_outcome_unknown', /outc
     render(<IncidentDraft horseId="h1" fill={jest.fn()} />);
     await type();
     await screen.findByText(text);
-    fireEvent.click(screen.getByText('Draft the form'));
+    fireEvent.click(screen.getByText('Draft the Form'));
     await screen.findByText(/Check every field/);
     expect(api.post.mock.calls[0][1].request_id).toBe(api.post.mock.calls[1][1].request_id);
   });
@@ -95,7 +95,7 @@ test('sends the device clock and reuses it on a retry', async () => {
   render(<IncidentDraft horseId="h1" fill={jest.fn()} />);
   await type();
   await screen.findByText(/not known yet/);
-  fireEvent.click(screen.getByText('Draft the form'));
+  fireEvent.click(screen.getByText('Draft the Form'));
   await screen.findByText(/Check every field/);
   const [first, second] = api.post.mock.calls.map(c => c[1]);
   expect(first.now_local).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);

@@ -54,10 +54,25 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
             {"owner_record_id": owner_id, "status": links.PENDING, "email": links.normalize_email(record.get("email")),
              "expires_at": {"$gt": links._now().isoformat()}},
             {"_id": 0, "id": 1, "email": 1, "created_at": 1, "expires_at": 1})
+        # Founder, 24 Dec 2026 (IDENTITY_FEATURES=guardian_first_joins): a minor's accept waiting for a parent or
+        # guardian, or the newest invitation declined by one. Never who answered.
+        from core import guardian_first_joins
+        declined_at = None
+        if guardian_first_joins.enabled():
+            if waiting:
+                full = await db[links.COLLECTION].find_one({"id": waiting["id"]}, {"_id": 0})
+                waiting["awaiting_guardian"] = bool(await guardian_first_joins.awaiting_ids(
+                    db, guardian_first_joins.OWNER_RECORD, [full] if full else []))
+            else:
+                newest = await db[links.COLLECTION].find_one({"owner_record_id": owner_id}, {"_id": 0, "status": 1,
+                                                             "declined_at": 1}, sort=[("created_at", -1)])
+                if (newest or {}).get("status") == guardian_first_joins.INVITATION_DECLINED:
+                    declined_at = newest.get("declined_at")
         return {"owner_record_id": owner_id, "linked_user_id": uid,
                 "linked_name": (person or {}).get("full_name"), "linked_email": (person or {}).get("email"),
                 "linked_at": record.get("linked_at"), "linked_via_invitation_id": record.get("linked_via_invitation_id"),
-                "other_links": [u for u in links.linked_to(record) if u != uid], "invitation": waiting}
+                "other_links": [u for u in links.linked_to(record) if u != uid], "invitation": waiting,
+                **({"invitation_declined_at": declined_at} if declined_at else {})}
 
     @router.post("/owners/{owner_id}/invitations")
     async def invite_owner(owner_id: str, request: Request, user=Depends(get_current_user), _active=Depends(facility)):
@@ -135,34 +150,6 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
         """Condition 1: the only way a record is linked. Needs the invited, verified email; no plan."""
         _switched_on()
         done = await links.accept(db, raw_token=body.token, user=user)
-        invitation, record = done["invitation"], done["record"]
-        # The lead (9 Nov 21:58Z): a second pair of eyes at the barn, recorded on the link's audit row.
-        try:
-            second = await links.tell_management(db, record=record, invitation=invitation, user=user,
-                                                 now=links._now().isoformat())
-        except Exception:  # noqa: BLE001 - the link stands; the audit row says no one was told
-            import logging
-            logging.getLogger(__name__).exception("owner record link: telling management failed")
-            second = {"told": [], "no_second_reviewer": False, "failed": True}
-        told, meant = second.get("told", []), second.get("recipients", [])
-        reviewer = ("no second reviewer at the barn" if second.get("no_second_reviewer")
-                    else "telling management failed" if second.get("failed") or not told
-                    else "told some of the barn's other management" if len(told) < len(meant)
-                    else "told the barn's other management")
-        await audit.record(action="owner_record.linked", user=user, request=request, resource_type="owner_record",
-                           resource_id=record["id"], barn_id=record.get("barn_id"),
-                           metadata={"invitation_id": invitation["id"], "sent_by_user_id": invitation.get("sent_by_user_id"),
-                                     "membership": done["membership"],   # the lead: the barn membership, same row
-                                     "second_reviewer": reviewer, "told_user_ids": second.get("told", [])},
-                           _db=db)
-        try:
-            await links.renotify_waiting_requests(db, record)
-        except Exception:  # noqa: BLE001 - the link stands; a waiting request can still be retried by its requester
-            import logging
-            logging.getLogger(__name__).exception("owner record link: re-notifying waiting requests failed")
-        barn = await db.barns.find_one({"id": record.get("barn_id")}, {"_id": 0, "name": 1}) or {}
-        return {"owner_record_id": record["id"], "barn_id": record.get("barn_id"), "barn_name": barn.get("name"),
-                "linked": True, "joined_barn": bool(done["membership"].get("attached")),
-                "home_barn": bool(done["membership"].get("home_barn"))}
+        return await links.after_link(db, done, user, request=request)
 
     return router

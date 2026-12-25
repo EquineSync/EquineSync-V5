@@ -1,4 +1,4 @@
-// The lead, 14 Nov 2026: in the native shell the urgent change's "Open the other profile's care plan" link navigates
+// The lead, 14 Nov 2026: in the native shell the urgent change's "Open the Other Profile's Care Plan" link navigates
 // in-app (never a WebView's new tab), so the person must find the form as they left it when they come back. The
 // editor's draft is kept by useCareEditor (useRegisteredEditor -> useProtectedDraft: the form's registered fields are
 // written on every change and handed back through setForm when the editor opens again). The stand-in below does

@@ -42,7 +42,7 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
   const attempt = useRef({ key: "", id: "" });
   const live = useRef(true);
   useEffect(() => () => { live.current = false; }, []);
-  // "Report a problem" only for people who can open maintenance (riders cannot).
+  // "Report a Problem" only for people who can open maintenance (riders cannot).
   const maintenance = useMaintenanceCapabilities();
   const canReport = Boolean(maintenance?.enabled && maintenance?.can_report);
   const reads = useRef(0);  // only the newest reading is shown: an older one answering last can't undo it
@@ -169,7 +169,7 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
                 : <span className="text-equine-inkMuted">Lendable</span>}
               {item.may_edit && (
                 <button type="button" className="btn-secondary text-sm" disabled={busy}
-                  onClick={() => saveProfile(item, { loanable: !item.loanable })}>{item.loanable ? "Stop lending" : "Allow lending"}</button>
+                  onClick={() => saveProfile(item, { loanable: !item.loanable })}>{item.loanable ? "Stop Lending" : "Allow Lending"}</button>
               )}
               {item.may_edit && !ownerOnRecord && item.ownership === "barn" && members.length > 0 && !item.active_loan && (
                 <select className="input text-sm" value="" disabled={busy} aria-label={`Record owner of ${item.item_name}`}
@@ -182,7 +182,7 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
               {item.may_edit && !ownerOnRecord && item.ownership === "client" && !item.active_loan && (
                 <button type="button" className="btn-secondary text-sm" disabled={busy}
                   onClick={() => window.confirm("Release this item to the barn? Barn management will decide how it is lent.")
-                    && saveProfile(item, { ownership: "barn" })}>Release to barn</button>
+                    && saveProfile(item, { ownership: "barn" })}>Release to Barn</button>
               )}
               {item.may_edit && members.length > 0 && (
                 <select className="input text-sm" value="" disabled={busy} aria-label={`Add a custodian for ${item.item_name}`}
@@ -196,7 +196,7 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
                 <span key={c.id} className="text-equine-inkMuted">
                   · {c.name}{item.may_edit && (
                     <button type="button" className="ml-1 underline text-sm" disabled={busy} aria-label={`Remove custodian ${c.name}`}
-                      onClick={() => saveProfile(item, { custodian_user_ids: item.custodians.filter((x) => x.id !== c.id).map((x) => x.id) })}>remove</button>
+                      onClick={() => saveProfile(item, { custodian_user_ids: item.custodians.filter((x) => x.id !== c.id).map((x) => x.id) })}>Remove</button>
                   )}
                 </span>
               ))}
@@ -225,7 +225,7 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
           <label className="text-sm text-equine-inkMuted">Expected back (optional)
             <input type="datetime-local" className="input block" value={form.expected_return_at} onChange={(e) => setForm({ ...form, expected_return_at: e.target.value })} />
           </label>
-          <button type="submit" className="btn-primary">Record loan</button>
+          <button type="submit" className="btn-primary">Record Loan</button>
           <button type="button" className="btn-secondary" onClick={() => setLending(null)}>Cancel</button>
         </form>
       )}
@@ -244,18 +244,18 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
                   </StatusPill>
                 )}
                 {loan.may_record_return && (
-                  <button type="button" className="btn-secondary text-sm" onClick={() => setReturning(loan)}>Record return</button>
+                  <button type="button" className="btn-secondary text-sm" onClick={() => setReturning(loan)}>Record Return</button>
                 )}
                 {loan.may_correct && (
-                  <button type="button" className="btn-secondary text-sm" onClick={() => { setCorrecting(loan); setFix({ condition: "", notes: "", reason: "" }); }}>Correct return</button>
+                  <button type="button" className="btn-secondary text-sm" onClick={() => { setCorrecting(loan); setFix({ condition: "", notes: "", reason: "" }); }}>Correct Return</button>
                 )}
                 {loan.may_review && (
-                  <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => markReady(loan)}>Ready to lend</button>
+                  <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => markReady(loan)}>Ready to Lend</button>
                 )}
                 {loan.review?.outcome === "ready" && <span className="text-equine-inkMuted">· checked by {loan.review.by?.name}</span>}
                 {loan.review_needed && canReport && (
                   <Link className="underline text-sm" to={`/maintenance?kind=equipment_item&target=${encodeURIComponent(loan.item_id)}&label=${encodeURIComponent(loan.item_name || "")}`}>
-                    Report a problem
+                    Report a Problem
                   </Link>
                 )}
               </div>
@@ -283,7 +283,7 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
           <label className="text-sm text-equine-inkMuted">Notes
             <input className="input block" maxLength={1000} value={ret.notes} onChange={(e) => setRet({ ...ret, notes: e.target.value })} />
           </label>
-          <button type="submit" className="btn-primary">Record return</button>
+          <button type="submit" className="btn-primary">Record Return</button>
           <button type="button" className="btn-secondary" onClick={() => setReturning(null)}>Cancel</button>
         </form>
       )}
@@ -302,12 +302,12 @@ export default function TackLoansCard({ className = "mb-6", reloadKey }) {
           <label className="text-sm text-equine-inkMuted">Why
             <input className="input block" required maxLength={500} value={fix.reason} onChange={(e) => setFix({ ...fix, reason: e.target.value })} />
           </label>
-          <button type="submit" className="btn-primary">Record correction</button>
+          <button type="submit" className="btn-primary">Record Correction</button>
           <button type="button" className="btn-secondary" onClick={() => setCorrecting(null)}>Cancel</button>
         </form>
       )}
       {caps.can_run_overdue && (loans || []).some((l) => l.state === "out" && l.expected_return_at) && (
-        <button type="button" className="btn-secondary text-sm mt-3" onClick={runOverdue}>Send overdue notices now</button>
+        <button type="button" className="btn-secondary text-sm mt-3" onClick={runOverdue}>Send Overdue Notices Now</button>
       )}
       <div className="text-sm text-equine-inkMuted mt-3">
         A return does not change the item's condition or clear a repair hold. An item back in any condition but "as lent" is not lent again until it is checked. {Object.values(caps.unavailable || {}).join(" ")}

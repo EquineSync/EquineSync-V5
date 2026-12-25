@@ -220,7 +220,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
     const listed = holdable(row);
     return { ...draft, rider_id: listed.some((rider) => rider.id === draft.rider_id) ? draft.rider_id : listed[0]?.id || "" };
   };
-  // A hold or end on this row waiting on Send again may have landed and moved the version, so Change waits for it.
+  // A hold or end on this row waiting on Send Again may have landed and moved the version, so Change waits for it.
   const holdUnsure = (row) => Boolean(unsure[`hold:${row.id}`]) || (row.commitments || []).some((held) => unsure[`end-hold:${held.id}`]);
   const shownHold = (row) => (unsure[`hold:${row.id}`] && attempts.current[`hold:${row.id}`]) || holdDraft(row);
   const holdChoices = (row) => {
@@ -243,11 +243,11 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
   };
 
   if (locked || hidden) return null;
-  return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Lesson Openings" data-testid="lesson-openings-editor">
+  return <section className="bg-equine-surface border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Lesson Openings" data-testid="lesson-openings-editor">
     <h2 className="font-display text-2xl mb-2">Lesson Openings</h2>
     <p className="text-sm text-equine-inkMuted mb-4">{groupsEnabled ? "Publish private lesson times and manage group lesson dates." : "Weekly times families can ask for in Find a lesson time. Nothing is booked until you approve a request."}</p>
     {notice && <p role={notice.ok ? "status" : "alert"} className={notice.ok ? "mb-3 text-equine-ink" : "mb-3 text-equine-clay font-medium"}>{notice.text}</p>}
-    {failed ? <div role="alert">Lesson openings could not be loaded. <button className="underline" type="button" onClick={load}>Try again</button></div>
+    {failed ? <div role="alert">Lesson openings could not be loaded. <button className="underline" type="button" onClick={load}>Try Again</button></div>
       : !rows ? <p role="status">Loading lesson openings…</p>
         : rows.length === 0 ? <p>No openings are published.</p>
           : <ul className="space-y-3">
@@ -272,7 +272,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
                       onChange={(event) => { const value = event.target.value; setEnding((all) => ({ ...all, [held.id]: value })); }} /></label>
                   <button className="btn-secondary ml-2" type="button"
                     disabled={busy || Boolean(editing[row.id]) || (!unsure[`end-hold:${held.id}`] && !(ending[held.id] && ending[held.id] >= held.starts_on))}
-                    onClick={() => endHold(held)}>{unsure[`end-hold:${held.id}`] ? "Send again" : "End hold"}</button>
+                    onClick={() => endHold(held)}>{unsure[`end-hold:${held.id}`] ? "Send Again" : "End Hold"}</button>
                 </div>}
               </div>)}
               {(row.commitments || []).length > 0 && <p className="text-sm text-equine-inkMuted">While a rider holds it, its day, time and length can't change and it can't be archived. Times after a hold's last day open up again.</p>}
@@ -289,7 +289,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
               </fieldset>}
               {(holdable(row).length > 0 || unsure[`hold:${row.id}`]) && <button className="btn-secondary mt-2" type="button"
                 disabled={busy || Boolean(editing[row.id]) || (!unsure[`hold:${row.id}`] && !(holdDraft(row).rider_id && holdDraft(row).starts_on))}
-                onClick={() => hold(row)}>{unsure[`hold:${row.id}`] ? "Send again" : "Hold weekly"}</button>}
+                onClick={() => hold(row)}>{unsure[`hold:${row.id}`] ? "Send Again" : "Hold Weekly"}</button>}
               </>}
               <div className="mt-3">
                 <p className="text-sm text-equine-inkMuted">{row.group
@@ -302,7 +302,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
                 </ul>}
                 <label className="inline-block mt-1"><span className="sr-only">New day off</span>
                   <input type="date" value={daysOff[row.id] || ""} onChange={(event) => setDaysOff((all) => ({ ...all, [row.id]: event.target.value }))} /></label>
-                <button className="btn-secondary ml-2" type="button" disabled={busy || Boolean(editing[row.id]) || !daysOff[row.id] || (row.blackout_dates || []).includes(daysOff[row.id])} onClick={() => addDayOff(row)}>Add day off</button>
+                <button className="btn-secondary ml-2" type="button" disabled={busy || Boolean(editing[row.id]) || !daysOff[row.id] || (row.blackout_dates || []).includes(daysOff[row.id])} onClick={() => addDayOff(row)}>Add Day Off</button>
               </div>
               {editing[row.id] ? <form className="mt-4" aria-label={`Change opening ${row.id}`} onSubmit={(event) => { event.preventDefault(); save(row.id); }}>
                 {editing[row.id].base.version !== row.version && <p className="mb-2 text-equine-clay font-medium">This opening has changed since you opened it. Cancel and open it again.</p>}
@@ -311,14 +311,14 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
                 <button className="btn-primary mt-3" type="submit"
                   disabled={busy || (!unsure[`change:${row.id}`] && (!ready(editing[row.id].form)
                     || Object.keys(changes(editing[row.id].base, editing[row.id].form)).length === 0))}>
-                  {unsure[`change:${row.id}`] ? "Send again" : "Save Changes"}</button>
+                  {unsure[`change:${row.id}`] ? "Send Again" : "Save Changes"}</button>
                 <button className="btn-secondary mt-3 ml-2" type="button" disabled={busy} onClick={() => stopEditing(row.id)}>Cancel</button>
               </form>
                 : <div className="mt-3">
                   <button className="btn-secondary" type="button" disabled={busy || holdUnsure(row)} onClick={() => setEditing((all) => ({ ...all, [row.id]: { base: row, form: fromRow(row) } }))}>Change</button>
                   {archiving === row.id ? <span className="ml-2">Families will no longer see it, and its days off stop applying.
-                    <button className="btn-primary ml-2" type="button" disabled={busy} onClick={() => archive(row)}>Archive it</button>
-                    <button className="btn-secondary ml-2" type="button" onClick={() => setArchiving(null)}>Keep it</button></span>
+                    <button className="btn-primary ml-2" type="button" disabled={busy} onClick={() => archive(row)}>Archive It</button>
+                    <button className="btn-secondary ml-2" type="button" onClick={() => setArchiving(null)}>Keep It</button></span>
                     : <button className="btn-secondary ml-2" type="button" onClick={() => setArchiving(row.id)}>Archive</button>}
                 </div>}
             </li>)}
@@ -328,7 +328,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
       {trainers && trainers.length === 0 && <p className="text-sm text-equine-inkMuted mb-2">No trainers are listed for this barn yet.</p>}
       <OpeningFields form={form} riders={riders} trainers={trainers} chooseType={groupsEnabled} frozen={busy || Boolean(unsure[publishKey])}
         onChange={updatePublishForm} />
-      <button className="btn-primary mt-3" type="submit" disabled={busy || !publishable}>{unsure[publishKey] ? "Send again" : "Publish"}</button>
+      <button className="btn-primary mt-3" type="submit" disabled={busy || !publishable}>{unsure[publishKey] ? "Send Again" : "Publish"}</button>
     </form>}
   </section>;
 }

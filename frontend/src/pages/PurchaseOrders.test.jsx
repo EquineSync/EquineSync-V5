@@ -19,8 +19,8 @@ test("a purchaser approves an order, sees its total, and gets no way to change v
   const row = await screen.findByTestId("po-po1");
   expect(row).toHaveTextContent("120 USD");
   expect(screen.queryByText("New vendor")).not.toBeInTheDocument();
-  expect(screen.queryByText("Ask for approval")).not.toBeInTheDocument();
-  expect(screen.queryByText("Record delivery")).not.toBeInTheDocument();
+  expect(screen.queryByText("Ask for Approval")).not.toBeInTheDocument();
+  expect(screen.queryByText("Record Delivery")).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Approve" }));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/purchase-orders/po1/actions", expect.objectContaining({ action: "approve", version: 2 })));
 });

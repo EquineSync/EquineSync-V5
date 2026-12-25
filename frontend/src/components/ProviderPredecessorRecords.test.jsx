@@ -45,7 +45,7 @@ test("a failed read says so and can be tried again, whatever the failure", async
     const { unmount } = render(<ProviderPredecessorRecords horseId={HORSE} />);
     expect(await screen.findByTestId(`provider-predecessor-failed-${HORSE}`)).toHaveTextContent("could not be loaded");
     serve();
-    fireEvent.click(screen.getByText("Try again"));
+    fireEvent.click(screen.getByText("Try Again"));
     expect(await screen.findByTestId(`provider-predecessor-records-${HORSE}`)).toBeInTheDocument();
     expect(screen.queryByTestId(`provider-predecessor-failed-${HORSE}`)).toBeNull();
     unmount();

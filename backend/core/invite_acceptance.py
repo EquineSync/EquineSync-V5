@@ -53,6 +53,9 @@ logger = logging.getLogger(__name__)
 PENDING = "pending"
 ACCEPTING = "accepting"
 CLAIM_FIELD = "accept_claim"
+# Founder, 24 Dec 2026: a parent or guardian declined a minor's waiting accept (core.guardian_first_joins).
+DECLINED = "declined"
+DECLINED_WORDS = "This invitation didn't go ahead. The barn can send a new one."
 CLAIM_SECONDS = 300   # an acceptance takes well under a second; this only bounds a claim left by a stopped process
 REQUEST_SECONDS = 240   # accept is stopped before its claim could lapse, and then settles its own claim
 SETTLE_SECONDS = CLAIM_SECONDS - REQUEST_SECONDS   # that settle's own bound: request and settle fit inside the claim
@@ -104,6 +107,8 @@ def closed_answer(status: Optional[str]) -> HTTPException:
     """What the invitation page says about a link it can't open now: one an acceptance holds opens again shortly."""
     if status == ACCEPTING:
         return HTTPException(409, BEING_ACCEPTED_HERE)
+    if status == DECLINED:   # a parent or guardian declined it (core.guardian_first_joins): no who or why
+        return HTTPException(410, DECLINED_WORDS)
     return HTTPException(410, f"This invitation is {status}")
 
 
