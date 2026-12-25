@@ -186,6 +186,9 @@
   "white": 1,
   "name": 4
  },
+ "components/RemoveCreditsSheet.jsx": {
+  "name": 1
+ },
  "components/ReportFamilyDownloads.jsx": {
   "white": 1
  },
