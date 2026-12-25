@@ -321,7 +321,8 @@ def test_the_payer_asks_reads_the_answer_and_neither_they_nor_the_rider_sees_the
     ok(answer(c, own, body="Only for the rider."))
     assert (state(c, agreement), riders_page()) == ([("open", None)], [("answered", True)])
 
-    ok(answer(c, question, body="Yes, the full 45 minutes."))
+    sent = answer(c, question, body="Yes, the full 45 minutes.")
+    assert sent.status_code == 200, sent.text
     [theirs] = [row for row in answers(c) if row["lesson_question_answer"]["question_id"] == question]
     assert (theirs["to_user_id"], sorted(theirs["participant_user_ids"]), theirs.get("student_profile_id")) == (payer, pair, None)
     assert theirs["id"] in inbox(c, "sponsor", role) and theirs["id"] not in inbox(c, "rider")
@@ -394,6 +395,23 @@ def test_a_payer_who_stops_after_opening_the_page_can_no_longer_ask(c, change):
     before = stored(c)
     refused(ask(c, agreement, lesson))
     assert (questions(c), stored(c)) == ([], before)
+
+
+def test_a_payer_who_stops_while_their_question_is_being_sent_is_refused(c, monkeypatch):
+    """The send reads the use first and who may ask after it, so paying is asked again once the use was found."""
+    from core import lesson_questions
+    _, agreement = paid_by(c)
+    lesson = taught(c)
+    login(c, "next", "parent")  # before the send: a request can't be made from inside the app's own
+    real = lesson_questions._shown_use
+
+    async def then_another_takes_over(*args):
+        found = await real(*args)
+        takes_over(c, agreement)
+        return found
+    monkeypatch.setattr(lesson_questions, "_shown_use", then_another_takes_over)
+    response = ask(c, agreement, lesson)
+    assert (response.status_code, response.json().get("detail"), questions(c)) == (403, REFUSED, [])
 
 
 @pytest.mark.parametrize("change", [takes_over, ends], ids=["another_pays", "agreement_ended"])
