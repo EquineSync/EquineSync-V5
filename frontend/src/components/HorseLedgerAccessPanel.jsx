@@ -171,7 +171,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     emptyForm: EMPTY_EDITOR_FORM,
     // The panel keeps one copy for its share, end, extend and removal forms, so a recorded action clears only the form
     // it sent and the copy still holds what is typed in the others (FF-39-R001). FF-07-R009: any recorded action (a
-    // share, End access, an extension, the listing, a removal step) leaves no copy at all when nothing else is typed, so
+    // share, End Access, an extension, the listing, a removal step) leaves no copy at all when nothing else is typed, so
     // nothing refills a form and no kept copy can send it again (typedBesides).
     holdsInput: saved => grantTyped(saved.grant) || othersTyped(saved),
     retainOnSuccess: (result, action) => typedBesides(others.current, action, result),
@@ -181,7 +181,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       if (action === "extend") { setExtendFor(null); setExtendTo(""); setExtendReview(null); }
       if (action === "listing") setListingDraft("");
       if (action === "request_removal") { setRemoval(EMPTY_REMOVAL); setShowRemoval(false); }
-      // "Finish transfer of care" sends this for its own row, which may not be the row whose form is open.
+      // "Finish Transfer of Care" sends this for its own row, which may not be the row whose form is open.
       const open = others.current.approveFor;
       if (action === "approve_removal" && (result?.removal?.id || open) === open) { setApproveFor(null); setSuccessor(""); setImpact(null); setEndGrants([]); }
       return load();
@@ -217,7 +217,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   useEffect(() => { onCanShare?.(canShare && !readStale); }, [canShare, readStale, onCanShare]);
   useEffect(() => { if (startShare && canShare && !shareOpened) setShowForm(true); }, [startShare, canShare, shareOpened]);
   const shareAnchor = startShare ? "share-passport" : undefined;
-  // What a Share Passport link has to land on, and what it is: the share open, a refusal, a failed read (Try again
+  // What a Share Passport link has to land on, and what it is: the share open, a refusal, a failed read (Try Again
   // may still open the share), or the panel itself for someone who can't share. false: nothing yet.
   const shareTarget = !startShare ? false : (failed && showFailure && !data) ? "failed"
     : (forbidden && showUnavailable) ? "refused"
@@ -265,7 +265,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   // Founder, 8 Nov (item 2): the owner may undo an approved removal. Only that person's block lifts; the transfer of care stays.
   const canUndo = isOwner && peopleShown && data.removal_undo === true;
   // An undo cut short after its claim: the request says undone, the person is still listed, and no other removal of
-  // theirs keeps them there. Undoing again finishes it, as "finish transfer of care" does for an approval.
+  // theirs keeps them there. Undoing again finishes it, as "Finish Transfer of Care" does for an approval.
   const undoUnfinished = (row) => row.status === "undone" && (data.removed_custodian_user_ids || []).includes(row.target_user_id)
     && !removals.some((r) => r.id !== row.id && r.target_user_id === row.target_user_id && (r.status === "approved" || r.status === "approving"));
   const candidates = data.custodian_candidates;
@@ -858,7 +858,7 @@ export function MyLedgerAccessCard({ className = "", askForTime = false }) {
               <span className="text-equine-ink">{g.horse?.name || g.horse_id} · {g.category_label}</span>
               {g.held_note
                 ? <span className="text-equine-inkMuted" role="status" data-testid={`my-ledger-grant-held-${g.id}`}>{g.held_note}</span>
-                : <InAppLink to={`/horses/${encodeURIComponent(g.horse_id)}/ledger-view?grant_id=${encodeURIComponent(g.id)}`} className="text-equine-inkMuted underline">open ledger view</InAppLink>}
+                : <InAppLink to={`/horses/${encodeURIComponent(g.horse_id)}/ledger-view?grant_id=${encodeURIComponent(g.id)}`} className="text-equine-inkMuted underline">Open Ledger View</InAppLink>}
             </div>
             {offers[g.id] && <AskForTime grantId={g.id} offer={offers[g.id]} onChanged={loadOffers} />}
           </li>

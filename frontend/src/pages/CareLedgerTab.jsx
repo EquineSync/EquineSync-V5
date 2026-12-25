@@ -1614,8 +1614,8 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
                 {c.ai_care_review && <details className="basis-full text-sm" data-testid={`daily-check-ai-review-${c.id}`}>
                   <summary>Reviewed transcript and original care plan</summary>
                   <p>This item was individually confirmed. It did not complete a task or record medication administration. Later amendments do not replace this original review.</p>
-                  <p className="font-semibold mt-2">Original reported action</p><p>{c.ai_care_review.actual_snapshot?.notes}</p><p>Actual care time was not recorded or inferred from the transcript.</p>
-                  <p className="font-semibold mt-2">Plan at confirmation</p><CarePlanSnapshot plan={c.ai_care_review.planned_snapshot} />
+                  <p className="font-semibold mt-2">Original Reported Action</p><p>{c.ai_care_review.actual_snapshot?.notes}</p><p>Actual care time was not recorded or inferred from the transcript.</p>
+                  <p className="font-semibold mt-2">Plan at Confirmation</p><CarePlanSnapshot plan={c.ai_care_review.planned_snapshot} />
                 </details>}
               </div>
               {canAmend(c) ? (
@@ -2514,7 +2514,7 @@ function MessageCareRequester({ item, horseId, scope, onSent, onClose }) {
                    suggested: (data.suggested_recipient_ids || []).filter((id) => ids.includes(id)) });
         setSelected((now) => (now === null ? (data.suggested_recipient_ids || []).filter((id) => ids.includes(id)) : now.filter((id) => ids.includes(id))));
       } catch (e) {
-        // A refusal is the server's answer (a lessee's request, say: its messages are held), so it offers no Try again.
+        // A refusal is the server's answer (a lessee's request, say: its messages are held), so it offers no Try Again.
         if (current()) setDraft(refused(e) ? { state: "refused", text: serverText(e, "A message about this request can't be started here.") }
           : { state: "failed", text: "The message draft could not be loaded. Try again in a moment." });
       }
