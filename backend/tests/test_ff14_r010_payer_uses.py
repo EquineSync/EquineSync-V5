@@ -81,7 +81,7 @@ def state(c, agreement, role="sponsor"):
 
 def takes_over(c, agreement, name="next"):
     """Another adult accepts paying from today, by a later version of the same agreement."""
-    uid = login(c, name, "parent")
+    uid = c.headers.get(name) and f"{c.key}-{name}" or login(c, name, "parent")
     c.amend(agreement, "2026-03-04", payer_user_id=uid, accepted_by=uid, responded_by=uid)
     return uid
 
@@ -263,6 +263,7 @@ def test_a_payer_who_stops_during_the_read_gets_nothing(c, monkeypatch):
     from core import own_lessons
     _, agreement = paid_by(c)
     taught(c)
+    login(c, "next", "parent")  # before the read: a request can't be made from inside the app's own
     real = own_lessons._name_used_lessons
 
     async def then_another_takes_over(*args):
@@ -285,8 +286,9 @@ def test_with_counting_off_there_is_nothing_to_read_and_with_questions_off_no_as
 
 # ---------------- Ask Trainer ----------------
 
-def inbox(c, role):
-    return str(ok(c.call("GET", "/messages/inbox", role=role)))
+def inbox(c, name, role="parent"):
+    """The messages this person reads: a family's own inbox, or the barn's list for its management."""
+    return str(ok(c.call("GET", "/messages" if role == "barn_manager" else "/messages/inbox", role=name)))
 
 
 @pytest.mark.parametrize("role", ["parent", "barn_manager"])
@@ -322,8 +324,9 @@ def test_the_payer_asks_reads_the_answer_and_neither_they_nor_the_rider_sees_the
     ok(answer(c, question, body="Yes, the full 45 minutes."))
     [theirs] = [row for row in answers(c) if row["lesson_question_answer"]["question_id"] == question]
     assert (theirs["to_user_id"], sorted(theirs["participant_user_ids"]), theirs.get("student_profile_id")) == (payer, pair, None)
-    assert theirs["id"] in inbox(c, "sponsor") and theirs["id"] not in inbox(c, "rider")
-    assert own not in inbox(c, "sponsor")
+    assert theirs["id"] in inbox(c, "sponsor", role) and theirs["id"] not in inbox(c, "rider")
+    if role == "parent":  # management already reads every message of the barn, whoever pays
+        assert own not in inbox(c, "sponsor")
     assert state(c, agreement) == [("answered", True)]
 
 
@@ -435,8 +438,8 @@ def test_an_agreement_id_gives_no_ground_about_a_rider_it_does_not_cover(c):
         pays, None, None, None, None, None]
     before = stored(c)
     refused(ask(c, agreement, theirs))
-    refused(ask(c, second, theirs))
-    refused(ask(c, second, lesson))
+    refused(ask(c, second, theirs, request_id="ask-payer-0002"))
+    refused(ask(c, second, lesson, request_id="ask-payer-0003"))
     assert (questions(c), stored(c)) == ([], before)
     # Another barn's agreement is no ground here, whoever it names.
     c.db.trainer_billing_agreements.update_one({"id": agreement}, {"$set": {"barn_id": c.key + "-elsewhere"}})
