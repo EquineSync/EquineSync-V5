@@ -18,6 +18,7 @@ lifecycle's ``on_mongo``). Real MongoDB.
 """
 from __future__ import annotations
 
+import csv
 import logging
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -328,6 +329,17 @@ def test_only_the_staff_roles_on_a_privileged_session_read_them(client, barn, mo
         assert refused.headers.get(privileged_session.HEADER), refused.headers
     assert ANSWER not in refused.text and "Answer" not in refused.text
     assert barn.audit_log.count_documents({"action": "assistant.answer_reports.read"}) == 0
+
+
+def test_the_permission_matrix_names_exactly_the_roles_that_may_read_them():
+    short = {"super_admin": "SA", "platform_admin": "PA", "support_admin": "SUP", "billing_admin": "BA",
+             "read_only_auditor": "AUD"}
+    matrix = Path(__file__).resolve().parents[2] / "docs" / "admin_portal" / "APG-01_PERMISSION_MATRIX_D02_D05.csv"
+    with matrix.open(encoding="utf-8", newline="") as fh:
+        ours = [row for row in csv.DictReader(fh) if (row["method"], row["path"]) == ("GET", STAFF_URL)]
+    may_read = {short[role] for role in reports.STAFF_ROLES}
+    assert [(set(row["current_allowed"].split()), set(row["d02_target_allowed"].split())) for row in ours] \
+        == [(may_read, may_read)]
 
 
 def test_a_read_the_audit_store_does_not_confirm_shows_nothing(client, barn, model, monkeypatch):
