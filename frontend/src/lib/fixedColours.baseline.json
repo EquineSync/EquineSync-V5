@@ -146,10 +146,6 @@
  "components/LookOptions.jsx": {
   "white": 1
  },
- "components/ManagerPulse.jsx": {
-  "white": 1,
-  "name": 2
- },
  "components/MedicationOrderEntry.jsx": {
   "white": 2
  },
@@ -365,19 +361,7 @@
  "pages/AdminBillingDashboard.jsx": {
   "name": 1
  },
- "pages/AdvancedReports.jsx": {
-  "white": 5,
-  "name": 1
- },
- "pages/AiAutomation.jsx": {
-  "white": 20,
-  "name": 2
- },
  "pages/ArenaSchedule.jsx": {
-  "white": 1,
-  "name": 1
- },
- "pages/AuditLog.jsx": {
   "white": 1,
   "name": 1
  },
@@ -424,10 +408,6 @@
   "name": 1
  },
  "pages/FormsSignatures.jsx": {
-  "name": 1
- },
- "pages/HandoffReports.jsx": {
-  "white": 3,
   "name": 1
  },
  "pages/HealthDocuments.jsx": {
@@ -504,10 +484,6 @@
  "pages/PastureSchedule.jsx": {
   "name": 1
  },
- "pages/PerformanceAnalytics.jsx": {
-  "white": 2,
-  "name": 1
- },
  "pages/PressPage.jsx": {
   "white": 3,
   "name": 13
@@ -519,8 +495,7 @@
   "white": 1
  },
  "pages/Reports.jsx": {
-  "hex": 4,
-  "name": 9
+  "hex": 4
  },
  "pages/ReviewQueue.jsx": {
   "name": 2
