@@ -106,7 +106,7 @@ export default function ProviderPredecessorRecords({ horseId }) {
   if (failed && !data) {
     return (
       <div className="text-sm text-equine-clay" role="status" data-testid={`provider-predecessor-failed-${horseId}`}>
-        Earlier provider records could not be loaded. <button type="button" className="underline" onClick={() => load()}>Try again</button>
+        Earlier provider records could not be loaded. <button type="button" className="underline" onClick={() => load()}>Try Again</button>
       </div>
     );
   }
@@ -116,7 +116,7 @@ export default function ProviderPredecessorRecords({ horseId }) {
   if (!data) return <p className="text-sm text-equine-inkMuted" data-testid={`provider-predecessor-loading-${horseId}`}>Loading earlier records...</p>;
   return (
     <section data-testid={`provider-predecessor-records-${horseId}`} className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
-      <div className="label-eyebrow mb-1">Earlier provider records</div>
+      <div className="label-eyebrow mb-1">Earlier Provider Records</div>
       <div className="space-y-3">
         {data.handovers.map((handover, index) => <Handover key={index} handover={handover} index={index} />)}
       </div>

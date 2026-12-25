@@ -49,7 +49,7 @@ function DirectorySearch() {
   const loaded = useRef(false);          // the page shows only after the search has answered once
   const reviewsLoaded = useRef(false);   // the review parts show only after the author's list has answered once
   const latest = useRef(0);              // only the newest search may fill the list
-  const tried = useRef({ wanted: NO_FILTERS, after: null });   // what "Try again" asks for: the search that failed
+  const tried = useRef({ wanted: NO_FILTERS, after: null });   // what "Try Again" asks for: the search that failed
   const reviewBusy = useRef(false);
   const { capture, requestConfig } = useOperationalContext(() => {
     setAnswer(null); setAvailable(false); loaded.current = false; reviewsLoaded.current = false; setReviewsOn(false);
@@ -82,7 +82,7 @@ function DirectorySearch() {
       if (!current() || ticket !== latest.current) return;
       if (!loaded.current) return;   // a failed first search says nothing about the switch
       if (switchedOff(error)) { loaded.current = false; setAvailable(false); return; }
-      // A refusal of these filters: "Try again" would only repeat them, so it goes, and the server's words show.
+      // A refusal of these filters: "Try Again" would only repeat them, so it goes, and the server's words show.
       if (error?.response?.status === 422) { setFailed(false); setNotice(refusal(error, "Check the filters and search again.")); return; }
       setNotice(null);   // an earlier refusal's words do not belong beside a search that failed
       setFailed(true);
@@ -143,8 +143,8 @@ function DirectorySearch() {
   return (
     <div data-testid="provider-directory-page">
       <PageHeader
-        eyebrow="Provider directory"
-        title="Find a provider"
+        eyebrow="Provider Directory"
+        title="Find a Provider"
         subtitle="Vets, farriers and other providers who chose to list themselves. Each listing shows only what the provider made public, after a platform reviewer published it."
       />
 
@@ -173,7 +173,7 @@ function DirectorySearch() {
       <p className={`${SMALL} mb-4`} data-testid="directory-ordering">{ordering}</p>
       {failed && (
         <p className="text-sm text-equine-clay mb-4" data-testid="directory-failed">
-          The directory could not be searched. <button type="button" className="underline" onClick={() => search(tried.current.wanted, tried.current.after)}>Try again</button>
+          The directory could not be searched. <button type="button" className="underline" onClick={() => search(tried.current.wanted, tried.current.after)}>Try Again</button>
         </p>
       )}
 
@@ -216,7 +216,7 @@ function DirectorySearch() {
                 {reviewsOn && reviewing !== item.listing_id && (
                   <button type="button" className="text-sm underline text-equine-inkMuted mt-3" disabled={reviewWorking}
                     onClick={() => openReview(item.listing_id)} data-testid={`directory-review-open-${item.listing_id}`}>
-                    Leave a review
+                    Leave a Review
                   </button>
                 )}
                 {reviewsOn && reviewing === item.listing_id && (
@@ -239,7 +239,7 @@ function DirectorySearch() {
                     {reviewNotice && <p className="text-sm text-equine-clay" role="status" data-testid="directory-review-notice">{reviewNotice}</p>}
                     <div className="flex gap-3 items-center">
                       <button type="submit" className="btn-primary" disabled={!review.rating || reviewWorking} data-testid={`directory-review-send-${item.listing_id}`}>
-                        {reviewWorking ? "Saving..." : "Save review"}
+                        {reviewWorking ? "Saving..." : "Save Review"}
                       </button>
                       <button type="button" className="text-sm underline text-equine-inkMuted" disabled={reviewWorking} onClick={() => setReviewing(null)}>Cancel</button>
                     </div>
@@ -252,20 +252,20 @@ function DirectorySearch() {
       )}
       {answer.next && (
         <button type="button" className="btn-secondary mb-8" disabled={more} onClick={() => search(applied, answer.next)} data-testid="directory-more">
-          {more ? "Loading..." : "Show more"}
+          {more ? "Loading..." : "Show More"}
         </button>
       )}
       {!answer.next && items.length > 0 && <p className={`${SMALL} mb-8`} data-testid="directory-end">That is every listing that matches.</p>}
 
       {reviewsOn && (
         <Card hover={false} className="mb-10" data-testid="directory-my-reviews">
-          <h2 className="font-display text-2xl text-equine-ink">Your reviews</h2>
+          <h2 className="font-display text-2xl text-equine-ink">Your Reviews</h2>
           <p className={`${SMALL} mt-1 mb-4`}>
             Reviews are not published, and no ratings or averages are shown in search. Each review you leave is held.
           </p>
           {mineFailed && (
             <p className="text-sm text-equine-clay mb-3" data-testid="directory-my-reviews-failed">
-              Your reviews could not be loaded. <button type="button" className="underline" onClick={loadMine}>Try again</button>
+              Your reviews could not be loaded. <button type="button" className="underline" onClick={loadMine}>Try Again</button>
             </p>
           )}
           {mine && mine.length === 0 && <p className={SMALL} data-testid="directory-my-reviews-empty">You have not left a review.</p>}

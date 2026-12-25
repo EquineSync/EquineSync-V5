@@ -251,7 +251,7 @@ test("FF-28-R011: a corrected message names the correction in text and keeps eve
  thread = dto(); thread.messages[0].correction = { version: 3, corrected_at: "2026-10-19T01:00:00Z", versions };
  mount(); await screen.findByText("Authorized private content");
  const lineage = screen.getByTestId("participant-lineage-root"); expect(lineage).toHaveTextContent("version 3"); expect(screen.queryByText("First wording")).toBeNull();
- fireEvent.click(screen.getByRole("button", { name: "Show earlier versions" }));
+ fireEvent.click(screen.getByRole("button", { name: "Show Earlier Versions" }));
  expect(screen.getByText("First wording")).toBeVisible(); expect(screen.getByText("Second wording")).toBeVisible(); expect(lineage).toHaveTextContent(/Version 2 · .* · Typo/);
  expect(api.post).not.toHaveBeenCalled();
 });
