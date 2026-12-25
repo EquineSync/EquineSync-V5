@@ -243,7 +243,7 @@ test("a Gmail connection that needs reconnecting is said so, offers the sign-in 
     expect(note).toHaveTextContent("Gmail (office@gmail.example) needs reconnecting before it can be searched");
     expect(note).not.toHaveTextContent("Gmail is connected");
     expect(within(note).queryByRole("button", { name: "Connect Gmail" })).not.toBeInTheDocument();
-    fireEvent.click(within(note).getByRole("button", { name: "Connect Gmail again" }));
+    fireEvent.click(within(note).getByRole("button", { name: "Connect Gmail Again" }));
     await waitFor(() => expect(assign).toHaveBeenCalledWith("https://accounts.google.com/o/oauth2/v2/auth?x=2"));
     expect(window.sessionStorage.getItem("equinesync.inbox_gmail.return")).toBe("migration");
     await openWorkflow();
@@ -350,8 +350,8 @@ const RECONNECT = refused(409, "inbox_reconnect_required", "This Gmail connectio
 const GONE = refused(404, "inbox_not_connected", "Gmail is not connected.");
 
 test.each([
-  ["a search", "search", RECONNECT, "needs reconnecting before it can be searched", "Connect Gmail again"],
-  ["an import", "import", RECONNECT, "needs reconnecting before it can be searched", "Connect Gmail again"],
+  ["a search", "search", RECONNECT, "needs reconnecting before it can be searched", "Connect Gmail Again"],
+  ["an import", "import", RECONNECT, "needs reconnecting before it can be searched", "Connect Gmail Again"],
   ["a search after Gmail was disconnected elsewhere", "search", GONE, "Inbox search needs your own permission", "Connect Gmail"],
   ["an import after Gmail was disconnected elsewhere", "import", GONE, "Inbox search needs your own permission", "Connect Gmail"],
 ])("when the connection is refused on %s, the guide offers the sign-in, takes the search away and says why, without reading again", async (_when, step, refusal, says, offers) => {
@@ -482,7 +482,9 @@ test("an email's own text can be chosen, and a message with nothing to use says 
   expect(await picker.findByText("No attachment or plain text to use.")).toBeInTheDocument();
   expect(posts("/inbox/gmail/search")[0][1]).toEqual({ senders: ["vet@clinic.example"], after: null, before: null, has_attachment: false, subject_contains: null });
   expect(picker.getByRole("status")).toHaveTextContent("2 messages found; at most 25 are shown. Nothing is imported until you choose.");
-  fireEvent.click(picker.getByRole("button", { name: "Use email text (Feeding notes) for Feed board" }));
+  const useText = picker.getByRole("button", { name: "Use email text (Feeding notes) for Feed board" });
+  expect(useText).toHaveTextContent(/^Use Email Text$/);
+  fireEvent.click(useText);
   expect(await screen.findByText(/Email text: confirmed\./)).toHaveTextContent("Chosen from your Gmail");
   expect(posts("/inbox/gmail/import")).toEqual([["/inbox/gmail/import", { request_id: "imp-m2-body", message_id: "m2", part_id: "", source_type: "care_evidence" }]]);
 });
@@ -498,7 +500,7 @@ test("closing the search by hand puts focus back on the button that opened it, a
   expect(picker.getByLabelText("Senders for Feed board")).toHaveFocus();
   fireEvent.click(picker.getByRole("button", { name: "Search Gmail" }));
   expect(await picker.findByRole("status")).toHaveTextContent("No messages matched. Nothing was imported.");
-  fireEvent.click(picker.getByRole("button", { name: "Close Gmail search for Feed board" }));
+  fireEvent.click(picker.getByRole("button", { name: "Close Gmail Search for Feed board" }));
   expect(screen.getByRole("button", { name: "Search Gmail for Feed board" })).toHaveFocus();
 });
 

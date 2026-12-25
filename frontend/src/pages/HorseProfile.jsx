@@ -7,6 +7,7 @@ import { TrainerTackCard } from "../components/TackRecommendationsCard";
 import { StaffSuppliesCard } from "../components/RecurringSuppliesCard";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { ArrivalEntryLink } from "./HorseStays";
+import { offersProfileEdit } from "./HorseProfileEdit";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useLocation, useParams, useSearchParams, Link } from "react-router-dom";
 import useHashLanding from "../hooks/useHashLanding";
@@ -204,6 +205,11 @@ function HorseProfileBody({id,user}) {
               {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">Behavior: {String(f).replace(/_/g, " ")}</StatusPill>)}
             </div>
             <div className="mt-3"><ArrivalEntryLink horseId={horse.id || id} /></div>
+            {/* FF-06-R010 (a): the profile details are edited on their own page, offered by the server's own answer. */}
+            {offersProfileEdit(user, horse) && <div className="mt-2">
+              <Link to={`/horses/${encodeURIComponent(horse.id || id)}/edit`} data-testid="horse-profile-edit-link"
+                className="text-equine-deepIce underline underline-offset-4 text-sm">Edit Profile</Link>
+            </div>}
           </div>
         </Card>
 

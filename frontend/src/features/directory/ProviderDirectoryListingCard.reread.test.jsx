@@ -1,8 +1,8 @@
 // FF-27-R001: after a 409 the provider's listing is read again, and that read's own answer decides what the notice
 // says. Only a read that put the listing in place is called "read again". A read that failed says the listing could
-// not be read again, beside the card's own "could not be loaded" line and its Try again, until a later read has it.
+// not be read again, beside the card's own "could not be loaded" line and its Try Again, until a later read has it.
 // Refusal texts are the server's own (core/provider_directory.py).
-// The card sends one request at a time, and Try again's read takes that turn like a save or a send does.
+// The card sends one request at a time, and Try Again's read takes that turn like a save or a send does.
 import React from "react";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import ProviderDirectoryListingCard from "./ProviderDirectoryListingCard";
@@ -14,7 +14,7 @@ const mockConfig = {};
 // The context is mocked, as in this folder's other test files: mockCurrent = false makes a late answer find the
 // sign-in changed while the card is still on screen. In the app the card is emptied in that same commit; the tests
 // that use it pin that a late answer changes nothing it finds: no notice, and the listing as it was shown. The two
-// under "Try again and the writes take turns" also pin that it does not hand the card's turn back.
+// under "Try Again and the writes take turns" also pin that it does not hand the card's turn back.
 let mockCurrent = true;
 const mockCapture = () => () => mockCurrent;
 const mockContext = { capture: mockCapture, requestConfig: mockConfig };
@@ -68,7 +68,7 @@ describe("a save refused with 409", () => {
     expect(wholeText(notice)).toBe(NOT_READ);
     expect(notice).not.toHaveTextContent("was read again");
     expect(reads()).toBe(2);
-    expect(screen.getByTestId("provider-directory-listing-failed")).toHaveTextContent("Your listing could not be loaded. Try again");
+    expect(screen.getByTestId("provider-directory-listing-failed")).toHaveTextContent("Your listing could not be loaded. Try Again");
     expect(screen.getByLabelText("Phone")).toHaveValue("555-0199");   // the typing is kept
   });
 
@@ -96,11 +96,11 @@ describe("a save refused with 409", () => {
     expect(document.body).not.toHaveTextContent("read again");
   });
 
-  test("after a failed re-read, Try again that reads the listing makes the notice say it was read again", async () => {
+  test("after a failed re-read, Try Again that reads the listing makes the notice say it was read again", async () => {
     laterReads = [() => Promise.reject(new Error("Network Error")), () => Promise.resolve(SENT)];
     await refusedSave();
     expect(await screen.findByTestId("provider-directory-notice")).toHaveTextContent(NOT_READ);
-    fireEvent.click(screen.getByText("Try again"));
+    fireEvent.click(screen.getByText("Try Again"));
     await waitFor(() => expect(screen.queryByTestId("provider-directory-listing-failed")).toBeNull());
     const notice = screen.getByTestId("provider-directory-notice");
     expect(notice).toHaveTextContent(READ);
@@ -108,19 +108,19 @@ describe("a save refused with 409", () => {
     expect(reads()).toBe(3);
   });
 
-  test("after a failed re-read, Try again that fails too leaves the notice and the banner, and a further Try again is sent", async () => {
+  test("after a failed re-read, Try Again that fails too leaves the notice and the banner, and a further Try Again is sent", async () => {
     laterReads = [() => Promise.reject(new Error("Network Error")), () => Promise.reject({ response: { status: 500, data: "Internal Server Error" } }),
       () => Promise.resolve(SENT)];
     await refusedSave();
     expect(await screen.findByTestId("provider-directory-notice")).toHaveTextContent(NOT_READ);
-    fireEvent.click(screen.getByText("Try again"));
+    fireEvent.click(screen.getByText("Try Again"));
     await waitFor(() => expect(reads()).toBe(3));
     await settle();
     expect(screen.getByTestId("provider-directory-notice")).toHaveTextContent(NOT_READ);
     expect(screen.getByTestId("provider-directory-listing-failed")).toBeInTheDocument();
-    // Its turn was handed back: the next Try again goes out, and this one brings the listing.
-    expect(screen.getByText("Try again")).toBeEnabled();
-    fireEvent.click(screen.getByText("Try again"));
+    // Its turn was handed back: the next Try Again goes out, and this one brings the listing.
+    expect(screen.getByText("Try Again")).toBeEnabled();
+    fireEvent.click(screen.getByText("Try Again"));
     await waitFor(() => expect(reads()).toBe(4));
     await waitFor(() => expect(screen.queryByTestId("provider-directory-listing-failed")).toBeNull());
     expect(screen.getByTestId("provider-directory-notice")).toHaveTextContent(READ);
@@ -156,9 +156,9 @@ test("a send refused because the draft was already sent from another tab says re
   expect(reads()).toBe(2);
 });
 
-// One request at a time: Try again takes the same turn a save or a send takes. So no two of the listing's reads are
+// One request at a time: Try Again takes the same turn a save or a send takes. So no two of the listing's reads are
 // out together, and no answer can arrive after a later one's.
-describe("Try again and the writes take turns", () => {
+describe("Try Again and the writes take turns", () => {
   // The draft as the server answers it after a save of this phone number (the PUT answers the draft row).
   const savedWith = (phone, at = "2026-12-01T10:05:00+00:00") => (
     { ...draft, fields: { ...draft.fields, phone: { value: phone, public: false } }, updated_at: at });
@@ -173,10 +173,10 @@ describe("Try again and the writes take turns", () => {
     held.answer = () => new Promise((resolve, reject) => { held.resolve = resolve; held.reject = reject; });
     return held;
   };
-  const tryAgain = () => screen.getByText("Try again");
+  const tryAgain = () => screen.getByText("Try Again");
   const save = () => screen.getByTestId("provider-directory-save");
   const send = () => screen.getByTestId("provider-directory-submit");
-  // A good save whose reload fails (read 2): the card shows Try again, with the saved phone number in the form.
+  // A good save whose reload fails (read 2): the card shows Try Again, with the saved phone number in the form.
   const afterSave = async (...later) => {
     laterReads = [() => Promise.reject({ response: { status: 500, data: "Internal Server Error" } }), ...later];
     api.put.mockResolvedValueOnce({ data: savedDraft });
@@ -188,7 +188,7 @@ describe("Try again and the writes take turns", () => {
     await waitFor(() => expect(save()).toBeEnabled());
   };
   // A send the server refuses because the draft was already sent from another tab, whose re-read fails (read 2): the
-  // card shows Try again and still shows the draft, so Send for review can be tapped again.
+  // card shows Try Again and still shows the draft, so Send for Review can be tapped again.
   const afterSend = async (...later) => {
     laterReads = [() => Promise.reject(new Error("Network Error")), ...later];
     api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: SEND_409 } } });
@@ -199,7 +199,7 @@ describe("Try again and the writes take turns", () => {
     await waitFor(() => expect(send()).toBeEnabled());
   };
 
-  test("two taps on Try again send one read", async () => {
+  test("two taps on Try Again send one read", async () => {
     const read = heldAnswer();
     await afterSave(read.answer);
     const again = tryAgain();
@@ -213,7 +213,7 @@ describe("Try again and the writes take turns", () => {
     await waitFor(() => expect(screen.queryByTestId("provider-directory-listing-failed")).toBeNull());
   });
 
-  test("a save while Try again's read is out sends nothing; the typing stays, and the save goes out once the read has answered", async () => {
+  test("a save while Try Again's read is out sends nothing; the typing stays, and the save goes out once the read has answered", async () => {
     const read = heldAnswer();
     const resaved = savedWith("555-0133", "2026-12-01T10:06:00+00:00");
     await afterSave(read.answer, () => Promise.resolve(listed(resaved)));
@@ -236,7 +236,7 @@ describe("Try again and the writes take turns", () => {
     await waitFor(() => expect(reads()).toBe(4));
   });
 
-  test("a send while Try again's read is out sends nothing", async () => {
+  test("a send while Try Again's read is out sends nothing", async () => {
     const read = heldAnswer();
     await afterSend(read.answer);
     const again = tryAgain();
@@ -253,7 +253,7 @@ describe("Try again and the writes take turns", () => {
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 
-  test("Try again while a save is in flight sends no read; the save's own reload is the next one", async () => {
+  test("Try Again while a save is in flight sends no read; the save's own reload is the next one", async () => {
     const write = heldAnswer();
     const resaved = savedWith("555-0122", "2026-12-01T10:06:00+00:00");
     await afterSave(() => Promise.resolve(listed(resaved)));
@@ -271,7 +271,7 @@ describe("Try again and the writes take turns", () => {
     await waitFor(() => expect(screen.queryByTestId("provider-directory-listing-failed")).toBeNull());
   });
 
-  test("Try again while a send is in flight sends no read; the refused send's re-read is the next one", async () => {
+  test("Try Again while a send is in flight sends no read; the refused send's re-read is the next one", async () => {
     const write = heldAnswer();
     await afterSend(() => Promise.resolve(SENT));
     api.post.mockImplementationOnce(write.answer);
@@ -288,7 +288,7 @@ describe("Try again and the writes take turns", () => {
     expect(screen.getByTestId("provider-directory-notice")).toHaveTextContent(`${SEND_409} Your listing was read again; this is where it stands now.`);
   });
 
-  test("a refused save's re-read keeps the turn until it answers, so Try again cannot be sent beside it", async () => {
+  test("a refused save's re-read keeps the turn until it answers, so Try Again cannot be sent beside it", async () => {
     const reread = heldAnswer();
     await afterSave(reread.answer, () => Promise.resolve(SAVED_SENT));
     await refusedSave();
@@ -311,7 +311,7 @@ describe("Try again and the writes take turns", () => {
   test.each([
     ["brings the listing", (read) => read.resolve(SAVED_SENT)],
     ["fails", (read) => read.reject(new Error("Network Error"))],
-  ])("Try again's read that %s after the sign-in changed changes nothing it finds, and does not hand its turn back", async (_, answer) => {
+  ])("Try Again's read that %s after the sign-in changed changes nothing it finds, and does not hand its turn back", async (_, answer) => {
     const read = heldAnswer();
     await afterSave(read.answer);
     fireEvent.click(tryAgain());

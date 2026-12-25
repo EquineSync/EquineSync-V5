@@ -25,7 +25,7 @@ beforeEach(() => {
   api.get.mockResolvedValue({ data: [] });
 });
 afterEach(() => { delete HTMLElement.prototype.scrollIntoView; });
-test("Open draft reloads the authorized list, expands exact group/details and focuses once without Send", async () => {
+test("Open Draft reloads the authorized list, expands exact group/details and focuses once without Send", async () => {
   render(<MemoryRouter><Billing /></MemoryRouter>); await screen.findByText("No invoices yet.");
   api.get.mockResolvedValueOnce({ data: [draft] }); fireEvent.click(screen.getByText("Open prepared INV0042"));
   const row = await screen.findByTestId("invoice-row-created-draft");
@@ -42,7 +42,7 @@ test("a draft absent from the authorized list is not guessed or opened", async (
   await screen.findByRole("alert"); expect(screen.queryByTestId("invoice-row-created-draft")).not.toBeInTheDocument();
   expect(scroll).not.toHaveBeenCalled(); expect(api.post).not.toHaveBeenCalled();
 });
-test("Open draft uses the current horse grouping without changing manual grouping preference", async () => {
+test("Open Draft uses the current horse grouping without changing manual grouping preference", async () => {
   render(<MemoryRouter><Billing /></MemoryRouter>); await screen.findByText("No invoices yet.");
   fireEvent.click(screen.getByTestId("group-by-horse"));
   api.get.mockResolvedValueOnce({ data: [{ ...draft, horse_id: "horse", horse_name: "Juniper" }] });
@@ -52,7 +52,7 @@ test("Open draft uses the current horse grouping without changing manual groupin
   expect(screen.getByTestId("invoice-group-toggle-horse")).toHaveAttribute("aria-expanded", "true"); expect(api.post).not.toHaveBeenCalled();
 });
 
-test("a successful authorized Open draft refresh clears a prior payment-summary load error", async () => {
+test("a successful authorized Open Draft refresh clears a prior payment-summary load error", async () => {
   let invoiceReads = 0;
   api.get.mockImplementation(async (path) => {
     if (path === "/invoices") {
