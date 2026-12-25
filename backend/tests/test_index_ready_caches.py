@@ -7,8 +7,8 @@ An id outlives nothing: once a test's database handle is collected, Python may h
 have conflicted. No cache can see a database dropped under it either, so conftest forgets every cache around each test,
 and a test that drops a database and goes on using it forgets them itself (``core.index_ready.forget_all``).
 
-Real MongoDB. A conflict is checked where it is made: the claim index refuses the second row (DuplicateKeyError), which
-the routes answer with 409.
+Real MongoDB. A conflict is checked where it is made: a second row with the same claim, or for the same dose, is refused
+(DuplicateKeyError).
 """
 import asyncio
 import uuid
@@ -60,8 +60,8 @@ async def _refuses_a_second_dose(db, occurrence: str) -> None:
 
 
 def test_a_database_that_takes_an_old_ones_id_still_builds_both_care_indexes(mongo_url, _require_mongo, monkeypatch):
-    """Two databases, one id: Python may give a collected object's id to a later one, as it did in a gate run when a
-    test's fresh database was counted as indexed. Reuse isn't guaranteed, so the id is pinned here to stand in for it."""
+    """Two databases, one id: Python may give a collected object's id to a later one, and with id(db) keys a fresh
+    database was then counted as indexed. Reuse isn't guaranteed, so the id is pinned here to stand in for it."""
     monkeypatch.setattr(outcomes, "id", lambda _obj: 1, raising=False)
 
     async def scenario(client, name):
@@ -74,10 +74,13 @@ def test_a_database_that_takes_an_old_ones_id_still_builds_both_care_indexes(mon
     _run(mongo_url, scenario)
 
 
-def test_after_a_drop_the_same_handle_and_a_fresh_one_each_build_both_again(mongo_url, _require_mongo):
+def test_after_a_drop_the_same_handle_and_another_clients_each_build_both_again(mongo_url, _require_mongo):
     """A database dropped under the cache loses its indexes while the cache still holds it. Once the built indexes are
-    forgotten, as conftest does around every test, the handle that built them and a fresh handle to the same name each
-    build them again, and each refuses a second claim and a second dose. So both Care sets must be in the registry."""
+    forgotten, as conftest does around every test, the handle that built them and a handle to the same name from another
+    client each build them again, and each refuses a second claim and a second dose. So both Care sets must be in the
+    registry. The other client's handle is equal to the first, so without the forgetting it would find them built."""
+    from motor.motor_asyncio import AsyncIOMotorClient
+
     from core import index_ready
 
     async def scenario(client, name):
@@ -91,10 +94,15 @@ def test_after_a_drop_the_same_handle_and_a_fresh_one_each_build_both_again(mong
 
         await client.drop_database(name)
         index_ready.forget_all()
-        fresh = client[name]
-        await _build_both(fresh)
-        await _refuses_a_second_claim(fresh, "task-fresh-handle")
-        await _refuses_a_second_dose(fresh, "order-fresh:2026-12-24T08:00")
+        other = AsyncIOMotorClient(mongo_url, serverSelectionTimeoutMS=5000, **mongo_client_kwargs(mongo_url))
+        try:
+            theirs = other[name]
+            assert theirs == same and hash(theirs) == hash(same)   # one entry in a set, whichever client made it
+            await _build_both(theirs)
+            await _refuses_a_second_claim(theirs, "task-other-client")
+            await _refuses_a_second_dose(theirs, "order-other:2026-12-24T08:00")
+        finally:
+            other.close()
     _run(mongo_url, scenario)
 
 
