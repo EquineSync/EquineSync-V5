@@ -125,6 +125,8 @@ def excluding_guardians(guardian_ids):
 # excluded guardian, each still counts as a guardian the row reached: a 13 to 17 reader keeps their own row and an
 # under-13's row is not held. They just get no copy. Set with told_already.
 _TOLD_GUARDIANS: contextvars.ContextVar = contextvars.ContextVar("in_app_notices_told_guardians", default=frozenset())
+# Marks such a guardian's entry in _decide's copies: counted like a copy, never written (_write_copies, _written).
+_TOLD = "told_already"
 
 
 @contextlib.contextmanager
@@ -135,6 +137,11 @@ def told_already(guardian_ids):
         yield
     finally:
         _TOLD_GUARDIANS.reset(token)
+
+
+def _written(copies: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The copies that are rows to write: all of them, but for a guardian already told."""
+    return [c for c in copies if not c.get(_TOLD)]
 
 
 def _in_effect() -> bool:
@@ -161,35 +168,36 @@ def _base(doc: Mapping[str, Any], filter: Optional[Mapping[str, Any]] = None) ->
     return ""
 
 
-async def _note(db, doc: Mapping[str, Any], keep: bool, copies: List[Dict[str, Any]], told: int = 0) -> None:
+async def _note(db, doc: Mapping[str, Any], keep: bool, copies: List[Dict[str, Any]]) -> None:
     """One ids-free audit row for a row C47 changed (fail-open, like every audit write)."""
     from core import audit  # call time: harnesses stub core modules
-    if keep and not copies and not told:     # changed yet kept alone: only the C77 account or billing notice
+    written = _written(copies)
+    told = len(copies) - len(written)
+    if keep and not copies:     # changed yet kept alone: only the C77 account or billing notice
         outcome = "account_notice_unknown_age"
+    elif keep and not written:  # kept, and every guardian it reached already knew
+        outcome = "guardian_already_told"
     else:
-        outcome = ("held_no_guardian" if not keep and not copies and not told
-                   else ("guardian_only" if not keep else "guardian_copied"))
+        outcome = "held_no_guardian" if not keep and not copies else ("guardian_only" if not keep else "guardian_copied")
     if outcome == "held_no_guardian":
         logger.info("in-app notice held: no guardian may receive it (event_type=%s)", doc.get("event_type"))
-    metadata = {"event_type": doc.get("event_type"), "outcome": outcome, "guardian_copies": len(copies)}
-    if told:
-        metadata["guardians_already_told"] = told
     await audit.record(action="minor_communication.in_app_notice_routed", user=None, request=None,
                        barn_id=doc.get("barn_id"), resource_type="notification", resource_id=None,
-                       metadata=metadata, _db=db)
+                       metadata={"event_type": doc.get("event_type"), "outcome": outcome, "guardian_copies": len(written),
+                                 **({"guardians_already_told": told} if told else {})},
+                       _db=db)
 
 
-async def _decide(db, doc: Mapping[str, Any], base: str) -> Tuple[bool, bool, List[Dict[str, Any]], int]:
-    """(the rules changed this row, keep it for its own reader, guardian copies to write, how many guardians were
-    counted as already told and get no copy)."""
+async def _decide(db, doc: Mapping[str, Any], base: str) -> Tuple[bool, bool, List[Dict[str, Any]]]:
+    """(the rules changed this row, keep it for its own reader, guardian copies to write)."""
     uid = str(doc.get("user_id") or "").strip()
     if not uid:
-        return False, True, [], 0
+        return False, True, []
     from core import minor_communication
     from core.minor_communication import RULE_GUARDIAN_COPY, resolve_minor_recipients
     resolved = await resolve_minor_recipients(db, barn_id=str(doc.get("barn_id") or "primary"), user_ids=[uid])
     if not resolved:
-        return False, True, [], 0
+        return False, True, []
     item = resolved[0]
     from core.care_item_instructions import guardian_stands_for_minor
     excluded = _EXCLUDED_GUARDIANS.get()
@@ -199,14 +207,12 @@ async def _decide(db, doc: Mapping[str, Any], base: str) -> Tuple[bool, bool, Li
     if not guardians:
         if (str(item.get("minor_status") or "") == "unknown" and doc.get("category") in ACCOUNT_AND_BILLING_CATEGORIES
                 and await minor_communication.no_age_on_file(db, user_id=uid)):
-            return True, True, [], 0     # founder C77: the account holder's own account or billing notice
-        return True, False, [], 0
+            return True, True, []        # founder C77: the account holder's own account or billing notice
+        return True, False, []
     told = _TOLD_GUARDIANS.get()
-    told_count = sum(1 for gid in guardians if gid in told)
-    guardians = [gid for gid in guardians if gid not in told]   # counted in ``keep`` above; no copy for them
     name = await _first_name(db, uid)
-    copies = []
-    for gid in guardians:
+    copies = [{"user_id": gid, _TOLD: True} for gid in guardians if gid in told]   # counted, never written
+    for gid in (g for g in guardians if g not in told):
         row = copy.deepcopy(dict(doc))
         for key in _COPY_DROPS:
             row.pop(key, None)
@@ -218,14 +224,14 @@ async def _decide(db, doc: Mapping[str, Any], base: str) -> Tuple[bool, bool, Li
         else:
             row.pop("_id", None)
         copies.append(row)
-    return True, keep, copies, told_count
+    return True, keep, copies
 
 
 async def _write_copies(db, copies: List[Dict[str, Any]], session: Any = None) -> Tuple[Any, int]:
     """Each copy written once (an upsert on its own id), in the caller's session if any."""
     extra = {"session": session} if session is not None else {}
     last, created = None, 0
-    for row in copies:
+    for row in _written(copies):
         if row.get("_id") is not None:
             last = await _collection(db).update_one({"_id": row["_id"]}, {"$setOnInsert": row}, upsert=True, **extra)
             created += 1 if getattr(last, "upserted_id", None) is not None else 0
@@ -264,15 +270,15 @@ async def insert_one(db, doc: Dict[str, Any], *, already_routed: bool = False, *
     doc = await _named(db, doc)
     if already_routed or not _in_effect():
         return await _collection(db).insert_one(doc, **kwargs)
-    changed, keep, copies, told = await _decide(db, doc, _base(doc))
+    changed, keep, copies = await _decide(db, doc, _base(doc))
     copied, _n = await _write_copies(db, copies, kwargs.get("session"))
     result = await _collection(db).insert_one(doc, **kwargs) if keep else None
     if changed:
-        await _note(db, doc, keep, copies, told)
+        await _note(db, doc, keep, copies)
     if result is not None:
         return result
     return _Result(inserted_id=getattr(copied, "upserted_id", None) or getattr(copied, "inserted_id", None),
-                   held=not copies and not told, guardian_only=bool(copies) or bool(told))
+                   held=not copies, guardian_only=bool(copies))
 
 
 async def insert_many(db, docs: List[Dict[str, Any]], *, already_routed: bool = False, **kwargs) -> Any:
@@ -284,35 +290,35 @@ async def insert_many(db, docs: List[Dict[str, Any]], *, already_routed: bool = 
         return await _collection(db).insert_many(docs, **kwargs)
     kept, notes = [], []
     for doc in docs:
-        changed, keep, copies, told = await _decide(db, doc, _base(doc))
+        changed, keep, copies = await _decide(db, doc, _base(doc))
         await _write_copies(db, copies, kwargs.get("session"))
         if keep:
             kept.append(doc)
         if changed:
-            notes.append((doc, keep, copies, told))
+            notes.append((doc, keep, copies))
     result = await _collection(db).insert_many(kept, **kwargs) if kept else _Result()
-    for doc, keep, copies, told in notes:
-        await _note(db, doc, keep, copies, told)
+    for doc, keep, copies in notes:
+        await _note(db, doc, keep, copies)
     return result
 
 
 async def _upsert_routing(db, row, key, notified_guardians):
-    changed, keep, copies, told = await _decide(db, row, _base(row, key))
+    changed, keep, copies = await _decide(db, row, _base(row, key))
     if notified_guardians is not None and copies:
         if any(copy["user_id"] not in notified_guardians for copy in copies):
-            return False, False, [], 0, _Result(held=True)
+            return False, False, [], _Result(held=True)
         if not keep:
-            return False, False, [], 0, _Result(guardian_only=True)
+            return False, False, [], _Result(guardian_only=True)
         # The caller has already fulfilled the guardian copies.
-        return False, True, [], 0, None
-    return changed, keep, copies, told, None
+        return False, True, [], None
+    return changed, keep, copies, None
 
 
 async def direct_inbox_available(db, row, *, notified_guardians):
     """Project the preverified caller's current direct inbox decision without performing the upsert."""
     if not _in_effect():
         return True
-    _, keep, _, _, refusal = await _upsert_routing(db, row, {"_id": row["id"]}, notified_guardians)
+    _, keep, _, refusal = await _upsert_routing(db, row, {"_id": row["id"]}, notified_guardians)
     return keep and refusal is None
 
 
@@ -328,14 +334,13 @@ async def update_one(db, filter: Dict[str, Any], update: Dict[str, Any], *, upse
     if (already_routed or not _in_effect() or not upsert or not isinstance(row, dict)
             or set(update) != {"$setOnInsert"}):
         return await _collection(db).update_one(filter, update, upsert=upsert, **kwargs)
-    changed, keep, copies, told, refusal = await _upsert_routing(db, row, filter, notified_guardians)
+    changed, keep, copies, refusal = await _upsert_routing(db, row, filter, notified_guardians)
     if refusal is not None:
         return refusal
     copied, created = await _write_copies(db, copies, kwargs.get("session"))
     result = await _collection(db).update_one(filter, update, upsert=True, **kwargs) if keep else None
-    if changed and (created or getattr(result, "upserted_id", None) is not None or (not keep and not copies)):
-        await _note(db, row, keep, copies, told)
+    if changed and (created or getattr(result, "upserted_id", None) is not None or (not keep and not _written(copies))):
+        await _note(db, row, keep, copies)
     if result is not None:
         return result
-    return _Result(upserted_id=getattr(copied, "upserted_id", None), held=not copies and not told,
-                   guardian_only=bool(copies) or bool(told))
+    return _Result(upserted_id=getattr(copied, "upserted_id", None), held=not copies, guardian_only=bool(copies))

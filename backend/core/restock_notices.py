@@ -10,12 +10,13 @@ configured mailer, as every dispatcher event does. So the person's email setting
 apply: the email under the full rules (``EMAIL_TEMPLATE``), the bell row as every bell row is written. The
 event's id is fixed by the request, the outcome and the requester, so a repeat adds nothing.
 
-Three more rules, from the review of this notice:
+Three more rules:
 - A guardian's contact restriction on the person who decided holds the bell as it holds the email
   (``bell_restricted``), and the delivery ledger records why.
-- The decider is never told, as the requester's guardian either: their copy is dropped, but they count as a guardian
-  who was told, so a 13 to 17 requester keeps their own bell and email (``without_decider_copies`` for the email,
-  ``in_app_notices.told_already`` for the bell).
+- The decider is never told, as the requester's guardian either: they get no copy, but they count as a guardian
+  who was told, so a 13 to 17 requester keeps their own bell and email (``decider``, passed to
+  ``in_app_notices.told_already`` for the bell and as ``already_told`` to ``resolve_delivery_recipients`` for the
+  email).
 - A guardian's email copy says whose request it was, as their bell copy does (``for_guardian``).
 
 The decision is saved first. Writing the notice never changes it or the reply: a failure is logged and the decision
@@ -84,39 +85,34 @@ async def current_recipients(db, event: Dict[str, Any]) -> List[str]:
 
 
 def decider(event: Dict[str, Any]) -> List[str]:
-    """The person who made the decision this event reports, for ``in_app_notices.told_already``."""
+    """The person who made the decision this event reports: told already, so never a guardian copy."""
     actor = event.get("actor_user_id")
     return [actor] if is_restock_event(event.get("event_type")) and isinstance(actor, str) and actor else []
 
 
+def at_request_barn(actor: Optional[Dict[str, Any]], event: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The decider as a sender at the request's barn, where they decided: an organization-wide contact restriction is
+    that barn's (``minor_contact_restrictions.find_violations`` matches it on the sender's ``barn_id``), whichever
+    barn is the decider's home."""
+    if not actor or not event.get("barn_id"):
+        return actor
+    return {**actor, "barn_id": event["barn_id"]}
+
+
 async def bell_restricted(db, event: Dict[str, Any], user_id: str) -> bool:
     """Whether a guardian's contact restriction on the decider covers this reader. It is the check the email makes
-    (``minor_communication.resolve_delivery_recipients``, from the decider's barn), so the bell and the email agree."""
+    (``minor_communication.resolve_delivery_recipients``, with the same sender), so the bell and the email agree."""
     from core import minor_contact_restrictions as mcr
     from core.minor_communication import resolve_minor_recipients
     actor_id = event.get("actor_user_id")
     if not actor_id:
         return False
-    actor = await db.users.find_one({"id": actor_id}, {"_id": 0, "id": 1, "barn_id": 1, "role": 1, "minor_status": 1})
+    actor = at_request_barn(await db.users.find_one(
+        {"id": actor_id}, {"_id": 0, "id": 1, "barn_id": 1, "role": 1, "minor_status": 1}), event)
     if not actor:
         return False
     resolved = await resolve_minor_recipients(db, barn_id=actor.get("barn_id") or "primary", user_ids=[user_id])
     return bool(await mcr.find_violations(db, actor_user=actor, resolved=resolved))
-
-
-def without_decider_copies(resolution: Dict[str, Any], actor_id: Any) -> Dict[str, Any]:
-    """The email resolution without the decider's guardian copy. The minor rules have already counted them as a
-    guardian who was told, so a 13 to 17 requester whose only guardian decided still gets their own email."""
-    from core.minor_communication import AS_RECIPIENT
-    deliveries = resolution.get("deliveries") or []
-    kept = [d for d in deliveries if not (actor_id and d.get("user_id") == actor_id and d.get("as") != AS_RECIPIENT)]
-    if len(kept) == len(deliveries):
-        return resolution
-    policy = dict(resolution.get("policy") or {})
-    for key in ("delivered_user_ids", "guardian_copies_added"):
-        policy[key] = [u for u in policy.get(key) or [] if u != actor_id]
-    policy["guardians_already_told"] = [actor_id]
-    return {**resolution, "deliveries": kept, "policy": policy}
 
 
 async def for_guardian(db, summary: str, stands_for: Any, recipient_id: str) -> str:

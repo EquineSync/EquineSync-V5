@@ -314,6 +314,25 @@ def test_a_decider_who_is_the_requester_s_guardian_gets_no_copy_and_the_requeste
     assert bells(db, MGR[0]) == []
     assert len(bells(db, GROOM[0])) == (1 if teen or not c47 else 0)
     assert [b["guardian_copy_for"] for b in bells(db, "mom_rstn")] == ([GROOM[0]] if c47 and another else [])
+    # The email's stored record says the decider was told already, not that a copy went to them.
+    policy = only(list(db.task_events.find({}, {"_id": 0, "delivery_recipient_policy": 1})))["delivery_recipient_policy"]
+    assert MGR[0] not in policy["guardians_copied"] + policy["guardian_copies_added"] + policy["delivered_user_ids"]
+    assert [a.get("guardians_already_told") for a in policy["applied"]] == [[MGR[0]]]
+
+
+def test_a_barn_wide_restriction_is_read_at_the_request_s_barn_whichever_barn_is_the_decider_s_home(client, db):
+    """An organization-wide restriction is the barn's: it holds the bell and the email of a decision made there, also
+    when the decider's home is another barn."""
+    make_minor(db, "minor_13_to_17")
+    db.minor_contact_restrictions.insert_one({"id": "mcr-rstn-org", "barn_id": BARN, "student_profile_id": "sp-rstn",
+                                              "scope": "organization", "guardian_user_id": "mom_rstn",
+                                              "status": "active"})
+    row = raise_(client, GROOM)
+    assert act(client, row, "decline", reason="Duplicate").status_code == 200   # MGR decides, at BARN
+    db.users.update_one({"id": MGR[0]}, {"$set": {"barn_id": "home_rstn"}})   # and their home is another barn
+    sent = []
+    dispatch(sent)
+    assert bells(db, GROOM[0]) == [] and bells(db, "mom_rstn") == [] and sent == []
 
 
 def test_a_notice_that_cannot_be_written_leaves_the_decision_and_its_reply_as_they_were(client, db, monkeypatch):

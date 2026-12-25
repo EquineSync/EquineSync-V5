@@ -537,7 +537,7 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
     from core import restock_notices
     if restock_notices.is_restock_event(event.get("event_type")) and event.get("barn_id"):
         # FF-24-R003: the request's barn, so a reader who works there as a second barn reads which barn it is
-        # (in_app_notices._named) and the minor rules are read at that barn.
+        # (in_app_notices._named).
         doc["barn_id"] = event["barn_id"]
     if _ledger_on():
         # Keyed by _id (unique by definition), so concurrent upserts cannot
@@ -982,11 +982,12 @@ async def _dispatch_event(db, event: dict, mailer):
         if restock_notices.is_restock_event(event.get("event_type")):
             # FF-24-R003: words a manager wrote to the requester, not a schedule or system notice on the
             # allowlist, so the minor rules apply in full (a 13 to 17 requester's guardians are copied).
-            resolution = restock_notices.without_decider_copies(await resolve_delivery_recipients(
+            resolution = await resolve_delivery_recipients(
                 db, channel="email", recipient_user_ids=email_wanted,
                 source={"kind": "task_event", "id": event.get("id")},
-                template=restock_notices.EMAIL_TEMPLATE, actor_user=actor,
-            ), event.get("actor_user_id"))
+                template=restock_notices.EMAIL_TEMPLATE, actor_user=restock_notices.at_request_barn(actor, event),
+                already_told=restock_notices.decider(event),   # the decider is no one's guardian copy
+            )
         elif event.get("event_type") == "owner_update.published":
             # FF-29-R009: an owner update is not a schedule or system notice,
             # so it is not on the founder's allowlist: the minor rules apply in
