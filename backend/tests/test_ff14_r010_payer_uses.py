@@ -38,8 +38,9 @@ def propose(c, payer, **terms):
                      c.proposal(**{"count": 2, "period": "weekly", "payer_user_id": payer, **terms})))
 
 
-def paid_by(c, name="payer", role="parent", **terms):
-    """This person's login and the agreement they pay for, proposed by the trainer and accepted by them."""
+def paid_by(c, name="sponsor", role="parent", **terms):
+    """This person's login and the agreement they pay for, proposed by the trainer and accepted by them. The fixture's
+    ``c.payer`` is the rider's own login."""
     uid = c.headers.get(name) and f"{c.key}-{name}" or login(c, name, role)
     row = propose(c, uid, **terms)
     ok(c.call("POST", f"/billing/trainer-bindings/agreements/{row['agreement_id']}/respond",
@@ -53,11 +54,11 @@ def taught(c, start=MONDAY, **extra):
     return lesson
 
 
-def read(c, agreement, role="payer"):
+def read(c, agreement, role="sponsor"):
     return c.call("GET", f"/billing/trainer-bindings/agreements/{agreement}/uses", role=role)
 
 
-def row_for(c, agreement, role="payer"):
+def row_for(c, agreement, role="sponsor"):
     return ok(read(c, agreement, role))["allowance"]
 
 
@@ -65,7 +66,7 @@ def gone(response):
     assert (response.status_code, response.json().get("detail")) == (404, GONE), response.text
 
 
-def ask(c, agreement, lesson, role="payer", body=BODY, request_id="ask-payer-0001"):
+def ask(c, agreement, lesson, role="sponsor", body=BODY, request_id="ask-payer-0001"):
     return c.call("POST", ASK, {"request_id": request_id, "allowance_id": "contract:" + agreement, "lesson_id": lesson,
                                 "body": body}, role=role)
 
@@ -74,7 +75,7 @@ def refused(response, words=REFUSED):
     assert (response.status_code, response.json().get("detail")) == (403, words), response.text
 
 
-def state(c, agreement, role="payer"):
+def state(c, agreement, role="sponsor"):
     return [(use.get("question"), use.get("can_ask")) for use in row_for(c, agreement, role)["uses"]]
 
 
@@ -214,18 +215,18 @@ def test_a_proposed_change_leaves_the_version_in_force_on_the_page(c):
     ({}, True), ({"authority_scopes": ["COMMUNICATION"]}, False), ({"consent_status": "withdrawn"}, False),
 ], ids=["lesson_scope", "no_lesson_scope", "consent_withdrawn"])
 def test_a_minors_payer_sees_uses_only_when_my_lessons_shows_them_that_minor(c, monkeypatch, link, shown):
-    guardian = login(c, "payer", "parent")
+    guardian = login(c, "sponsor", "parent")
     profile, young = minor(c, guardian)
     _, agreement = paid_by(c, beneficiary={"kind": "rider", "id": young})
     lesson = taught(c, rider_id=young)
     c.db.guardian_links.update_one({"student_profile_id": profile}, {"$set": link})
-    mine = ok(c.call("GET", "/my-lessons", role="payer"))
+    mine = ok(c.call("GET", "/my-lessons", role="sponsor"))
     assert [rider["id"] for rider in mine["riders"]] == ([young] if shown else [])
     if shown:
         assert [use["lesson"]["id"] for use in row_for(c, agreement)["uses"]] == [lesson]
         return
     # They still pay: the terms are on their page. Only the minor's lessons are kept from them.
-    assert agreement in {row["id"] for row in ok(c.call("GET", "/billing/trainer-bindings", role="payer"))["agreements"]}
+    assert agreement in {row["id"] for row in ok(c.call("GET", "/billing/trainer-bindings", role="sponsor"))["agreements"]}
     seen = watched(monkeypatch)
     gone(read(c, agreement))
     assert seen == []
@@ -314,21 +315,21 @@ def test_the_payer_asks_reads_the_answer_and_neither_they_nor_the_rider_sees_the
     own = ok(ask(c, agreement, lesson, role="rider", body="Mine", request_id="ask-rider-0001"))["id"]
     listed = ok(c.call("GET", "/trainer/lesson-questions"))["questions"]
     assert [(q["id"], q["relation"], q["asked_by"]) for q in listed] == [
-        (question, "payer", "Synthetic payer"), (own, "rider", "Synthetic rider")]
+        (question, "payer", "Synthetic sponsor"), (own, "rider", "Synthetic rider")]
     ok(answer(c, own, body="Only for the rider."))
     assert (state(c, agreement), riders_page()) == ([("open", None)], [("answered", True)])
 
     ok(answer(c, question, body="Yes, the full 45 minutes."))
     [theirs] = [row for row in answers(c) if row["lesson_question_answer"]["question_id"] == question]
     assert (theirs["to_user_id"], sorted(theirs["participant_user_ids"]), theirs.get("student_profile_id")) == (payer, pair, None)
-    assert theirs["id"] in inbox(c, "payer") and theirs["id"] not in inbox(c, "rider")
-    assert own not in inbox(c, "payer")
+    assert theirs["id"] in inbox(c, "sponsor") and theirs["id"] not in inbox(c, "rider")
+    assert own not in inbox(c, "sponsor")
     assert state(c, agreement) == [("answered", True)]
 
 
 def _payer_teaches(c, agreement, lesson):
     """The payer is a trainer who covered the lesson: a question never goes to its own asker."""
-    ok(c.call("POST", f"/lessons/{lesson}/substitute", {"substitute_trainer_id": f"{c.key}-payer", "reason": "Cover"}))
+    ok(c.call("POST", f"/lessons/{lesson}/substitute", {"substitute_trainer_id": f"{c.key}-sponsor", "reason": "Cover"}))
 
 
 def _teacher_left(c, agreement, lesson):
@@ -358,7 +359,7 @@ def test_the_payer_is_offered_the_question_exactly_when_the_send_is_allowed(c, r
 @pytest.mark.parametrize("status", ["minor_13_to_17", "under_13", "unknown"])
 def test_paying_gives_no_ground_to_ask_about_a_minor_or_a_rider_of_unknown_age(c, status):
     """This guardian pays, and My Lessons shows them the rider, but their link carries no authority over messages."""
-    guardian = login(c, "payer", "parent")
+    guardian = login(c, "sponsor", "parent")
     profile, young = minor(c, guardian)
     _, agreement = paid_by(c, beneficiary={"kind": "rider", "id": young})
     lesson = taught(c, rider_id=young)
@@ -371,7 +372,7 @@ def test_paying_gives_no_ground_to_ask_about_a_minor_or_a_rider_of_unknown_age(c
 
 
 def test_a_minors_payer_whose_link_covers_messages_asks_as_their_guardian(c):
-    guardian = login(c, "payer", "parent")
+    guardian = login(c, "sponsor", "parent")
     profile, young = minor(c, guardian)
     _, agreement = paid_by(c, beneficiary={"kind": "rider", "id": young})
     lesson = taught(c, rider_id=young)
