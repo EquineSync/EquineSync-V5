@@ -175,8 +175,12 @@ def test_a_dose_whose_window_closed_before_the_delete_is_recorded_missed_at_its_
     - the 6:35 PM dose, whose on-time record syncs at 7:20 PM, inside its hour, and closes it;
     - the dose in its window at the delete, recorded at 7:10 PM (a device time after the delete) and synced at 7:25 PM;
     - tonight's dose still to come.
-    The given and skipped doses, the dose already recorded missed and the other plan's dose keep what they had."""
+    The given and skipped doses, the dose already recorded missed and the other plan's dose keep what they had. A dose
+    cancelled with no stamp, as a plan deleted before the stamp was written left its instances, is never recorded
+    missed either."""
     db, headers, earlier = evening_doses
+    _dose(db, "cancelled_before", _at(16, 10), _at(16, 40), OTHER_PLAN)
+    db.tasks.update_one({"id": "cancelled_before"}, {"$set": {"status": "cancelled"}})
     stopped = {"closed", "synced", "in_window", "future", "recorded"}
     assert stopped - {"recorded"} <= _listed_today(client, headers)
 
@@ -210,7 +214,7 @@ def test_a_dose_whose_window_closed_before_the_delete_is_recorded_missed_at_its_
     assert _cancelled_with(db, "closed") == ("cancelled", miss["missed_at"])
     assert (miss["barn_id"], miss["category"], miss["acknowledged_at"]) == (BARN, "medication", None)
     assert [n["event_id"] for n in _notices(db, "closed")] == [miss["id"]]
-    for tid in ("synced", "in_window", "future", "given", "skipped"):
+    for tid in ("synced", "in_window", "future", "given", "skipped", "cancelled_before"):
         assert (_misses(db, tid), _notices(db, tid)) == ([], []), tid
     assert [m["id"] for m in _misses(db, "recorded")] == [earlier["id"]]
     assert db.tasks.find_one({"id": "recorded"})["missed_at"] == earlier["missed_at"]
