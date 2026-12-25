@@ -83,6 +83,12 @@ async def settle(db, profile: Dict[str, Any], *, barn_id: Optional[str] = None) 
     guardians = {row["id"]: row for row in await db.users.find(
         {"id": {"$in": sorted({link["guardian_user_id"] for link in ending})}},
         {"_id": 0, "id": 1, "full_name": 1, "display_name": 1}).to_list(100)}
+    # Read before any write too: the riders each ending guardian still has an active link for at that barn.
+    siblings: Dict[Tuple[Any, Any], List[str]] = {}
+    for link in ending:
+        key = (link.get("barn_id"), link["guardian_user_id"])
+        if riders and key not in siblings:
+            siblings[key] = await _sibling_riders(db, profile["id"], *key)
     rider_name = _name(profile, "The rider")
     for link in ending:
         now = _now()
@@ -96,8 +102,12 @@ async def settle(db, profile: Dict[str, Any], *, barn_id: Optional[str] = None) 
         if riders:
             from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
             # A co-owner list counts as ownership too ($in matches a list field holding any of the riders).
-            owned = {"barn_id": link_barn,
-                     "$or": [{field: {"$in": riders}} for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)]}
+            fields = (*OWNER_FIELDS, *OWNER_LIST_FIELDS)
+            owned: Dict[str, Any] = {"barn_id": link_barn, "$or": [{field: {"$in": riders}} for field in fields]}
+            shared = siblings.get((link_barn, guardian))
+            if shared:
+                # A horse another of their riders here owns or co-owns keeps them: their access comes from that link.
+                owned["$nor"] = [{field: {"$in": shared}} for field in fields]
             await db.horses.update_many({**owned, "guardian_user_ids": guardian},
                                         {"$pull": {"guardian_user_ids": guardian}})
             await db.horses.update_many({**owned, "guardian_user_id": guardian}, {"$set": {"guardian_user_id": None}})
@@ -124,6 +134,23 @@ async def settle(db, profile: Dict[str, Any], *, barn_id: Optional[str] = None) 
                            metadata={"reason": REASON, "student_profile_id": profile["id"]}, _db=db)
         out["ended"].append(link["id"])
     return out
+
+
+async def _sibling_riders(db, profile_id: str, barn_id: Any, guardian: str) -> List[str]:
+    """The accounts of every other rider this guardian still has an active link for at this barn
+    (adulthood.rider_user_ids of each). A failed read raises, before anything is written."""
+    from core import adulthood
+    from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
+    others = await db[GUARDIAN_LINK_COLLECTION].find(
+        {"guardian_user_id": guardian, "barn_id": barn_id, "status": GUARDIAN_LINK_ACTIVE,
+         "student_profile_id": {"$ne": profile_id}}, {"_id": 0, "student_profile_id": 1}).to_list(100)
+    ids = sorted({row["student_profile_id"] for row in others if row.get("student_profile_id")})
+    if not ids:
+        return []
+    accounts: set = set()
+    for other in await db.student_profiles.find({"id": {"$in": ids}}, {"_id": 0}).to_list(100):
+        accounts.update(await adulthood.rider_user_ids(db, other))
+    return sorted(accounts)
 
 
 async def _profiles_of(db, user_id: str) -> List[Dict[str, Any]]:
