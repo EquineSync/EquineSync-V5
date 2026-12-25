@@ -131,6 +131,13 @@ def build_router(*, db, get_current_user):
         response.headers['Cache-Control'] = 'no-store'
         return await tba.legacy_review(db, user, after=after, limit=limit)
 
+    @router.get('/agreements/{agreement_id}/uses')
+    async def uses(agreement_id: str, response: Response, user=Depends(get_current_user)):
+        """FF-14-R010 (c): the lessons the agreement was used on, for the person who pays for it now; 404 for anyone else."""
+        from core import agreement_payer
+        response.headers.update(agreement_payer.PRIVATE)
+        return await agreement_payer.uses(db, user, agreement_id)
+
     @router.post('/agreements/{agreement_id}/respond')
     async def respond(agreement_id: str, body: RespondIn, user=Depends(get_current_user)):
         if not body.confirmed:

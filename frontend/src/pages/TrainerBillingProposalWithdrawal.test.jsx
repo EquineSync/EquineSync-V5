@@ -181,6 +181,9 @@ test('a payer response conflict automatically reads the winning withdrawal witho
   await waitFor(() => expect(screen.queryByText(/Version 2: withdrawn/i)).not.toBeNull());
   expect(screen.queryByRole('button', {name: 'Accept responsibility'})).toBeNull();
   expect(screen.queryByRole('button', {name: 'Decline'})).toBeNull();
-  expect(api.get).toHaveBeenLastCalledWith(root, expect.objectContaining({_expectedUser: 'payer', _expectedBarn: 'barn'}));
+  // The list is read on opening and once more after the conflict; the uses of an agreement they pay for are a read of their own.
+  const lists = api.get.mock.calls.filter(([path]) => path === root);
+  expect(lists).toHaveLength(2);
+  expect(lists[1][1]).toEqual(expect.objectContaining({_expectedUser: 'payer', _expectedBarn: 'barn'}));
   expect(api.post).toHaveBeenCalledTimes(1);
 });

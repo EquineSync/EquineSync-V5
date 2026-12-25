@@ -137,6 +137,68 @@ async def family_lesson_rows(db, user, riders):
     return [row for row in rows if row['rider_id'] in allowed]
 
 
+# FF-14-R010 (c): one agreement's allowance as a page shows it, for My Lessons and for the agreement's payer
+# (core/agreement_payer), so the two can't differ.
+async def allowance_day(db, user):
+    """The day an allowance is read on, and the barn's clock (None while counting is off or the clock can't be read)."""
+    zone = None
+    if lesson_allowance.on():
+        try:
+            zone = await lesson_allowance.allowance_zone(db, user)
+        except PyMongoError:
+            pass  # Keep the existing terms view when the allowance clock is unavailable.
+    return datetime.now(timezone.utc).astimezone(zone).date() if zone else date.today(), zone
+
+
+def version_in_force(row, day):
+    """The agreement's version in force that day, with its acceptance of those exact terms; else None."""
+    try:
+        version = version_at(row, day.isoformat())
+    except (KeyError, TypeError, ValueError):
+        return None  # incomplete legacy terms cannot support an allowance claim
+    if not version or version.get('accepted_source_hash') != version.get('source_hash') or not version.get('source_hash'):
+        return None
+    return version
+
+
+def included_count(version):
+    """The lessons the version includes in each period, or None when it includes none."""
+    count = _count(version.get('allowance_count'))
+    return count if count and version.get('allowance_period') in {'weekly', 'monthly', 'contract_term'} else None
+
+
+async def agreement_program(db, user, row, version):
+    """The agreement's program while its trainer, its payer and whom it serves all still stand; else None."""
+    program = await db.trainer_billing_programs.find_one(barn_filter(user, {'id': row.get('program_id'), 'status': 'active'}), {'_id': 0})
+    if not program or not await _trainer_current(db, user, program.get('trainer_user_id')):
+        return None
+    if row.get('trainer_user_id') != program.get('trainer_user_id') or version.get('accepted_by') != version.get('payer_user_id'):
+        return None
+    beneficiary = version['beneficiary']
+    try:
+        await subject(db, user, version['payer_user_id'], beneficiary['kind'], beneficiary['id'])
+    except HTTPException:
+        return None
+    return program
+
+
+async def agreement_allowance(db, user, row, version, program, rider_id, day, zone):
+    """The agreement's allowance with its current period's count and uses, each use still naming its lesson only by id
+    (_name_used_lessons names them); None when the agreement changed while it was read."""
+    period = await lesson_allowance.current_period(db, user, row, version, day, zone) if zone else None
+    uses = await _period_uses(db, user, row['id'], period)
+    latest = await db.trainer_billing_agreements.find_one(barn_filter(user, {'id': row['id'], 'status': 'active'}), {'_id': 0})
+    if latest != row:
+        return None  # terms changed while their current parties were checked
+    return {'id': 'contract:' + row['id'], 'rider_id': rider_id, 'kind': 'contract_allowance',
+            'label': program.get('name') or 'Training agreement', 'count': included_count(version),
+            'unit': version.get('allowance_unit') or 'lessons',
+            'period': version['allowance_period'], 'effective_from': version.get('effective_from'),
+            'effective_through': version.get('effective_through'), **({'current_period': period} if period else {}),
+            **({'uses': uses, 'source': {'kind': 'agreement', 'name': program.get('name') or 'Training agreement',
+                                         'can_open': version['payer_user_id'] == user.get('id')}} if period else {})}
+
+
 async def workspace(db, user):
     riders = await visible_riders(db, user)
     rider_ids = [r['id'] for r in riders]
@@ -167,46 +229,20 @@ async def workspace(db, user):
         {'versions': {'$elemMatch': {'beneficiary.kind': 'rider', 'beneficiary.id': {'$in': rider_ids}}}},
         {'versions': {'$elemMatch': {'beneficiary.kind': 'student', 'beneficiary.id': {'$in': list(student_riders)}}}}
     ]}), {'_id': 0}).to_list(None)
-    zone = None
-    if agreements and lesson_allowance.on():
-        try:
-            zone = await lesson_allowance.allowance_zone(db, user)
-        except PyMongoError:
-            pass  # Keep the existing terms view when the allowance clock is unavailable.
-    day = datetime.now(timezone.utc).astimezone(zone).date() if zone else date.today()
-    today = day.isoformat()
+    if agreements:
+        day, zone = await allowance_day(db, user)
     for row in agreements:
-        try:
-            version = version_at(row, today)
-        except (KeyError, TypeError, ValueError):
-            continue  # incomplete legacy terms cannot support an allowance claim
-        if not version or version.get('accepted_source_hash') != version.get('source_hash') or not version.get('source_hash'):
+        version = version_in_force(row, day)
+        if not version:
             continue
         beneficiary = version.get('beneficiary') or {}
         rid = beneficiary.get('id') if beneficiary.get('kind') == 'rider' else student_riders.get(beneficiary.get('id')) if beneficiary.get('kind') == 'student' else None
-        count = _count(version.get('allowance_count'))
-        if rid not in rider_ids or count is None or count == 0 or version.get('allowance_period') not in {'weekly', 'monthly', 'contract_term'}:
+        if rid not in rider_ids or included_count(version) is None:
             continue
-        program = await db.trainer_billing_programs.find_one(barn_filter(user, {'id': row.get('program_id'), 'status': 'active'}), {'_id': 0})
-        if not program or not await _trainer_current(db, user, program.get('trainer_user_id')):
-            continue
-        if row.get('trainer_user_id') != program.get('trainer_user_id') or version.get('accepted_by') != version.get('payer_user_id'):
-            continue
-        try:
-            await subject(db, user, version['payer_user_id'], beneficiary['kind'], beneficiary['id'])
-        except HTTPException:
-            continue
-        period = await lesson_allowance.current_period(db, user, row, version, day, zone) if zone else None
-        uses = await _period_uses(db, user, row['id'], period)
-        latest = await db.trainer_billing_agreements.find_one(barn_filter(user, {'id': row['id'], 'status': 'active'}), {'_id': 0})
-        if latest != row:
-            continue  # terms changed while their current parties were checked
-        allowances.append({'id': 'contract:' + row['id'], 'rider_id': rid, 'kind': 'contract_allowance',
-            'label': program.get('name') or 'Training agreement', 'count': count, 'unit': version.get('allowance_unit') or 'lessons',
-            'period': version['allowance_period'], 'effective_from': version.get('effective_from'),
-            'effective_through': version.get('effective_through'), **({'current_period': period} if period else {}),
-            **({'uses': uses, 'source': {'kind': 'agreement', 'name': program.get('name') or 'Training agreement',
-                                         'can_open': version['payer_user_id'] == user.get('id')}} if period else {})})
+        program = await agreement_program(db, user, row, version)
+        allowance = await agreement_allowance(db, user, row, version, program, rid, day, zone) if program else None
+        if allowance:
+            allowances.append(allowance)
     await _name_used_lessons(db, user, allowances, set(rider_ids))
     # A relationship revoked while these reads were pending cannot release old
     # data. This is a read fence, not a transaction or mutation authorization.
