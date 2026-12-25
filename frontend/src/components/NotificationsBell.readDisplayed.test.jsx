@@ -1,4 +1,4 @@
-// FF-29-R001: "Mark these read" sends only the unread notifications on screen.
+// FF-29-R001: "Mark These Read" sends only the unread notifications on screen.
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
