@@ -621,20 +621,113 @@ def withheld(c, guardian, profile):
                                          "about_user_id": guardian, "status": REPORT_OPEN, "guardian_notice_exception": True})
 
 
-def test_a_withheld_guardians_answer_is_refused_in_the_words_of_every_other_refusal(on):
-    """Other words or another status would tell the trainer that something is being kept from them."""
+@pytest.mark.parametrize("guardians", ["alone", "beside_another"])
+def test_a_withheld_guardians_answer_is_refused_exactly_as_every_other_refusal(on, guardians):
+    """Other words or another status would tell the trainer that something is being kept from them. With another guardian
+    on the question the answer isn't sent to them in the asker's place either."""
     c = on
     guardian = login(c, "guardian", "parent")
     profile, young = minor(c, guardian)
+    if guardians == "beside_another":
+        link(c, login(c, "other", "parent"), profile)
     purchase, lesson = used(c, rider=young, buyer=guardian)
     question = asked(c, lesson, purchase, role="guardian")
-    withheld(c, guardian, profile)
     before = stored(c)
+    membership = {"id": guardian + "-membership"}
+    c.db.account_memberships.update_one(membership, {"$set": {"membership_status": "ended"}})
+    ordinary = answer(c, question)
+    c.db.account_memberships.update_one(membership, {"$set": {"membership_status": "active"}})
+    withheld(c, guardian, profile)
     refused = answer(c, question)
+    assert (refused.status_code, refused.json()) == (ordinary.status_code, ordinary.json())
     assert (refused.status_code, refused.json()) == (403, {"detail": ANSWER_REFUSED})
     assert (answers(c), stored(c)) == ([], before)
     kept = list(c.db.audit_log.find({"action": "minor_communication.no_eligible_recipient"}, {"_id": 0}))
     assert [row["outcome"] for row in kept] == ["denied"], "safeguarding leads still see the refused attempt"
+
+
+# ---------------- Every guardian of a minor ----------------
+
+def reads(c, message, name):
+    """Whether this person finds the message in their list and can open it, and how often their bell told them of it."""
+    from core.message_notices import event_id
+    return (message in str(ok(c.call("GET", "/messages/inbox", role=name))),
+            c.call("GET", f"/messages/conversations/{message}", role=name).status_code == 200,
+            c.db.notifications.count_documents({"user_id": f"{c.key}-{name}", "event_id": event_id(message)}))
+
+
+def on_it(c, message):
+    row = c.db.messages.find_one({"id": message}, {"_id": 0})
+    return {row["from_user_id"], row["to_user_id"], *row["participant_user_ids"], *(row.get("guardian_user_ids") or [])}
+
+
+def test_each_guardian_of_a_minor_opens_the_question_and_the_answer_and_a_withheld_one_neither(on):
+    """The inbox shows a message naming a minor to nobody unless every guardian who must have it is on it, so with only
+    the asker on it neither parent could open the answer."""
+    c = on
+    guardian, other, away = (login(c, name, "parent") for name in ("guardian", "other", "away"))
+    profile, young = minor(c, guardian)
+    link(c, other, profile)
+    link(c, away, profile)
+    withheld(c, away, profile)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    question = asked(c, lesson, purchase, role="guardian")
+    replied = answer(c, question)
+    assert replied.status_code == 200, replied.text
+    both = (question, replied.json()["id"])
+    assert [reads(c, message, "guardian") for message in both] == [(True, True, 0), (True, True, 1)]  # not told of their own
+    assert [reads(c, message, "other") for message in both] == [(True, True, 1), (True, True, 1)]
+    assert [reads(c, message, "away") for message in both] == [(False, False, 0), (False, False, 0)]
+    assert [on_it(c, message) for message in both] == [{guardian, other, c.trainer}] * 2
+    assert (state(c, purchase, "guardian"), state(c, purchase, "other")) == ([("answered", True)], [(None, True)])
+
+
+def test_an_answer_carries_the_guardians_the_minor_has_when_it_is_sent(on):
+    c = on
+    guardian, left = login(c, "guardian", "parent"), login(c, "left", "parent")
+    profile, young = minor(c, guardian)
+    link(c, left, profile)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    question = asked(c, lesson, purchase, role="guardian")
+    _link_ended(c, left, profile)
+    link(c, login(c, "joined", "parent"), profile)
+    replied = answer(c, question)
+    assert replied.status_code == 200, replied.text
+    assert [reads(c, replied.json()["id"], name) for name in ("guardian", "joined", "left")] == [
+        (True, True, 1), (True, True, 1), (False, False, 0)]
+
+
+def test_another_guardians_other_child_takes_the_control_away_as_it_refuses_the_send(on):
+    """The send reads every minor linked to anyone on the message, the other guardian included."""
+    c = on
+    guardian, other = login(c, "guardian", "parent"), login(c, "other", "parent")
+    profile, young = minor(c, guardian)
+    link(c, other, profile)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    assert state(c, purchase, "guardian") == [(None, True)]
+    c.db.student_profiles.insert_one({"id": c.key + "-elsewhere", "barn_id": c.barn, "minor_status": "minor_13_to_17", "status": "active"})
+    c.db.guardian_links.insert_one({"id": c.key + "-elsewhere-link", "barn_id": c.barn, "guardian_user_id": other, "status": "active",
+                                    "student_profile_id": c.key + "-elsewhere", "consent_status": "granted",
+                                    "authority_scopes": ["LESSON_PARTICIPATION"]})
+    assert state(c, purchase, "guardian") == [(None, None)]
+    refused = ask(c, lesson, purchase, role="guardian")
+    assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
+    assert questions(c) == []
+
+
+def test_a_trainer_another_guardian_blocked_is_refused_in_the_one_sentence(blocks):
+    """The answer would reach that guardian too, so the block stops it, as it stops any message they must have."""
+    c = blocks
+    guardian, other = login(c, "guardian", "parent"), login(c, "other", "parent")
+    profile, young = minor(c, guardian)
+    link(c, other, profile)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    block(c, other, c.trainer)
+    question = asked(c, lesson, purchase, role="guardian")
+    before = stored(c)
+    refused = answer(c, question)
+    assert (refused.status_code, refused.json()) == (403, {"detail": ANSWER_REFUSED})
+    assert (answers(c), stored(c)) == ([], before)
 
 
 # ---------------- The line in Messages ----------------

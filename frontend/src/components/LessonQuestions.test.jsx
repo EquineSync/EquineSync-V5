@@ -23,11 +23,15 @@ test("off (the list answers 404), nothing shows", async () => {
 });
 
 test.each([["no answer", new Error("Network Error")], ["a server error", { response: { status: 500 } }]])(
-  "a list that can't be read (%s) says so and never looks like no questions", async (_why, error) => {
+  "a list that can't be read (%s) says so, never looks like no questions, and is read again in place", async (_why, error) => {
     api.get.mockRejectedValue(error);
     render(<LessonQuestions />);
     expect(await screen.findByRole("alert")).toHaveTextContent(UNREAD);
     expect(screen.getByRole("heading", { name: "Lesson Questions" })).toBeVisible();
+    listed([QUESTION]);
+    fireEvent.click(screen.getByRole("button", { name: "Try Again" }));
+    expect(await screen.findByTestId("lesson-question-row-q1")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
 test("with no open questions, nothing shows", async () => {

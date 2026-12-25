@@ -9,7 +9,7 @@ import { Card } from "./Primitives";
 // question. With the feature off the list answers 404 and nothing shows; a list that can't be read says so.
 export const ANSWER_REFUSED = "This answer can't be sent here. Your draft is kept.";
 export const EMPTY_ANSWER = "Add your answer before sending.";
-export const UNREAD = "Lesson questions couldn't be loaded. Open this page again in a moment.";
+export const UNREAD = "Lesson questions couldn't be loaded. Try again.";
 
 function Question({ row, requestConfig, onAnswered }) {
   const [draft, setDraft] = useState("");
@@ -70,7 +70,10 @@ export default function LessonQuestions({ className = "mb-6" }) {
   return <Card className={className} data-testid="lesson-questions">
     <h2 className="font-display text-2xl mb-2">Lesson Questions</h2>
     {notice && <p role="status" className="text-sm">{notice}</p>}
-    {unread && <p role="alert" className="text-sm">{UNREAD}</p>}
+    {unread && <div role="alert" className="text-sm">
+      <p>{UNREAD}</p>
+      <button type="button" className="btn-secondary mt-2" onClick={load}>Try Again</button>
+    </div>}
     {rows?.length > 0 && <ul>{rows.map((row) => <Question key={row.id} row={row} requestConfig={requestConfig} onAnswered={answered} />)}</ul>}
   </Card>;
 }
