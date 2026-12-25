@@ -1,10 +1,10 @@
-"""G-100: a cache of built indexes keeps the database it built them on, not ``id(db)``, and conftest forgets every
-registered cache around each test. The Care pair (core/care_task_outcomes.py) is registered: the closing-claim index
-behind one closing completion per task, and the occurrence index behind one log per dose.
+"""G-100: the Care pair's caches of built indexes (core/care_task_outcomes.py) keep the database they built them on,
+not ``id(db)``, and conftest forgets every registered cache before each test. The pair: the closing-claim index behind
+one closing completion per task, and the occurrence index behind one log per dose.
 
 Once a test's database handle is collected, Python may hand its id to the next one. With ``id(db)`` keys that new
 database counts as indexed with no index built, so a second claim is stored where it should conflict. No cache can see
-a database dropped under it either, so conftest forgets every registered cache around each test, and a test that drops
+a database dropped under it either, so conftest forgets every registered cache before each test, and a test that drops
 one during its run and goes on using that database clears them itself, as the drop test here does with
 ``core.index_ready.forget_all``.
 
@@ -77,7 +77,7 @@ def test_a_database_that_takes_an_old_ones_id_still_builds_both_care_indexes(mon
 
 def test_after_a_drop_the_same_handle_and_another_clients_each_build_both_again(mongo_url, _require_mongo):
     """A database dropped under the cache loses its indexes while the cache still holds it. Once the built indexes are
-    forgotten, as conftest does around every test, the handle that built them and a handle to the same name from another
+    forgotten, as conftest does before every test, the handle that built them and a handle to the same name from another
     client each build them again, and each refuses a second claim and a second dose. So both Care sets must be in the
     registry. The other client's handle is equal to the first, so without the forgetting it would find them built."""
     from motor.motor_asyncio import AsyncIOMotorClient
@@ -107,9 +107,20 @@ def test_after_a_drop_the_same_handle_and_another_clients_each_build_both_again(
     _run(mongo_url, scenario)
 
 
-def test_each_test_starts_with_no_built_index_remembered(client):
-    """The app's startup builds both Care indexes on its own database before the first test
-    (TaskEngine.ensure_indexes), so both sets hold that database. conftest forgets them around each test, so a test
-    starts with neither set holding a database."""
+@pytest.fixture(scope="module")
+def sets_filled_before_the_test():
+    """Both Care sets hold an entry before the test's function fixtures run, as startup or an earlier test leaves them.
+    pytest sets up a module fixture before any function fixture, conftest's included."""
+    entry = "filled before the test"
+    outcomes._claim_index_ready.add(entry)
+    outcomes._med_occurrence_index_ready.add(entry)
+    yield
+    outcomes._claim_index_ready.discard(entry)
+    outcomes._med_occurrence_index_ready.discard(entry)
+
+
+def test_each_test_starts_with_no_built_index_remembered(client, sets_filled_before_the_test):
+    """Both sets hold an entry when the test's function fixtures start. conftest forgets every registered set before
+    each test, so the test starts with neither set holding one."""
     assert outcomes._claim_index_ready == set()
     assert outcomes._med_occurrence_index_ready == set()
