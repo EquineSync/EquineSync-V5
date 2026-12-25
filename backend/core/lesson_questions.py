@@ -227,7 +227,7 @@ async def _compose(db, user, doc, request, *, new_id, refusal):
     except HTTPException as error:
         code = error.detail.get('code') if isinstance(error.detail, dict) else None
         # A gate refused it: one sentence, no reason (the gate kept its own record). "No one you chose can receive this"
-        # is one too: other words, or another status, would tell the trainer a guardian is withheld (HLF-115).
+        # is one too, in the same words and with the same status (HLF-115).
         if error.status_code in (403, 409) or code == NO_ELIGIBLE_RECIPIENT['code']:
             _refuse(refusal)
         raise

@@ -681,8 +681,8 @@ def withheld(c, guardian, profile):
 
 @pytest.mark.parametrize("guardians", ["alone", "beside_another"])
 def test_a_withheld_guardians_answer_is_refused_exactly_as_every_other_refusal(on, guardians):
-    """Other words or another status would tell the trainer that something is being kept from them. With another guardian
-    on the question the answer isn't sent to them in the asker's place either."""
+    """The same words and the same status. With another guardian on the question the answer isn't sent to them in the
+    asker's place either."""
     c = on
     guardian = login(c, "guardian", "parent")
     profile, young = minor(c, guardian)
@@ -755,9 +755,8 @@ def test_a_withheld_guardians_own_question_reaches_only_the_trainer(on):
 
 
 def test_a_withheld_askers_question_shows_as_waiting_and_only_what_an_asker_can_see_closes_one(on):
-    """A question that closed, or a page that changed at all, would tell them a report exists. It reads as it does while
-    the trainer hasn't replied, before and after the refused answer. Another guardian's question closes when their own
-    link stops covering messages, which they can see for themselves."""
+    """Their question reads as it does while the trainer hasn't replied, before and after the refused answer, and so does
+    the rest of their page. Another guardian's question closes when their own link stops covering messages."""
     c = on
     guardian, other = login(c, "guardian", "parent"), login(c, "other", "parent")
     profile, young = minor(c, guardian)
