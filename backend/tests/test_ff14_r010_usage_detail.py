@@ -229,6 +229,63 @@ def test_another_rider_record_the_reader_follows_is_their_own_never_another_ride
     assert "other_riders_quarters" not in row
 
 
+def _loses_a_rider_while_lessons_are_read(c, monkeypatch, rider):
+    """The reader stops being this rider's account while the used lessons' times and trainers are being read."""
+    from core import own_lessons
+    read, real = [], own_lessons._lesson_names
+
+    async def then_unlinked(*args):
+        found = await real(*args)
+        read.extend(found)
+        c.db.riders.update_one({"id": rider}, {"$set": {"account_user_id": c.key + "-someone-else"}})
+        return found
+    monkeypatch.setattr(own_lessons, "_lesson_names", then_unlinked)
+    return read
+
+
+def test_a_rider_lost_while_their_used_lessons_are_read_releases_none_of_them(ctx, monkeypatch):
+    c = ctx
+    on_day(monkeypatch, datetime(2026, 3, 4, 18, tzinfo=timezone.utc))
+    c.agreement(count=2, period="weekly")
+    lesson = c.lesson("2026-03-02T10:00:00-06:00")
+    ok(c.complete(lesson))
+    assert allowance(c, "contract_allowance")["uses"][0]["lesson"]["id"] == lesson
+    read = _loses_a_rider_while_lessons_are_read(c, monkeypatch, c.rider)
+    response = c.call("GET", "/my-lessons", role="rider")
+    body = ok(response)
+    assert read == [lesson]  # its time and trainer were read before the link was gone
+    assert (body["riders"], body["lessons"], body["allowances"]) == ([], [], [])
+    assert lesson not in response.text
+
+
+def test_losing_one_of_two_riders_on_an_agreement_lists_no_uses_rather_than_theirs(ctx, monkeypatch):
+    c = ctx
+    on_day(monkeypatch, datetime(2026, 3, 4, 18, tzinfo=timezone.utc))
+    student, second = c.key + "-student", c.key + "-second-record"
+    reader = c.db.riders.find_one({"id": c.rider})["account_user_id"]
+    c.db.student_profiles.insert_one({"id": student, "barn_id": c.barn, "full_name": "Synthetic adult student",
+                                      "minor_status": "adult", "status": "active"})
+    c.db.riders.update_one({"id": c.rider}, {"$set": {"student_profile_id": student}})
+    c.db.riders.insert_one({"id": second, "barn_id": c.barn, "full_name": "Synthetic second record", "minor_status": "adult",
+                            "age": 30, "account_user_id": reader, "trainer_id": c.trainer, "status": "active",
+                            "student_profile_id": student})
+    c.agreement(count=3, period="weekly", beneficiary={"kind": "student", "id": student})
+    first, theirs = c.lesson("2026-03-02T10:00:00-06:00"), c.lesson("2026-03-03T13:00:00-06:00", rider_id=second)
+    for lesson in (first, theirs):
+        ok(c.complete(lesson))
+    before = allowance(c, "contract_allowance")
+    assert {u["lesson"]["id"] for u in before["uses"]} == {first, theirs}
+    lost, kept = (second, c.rider) if before["rider_id"] == c.rider else (c.rider, second)
+    _loses_a_rider_while_lessons_are_read(c, monkeypatch, lost)
+    response = c.call("GET", "/my-lessons", role="rider")
+    body = ok(response)
+    assert [r["id"] for r in body["riders"]] == [kept]
+    row, = body["allowances"]
+    assert row["uses"] is None  # the screen says the list couldn't be loaded, and the count stands
+    assert row["current_period"]["used_quarters"] == before["current_period"]["used_quarters"] == 8
+    assert (theirs if lost == second else first) not in response.text
+
+
 def test_credits_spent_before_uses_were_listed_are_one_line_so_the_list_still_adds_up(ctx, monkeypatch):
     """A purchase older than the per-lesson record (each credit's lesson is recorded from 14 Oct 2026) spent credits
     with no use listed. The list shows the uses it has, and the rest as one number."""

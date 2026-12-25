@@ -207,11 +207,16 @@ async def workspace(db, user):
             'effective_through': version.get('effective_through'), **({'current_period': period} if period else {}),
             **({'uses': uses, 'source': {'kind': 'agreement', 'name': program.get('name') or 'Training agreement',
                                          'can_open': version['payer_user_id'] == user.get('id')}} if period else {})})
+    await _name_used_lessons(db, user, allowances, set(rider_ids))
     # A relationship revoked while these reads were pending cannot release old
     # data. This is a read fence, not a transaction or mutation authorization.
     allowed = {r['id'] for r in await visible_riders(db, user)}
     allowances = [r for r in allowances if r['rider_id'] in allowed]
-    await _name_used_lessons(db, user, allowances, allowed)
+    if not allowed.issuperset(rider_ids):
+        # One agreement can list uses of two riders: without one of them, no list is better than naming their lessons.
+        for row in allowances:
+            if 'uses' in row:
+                row['uses'] = None
     return {'riders': [{'id': r['id'], 'name': r.get('full_name') or 'Rider'} for r in riders if r['id'] in allowed],
         'lessons': [r for r in lesson_rows if r['rider_id'] in allowed],
         'allowances': allowances}
