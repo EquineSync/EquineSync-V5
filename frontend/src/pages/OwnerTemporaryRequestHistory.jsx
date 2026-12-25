@@ -121,7 +121,8 @@ function HistoryResult({ result, retry, withdrawal }) {
     <ul className="divide-y divide-equine-hairline">
       {result.rows.map(row => (
         <li key={row.id} className="space-y-1 py-3">
-          <p className="font-semibold">{row.status[0].toUpperCase() + row.status.slice(1).replace(/_/g, " ")}</p>
+          <p className="font-semibold">{row.status[0].toUpperCase() + row.status.slice(1).replace(/_/g, " ")}
+            {row.endedService && <span data-testid={`temporary-request-${row.id}-ended`}>{" · Ended"}</span>}</p>
           {row.needsCareApproval && (
             <p>Staff sent this change for care approval. If it is approved, the barn records it in the horse's care plan. Nothing here changed the horse's instructions.</p>
           )}
