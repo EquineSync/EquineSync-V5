@@ -67,7 +67,8 @@ def elig(**over):
     (kyc.ADMIN_HOLD, {}, "On Hold", "Payments to this account are on hold by EquineSync; contact support.", None),
     (kyc.DISABLED, {"disabled_reason": "rejected.other", "charges_enabled": False, "payouts_enabled": False},
      "Closed by Stripe", "Stripe has closed this account to payments. Contact support.", None),
-])
+], ids=["not_started", "onboarding", "eligible", "pending_due", "pending_checking", "restricted_due",
+        "restricted_review", "restricted_other", "admin_hold", "disabled"])
 def test_each_status_reads_in_words_with_stripes_next_step(status, facts, label, summary, payments):
     assert kyc.status_words(status, elig(**facts)) == {"label": label, "summary": summary, "payments": payments}
 
