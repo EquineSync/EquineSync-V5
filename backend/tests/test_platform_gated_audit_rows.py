@@ -44,7 +44,7 @@ PLATFORM = audit.PLATFORM_AUDIT_BARN_ID
 CLAIM = {"kind": "veterinary_license", "credential_label": "Veterinary licence", "issuer": "Synthetic State Board",
          "jurisdiction": "us-ky", "license_number": "SYN-0001", "claimed_expires_at": "2030-12-31"}
 VERIFY = {"source": "https://board.example.invalid/lookup (synthetic)", "identity_match": True,
-          "authority_status_seen": "Active", "evidence_note": "Synthetic rehearsal record"}
+          "authority_status_seen": "Active", "evidence_note": "Synthetic rehearsal record", "expires_at": "2030-12-31"}
 
 
 def _person(uid, role, barn, **extra):
