@@ -14,7 +14,7 @@ import { ADMIN_ROLES } from "../lib/permissions";
 import { sendAgainNote, useRecheckAt } from "../lib/sendAgainAfter";
 import { sendFailed, useReloadAfterSend } from "../lib/inviteSends";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ink focus:border-equine-lilac outline-none text-[15px] min-h-[44px]";
 const CLIENT_ROLES = [
   { v: "horse_owner", l: "Horse owner" },
   { v: "parent", l: "Parent or guardian" },
@@ -28,10 +28,13 @@ const STAFF_ROLES = [
   { v: "veterinarian", l: "Veterinarian" },
   { v: "farrier", l: "Farrier" },
 ];
-const TONE = { pending: "warning", accepted: "success", revoked: "neutral", expired: "neutral" };
+const TONE = { pending: "warning", accepted: "success", revoked: "neutral", expired: "neutral", declined: "neutral" };
 const label = (v) => String(v || "").replace(/_/g, " ");
 // FF-04-R001: the server's "revoked" is what Withdraw does, so the row says so in the button's own word.
 const STATUS_WORDS = { revoked: "withdrawn" };
+// Founder, 24 Dec 2026 (guardian_first_joins): a minor's accept waiting for a parent or guardian. One a parent or
+// guardian declined reads "declined" (its status). The barn isn't told who answered, or why.
+export const AWAITING_GUARDIAN = "awaiting guardian";
 const statusWord = (status) => STATUS_WORDS[status] || label(status);
 export const rolesFor = (role) => (role === "trainer" ? CLIENT_ROLES : [...CLIENT_ROLES, ...STAFF_ROLES]);
 
@@ -87,7 +90,7 @@ export default function AddPeople() {
       )}
 
       <Card data-testid="add-people-form-card">
-        <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><UserPlus className="w-5 h-5 text-equine-lilac" /> Send an invitation</h3>
+        <h3 className="font-display text-2xl text-equine-ink flex items-center gap-2"><UserPlus className="w-5 h-5 text-equine-lilac" /> Send an invitation</h3>
         <CareEditorStatus editor={editor} />
         <CareEditorStatus editor={actionEditor} />
         <form onSubmit={send} className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -114,7 +117,7 @@ export default function AddPeople() {
       </Card>
 
       <Card className="mt-6" data-testid="add-people-list-card">
-        <h3 className="font-display text-2xl text-equine-ivory">{isTrainer ? "Invitations I sent" : "Invitations"}</h3>
+        <h3 className="font-display text-2xl text-equine-ink">{isTrainer ? "Invitations I sent" : "Invitations"}</h3>
         {invites.length === 0 && <div className="text-sm text-equine-inkMuted mt-3" data-testid="add-people-empty">No invitations yet.</div>}
         {invites.map((inv) => { const later = sendAgainNote(inv.mail_available_at); return (
           <div key={inv.id} className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`add-people-invite-${inv.id}`}>
@@ -130,7 +133,9 @@ export default function AddPeople() {
               )}
             </div>
             <div className="flex items-center gap-2">
-              <StatusPill tone={TONE[inv.status] || "neutral"}>{statusWord(inv.status)}</StatusPill>
+              {inv.status === "pending" && inv.awaiting_guardian === true
+                ? <StatusPill tone="warning" data-testid={`add-people-awaiting-guardian-${inv.id}`}>{AWAITING_GUARDIAN}</StatusPill>
+                : <StatusPill tone={TONE[inv.status] || "neutral"}>{statusWord(inv.status)}</StatusPill>}
               {inv.status === "pending" && (
                 <>
                   {later && <span className="text-sm text-equine-inkMuted" data-testid={`add-people-send-again-after-${inv.id}`}>{later}</span>}

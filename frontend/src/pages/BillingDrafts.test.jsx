@@ -73,11 +73,11 @@ test("unknown create holds the original key and checks only its receipt", async 
   api.post.mockRejectedValueOnce(new Error("response lost"));
   render(view()); await open(); fill();
   await userEvent.click(screen.getByTestId("new-invoice-submit"));
-  await screen.findByRole("button", { name: "Check invoice creation" });
+  await screen.findByRole("button", { name: "Check Invoice Creation" });
   const body = api.post.mock.calls[0][1];
   expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("Manual care");
   api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith(body.request_id) ? { state: "complete", invoice: { id: "draft", invoice_number: "INV0001", status: "draft" } } : [] }));
-  await userEvent.click(screen.getByRole("button", { name: "Check invoice creation" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Invoice Creation" }));
   await waitFor(() => expect(mockRecovery.complete).toHaveBeenCalled());
   expect(api.get).toHaveBeenCalledWith(`/invoices/create-receipts/${body.request_id}`, { _expectedUser: "staff", _expectedBarn: "barn" });
   expect(api.post).toHaveBeenCalledTimes(1);
@@ -88,7 +88,7 @@ test("restored pending input checks its same request and never automatically pos
   act(() => mockRecoveryOptions.onRestore({ form: { owner_id: "payer", issue_date: "2026-10-17", due_date: "", notes: "Retained" }, lines: [{ id: "row", description: "Retained", quantity: "1", unit_amount: "25" }], pendingCreate: { request_id: "retained-request-123", body: { status: "draft" }, mode: "send" } }));
   expect(api.post).not.toHaveBeenCalled();
   api.get.mockImplementation((url) => Promise.resolve({ data: url.includes("create-receipts") ? { state: "pending" } : options }));
-  await userEvent.click(screen.getByRole("button", { name: "Check invoice creation" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Invoice Creation" }));
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/invoices/create-receipts/retained-request-123", expect.any(Object)));
   expect(api.post).not.toHaveBeenCalled();
   expect(screen.getByTestId("new-invoice-line-desc-0")).toHaveValue("Retained");

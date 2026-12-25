@@ -77,7 +77,7 @@ test("staff create a blank draft event with its divisions and open it", async ()
   fireEvent.change(screen.getByLabelText("Division name"), { target: { value: "Open" } });
   fireEvent.change(screen.getByLabelText("Cap"), { target: { value: "4" } });
   fireEvent.click(screen.getByLabelText("Waitlist"));
-  fireEvent.click(screen.getByText("Create draft event"));
+  fireEvent.click(screen.getByText("Create Draft Event"));
   await waitFor(() => expect(screen.getByTestId("where")).toHaveTextContent("/training-events/tev_new"));
   const [url, body] = api.post.mock.calls[0];
   expect(url).toBe("/training-events");
@@ -94,7 +94,7 @@ test("starting from a template sends its id and version, not divisions", async (
   fireEvent.change(screen.getByLabelText("Start from"), { target: { value: "tet_1" } });
   expect(await screen.findByText(/people, dates and notes are never copied/)).toBeInTheDocument();
   expect(screen.queryByLabelText("Division name")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByText("Create draft event"));
+  fireEvent.click(screen.getByText("Create Draft Event"));
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(api.post.mock.calls[0][1]).toMatchObject({ template_id: "tet_1", template_version: 4 });
   expect(api.post.mock.calls[0][1].divisions).toBeUndefined();
@@ -105,9 +105,9 @@ test("a lost response is retried with the same request id", async () => {
   api.post.mockRejectedValueOnce({ message: "Network lost" }).mockResolvedValueOnce({ data: event({ id: "tev_r" }) });
   renderAt("/training-events");
   fireEvent.change(await screen.findByLabelText("Title"), { target: { value: "Retry show" } });
-  fireEvent.click(screen.getByText("Create draft event"));
+  fireEvent.click(screen.getByText("Create Draft Event"));
   expect(await screen.findByRole("alert")).toHaveTextContent("The event was not created.");
-  fireEvent.click(screen.getByText("Create draft event"));
+  fireEvent.click(screen.getByText("Create Draft Event"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].request_id).toBe(api.post.mock.calls[0][1].request_id);
 });
@@ -161,12 +161,12 @@ test("cancelling shows the impact first and confirms exactly that preview", asyn
   serve();
   api.post.mockResolvedValue({ data: event({ status: "cancelled", entries: [] }) });
   renderAt("/training-events/tev_1");
-  fireEvent.click(await screen.findByText("Cancel event"));
+  fireEvent.click(await screen.findByText("Cancel Event"));
   expect(await screen.findByText(/2 entries will be withdrawn \(2 families\)/)).toBeInTheDocument();
   expect(screen.getByText(/Tell the show office about 1 confirmed entry/)).toBeInTheDocument();
   expect(screen.getByText(/refunds: never automatic/)).toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
-  const confirm = screen.getByText("Cancel and withdraw these entries");
+  const confirm = screen.getByText("Cancel and Withdraw These Entries");
   expect(confirm).toBeDisabled();
   fireEvent.change(screen.getByLabelText("Reason"), { target: { value: "Organiser cancelled" } });
   fireEvent.click(confirm);
@@ -184,12 +184,12 @@ test("a refused oversized cancellation preview offers no completion action", asy
   });
   api.get.mockImplementation((url, config) => url === path ? previewRefusal() : get(url, config));
   renderAt("/training-events/tev_1");
-  const review = await screen.findByRole("button", { name: "Cancel event" });
+  const review = await screen.findByRole("button", { name: "Cancel Event" });
   await act(async () => { fireEvent.click(review); });
   expect(previewRefusal).toHaveBeenCalledTimes(1);
   expect(api.get.mock.calls.map(([url]) => url)).toContain(path);
-  expect(screen.queryByRole("button", { name: "Cancel and withdraw these entries" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("region", { name: "Cancel event" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Cancel and Withdraw These Entries" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("region", { name: "Cancel Event" })).not.toBeInTheDocument();
   expect(api.post).not.toHaveBeenCalled();
 });
 
@@ -208,7 +208,7 @@ test("a staff member the server does not let manage this event sees no controls 
   serve({ detail: { ...event({ can_manage: false }), entries: undefined, my_entries: undefined, roster: null } });
   renderAt("/training-events/tev_1");
   expect(await screen.findByText(/None of your riders are on this event/)).toBeInTheDocument();
-  expect(screen.queryByText("Cancel event")).not.toBeInTheDocument();
+  expect(screen.queryByText("Cancel Event")).not.toBeInTheDocument();
 });
 
 test("staff add a pair to a division as interest or entry", async () => {
@@ -219,7 +219,7 @@ test("staff add a pair to a division as interest or entry", async () => {
   await screen.findByText("Cy Rider");
   fireEvent.change(rider, { target: { value: "r3" } });
   fireEvent.change(screen.getByLabelText("Record as"), { target: { value: "interest" } });
-  fireEvent.click(screen.getByText("Save entry"));
+  fireEvent.click(screen.getByText("Save Entry"));
   await waitFor(() => expect(api.post).toHaveBeenCalled());
   expect(api.post.mock.calls[0]).toEqual(["/training-events/tev_1/entries", expect.objectContaining({
     rider_id: "r3", horse_id: null, division_id: "div_a", intent: "interest" })]);
@@ -234,7 +234,7 @@ test("participants see counts and their own entries, never other names unless re
   expect(screen.getByText(/has not released the names/)).toBeInTheDocument();
   expect(screen.queryByText("Bea Rider")).not.toBeInTheDocument();
   expect(screen.queryByText("Admit")).not.toBeInTheDocument();
-  expect(screen.queryByText("Create draft event")).not.toBeInTheDocument();
+  expect(screen.queryByText("Create Draft Event")).not.toBeInTheDocument();
   const row = screen.getByRole("row", { name: /Cross rails/ });
   expect(Array.from(row.querySelectorAll("td")).map((cell) => cell.textContent)).toEqual(["Cross rails", "1", "2", "1 waiting"]);
 });
@@ -279,7 +279,7 @@ test("a participant asks to enter; the request holds no place and names no horse
   expect(await screen.findByText(/A request holds no place/)).toBeInTheDocument();
   await screen.findByText("Cy Rider");
   fireEvent.change(screen.getByLabelText("Rider"), { target: { value: "r3" } });
-  fireEvent.click(screen.getByText("Send request"));
+  fireEvent.click(screen.getByText("Send Request"));
   expect(await screen.findByText(/Cy Rider on Horse 1 — Waiting for guardian/)).toBeInTheDocument();
   expect(api.post.mock.calls[0]).toEqual(["/training-events/tev_1/entry-requests",
     expect.objectContaining({ rider_id: "r3", horse_id: null, division_id: "div_a" })]);
@@ -342,7 +342,7 @@ test("a guardian sees no controls on a request that is no longer waiting for the
   renderAt("/training-events/tev_1");
   expect(await screen.findByText(/Tia Teen on Horse 1 — Waiting for trainer/)).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /Approve request/ })).not.toBeInTheDocument();
-  expect(screen.queryByText("Send request")).not.toBeInTheDocument();
+  expect(screen.queryByText("Send Request")).not.toBeInTheDocument();
 });
 
 test("a refused review reloads and the row re-reads the current division and version", async () => {

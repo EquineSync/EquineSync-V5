@@ -152,7 +152,7 @@ const StaffStep = ({ onAnyChange }) => {
               <div className="text-sm text-equine-clay font-medium mb-1">Invite link available</div>
               <div className="text-sm text-equine-inkMuted mb-2">
                 Email delivery is not available for this invite. Copy this secure accept link and share it directly with{" "}
-                <strong className="text-equine-ivory">{lastDevLink.email}</strong>:
+                <strong className="text-equine-ink">{lastDevLink.email}</strong>:
               </div>
               <div className="flex items-center gap-2">
                 <code className="flex-1 truncate bg-equine-card px-3 py-2 rounded-lg text-sm text-equine-ink font-mono">
@@ -163,7 +163,7 @@ const StaffStep = ({ onAnyChange }) => {
                 </button>
               </div>
             </div>
-            <button onClick={() => setLastDevLink(null)} className="text-equine-inkMuted hover:text-equine-ivory">
+            <button onClick={() => setLastDevLink(null)} className="text-equine-inkMuted hover:text-equine-ink">
               <X className="w-4 h-4" />
             </button>
           </div>
@@ -181,7 +181,7 @@ const StaffStep = ({ onAnyChange }) => {
           return (
             <div key={iv.id} className="flex items-center gap-3 py-3 px-4 rounded-lg bg-equine-soft border border-equine-graphite/40">
               <div className="flex-1 min-w-0">
-                <div className="text-equine-silver text-[15px] truncate">{iv.full_name || iv.email}</div>
+                <div className="text-equine-inkMuted text-[15px] truncate">{iv.full_name || iv.email}</div>
                 <div className="text-sm text-equine-inkMuted capitalize truncate">
                   {iv.role.replace("_", " ")} · {iv.email}
                 </div>

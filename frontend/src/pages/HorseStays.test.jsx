@@ -104,7 +104,7 @@ test("the arrival form is a private draft: kept through a failure and a reopen, 
   expect(api.post.mock.calls[0][1].request_id).toBe(sentId);
 });
 
-test("Horse → Arrival & departure appears only where the feature is on", async () => {
+test("Horse → Arrival & Departure appears only where the feature is on", async () => {
   api.get.mockResolvedValueOnce({ data: { available: false } });
   const off = renderAt("/horses/h-1");
   await waitFor(() => expect(api.get).toHaveBeenCalledWith("/horse-stays/capabilities"));
@@ -232,7 +232,7 @@ test("closing keeps open work open, and a case that did not happen is cancelled 
   api.post.mockResolvedValue({ data: departureStay({ status: "cancelled" }) });
   renderAt("/horse-stays/hst_1");
   const submit = await screen.findByTestId("horse-stay-finish-submit");
-  expect(submit).toHaveTextContent("Cancel this departure");
+  expect(submit).toHaveTextContent("Cancel This Departure");
   expect(submit).toBeDisabled();
   fireEvent.change(screen.getByTestId("horse-stay-cancel-reason"), { target: { value: "Owner decided to stay" } });
   fireEvent.click(submit);
@@ -299,4 +299,24 @@ test("a service ending lists what it leaves out as words, not as items to tick (
   expect(left.tagName).toBe("P");
   expect(screen.queryByTestId("not-applicable-last_week")).toBeNull();
   expect(screen.queryByTestId("not-applicable-after_departure")).toBeNull();
+});
+
+// The title and the buttons name the case with a capital; sentences keep the lowercase word. Any kind but a departure reads as an arrival.
+test.each([["arrival", "arrival", "Arrival"], ["departure", "departure", "Departure"], ["visit", "arrival", "Arrival"]])(
+  "a case of kind %s is named in the title and on its cancel button, and as %s in a sentence", async (kind, word, name) => {
+    const make = kind === "departure" ? departureStay : stay;
+    api.get.mockResolvedValue({ data: make({ kind, my_roles: ["management"], can_record_arrival: false, can_record_departure: false }) });
+    renderAt("/horse-stays/hst_1");
+    expect((await screen.findByRole("heading", { level: 1 })).textContent).toBe(`Bella: ${name}`);
+    expect(screen.getByRole("button", { name: `Cancel This ${name}` })).toBeInTheDocument();
+    expect(screen.getByText(`If this ${word} is not going to happen, cancel it with a reason.`)).toBeInTheDocument();
+  });
+
+test.each([["arrival", "Arrival"], ["departure", "Departure"]])("a recorded %s is named %s on its correct and close buttons", async (kind, name) => {
+  const make = kind === "departure" ? departureStay : stay;
+  const event = { actual_at: "2026-10-20T14:30:00Z", local_date: "2026-10-20", location: "Stall 7", received_by_name: "Groom" };
+  api.get.mockResolvedValue({ data: make({ [kind]: event, my_roles: ["management"], can_record_arrival: false, can_record_departure: false, can_close: true, can_correct: true }) });
+  renderAt("/horse-stays/hst_1");
+  expect(await screen.findByRole("button", { name: `Correct the ${name}` })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: `Close This ${name}` })).toBeInTheDocument();
 });

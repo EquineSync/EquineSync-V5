@@ -37,7 +37,12 @@ export default function OwnerAccountLink({ ownerId }) {
         : elsewhere
           ? <p className="text-equine-inkMuted" data-testid={`owner-account-elsewhere-${ownerId}`}>Linked to an EquineSync account another way, not by invitation. That link can't be changed here.</p>
         : link.invitation
-          ? <p className="text-equine-inkMuted" data-testid={`owner-account-invited-${ownerId}`}>Invitation sent to {link.invitation.email}; it expires {fmtDate(link.invitation.expires_at)}.</p>
+          ? <p className="text-equine-inkMuted" data-testid={`owner-account-invited-${ownerId}`}>Invitation sent to {link.invitation.email}; {link.invitation.awaiting_guardian === true
+            // Founder, 24 Dec 2026 (guardian_first_joins): the owner is a minor whose accept waits for a parent or guardian.
+            ? <span data-testid={`owner-account-awaiting-guardian-${ownerId}`}>it's waiting for the owner's parent or guardian to agree. It expires {fmtDate(link.invitation.expires_at)}.</span>
+            : <>it expires {fmtDate(link.invitation.expires_at)}.</>}</p>
+          : link.invitation_declined_at
+            ? <p className="text-equine-inkMuted" data-testid={`owner-account-declined-${ownerId}`}>Not linked to an EquineSync account. The last invitation was declined on {fmtDate(link.invitation_declined_at)}.</p>
           : <p className="text-equine-inkMuted">Not linked to an EquineSync account.</p>}
       <div className="flex gap-2 flex-wrap">
         {elsewhere ? null : link.linked_user_id

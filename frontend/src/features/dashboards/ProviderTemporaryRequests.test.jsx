@@ -17,7 +17,7 @@ jest.mock("../../hooks/usePrivateAttachments", () => ({
 
 const path = "/service-provider/temporary-requests";
 const switchPath = "/temporary-requests/capabilities";
-const title = "Approved temporary requests";
+const title = "Approved Temporary Requests";
 const request = {
   id: "synthetic-request", horse_id: "horse-1", horse_name: "Synthetic Juniper", kind: "service",
   requested: "Hoof check", instructions: "Use the east aisle.", phase: "upcoming", note: null,

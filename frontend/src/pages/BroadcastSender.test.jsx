@@ -16,7 +16,7 @@ const refused = (status, detail) => ({ response: { status, data: { detail } } })
 const open = () => render(<MemoryRouter><BroadcastSender /></MemoryRouter>);
 const type = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
 const click = name => fireEvent.click(screen.getByRole("button", { name }));
-const SEND = "Send broadcast";
+const SEND = "Send Broadcast";
 
 function wire(overrides = {}) {
   const table = {
@@ -39,8 +39,8 @@ const posts = table => api.post.mockImplementation((url, body) => {
 });
 const reviewed = async () => {
   open();
-  await screen.findByRole("button", { name: "Review audience" });
-  await act(async () => { click("Review audience"); });
+  await screen.findByRole("button", { name: "Review Audience" });
+  await act(async () => { click("Review Audience"); });
   await screen.findByTestId("broadcast-review");
 };
 
@@ -53,11 +53,11 @@ test("a manager reviews who a send reaches before they can send it", async () =>
   wire();
   posts({ "/broadcasts/audience-review": routes.review, "/broadcasts": routes.sent_one });
   open();
-  await screen.findByRole("button", { name: "Review audience" });
+  await screen.findByRole("button", { name: "Review Audience" });
   type("Subject", "Arena closed");
   type("Message", "Footing work.");
   expect(screen.getByRole("button", { name: SEND })).toBeDisabled();
-  await act(async () => { click("Review audience"); });
+  await act(async () => { click("Review Audience"); });
   expect(api.post).toHaveBeenCalledWith("/broadcasts/audience-review", { criteria: { kind: "facility_clients" } });
   const panel = await screen.findByTestId("broadcast-review");
   expect(panel).toHaveTextContent("5 people will receive this");
@@ -79,10 +79,10 @@ test("a trainer's audience is their program, and the page never offers every cli
   wire({ "/broadcasts/people": { ...routes.people, scope: "program" } });
   posts({ "/broadcasts/audience-review": routes.review });
   open();
-  await screen.findByRole("button", { name: "Review audience" });
+  await screen.findByRole("button", { name: "Review Audience" });
   expect(screen.getByLabelText("Every client in your training program")).toBeChecked();
   expect(screen.queryByText("Every client of the barn")).toBeNull();
-  await act(async () => { click("Review audience"); });
+  await act(async () => { click("Review Audience"); });
   expect(api.post).toHaveBeenCalledWith("/broadcasts/audience-review", { criteria: { kind: "program_clients" } });
 });
 
@@ -96,19 +96,19 @@ test("changing who it goes to drops the review, so the old list can't be sent", 
   fireEvent.click(screen.getByLabelText("People you choose"));
   expect(screen.queryByTestId("broadcast-review")).toBeNull();
   expect(screen.getByRole("button", { name: SEND })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Review audience" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Review Audience" })).toBeDisabled();
 });
 
 test("a named audience comes from the sender's own clients, and anyone out of reach is shown as left out", async () => {
   wire();
   posts({ "/broadcasts/audience-review": routes.review_someone_out_of_reach });
   open();
-  await screen.findByRole("button", { name: "Review audience" });
+  await screen.findByRole("button", { name: "Review Audience" });
   fireEvent.click(screen.getByLabelText("People you choose"));
   type("Find a person", "owner-1");
   expect(within(screen.getByTestId("broadcast-people")).queryByText("Teen-1")).toBeNull();
   fireEvent.click(screen.getByLabelText("Owner-1"));
-  await act(async () => { click("Review audience"); });
+  await act(async () => { click("Review Audience"); });
   expect(api.post).toHaveBeenCalledWith("/broadcasts/audience-review", { criteria: { kind: "named", user_ids: ["owner-1"] } });
   expect(await screen.findByTestId("broadcast-review")).toHaveTextContent("Left out, because you cannot reach them: Someone no longer listed");
 });
@@ -196,8 +196,8 @@ test("a refusal shows the backend's words, never a detail's ids", async () => {
   wire();
   posts({ "/broadcasts/audience-review": refused(422, { code: "audience_too_large", message: "This audience is too large to review.", ids: ["secret-id"] }) });
   open();
-  await screen.findByRole("button", { name: "Review audience" });
-  await act(async () => { click("Review audience"); });
+  await screen.findByRole("button", { name: "Review Audience" });
+  await act(async () => { click("Review Audience"); });
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("This audience is too large to review.");
   expect(alert).not.toHaveTextContent("secret-id");
@@ -208,7 +208,7 @@ test("a reviewed audience can be saved", async () => {
   posts({ "/broadcasts/audience-review": routes.review, "/broadcast-audiences": routes.saved });
   await reviewed();
   type("Save this audience (optional)", "Two owners");
-  await act(async () => { click("Save audience"); });
+  await act(async () => { click("Save Audience"); });
   expect(api.post).toHaveBeenLastCalledWith("/broadcast-audiences", { name: "Two owners", criteria: { kind: "facility_clients" }, review_token: routes.review.review_token });
   expect(await screen.findByRole("status")).toHaveTextContent("Saved as Two owners.");
 });
@@ -221,12 +221,12 @@ test("a saved audience that changed must be accepted before it can be sent, and 
   posts({ [`/broadcast-audiences/${id}/confirm-review`]: () => { review = accepted; return routes.saved_confirm; } });
   open();
   fireEvent.click(await screen.findByLabelText("A saved audience"));
-  await act(async () => { click("Review audience"); });
+  await act(async () => { click("Review Audience"); });
   expect(await screen.findByTestId("broadcast-review")).toHaveTextContent("Added since your last review: Owner-2");
   type("Subject", "S");
   type("Message", "B");
   expect(screen.getByRole("button", { name: SEND })).toBeDisabled();
-  await act(async () => { click("Accept this audience"); });
+  await act(async () => { click("Accept This Audience"); });
   expect(api.post).toHaveBeenCalledWith(`/broadcast-audiences/${id}/confirm-review`, { review_token: routes.saved_review.review_token });
   await waitFor(() => expect(screen.getByRole("button", { name: SEND })).toBeEnabled());
   expect(screen.getByTestId("broadcast-review")).not.toHaveTextContent("Added since");
@@ -239,8 +239,8 @@ test("an accepted audience says so even if the next read fails, and never claims
   posts({ [`/broadcast-audiences/${id}/confirm-review`]: routes.saved_confirm });
   open();
   fireEvent.click(await screen.findByLabelText("A saved audience"));
-  await act(async () => { click("Review audience"); });
-  await act(async () => { click("Accept this audience"); });
+  await act(async () => { click("Review Audience"); });
+  await act(async () => { click("Accept This Audience"); });
   expect(await screen.findByRole("status")).toHaveTextContent("Accepted. Review the audience again to send.");
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByRole("button", { name: SEND })).toBeDisabled();
@@ -252,8 +252,8 @@ test("the audience can't be changed while a review is on its way, and a send nam
   posts({ "/broadcasts/audience-review": () => undefined });
   api.post.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
   open();
-  await screen.findByRole("button", { name: "Review audience" });
-  click("Review audience");
+  await screen.findByRole("button", { name: "Review Audience" });
+  click("Review Audience");
   expect(screen.getByLabelText("People you choose")).toBeDisabled();
   posts({ "/broadcasts": routes.sent_one });
   await act(async () => { answer({ data: clone(routes.review_someone_out_of_reach) }); });
@@ -273,7 +273,7 @@ test("a sent list that won't refresh after a send doesn't take the page away", a
   await act(async () => { click(SEND); });
   expect(await screen.findByRole("alert")).toHaveTextContent("This list could not be refreshed");
   expect(screen.getByRole("status")).toHaveTextContent("Your broadcast was sent to 5 people.");
-  expect(screen.getByRole("button", { name: "Review audience" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Review Audience" })).toBeInTheDocument();
 });
 
 test("a saved audience can be removed, after asking", async () => {
@@ -283,10 +283,10 @@ test("a saved audience can be removed, after asking", async () => {
   const confirm = jest.spyOn(window, "confirm").mockReturnValue(false);
   open();
   fireEvent.click(await screen.findByLabelText("A saved audience"));
-  click("Remove this saved audience");
+  click("Remove This Saved Audience");
   expect(api.post).not.toHaveBeenCalled();
   confirm.mockReturnValue(true);
-  await act(async () => { click("Remove this saved audience"); });
+  await act(async () => { click("Remove This Saved Audience"); });
   expect(api.post).toHaveBeenCalledWith(`/broadcast-audiences/${id}/archive`);
   confirm.mockRestore();
 });
@@ -373,7 +373,7 @@ test("a handler who isn't management or the sender can read but not change handl
   open();
   await screen.findByTestId("broadcasts-sent");
   expect(screen.getByText("Broadcasts You Handle")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Review audience" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Review Audience" })).toBeNull();
   expect(api.get).not.toHaveBeenCalledWith("/broadcasts/people");
   await act(async () => { click("Arena closed Saturday"); });
   const box = await screen.findByTestId("broadcast-handlers");
@@ -399,7 +399,7 @@ test("with the switch off the page says so and offers nothing", async () => {
   api.get.mockRejectedValue({ response: { status: 404 } });
   open();
   expect(await screen.findByRole("alert")).toHaveTextContent("This broadcast is not available.");
-  expect(screen.queryByRole("button", { name: "Review audience" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Review Audience" })).toBeNull();
 });
 
 test("the Messages link shows only when the routes answer", async () => {

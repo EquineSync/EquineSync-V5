@@ -1066,9 +1066,11 @@ async def dispatch_claimed(db, ev: dict, mailer=None) -> None:
         )
         if attempts >= MAX_DISPATCH_ATTEMPTS:
             # Cap reached — finalise so we don't loop forever. An email
-            # still waiting for quiet hours will not be sent; say so.
+            # still waiting for quiet hours will not be sent; say so. Email
+            # only: a phone push for the event's notice has its own outcome
+            # (core/phone_notifications, FF-29-R011).
             await db[DELIVERY_COLLECTION].update_many(
-                {"event_id": ev["id"], "state": EMAIL_DEFERRED},
+                {"event_id": ev["id"], "channel": "email", "state": EMAIL_DEFERRED},
                 {"$set": {"state": EMAIL_NOT_SENT, "closed_reason": "dispatch_failed", "updated_at": _iso(_now())}})
             await db.task_events.update_one(
                 {"id": ev["id"]},
@@ -1132,7 +1134,34 @@ async def drain_once(db, mailer=None) -> int:
     return claimed
 
 
-async def start_dispatcher(db, mailer=None):
+async def _phone_pass(db) -> None:
+    """Phone notifications PR 1 (COMMS_FEATURES=phone_notifications): one pass of the phone sender. It runs in a loop
+    of its own (_phone_loop), so a slow or stuck email drain never holds a safety push back; a failure in it is
+    logged and the loop goes on."""
+    from core import phone_notifications as phone   # call time: harnesses stub core modules
+    if not phone.enabled():
+        return
+    try:
+        await phone.send_pass(db)
+    except Exception:
+        logger.exception("Phone notification pass failed")
+
+
+def _loop_interval(poll_seconds: float) -> float:
+    """The phone loop's wait between passes: NOTIFY_POLL_SECONDS (10 by default), and never more than a minute while
+    the phone sender is on (its safety pushes go on the next pass at any hour)."""
+    from core import phone_notifications as phone
+    return phone.pass_interval_seconds(poll_seconds) if phone.enabled() else poll_seconds
+
+
+async def _phone_loop(db, sleep, poll_seconds: float) -> None:
+    """The phone sender's own loop beside the email drain. With the switch off each round does nothing."""
+    while True:
+        await _phone_pass(db)
+        await sleep(_loop_interval(poll_seconds))
+
+
+async def start_dispatcher(db, mailer=None, *, sleep=None, poll_seconds=None):
     """Background loop. Cancelable via task cancellation.
 
     ``ensure_indexes`` is best-effort here, matching the fail-open posture
@@ -1142,20 +1171,34 @@ async def start_dispatcher(db, mailer=None):
     here raised out of the coroutine before ``while True`` was ever
     reached, permanently killing the dispatcher task with no restart and
     no alert -- notifications just silently stopped.
+
+    ``sleep`` and ``poll_seconds`` exist for tests; production passes neither.
     """
     try:
         await ensure_indexes(db)
     except Exception:
         logger.exception("Could not create notification indexes; dispatcher starting anyway")
-    await asyncio.sleep(8)  # let server settle after startup
-    while True:
+    sleep = sleep or asyncio.sleep
+    poll = POLL_INTERVAL_SECONDS if poll_seconds is None else poll_seconds
+    await sleep(8)  # let server settle after startup
+    # Phone notifications PR 1: the phone pass keeps its own time (at most a minute apart), whatever the drain does.
+    phone_loop = asyncio.create_task(_phone_loop(db, sleep, poll))
+    try:
+        while True:
+            try:
+                n = await drain_once(db, mailer)
+                if n:
+                    logger.info("Notifications: dispatched %d events", n)
+            except Exception:
+                logger.exception("Notification loop failed")
+            await sleep(poll)
+    finally:
+        # Cancelled (or stopped for any reason): the phone loop stops with it; the supervisor starts both again.
+        phone_loop.cancel()
         try:
-            n = await drain_once(db, mailer)
-            if n:
-                logger.info("Notifications: dispatched %d events", n)
-        except Exception:
-            logger.exception("Notification loop failed")
-        await asyncio.sleep(POLL_INTERVAL_SECONDS)
+            await phone_loop
+        except (asyncio.CancelledError, Exception):   # its cancellation, or how it ended: the dispatcher's stands
+            pass
 
 
 NOTIFICATION_ID_INDEX = "notifications_id_unique"
@@ -1190,9 +1233,13 @@ async def ensure_indexes(db):
     await db.sms_delivery_events.create_index([("phone_hash", 1), ("created_at", -1)])
     # B30: barn management's delivery ledger (core/delivery_ledger_view) reads a page of task events by barn, newest
     # first, then those events' rows. Each is guarded on its own: one refused never stops another, or those after.
+    # Phone notifications PR 1: the phone sender reads recent notices by event type and time, and its pushes waiting
+    # for quiet hours by channel, state and time (core/phone_notifications); each push's own row is keyed by _id.
     for collection, keys in (("notifications", [("event_id", 1)]),
                              (DELIVERY_COLLECTION, [("event_id", 1), ("channel", 1)]),
-                             ("task_events", [("barn_id", 1), ("occurred_at", -1)])):
+                             ("task_events", [("barn_id", 1), ("occurred_at", -1)]),
+                             ("notifications", [("event_type", 1), ("created_at", 1)]),
+                             (DELIVERY_COLLECTION, [("channel", 1), ("state", 1), ("until", 1)])):
         try:
             await db[collection].create_index(keys)
         except Exception:
@@ -1435,6 +1482,39 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             await db.notification_preferences.update_one({"user_id": user["id"]}, update, upsert=True)
         return {**oue.choice(await _get_user_prefs(db, user["id"])), "options": list(oue.CADENCES),
                 "daily_digest_available": oue.DAILY_DIGEST_AVAILABLE}
+
+    # Phone notifications PR 1 (COMMS_FEATURES=phone_notifications): which same-day changes reach this person's
+    # phone. The safety class always does and is never stored (core/phone_notifications). Not there while it is off.
+    @router.get("/notifications/phone")
+    async def get_phone(user=Depends(get_current_user)):
+        from core import phone_notifications as phone
+        if not phone.enabled():
+            raise HTTPException(404, "Not found")
+        return phone.view(await _get_user_prefs(db, user["id"]))
+
+    @router.put("/notifications/phone")
+    async def put_phone(request: Request, user=Depends(get_current_user)):
+        from core import phone_notifications as phone
+        if not phone.enabled():
+            raise HTTPException(404, "Not found")
+        try:
+            body = await request.json()
+        except ValueError:
+            raise HTTPException(422, phone.UNKNOWN_CHOICE)
+        try:
+            changes = phone.parse_update(body)
+        except phone.SafetyLocked:
+            raise HTTPException(400, phone.SAFETY_REFUSAL)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+        # Only what was sent, each choice by its own path (FF-29-R006, as the preferences save below writes only its
+        # own fields, and never this one): no save here undoes another screen's change, or a STOP.
+        await db.notification_preferences.update_one(
+            {"user_id": user["id"]},
+            {"$set": {**{f"phone.same_day.{event}": on for event, on in changes.items()},
+                      "phone.updated_at": _iso(_now())},
+             "$setOnInsert": {"user_id": user["id"]}}, upsert=True)
+        return phone.view(await _get_user_prefs(db, user["id"]))
 
     @router.get("/notifications/preferences")
     async def get_prefs(user=Depends(get_current_user)):
