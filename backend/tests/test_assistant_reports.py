@@ -468,6 +468,7 @@ def test_the_job_removes_a_report_on_the_first_run_30_days_after_it_was_sent(on_
         purges = [row for row in rows if row.get("action") == "retention.purged"
                   and row.get("resource_id") == reports.COLLECTION]
         assert [row["metadata"]["count"] for row in purges] == [2]
+        assert "record_ids" in purges[0]["metadata"]   # the row names the reports it removed
         assert len(purges[0]["metadata"]["record_ids"]) == 2
     on_mongo(scenario)
 
