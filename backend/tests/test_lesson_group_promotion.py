@@ -507,6 +507,34 @@ def test_an_adult_riders_guardian_who_enrolled_them_still_gets_them_the_place(cl
     assert recipients(db, replacement) == (["rider_a"] if own_login else []) + ["stranger_g", "trainer_g"]
 
 
+@pytest.mark.parametrize("enrolled_by,taken_over", [("stranger_g", False), ("stranger_g", True), ("guardian_a", True)],
+                         ids=["before_takeover", "after_takeover", "enrolled_by_the_stopped_guardian"])
+def test_a_guardian_who_stopped_at_the_billing_takeover_never_gets_an_adult_rider_the_place(
+        client, db, full, monkeypatch, enrolled_by, taken_over):
+    """Ada's own login can't be told: it was suspended. A guardian who still acts for her gets her the place. Once she has
+    taken over the billing that guardian doesn't, and the next family gets it: when the account holder, who may still act
+    for her, enrolled her, and when the guardian did before stopping."""
+    monkeypatch.setitem(gt.ROLES, "guardian_a", "parent")
+    parent = db.users.find_one({"id": "stranger_g"}, {"_id": 0})
+    db.users.insert_one({**parent, "id": "guardian_a", "email": "guardian_a@example.test"})
+    past_18(db, "guardian_a")
+    db.riders.update_one({"id": "r_a"}, {"$set": {"account_user_id": "stranger_g"}})
+    first = gt.ok(wt.enroll(client, full, user=enrolled_by))
+    second = ward_waits(client, db, full)
+    if taken_over:
+        db.billing_responsibilities.insert_one({
+            "id": "br_ada", "barn_id": gt.BARN, "payer_user_id": "rider_a", "rider_id": "r_a", "student_profile_id": None,
+            "horse_id": None, "status": "active", "version": 1, "accepted_version": 1, "effective_from": "2026-01-01",
+            "effective_through": None})
+    db.users.update_one({"id": "rider_a"}, {"$set": {"account_status": "suspended"}})
+    gt.ok(staff_cancel(client, active(db, "r_b")))
+    rider, entry = ("r_m", second) if taken_over else ("r_a", first)
+    assert gt.booked(db) == sorted(["r_c", rider])
+    assert active(db, rider)["group_waitlist_entry_id"] == entry["id"]
+    told = db.notifications.count_documents({"user_id": "guardian_a", "event_type": "lesson.booked"})
+    assert told == (0 if taken_over else 1)
+
+
 @pytest.mark.parametrize("enrolled_by", ["rider_a", "stranger_g"])
 def test_while_who_pays_cannot_be_read_an_adult_rider_never_loses_the_place(client, db, full, monkeypatch, enrolled_by):
     """The rider's own enrollment is filled at once, and their guardian is told later. A guardian's enrollment can't be
