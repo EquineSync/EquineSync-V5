@@ -227,7 +227,7 @@ export default function AdminReports() {
                 data-testid={`admin-reports-window-${w.id}`}
                 className={`px-3 py-1.5 text-[14px] tracking-wide transition-colors ${
                   window === w.id
-                    ? "bg-equinesync-slate text-equinesync-frost"
+                    ? "bg-equinesync-slate text-equinesync-onAction"
                     : "text-equinesync-graphite hover:bg-equinesync-frost"
                 }`}
               >
@@ -353,7 +353,7 @@ export default function AdminReports() {
                 data-testid={`admin-reports-csv-type-${t.id}`}
                 className={`px-3 py-1.5 text-[14px] tracking-wide transition-colors ${
                   csvType === t.id
-                    ? "bg-equinesync-slate text-equinesync-frost"
+                    ? "bg-equinesync-slate text-equinesync-onAction"
                     : "text-equinesync-graphite hover:bg-equinesync-frost"
                 }`}
               >
@@ -367,7 +367,7 @@ export default function AdminReports() {
               onClick={downloadCsv}
               disabled={exporting}
               data-testid="admin-reports-csv-download"
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[14px] tracking-wide hover:bg-equinesync-slate disabled:opacity-60"
+              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-equinesync-action text-equinesync-onAction text-[14px] tracking-wide hover:bg-equinesync-slate disabled:opacity-60"
             >
               <Download className="w-3.5 h-3.5" />
               {exporting ? "Exporting…" : "Download CSV"}

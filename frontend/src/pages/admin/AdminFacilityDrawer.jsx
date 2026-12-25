@@ -162,7 +162,7 @@ function FacilityEditForm({ barn, onCancel, onSaved, onError }) {
                 data-testid="facility-edit-save-btn"
                 disabled={saving || editor.disabled}
                 onClick={submit}
-                className="px-4 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[14px] tracking-[0.18em] uppercase disabled:opacity-50">
+                className="px-4 py-2 rounded-lg bg-equinesync-action text-equinesync-onAction text-[14px] tracking-[0.18em] uppercase disabled:opacity-50">
           {saving ? "Saving…" : "Save Changes"}
         </button>
         <button type="button"
@@ -208,7 +208,7 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
     // Escape and the backdrop are Cancel, and do nothing while Cancel can't be pressed.
     <AdminDialog testId="facility-disable-dialog" onClose={()=>editor.guardLeave(onCancel)} closeDisabled={busy || editor.disabled}
       className="fixed inset-0 z-50 flex items-center justify-center p-6"
-      backdropClassName="absolute inset-0 bg-equinesync-graphite/50"
+      backdropClassName="absolute inset-0 bg-equinesync-dark/50"
       panelClassName="relative bg-equine-surface rounded-xl border border-equinesync-graphite/10 w-full max-w-md p-5"
       describedBy="facility-disable-description" initialFocus={() => [reasonBox.current, disableCancel.current]}>
         <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">Confirm soft-disable</div>
@@ -270,7 +270,7 @@ function ConfirmDisable({ barnId, onCancel, onDone }) {
                   data-testid="facility-disable-confirm-btn"
                   disabled={busy || editor.disabled}
                   onClick={submit}
-                  className="px-4 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[14px] tracking-[0.18em] uppercase disabled:opacity-50">
+                  className="px-4 py-2 rounded-lg bg-equinesync-action text-equinesync-onAction text-[14px] tracking-[0.18em] uppercase disabled:opacity-50">
             {busy ? "Disabling…" : "Disable facility"}
           </button>
         </div>
@@ -299,7 +299,7 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
     // Escape and the backdrop are Cancel, and do nothing while Cancel can't be pressed.
     <AdminDialog testId="facility-reenable-dialog" onClose={()=>editor.guardLeave(onCancel)} closeDisabled={busy || editor.disabled}
       className="fixed inset-0 z-50 flex items-center justify-center p-6"
-      backdropClassName="absolute inset-0 bg-equinesync-graphite/50"
+      backdropClassName="absolute inset-0 bg-equinesync-dark/50"
       panelClassName="relative bg-equine-surface rounded-xl border border-equinesync-graphite/10 w-full max-w-md p-5"
       describedBy="facility-reenable-description" initialFocus={() => reenableCancel.current}>
         <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/70">Confirm re-enable</div>
@@ -329,7 +329,7 @@ function ConfirmReenable({ barnId, onCancel, onDone }) {
                   data-testid="facility-reenable-confirm-btn"
                   disabled={busy || editor.disabled}
                   onClick={submit}
-                  className="px-4 py-2 rounded-lg bg-equinesync-graphite text-equinesync-frost text-[14px] tracking-[0.18em] uppercase disabled:opacity-50">
+                  className="px-4 py-2 rounded-lg bg-equinesync-action text-equinesync-onAction text-[14px] tracking-[0.18em] uppercase disabled:opacity-50">
             {busy ? "Re-enabling…" : "Re-enable facility"}
           </button>
         </div>
@@ -397,7 +397,7 @@ function AdminFacilityBody({ barnId, open, onClose, onMutated }) {
 
   return (
     <AdminDialog testId="admin-facility-drawer" className="fixed inset-0 z-50 flex" onClose={()=>requestRecoveryLeave(onClose)}
-      backdropClassName="flex-1 bg-equinesync-graphite/40"
+      backdropClassName="flex-1 bg-equinesync-dark/40"
       panelAs="aside" panelClassName="w-full max-w-xl bg-equine-surface border-l border-equinesync-graphite/10 overflow-y-auto"
       initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(barnId)}
       after={<>

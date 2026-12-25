@@ -67,7 +67,7 @@ def bad_spellings(value: str, *, machine: bool = False) -> list[str]:
     value = ADDRESS.sub("⟪address⟫", value)
     if machine:
         # Checked-in Tailwind brand-token names, not product-name text.
-        value = re.sub(r"\b(?:bg|text|placeholder|border|ring|shadow|outline|fill|stroke|from|via|to)-equinesync-(?:graphite|slate|lilac|frost)\b", "⟪class⟫", value)
+        value = re.sub(r"\b(?:bg|text|placeholder|border|ring|shadow|outline|fill|stroke|from|via|to)-equinesync-(?:graphite|slate|lilac|frost|action|onAction|dark|darkLift|onDark|onLilac)\b", "⟪class⟫", value)
         value = re.sub(r"(?:[\w.-]+/)+[\w.-]+\.(?:java|xml|plist|md|py|jsx?|tsx?)\b", "⟪source path⟫", value)
         value = value.replace("com.equinesync. ⟪dynamic⟫", "⟪bundle prefix⟫")
         value = FILE_REFERENCE.sub("⟪file⟫", value)

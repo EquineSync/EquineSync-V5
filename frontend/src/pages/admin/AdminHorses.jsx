@@ -65,7 +65,7 @@ function AdminHorseDrawer({ horseId, open, onClose }) {
 
   return (
     <AdminDialog testId="admin-horse-drawer" className="fixed inset-0 z-50 flex items-stretch justify-end" onClose={onClose}
-      backdropClassName="flex-1 bg-equinesync-graphite/40"
+      backdropClassName="flex-1 bg-equinesync-dark/40"
       panelAs="aside" panelClassName="h-full max-h-dvh w-full max-w-xl bg-equine-surface border-l border-equinesync-graphite/10 flex flex-col"
       initialFocus={() => panelTitle.current} returnFocus={() => focusRecordOpener(horseId)}>
         <header className="shrink-0 sticky top-0 z-10 bg-equine-surface border-b border-equinesync-graphite/10 px-5 py-4 flex items-start justify-between">
