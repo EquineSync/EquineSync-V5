@@ -73,7 +73,7 @@ export default function LegacyNotesReview() {
       {message && <p className="text-sm mb-2" role="status" data-testid="legacy-notes-message">{message}</p>}
       {stale.length > 0 && (
         <div className="mb-4 rounded border border-equine-clay/40 p-3" data-testid="legacy-notes-stale">
-          <div className="text-sm text-equine-ivory mb-1">Moves That Did Not Finish</div>
+          <div className="text-sm text-equine-ink mb-1">Moves That Did Not Finish</div>
           <p className="text-sm text-equine-inkMuted mb-2">
             These notes were being moved to a staff note when something stopped. The owner does not see them. Finish
             the move, or send the note back to the list to release or move it again.
@@ -124,7 +124,7 @@ export default function LegacyNotesReview() {
       <ul className="divide-y divide-equine-hairline">
         {items.map((item) => (
           <li key={`${item.kind}:${item.id}`} className="py-2 space-y-1" data-testid={`legacy-note-${item.kind}-${item.id}`}>
-            <div className="text-sm text-equine-ivory">
+            <div className="text-sm text-equine-ink">
               {KIND[item.kind] || "Record"} · {(item.horses || []).map((h) => h.name || "A horse").join(", ")}
               {item.at ? <span className="text-equine-inkMuted"> · {fmtDate(item.at)}</span> : null}
             </div>

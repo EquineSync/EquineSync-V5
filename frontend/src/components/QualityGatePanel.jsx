@@ -42,7 +42,7 @@ export default function QualityGatePanel({ testid = "tw10-quality-gate-panel" })
         })}
       </div>
 
-      <div className="mt-4 rounded-lg border border-equine-hairline bg-white/55 p-4" data-testid="tw10-launch-evidence">
+      <div className="mt-4 rounded-lg border border-equine-hairline bg-equine-surface/55 p-4" data-testid="tw10-launch-evidence">
         <div className="es-interface-heading text-equine-inkMuted mb-3">
           Evidence Summary
         </div>
