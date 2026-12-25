@@ -160,7 +160,7 @@ function SupportForm({ user }) {
           <div className="flex items-start gap-3">
             <CheckCircle2 className="w-5 h-5 text-equine-sage mt-0.5 flex-shrink-0" />
             <div>
-              <div className="label-eyebrow">Request received</div>
+              <div className="label-eyebrow">Request Received</div>
               <h2 className="font-display text-2xl text-equine-ink mt-1">Ticket {createdTicket.admin_ref}</h2>
               <p className="text-equine-inkMuted text-[15px] mt-2">
                 Status is {createdTicket.status}. Rian will triage this in the platform Support dashboard.
@@ -258,7 +258,7 @@ function SupportForm({ user }) {
                 className="btn-primary inline-flex items-center gap-2 disabled:opacity-50"
               >
                 <Send className="w-4 h-4" />
-                {submitting ? "Working..." : pendingCreate ? "Check request" : "Send request"}
+                {submitting ? "Working..." : pendingCreate ? "Check Request" : "Send Request"}
               </button>
             </div>
           </form>
@@ -268,7 +268,7 @@ function SupportForm({ user }) {
           <Card hover={false} data-testid="support-severity-guide">
             <div className="flex items-center gap-2 label-eyebrow">
               <AlertTriangle className="w-3.5 h-3.5" />
-              Severity guide
+              Severity Guide
             </div>
             <div className="mt-4 space-y-3">
               {SEVERITIES.map(([value, label]) => (
@@ -283,7 +283,7 @@ function SupportForm({ user }) {
           <Card hover={false}>
             <div className="flex items-center gap-2 label-eyebrow">
               <LifeBuoy className="w-3.5 h-3.5" />
-              Pilot owner
+              Pilot Owner
             </div>
             <div className="mt-3 flex items-start gap-3">
               <Sparkles className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />

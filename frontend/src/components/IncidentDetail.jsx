@@ -16,7 +16,7 @@ import SpecialistReportsPanel from "./SpecialistReportsPanel";
 import VetDisclaimerGate from "./VetDisclaimerGate";
 import { ProceduresView } from "./EmergencyProcedures";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[15px]";
 const when = (iso) => (iso ? `${fmtDate(iso)} ${fmtTime(iso)}` : "");
 const humanize = (v) => String(v || "").replace(/_/g, " ");
 // backend/core/barn_scope.BARN_STAFF_ROLES
@@ -24,14 +24,14 @@ const BARN_STAFF_ROLES = new Set(["admin", "barn_owner", "barn_manager", "traine
 
 // The owner's emergency vet instructions, read where the vet decision is made.
 const vetLine = (authorization) => (
-  <div className={`text-sm mb-2 rounded-lg px-2.5 py-2 ${authorization.authorized ? "bg-equine-sage/10 text-equine-ivory" : "bg-equine-clay/10 text-equine-ivory"}`} data-testid="incident-vet-authorization">
+  <div className={`text-sm mb-2 rounded-lg px-2.5 py-2 ${authorization.authorized ? "bg-equine-sage/10 text-equine-ink" : "bg-equine-clay/10 text-equine-ink"}`} data-testid="incident-vet-authorization">
     <span className="text-equine-inkMuted">Authorization Record: </span>{authorizationSummary(authorization)}{authorization.preferred_vet ? ` · ${authorization.preferred_vet}${authorization.preferred_vet_phone ? ` ${authorization.preferred_vet_phone}` : ""}` : ""}
   </div>
 );
 // #1588: the owner's approved vets, and the vets never to call, whenever stored. They are part of the instructions in
 // force, so they show behind the same disclaimer as the line above.
 const vetLists = (authorization) => VET_LISTS.map((l) => (authorization[l.key]?.length ? (
-  <div key={l.key} className={`text-sm mb-2 rounded-lg px-2.5 py-2 text-equine-ivory ${l.id === "excluded" ? "bg-equine-clay/10" : "bg-equine-soft"}`}
+  <div key={l.key} className={`text-sm mb-2 rounded-lg px-2.5 py-2 text-equine-ink ${l.id === "excluded" ? "bg-equine-clay/10" : "bg-equine-soft"}`}
     data-testid={`incident-${l.id}-vets`}>
     <span className="text-equine-inkMuted">{l.staff}: </span>{authorization[l.key].map(listedVet).join("; ")}
   </div>
@@ -130,7 +130,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
         ) : data.emergency_contacts.map((c) => (
           <div key={c.id} className="py-2 hairline flex items-center justify-between gap-3" data-testid={`incident-contact-${c.id}`}>
             <div className="min-w-0">
-              <div className="text-equine-ivory text-[15px] break-words">{c.person_name} <span className="text-equine-inkMuted text-sm">{c.relationship || ""}</span></div>
+              <div className="text-equine-ink text-[15px] break-words">{c.person_name} <span className="text-equine-inkMuted text-sm">{c.relationship || ""}</span></div>
               <div className="text-sm text-equine-inkMuted">{c.scope === "horse" ? `${data.horse_name}'s contact` : "Barn contact"}{c.notes ? ` · ${c.notes}` : ""}</div>
             </div>
             {c.phone && <a href={`tel:${c.phone}`} className="btn-secondary text-sm !py-1.5 !px-3 whitespace-nowrap" data-testid={`incident-call-${c.id}`}>Call {c.phone}</a>}
@@ -143,7 +143,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
         {(data.escalations || []).length === 0 ? <div className="text-sm text-equine-inkMuted mb-2">Not escalated.</div>
           : (data.escalations || []).map((s) => (
             <div key={s.id} className="py-1.5 hairline text-sm" data-testid={`incident-escalation-${s.id}`}>
-              <span className="text-equine-ivory">To {humanize(s.level)}</span> <span className="text-equine-inkMuted">· {s.by_name} · {when(s.at)}</span>
+              <span className="text-equine-ink">To {humanize(s.level)}</span> <span className="text-equine-inkMuted">· {s.by_name} · {when(s.at)}</span>
               {s.note && <div className="text-equine-inkMuted">{s.note}</div>}
             </div>
           ))}
@@ -187,7 +187,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
         {(data.evidence || []).length === 0 ? <div className="text-sm text-equine-inkMuted mb-2">No evidence recorded.</div>
           : (data.evidence || []).map((e) => (
             <div key={e.id} className="py-1.5 hairline text-sm" data-testid={`incident-evidence-${e.id}`}>
-              <div className="text-equine-ivory">{e.kind === "link" ? <a href={e.url} target="_blank" rel="noreferrer" className="text-equine-ink underline break-all">{e.url}</a> : e.kind === "document" ? `Document ${e.document_id}` : e.text}</div>
+              <div className="text-equine-ink">{e.kind === "link" ? <a href={e.url} target="_blank" rel="noreferrer" className="text-equine-ink underline break-all">{e.url}</a> : e.kind === "document" ? `Document ${e.document_id}` : e.text}</div>
               <div className="text-sm text-equine-inkMuted">{e.recorded_by_name} · {when(e.recorded_at)} · {String(e.sha256 || "").slice(0, 10)}…{data.preserved_at && !preservedIds.has(e.id) ? " · after the seal" : ""}</div>
             </div>
           ))}
@@ -209,7 +209,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
         <div className="label-eyebrow mb-2 flex items-center gap-2"><Ban className="w-3.5 h-3.5" /> Care this stopped</div>
         {(data.safety_stops || []).map((stop) => (
           <div key={stop.id} className="py-1.5 hairline text-sm" data-testid={`incident-safety-stop-${stop.id}`}>
-            <span className="text-equine-ivory">Safety stop on the {stop.subject_type === "rider" ? "rider" : "horse"}</span>
+            <span className="text-equine-ink">Safety stop on the {stop.subject_type === "rider" ? "rider" : "horse"}</span>
             <span className="text-equine-inkMuted"> · {humanize(stop.status)}</span>
             {stop.reason && <div className="text-equine-inkMuted">{stop.reason}</div>}
           </div>
@@ -217,7 +217,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
         {(data.care_exceptions || []).length === 0 ? <div className="text-sm text-equine-inkMuted mb-2">No care recorded as stopped.</div>
           : (data.care_exceptions || []).map((ex) => (
             <div key={ex.id} className="py-1.5 hairline text-sm" data-testid={`incident-care-exception-${ex.id}`}>
-              <span className="text-equine-ivory">{humanize(ex.category) || "Care"} not done</span>
+              <span className="text-equine-ink">{humanize(ex.category) || "Care"} not done</span>
               <span className="text-equine-inkMuted"> · {when(ex.at)}</span>
               {!ex.stands && <span className="ml-1"><StatusPill tone="neutral">record changed since</StatusPill></span>}
               <div className="text-equine-inkMuted">{ex.reason}</div>

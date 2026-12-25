@@ -61,11 +61,11 @@ test('the guide link to Bulk Import leaves Setup only through the unsaved-input 
   await userEvent.type(await screen.findByLabelText('barn raw'), 'Unfinished barn');
   await waitFor(() => expect(api.patch).toHaveBeenCalled());                   // typing marks the barn step in progress (Setup's own behaviour)
   const progressWrites = api.patch.mock.calls.length;
-  await userEvent.click(screen.getByRole('link', { name: 'Open bulk import' })); await screen.findByRole('alertdialog');
+  await userEvent.click(screen.getByRole('link', { name: 'Open Bulk Import' })); await screen.findByRole('alertdialog');
   expect(screen.getByTestId('where')).toHaveTextContent(/^\/setup\/facility$/);
   await userEvent.click(screen.getByRole('button', { name: 'Stay' }));
   expect(screen.getByLabelText('barn raw')).toHaveValue('Unfinished barn'); expect(screen.getByTestId('where')).toHaveTextContent(/^\/setup\/facility$/);
-  await userEvent.click(screen.getByRole('link', { name: 'Open bulk import' })); await userEvent.click(screen.getByRole('button', { name: 'Save Draft' }));
+  await userEvent.click(screen.getByRole('link', { name: 'Open Bulk Import' })); await userEvent.click(screen.getByRole('button', { name: 'Save Draft' }));
   await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent(/^\/settings\/import$/));
   expect(mockPreserve).toHaveBeenCalledTimes(1); expect(api.post).not.toHaveBeenCalled();
   expect(api.patch).toHaveBeenCalledTimes(progressWrites);                     // the link itself writes nothing

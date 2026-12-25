@@ -116,7 +116,7 @@ export default function Integrations() {
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="integrations-add">
-              <Plus className="w-4 h-4" /> Add connection
+              <Plus className="w-4 h-4" /> Add Connection
             </button>
           </div>
         }
@@ -135,7 +135,7 @@ export default function Integrations() {
         <Card hover={false} className="mb-6" data-testid="google-calendar-export-manifest">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div>
-              <div className="label-eyebrow-muted mb-1">Latest calendar export</div>
+              <div className="label-eyebrow-muted mb-1">Latest Calendar Export</div>
               <div className="font-display text-2xl text-equine-ink">{calendarManifest.filename}</div>
               <div className="text-sm text-equine-inkMuted">
                 {calendarManifest.event_count} event(s) · {calendarManifest.sources.map(labelFor).join(", ")}
@@ -200,7 +200,7 @@ export default function Integrations() {
                         data-testid="integrations-google-calendar-export"
                       >
                         {calendarExporting ? <CalendarDays className="w-3.5 h-3.5" /> : <Download className="w-3.5 h-3.5" />}
-                        {calendarExporting ? "Preparing" : "Export calendar file"}
+                        {calendarExporting ? "Preparing" : "Export Calendar File"}
                       </button>
                     )}
                     {record && status !== "ready" && (
@@ -208,7 +208,7 @@ export default function Integrations() {
                     )}
             {record && status !== "connected" && (
                       <button type="button" onClick={() => setStatus(record, "connected")} className="btn-primary text-sm py-2 px-4 inline-flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5" /> Record connected
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Record Connected
                       </button>
                     )}
                   </div>
@@ -223,7 +223,7 @@ export default function Integrations() {
               <div className="font-display text-2xl text-equine-ivory mb-1">No connection records</div>
               <div className="text-sm text-equine-inkMuted mb-4">Add a provider record when a barn is ready to configure credentials with its provider.</div>
               <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="integrations-empty-add">
-                <Plus className="w-4 h-4" /> Add first connection
+                <Plus className="w-4 h-4" /> Add First Connection
               </button>
             </Empty>
           ) : (
@@ -256,13 +256,13 @@ export default function Integrations() {
       <QuickAddSheet
         open={addOpen}
         onClose={() => setAddOpen(false)}
-        title="Add integration connection"
+        title="Add Integration Connection"
         eyebrow="Mobile & Integrations"
         fields={ADD_FIELDS}
         endpoint="/feature-modules/integrations/records"
         initialValues={{ provider: "stripe", status: "not_configured" }}
         transform={(form) => ({ data: form })}
-        submitLabel="Save connection"
+        submitLabel="Save Connection"
         testidPrefix="integrations-add"
         onCreated={load}
       />

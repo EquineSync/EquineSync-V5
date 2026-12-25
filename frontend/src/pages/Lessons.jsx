@@ -253,6 +253,9 @@ function LessonsWorkspace() {
             lessons.map((l) => {
               const inactive = l.cancelled || l.status === "cancelled";
               const lateUse = isTrainer && l.allowance_uses?.find((use) => use.kind === "late_cancel" && use.state === "used");
+              // FF-14-R007-b: with no unit, the package credit a late cancel used. The list's state is the server's check that
+              // the purchase holds this lesson's credit, not returned and not held for review.
+              const lateCredit = isTrainer && !lateUse && l.completion_state?.allocation === "used_by_late_cancel";
               // The horse and rider the lesson now has, as a booking's stop check reads them (CodeRabbit on #1576).
               const underStop = l.safety_stop || stoppedSubjects.has(l.substitute_horse_id || l.horse_id)
                 || stoppedSubjects.has(l.substitute_rider_id || l.rider_id);
@@ -274,7 +277,11 @@ function LessonsWorkspace() {
                     {" · Agreement "}{use.agreement_id}, version {use.version}
                   </li>)}
                 </ul>}
+                {isTrainer && !l.package_allocation_state && l.package_allocation_reason === "late_cancel_review" &&
+                  <p className="text-sm text-equine-inkMuted basis-full" data-testid={`lesson-late-cancel-no-credit-${l.id}`}>
+                    No package credit was used for this late cancel: the package needed review when the lesson was cancelled.</p>}
                 {lateUse && <LateCancelReturn key={lateUse.id} lesson={l} use={lateUse} scope={scope} refresh={load} />}
+                {lateCredit && <LateCancelReturn key={`credit-${l.package_credit_event_id}`} lesson={l} credit scope={scope} refresh={load} />}
                 {underStop && <StatusPill tone="critical" data-testid={`lesson-safety-stop-badge-${l.id}`}>safety stop</StatusPill>}
                 <StatusPill tone={inactive ? "critical" : l.completed && !["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? ["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "delivery recorded · package use needs review" : "done" : l.completion_review ? l.completion_review.code === "lesson_coverage_review_required" ? "completion not recorded · coverage review needed" : "completion not recorded · review needed" : "scheduled"}</StatusPill>
                 {prepOffered && !inactive && !l.completed && <LessonPrep lessonId={l.id} />}

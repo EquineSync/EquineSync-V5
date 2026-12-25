@@ -11,8 +11,8 @@ export const TONE = {
   // Approved palette only — see /admin/portal color guardrail.
   active:        "bg-equinesync-lilac/20 text-equinesync-graphite border-equinesync-lilac/40",
   pending:       "bg-equinesync-graphite/5 text-equinesync-graphite/80 border-equinesync-graphite/15",
-  rejected:      "bg-equinesync-slate text-equinesync-frost border-equinesync-slate",
-  suspended:     "bg-equinesync-slate text-equinesync-frost border-equinesync-slate",
+  rejected:      "bg-equinesync-slate text-equinesync-onAction border-equinesync-slate",
+  suspended:     "bg-equinesync-slate text-equinesync-onAction border-equinesync-slate",
   platform:      "bg-equinesync-lilac/40 text-equinesync-graphite border-equinesync-slate/30",
   muted:         "bg-equinesync-graphite/5 text-equinesync-graphite/70 border-equinesync-graphite/10",
 };
