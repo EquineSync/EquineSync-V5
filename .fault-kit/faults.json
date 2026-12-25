@@ -1,0 +1,438 @@
+{
+ "head": "1544070645fc735e9ab84a291acc93e3a9c26233",
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (F1's)",
+   "file": "backend/routes/operations.py",
+   "old": "        rows = await participant_message_reads.readable_rows(db, user, rows)\n",
+   "new": "",
+   "test": "new-guardian",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a docstring reworded",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "Whether this reader may be given a message barn_scope already lets them see.",
+   "new": "Whether a message barn_scope lets this reader see may be given to them.",
+   "test": "new-guardian",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-a-broken-import",
+   "what": "control: an import that does not exist, in a module the app loads at start",
+   "file": "backend/routes/operations.py",
+   "old": "\nfrom __future__ import annotations\n",
+   "new": "\nfrom __future__ import annotations\nfrom core import no_such_module_planted  # noqa\n",
+   "test": "new-guardian",
+   "expect": "not run"
+  },
+  {
+   "id": "C4-an-import-that-exists",
+   "what": "control: an import that exists, in the same place as C3",
+   "file": "backend/routes/operations.py",
+   "old": "\nfrom __future__ import annotations\n",
+   "new": "\nfrom __future__ import annotations\nimport re as _kit_unused  # noqa\n",
+   "test": "new-guardian",
+   "expect": "passed"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1-list-unchecked",
+   "what": "the message list doesn't ask the shared check",
+   "file": "backend/routes/operations.py",
+   "old": "        rows = await participant_message_reads.readable_rows(db, user, rows)\n",
+   "new": "",
+   "test": "new-guardian"
+  },
+  {
+   "id": "F2-file-unchecked",
+   "what": "the file download doesn't ask the shared check",
+   "file": "backend/routes/operations.py",
+   "old": " \\\n                or not await participant_message_reads.readable(db, user, message):",
+   "new": ":",
+   "test": "link-ended"
+  },
+  {
+   "id": "F3-care-request-unchecked",
+   "what": "a care request's messages don't ask the shared check",
+   "file": "backend/core/care_owner_requests.py",
+   "old": "    rows = await participant_message_reads.readable_rows(db, user, rows)\n",
+   "new": "",
+   "test": "care"
+  },
+  {
+   "id": "F4-unread-unchecked",
+   "what": "only the plain list is checked, not the Unread view",
+   "file": "backend/routes/operations.py",
+   "old": "        rows = await participant_message_reads.readable_rows(db, user, rows)\n",
+   "new": "        if not unread:\n            rows = await participant_message_reads.readable_rows(db, user, rows)\n",
+   "test": "unread"
+  },
+  {
+   "id": "F5-only-unread-checked",
+   "what": "only the Unread view is checked, not the plain list",
+   "file": "backend/routes/operations.py",
+   "old": "        rows = await participant_message_reads.readable_rows(db, user, rows)\n",
+   "new": "        if unread:\n            rows = await participant_message_reads.readable_rows(db, user, rows)\n",
+   "test": "student-ended"
+  },
+  {
+   "id": "F6-staff-checked",
+   "what": "barn staff are held to the check too",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "    if barn_scope.is_barn_staff(user):\n        return True\n",
+   "new": "",
+   "test": "new-guardian"
+  },
+  {
+   "id": "F7-only-parents-checked",
+   "what": "only a parent login is checked",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "    if barn_scope.is_barn_staff(user):\n        return True\n",
+   "new": "    if user.get(\"role\") != \"parent\":\n        return True\n",
+   "test": "student"
+  },
+  {
+   "id": "F8-riders-login-unchecked",
+   "what": "a rider's login isn't checked",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "    if barn_scope.is_barn_staff(user):\n        return True\n",
+   "new": "    if barn_scope.is_barn_staff(user) or user.get(\"role\") == \"rider\":\n        return True\n",
+   "test": "minor"
+  },
+  {
+   "id": "F9-notices-asked",
+   "what": "a notice that names nobody but its sender is asked too",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "    if people - {row.get(\"from_user_id\")} or row.get(\"student_profile_id\") or row.get(\"student_profile_ids\"):\n",
+   "new": "    if True:\n",
+   "test": "list"
+  },
+  {
+   "id": "F10-student-ignored",
+   "what": "a notice about a student isn't asked",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "    if people - {row.get(\"from_user_id\")} or row.get(\"student_profile_id\") or row.get(\"student_profile_ids\"):\n",
+   "new": "    if people - {row.get(\"from_user_id\")} or row.get(\"student_profile_ids\"):\n",
+   "test": "student"
+  },
+  {
+   "id": "F11-students-ignored",
+   "what": "a notice about a list of students isn't asked",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "    if people - {row.get(\"from_user_id\")} or row.get(\"student_profile_id\") or row.get(\"student_profile_ids\"):\n",
+   "new": "    if people - {row.get(\"from_user_id\")} or row.get(\"student_profile_id\"):\n",
+   "test": "students"
+  },
+  {
+   "id": "F12-addressee-ignored",
+   "what": "a minor the message is addressed to isn't counted among its people",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "for field in (\"from_user_id\", \"to_user_id\")",
+   "new": "for field in (\"from_user_id\",)",
+   "test": "to-a-minor"
+  },
+  {
+   "id": "F13-participants-ignored",
+   "what": "a minor who takes part isn't counted among its people",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "for field in (\"participant_user_ids\", \"guardian_user_ids\") for",
+   "new": "for field in (\"guardian_user_ids\",) for",
+   "test": "a-minor"
+  },
+  {
+   "id": "F14-guardians-ignored",
+   "what": "guardians copied on it aren't counted among its people",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "for field in (\"participant_user_ids\", \"guardian_user_ids\") for",
+   "new": "for field in (\"participant_user_ids\",) for",
+   "test": "only-a-guardian"
+  },
+  {
+   "id": "F15-wrong-shape-passes",
+   "what": "a message whose participants aren't a list is given out",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "inbox.identifiers(row.get(field), most=None)",
+   "new": "(row.get(field) if isinstance(row.get(field), list) else [])",
+   "test": "shape"
+  },
+  {
+   "id": "F16-refused-is-shown",
+   "what": "a message that doesn't pass is given out",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "            raise\n        return False\n",
+   "new": "            raise\n        return True\n",
+   "test": "student-ended"
+  },
+  {
+   "id": "F17-error-shortens-the-list",
+   "what": "a check that fails leaves the message out without a word",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "        if refused.status_code != 404:",
+   "new": "        if False:",
+   "test": "fails"
+  },
+  {
+   "id": "F18-error-shows-the-message",
+   "what": "a check that fails gives the message out",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "            raise\n",
+   "new": "            return True\n",
+   "test": "fails"
+  },
+  {
+   "id": "F19-order-lost",
+   "what": "the checked messages come back in another order",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "[row for row in rows if await",
+   "new": "[row for row in reversed(rows) if await",
+   "test": "order"
+  },
+  {
+   "id": "F20-a-former-guardian-reads-it",
+   "what": "someone named only as a guardian reads it after they stop being one",
+   "file": "backend/core/participant_inbox.py",
+   "old": "(user.get('role') == 'parent' or not on_it_themselves(user, row))",
+   "new": "user.get('role') == 'parent'",
+   "test": "only-a-guardian"
+  },
+  {
+   "id": "F21-a-former-guardians-parent-login",
+   "what": "a parent whose link ended still reads it because they take part",
+   "file": "backend/core/participant_inbox.py",
+   "old": "(user.get('role') == 'parent' or not on_it_themselves(user, row))",
+   "new": "not on_it_themselves(user, row)",
+   "test": "link-ended"
+  },
+  {
+   "id": "F22-a-guardian-missing-from-it",
+   "what": "a message that leaves out one of the minor's guardians passes",
+   "file": "backend/core/participant_inbox.py",
+   "old": "        if not required or not required <= people:",
+   "new": "        if not required:",
+   "test": "new-guardian"
+  },
+  {
+   "id": "F23-an-ended-student",
+   "what": "a message about a student whose record has ended passes",
+   "file": "backend/core/participant_inbox.py",
+   "old": "        if not student or student.get('deleted_at') or student.get('archived_at') or student.get('status') in {'deleted', 'inactive', 'archived'}:",
+   "new": "        if not student:",
+   "test": "student-ended"
+  },
+  {
+   "id": "F24-a-guardian-not-copied",
+   "what": "a guardian the rider's message rules don't copy reads it",
+   "file": "backend/core/participant_inbox.py",
+   "old": "        if withheld & people:\n            deny()\n",
+   "new": "",
+   "test": "not-copied"
+  },
+  {
+   "id": "F25-an-ended-adult",
+   "what": "a message naming an adult rider whose record has ended is left out",
+   "file": "backend/core/participant_message_reads.py",
+   "old": ", ended_adults=True, known=known)",
+   "new": ", known=known)",
+   "test": "adult-ended"
+  },
+  {
+   "id": "F26-an-ended-rider-of-unknown-age",
+   "what": "a rider whose age isn't known counts as an adult",
+   "file": "backend/core/participant_inbox.py",
+   "old": "minor_status_for_student(student) == 'adult'\n",
+   "new": "minor_status_for_student(student) != 'minor_13_to_17'\n",
+   "test": "unknown-ended"
+  },
+  {
+   "id": "F27-the-inbox-changes",
+   "what": "the inbox shows a message naming an adult rider whose record has ended",
+   "file": "backend/core/participant_inbox.py",
+   "old": "        if adult and ended_adults:\n",
+   "new": "        if adult:\n",
+   "test": "adult-ended"
+  },
+  {
+   "id": "F28-more-than-fifty",
+   "what": "a message to more than fifty people is left out",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "inbox.identifiers(row.get(field), most=None)",
+   "new": "inbox.identifiers(row.get(field))",
+   "test": "many"
+  },
+  {
+   "id": "F29-more-than-fifty-with-a-minor",
+   "what": "one to more than fifty people that names a minor is left out",
+   "file": "backend/core/participant_inbox.py",
+   "old": "identifiers(row.get('participant_user_ids'), most=None))",
+   "new": "identifiers(row.get('participant_user_ids')))",
+   "test": "many-a-minor"
+  },
+  {
+   "id": "F30-the-inbox-loses-its-limit",
+   "what": "the inbox shows a message to more than fifty people",
+   "file": "backend/core/participant_inbox.py",
+   "old": "def identifiers(value, most=50):\n",
+   "new": "def identifiers(value, most=None):\n",
+   "test": "many"
+  },
+  {
+   "id": "F31-each-message-reads-the-ages",
+   "what": "a list reads each person's age again for every message",
+   "file": "backend/core/participant_inbox.py",
+   "old": "    for person in sorted(people - known.keys()):\n",
+   "new": "    for person in sorted(people):\n",
+   "test": "ages-once"
+  },
+  {
+   "id": "F32-ages-kept-between-lists",
+   "what": "the ages one list read are kept for every later list and reader",
+   "file": "backend/core/participant_message_reads.py",
+   "old": "    known: Dict[str, Any] = {}   # this list's own, so the next one reads the ages again\n    return [row for row in rows if await readable(db, user, row, known)]\n",
+   "new": "    return [row for row in rows if await readable(db, user, row, _KNOWN)]\n\n\n_KNOWN: Dict[str, Any] = {}\n",
+   "test": "next-list"
+  },
+  {
+   "id": "F33-a-failed-read-is-kept",
+   "what": "an age that couldn't be read is kept as if nothing were on file",
+   "file": "backend/core/participant_inbox.py",
+   "old": "        known[person] = await minors.resolve_minor_recipients(db, barn_id=barn_id, user_ids=[person])\n",
+   "new": "        try:\n            known[person] = await minors.resolve_minor_recipients(db, barn_id=barn_id, user_ids=[person])\n        except HTTPException:\n            known[person] = []\n            raise\n",
+   "test": "failed-read"
+  }
+ ],
+ "tests": {
+  "list": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_participants_list_is_their_inbox_and_the_messages_an_inbox_never_holds[horse_owner]"
+  },
+  "new-guardian": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_message_the_inbox_stops_showing_leaves_the_list_and_its_file_stops_opening[new_guardian]"
+  },
+  "link-ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_message_the_inbox_stops_showing_leaves_the_list_and_its_file_stops_opening[link_ended]"
+  },
+  "student-ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_message_the_inbox_stops_showing_leaves_the_list_and_its_file_stops_opening[student_ended]"
+  },
+  "care": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_care_requests_messages_follow_the_inbox_for_the_owner_who_asked[link_ended]"
+  },
+  "order": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_care_requests_messages_follow_the_inbox_for_the_owner_who_asked[new_guardian]"
+  },
+  "minor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_minors_own_login_lists_a_message_only_while_its_guardian_rule_holds[new_guardian]"
+  },
+  "unread": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_the_unread_view_follows_the_same_check"
+  },
+  "fails": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_check_that_fails_is_an_error_not_a_shorter_list"
+  },
+  "student": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_message_naming_a_minor_without_their_guardians_is_not_listed[student-horse_owner]"
+  },
+  "students": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_message_naming_a_minor_without_their_guardians_is_not_listed[students-horse_owner]"
+  },
+  "a-minor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_message_naming_a_minor_without_their_guardians_is_not_listed[a_minor-horse_owner]"
+  },
+  "shape": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_message_naming_a_minor_without_their_guardians_is_not_listed[not_a_list-horse_owner]"
+  },
+  "to-a-minor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_message_sent_to_a_minor_without_their_guardians_is_not_listed_for_the_others_on_it[horse_owner]"
+  },
+  "only-a-guardian": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_person_named_only_as_a_guardian_reads_it_only_while_they_are_one"
+  },
+  "not-copied": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_guardian_the_riders_message_rules_dont_copy_isnt_given_it_though_they_take_part"
+  },
+  "adult-ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_message_naming_an_adult_rider_stays_when_their_record_ends[adult-True-student]"
+  },
+  "unknown-ended": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_message_naming_an_adult_rider_stays_when_their_record_ends[unknown-False-student]"
+  },
+  "many": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_message_to_more_than_fifty_people_is_given_out_by_the_same_rule[no_minor]"
+  },
+  "many-a-minor": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_message_to_more_than_fifty_people_is_given_out_by_the_same_rule[a_minor]"
+  },
+  "ages-once": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_a_list_reads_each_persons_age_once_however_many_messages_they_are_on"
+  },
+  "next-list": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_the_next_list_follows_an_age_corrected_since_for_every_reader"
+  },
+  "failed-read": {
+   "runner": "pytest",
+   "file": "backend/tests/test_participant_message_reads.py",
+   "name": "test_an_age_that_could_not_be_read_is_asked_again_for_the_next_message[404-once]"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_participant_message_reads.py",
+  "backend/tests/test_participant_inbox_read_boundaries.py",
+  "backend/tests/test_message_notices.py",
+  "backend/tests/test_role_scoping_audit_batch2.py",
+  "backend/tests/test_service_provider_messaging.py",
+  "backend/tests/test_care_owner_request_messaging.py",
+  "backend/tests/test_participant_inbox_reads.py",
+  "backend/tests/test_message_response_privacy.py",
+  "backend/tests/test_c47_minor_sender_policy.py",
+  "backend/tests/test_ff28_r001_unread.py",
+  "backend/tests/test_barn_notice_management_only.py"
+ ]
+}
