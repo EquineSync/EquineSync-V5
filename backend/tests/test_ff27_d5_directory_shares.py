@@ -186,8 +186,8 @@ def test_a_share_follows_the_providers_plan_as_the_directory_does(on):
     async def scenario(db, as_, seed, audits):
         await adults(db)
         lid = await published(db)
-        api = as_("trainer-1")
-        sent = await send(api, request_id="share-plan1", to_user_id="owner-1", participant_user_ids=["owner-1"],
+        # as_ switches the harness's one acting user, and card() reads as the owner, so each send names trainer-1 again.
+        sent = await send(as_("trainer-1"), request_id="share-plan1", to_user_id="owner-1", participant_user_ids=["owner-1"],
                           visibility="owner_visible", shared_listing_id=lid)
         assert sent.status_code == 200, sent.text
         mid = sent.json()["id"]
@@ -200,7 +200,7 @@ def test_a_share_follows_the_providers_plan_as_the_directory_does(on):
         await db.users.update_one({"id": "vet-1"}, {"$set": {"subscription_status": "canceled"}})
         assert await card() == HIDDEN
         assert (await staff_row(as_("trainer-1"), mid))["shared_listing"] == HIDDEN
-        refused = await send(api, request_id="share-plan2", to_user_id="owner-1", shared_listing_id=lid)
+        refused = await send(as_("trainer-1"), request_id="share-plan2", to_user_id="owner-1", shared_listing_id=lid)
         assert (refused.status_code, refused.json()) == (
             422, {"detail": "That listing isn't in the directory now, so it can't be shared."}), refused.text
         assert [m["id"] for m in await stored(db)] == [mid]
@@ -209,7 +209,7 @@ def test_a_share_follows_the_providers_plan_as_the_directory_does(on):
         await db.subscriptions.insert_one({"id": "sub-d5-trial", "owner_user_id": "vet-1",
                                            "plan_tier_code": "service_provider_premium", "status": "trialing"})
         assert await card() == shown(lid)
-        again = await send(api, request_id="share-plan3", to_user_id="owner-1", shared_listing_id=lid)
+        again = await send(as_("trainer-1"), request_id="share-plan3", to_user_id="owner-1", shared_listing_id=lid)
         assert again.status_code == 200, again.text
     on(scenario)
 
@@ -314,6 +314,8 @@ def test_an_adult_owner_shares_from_their_new_conversation_box(on):
         # Who is offered Share: barn staff and an adult owner; a rider, a guardian, a minor owner and a provider without
         # the Provider plan are not.
         from core import directory_shares
+        # vet-1 holds the plan for their listing (published()); off it, they're the provider without the plan.
+        await db.users.update_one({"id": "vet-1"}, {"$unset": {"subscription_plan_code": "", "subscription_status": ""}})
         everyone = ("mgr", "groom-1", "owner-1", "teen-1", "aunt-1", "vet-1", "owner-2")
         people = {uid: await db.users.find_one({"id": uid}, {"_id": 0}) for uid in everyone}
         await db.users.update_one({"id": "owner-2"}, {"$set": {"minor_status": "minor_13_to_17", "birthdate": "2011-05-01"}})
@@ -455,8 +457,10 @@ def test_a_provider_shares_with_a_request_id_and_one_id_twice_stores_once(on):
         [mine] = await list_provider_messages(db, vet)
         assert mine["shared_listing"] == shown(lid) and "shared_listing_id" not in mine
         assert lid not in str(audits) and NAME not in str(audits)   # the audit row names the horse and recipient only
-        # Without the plan, the directory offers no Share.
+        # Without the plan, the directory offers no Share: the subscription and the user row (published()) both lapse.
         await db.subscriptions.update_many({}, {"$set": {"status": "cancelled"}})
+        await db.users.update_one({"id": "vet-1"}, {"$set": {"subscription_status": "canceled"}})
+        vet = await db.users.find_one({"id": "vet-1"}, {"_id": 0})
         assert not await directory_shares.may_share(db, vet)
     on(scenario)
 
