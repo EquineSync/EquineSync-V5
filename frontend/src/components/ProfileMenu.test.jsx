@@ -82,7 +82,7 @@ test("failed sign out stays in place and reports error", async () => {
   expect(screen.getByTestId("location")).toHaveTextContent("/horses");
   expect(toast.error).toHaveBeenCalledWith("Could not sign out. Please try again.");
 });
-test.each(["Save draft", "Stay"])("sign-out recovery dialog accepts %s after closing the profile menu", async (choice) => {
+test.each(["Save Draft", "Stay"])("sign-out recovery dialog accepts %s after closing the profile menu", async (choice) => {
   let unfinished = true;
   const flush = jest.fn().mockResolvedValue(true);
   const endSession = jest.fn(async () => { unfinished = false; return true; });
@@ -105,7 +105,7 @@ test.each(["Save draft", "Stay"])("sign-out recovery dialog accepts %s after clo
   await interaction.click(screen.getByRole("button", { name: choice, exact: true }));
   await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
   expect(screen.getByRole("textbox", { name: "Unfinished invoice" })).toHaveValue("Preserve this input");
-  if (choice === "Save draft") {
+  if (choice === "Save Draft") {
     expect(flush).toHaveBeenCalledTimes(1); expect(endSession).toHaveBeenCalledTimes(1);
     // Sign-in navigation follows endSession's promise, so it can land after the dialog has closed.
     await waitFor(() => expect(screen.getByTestId("location")).toHaveTextContent("/login"));

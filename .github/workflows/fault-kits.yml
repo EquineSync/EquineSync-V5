@@ -1,0 +1,277 @@
+name: Fault kits
+
+# Planted-fault ("mutation") kits on GitHub's standard Linux runners, beside the Mac runner.
+#
+# A kit is a faults.json in the Mac 2 request-folder format (head, controls, faults, tests, jest_files,
+# pytest_files). Push one with
+#   .github/scripts/push_fault_kit.sh <name> <faults.json>
+# It commits the kit as .fault-kit/faults.json on top of the kit's head and pushes refs/heads/req/<name>. A push
+# runs the workflow file in the pushed commit, so this works before the file is on main. A push is the only
+# trigger: every run, and every cache entry its code could write, stays in that req/ branch's own scope. To run a
+# kit again, use the run's "Re-run jobs". A req/ push without .fault-kit/faults.json (a ref for the Mac runner)
+# ends after the first job.
+#
+# Jobs:
+#   plan     checks the counting rules against recorded calls (count() self-check), checks the kit against its
+#            head (the kit commit's only parent; every anchor there exactly once) and splits the faults into
+#            jobs, one runner (pytest or Jest) a job. It records the engine: the sha256 of this run's
+#            fault-kits.yml, fault_kits.py and fault_kit_probe.py, each "same as main" or "DIFFERENT" against
+#            main's copy, since a push runs the pusher's own copies. Once the three are on main, an engine that
+#            differs makes the run INVALID; before that, the summary says "Engine: not on main yet".
+#   clean    the probe self-test (when the kit has server tests), the clean run of the named files, then the
+#            controls; it stops at the first wrong one, and then no fault runs.
+#   faults   a matrix: each job checks out the head clean, with its own MongoDB replica set when it runs server
+#            tests, runs each named test alone on the clean tree, then plants one fault at a time and runs the
+#            named test alone.
+#   summary  one table in the run's summary, and a JSON artifact (fault-kit-result) with each fault's verdict
+#            and the counts: caught, needs a ruling, not counted, survived, invalid.
+# How a fault is counted (F13: the named test's own assert failed; FQ3: an escaped error is not counted; and
+# what needs a ruling) is in .github/scripts/fault_kits.py.
+#
+# It reads the repository only, uses no secrets, and makes no network calls beyond checkout, the mongo:7 image
+# and package installs. It changes nothing that ci.yml runs; a req/ push does not start ci.yml.
+on:
+  push:
+    branches:
+      - 'req/**'
+
+permissions:
+  contents: read
+
+# A new push to the same kit ref supersedes the run in progress.
+concurrency:
+  group: fault-kits-${{ github.ref }}
+  cancel-in-progress: true
+
+# As ci.yml sets them for its backend jobs; fault_kits.py also points every *_TEST_MONGO_URL that the head's
+# ci.yml names at this job's MongoDB.
+env:
+  PYTHON_VERSION: '3.11'
+  NODE_VERSION: '24'
+  APP_ENV: test
+  RATE_LIMIT_ENABLED: 'false'
+  MONGO_URL: mongodb://localhost:27017
+  DB_NAME: equinesync_ci
+  TZ: UTC
+  npm_config_update_notifier: 'false'
+
+jobs:
+  plan:
+    name: Read the kit
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      has_kit: ${{ steps.plan.outputs.has_kit }}
+      valid: ${{ steps.plan.outputs.valid }}
+      head: ${{ steps.plan.outputs.head }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      chunks: ${{ steps.plan.outputs.chunks }}
+      clean_python: ${{ steps.plan.outputs.clean_python }}
+      clean_node: ${{ steps.plan.outputs.clean_node }}
+    steps:
+      # This run's own scripts (the commit the workflow file came from) ...
+      - uses: actions/checkout@v7
+        with:
+          path: tools
+          sparse-checkout: .github
+          persist-credentials: false
+
+      # ... the kit commit with its parent, the head the kit tests ...
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          path: kit
+          fetch-depth: 2
+          persist-credentials: false
+
+      # ... and main's copies of the engine, to say whether this run's copies are the same.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          path: main
+          sparse-checkout: .github
+          persist-credentials: false
+
+      - name: Check the kit and split its faults
+        id: plan
+        env:
+          KIT_REF: ${{ github.ref_name }}
+        run: |
+          python3 -I tools/.github/scripts/fault_kits.py plan --tree kit --main main --out "$RUNNER_TEMP/bundle" \
+            --ref "$KIT_REF" --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: steps.plan.outputs.has_kit == 'true'
+        with:
+          name: fault-kit
+          path: ${{ runner.temp }}/bundle
+          retention-days: 14
+
+      - name: Stop on a kit that is not valid
+        if: steps.plan.outputs.has_kit == 'true' && steps.plan.outputs.valid != 'true'
+        run: |
+          echo "The kit is not valid; the run summary lists why."
+          exit 1
+
+# No dependency cache in clean or faults: both jobs run the kit's own checked-out code, which must not be able
+# to plant a cache entry another branch's runs would restore. Installs are slower.
+  clean:
+    name: Clean run and controls
+    needs: plan
+    if: needs.plan.outputs.valid == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: fault-kit
+          path: ${{ runner.temp }}/bundle
+
+      # Transactions need a replica set, as in ci.yml.
+      - name: Start an isolated MongoDB replica set
+        if: needs.plan.outputs.clean_python == 'true'
+        run: |
+          docker run --detach --name kit-mongo \
+            --publish 127.0.0.1:27017:27017 mongo:7 \
+            --replSet equinesyncCI --bind_ip_all
+
+      - uses: actions/setup-python@v7
+        if: needs.plan.outputs.clean_python == 'true'
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install backend dependencies
+        if: needs.plan.outputs.clean_python == 'true'
+        run: pip install -r backend/requirements-dev.txt
+
+      - name: Verify MongoDB primary and a committed transaction
+        if: needs.plan.outputs.clean_python == 'true'
+        run: python backend/scripts/ci_mongo_replica.py
+
+      - uses: actions/setup-node@v7
+        if: needs.plan.outputs.clean_node == 'true'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install frontend dependencies
+        if: needs.plan.outputs.clean_node == 'true'
+        working-directory: frontend
+        run: npm ci --legacy-peer-deps
+
+      - name: Clean run, then the controls
+        run: |
+          python3 -I "$RUNNER_TEMP/bundle/fault_kits.py" clean --kit "$RUNNER_TEMP/bundle/faults.json" \
+            --tree "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/part/result-clean.json"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: fault-kit-part-clean
+          path: ${{ runner.temp }}/part
+          retention-days: 14
+          if-no-files-found: warn
+
+  faults:
+    name: Faults ${{ matrix.chunk }} (${{ matrix.rows }} ${{ matrix.runner }})
+    needs: [plan, clean]
+    if: needs.plan.outputs.valid == 'true' && needs.clean.result == 'success' && needs.plan.outputs.chunks != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          name: fault-kit
+          path: ${{ runner.temp }}/bundle
+
+      - name: Start an isolated MongoDB replica set
+        if: matrix.runner == 'pytest'
+        run: |
+          docker run --detach --name kit-mongo \
+            --publish 127.0.0.1:27017:27017 mongo:7 \
+            --replSet equinesyncCI --bind_ip_all
+
+      - uses: actions/setup-python@v7
+        if: matrix.runner == 'pytest'
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install backend dependencies
+        if: matrix.runner == 'pytest'
+        run: pip install -r backend/requirements-dev.txt
+
+      - name: Verify MongoDB primary and a committed transaction
+        if: matrix.runner == 'pytest'
+        run: python backend/scripts/ci_mongo_replica.py
+
+      - uses: actions/setup-node@v7
+        if: matrix.runner == 'jest'
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Install frontend dependencies
+        if: matrix.runner == 'jest'
+        working-directory: frontend
+        run: npm ci --legacy-peer-deps
+
+      - name: This job's faults, one at a time
+        env:
+          CHUNK: ${{ matrix.chunk }}
+          IDS: ${{ matrix.ids }}
+        run: |
+          python3 -I "$RUNNER_TEMP/bundle/fault_kits.py" faults --kit "$RUNNER_TEMP/bundle/faults.json" \
+            --tree "$GITHUB_WORKSPACE" --chunk "$CHUNK" --ids "$IDS" --out "$RUNNER_TEMP/part/result-chunk-$CHUNK.json"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: fault-kit-part-${{ matrix.chunk }}
+          path: ${{ runner.temp }}/part
+          retention-days: 14
+          if-no-files-found: warn
+
+  summary:
+    name: Fault kit summary
+    needs: [plan, clean, faults]
+    if: always() && needs.plan.outputs.has_kit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: fault-kit
+          path: ${{ runner.temp }}/bundle
+
+      # Nothing to download when the kit stopped before any job reported; the merge counts that.
+      - uses: actions/download-artifact@v7
+        continue-on-error: true
+        with:
+          pattern: fault-kit-part-*
+          path: ${{ runner.temp }}/parts
+
+      - name: Merge the results
+        run: |
+          python3 -I "$RUNNER_TEMP/bundle/fault_kits.py" summary --bundle "$RUNNER_TEMP/bundle" \
+            --results "$RUNNER_TEMP/parts" --out "$RUNNER_TEMP/result/fault-kit-result.json" \
+            --markdown "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: fault-kit-result
+          path: ${{ runner.temp }}/result
+          retention-days: 30
+          if-no-files-found: warn

@@ -46,8 +46,8 @@ test("completed program work remains visible beside an empty ordinary training l
   fireEvent.click(addFirstEntry);
   const sheet = within(await screen.findByTestId("training-add-sheet"));
   expect(sheet.getByRole("heading", { name: "Log Training Session" })).toBeVisible();
-  expect(sheet.getByRole("button", { name: "Save session" })).toBeVisible();
+  expect(sheet.getByRole("button", { name: "Save Session" })).toBeVisible();
   expect(api.post.mock.calls.some(([url]) => url === "/training")).toBe(false);
   expect(emptyLogMessage).toBeInTheDocument();
-  expect(addFirstEntry).toHaveAccessibleName("Add first log entry");
+  expect(addFirstEntry).toHaveAccessibleName("Add First Log Entry");
 });

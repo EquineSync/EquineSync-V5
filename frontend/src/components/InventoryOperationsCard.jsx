@@ -19,8 +19,10 @@ const refusal = (err, fallback) => {
 const newId = (prefix) => `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 const qty = (v) => (v === null || v === undefined ? "unknown" : Number(v).toLocaleString());
 const PO_NEXT = { awaiting_approval: ["approve", "cancel"], approved: ["order", "cancel"], ordered: ["cancel"], receiving: ["mark_received"] };
-const PO_LABEL = { approve: "Approve", order: "Mark ordered", cancel: "Cancel", mark_received: "Mark received" };
+const PO_LABEL = { approve: "Approve", order: "Mark Ordered", cancel: "Cancel", mark_received: "Mark Received" };
 const EXPIRY_LABEL = { expired: "expired", expiring: "expiring soon" };
+// FF-24-R003: a cancelled order keeps its reason in its history (core/inventory_operations.py, the cancel action).
+const cancelReason = (po) => [...(po.history || [])].reverse().find((h) => h.action === "cancel")?.reason;
 
 // One request id per payload, kept across a retry of the same thing.
 function useAttempt(prefix) {
@@ -83,7 +85,7 @@ function Purchasers() {
               {p.name} ({String(p.role || "").replace(/_/g, " ")})
             </label></li>))}</ul>
           {away > 0 && <p className="text-sm text-equine-inkMuted mb-2" data-testid="inventory-purchasers-away">{away === 1 ? "One person on this list isn't" : `${away} people on this list aren't`} current staff here. Saving a change takes them off.</p>}
-          <button type="button" className="btn-secondary text-sm" disabled={busy || unchanged} onClick={save} data-testid="inventory-purchasers-save">Save purchasers</button>
+          <button type="button" className="btn-secondary text-sm" disabled={busy || unchanged} onClick={save} data-testid="inventory-purchasers-save">Save Purchasers</button>
         </>}
     </div>
   );
@@ -130,7 +132,7 @@ function Items({ items, caps, reload }) {
   };
   return (
     <div className="mb-4" data-testid="inventory-items">
-      <div className="text-equine-ink font-medium mb-2">Stock, expiry and use</div>
+      <div className="text-equine-ink font-medium mb-2">Stock, Expiry and Use</div>
       {caps.usage && caps.can_record && (
         <form onSubmit={submit} className="flex flex-wrap gap-2 items-end mb-2">
           <label className="text-sm text-equine-inkMuted">Item
@@ -145,7 +147,7 @@ function Items({ items, caps, reload }) {
           <label className="text-sm text-equine-inkMuted">What it was used for
             <input className="input block" required maxLength={300} value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} />
           </label>
-          <button type="submit" className="btn-secondary">Record use</button>
+          <button type="submit" className="btn-secondary">Record Use</button>
         </form>
       )}
       <div className="space-y-1 text-sm">
@@ -171,6 +173,7 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
   const [form, setForm] = useState({ vendor_id: "", item_id: "", label: "", quantity: "", unit_price: "" });
   const [vendorName, setVendorName] = useState("");
   const [receiving, setReceiving] = useState(null);
+  const [cancelling, setCancelling] = useState(null);   // { id, reason }: the order whose cancel reason is being typed
   const [got, setGot] = useState({});
   const [final, setFinal] = useState(false);
   const attempt = useAttempt("po");
@@ -195,16 +198,19 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
     catch (err) { toast.error(refusal(err, "The vendor could not be added.")); }
     reload();
   };
-  const act = async (po, action) => {
-    const extra = {};
-    if (action === "cancel") {
-      const reason = (window.prompt("Why is this order cancelled?") || "").trim();
-      if (!reason) return;
-      extra.reason = reason;
-    }
-    try { await api.post(`/inventory-operations/purchase-orders/${po.id}/actions`, { action, version: po.version, ...extra }); }
+  const act = async (po, action, extra = {}) => {
+    let done = false;
+    try { await api.post(`/inventory-operations/purchase-orders/${po.id}/actions`, { action, version: po.version, ...extra }); done = true; }
     catch (err) { toast.error(refusal(err, "That could not be done.")); }
     reload();
+    return done;
+  };
+  // The reason is asked on the page, under the order, and kept there if the cancel is refused.
+  const cancelOrder = async (event, po) => {
+    event.preventDefault();
+    const reason = (cancelling?.reason || "").trim();
+    if (!reason) return;
+    if (await act(po, "cancel", { reason })) setCancelling(null);
   };
   const resolveOne = async (po, d) => {
     const resolution = (window.prompt(`How is "${d.kind} ${d.label}" resolved?`) || "").trim();
@@ -222,7 +228,7 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
     try {
       const { data } = await api.post(`/inventory-operations/purchase-orders/${receiving.id}/receive`,
         { request_id: delivery.id(payload), version: receiving.version, final, lines });
-      if (data.stock_problems?.length) toast.error("Some lines were not added to stock yet. Use Finish adding to stock on the order.");
+      if (data.stock_problems?.length) toast.error("Some lines were not added to stock yet. Use Finish Adding to Stock on the order.");
       delivery.done();
       setReceiving(null); setGot({}); setFinal(false);
     } catch (err) {
@@ -244,13 +250,13 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
   );
   return (
     <div className="mb-4" data-testid="inventory-purchase-orders">
-      <div className="text-equine-ink font-medium mb-2">Purchase orders</div>
+      <div className="text-equine-ink font-medium mb-2">Purchase Orders</div>
       {caps.can_purchase && !approvalsOnly && (
         <form onSubmit={addVendor} className="flex flex-wrap gap-2 items-end mb-2">
           <label className="text-sm text-equine-inkMuted">New vendor
             <input className="input block" required maxLength={120} value={vendorName} onChange={(e) => setVendorName(e.target.value)} />
           </label>
-          <button type="submit" className="btn-secondary">Add vendor</button>
+          <button type="submit" className="btn-secondary">Add Vendor</button>
         </form>
       )}
       {caps.can_record && vendors.length > 0 && (
@@ -278,7 +284,7 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
           <label className="text-sm text-equine-inkMuted">Unit price (optional)
             <input type="number" min="0" step="any" className="input block w-24" value={form.unit_price} onChange={(e) => setForm({ ...form, unit_price: e.target.value })} />
           </label>
-          <button type="submit" className="btn-secondary">Ask for approval</button>
+          <button type="submit" className="btn-secondary">Ask for Approval</button>
         </form>
       )}
       <div className="space-y-2">
@@ -290,15 +296,31 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
               <span className="text-equine-inkMuted">{po.lines.map((l) => `${l.label} ${qty(l.received)}/${qty(l.quantity)}`).join(", ")}</span>
               {po.total !== null && po.total !== undefined && <span className="text-equine-inkMuted">· {po.total} {String(po.currency || "").toUpperCase()}</span>}
               {caps.can_purchase && (PO_NEXT[po.status] || []).map((a) => (
-                <button key={a} type="button" className="btn-secondary text-sm" onClick={() => act(po, a)}>{PO_LABEL[a]}</button>
+                <button key={a} type="button" className="btn-secondary text-sm"
+                  onClick={() => (a === "cancel" ? setCancelling({ id: po.id, reason: "" }) : act(po, a))}>{PO_LABEL[a]}</button>
               ))}
               {caps.can_record && ["ordered", "receiving"].includes(po.status) && (
-                <button type="button" className="btn-secondary text-sm" onClick={() => setReceiving(po)}>Record delivery</button>
+                <button type="button" className="btn-secondary text-sm" onClick={() => setReceiving(po)}>Record Delivery</button>
               )}
               {caps.can_record && (po.receipts || []).filter((r) => (r.lines || []).some((l) => !l.stock_posted)).map((r) => (
-                <button key={r.request_id} type="button" className="btn-secondary text-sm" onClick={() => finish(po, r)}>Finish adding to stock</button>
+                <button key={r.request_id} type="button" className="btn-secondary text-sm" onClick={() => finish(po, r)}>Finish Adding to Stock</button>
               ))}
             </div>
+            {po.status === "cancelled" && cancelReason(po) && (
+              <div className="text-sm text-equine-inkMuted" data-testid={`po-cancel-reason-${po.id}`}>Reason for cancelling: {cancelReason(po)}</div>
+            )}
+            {cancelling?.id === po.id && (PO_NEXT[po.status] || []).includes("cancel") && (
+              <form onSubmit={(event) => cancelOrder(event, po)} className="mt-2 space-y-2" data-testid={`po-cancel-${po.id}`}>
+                <label className="block text-sm text-equine-ink">Why is this order cancelled?
+                  <textarea className="input block w-full mt-1" rows={2} required maxLength={300} value={cancelling.reason}
+                    onChange={(e) => setCancelling({ id: po.id, reason: e.target.value })} />
+                </label>
+                <div className="flex gap-2">
+                  <button type="submit" className="btn-secondary text-sm min-h-[44px]" disabled={!cancelling.reason.trim()}>Cancel Order</button>
+                  <button type="button" className="btn-secondary text-sm min-h-[44px]" onClick={() => setCancelling(null)}>Keep Order</button>
+                </div>
+              </form>
+            )}
             {(po.discrepancies || []).map((d) => (
               <div key={d.id} className={`text-sm ${d.state === "open" ? "text-equine-clay" : "text-equine-inkMuted"}`} data-testid={`po-discrepancy-${d.id}`}>
                 {d.label}: {d.kind} {qty(d.quantity)} {d.state === "open" ? "· waiting for the purchaser" : `· resolved: ${d.resolution}`}
@@ -325,7 +347,7 @@ export function PurchaseOrders({ items, caps, reload, orders, vendors, approvals
             <input type="checkbox" checked={final} onChange={(e) => setFinal(e.target.checked)} /> Nothing more is coming for this order
           </label>
           <div className="flex gap-2">
-            <button type="submit" className="btn-primary">Record delivery</button>
+            <button type="submit" className="btn-primary">Record Delivery</button>
             <button type="button" className="btn-secondary" onClick={() => setReceiving(null)}>Cancel</button>
           </div>
         </form>

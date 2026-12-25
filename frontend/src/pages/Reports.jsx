@@ -82,7 +82,7 @@ export default function Reports() {
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <div className="label-eyebrow">Step funnel</div>
-                  <h3 className="font-display text-2xl text-equine-ivory mt-1">Where users complete & where they stall</h3>
+                  <h3 className="font-display text-2xl text-equine-ink mt-1">Where users complete & where they stall</h3>
                 </div>
               </div>
               <Funnel funnel={health.funnel} totalSetups={Math.max(1, health.total_setups)} />
@@ -99,7 +99,7 @@ export default function Reports() {
               <div className="flex items-start justify-between gap-3 mb-4">
                 <div>
                   <div className="label-eyebrow">Automated outreach</div>
-                  <h3 className="font-display text-2xl text-equine-ivory mt-1">Nudge stalled users</h3>
+                  <h3 className="font-display text-2xl text-equine-ink mt-1">Nudge stalled users</h3>
                   <p className="text-sm text-equine-inkMuted mt-1">Auto-runs daily. Manual override below.</p>
                 </div>
               </div>
@@ -110,7 +110,7 @@ export default function Reports() {
                   type="number" min="1" max="30" value={days}
                   onChange={(e) => setDays(Math.max(1, Math.min(30, Number(e.target.value) || 1)))}
                   data-testid="nudge-days"
-                  className="w-16 bg-equine-soft border border-equine-graphite/60 rounded-lg px-2 py-1.5 text-equine-ivory text-sm focus:border-equine-lilac outline-none"
+                  className="w-16 bg-equine-soft border border-equine-graphite/60 rounded-lg px-2 py-1.5 text-equine-ink text-sm focus:border-equine-lilac outline-none"
                 />
                 <span className="text-sm text-equine-inkMuted">days</span>
                 <div className="flex-1" />
@@ -150,7 +150,7 @@ export default function Reports() {
               {lastRun && (
                 <div className="mt-4 p-3 rounded-lg bg-equine-soft border border-equine-graphite/40" data-testid="last-run">
                   <div className="label-eyebrow mb-2">Last run</div>
-                  <div className="text-sm text-equine-silver space-y-0.5">
+                  <div className="text-sm text-equine-inkMuted space-y-0.5">
                     <div className="flex justify-between"><span>Sent</span><span className="text-equine-ink font-medium">{lastRun.sent}</span></div>
                     <div className="flex justify-between"><span>Skipped (cooldown / sandbox)</span><span className="text-equine-inkMuted">{lastRun.skipped}</span></div>
                     {lastRun.errors > 0 && <div className="flex justify-between font-medium text-equine-ink"><span className="inline-flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5 text-equine-clay" aria-hidden="true" />Errors</span><span>{lastRun.errors}</span></div>}
@@ -171,7 +171,7 @@ export default function Reports() {
 
           {/* Invite breakdown */}
           <Card hover={false} className="mt-6">
-            <h3 className="font-display text-2xl text-equine-ivory mb-4">Invitation pipeline</h3>
+            <h3 className="font-display text-2xl text-equine-ink mb-4">Invitation pipeline</h3>
             <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
               <InviteStat label="Total sent" value={health.invites.total} />
               <InviteStat label="Accepted" value={health.invites.accepted} tone="sage" />
@@ -188,7 +188,7 @@ export default function Reports() {
 }
 
 const Kpi = ({ label, value, icon: Icon, accent, caption }) => {
-  const c = { sage: "text-equine-ink", lilac: "text-equine-navy", ivory: "text-equine-ivory" }[accent] || "text-equine-ivory";
+  const c = { sage: "text-equine-ink", lilac: "text-equine-navy", ivory: "text-equine-ink" }[accent] || "text-equine-ink";
   return (
     <Card>
       <div className="flex items-start justify-between">
@@ -218,7 +218,7 @@ const Funnel = ({ funnel, totalSetups }) => {
         ];
         return (
           <div key={r.step} className="grid grid-cols-12 items-center gap-3" data-testid={`funnel-${r.step}`}>
-            <div className="col-span-3 text-sm text-equine-silver truncate">{r.label}</div>
+            <div className="col-span-3 text-sm text-equine-inkMuted truncate">{r.label}</div>
             <div className="col-span-7 h-7 rounded-md bg-equine-soft overflow-hidden flex" title={`${r.complete} complete · ${r.in_progress} in-progress · ${r.skipped} skipped · ${r.pending} pending`}>
               {segs.map((s, i) => s.v > 0 ? (
                 <div key={i} style={{ width: `${(s.v / max) * 100}%`, background: s.color }} className="h-full transition-all" />
@@ -244,7 +244,7 @@ const LegendDot = ({ tone, label }) => {
 };
 
 const InviteStat = ({ label, value, tone }) => {
-  const c = { sage: "text-equine-ink", lilac: "text-equine-navy", clay: "text-equine-clay", neutral: "text-equine-inkMuted" }[tone] || "text-equine-ivory";
+  const c = { sage: "text-equine-ink", lilac: "text-equine-navy", clay: "text-equine-clay", neutral: "text-equine-inkMuted" }[tone] || "text-equine-ink";
   return (
     <div className="p-4 rounded-xl bg-equine-soft border border-equine-graphite/40">
       <div className="label-eyebrow">{label}</div>
