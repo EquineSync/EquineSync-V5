@@ -1,5 +1,5 @@
 import React from "react";
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import IdentityCapabilitiesCard from "./IdentityCapabilitiesCard";
 import { api } from "../lib/api";
 
@@ -111,8 +111,11 @@ test("an answer for a horse the page has left is dropped", async () => {
   const { rerender } = render(<IdentityCapabilitiesCard horseId="h-1" />);
   rerender(<IdentityCapabilitiesCard horseId="h-2" />);
   await screen.findByTestId("identity-capabilities-list");
-  release({ data: { horse_id: "h-1", actions: [row("passport")] } });
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  // h-1's answer arrives inside act, so anything it sets is drawn before the expects below read the page.
+  await act(async () => {
+    release({ data: { horse_id: "h-1", actions: [row("passport")] } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
   expect(api.get).toHaveBeenLastCalledWith("/horses/h-2/identity-capabilities");
   expect(standing("passport")).toHaveTextContent("Someone else does this.");
 });
