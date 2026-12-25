@@ -139,9 +139,6 @@
  "components/Logo.jsx": {
   "hex": 9
  },
- "components/LookCard.jsx": {
-  "name": 1
- },
  "components/LookFirstChoice.jsx": {
   "white": 1,
   "name": 1
@@ -166,14 +163,10 @@
   "name": 1
  },
  "components/MfaCard.jsx": {
-  "white": 1,
-  "name": 9
+  "white": 1
  },
  "components/MissingAgesPrompt.jsx": {
   "name": 2
- },
- "components/MyQuietHoursCard.jsx": {
-  "name": 9
  },
  "components/NotificationDeliveriesCard.jsx": {
   "name": 6
@@ -202,17 +195,11 @@
  "components/OwnerUpdateEditors.jsx": {
   "white": 1
  },
- "components/OwnerUpdateEmailCard.jsx": {
-  "name": 4
- },
  "components/PaperworkRenewalCard.jsx": {
   "name": 3
  },
  "components/Primitives.jsx": {
   "name": 1
- },
- "components/ProfileMenu.jsx": {
-  "white": 2
  },
  "components/ProtectedReportCard.jsx": {
   "name": 3
@@ -232,18 +219,12 @@
  "components/ProviderSuccessionPanel.jsx": {
   "name": 11
  },
- "components/PushProofCard.jsx": {
-  "name": 4
- },
  "components/QualityGatePanel.jsx": {
   "white": 1
  },
  "components/QuickAddSheet.jsx": {
   "white": 1,
   "name": 4
- },
- "components/QuietHoursCard.jsx": {
-  "name": 5
  },
  "components/ReportFamilyDownloads.jsx": {
   "white": 1
@@ -264,14 +245,8 @@
  "components/SentAgreementText.jsx": {
   "white": 2
  },
- "components/SessionsCard.jsx": {
-  "name": 2
- },
  "components/Sidebar.jsx": {
   "name": 1
- },
- "components/SmsProofCard.jsx": {
-  "name": 6
  },
  "components/SoftWarning.jsx": {
   "name": 1
@@ -602,9 +577,6 @@
   "white": 3,
   "name": 2
  },
- "pages/Support.jsx": {
-  "white": 1
- },
  "pages/TimeClock.jsx": {
   "white": 2,
   "name": 1
@@ -630,9 +602,6 @@
  },
  "pages/WeightTrends.jsx": {
   "hex": 5
- },
- "pages/YourData.jsx": {
-  "name": 1
  },
  "pages/admin/AdminActivityFeed.jsx": {
   "white": 1
