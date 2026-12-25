@@ -79,6 +79,12 @@ def bells(db, uid):
     return list(db.notifications.find({"user_id": uid}, {"_id": 0}))
 
 
+def only(rows):
+    """The one row a test expects, by an assert, so a fault that leaves none or several fails the test here."""
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
 def test_a_declined_request_tells_the_requester_in_the_bell_and_by_email_with_the_reason(client, db):
     row = raise_(client, MGR2)
     declined = act(client, row, "decline", reason=REASON)
@@ -87,13 +93,13 @@ def test_a_declined_request_tells_the_requester_in_the_bell_and_by_email_with_th
     assert [e["recipient_user_ids"] for e in events] == [[MGR2[0]]]
     sent = []
     dispatch(sent)
-    [bell] = bells(db, MGR2[0])
+    bell = only(bells(db, MGR2[0]))
     assert bell["title"] == "Restock Request Declined"
     assert bell["summary"] == f"Your request for Broom was declined. Reason: {ONE_LINE}"
     linked = with_link(bell, {"id": MGR2[0], "role": "barn_manager"})
     assert (linked["link"], linked["link_label"]) == ("/inventory", "Open Inventory")
     assert bells(db, MGR[0]) == []   # the person who decided is not told
-    [email] = sent
+    email = only(sent)
     assert email["to"] == f"{MGR2[0]}@example.test"
     assert email["subject"] == f"EquineSync · {bell['summary']}"
     assert "Already have &lt;b&gt;two&lt;/b&gt; spares" in email["html"] and "<b>two</b>" not in email["html"]
@@ -108,7 +114,7 @@ def test_a_cancelled_order_tells_the_groom_who_raised_it_without_a_link_they_can
     assert act(client, row, "cancel", reason="Backordered until March").status_code == 200
     sent = []
     dispatch(sent)
-    [bell] = bells(db, GROOM[0])
+    bell = only(bells(db, GROOM[0]))
     assert bell["title"] == "Restock Request Cancelled"
     assert bell["summary"] == "Your request for Broom was cancelled. Reason: Backordered until March"
     assert "link" not in with_link(bell, {"id": GROOM[0], "role": "groom"})
