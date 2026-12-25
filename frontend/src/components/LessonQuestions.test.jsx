@@ -86,6 +86,23 @@ test("an answer whose send got no answer isn't called refused, and is sent again
   expect(new Set(api.post.mock.calls.map(([, body]) => body.request_id)).size).toBe(1);
 });
 
+test("an answer the server refused, whose reply was lost, goes once more as a new request, and that answer is shown", async () => {
+  listed([QUESTION]);
+  const pending = { response: { status: 409, data: { detail: { code: "command_pending", message: "Already attempted." } } } };
+  api.post.mockRejectedValueOnce(new Error("Network Error")).mockRejectedValueOnce(pending)
+    .mockRejectedValueOnce({ response: { status: 403, data: { detail: ANSWER_REFUSED } } });
+  render(<LessonQuestions />);
+  fireEvent.change(await screen.findByLabelText("Your answer"), { target: { value: "Yes." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send Answer" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^We could not confirm that\./);
+  api.get.mockResolvedValue({ data: { state: "rejected", message: "The send was declined." } });
+  fireEvent.click(screen.getByRole("button", { name: "Send Answer" }));
+  await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(ANSWER_REFUSED));
+  expect(screen.getByLabelText("Your answer")).toHaveValue("Yes.");
+  const sent = api.post.mock.calls.map(([, body]) => body.request_id);
+  expect([sent[0] === sent[1], sent[1] === sent[2], sent.length]).toEqual([true, false, 3]);
+});
+
 test("an empty answer is not sent", async () => {
   listed([QUESTION]);
   render(<LessonQuestions />);
