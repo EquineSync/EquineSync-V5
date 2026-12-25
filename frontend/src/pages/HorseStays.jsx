@@ -809,7 +809,7 @@ function FollowUp({ stay, userId, onSaved }) {
   const obligations = stay.obligations || [];
   return (
     <div className="space-y-2" data-testid="horse-stay-follow-up">
-      <h3 className="text-sm text-equine-inkMuted">Follow-up {stay.open_obligations ? `(${stay.open_obligations} open)` : ""}</h3>
+      <h3 className="text-sm text-equine-inkMuted">Follow-Up {stay.open_obligations ? `(${stay.open_obligations} open)` : ""}</h3>
       {obligations.length ? (
         <ul className="grid gap-2">
           {obligations.map((ob) => <FollowUpRow key={`${ob.id}-${ob.rev}`} stay={stay} ob={ob} userId={userId} onSaved={onSaved} />)}
@@ -827,7 +827,7 @@ function FollowUp({ stay, userId, onSaved }) {
           <button type="button" className={button} disabled={add.working || !adding.description.trim()} data-testid="horse-stay-follow-up-add"
             onClick={() => add.submit(`${HOME}/${stay.id}/obligations`, {
               kind: adding.kind, description: adding.description.trim(), responsible_role: ROLE_FOR_KIND[adding.kind],
-            }, discardAdd)}>Add Follow-up</button>
+            }, discardAdd)}>Add Follow-Up</button>
           {add.error ? <p role="alert" className="text-sm text-equine-inkMuted">{add.error}</p> : null}
         </div>
       ) : null}
