@@ -57,7 +57,7 @@ export function useAttemptId(key) {
   return [ref.current, clear];
 }
 
-const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
+const button = "min-h-11 text-sm tracking-[0.06em] uppercase border border-equine-inkMuted/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-inkMuted/10 px-4 py-2 rounded disabled:opacity-40";
 
 export default function TransferContinuity({ transfer, onChanged, readOnly = false }) {
   const continuity = readOnly   // founder C103: a minor sees where it stands and acts on nothing
@@ -98,7 +98,7 @@ export default function TransferContinuity({ transfer, onChanged, readOnly = fal
 
   return (
     <section data-testid={`transfer-continuity-${transfer.id}`}
-      className="mt-4 rounded border border-equine-silver/10 bg-equine-silver/5 p-3 space-y-3">
+      className="mt-4 rounded border border-equine-inkMuted/10 bg-equine-inkMuted/5 p-3 space-y-3">
       <div className="text-sm text-equine-inkMuted">
         {continuity.state === "completed"
           ? `Transfer complete${continuity.completed_at ? ` · ${fmtDate(continuity.completed_at)}` : ""}`
@@ -131,11 +131,11 @@ export default function TransferContinuity({ transfer, onChanged, readOnly = fal
       <div className="flex flex-wrap gap-2">
         {continuity.can_start_move ? (
           <button type="button" className={button} disabled={working} onClick={startMove}
-            data-testid={`transfer-start-move-${transfer.id}`}>Start the move</button>
+            data-testid={`transfer-start-move-${transfer.id}`}>Start the Move</button>
         ) : null}
         {continuity.can_retry_successor_access ? (
           <button type="button" className={button} disabled={working} onClick={retryAccess}
-            data-testid={`transfer-retry-access-${transfer.id}`}>Try access again</button>
+            data-testid={`transfer-retry-access-${transfer.id}`}>Try Access Again</button>
         ) : null}
       </div>
       {continuity.can_reconcile ? (
@@ -150,10 +150,10 @@ export default function TransferContinuity({ transfer, onChanged, readOnly = fal
           )) : <p className="text-sm text-equine-inkMuted">No critical care items were open at acceptance.</p>}
           <textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={1000} rows={2}
             placeholder="Handover note (optional)" aria-label="Handover note"
-            className="w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-sm text-equine-inkMuted" />
+            className="w-full rounded bg-equine-black/40 border border-equine-inkMuted/20 p-2 text-sm text-equine-inkMuted" />
           <button type="button" className={button} onClick={reconcile}
             disabled={working || checked.length !== items.length}
-            data-testid={`transfer-reconcile-submit-${transfer.id}`}>Record handover</button>
+            data-testid={`transfer-reconcile-submit-${transfer.id}`}>Record Handover</button>
         </fieldset>
       ) : !continuity.can_reconcile && continuity.state === "held" && items.length ? (
         <p className="text-sm text-equine-inkMuted">

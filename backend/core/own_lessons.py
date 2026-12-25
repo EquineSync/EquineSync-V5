@@ -102,7 +102,7 @@ def with_offset(value, zone):
 
 
 async def family_lessons(db, user, rows):
-    from core import lesson_openings, lesson_group_vacancies as vacancies
+    from core import lesson_openings, lesson_group_vacancies as vacancies, package_late_cancel
     groups_visible = lesson_openings._group_on()
     group_rules = vacancies.available()
     rows = [row for row in rows if not row.get('deleted_at')]
@@ -113,6 +113,10 @@ async def family_lessons(db, user, rows):
             | ({'group': True} if groups_visible and vacancies.is_group(row) else {})
             | ({'group_cancel_policy': 'waitlist' if row.get('group_waitlist_entry_id') else 'direct'}
                if group_rules and vacancies.is_group(row) else {})
+            # FF-14-R007-b: a late cancel of this lesson uses what the lesson would have used, so the family is told:
+            # an agreement's unit while allowances count (FF-14-R002), and a package credit too while packages are on.
+            | ({'late_cancel_counts': True} if lesson_allowance.counts(row) else {})
+            | ({'late_cancel_credits': True} if package_late_cancel.counts(row) else {})
             | dict(zip(('location_name', 'location_source'), lesson_arena.location(row, arenas, row.get('location_name'))))
             | {'start_time': with_offset(row.get('start_time'), zone), 'status': family_status(row), 'completed': bool(row.get('completed')),
                # FF-15-R010 slice 4 (lead, 3 Nov): the booking state (a stop shows "stopped", never why) and attendance.
@@ -239,11 +243,16 @@ async def workspace(db, user):
         allowance = await agreement_allowance(db, user, row, version, program, rid, day, zone) if program else None
         if allowance:
             allowances.append(allowance)
+    await _name_used_lessons(db, user, allowances, set(rider_ids))
     # A relationship revoked while these reads were pending cannot release old
     # data. This is a read fence, not a transaction or mutation authorization.
     allowed = {r['id'] for r in await visible_riders(db, user)}
     allowances = [r for r in allowances if r['rider_id'] in allowed]
-    await _name_used_lessons(db, user, allowances, allowed)
+    if not allowed.issuperset(rider_ids):
+        # One agreement can list uses of two riders: without one of them, no list is better than naming their lessons.
+        for row in allowances:
+            if 'uses' in row:
+                row['uses'] = None
     return {'riders': [{'id': r['id'], 'name': r.get('full_name') or 'Rider'} for r in riders if r['id'] in allowed],
         'lessons': [r for r in lesson_rows if r['rider_id'] in allowed],
         'allowances': allowances}

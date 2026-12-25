@@ -23,7 +23,7 @@ const errorText = (e, fallback) => {
 const wellFormed = (data) => Boolean(data && Array.isArray(data.facts) && data.effective && Array.isArray(data.events));
 const EMPTY = { event: "retirement", source: "reported", asserted_date: "", source_detail: "", note: "", reason: "" };
 
-export default function LifeEventsPanel({ horseId }) {
+export default function LifeEventsPanel({ horseId, onShown }) {
   const [state, setState] = useState(null);
   const [form, setForm] = useState(EMPTY);
   const [correcting, setCorrecting] = useState(null);
@@ -48,6 +48,10 @@ export default function LifeEventsPanel({ horseId }) {
       .catch(() => { if (live) setState(null); });
     return () => { live = false; };
   }, [horseId]);
+
+  // FF-06-R003: a page offers a link to this panel only while it shows.
+  const shown = Boolean(state);
+  useEffect(() => { if (typeof onShown === "function") onShown(shown); }, [shown, onShown]);
 
   if (!state) return null; // switched off here, or not this person's horse
 

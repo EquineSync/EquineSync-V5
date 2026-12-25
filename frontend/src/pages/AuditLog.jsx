@@ -87,7 +87,7 @@ export default function AuditLog() {
       ) : filtered.length === 0 ? (
         <Empty>
           <ClipboardList strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No audit events yet</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No audit events yet</div>
           <div className="text-sm text-equine-inkMuted">Backlog changes will appear here after staff create, update, archive, sign, clock, or prepare records.</div>
         </Empty>
       ) : (
@@ -119,7 +119,7 @@ export default function AuditLog() {
 }
 
 const AuditMeta = ({ label, value }) => (
-  <div className="rounded-lg border border-equine-hairline bg-white/50 p-3 min-w-0">
+  <div className="rounded-lg border border-equine-hairline bg-equine-surface/50 p-3 min-w-0">
     <div className="label-eyebrow-muted mb-1">{label}</div>
     <div className="text-sm text-equine-ink truncate">{value}</div>
   </div>

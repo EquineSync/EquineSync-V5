@@ -135,7 +135,7 @@ export default function LessonActuals({ lesson, horses = [], staff = [], onRecor
           // Not while a save is in flight: its end would close a new form (CodeRabbit, 17 Nov).
           <button type="button" onClick={open} disabled={saving} className="btn-secondary text-sm !py-1.5 !px-3 disabled:opacity-40"
                   data-testid={`lesson-actuals-open-${lesson.id}`}>
-            {recorded ? "Correct" : "Record what happened"}
+            {recorded ? "Correct" : "Record What Happened"}
           </button>
         )}
       </div>

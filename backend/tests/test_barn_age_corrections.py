@@ -331,7 +331,7 @@ def test_the_barns_first_recording_near_the_line_is_still_support_only(client, i
 
 @pytest.mark.parametrize("years, band", [(17, "minor_13_to_17"), (12, "under_13")])
 def test_a_first_recording_of_a_profile_known_minors_true_age_is_the_barns(client, isolated_app_database, years, band):
-    """Lead's review (2c): Save age for a row with no age, whose profile says 17 (or 12), may record that true age; an
+    """Lead's review (2c): Save Age for a row with no age, whose profile says 17 (or 12), may record that true age; an
     age alone is refused only on a correction."""
     db = isolated_app_database
     _world(db, client)
@@ -466,7 +466,7 @@ def test_a_stored_minor_band_without_a_date_wins_over_an_adult_age(client, isola
 @pytest.mark.parametrize("who", ["manager", "trainer_b"])
 def test_save_age_cannot_record_a_known_minor_as_adult(client, isolated_app_database, who):
     """A first recording takes the old band from the linked student profile (minor_status_for_student): a row with no
-    age whose profile is a minor is never recorded as adult by a barn role (the Riders page's Save age)."""
+    age whose profile is a minor is never recorded as adult by a barn role (the Riders page's Save Age)."""
     db = isolated_app_database
     _world(db, client)
     db.riders.insert_one({"id": "rider-new", "barn_id": BARN, "full_name": "New", "student_profile_id": "stu_minor",

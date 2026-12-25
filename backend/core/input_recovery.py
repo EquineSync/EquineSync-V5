@@ -1219,7 +1219,7 @@ class RecoveryStore:
     async def _held_check(self, user, snapshot):
         """The daily check's held command (#1700, the lead's word 7883259487): its drawer saves the draft holding the
         queued command, hands it to the device's write queue, then completes the draft. A tab closed in between leaves
-        the draft holding a command the queue may already have sent and retired, so Record check is refused and the
+        the draft holding a command the queue may already have sent and retired, so Record Check is refused and the
         draft cannot be deleted. What is known of it, from this barn's records and this person's own: ``saved`` where
         their check with the command's id is on the ledger (staff writing it from the duplicate review records it so,
         routes/sync_conflicts._write_held_daily_check) or its amendment is recorded on the check; ``not_confirmed``

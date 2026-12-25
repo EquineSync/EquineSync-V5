@@ -76,7 +76,7 @@ test.each([
   expect(await screen.findByText(/Could not load eligible payers/)).toBeInTheDocument();
   expect(picker()).toBeDisabled();
   expect(screen.queryByText(/No eligible payers are available in this facility/)).not.toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Retry payer list" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Retry Payer List" })).toBeEnabled();
   expectSubmissionBlocked();
   expect(api.get.mock.calls.every(([url]) => !url.includes("users") && !url.includes("owners"))).toBe(true);
 });
@@ -89,10 +89,10 @@ test("a successful empty list explains existing eligibility requirements and can
   expect(screen.queryByText(/Could not load eligible payers/)).not.toBeInTheDocument();
   expect(picker()).toBeDisabled(); expectSubmissionBlocked();
   payerResponse = () => Promise.resolve({ data: [owner] });
-  await userEvent.click(screen.getByRole("button", { name: "Retry payer list" }));
+  await userEvent.click(screen.getByRole("button", { name: "Retry Payer List" }));
   await waitFor(() => expect(picker()).toBeEnabled());
   expect(picker()).toHaveValue("");
-  expect(screen.queryByRole("button", { name: "Retry payer list" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Retry Payer List" })).not.toBeInTheDocument();
 });
 
 test("refresh failure and retry preserve the selected payer, horse, raw line, dates and notes", async () => {
@@ -128,7 +128,7 @@ test("refresh failure and retry preserve the selected payer, horse, raw line, da
   const retry = deferred(); payerResponse = () => retry.promise;
   const optionReads = () => api.get.mock.calls.filter(([url]) => ["/horses", "/invoices/quick-items"].includes(url)).length;
   const readsBeforeRetry = optionReads();
-  await userEvent.click(screen.getByRole("button", { name: "Retry payer list" }));
+  await userEvent.click(screen.getByRole("button", { name: "Retry Payer List" }));
   expect(picker()).toBeDisabled(); assertRetained();
   await act(async () => retry.resolve({ data: [owner] }));
   assertRetained(); expect(picker()).toBeEnabled();
@@ -197,7 +197,7 @@ test("an unavailable payer list does not block reconciliation of an existing inv
   render(<MemoryRouter><Billing /></MemoryRouter>);
   await act(async () => options.onRestore({ pendingCreate: { request_id: "already-submitted-request" } }));
   await screen.findByText(/Could not load eligible payers/);
-  await userEvent.click(screen.getByRole("button", { name: "Check invoice creation" }));
+  await userEvent.click(screen.getByRole("button", { name: "Check Invoice Creation" }));
   expect(api.get).toHaveBeenCalledWith("/invoices/create-receipts/already-submitted-request");
   expect(api.post).not.toHaveBeenCalled();
 });

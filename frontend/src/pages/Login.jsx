@@ -9,27 +9,28 @@ import { PasswordInput } from "../components/PasswordInput";
 import { api } from "../lib/api";
 import { resolveLoginReturnPath } from "../lib/roleLanding";
 import { GUARDIAN_MANAGED_MESSAGE } from "../lib/guardianManaged";
+import { LOST_DEVICE_NOTICE } from "../lib/deviceClear";
 import { SIGN_IN_PANEL } from "../lib/landingContent";
 import { recentLinkSentence, tooManyMessage } from "../lib/tooManyRequests";
+import { LOGIN_VERIFY_PATH, challengeEndedNotice } from "../lib/signInCodeStep";
 
 export default function Login() {
-  const { login, loginWithGoogle, verifyMfa, user } = useAuth();
+  const { login, loginWithGoogle, user } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const requestedPath = location.state?.returnTo;
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  // A session that ended because a guardian now manages this child's login says so here (lib/guardianManaged.js).
-  const [err, setErr] = useState(location.state?.notice === GUARDIAN_MANAGED_MESSAGE ? GUARDIAN_MANAGED_MESSAGE : "");
+  // A session that ended because a guardian now manages this child's login says so here (lib/guardianManaged.js), and
+  // so does a device cleared because its owner reported it lost (lib/deviceClear.js) and a code step whose challenge
+  // expired, was spent or locked (LoginVerify.jsx, lib/signInCodeStep.js).
+  const [err, setErr] = useState([GUARDIAN_MANAGED_MESSAGE, LOST_DEVICE_NOTICE].includes(location.state?.notice)
+    ? location.state.notice : challengeEndedNotice(location.state));
   const [loading, setLoading] = useState(false);
   const [chooserGeneration, setChooserGeneration] = useState(0);
   const signingIn = useRef(false);
   const googleExchange = useRef(null);
   useLayoutEffect(() => () => googleExchange.current?.abort(), []);
-  // G1 WS-E (ES-FEAT-IDENTITY-004): second-factor step
-  const [mfa, setMfa] = useState(null);
-  const [rememberDevice, setRememberDevice] = useState(true);
-  const [code, setCode] = useState("");
   const [showForgot, setShowForgot] = useState(false);
   const [forgotEmail, setForgotEmail] = useState("");
   const [forgotSent, setForgotSent] = useState(false);
@@ -72,21 +73,21 @@ export default function Login() {
     if (!googleProof) setChooserGeneration(generation => generation + 1);
     setErr(""); setLoading(true);
     try {
-      if (mfa) {
-        const u = await verifyMfa(mfa.challenge, code, mfa.canRemember && rememberDevice);
-        navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
-        return;
-      }
       const u = googleProof
         ? await loginWithGoogle(googleProof.credential, googleProof.nonce, exchange.signal)
         : await login(email, password);
       if (exchange?.signal.aborted) return;
       if (u?.mfa_required) {
         signingIn.current = false;
-        // The box shows unless the server says this account is never remembered (a platform role);
-        // a server that sends no can_remember_device keeps the box, as before.
-        setMfa({ challenge: u.challenge, fromGoogle: Boolean(googleProof), canRemember: u.can_remember_device !== false });
-        setCode("");
+        // G1 WS-E (ES-FEAT-IDENTITY-004): the second-factor step has its own page (LoginVerify.jsx). What it needs
+        // goes in router state only, never the URL or storage. The remember box shows unless the server says this
+        // account is never remembered (a platform role); a server that sends no can_remember_device keeps the box.
+        // The code page takes this entry's place, so the whole sign-in is one history entry: Back from the code
+        // page, or from where the sign-in lands, reaches the page before sign-in. Start over is the way back here.
+        navigate(LOGIN_VERIFY_PATH, { replace: true, state: {
+          challenge: u.challenge, canRemember: u.can_remember_device !== false,
+          ...(requestedPath ? { returnTo: requestedPath } : {}),
+        } });
         return;
       }
       navigate(resolveLoginReturnPath(u, requestedPath), { replace: true });
@@ -123,59 +124,44 @@ export default function Login() {
           <p className="es-body mt-3 text-equine-silver">Access your stable operations dashboard.</p>
 
           <form onSubmit={submit} className="mt-8 space-y-5" data-testid="login-form">
-            {!mfa?.fromGoogle && <>
-              <div>
-                <label htmlFor="login-email" className="label-eyebrow block mb-2">Email</label>
-                <input
-                  type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required
-                  id="login-email" data-testid="login-email"
-                  className="input-field min-w-0"
-                />
+            <div>
+              <label htmlFor="login-email" className="label-eyebrow block mb-2">Email</label>
+              <input
+                type="email" autoComplete="username" value={email} onChange={(e) => setEmail(e.target.value)} required
+                id="login-email" data-testid="login-email"
+                className="input-field min-w-0"
+              />
+            </div>
+            <div>
+              <label htmlFor="login-password" className="label-eyebrow block mb-2">Password</label>
+              <PasswordInput
+                autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required
+                id="login-password" data-testid="login-password"
+                className="input-field min-w-0"
+              />
+              <div className="flex justify-end mt-2">
+                <button
+                  type="button"
+                  onClick={() => { setForgotEmail(email); setShowForgot((v) => !v); setForgotSent(false); setForgotError(""); }}
+                  disabled={forgotLoading}
+                  data-testid="forgot-password-link"
+                  className="es-label text-equine-silver hover:text-equine-ivory transition-colors"
+                >
+                  Forgot your password?
+                </button>
               </div>
-              <div>
-                <label htmlFor="login-password" className="label-eyebrow block mb-2">Password</label>
-                <PasswordInput
-                  autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} required
-                  id="login-password" data-testid="login-password"
-                  className="input-field min-w-0"
-                />
-                <div className="flex justify-end mt-2">
-                  <button
-                    type="button"
-                    onClick={() => { setForgotEmail(email); setShowForgot((v) => !v); setForgotSent(false); setForgotError(""); }}
-                    disabled={forgotLoading}
-                    data-testid="forgot-password-link"
-                    className="es-label text-equine-silver hover:text-equine-ivory transition-colors"
-                  >
-                    Forgot your password?
-                  </button>
-                </div>
-              </div>
-            </>}
-            {mfa && (
-              <div data-testid="login-mfa">
-                <label htmlFor="login-mfa-code" className="label-eyebrow block mb-2">Code from your authenticator app</label>
-                <p id="login-mfa-hint" className="es-label text-equine-silver mb-2">6 digits, or a recovery code</p>
-                <input id="login-mfa-code" type="text" inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} autoFocus
-                  aria-describedby="login-mfa-hint" data-testid="login-mfa-code" className="input-field min-w-0" />
-                {mfa.canRemember && <label className="es-label flex items-start gap-2 mt-3 text-equine-ivory">
-                  <input type="checkbox" checked={rememberDevice} onChange={(e) => setRememberDevice(e.target.checked)} data-testid="login-mfa-remember" className="h-4 w-4 shrink-0 mt-0.5" />
-                  Remember this device for 30 days
-                </label>}
-                <div className="es-label text-equine-silver mt-2">Lost the app? A recovery code works once. <button type="button" onClick={() => { setMfa(null); setCode(""); }} className="underline" data-testid="login-mfa-back">Start over</button></div>
-              </div>
-            )}
+            </div>
             {err && <div className="es-label text-equine-clay" data-testid="login-error">{err}</div>}
-            <button type="submit" onClick={submit} disabled={loading || (mfa && !code.trim())} data-testid="login-submit"
+            <button type="submit" onClick={submit} disabled={loading} data-testid="login-submit"
               className={`${BUTTON_PRIMARY} min-h-[48px] text-[15px] w-full disabled:opacity-60`}>
-              {loading ? "Signing in…" : mfa ? "Verify code" : "Enter the barn"}
+              {loading ? "Signing in…" : "Enter the barn"}
             </button>
           </form>
 
-          {!mfa && !loading && !user && <GoogleAccountAction key={chooserGeneration}
+          {!loading && !user && <GoogleAccountAction key={chooserGeneration}
             onCredential={(credential, nonce) => submit(null, { credential, nonce })} />}
 
-          {!mfa?.fromGoogle && showForgot && (
+          {showForgot && (
             <div className="mt-5 p-4 rounded-xl border border-equine-graphite/40 bg-equine-soft/40" data-testid="forgot-panel">
               {forgotSent ? (
                 <p className="es-body text-equine-silver" data-testid="forgot-sent">
