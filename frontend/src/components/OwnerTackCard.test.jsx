@@ -70,7 +70,7 @@ test("a guardian switches to the minor's tack and adds to it", async () => {
   expect(await screen.findByTestId("owner-tack-otk_1")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Whose tack"), { target: { value: "m1" } });
   expect(await screen.findByTestId("owner-tack-otk_m")).toHaveTextContent("Pony saddle");
-  expect(screen.getByText("Riley's tack")).toBeInTheDocument();
+  expect(screen.getByText("Riley's Tack")).toBeInTheDocument();
   fireEvent.change(screen.getByLabelText("Tack item name"), { target: { value: "Pony bridle" } });
   fireEvent.click(screen.getByTestId("owner-tack-add"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/owner-tack", expect.objectContaining({ name: "Pony bridle" }),

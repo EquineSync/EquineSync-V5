@@ -86,7 +86,7 @@ export default function ProviderRecommendations() {
       {state.failed && (
         <Card hover={false}>
           <p className="text-sm text-equine-clay" role="status">Recommendations couldn't be loaded.</p>
-          <button type="button" className="btn-secondary mt-3" onClick={load}>Try again</button>
+          <button type="button" className="btn-secondary mt-3" onClick={load}>Try Again</button>
         </Card>
       )}
       {state.items && (
@@ -122,7 +122,7 @@ export default function ProviderRecommendations() {
                 <textarea className={FIELD} rows={3} maxLength={2000} value={form.text} onChange={set("text")} data-testid="recommendation-text" />
               </label>
               {notice && <p className={`text-sm ${notice.tone === "problem" ? "text-equine-clay" : "text-equine-ink"}`} role="status" data-testid="recommendation-notice">{notice.text}</p>}
-              <button type="submit" className="btn-secondary" disabled={!ready || busy} data-testid="recommendation-send">{busy ? "Sending..." : "Send recommendation"}</button>
+              <button type="submit" className="btn-secondary" disabled={!ready || busy} data-testid="recommendation-send">{busy ? "Sending..." : "Send Recommendation"}</button>
             </form>
           </Card>
           <Card hover={false}>

@@ -40,6 +40,9 @@ FREE_PERIOD = "free_period"
 # names a plan (core/billing_provisioning.plan_name). Off, every plan is named as before. The Stripe products are
 # renamed by hand before it is switched on; nothing here calls Stripe.
 PLAN_NAMES = "plan_names"
+# FF-33-R007 PR 2 (Q13 on #1670): a failed payout tells the payee in the app and is listed on the admin Alerts tab
+# (core/payout_failure_notice.py). Off, payouts are recorded as before and nobody is told.
+PAYOUT_FAILURE_NOTICE = "payout_failure_notice"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

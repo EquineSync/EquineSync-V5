@@ -177,7 +177,7 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
   if (lead && barn.on === null && !barn.failed) {
     return (
       <section className="space-y-3" data-testid="care-help-ask">
-        <h2 className="text-xl font-serif text-equine-silver">Ask for help</h2>
+        <h2 className="text-xl font-serif text-equine-silver">Ask for Help</h2>
         <p className="text-sm text-equine-inkMuted">Checking whether Need Help is on for this barn…</p>
       </section>
     );
@@ -185,7 +185,7 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
   if (off) {
     return (
       <section className="space-y-3" data-testid="care-help-ask">
-        <h2 className="text-xl font-serif text-equine-silver">Ask for help</h2>
+        <h2 className="text-xl font-serif text-equine-silver">Ask for Help</h2>
         <p className={`${card} text-sm text-equine-inkMuted`} data-testid="care-help-off">{off}</p>
         {answer ? <Answer answer={answer} onClosed={(data) => setAnswer({ ...data })} /> : null}
       </section>
@@ -193,7 +193,7 @@ function AskForHelp({ horses, lead, barn, seq, management, onRefusedOff }) {
   }
   return (
     <section className="space-y-3" data-testid="care-help-ask">
-      <h2 className="text-xl font-serif text-equine-silver">Ask for help</h2>
+      <h2 className="text-xl font-serif text-equine-silver">Ask for Help</h2>
       {!reads ? (
         <p className="text-sm text-equine-inkMuted" data-testid="care-help-ask-note">
           Barn management decides whether Need Help is on for this barn. If it is off, your request is refused: contact your manager directly, then record that contact below.
@@ -247,7 +247,7 @@ function DirectContact({ horses }) {
   };
   return (
     <section className="space-y-3" data-testid="care-help-contact">
-      <h2 className="text-xl font-serif text-equine-silver">Record a call or conversation</h2>
+      <h2 className="text-xl font-serif text-equine-silver">Record a Conversation</h2>
       <p className="text-sm text-equine-inkMuted">If you phoned or found someone yourself, record who, when and what happened.</p>
       <form onSubmit={submit} className={`${card} grid gap-3`}>
         <label className="grid gap-1 text-sm text-equine-inkMuted" htmlFor="care-contact-horse">Horse
@@ -351,7 +351,7 @@ function HelpRequests({ horseNames, me, management }) {
   useEffect(() => { load(); }, [load]);
   return (
     <section className="space-y-3" data-testid="care-help-requests">
-      <h2 className="text-xl font-serif text-equine-silver">Help requests</h2>
+      <h2 className="text-xl font-serif text-equine-silver">Help Requests</h2>
       {state.loading ? <p className="text-equine-inkMuted">Loading…</p>
         : state.error ? <p role="alert" className="text-equine-inkMuted">{state.error}</p>
           : !state.rows.length ? <p className="text-equine-inkMuted" data-testid="care-help-requests-empty">No help requests yet.</p>

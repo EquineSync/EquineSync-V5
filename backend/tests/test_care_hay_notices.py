@@ -127,8 +127,10 @@ def test_a_notice_not_written_stays_owed_and_the_next_read_writes_it(monkeypatch
     told = _read(db)["meals"][0]["scheduled"][0]["owner_side"]
     assert told["state"] == "owed"   # the screen never says "told" before every notice is written
     monkeypatch.setattr(notices, "_notify", _writes_all(sent))
-    assert _read(db)["meals"][0]["scheduled"][0]["owner_side"] == {
-        "state": "told", "people": 2, "at": db[notices.OWED].rows[0]["written_at"]}
+    told = _read(db)["meals"][0]["scheduled"][0]["owner_side"]
+    # Compared whole, so a read that never tried again fails here, on this check, and not on a missing field.
+    assert told == {"state": "told", "people": 2, "at": db[notices.OWED].rows[0].get("written_at")}
+    assert told["at"] is not None
     assert [who for who, *_ in sent] == ["owner-1", "owner-2"]   # the one told before is not told again
 
 

@@ -57,6 +57,19 @@ test("the About paragraph can be copied", async () => {
   expect(await screen.findByText("Copied")).toBeInTheDocument();
 });
 
+test("a copy that fails says so, and the line goes once a copy works", async () => {
+  const writeText = jest.fn().mockRejectedValueOnce(new Error("denied")).mockResolvedValue(undefined);
+  Object.assign(navigator, { clipboard: { writeText } });
+  show();
+  expect(screen.queryByRole("alert")).toBeNull();
+  await userEvent.click(screen.getByTestId("press-copy-about"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't copy. Select the text above instead.");
+  expect(screen.getByTestId("press-copy-about")).toHaveTextContent("Copy Text");
+  await userEvent.click(screen.getByTestId("press-copy-about"));
+  expect(await screen.findByText("Copied")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
 // The approved copy lives in the launch materials; once that file is on this
 // branch, every sentence here must appear in it word for word.
 (fs.existsSync(COPY_FILE) ? test : test.skip)("every sentence is in the approved press sheet", () => {
