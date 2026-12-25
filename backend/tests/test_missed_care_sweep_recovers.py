@@ -6,6 +6,8 @@ interrupted:
 
 * A closing record stored while its task's status is not yet written closes the task: the sweep records no miss and
   tells nobody. A part-given record or a voided one leaves the task owed, as before.
+* A task no longer owed by the time the sweep claims it is left unstamped, as before: a turnout whose plan staff
+  delete after the sweep has read it records no miss and tells nobody.
 * The stamp on the task and its miss row are written together. A sweep that stops between them leaves the task owed,
   and the next sweep records its miss and tells everyone.
 * A sweep that stops while telling leaves the miss owing its notices. A sweep at least ten minutes later tells each
@@ -50,10 +52,10 @@ def db(isolated_app_database):
     return db
 
 
-def _task(db, tid, status="scheduled"):
-    db.tasks.insert_one({"id": tid, "tenant_id": "default", "barn_id": BARN, "title": f"Feed {tid}", "category": "feed",
-                         "status": status, "scheduled_at": AT, "window_start": AT, "window_end": AT, "missed_at": None,
-                         "linked_horse_ids": ["h1"]})
+def _task(db, tid, status="scheduled", category="feed"):
+    db.tasks.insert_one({"id": tid, "tenant_id": "default", "barn_id": BARN, "title": f"Feed {tid}",
+                         "category": category, "status": status, "scheduled_at": AT, "window_start": AT,
+                         "window_end": AT, "missed_at": None, "linked_horse_ids": ["h1"]})
 
 
 def _sweep(client, minutes=0):
@@ -129,6 +131,30 @@ def test_a_part_given_or_voided_record_leaves_the_task_owed(client, db, record, 
                                     "completed_at": AT, **record})
     assert _sweep(client) == 1
     _everyone_told_once(db, "t1")
+
+
+def test_a_turnout_whose_plan_is_deleted_after_the_sweep_reads_it_is_left_unstamped(client, db, monkeypatch):
+    """Passes on main too. Staff delete a turnout's plan after the sweep has read the turnout and before its claim
+    writes. The delete cancels it and stamps the moment (task_engine's delete_template, written here as it writes them),
+    and a cancelled turnout is never owed (care_lifecycle._owed). The claim checks that again as it writes, so it
+    stamps nothing: no miss, no notice."""
+    _task(db, "t1", category="turnout_out")
+    original, deleted = AsyncIOMotorCollection.update_one, []
+
+    async def update_one(self, query, *args, **kwargs):
+        if self.name == "tasks" and query.get("id") == "t1" and "missed_at" in query and not deleted:
+            deleted.append(True)   # the plan's delete lands now: after the sweep's read, before the claim's update
+            stamp = (NOW + timedelta(seconds=1)).isoformat()
+            cancel = {"status": "cancelled", care_lifecycle.PLAN_DELETED_FIELD: stamp, "updated_at": stamp}
+            await original(self, {"id": "t1"}, {"$set": cancel})
+        return await original(self, query, *args, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", update_one)
+    assert _sweep(client) == 0
+    assert deleted == [True]
+    task = db.tasks.find_one({"id": "t1"})
+    assert (task["status"], task.get("missed_at")) == ("cancelled", None)
+    assert _misses(db, "t1") == []
+    assert [_naming(db, uid, "t1") for uid in TOLD] == [[], [], []]
 
 
 def test_a_stop_between_the_stamp_and_the_miss_row_leaves_the_task_for_the_next_sweep(client, db, monkeypatch):
