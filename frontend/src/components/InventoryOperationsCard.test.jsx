@@ -120,3 +120,54 @@ test("without the right to designate, the list isn't read", async () => {
   expect(api.get).not.toHaveBeenCalledWith("/inventory-operations/purchasers");
 });
 
+// FF-24-R003 (24 Dec walk): the reason is asked on the page, not in a browser window, and a cancelled order shows it.
+const OPEN_ORDER = { ...ORDER, status: "approved", discrepancies: [] };
+
+test("a purchaser cancels an order with a reason typed on the page", async () => {
+  api.get.mockImplementation(reply({ orders: [OPEN_ORDER] }));
+  api.post.mockResolvedValue({ data: {} });
+  window.prompt = jest.fn();
+  render(<InventoryOperationsCard />);
+  await screen.findByTestId("po-po1");
+  fireEvent.click(screen.getByText("Cancel"));
+  const form = screen.getByTestId("po-cancel-po1");
+  expect(screen.getByText("Cancel Order")).toBeDisabled();   // no reason, nothing to send
+  fireEvent.change(screen.getByLabelText("Why is this order cancelled?"), { target: { value: "  Vendor out of stock " } });
+  fireEvent.click(screen.getByText("Cancel Order"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/inventory-operations/purchase-orders/po1/actions",
+    { action: "cancel", version: 4, reason: "Vendor out of stock" }));
+  await waitFor(() => expect(form).not.toBeInTheDocument());
+  expect(window.prompt).not.toHaveBeenCalled();
+});
+
+test("Keep Order closes the reason and sends nothing", async () => {
+  api.get.mockImplementation(reply({ orders: [OPEN_ORDER] }));
+  render(<InventoryOperationsCard />);
+  await screen.findByTestId("po-po1");
+  fireEvent.click(screen.getByText("Cancel"));
+  fireEvent.change(screen.getByLabelText("Why is this order cancelled?"), { target: { value: "Wrong vendor" } });
+  fireEvent.click(screen.getByText("Keep Order"));
+  expect(screen.queryByTestId("po-cancel-po1")).not.toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("a refused cancel keeps the reason that was typed", async () => {
+  api.get.mockImplementation(reply({ orders: [OPEN_ORDER] }));
+  api.post.mockRejectedValue({ response: { status: 409, data: { detail: { message: "This order changed. Review it first." } } } });
+  render(<InventoryOperationsCard />);
+  await screen.findByTestId("po-po1");
+  fireEvent.click(screen.getByText("Cancel"));
+  fireEvent.change(screen.getByLabelText("Why is this order cancelled?"), { target: { value: "Wrong vendor" } });
+  fireEvent.click(screen.getByText("Cancel Order"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("This order changed. Review it first."));
+  expect(screen.getByLabelText("Why is this order cancelled?")).toHaveValue("Wrong vendor");
+});
+
+test("a cancelled order shows why it was cancelled", async () => {
+  const cancelled = { ...OPEN_ORDER, status: "cancelled", history: [{ action: "created" }, { action: "approve" },
+    { action: "cancel", reason: "Vendor out of stock" }] };
+  api.get.mockImplementation(reply({ orders: [cancelled] }));
+  render(<InventoryOperationsCard />);
+  expect(await screen.findByTestId("po-cancel-reason-po1")).toHaveTextContent("Reason for cancelling: Vendor out of stock");
+  expect(screen.queryByText("Cancel")).not.toBeInTheDocument();
+});
