@@ -1,7 +1,8 @@
 // The assistant in the shell (AssistantDock.jsx, through index.js as the shell uses it): the button shows only on the
 // server's yes; on a desktop it opens the side panel beside the page, on a phone the chat's page; the panel's header
 // moves the button without a drag; Close Chat and Escape hand focus back; a screen that never shows the button
-// closes the panel; and nothing is read for a session that is not confirmed or an owner who must pay first.
+// closes the panel; a chat that throws leaves the page and the panel's header working; and nothing is read for a
+// session that is not confirmed or an owner who must pay first.
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -10,7 +11,11 @@ import { api, subscribeAuthorityChanges } from "../../lib/api";
 import useWriteQueueStatus from "../../hooks/useWriteQueueStatus";
 import { AssistantDock, AssistantProvider } from "./index";
 import { AVAILABILITY_PATH } from "./assistantApi";
-import { CHAT_TITLE, CLOSE_CHAT_LABEL, MOVED_TO_LEFT, MOVE_TO_LEFT_LABEL, MOVE_TO_RIGHT_LABEL, OPEN_CHAT_LABEL } from "./assistantNames";
+import * as conversation from "./conversation";
+import {
+  CHAT_PROBLEM, CHAT_TITLE, CLOSE_CHAT_LABEL, MOVED_TO_LEFT, MOVE_TO_LEFT_LABEL, MOVE_TO_RIGHT_LABEL, OPEN_CHAT_LABEL,
+  TRY_AGAIN_LABEL,
+} from "./assistantNames";
 
 let mockBarn = "barn-a";
 let mockCurrent = true;
@@ -154,6 +159,38 @@ test("Close Chat and Escape close the panel and its conversation, and focus goes
   fireEvent.keyDown(screen.getByTestId("assistant-question"), { key: "Escape" });
   expect(screen.queryByTestId("assistant-panel")).toBeNull();
   expect(screen.getByTestId("chat-button")).toHaveFocus();
+});
+
+test("a chat that throws while drawing an answer says so in the panel, and the page and Close Chat still work", async () => {
+  answers(yes);
+  api.post.mockResolvedValue({ data: { answer: "Daisy eats at seven.", sources: [] } });
+  const logged = jest.spyOn(console, "error").mockImplementation(() => {});
+  const drawn = jest.spyOn(conversation, "sourceLinks").mockImplementation(() => { throw new Error("an answer the chat cannot draw"); });
+  try {
+    shell({ desktop: true });
+    fireEvent.click(await screen.findByRole("button", { name: OPEN_CHAT_LABEL }));
+    fireEvent.change(screen.getByTestId("assistant-question"), { target: { value: "When is Daisy fed?" } });
+    await act(async () => { fireEvent.click(screen.getByTestId("assistant-ask")); });
+    expect(screen.getByRole("alert")).toHaveTextContent(CHAT_PROBLEM);
+    expect(screen.queryByTestId("assistant-chat")).toBeNull();
+    expect(screen.getByRole("button", { name: "On the page" })).toBeEnabled();
+    expect(logged.mock.calls.some(([first]) => first === "The chat could not be shown")).toBe(true);
+    // Try Again starts a new chat: nothing of the one that failed is in it.
+    fireEvent.click(screen.getByRole("button", { name: TRY_AGAIN_LABEL }));
+    expect(screen.queryByTestId("assistant-problem")).toBeNull();
+    expect(screen.getByTestId("assistant-question")).toHaveValue("");
+    expect(screen.queryByTestId("assistant-turn-user")).toBeNull();
+    // The header is outside the guard, so a chat that failed can be closed.
+    fireEvent.change(screen.getByTestId("assistant-question"), { target: { value: "When is Daisy fed?" } });
+    await act(async () => { fireEvent.click(screen.getByTestId("assistant-ask")); });
+    expect(screen.getByTestId("assistant-problem")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: CLOSE_CHAT_LABEL }));
+    expect(screen.queryByTestId("assistant-panel")).toBeNull();
+    expect(screen.getByTestId("chat-button")).toHaveFocus();
+  } finally {
+    drawn.mockRestore();
+    logged.mockRestore();
+  }
 });
 
 test("a screen that never shows the button closes the panel, which stays closed after", async () => {

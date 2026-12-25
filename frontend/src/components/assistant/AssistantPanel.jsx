@@ -1,10 +1,25 @@
 // The open chat on a desktop: a side panel beside the page, so the page stays in view and can still be used (it is
 // not a dialog). Escape or Close Chat closes it, and with it the conversation. On a phone the chat has its own page
 // instead (pages/AskStead.jsx).
+//
+// The panel sits beside the page, outside the shell's guard around it (PageBoundary.jsx), so it has its own: a chat
+// that throws while rendering says so under the header, and the page and Close Chat still work. Try Again starts a
+// new chat, since the conversation was only in the one that failed.
 import React, { useId } from "react";
 import AssistantChat from "./AssistantChat";
 import { useAssistantAvailability } from "./AssistantAvailability";
 import ChatHeader from "./ChatHeader";
+import { CHAT_PROBLEM, TRY_AGAIN_LABEL } from "./assistantNames";
+import WidgetBoundary from "../WidgetBoundary";
+
+function ChatProblem({ onRetry }) {
+  return (
+    <div role="alert" className="px-4 py-6 text-equine-clay" data-testid="assistant-problem">
+      <p>{CHAT_PROBLEM}</p>
+      <button type="button" className="btn-secondary mt-4 min-h-[44px] text-sm" onClick={onRetry}>{TRY_AGAIN_LABEL}</button>
+    </div>
+  );
+}
 
 export default function AssistantPanel({ onClose }) {
   const titleId = useId();
@@ -16,7 +31,9 @@ export default function AssistantPanel({ onClose }) {
     <aside aria-labelledby={titleId} onKeyDown={onKeyDown} data-testid="assistant-panel"
       className="flex h-screen w-[400px] max-w-[40vw] shrink-0 flex-col border-l border-equine-graphite/40 bg-equine-elevated text-equine-ink">
       <ChatHeader titleId={titleId} onClose={onClose} />
-      <AssistantChat key={scope} onClose={onClose} />
+      <WidgetBoundary key={scope} name="The chat" notice={(retry) => <ChatProblem onRetry={retry} />}>
+        <AssistantChat onClose={onClose} />
+      </WidgetBoundary>
     </aside>
   );
 }

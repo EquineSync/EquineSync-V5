@@ -30,6 +30,9 @@ export const ALLOW_LABEL = "Allow and Continue";
 export const NOT_NOW_LABEL = "Not Now";
 export const PRIVACY_POLICY_LABEL = "Privacy Policy";
 export const WITHDRAW_LABEL = "Withdraw Permission";
+// The side panel's chat could not be drawn (AssistantPanel.jsx).
+export const TRY_AGAIN_LABEL = "Try Again";
+export const CHAT_PROBLEM = "The chat could not be shown. Try again to start a new one.";
 
 // What a screen reader hears after the button moves, from either control or a drag.
 export const MOVED_TO_LEFT = "The chat button is now on the left side.";
@@ -39,5 +42,5 @@ export const MOVED_TO_RIGHT = "The chat button is now on the right side.";
 export const TITLES = Object.freeze([
   OPEN_CHAT_LABEL, CHAT_TITLE, REPORT_ANSWER_LABEL, MOVE_TO_LEFT_LABEL, MOVE_TO_RIGHT_LABEL,
   ASK_LABEL, SEND_REPORT_LABEL, CANCEL_LABEL, CLOSE_CHAT_LABEL, CHOOSE_PLAN_LABEL,
-  PERMISSION_TITLE, ALLOW_LABEL, NOT_NOW_LABEL, PRIVACY_POLICY_LABEL, WITHDRAW_LABEL,
+  PERMISSION_TITLE, ALLOW_LABEL, NOT_NOW_LABEL, PRIVACY_POLICY_LABEL, WITHDRAW_LABEL, TRY_AGAIN_LABEL,
 ]);
