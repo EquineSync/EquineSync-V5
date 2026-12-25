@@ -310,7 +310,7 @@ function ScopedExpenses() {
       ) : records.length === 0 ? (
         <Empty>
           <Receipt strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
-          <div className="font-display text-2xl text-equine-ivory mb-1">No expenses tracked</div>
+          <div className="font-display text-2xl text-equine-ink mb-1">No expenses tracked</div>
           <div className="text-sm text-equine-inkMuted mb-4">Add your first feed, bedding, labor, vet, farrier, maintenance, or show expense.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="expenses-empty-add">
             <Plus className="w-4 h-4" /> Add First Expense

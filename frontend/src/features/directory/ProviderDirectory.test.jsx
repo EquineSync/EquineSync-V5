@@ -211,7 +211,7 @@ test("a search that meets the switch turned off takes the page away", async () =
   await waitFor(() => expect(container).toBeEmptyDOMElement());
 });
 
-test("a later search that fails says so and keeps the results; Try again searches the same filters again", async () => {
+test("a later search that fails says so and keeps the results; Try Again searches the same filters again", async () => {
   show();
   await screen.findByTestId("directory-result-pls_a");
   fireEvent.change(screen.getByLabelText("Kind of provider"), { target: { value: "vet" } });
@@ -221,14 +221,14 @@ test("a later search that fails says so and keeps the results; Try again searche
   expect(failed).toHaveTextContent("The directory could not be searched.");
   expect(screen.getByTestId("directory-result-pls_a")).toBeInTheDocument();
   answers[SEARCH] = page([item({ listing_id: "pls_v", display_name: "Vale Vets" })]);
-  fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+  fireEvent.click(within(failed).getByRole("button", { name: "Try Again" }));
   expect(await screen.findByTestId("directory-result-pls_v")).toBeInTheDocument();
   expect(screen.queryByTestId("directory-failed")).toBeNull();
   expect(screen.queryByTestId("directory-result-pls_a")).toBeNull();
   expect(searches().at(-1)[1]).toEqual({ ...mockConfig, params: { limit: 50, category: "vet" } });   // the search that failed
 });
 
-test("filters the server refuses after a failed search take Try again away: it would only repeat them", async () => {
+test("filters the server refuses after a failed search take Try Again away: it would only repeat them", async () => {
   show();
   await screen.findByTestId("directory-result-pls_a");
   answers[SEARCH] = { response: { status: 500, data: {} } };
@@ -241,7 +241,7 @@ test("filters the server refuses after a failed search take Try again away: it w
   expect(screen.queryByTestId("directory-failed")).toBeNull();
 });
 
-test("a search that fails after a refusal drops the refusal's words and offers Try again", async () => {
+test("a search that fails after a refusal drops the refusal's words and offers Try Again", async () => {
   show();
   await screen.findByTestId("directory-result-pls_a");
   fireEvent.change(screen.getByLabelText("State (two-letter code)"), { target: { value: "K" } });
@@ -254,7 +254,7 @@ test("a search that fails after a refusal drops the refusal's words and offers T
   expect(screen.queryByTestId("directory-notice")).toBeNull();
 });
 
-test("Try again after a failed Show more asks for the same next page and adds it", async () => {
+test("Try Again after a failed Show More asks for the same next page and adds it", async () => {
   answers[SEARCH] = page([item()], { next: "cursor-1" });
   show();
   await screen.findByTestId("directory-result-pls_a");
@@ -262,7 +262,7 @@ test("Try again after a failed Show more asks for the same next page and adds it
   fireEvent.click(screen.getByTestId("directory-more"));
   const failed = await screen.findByTestId("directory-failed");
   answers[SEARCH] = page([item({ listing_id: "pls_b", display_name: "Blake Shoeing" })]);
-  fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+  fireEvent.click(within(failed).getByRole("button", { name: "Try Again" }));
   expect(await screen.findByTestId("directory-result-pls_b")).toBeInTheDocument();
   expect(screen.getByTestId("directory-result-pls_a")).toBeInTheDocument();
   expect(searches().at(-1)[1]).toEqual({ ...mockConfig, params: { limit: 50, after: "cursor-1" } });
@@ -390,7 +390,7 @@ test("cancelling a review closes the form, sends nothing, and opening it again s
   expect(screen.getByLabelText("What you want to say (optional)")).toHaveValue("");
 });
 
-test("a later read of your reviews that fails keeps what was shown, says so, and Try again reads it again", async () => {
+test("a later read of your reviews that fails keeps what was shown, says so, and Try Again reads it again", async () => {
   answers[MINE] = { data: { items: [held({ id: "plr_0" })] } };
   api.post.mockResolvedValue({ data: held() });
   show();
@@ -403,7 +403,7 @@ test("a later read of your reviews that fails keeps what was shown, says so, and
   expect(failed).toHaveTextContent("Your reviews could not be loaded.");
   expect(screen.getByTestId("directory-my-review-plr_0")).toBeInTheDocument();
   answers[MINE] = { data: { items: [held(), held({ id: "plr_0" })] } };
-  fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+  fireEvent.click(within(failed).getByRole("button", { name: "Try Again" }));
   expect(await screen.findByTestId("directory-my-review-plr_1")).toBeInTheDocument();
   expect(screen.queryByTestId("directory-my-reviews-failed")).toBeNull();
 });

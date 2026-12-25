@@ -12,6 +12,12 @@ lists. It never hides what is stored. With it off, a save takes none from the bo
 are; with it on, an item the body leaves out (absent or null) stays as stored, and an empty value clears it. With it on,
 a save that authorizes emergency treatment names who may approve it: a record saved before the roles reads without them
 until its owner next saves.
+
+The owner's own instructions (the lead's 8022975030 on #1588), under the same switch and rules: an after-care plan and
+other instructions, free text, and a wait before humane euthanasia, in whole minutes up to WAIT_LIMIT. The wait only
+ever adds a condition to "Permitted": euthanasia waits until at least that long has passed since the first attempt to
+reach the owner, and whoever is reached meanwhile decides. Zero or empty means no extra wait, never acting without
+first trying to reach them. The three conditions of "Permitted" always apply, whatever the barn's clause says.
 """
 from __future__ import annotations
 
@@ -25,8 +31,14 @@ APPROVER_ROLES = ("owner", "manager", "trainers")       # emergency_care_clause.
 SURGERY = ("allowed", "not_allowed", "after_reaching_owner")
 EUTHANASIA = ("permitted", "not_permitted")
 FIELDS = ("approvers", "surgery_or_referral", "referral_hospital", "transport", "insurance", "alternate_contact",
-          "euthanasia_if_unreachable", "drug_reactions")
-TEXT_LIMITS = {"transport": 300, "drug_reactions": 1000}
+          "euthanasia_if_unreachable", "drug_reactions", "euthanasia_wait_minutes", "aftercare_plan",
+          "other_instructions")
+TEXT_LIMITS = {"transport": 300, "drug_reactions": 1000, "aftercare_plan": 1000, "other_instructions": 1000}
+TEXT_LABELS = {"transport": "Transport", "drug_reactions": "Drug reactions", "aftercare_plan": "After-care plan",
+               "other_instructions": "Other instructions"}
+WAIT_LIMIT = 240        # minutes: the longest the owner may ask the vet to wait before humane euthanasia
+WAIT_TOO_LONG = f"The wait before euthanasia is at most {WAIT_LIMIT} minutes (4 hours)."
+WAIT_NOT_MINUTES = "Give the wait before euthanasia as a whole number of minutes."
 PARTS = {
     "referral_hospital": ("Referral hospital", {"name": 120, "phone": 40}),
     "insurance": ("Insurance", {"insurer": 200, "policy_number": 100, "emergency_phone": 40}),
@@ -73,6 +85,21 @@ def _choice(value: Any, options: tuple, what: str) -> Optional[str]:
     return value
 
 
+def _wait(value: Any) -> Optional[int]:
+    if isinstance(value, str):
+        value = value.strip()
+        if value == "":
+            return None
+        if not value.isdigit():
+            raise HTTPException(422, WAIT_NOT_MINUTES)
+        value = int(value)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise HTTPException(422, WAIT_NOT_MINUTES)
+    if value > WAIT_LIMIT:
+        raise HTTPException(422, WAIT_TOO_LONG)
+    return value or None        # zero: no extra wait
+
+
 def _parts(value: Any, field: str) -> Optional[Dict[str, Optional[str]]]:
     label, limits = PARTS[field]
     if not isinstance(value, dict):
@@ -102,10 +129,12 @@ def validate(body: Dict[str, Any]) -> Dict[str, Any]:
             out[field] = _choice(value, SURGERY, "Surgery or referral")
         elif field == "euthanasia_if_unreachable":
             out[field] = _choice(value, EUTHANASIA, "Humane euthanasia when you can't be reached")
+        elif field == "euthanasia_wait_minutes":
+            out[field] = _wait(value)
         elif field in PARTS:
             out[field] = _parts(value, field)
         else:
-            out[field] = _text(value, field.replace("_", " ").capitalize(), TEXT_LIMITS[field])
+            out[field] = _text(value, TEXT_LABELS[field], TEXT_LIMITS[field])
     return out
 
 

@@ -282,6 +282,8 @@ def test_alerts_constants_at_module_scope():
         "two_paid_plans_in_force",
         # A barn's plan in force whose buyer's account is deleted (21g-a).
         "barn_plan_buyer_deleted",
+        # A payee with a failed payout newer than its last paid one (FF-33-R007 PR 2).
+        "provider_payout_failed",
     }, "billing_admin alert key scope drift"
 
 
