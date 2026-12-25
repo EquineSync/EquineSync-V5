@@ -274,6 +274,9 @@ function LessonsWorkspace() {
                     {" · Agreement "}{use.agreement_id}, version {use.version}
                   </li>)}
                 </ul>}
+                {isTrainer && !l.package_allocation_state && l.package_allocation_reason === "late_cancel_review" &&
+                  <p className="text-sm text-equine-inkMuted basis-full" data-testid={`lesson-late-cancel-no-credit-${l.id}`}>
+                    No package credit was used for this late cancel: the package needed review when the lesson was cancelled.</p>}
                 {lateUse && <LateCancelReturn key={lateUse.id} lesson={l} use={lateUse} scope={scope} refresh={load} />}
                 {underStop && <StatusPill tone="critical" data-testid={`lesson-safety-stop-badge-${l.id}`}>safety stop</StatusPill>}
                 <StatusPill tone={inactive ? "critical" : l.completed && !["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "success" : "info"}>{inactive ? "cancelled" : l.completed ? ["held","review_required","unconfirmed"].includes(l.completion_state?.allocation || l.package_allocation_state) ? "delivery recorded · package use needs review" : "done" : l.completion_review ? l.completion_review.code === "lesson_coverage_review_required" ? "completion not recorded · coverage review needed" : "completion not recorded · review needed" : "scheduled"}</StatusPill>
