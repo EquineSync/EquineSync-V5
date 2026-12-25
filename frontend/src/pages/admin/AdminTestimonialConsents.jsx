@@ -30,10 +30,10 @@ const FILTERS = [["", "All"], ...Object.entries(STATUS_LABEL)];
 const MEDIA = Object.keys(MEDIUM_LABEL);
 const CHANNELS = Object.keys(CHANNEL_LABEL);
 const BY = { subject: "the person", guardian: "a guardian", staff: "staff, recording a revocation given elsewhere" };
-const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-white px-3 py-2 text-[14px] text-equinesync-graphite";
+const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-equine-surface px-3 py-2 text-[14px] text-equinesync-graphite";
 const LABEL = "block text-[14px] text-equinesync-graphite/75";
 const BUTTON = "px-4 py-2 rounded-lg text-[14px] bg-equinesync-graphite text-equinesync-frost disabled:opacity-50";
-const QUIET = "px-3 py-1.5 rounded-lg text-[14px] border border-equinesync-graphite/20 bg-white text-equinesync-graphite disabled:opacity-50";
+const QUIET = "px-3 py-1.5 rounded-lg text-[14px] border border-equinesync-graphite/20 bg-equine-surface text-equinesync-graphite disabled:opacity-50";
 const NOTE = "text-[14px] text-equinesync-graphite/80";
 const UNCLEAR = "We couldn't confirm whether that was saved. It has been reloaded: check its state before trying again.";
 const NO_ACCESS = "You don't have access.";
@@ -80,7 +80,7 @@ function Entry() {
   }, [capture, requestConfig]);
   if (!answer) return null;
   return (
-    <div className="mt-8 rounded-2xl border border-equinesync-graphite/10 bg-white p-6" data-testid="admin-testimonial-consents-entry">
+    <div className="mt-8 rounded-2xl border border-equinesync-graphite/10 bg-equine-surface p-6" data-testid="admin-testimonial-consents-entry">
       <div className="text-[14px] tracking-[0.28em] uppercase text-equinesync-graphite/75 font-medium">Testimonial consents</div>
       <p className="mt-2 text-[14px] text-equinesync-graphite/80 max-w-2xl">
         Each person's written permission before their testimonial is used, and its withdrawal or revocation.{" "}
@@ -183,7 +183,7 @@ function ConsentsPage() {
         from here: this is the record to check before any use.
       </p>
       {err && (
-        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[14px] text-equinesync-graphite/80" role="status" data-testid="admin-testimonial-consents-error">
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-equine-surface p-4 text-[14px] text-equinesync-graphite/80" role="status" data-testid="admin-testimonial-consents-error">
           {err} <button type="button" className="underline" onClick={() => load()}>Try again</button>
         </div>
       )}
@@ -204,7 +204,7 @@ function ConsentsPage() {
             <RequestForm capture={capture} requestConfig={requestConfig} onClose={() => setCreating(false)} onChanged={() => newest.current()}
               onUnclear={showWaiting} />
           )}
-          {Array.isArray(items) && <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+          {Array.isArray(items) && <div className="bg-equine-surface rounded-xl border border-equinesync-graphite/10 overflow-hidden">
             {items.length === 0 && <div className="p-10 text-center text-[14px] text-equinesync-graphite/75" data-testid="admin-testimonial-consents-empty">Nothing here.</div>}
             {items.length >= 500 && <div className="px-4 py-2 text-[14px] text-equinesync-graphite/80" data-testid="admin-testimonial-consents-capped">Showing the newest 500.</div>}
             {items.map((row) => (
@@ -303,7 +303,7 @@ function RequestForm({ capture, requestConfig, onClose, onChanged, onUnclear }) 
   };
 
   return (
-    <div className="mb-4 rounded-xl border border-equinesync-graphite/10 bg-white p-4 space-y-3 max-w-2xl" data-testid="admin-testimonial-consents-form">
+    <div className="mb-4 rounded-xl border border-equinesync-graphite/10 bg-equine-surface p-4 space-y-3 max-w-2xl" data-testid="admin-testimonial-consents-form">
       <p className={NOTE}>
         The person sees the request on their Settings page in EquineSync and signs it there. EquineSync doesn't send them a
         message about it. The terms can't be changed once recorded; a change is a new request.

@@ -61,7 +61,7 @@ export default function AdminFeatures() {
 
       {busy && !report && <div className="text-[14px] text-equinesync-graphite/75">Loading…</div>}
       {report && (
-        <div className="rounded-xl border border-equinesync-graphite/15 bg-white overflow-hidden">
+        <div className="rounded-xl border border-equinesync-graphite/15 bg-equine-surface overflow-hidden">
           <div className="px-4 py-2 text-[14px] text-equinesync-graphite/75 border-b border-equinesync-graphite/10" data-testid="features-meta">
             {report.audit_rows_considered} audit entries since {String(report.since).slice(0, 10)} (sample cap {report.audit_sample_cap}).
           </div>

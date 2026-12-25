@@ -48,7 +48,7 @@ function ActionBody({
     <AdminDialog testId={testId || "admin-confirm-modal"} onClose={()=>editor.guardLeave(onCancel)} closeDisabled={busy}
       className="fixed inset-0 z-50 flex items-center justify-center px-4"
       backdropClassName="absolute inset-0 bg-equinesync-graphite/60"
-      panelClassName="relative w-full max-w-md bg-white rounded-xl border border-equinesync-graphite/10 shadow-2xl"
+      panelClassName="relative w-full max-w-md bg-equine-surface rounded-xl border border-equinesync-graphite/10 shadow-2xl"
       describedBy={description ? "admin-confirm-description" : undefined}
       initialFocus={() => [noteBox.current, cancelButton.current]}>
         <div className="p-5 border-b border-equinesync-graphite/10 flex items-start justify-between">
