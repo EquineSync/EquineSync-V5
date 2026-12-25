@@ -38,10 +38,30 @@ test("a 404 (the switch is off) or an answer that isn't the phone choice shows n
   expect(screen.queryByTestId("phone-notifications-card")).not.toBeNull();
 });
 
-test("a read that fails for another reason says so", async () => {
-  api.get.mockRejectedValue(err(500));
+// The lead's review at ea998c12 (fix 1): with the switch off, a failed read must not put an alert on everyone's Settings
+// page, so any failed read hides the card, exactly as a 404 does. A failed save still says so.
+test.each([
+  ["a 500", () => err(500)],
+  ["a 503", () => err(503)],
+  ["a timeout", () => Object.assign(new Error("timeout of 30000ms exceeded"), { code: "ECONNABORTED" })],
+  ["no connection", () => err()],
+])("a read that fails with %s shows nothing, with no alert", async (_label, failure) => {
+  api.get.mockRejectedValue(failure());
+  const { container } = await show();
+  expect(container).toBeEmptyDOMElement();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByText(/could not be loaded/)).toBeNull();
+});
+
+test("the titles are in Title Case; sentences and the On, Off and Always on labels are not", async () => {
+  api.get.mockResolvedValue({ data: view({ facility_closure: false }) });
   await show();
-  expect(screen.getByRole("alert")).toHaveTextContent("Your phone notification choices could not be loaded. Try again later.");
+  expect(screen.queryByRole("heading", { name: "Phone Notifications" })).not.toBeNull();
+  expect(screen.queryByRole("heading", { name: "Safety, Welfare and Emergency" })).not.toBeNull();
+  expect(screen.queryByRole("heading", { name: "Same-Day Changes" })).not.toBeNull();
+  expect(screen.getAllByText("Always on").length).toBe(5);
+  expect(screen.getAllByText("On").length).toBe(2);
+  expect(screen.getAllByText("Off").length).toBe(1);
 });
 
 test("each safety event reads Always on in words, with no control", async () => {
@@ -111,7 +131,7 @@ test("the card says a push is a short message only, and never uses the low-contr
   api.get.mockResolvedValue({ data: view() });
   const { container } = await show();
   const card = screen.getByTestId("phone-notifications-card");
-  expect(card).toHaveTextContent("Phone notifications");
+  expect(card).toHaveTextContent("Phone Notifications");
   expect(card).toHaveTextContent("Your phone shows only a short message, never what happened or who it is about.");
   expect(container.innerHTML).not.toMatch(/text-equine-platinum|inkSoft/);
 });
