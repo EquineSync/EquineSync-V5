@@ -1,0 +1,320 @@
+{
+ "head": "20b090f95b102e49a4ad4927ea03c48847b693b7",
+ "pytest_files": [
+  "backend/tests/test_turnout_plan_authority.py"
+ ],
+ "jest_files": [],
+ "tests": {
+  "groom_paddock": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_groom_cannot_change_a_planned_field_and_nothing_is_stored[paddock-Pasture B]"
+  },
+  "groom_gear": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_groom_cannot_change_a_planned_field_and_nothing_is_stored[gear-value2]"
+  },
+  "groom_bring_in": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_groom_cannot_change_a_planned_field_and_nothing_is_stored[bring_in_instruction-In by 3 PM]"
+  },
+  "left_out": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_payload_that_leaves_planned_keys_out_keeps_the_stored_plan[groom]"
+  },
+  "null": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_null_or_empty_planned_value_is_a_change_and_is_refused[null]"
+  },
+  "empty_list": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_null_or_empty_planned_value_is_a_change_and_is_refused[empty_list]"
+  },
+  "rest": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_groom_still_changes_the_rest_of_the_task"
+  },
+  "manager": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_barn_management_changes_the_plan[manager]"
+  },
+  "shared": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_trainer_cannot_change_a_shared_turnout_with_a_horse_off_their_roster"
+  },
+  "no_horse": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_turnout_with_no_horse_needs_barn_wide_authority[trainer-False]"
+  },
+  "create": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_groom_creating_a_turnout_with_a_plan_is_refused_and_nothing_is_stored"
+  },
+  "other_task": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_groom_still_creates_a_turnout_with_no_plan_or_any_other_task"
+  },
+  "template_create": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_trainer_cannot_set_a_template_s_plan_for_a_horse_off_their_roster"
+  },
+  "to_feed": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_with_c72_on_a_trainer_s_template_plan_change_is_refused[to_feed]"
+  },
+  "horses_it_had": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_template_edit_needs_authority_for_the_horses_it_had"
+  },
+  "keeps_plan": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_template_edit_that_keeps_its_plan_is_not_refused"
+  },
+  "horses_change": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_a_template_edit_that_changes_only_its_horses_is_a_plan_change"
+  },
+  "horses_no_plan": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_with_no_stored_plan_a_template_s_horses_change_as_today"
+  },
+  "horses_order": {
+   "runner": "pytest",
+   "file": "backend/tests/test_turnout_plan_authority.py",
+   "name": "test_the_same_horses_in_another_order_are_not_a_change"
+  }
+ },
+ "faults": [
+  {
+   "id": "T1-switch-never-on",
+   "what": "the gate never runs",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "    if not turnout_exceptions.enabled():\n        return payload\n    changed",
+   "new": "    if True:\n        return payload\n    changed",
+   "test": "groom_paddock"
+  },
+  {
+   "id": "T2-management-refused",
+   "what": "admin and barn_manager are checked like anyone else",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "    if is_mutator(user):\n        return True\n    horses",
+   "new": "    if False:\n        return True\n    horses",
+   "test": "manager"
+  },
+  {
+   "id": "T3-one-horse-enough",
+   "what": "authority for the first linked horse admits the whole task",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "for horse in horses or [{\"id\": None, \"barn_id\": barn_id}]:",
+   "new": "for horse in (horses or [{\"id\": None, \"barn_id\": barn_id}])[:1]:",
+   "test": "shared"
+  },
+  {
+   "id": "T4-no-horse-any-authority",
+   "what": "a task linking no horse needs no authority",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "for horse in horses or [{\"id\": None, \"barn_id\": barn_id}]:",
+   "new": "for horse in horses:",
+   "test": "no_horse"
+  },
+  {
+   "id": "T5-left-out-erases",
+   "what": "a planned key left out is erased, not kept",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "    return {**payload, **kept} if kept else payload",
+   "new": "    return payload",
+   "test": "left_out"
+  },
+  {
+   "id": "T6-resend-is-a-change",
+   "what": "a planned key sent with its stored value counts as a change",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "changed = [k for k in TURNOUT_TASK_PLAN_KEYS if k in sent and sent[k] != before.get(k)]",
+   "new": "changed = [k for k in TURNOUT_TASK_PLAN_KEYS if k in sent]",
+   "test": "rest"
+  },
+  {
+   "id": "T7-gear-not-planned",
+   "what": "gear is left out of the plan",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "TURNOUT_TASK_PLAN_KEYS = (\"paddock\", \"group\", \"gear\", \"bring_in_instruction\")",
+   "new": "TURNOUT_TASK_PLAN_KEYS = (\"paddock\", \"group\", \"bring_in_instruction\")",
+   "test": "groom_gear"
+  },
+  {
+   "id": "T8-bring-in-not-planned",
+   "what": "the bring-in instruction is left out of the plan",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "TURNOUT_TASK_PLAN_KEYS = (\"paddock\", \"group\", \"gear\", \"bring_in_instruction\")",
+   "new": "TURNOUT_TASK_PLAN_KEYS = (\"paddock\", \"group\", \"gear\")",
+   "test": "groom_bring_in"
+  },
+  {
+   "id": "T9-another-category",
+   "what": "a feed task's payload is gated as a plan too",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "TURNOUT_TASK_CATEGORIES = frozenset({\"turnout_out\", \"turnout_in\"})",
+   "new": "TURNOUT_TASK_CATEGORIES = frozenset({\"turnout_out\", \"turnout_in\", \"feed\"})",
+   "test": "other_task"
+  },
+  {
+   "id": "T10-leaving-turnout-free",
+   "what": "a template moved out of turnout takes no plan away",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "        return [k for k in TURNOUT_TASK_PLAN_KEYS if k in before]\n",
+   "new": "        return []\n",
+   "test": "to_feed"
+  },
+  {
+   "id": "T11-other-words",
+   "what": "the refusal says something else",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "\"Only someone who decides turnout can change this task's destination, group, gear or \"",
+   "new": "\"Only a barn manager can change this task's destination, group, gear or \"",
+   "test": "groom_paddock"
+  },
+  {
+   "id": "T17-null-is-left-out",
+   "what": "an explicit null is read as a key left out",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "    return {k: payload[k] for k in TURNOUT_TASK_PLAN_KEYS if k in payload}",
+   "new": "    return {k: payload[k] for k in TURNOUT_TASK_PLAN_KEYS if payload.get(k) is not None}",
+   "test": "null"
+  },
+  {
+   "id": "T18-empty-not-a-change",
+   "what": "an empty value is not counted as a change",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "if k in sent and sent[k] != before.get(k)]",
+   "new": "if k in sent and sent[k] and sent[k] != before.get(k)]",
+   "test": "empty_list"
+  },
+  {
+   "id": "T12-patch-not-checked",
+   "what": "a task edit is checked against its stored payload, so it sees no change",
+   "file": "backend/task_engine.py",
+   "old": "                category=existing.get(\"category\"), payload=updates[\"payload\"],",
+   "new": "                category=existing.get(\"category\"), payload=existing.get(\"payload\"),",
+   "test": "groom_paddock"
+  },
+  {
+   "id": "T13-create-not-checked",
+   "what": "a new task is not checked",
+   "file": "backend/task_engine.py",
+   "old": "horse_ids=body.linked_horse_ids, category=body.category, payload=payload)",
+   "new": "horse_ids=body.linked_horse_ids, category=None, payload=payload)",
+   "test": "create"
+  },
+  {
+   "id": "T14-template-create-not-checked",
+   "what": "a new template is not checked",
+   "file": "backend/task_engine.py",
+   "old": "category=doc.get(\"category\"), payload=doc.get(\"payload_defaults\"))",
+   "new": "category=None, payload=doc.get(\"payload_defaults\"))",
+   "test": "template_create"
+  },
+  {
+   "id": "T15-template-new-horses-only",
+   "what": "a template edit is checked for its new horses only",
+   "file": "backend/task_engine.py",
+   "old": "horse_ids=[*(existing.get(\"linked_horse_ids\") or []), *(updates.get(\"linked_horse_ids\") or [])],",
+   "new": "horse_ids=[*(updates.get(\"linked_horse_ids\") or [])],",
+   "test": "horses_it_had"
+  },
+  {
+   "id": "T19-horses-never-a-change",
+   "what": "a planned template's new horses are not counted as a change",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "        changed.append(\"horses\")",
+   "new": "        pass",
+   "test": "horses_change"
+  },
+  {
+   "id": "T20-template-route-sends-no-horses",
+   "what": "the template route leaves the horses out of the check",
+   "file": "backend/task_engine.py",
+   "old": "horses=updates.get(\"linked_horse_ids\") or [], previous_horses=existing.get(\"linked_horse_ids\") or [])",
+   "new": "horses=None, previous_horses=None)",
+   "test": "horses_change"
+  },
+  {
+   "id": "T21-horses-gated-without-a-plan",
+   "what": "a horse change is gated with no stored plan",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "    if before and horses is not None and previous_horses is not None",
+   "new": "    if horses is not None and previous_horses is not None",
+   "test": "horses_no_plan"
+  },
+  {
+   "id": "T22-order-is-a-change",
+   "what": "the same horses in another order count as a change",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "and set(horses) != set(previous_horses):",
+   "new": "and list(horses) != list(previous_horses):",
+   "test": "horses_order"
+  },
+  {
+   "id": "T16-template-edit-forgets-plan",
+   "what": "a template edit compares with no stored plan",
+   "file": "backend/task_engine.py",
+   "old": "previous_category=existing.get(\"category\"), previous=existing.get(\"payload_defaults\"),",
+   "new": "previous_category=None, previous=None,",
+   "test": "keeps_plan"
+  }
+ ],
+ "controls": [
+  {
+   "id": "C1-a-real-fault",
+   "what": "control: a real fault (T1's)",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "    if not turnout_exceptions.enabled():\n        return payload\n    changed",
+   "new": "    if True:\n        return payload\n    changed",
+   "test": "groom_paddock",
+   "expect": "caught"
+  },
+  {
+   "id": "C2-comment-only",
+   "what": "control: a comment",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "# shows as the plan, is changed under this module's authority alone.",
+   "new": "# shows as its plan, is changed under this module's authority alone.",
+   "test": "groom_paddock",
+   "expect": "passed"
+  },
+  {
+   "id": "C3-an-import-that-exists",
+   "what": "control: an import that exists",
+   "file": "backend/core/care_plan_authority.py",
+   "old": "from typing import Any, Dict, Iterable, List, Mapping, Optional\n",
+   "new": "from typing import Any, Dict, Iterable, List, Mapping, Optional\nimport re as _kit_unused  # noqa: F401\n",
+   "test": "groom_paddock",
+   "expect": "passed"
+  },
+  {
+   "id": "C4-a-broken-import",
+   "what": "control: an import that does not exist",
+   "file": "backend/task_engine.py",
+   "old": "import math\nimport uuid\n",
+   "new": "import math\nimport uuid\nfrom core import no_such_module_for_the_kit\n",
+   "test": "groom_paddock",
+   "expect": "not run"
+  }
+ ]
+}
