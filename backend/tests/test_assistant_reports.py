@@ -29,6 +29,7 @@ from core import account_lifecycle as al
 from core import retention
 from core.assistant import counters, reports
 from core.assistant.access import NOT_AVAILABLE
+from core.audit import _MAX_LIST, PLATFORM_AUDIT_BARN_ID
 from core.auth import create_token
 from routes import assistant_chat
 from privileged_session_support import establish_privileged_session
@@ -230,9 +231,55 @@ def test_staff_read_the_reports_newest_first_and_each_read_is_audited(client, ba
                                   "answer": "Answer 2", "note": None}
     [audited] = list(barn.audit_log.find({"action": "assistant.answer_reports.read"}, {"_id": 0}))
     assert audited["actor_user_id"] == staff_id
+    assert audited["barn_id"] == PLATFORM_AUDIT_BARN_ID == "platform"
     assert audited["metadata"]["count"] == 3
     assert audited["metadata"]["report_ids"] == [row["id"] for row in reversed(rows)]
     assert ANSWER not in repr(audited) and "Answer 2" not in repr(audited)
+
+
+@pytest.mark.parametrize("query", [{}, {"limit": assistant_chat.STAFF_PAGE_MAX}], ids=["the-default", "the-longest"])
+def test_a_full_page_is_audited_with_every_id_it_shows(client, barn, model, monkeypatch, query):
+    """core/audit keeps 50 items of a list, so a page may show no more than that."""
+    [row] = _three_reports(client, barn, monkeypatch)[:1]
+    barn[reports.COLLECTION].insert_many([{**row, "id": f"more-{n:03d}"} for n in range(120)])
+    staff, _ = _staff(barn)
+    page = client.get(STAFF_URL, headers=staff, params=query)
+    assert page.status_code == 200, page.text
+    shown = [r["id"] for r in page.json()["reports"]]
+    [audited] = list(barn.audit_log.find({"action": "assistant.answer_reports.read"}, {"_id": 0}))
+    assert audited["metadata"]["report_ids"] == shown
+    assert audited["metadata"]["count"] == len(shown) == 50 and page.json()["next"]
+
+
+def test_a_page_of_51_is_refused_and_not_audited(client, barn, model, monkeypatch):
+    _three_reports(client, barn, monkeypatch)
+    staff, _ = _staff(barn)
+    refused = client.get(STAFF_URL, headers=staff, params={"limit": 51})
+    assert refused.status_code == 422, refused.text
+    assert barn.audit_log.count_documents({"action": "assistant.answer_reports.read"}) == 0
+
+
+def test_a_page_never_shows_more_than_an_audit_row_can_name():
+    """Raising the page or lowering the audit's list cap would leave reports shown and not named."""
+    assert assistant_chat.STAFF_PAGE_DEFAULT <= assistant_chat.STAFF_PAGE_MAX <= _MAX_LIST
+
+
+def test_the_staff_members_own_barn_does_not_see_the_read_in_its_log(client, barn, model, monkeypatch):
+    """The read is a platform read. ``theirs`` shows this admin is served rows, so the missing one means something."""
+    _three_reports(client, barn, monkeypatch)
+    barn.barns.insert_one({"id": "hq", "name": "HQ", "status": "active", "timezone": "America/Denver"})
+    barn.users.insert_one(_person("hq_admin", "admin", "hq"))
+    staff, _ = _staff(barn)
+    assert client.get(STAFF_URL, headers=staff).status_code == 200
+    assert barn.audit_log.count_documents({"action": "assistant.answer_reports.read"}) == 1
+    barn.audit_log.insert_one({"id": "theirs", "ts": "2026-12-19T00:00:00+00:00", "barn_id": "hq",
+                               "action": "horse.updated"})
+    log = client.get("/api/audit-logs", headers={"Authorization": _bearer("hq_admin", "admin", "hq")},
+                     params={"limit": 200})
+    assert log.status_code == 200, log.text
+    served = [row["action"] for row in log.json()["items"]]
+    assert "horse.updated" in served
+    assert "assistant.answer_reports.read" not in served
 
 
 def test_staff_page_through_the_reports_and_no_report_is_skipped_on_a_shared_time(client, barn, model, monkeypatch):

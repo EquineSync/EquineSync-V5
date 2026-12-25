@@ -56,7 +56,9 @@ REPORT_MAX_TURN_CHARS = MAX_EARLIER_CHARS
 REPORT_MAX_CHARS = MAX_EARLIER_CHARS + MAX_QUESTION_CHARS + REPORT_MAX_TURN_CHARS
 REPORT_MAX_NOTE_CHARS = 1000
 STAFF_PAGE_DEFAULT = 50
-STAFF_PAGE_MAX = 100
+# A page's ids all go in its audit row, and core/audit keeps 50 items of a list (_MAX_LIST): a longer page would show
+# reports its row does not name.
+STAFF_PAGE_MAX = 50
 NOT_SET_UP = "The AI assistant isn't set up yet."
 # A barn that never paid (core/paywall_gate's barn rule), to someone in it who is not its management: the sentence the
 # app's free-period banner shows anyone who cannot choose the plan themselves (components/AppShell.jsx).
@@ -297,7 +299,8 @@ def build_staff_router(*, db, get_current_user):
     Behind the same switch as the chat (server.py mounts it with SWITCH), then sign-in, then
     core/permissions.require_platform_role for core/assistant/reports.STAFF_ROLES, which also requires a privileged
     session. Each read is audited, with the ids it shows, before anything is shown: an audit write that fails answers
-    503 and shows nothing. ``before`` and ``before_id`` are the ``next`` of the page before.
+    503 and shows nothing. This is a platform read, so its row is filed with the platform, as core/audit_route does.
+    ``before`` and ``before_id`` are the ``next`` of the page before.
     """
     router = APIRouter(prefix="/admin/assistant", tags=["assistant"])
 
@@ -318,6 +321,7 @@ def build_staff_router(*, db, get_current_user):
             .to_list(limit + 1)
         shown = [reports.staff_view(row) for row in rows[:limit]]
         await audit.record_required(action="assistant.answer_reports.read", user=user, request=request,
+                                    barn_id=audit.PLATFORM_AUDIT_BARN_ID,
                                     resource_type="assistant_answer_reports", resource_id=reports.COLLECTION,
                                     metadata={"count": len(shown), "report_ids": [row["id"] for row in shown]})
         last = shown[-1] if len(rows) > limit else None
