@@ -347,8 +347,9 @@ function MessagingWorkspace({ user, view }) {
           className="inline-flex items-center min-h-[44px] text-sm underline">Open conversation</Link>
       )}
       <div className="text-equine-ink text-[15px] mt-2">{m.body}</div>
-      {/* FF-14-R010 (b): a family's question about one lesson is answered from the Lessons page, never replied to here. */}
-      {typeof m.lesson_question?.lesson_id === "string" && m.to_user_id === user?.id && (
+      {/* FF-14-R010 (b): a family's question about one lesson is answered from the Lessons page, never replied to here.
+          The server says so only while this reader can still answer it there. */}
+      {m.lesson_question_open === true && (
         <p className="mt-2 text-sm text-equine-ink" data-testid={`${scope}message-lesson-question-${m.id}`}>
           Answer this question under Lesson Questions on your {inRouter ? <Link className="underline" to="/lessons">Lessons</Link> : "Lessons"} page.</p>
       )}

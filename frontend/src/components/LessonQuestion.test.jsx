@@ -43,8 +43,11 @@ test("Ask Trainer sends a question about this use and then reads Question open",
   expect(screen.queryByRole("button", { name: "Ask Trainer" })).toBeNull();
 });
 
-test("a refusal is the server's sentence and keeps the draft; the same draft is retried with the same request id", async () => {
-  api.post.mockRejectedValue({ response: { status: 403, data: { detail: REFUSED } } });
+const ids = () => api.post.mock.calls.map(([, body]) => body.request_id);
+const answers = (status, detail) => ({ response: { status, data: { detail } } });
+
+test("a refusal is the server's sentence and keeps the draft, and the same words tried again are a new request", async () => {
+  api.post.mockRejectedValueOnce(answers(403, REFUSED)).mockResolvedValueOnce({ data: { id: "m1" } });
   show(use({ can_ask: true, question: "answered" }));
   expect(screen.getByText("Answered")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Ask Trainer" }));
@@ -52,22 +55,60 @@ test("a refusal is the server's sentence and keeps the draft; the same draft is 
   send();
   expect(await screen.findByRole("alert")).toHaveTextContent(REFUSED);
   expect(screen.getByLabelText("Your question")).toHaveValue("One more question?");
-  send();
-  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
-  expect(api.post.mock.calls[1][1].request_id).toBe(api.post.mock.calls[0][1].request_id);
-  write("One more question, please?");
-  send();
-  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
-  expect(api.post.mock.calls[2][1].request_id).not.toBe(api.post.mock.calls[0][1].request_id);
+  send();  // the refused request is spent: the server would answer its id "already attempted" for good
+  expect(await screen.findByRole("status")).toHaveTextContent("Question open");
+  expect(new Set(ids()).size).toBe(2);
 });
 
-test("a refusal with no sentence reads the refusal words", async () => {
+test.each([
+  ["no answer came back", new Error("Network Error")],
+  ["the server failed", answers(500, "Internal Server Error")],
+  ["the send could not be confirmed", answers(503, { code: "message_send_unknown", message: "Unknown." })],
+  ["an earlier try is still being settled", answers(409, { code: "command_pending", message: "Already attempted." })],
+])("when %s, it is not called a refusal, and the same words are sent again as the same request", async (_why, error) => {
+  api.post.mockRejectedValueOnce(error).mockResolvedValueOnce({ data: { id: "m1" } });
+  show(use({ can_ask: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Ask Trainer" }));
+  write("Hello?");
+  send();
+  expect(await screen.findByRole("alert")).toHaveTextContent(/^We could not confirm that\. Try again; it will not be sent twice\.$/);
+  expect(screen.getByLabelText("Your question")).toHaveValue("Hello?");
+  send();
+  expect(await screen.findByRole("status")).toHaveTextContent("Question open");
+  expect(ids()).toHaveLength(2);
+  expect(new Set(ids()).size).toBe(1);
+});
+
+test("a send known to have stored nothing says so and is tried again as a new request", async () => {
+  const words = "This message wasn't sent: it couldn't be stored just now. Check the message, then send it again.";
+  api.post.mockRejectedValueOnce(answers(503, { code: "message_not_sent", message: words })).mockResolvedValueOnce({ data: { id: "m1" } });
+  show(use({ can_ask: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Ask Trainer" }));
+  write("Hello?");
+  send();
+  expect(await screen.findByRole("alert")).toHaveTextContent(words);
+  send();
+  expect(await screen.findByRole("status")).toHaveTextContent("Question open");
+  expect(new Set(ids()).size).toBe(2);
+});
+
+test("edited words are a new request", async () => {
   api.post.mockRejectedValue(new Error("Network Error"));
   show(use({ can_ask: true }));
   fireEvent.click(screen.getByRole("button", { name: "Ask Trainer" }));
   write("Hello?");
   send();
-  expect(await screen.findByRole("alert")).toHaveTextContent(REFUSED);
+  await screen.findByRole("alert");
+  write("Hello there?");
+  send();
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(new Set(ids()).size).toBe(2);
+});
+
+test("Ask Trainer moves to the question's field", () => {
+  show(use({ can_ask: true }));
+  fireEvent.click(screen.getByRole("button", { name: "Ask Trainer" }));
+  expect(screen.getByLabelText("Your question")).toHaveFocus();
 });
 
 test("an empty question is not sent", () => {

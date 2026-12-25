@@ -204,9 +204,10 @@ def test_the_trainers_answer_reaches_the_asker_and_only_it_marks_the_question_an
     assert sorted(reply["participant_user_ids"]) == sorted([c.payer, c.trainer])
     assert state(c, purchase) == [("answered", True)]  # and the family may ask again
     assert open_for(c) == []
-    # A later answer is an ordinary message: the question stays answered.
-    assert answer(c, question, body="One more thing.").status_code == 200
-    assert state(c, purchase) == [("answered", True)]
+    # A question takes one answer, so an answer sent again after a lost reply is never a second one.
+    again = answer(c, question, body="One more thing.")
+    assert (again.status_code, again.json().get("detail")) == (403, ANSWER_REFUSED)
+    assert (len(answers(c)), state(c, purchase)) == (1, [("answered", True)])
 
 
 def test_only_the_trainer_asked_answers_and_only_while_they_teach_the_lesson(on):
@@ -519,3 +520,256 @@ def test_a_rider_who_blocked_the_trainer_may_ask_but_the_answer_is_refused_and_n
     refused = answer(c, question)
     assert (refused.status_code, refused.json().get("detail")) == (403, ANSWER_REFUSED)
     assert (answers(c), stored(c)) == ([], before)
+
+
+# ---------------- One open question, one answer, and what a request id stands for ----------------
+
+def test_a_second_question_about_a_use_is_refused_while_one_is_open(on):
+    """The page offers no Ask Trainer then; the send holds the same rule, so a second tab can't ask twice."""
+    c = on
+    purchase, lesson = used(c)
+    first = asked(c, lesson, purchase)
+    refused = ask(c, lesson, purchase, body="And how long was it?")
+    assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
+    assert [q["id"] for q in questions(c)] == [first]
+    assert answer(c, first).status_code == 200
+    asked(c, lesson, purchase, body="And how long was it?")  # answered, so the next one goes
+    assert len(questions(c)) == 2
+
+
+def test_a_refused_question_goes_as_a_new_request_once_it_may_be_sent(on):
+    """The server never sends a refused request later: its id answers 409 for good. So the form takes a new one."""
+    c = on
+    purchase, lesson = used(c)
+    membership = {"id": c.trainer + "-membership"}
+    c.db.account_memberships.update_one(membership, {"$set": {"membership_status": "ended"}})
+    refused = ask(c, lesson, purchase, request_id="ask-spent-0001")
+    assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
+    c.db.account_memberships.update_one(membership, {"$set": {"membership_status": "active"}})
+    spent = ask(c, lesson, purchase, request_id="ask-spent-0001")
+    assert (spent.status_code, spent.json()["detail"]["code"], questions(c)) == (409, "command_pending", [])
+    assert ask(c, lesson, purchase, request_id="ask-fresh-0001").status_code == 200
+    assert len(questions(c)) == 1
+
+
+def test_a_request_id_used_for_one_question_never_answers_another(on):
+    c = on
+    purchase, lesson = used(c)
+    first = asked(c, lesson, purchase)
+    assert answer(c, first, body="Yes.", request_id="answer-once-0001").status_code == 200
+    second = asked(c, lesson, purchase, body="Was it in the big arena?")
+    reused = answer(c, second, body="Yes.", request_id="answer-once-0001")
+    assert reused.status_code == 409, reused.text
+    assert [a["lesson_question_answer"]["question_id"] for a in answers(c)] == [first]
+    assert state(c, purchase) == [("open", None)]
+
+
+# ---------------- The control agrees with the send ----------------
+
+def test_another_childs_incomplete_link_takes_the_control_away_as_it_refuses_the_send(on):
+    """The send's guardian gate reads every minor linked to anyone on the message, so the page asks that same gate."""
+    c = on
+    guardian = login(c, "guardian", "parent")
+    _profile, young = minor(c, guardian)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    assert state(c, purchase, "guardian") == [(None, True)]
+    sibling = c.key + "-sibling-profile"
+    c.db.student_profiles.insert_one({"id": sibling, "barn_id": c.barn, "minor_status": "under_13", "status": "active"})
+    link(c, guardian, sibling, authority_scopes=["LESSON_PARTICIPATION"])  # this link carries nothing about messages
+    before = stored(c)
+    assert state(c, purchase, "guardian") == [(None, None)]
+    refused = ask(c, lesson, purchase, role="guardian")
+    assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
+    assert (questions(c), stored(c)) == ([], before)
+
+
+# ---------------- Who may still be answered ----------------
+
+def _left_the_barn(c, guardian, profile):
+    c.db.account_memberships.update_one({"id": guardian + "-membership"}, {"$set": {"membership_status": "ended"}})
+
+
+def _link_ended(c, guardian, profile):
+    c.db.guardian_links.update_one({"student_profile_id": profile, "guardian_user_id": guardian}, {"$set": {"status": "revoked"}})
+
+
+def _turned_18(c, guardian, profile):
+    aged(c, "adult", profile=profile, rider=c.key + "-young")
+
+
+@pytest.mark.parametrize("change", [_left_the_barn, _link_ended, _turned_18], ids=["left_the_barn", "link_ended", "turned_18"])
+def test_an_asker_who_could_no_longer_ask_is_no_longer_answered(on, change):
+    """The answer names the minor, so it goes only to someone who would still be told about them. The question also
+    leaves the trainer's list, where it would only be refused."""
+    c = on
+    guardian = login(c, "guardian", "parent")
+    profile, young = minor(c, guardian)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    question = asked(c, lesson, purchase, role="guardian")
+    assert [q[0] for q in open_for(c)] == [question] and pointed(c) == [question]
+    change(c, guardian, profile)
+    before = stored(c)
+    refused = answer(c, question)
+    assert (refused.status_code, refused.json().get("detail")) == (403, ANSWER_REFUSED)
+    assert (answers(c), stored(c), open_for(c), pointed(c)) == ([], before, [], [])
+
+
+def withheld(c, guardian, profile):
+    """An open protected report about this guardian, naming the minor: they get no message about them (HLF-115)."""
+    from core.safeguarding import REPORT_OPEN, REPORTS_COLLECTION
+    c.db[REPORTS_COLLECTION].insert_one({"id": c.key + "-report", "barn_id": c.barn, "student_profile_id": profile,
+                                         "about_user_id": guardian, "status": REPORT_OPEN, "guardian_notice_exception": True})
+
+
+@pytest.mark.parametrize("guardians", ["alone", "beside_another"])
+def test_a_withheld_guardians_answer_is_refused_exactly_as_every_other_refusal(on, guardians):
+    """Other words or another status would tell the trainer that something is being kept from them. With another guardian
+    on the question the answer isn't sent to them in the asker's place either."""
+    c = on
+    guardian = login(c, "guardian", "parent")
+    profile, young = minor(c, guardian)
+    if guardians == "beside_another":
+        link(c, login(c, "other", "parent"), profile)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    question = asked(c, lesson, purchase, role="guardian")
+    before = stored(c)
+    membership = {"id": guardian + "-membership"}
+    c.db.account_memberships.update_one(membership, {"$set": {"membership_status": "ended"}})
+    ordinary = answer(c, question)
+    c.db.account_memberships.update_one(membership, {"$set": {"membership_status": "active"}})
+    withheld(c, guardian, profile)
+    refused = answer(c, question)
+    assert (refused.status_code, refused.json()) == (ordinary.status_code, ordinary.json())
+    assert (refused.status_code, refused.json()) == (403, {"detail": ANSWER_REFUSED})
+    assert (answers(c), stored(c)) == ([], before)
+    kept = list(c.db.audit_log.find({"action": "minor_communication.no_eligible_recipient"}, {"_id": 0}))
+    assert [row["outcome"] for row in kept] == ["denied"], "safeguarding leads still see the refused attempt"
+
+
+# ---------------- Every guardian of a minor ----------------
+
+def reads(c, message, name):
+    """Whether this person finds the message in their list and can open it, and how often their bell told them of it."""
+    from core.message_notices import event_id
+    return (message in str(ok(c.call("GET", "/messages/inbox", role=name))),
+            c.call("GET", f"/messages/conversations/{message}", role=name).status_code == 200,
+            c.db.notifications.count_documents({"user_id": f"{c.key}-{name}", "event_id": event_id(message)}))
+
+
+def on_it(c, message):
+    row = c.db.messages.find_one({"id": message}, {"_id": 0})
+    return {row["from_user_id"], row["to_user_id"], *row["participant_user_ids"], *(row.get("guardian_user_ids") or [])}
+
+
+def test_each_guardian_of_a_minor_opens_the_question_and_the_answer_and_a_withheld_one_neither(on):
+    """The inbox shows a message naming a minor to nobody unless every guardian who must have it is on it, so with only
+    the asker on it neither parent could open the answer."""
+    c = on
+    guardian, other, away = (login(c, name, "parent") for name in ("guardian", "other", "away"))
+    profile, young = minor(c, guardian)
+    link(c, other, profile)
+    link(c, away, profile)
+    withheld(c, away, profile)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    question = asked(c, lesson, purchase, role="guardian")
+    replied = answer(c, question)
+    assert replied.status_code == 200, replied.text
+    both = (question, replied.json()["id"])
+    assert [reads(c, message, "guardian") for message in both] == [(True, True, 0), (True, True, 1)]  # not told of their own
+    assert [reads(c, message, "other") for message in both] == [(True, True, 1), (True, True, 1)]
+    assert [reads(c, message, "away") for message in both] == [(False, False, 0), (False, False, 0)]
+    assert [on_it(c, message) for message in both] == [{guardian, other, c.trainer}] * 2
+    assert (state(c, purchase, "guardian"), state(c, purchase, "other")) == ([("answered", True)], [(None, True)])
+
+
+def test_a_withheld_guardians_own_question_reaches_only_the_trainer(on):
+    """They may still write to the trainer, as in Messages; the other guardian isn't sent what a withheld one wrote."""
+    c = on
+    guardian, other = login(c, "guardian", "parent"), login(c, "other", "parent")
+    profile, young = minor(c, guardian)
+    link(c, other, profile)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    withheld(c, guardian, profile)
+    question = asked(c, lesson, purchase, role="guardian")
+    assert on_it(c, question) == {guardian, c.trainer}
+    assert reads(c, question, "other") == (False, False, 0)
+    assert [q[0] for q in open_for(c)] == [question]
+
+
+def test_an_answer_carries_the_guardians_the_minor_has_when_it_is_sent(on):
+    c = on
+    guardian, left = login(c, "guardian", "parent"), login(c, "left", "parent")
+    profile, young = minor(c, guardian)
+    link(c, left, profile)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    question = asked(c, lesson, purchase, role="guardian")
+    _link_ended(c, left, profile)
+    link(c, login(c, "joined", "parent"), profile)
+    replied = answer(c, question)
+    assert replied.status_code == 200, replied.text
+    assert [reads(c, replied.json()["id"], name) for name in ("guardian", "joined", "left")] == [
+        (True, True, 1), (True, True, 1), (False, False, 0)]
+
+
+def test_another_guardians_other_child_takes_the_control_away_as_it_refuses_the_send(on):
+    """The send reads every minor linked to anyone on the message, the other guardian included."""
+    c = on
+    guardian, other = login(c, "guardian", "parent"), login(c, "other", "parent")
+    profile, young = minor(c, guardian)
+    link(c, other, profile)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    assert state(c, purchase, "guardian") == [(None, True)]
+    c.db.student_profiles.insert_one({"id": c.key + "-elsewhere", "barn_id": c.barn, "minor_status": "minor_13_to_17", "status": "active"})
+    c.db.guardian_links.insert_one({"id": c.key + "-elsewhere-link", "barn_id": c.barn, "guardian_user_id": other, "status": "active",
+                                    "student_profile_id": c.key + "-elsewhere", "consent_status": "granted",
+                                    "authority_scopes": ["LESSON_PARTICIPATION"]})
+    assert state(c, purchase, "guardian") == [(None, None)]
+    refused = ask(c, lesson, purchase, role="guardian")
+    assert (refused.status_code, refused.json().get("detail")) == (403, REFUSED)
+    assert questions(c) == []
+
+
+def test_a_trainer_another_guardian_blocked_is_refused_in_the_one_sentence(blocks):
+    """The answer would reach that guardian too, so the block stops it, as it stops any message they must have."""
+    c = blocks
+    guardian, other = login(c, "guardian", "parent"), login(c, "other", "parent")
+    profile, young = minor(c, guardian)
+    link(c, other, profile)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    block(c, other, c.trainer)
+    question = asked(c, lesson, purchase, role="guardian")
+    before = stored(c)
+    refused = answer(c, question)
+    assert (refused.status_code, refused.json()) == (403, {"detail": ANSWER_REFUSED})
+    assert (answers(c), stored(c)) == ([], before)
+
+
+# ---------------- The line in Messages ----------------
+
+def pointed(c, role="trainer"):
+    """The messages whose row says a lesson question is open to this reader."""
+    return [row["id"] for row in ok(c.call("GET", "/messages", role=role)) if row.get("lesson_question_open")]
+
+
+def link_keys(c, role="trainer"):
+    """The stored links (which lesson, which allowance, how the asker is linked to the rider) any row shows."""
+    return {key for row in ok(c.call("GET", "/messages", role=role)) for key in row} & {"lesson_question", "lesson_question_answer"}
+
+
+def test_messages_points_to_lesson_questions_only_while_the_question_can_be_answered_there(on, monkeypatch):
+    c = on
+    purchase, lesson = used(c)
+    question = asked(c, lesson, purchase)
+    assert (pointed(c), [q[0] for q in open_for(c)], link_keys(c)) == ([question], [question], set())
+    monkeypatch.setenv("COMMS_FEATURES", "")
+    assert pointed(c) == []  # off: there is no list to point to
+    monkeypatch.setenv("COMMS_FEATURES", "lesson_questions")
+    assert answer(c, question).status_code == 200
+    assert (pointed(c), open_for(c), link_keys(c)) == ([], [], set())
+
+    second = login(c, "second", "trainer")
+    later = asked(c, lesson, purchase, body="Who taught it?")
+    assert pointed(c) == [later]
+    covered = c.call("POST", f"/lessons/{lesson}/substitute", {"substitute_trainer_id": second, "reason": "Synthetic cover"})
+    assert covered.status_code == 200, covered.text
+    assert (pointed(c), pointed(c, "second"), open_for(c)) == ([], [], [])

@@ -17,7 +17,7 @@ const POINTER = "Answer this question under Lesson Questions on your Lessons pag
 const row = (id, extra = {}) => ({ id, barn_id: "barn", subject: "Question about the lesson on Mon 02 Mar, 10:00",
   body: "Was this the 45-minute lesson?", from_name: "Alex Rider", from_user_id: "rider-1", to_user_id: "trainer-1",
   to_role: null, created_at: "2026-03-03T10:00:00+00:00", read: false, read_by: [], attachments: [], visibility: "owner_visible",
-  lesson_question: { lesson_id: "l1", allowance_id: "package:p1", use_kind: "lesson", relation: "rider" }, ...extra });
+  lesson_question_open: true, ...extra });
 
 let inbox;
 beforeEach(() => {
@@ -25,8 +25,8 @@ beforeEach(() => {
   api.get.mockImplementation(path => Promise.resolve({ data: path === "/messages" ? inbox : path === "/messages/recipient-contexts" ? { horses: [] } : [] }));
 });
 
-test("the question sent to this trainer points to Lesson Questions; one sent to another trainer, or a plain message, doesn't", async () => {
-  inbox = [row("q1"), row("q2", { to_user_id: "trainer-2" }), row("plain", { lesson_question: undefined })];
+test("a question the server says is still open points to Lesson Questions; one no longer open, or a plain message, doesn't", async () => {
+  inbox = [row("q1"), row("q2", { lesson_question_open: false }), row("plain", { lesson_question_open: undefined })];
   render(<MemoryRouter><Messaging /></MemoryRouter>);
   expect(await screen.findByTestId("message-lesson-question-q1")).toHaveTextContent(POINTER);
   expect(screen.getByRole("link", { name: "Lessons" })).toHaveAttribute("href", "/lessons");

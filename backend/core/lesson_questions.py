@@ -11,8 +11,9 @@ Who may ask, read at send time:
   shows a rider to themselves, when the login and every record of the rider are adult. They write directly and no
   guardian is copied (21 Dec 2026: at 18 a guardian is no longer party to messages between the rider and the trainer).
 - a verified guardian of a minor rider of known age (the same links My Lessons reads), whose link carries the
-  communication authority the send's guardian gate needs. The question names the minor's student profile, so the
-  minor rules in compose_message decide who else receives it.
+  communication authority the send's guardian gate needs. The question names the minor's student profile, and it and
+  its answer carry every other guardian a message naming that minor must have (``_other_guardians``): the participant
+  inbox and the bell show such a message to nobody, the asker included, unless they are all on it.
 - the person who pays for the agreement the use was counted on, while they pay and the rider is an adult on every
   record (agreement_payer.pays_for). They write directly, the rider isn't copied and the question names no profile, so
   neither sees the other's. Once they stop paying, their open question leaves the trainer's list and takes no answer.
@@ -162,18 +163,36 @@ async def asker(db, user, rider: Dict[str, Any], allowance_id: Optional[str] = N
     return None
 
 
-async def _still_asks(db, user, question: Dict[str, Any], lesson: Dict[str, Any]) -> bool:
-    """A payer's question stands only while they pay, by the same rule that let them ask. Any other asker's stands."""
-    if question[QUESTION].get('relation') != PAYER:
-        return True
-    from core import agreement_payer
-    from core.billing_responsibility import member_in_context
-    try:
-        payer = await member_in_context(db, user, question.get('from_user_id'))
-    except HTTPException:
-        return False
-    rider = await db.riders.find_one(barn_filter(user, {'id': lesson.get('rider_id')}), {'_id': 0})
-    return bool(rider) and await agreement_payer.pays_for(db, payer, question[QUESTION].get('allowance_id'), rider)
+async def _other_guardians(db, barn_id: str, who: Dict[str, Any], asker_id: Any) -> List[str]:
+    """The guardians besides the asker whom a message naming this minor must carry: those participant_inbox.authorize_row
+    requires before it shows one (every guardian qualified to message for them, less any withheld by a protected report).
+    Read now, so an answer carries who they are when it is sent. None for an adult rider. None either when the asker is
+    themselves withheld: with nobody else the sender chose, the send refuses an answer to them and keeps its safeguarding
+    record, where another guardian on it would be sent the answer in their place."""
+    if who['relation'] != 'guardian':
+        return []
+    from core.minor_safety import WORKFLOW_MESSAGING, guardian_minor_workflow_gate, load_guardian_minor_authority_rows
+    from core.safeguarding import guardian_notice_exceptions
+    minor_id = who['student_profile_id']
+    student = await db.student_profiles.find_one({'id': minor_id, 'barn_id': barn_id}, {'_id': 0})
+    links, consents = await load_guardian_minor_authority_rows(db, barn_id=barn_id, student_profile_ids=[minor_id],
+                                                               workflow=WORKFLOW_MESSAGING)
+    gate = guardian_minor_workflow_gate(workflow=WORKFLOW_MESSAGING, students=[student] if student else [],
+                                        guardian_links=links, workflow_consents=consents, barn_id=barn_id,
+                                        consent_required=False, action='read')
+    required = set(gate['qualifying_guardian_user_ids']) - await guardian_notice_exceptions(db, minor_id)
+    return _ids(required - {asker_id}) if asker_id in required else []
+
+
+async def _gate_allows(db, user, who: Dict[str, Any], trainer_id: str, others: List[str]) -> bool:
+    """Whether the send's guardian gate would pass this question now, with the ``others`` it carries. It reads every
+    minor linked to anyone on the message, so another child's incomplete link refuses the send too. It reads links and
+    ages only: nothing here says whether a block, a contact restriction or a report stands."""
+    from core.minor_communication import message_guardian_minor_safeguarding_gate
+    gate = await message_guardian_minor_safeguarding_gate(db=db, actor_user=user, message={
+        'to_user_id': trainer_id, 'participant_user_ids': _ids([user.get('id'), trainer_id, *others]),
+        'guardian_user_ids': others, 'student_profile_id': who['student_profile_id']})
+    return gate['decision'] == 'allow'
 
 
 def _use_in(row: Optional[Dict[str, Any]], lesson_id: str) -> Optional[Dict[str, Any]]:
@@ -204,12 +223,15 @@ async def _shown_use(db, user, allowance_id: str, lesson_id: str):
 
 
 async def _compose(db, user, doc, request, *, new_id, refusal):
-    from core.provider_messaging import compose_message  # call time: harnesses stub core modules
+    from core.provider_messaging import NO_ELIGIBLE_RECIPIENT, compose_message  # call time: harnesses stub core modules
     try:
         return await compose_message(db, user, doc, request, new_id=new_id)
     except HTTPException as error:
-        if error.status_code in (403, 409):
-            _refuse(refusal)  # a gate refused it: one sentence, no reason (the gate kept its own record)
+        code = error.detail.get('code') if isinstance(error.detail, dict) else None
+        # A gate refused it: one sentence, no reason (the gate kept its own record). "No one you chose can receive this"
+        # is one too: other words, or another status, would tell the trainer a guardian is withheld (HLF-115).
+        if error.status_code in (403, 409) or code == NO_ELIGIBLE_RECIPIENT['code']:
+            _refuse(refusal)
         raise
 
 
@@ -241,12 +263,20 @@ async def ask(db, user, payload: Dict[str, Any], request) -> Dict[str, Any]:
         trainer = await _current_teacher(db_, user_, lesson)
         if who is None or trainer is None:
             _refuse()
+        others = await _other_guardians(db_, resolve_barn_id(user_), who, user_['id'])
+        if not await _gate_allows(db_, user_, who, str(trainer['id']), others):
+            _refuse()
+        latest, settled = await _latest(db_, user_, [lesson['id']])
+        earlier = latest.get((row['id'], lesson['id']))
+        if earlier and earlier['id'] not in settled and earlier.get('to_user_id') == str(trainer['id']):
+            _refuse()  # one open question about a use at a time, as the page offers it
         contact = await contacts.preview_contact(db_, user_, trainer, 'trainer', None)
         if contact is None:
             _refuse()
         zone = await barn_clock.barn_zone(db_, resolve_barn_id(user_))
         message = {'send_command_key': doc.get('send_command_key'), 'to_user_id': str(trainer['id']), 'to_role': None,
-                   'participant_user_ids': contact['recipient_ids'], 'guardian_user_ids': contact['guardian_user_ids'],
+                   'participant_user_ids': _ids([*contact['recipient_ids'], *others]),
+                   'guardian_user_ids': _ids([*contact['guardian_user_ids'], *others]),
                    'student_profile_id': who['student_profile_id'],
                    'student_profile_ids': _ids([*contact['student_profile_ids'], who['student_profile_id']]),
                    'subject': subject_for(lesson, zone), 'body': doc['body'], 'visibility': VISIBILITY,
@@ -256,8 +286,8 @@ async def ask(db, user, payload: Dict[str, Any], request) -> Dict[str, Any]:
     return await send_message_once(db, user, dict(payload), request, new_id=new_id, compose=compose)
 
 
-async def _addressed(db, user, question_id: str) -> Dict[str, Any]:
-    """A question addressed to this trainer, in this barn, about a lesson they still teach; else refused."""
+async def _addressed(db, user, question_id: str):
+    """A question addressed to this trainer, in this barn, and its lesson, which they still teach; else refused."""
     from core.message_recipients import require_actor
     try:
         await require_actor(db, user)
@@ -269,10 +299,27 @@ async def _addressed(db, user, question_id: str) -> Dict[str, Any]:
     if not question or barn_scope.role_of(user) != 'trainer':
         _refuse(ANSWER_REFUSED, 404)
     lesson = await db.lessons.find_one(barn_filter(user, {'id': question[QUESTION]['lesson_id']}), {'_id': 0})
-    if (not lesson or lesson.get('deleted_at') or teacher(lesson) != user.get('id')
-            or not await _still_asks(db, user, question, lesson)):
+    if not lesson or lesson.get('deleted_at') or teacher(lesson) != user.get('id'):
         _refuse(ANSWER_REFUSED)
-    return question
+    return question, lesson
+
+
+async def _asker_now(db, barn_id: str, question: Dict[str, Any], lesson: Dict[str, Any]):
+    """Who asked and how they may ask now (``asker``), while they are still a member here and would still be the asker for
+    this lesson's rider on the ground they asked on; else (None, None). A guardian whose link ended, or whose rider
+    turned 18, no longer gets messages about them, whoever pays; a payer's question stands only while they pay."""
+    from core.billing_responsibility import member_in_context
+    from core.message_recipients import current_facility_memberships
+    person = await db.users.find_one({'id': question.get('from_user_id')}, {'_id': 0})
+    rider = await db.riders.find_one({'id': lesson.get('rider_id'), 'barn_id': barn_id}, {'_id': 0})
+    if not person or not rider or not await current_facility_memberships(db, person, barn_id):
+        return None, None
+    try:
+        here = await member_in_context(db, {'barn_id': barn_id}, person['id'])   # their role in this barn
+    except HTTPException:
+        return None, None
+    who = await asker(db, here, rider, question[QUESTION].get('allowance_id'))
+    return (person, who) if who and who['relation'] == question[QUESTION].get('relation') else (None, None)
 
 
 async def answer(db, user, question_id: str, payload: Dict[str, Any], request) -> Dict[str, Any]:
@@ -285,24 +332,27 @@ async def answer(db, user, question_id: str, payload: Dict[str, Any], request) -
     from core.minor_sender_policy import may_message_minors
 
     async def compose(db_, user_, doc, request_, *, new_id):
-        question = await _addressed(db_, user_, question_id)
-        person = await db_.users.find_one({'id': question.get('from_user_id')}, {'_id': 0})
+        question, lesson = await _addressed(db_, user_, doc['question_id'])
+        person, who = await _asker_now(db_, resolve_barn_id(user_), question, lesson)
         relation = question[QUESTION].get('relation')
-        if not person or relation not in RELATIONS:
+        if not person or relation not in RELATIONS or await _answered(db_, resolve_barn_id(user_), [question]):
             _refuse(ANSWER_REFUSED)
         minors_allowed = await may_message_minors(db_, resolve_barn_id(user_), user_)
         contact = await contacts.preview_contact(db_, user_, person, relation, None, minors_allowed=minors_allowed)
         if contact is None:
             _refuse(ANSWER_REFUSED)
         named = question.get('student_profile_id')
+        others = await _other_guardians(db_, resolve_barn_id(user_), who, person['id'])
         message = {'send_command_key': doc.get('send_command_key'), 'to_user_id': str(person['id']), 'to_role': None,
-                   'participant_user_ids': contact['recipient_ids'], 'guardian_user_ids': contact['guardian_user_ids'],
+                   'participant_user_ids': _ids([*contact['recipient_ids'], *others]),
+                   'guardian_user_ids': _ids([*contact['guardian_user_ids'], *others]),
                    'student_profile_id': named, 'student_profile_ids': _ids([*contact['student_profile_ids'], named]),
                    'subject': 'Answer: ' + str(question.get('subject') or 'Question about a lesson'),
                    'body': doc['body'], 'visibility': VISIBILITY,
                    ANSWER: {'question_id': question['id'], 'lesson_id': question[QUESTION]['lesson_id']}}
         return await _compose(db_, user_, message, request_, new_id=new_id, refusal=ANSWER_REFUSED)
-    return await send_message_once(db, user, dict(payload), request, new_id=new_id, compose=compose)
+    # The question is part of the command, so a request id already used for another question is refused.
+    return await send_message_once(db, user, {**payload, 'question_id': question_id}, request, new_id=new_id, compose=compose)
 
 
 async def _answered(db, barn_id: str, questions: List[Dict[str, Any]]) -> set:
@@ -323,6 +373,17 @@ async def _lessons(db, user, lesson_ids: List[str]) -> Dict[str, Dict[str, Any]]
     return {row['id']: row for row in rows}
 
 
+async def _latest(db, user, lesson_ids: List[str]):
+    """The reader's own latest question about each use, by (allowance, lesson), and the ids of those answered."""
+    barn_id = resolve_barn_id(user)
+    asked = await db.messages.find(
+        {'barn_id': barn_id, 'from_user_id': user['id'], QUESTION + '.lesson_id': {'$in': lesson_ids}},
+        {'_id': 0, 'id': 1, 'to_user_id': 1, 'created_at': 1, QUESTION: 1}).to_list(None)
+    latest = {(q[QUESTION].get('allowance_id'), q[QUESTION].get('lesson_id')): q
+              for q in sorted(asked, key=lambda q: str(q.get('created_at') or ''))}
+    return latest, await _answered(db, barn_id, list(latest.values()))
+
+
 async def mark_uses(db, user, allowances: List[Dict[str, Any]]) -> None:
     """My Lessons and an agreement's payer page: each use this reader asked about says its latest question's state
     (``question``), and a use they may ask about now says so (``can_ask``). Only the reader's own questions are read."""
@@ -332,17 +393,11 @@ async def mark_uses(db, user, allowances: List[Dict[str, Any]]) -> None:
     lesson_ids = _ids(use['lesson'].get('id') for _row, use in shown)
     if not lesson_ids or not user.get('id'):
         return
-    barn_id = resolve_barn_id(user)
     lessons = await _lessons(db, user, lesson_ids)
-    mine = {'barn_id': barn_id, 'from_user_id': user['id'], QUESTION + '.lesson_id': {'$in': lesson_ids}}
-    asked = await db.messages.find(mine,
-                                   {'_id': 0, 'id': 1, 'to_user_id': 1, 'created_at': 1, QUESTION: 1}).to_list(None)
-    latest: Dict[Any, Dict[str, Any]] = {}
-    for q in sorted(asked, key=lambda q: str(q.get('created_at') or '')):
-        latest[(q[QUESTION].get('allowance_id'), q[QUESTION].get('lesson_id'))] = q
-    answered = await _answered(db, barn_id, list(latest.values()))
+    latest, answered = await _latest(db, user, lesson_ids)
     teachers: Dict[str, bool] = {}
     riders: Dict[str, Any] = {}
+    passes: Dict[Any, bool] = {}
     for row, use in shown:
         lesson = lessons.get(use['lesson'].get('id'))
         if not lesson or lesson.get('deleted_at'):
@@ -364,11 +419,48 @@ async def mark_uses(db, user, allowances: List[Dict[str, Any]]) -> None:
             rider = await db.riders.find_one(barn_filter(user, {'id': lesson.get('rider_id')}), {'_id': 0})
             riders[key] = rider and await asker(db, user, rider, row['id'])
         if here and riders[key] and state != OPEN:
-            use['can_ask'] = True
+            if (key, trainer_id) not in passes:
+                others = await _other_guardians(db, resolve_barn_id(user), riders[key], user['id'])
+                passes[key, trainer_id] = await _gate_allows(db, user, riders[key], trainer_id, others)
+            if passes[key, trainer_id]:
+                use['can_ask'] = True
+
+
+async def _still_open(db, user, asked: List[Dict[str, Any]]) -> List[Any]:
+    """(question, lesson) for each of these questions this trainer can still answer: not answered, about a lesson they
+    still teach, from someone who would still be its asker."""
+    barn_id = resolve_barn_id(user)
+    answered = await _answered(db, barn_id, asked)
+    lessons = await _lessons(db, user, _ids(q[QUESTION]['lesson_id'] for q in asked))
+    askers: Dict[Any, bool] = {}
+    out = []
+    for q in asked:
+        lesson = lessons.get(q[QUESTION]['lesson_id'])
+        if q['id'] in answered or not lesson or lesson.get('deleted_at') or teacher(lesson) != user['id']:
+            continue
+        key = (q.get('from_user_id'), lesson.get('rider_id'), q[QUESTION].get('allowance_id'), q[QUESTION].get('relation'))
+        if key not in askers:
+            askers[key] = (await _asker_now(db, barn_id, q, lesson))[0] is not None
+        if askers[key]:
+            out.append((q, lesson))
+    return out
+
+
+async def annotate(db, user, rows: List[Dict[str, Any]], projected: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """GET /messages: a question this trainer can still answer says ``lesson_question_open``, so Messages points to the
+    Lessons page only while the question is on it. No other message says anything (the stored keys are never returned:
+    minor_communication.message_response_projection)."""
+    asked = [row for row in rows if row.get('to_user_id') == user.get('id') and isinstance(row.get(QUESTION), dict)
+             and isinstance(row[QUESTION].get('lesson_id'), str)] if enabled() and barn_scope.role_of(user) == 'trainer' else []
+    open_ids = {q['id'] for q, _lesson in await _still_open(db, user, asked)} if asked else set()
+    for row, out in zip(rows, projected):
+        if row.get('id') in open_ids:
+            out[QUESTION + '_open'] = True
+    return projected
 
 
 async def open_for_trainer(db, user) -> List[Dict[str, Any]]:
-    """The trainer's Lessons page: questions addressed to them, not yet answered, about lessons they still teach."""
+    """The trainer's Lessons page: questions addressed to them that they can still answer, oldest first."""
     _off()
     from core.message_recipients import require_actor
     try:
@@ -381,19 +473,10 @@ async def open_for_trainer(db, user) -> List[Dict[str, Any]]:
     addressed = {'barn_id': barn_id, 'to_user_id': user['id'], QUESTION + '.lesson_id': {'$type': 'string'}}
     rows = await db.messages.find(addressed,
                                   {'_id': 0}).sort('created_at', -1).to_list(200)  # the newest 200
-    answered = await _answered(db, barn_id, rows)
-    lesson_ids = _ids(q[QUESTION]['lesson_id'] for q in rows)
-    lessons = await _lessons(db, user, lesson_ids)
-    out = []
-    for q in reversed(rows):
-        lesson = lessons.get(q[QUESTION]['lesson_id'])
-        if (q['id'] in answered or not lesson or lesson.get('deleted_at') or teacher(lesson) != user['id']
-                or not await _still_asks(db, user, q, lesson)):
-            continue
-        out.append({'id': q['id'], 'lesson_id': lesson['id'], 'subject': q.get('subject'), 'body': q.get('body'),
-                    'asked_at': q.get('created_at'), 'asked_by': q.get('from_name') or 'Family member',
-                    'rider_name': lesson.get('rider_name'), 'relation': q[QUESTION].get('relation')})
-    return out
+    return [{'id': q['id'], 'lesson_id': lesson['id'], 'subject': q.get('subject'), 'body': q.get('body'),
+             'asked_at': q.get('created_at'), 'asked_by': q.get('from_name') or 'Family member',
+             'rider_name': lesson.get('rider_name'), 'relation': q[QUESTION].get('relation')}
+            for q, lesson in await _still_open(db, user, list(reversed(rows)))]
 
 
 def register_routes(router, db, get_current_user):

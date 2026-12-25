@@ -1,16 +1,17 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
-import { newRequestId, refusalText } from "../lib/recordWrites";
+import { mayHaveSent, newRequestId, refusalText, SEND_UNCONFIRMED } from "../lib/recordWrites";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { Card } from "./Primitives";
 
 // FF-14-R010 (b): the questions families asked this trainer about one of their lessons, each with an Answer box. The
-// server lists only questions addressed to this trainer, not yet answered, about lessons they still teach; the answer
-// goes to the asker as a message linked to the question. With the feature off the list answers 404 and nothing shows.
+// server lists only questions this trainer can still answer; the answer goes to the asker as a message linked to the
+// question. With the feature off the list answers 404 and nothing shows; a list that can't be read says so.
 // FF-14-R010 (c): a question from the person who pays for the agreement says so, since they may be neither the rider
 // nor a guardian.
 export const ANSWER_REFUSED = "This answer can't be sent here. Your draft is kept.";
 export const EMPTY_ANSWER = "Add your answer before sending.";
+export const UNREAD = "Lesson questions couldn't be loaded. Try again.";
 
 function Question({ row, requestConfig, onAnswered }) {
   const [draft, setDraft] = useState("");
@@ -28,7 +29,9 @@ function Question({ row, requestConfig, onAnswered }) {
         { request_id: requestId.current, body: draft }, requestConfig);
       onAnswered(row.id);
     } catch (err) {
-      setError(refusalText(err, ANSWER_REFUSED));
+      const unsure = mayHaveSent(err);
+      if (!unsure) requestId.current = null;
+      setError(unsure ? SEND_UNCONFIRMED : refusalText(err, ANSWER_REFUSED));
       setBusy(false);
     }
   };
@@ -51,21 +54,28 @@ function Question({ row, requestConfig, onAnswered }) {
 }
 
 export default function LessonQuestions({ className = "mb-6" }) {
-  const [rows, setRows] = useState(null);
+  const [rows, setRows] = useState(null);   // null: not read, or nothing to show here
+  const [unread, setUnread] = useState(false);
   const [notice, setNotice] = useState(null);
-  const { capture, requestConfig, locked } = useOperationalContext(() => setRows(null));
+  const { capture, requestConfig, locked } = useOperationalContext(() => { setRows(null); setUnread(false); });
   const load = useCallback(() => {
     const current = capture();
     api.get("/trainer/lesson-questions", requestConfig).then(({ data }) => {
-      if (current()) setRows(Array.isArray(data?.questions) ? data.questions : false);
-    }).catch(() => { if (current()) setRows(false); });
+      if (!current()) return;
+      const read = Array.isArray(data?.questions);
+      setRows(read ? data.questions : null); setUnread(!read);
+    }).catch((err) => { if (current()) { setRows(null); setUnread(![401, 403, 404].includes(err?.response?.status)); } });
   }, [capture, requestConfig]);
   useEffect(() => { if (!locked) load(); }, [load, locked]);
-  if (locked || !Array.isArray(rows) || (rows.length === 0 && !notice)) return null;
+  if (locked || (!unread && (!rows || (rows.length === 0 && !notice)))) return null;
   const answered = (id) => { setRows((list) => list.filter((row) => row.id !== id)); setNotice("Answer sent."); };
   return <Card className={className} data-testid="lesson-questions">
     <h2 className="font-display text-2xl mb-2">Lesson Questions</h2>
     {notice && <p role="status" className="text-sm">{notice}</p>}
-    {rows.length > 0 && <ul>{rows.map((row) => <Question key={row.id} row={row} requestConfig={requestConfig} onAnswered={answered} />)}</ul>}
+    {unread && <div role="alert" className="text-sm">
+      <p>{UNREAD}</p>
+      <button type="button" className="btn-secondary mt-2" onClick={load}>Try Again</button>
+    </div>}
+    {rows?.length > 0 && <ul>{rows.map((row) => <Question key={row.id} row={row} requestConfig={requestConfig} onAnswered={answered} />)}</ul>}
   </Card>;
 }
