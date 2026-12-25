@@ -580,7 +580,9 @@ def test_when_who_pays_cannot_be_read_a_waiting_request_is_not_admitted_and_the_
     monkeypatch.setattr(rider_billing, "accepted_payers", unreadable)
     assert refusal(admit(client, event, entry, "x18-admit")) == (503, AT_18_UNREADABLE)
     assert list(db[te.ENTRIES].find({}, {"_id": 0})) == before
-    assert staff_entry(client, event, "r_teen")["state"] == "requested"
+    page = client.get(f"{ROOT}/{event['id']}", headers=h("trainer_gr"))
+    assert page.status_code == 200, page.text
+    assert [e["state"] for e in page.json()["entries"]] == ["requested"]
     monkeypatch.setattr(rider_billing, "accepted_payers", reads)
     admitted = admit(client, event, entry, "x18-again")
     assert admitted.status_code == 200, admitted.text
