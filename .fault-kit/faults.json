@@ -1,0 +1,126 @@
+{
+ "head": "b6f04e17fd2b00bdf01ba383a0e6a899b887cfe2",
+ "controls": [
+  {
+   "id": "C1-server-real",
+   "old": "                return None   # not a member there: the route's own get_current_user refuses it\n        barn_id = user.get(\"barn_id\") or resolve_barn_id(user)\n        if not barn_id:\n            return None\n        barn = await db.barns.find_one({\"id\": barn_id}, {\"_id\": 0, \"status\": 1})\n        if barn and (barn.get(\"status\") or \"\").strip().lower() == \"disabled\":\n",
+   "new": "                return None   # not a member there: the route's own get_current_user refuses it\n        barn_id = user.get(\"barn_id\") or resolve_barn_id(user)\n        if not barn_id:\n            return None\n        barn = await db.barns.find_one({\"id\": barn_id}, {\"_id\": 0, \"status\": 1})\n        if barn and (barn.get(\"status\") or \"\").strip().lower() == \"closed\":\n",
+   "test": "n01",
+   "what": "control: a real fault (the gate refuses no disabled barn)",
+   "expect": "caught",
+   "file": "backend/core/tenancy.py"
+  },
+  {
+   "id": "C2-server-comment",
+   "old": "        user = {**user, \"barn_id\": resolve_barn_id(user)}   # the home barn as get_current_user resolves it\n        requested = (request.headers.get(ACTIVE_BARN_HEADER) or \"\").strip()\n",
+   "new": "        user = {**user, \"barn_id\": resolve_barn_id(user)}   # the home barn as get_current_user resolves it\n        requested = (request.headers.get(ACTIVE_BARN_HEADER) or \"\").strip()  # unchanged\n",
+   "test": "n01",
+   "what": "control: a comment",
+   "expect": "passed",
+   "file": "backend/core/tenancy.py"
+  },
+  {
+   "id": "C3-server-real-import",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport string as _unused_kit_c3\n",
+   "test": "n01",
+   "what": "control: an import that exists",
+   "expect": "passed",
+   "file": "backend/core/tenancy.py"
+  },
+  {
+   "id": "C4-server-broken-import",
+   "old": "from __future__ import annotations\n",
+   "new": "from __future__ import annotations\nimport _equinesync_kit_c4_no_such_module\n",
+   "test": "n01",
+   "what": "control: an import that does not exist, in a module the app loads at start",
+   "expect": "not run",
+   "file": "backend/core/tenancy.py"
+  },
+  {
+   "id": "C5-server-syntax",
+   "old": "        user = {**user, \"barn_id\": resolve_barn_id(user)}   # the home barn as get_current_user resolves it\n        requested = (request.headers.get(ACTIVE_BARN_HEADER) or \"\").strip()\n",
+   "new": "        user = {**user, \"barn_id\": resolve_barn_id(user)}   # the home barn as get_current_user resolves it\n        requested = (request.headers.get(ACTIVE_BARN_HEADER) or \"\").strip((\n",
+   "test": "n01",
+   "what": "control: a syntax break in a module loaded at start",
+   "expect": "not run",
+   "file": "backend/core/tenancy.py"
+  }
+ ],
+ "faults": [
+  {
+   "id": "F1_home_barn_read_again",
+   "old": "                return None   # not a member there: the route's own get_current_user refuses it\n        barn_id = user.get(\"barn_id\") or resolve_barn_id(user)\n",
+   "new": "                return None   # not a member there: the route's own get_current_user refuses it\n        barn_id = user.get(\"home_barn_id\") or user.get(\"barn_id\") or resolve_barn_id(user)\n",
+   "test": "n01",
+   "what": "the gate reads the home barn again after applying the header",
+   "file": "backend/core/tenancy.py"
+  },
+  {
+   "id": "F2_header_ignored",
+   "old": "        user = {**user, \"barn_id\": resolve_barn_id(user)}   # the home barn as get_current_user resolves it\n        requested = (request.headers.get(ACTIVE_BARN_HEADER) or \"\").strip()\n",
+   "new": "        user = {**user, \"barn_id\": resolve_barn_id(user)}   # the home barn as get_current_user resolves it\n        requested = \"\"\n",
+   "test": "n02",
+   "what": "the header is not read, so the home barn decides",
+   "file": "backend/core/tenancy.py"
+  },
+  {
+   "id": "F3_undecodable_refused",
+   "old": "            # Malformed/expired token — let the route's own auth dep\n            # surface the 401 with its normal message.\n            return None\n",
+   "new": "            # Malformed/expired token — let the route's own auth dep\n            # surface the 401 with its normal message.\n            raise HTTPException(status_code=401, detail=\"Not authenticated\")\n",
+   "test": "n05",
+   "what": "an Authorization value that does not decode as a sign-in token is refused at the gate",
+   "file": "backend/core/tenancy.py"
+  },
+  {
+   "id": "F4_non_member_judged_by_that_barn",
+   "old": "                return None   # not a member there: the route's own get_current_user refuses it\n        barn_id = user.get(\"barn_id\") or resolve_barn_id(user)\n",
+   "new": "                user[\"barn_id\"] = requested   # not a member there: the route's own get_current_user refuses it\n        barn_id = user.get(\"barn_id\") or resolve_barn_id(user)\n",
+   "test": "n04",
+   "what": "a barn the person does not belong to is judged by its status instead of left to the route",
+   "file": "backend/core/tenancy.py"
+  },
+  {
+   "id": "F5_home_barn_not_resolved",
+   "file": "backend/core/tenancy.py",
+   "old": "            if verdict.get(\"ok\"):\n                return None\n        user = {**user, \"barn_id\": resolve_barn_id(user)}   # the home barn as get_current_user resolves it\n",
+   "new": "            if verdict.get(\"ok\"):\n                return None\n        user = dict(user)\n",
+   "test": "n06",
+   "what": "the home barn is not resolved before the header is compared, so a header naming the barn an account with no barn on its row resolves to is applied as another barn"
+  }
+ ],
+ "tests": {
+  "n01": {
+   "runner": "pytest",
+   "file": "backend/tests/test_optional_facility_gate_active_barn.py",
+   "name": "test_a_member_working_in_a_disabled_barn_is_refused_there"
+  },
+  "n02": {
+   "runner": "pytest",
+   "file": "backend/tests/test_optional_facility_gate_active_barn.py",
+   "name": "test_a_member_whose_home_barn_is_disabled_still_works_in_an_active_barn_they_belong_to"
+  },
+  "n04": {
+   "runner": "pytest",
+   "file": "backend/tests/test_optional_facility_gate_active_barn.py",
+   "name": "test_a_barn_they_do_not_belong_to_gets_the_membership_refusal_whatever_either_barns_status[active-disabled]"
+  },
+  "n05": {
+   "runner": "pytest",
+   "file": "backend/tests/test_optional_facility_gate_active_barn.py",
+   "name": "test_an_authorization_value_that_is_not_our_token_reaches_the_route[secret-with-scheme]"
+  },
+  "n06": {
+   "runner": "pytest",
+   "file": "backend/tests/test_optional_facility_gate_active_barn.py",
+   "name": "test_an_account_with_no_home_barn_on_its_row_is_judged_by_the_barn_it_resolves_to[disabled]"
+  }
+ },
+ "jest_files": [],
+ "pytest_files": [
+  "backend/tests/test_optional_facility_gate_active_barn.py",
+  "backend/tests/test_nonpayment_read_only.py",
+  "backend/tests/test_store_subscriptions_webhook.py",
+  "backend/tests/test_dunning_engine.py"
+ ]
+}
