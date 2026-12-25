@@ -614,6 +614,36 @@ def test_an_asker_who_could_no_longer_ask_is_no_longer_answered(on, change):
     assert (answers(c), stored(c), open_for(c), pointed(c)) == ([], before, [], [])
 
 
+def test_a_question_the_trainer_can_no_longer_answer_is_not_called_open(on):
+    """The guardian still reads the lesson, but their link no longer covers messages, so the trainer can't answer them."""
+    c = on
+    guardian = login(c, "guardian", "parent")
+    profile, young = minor(c, guardian)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    asked(c, lesson, purchase, role="guardian")
+    assert (state(c, purchase, "guardian"), len(open_for(c))) == ([("open", None)], 1)
+    c.db.guardian_links.update_one({"id": c.key + "-link"}, {"$set": {"authority_scopes": ["LESSON_PARTICIPATION"]}})
+    assert (state(c, purchase, "guardian"), open_for(c)) == ([(None, None)], [])
+
+
+def test_a_question_from_before_the_rider_turned_18_holds_back_no_new_one(on):
+    """At 18 the barn may link the parent's account to the adult rider, who then asks as that account. What they asked as
+    a guardian named the minor and can't be answered now, so it isn't the open question that stops the next one."""
+    c = on
+    guardian = login(c, "guardian", "parent")
+    profile, young = minor(c, guardian)
+    purchase, lesson = used(c, rider=young, buyer=guardian)
+    before = asked(c, lesson, purchase, role="guardian")
+    _turned_18(c, guardian, profile)
+    c.db.riders.update_one({"id": young}, {"$set": {"account_user_id": guardian}})
+    assert (state(c, purchase, "guardian"), open_for(c)) == ([(None, True)], [])
+    refused = answer(c, before)
+    assert (refused.status_code, refused.json().get("detail")) == (403, ANSWER_REFUSED)
+    response = ask(c, lesson, purchase, role="guardian")
+    assert response.status_code == 200, response.text
+    assert [q[0] for q in open_for(c)] == [response.json()["id"]]
+
+
 def withheld(c, guardian, profile):
     """An open protected report about this guardian, naming the minor: they get no message about them (HLF-115)."""
     from core.safeguarding import REPORT_OPEN, REPORTS_COLLECTION
